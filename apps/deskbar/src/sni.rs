@@ -14,8 +14,8 @@
 //! kept per desktop entry until the program leaves the bus.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, mpsc},
+    collections::{HashMap, HashSet},
+    sync::{Arc, OnceLock, mpsc},
 };
 
 use olo_kit::RenderImage;
@@ -314,7 +314,7 @@ fn split_key(key: &str) -> (String, String) {
     }
 }
 
-/// Follow items' and menus' change signals, and apps leaving the bus.
+/// Follow items' and menus' change signals.
 fn listen(conn: &Connection, tx: &mpsc::Sender<Event>) {
     for (interface, menu) in [(ITEM, false), (MENU, true)] {
         let Ok(rule) = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(interface).map(|r| r.build()) else { continue };
@@ -329,31 +329,49 @@ fn listen(conn: &Connection, tx: &mpsc::Sender<Event>) {
             }
         });
     }
-    if let Ok(rule) = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(LAUNCHER).and_then(|r| r.member("Update")).map(|r| r.build())
-        && let Ok(signals) = zbus::blocking::MessageIterator::for_match_rule(rule, conn, Some(256))
-    {
-        let tx = tx.clone();
-        let _ = std::thread::Builder::new().name("tray-badges".into()).spawn(move || {
-            for m in signals.flatten() {
-                let sender = m.header().sender().map(|s| s.to_string()).unwrap_or_default();
-                if let Ok((app, props)) = m.body().deserialize::<(String, HashMap<String, OwnedValue>)>() {
-                    let _ = tx.send(Event::Badge { sender, app, props });
+}
+
+/// Follow exits before asking who's on the bus. Only then accept updates.
+/// A sender can leave while we read its saved badge. Its badge still belongs
+/// to it until we reach its exit in the queue.
+fn listen_badges(conn: &Connection, tx: mpsc::Sender<Event>) -> zbus::Result<HashSet<String>> {
+    const DBUS: &str = "org.freedesktop.DBus";
+    let dbus = zbus::blocking::fdo::DBusProxy::new(conn)?;
+    let signal = || zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal);
+    let gone = signal().sender(DBUS)?.path("/org/freedesktop/DBus")?.interface(DBUS)?.member("NameOwnerChanged")?.build();
+    let update = signal().interface(LAUNCHER)?.member("Update")?.build();
+    // Drain the connection while AddMatch and ListNames wait for replies.
+    // A signal addressed to us directly can arrive even before AddMatch.
+    let messages = zbus::blocking::MessageIterator::from(conn);
+    let (exits, updates) = (gone.clone(), update.clone());
+    let start = Arc::new(OnceLock::new());
+    let since = start.clone();
+    std::thread::Builder::new().name("tray-badges".into()).spawn(move || {
+        for m in messages.flatten() {
+            let header = m.header();
+            let Some(sender) = header.sender() else { continue };
+            if sender.as_str() == DBUS && exits.matches(&m).unwrap_or(false) {
+                if let Ok((name, _, new)) = m.body().deserialize::<(String, String, String)>()
+                    && new.is_empty()
+                {
+                    let _ = tx.send(Event::Gone(name));
                 }
-            }
-        });
-    }
-    let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(conn) else { return };
-    let Ok(changes) = dbus.receive_name_owner_changed() else { return };
-    let tx = tx.clone();
-    let _ = std::thread::Builder::new().name("tray-names".into()).spawn(move || {
-        for change in changes {
-            if let Ok(args) = change.args()
-                && args.new_owner().is_none()
+            } else if updates.matches(&m).unwrap_or(false)
+                && since.get().is_some_and(|seq| m.recv_position() > *seq)
+                && let Ok((app, props)) = m.body().deserialize::<(String, HashMap<String, OwnedValue>)>()
             {
-                let _ = tx.send(Event::Gone(args.name().to_string()));
+                let _ = tx.send(Event::Badge { sender: sender.to_string(), app, props });
             }
         }
-    });
+    })?;
+    dbus.add_match_rule(gone)?;
+    let reply = conn.call_method(Some(DBUS), "/org/freedesktop/DBus", Some(DBUS), "ListNames", &())?;
+    let names: Vec<String> = reply.body().deserialize()?;
+    let _ = start.set(reply.recv_position());
+    if let Err(e) = dbus.add_match_rule(update) {
+        tracing::warn!("tray: cannot subscribe to launcher updates: {e}");
+    }
+    Ok(names.into_iter().filter(|name| name.starts_with(':')).collect())
 }
 
 /// What the worker knows of an item.
@@ -375,23 +393,66 @@ fn badges_path() -> std::path::PathBuf {
     olo_xdg::state_runtime_dir().join(format!("badges-{}.json", olo_xdg::display_name()))
 }
 
-/// The badges a Deskbar before this one kept, of the programs still on
-/// the bus (a sender's name is its own for as long as the bus runs: one
-/// that has gone took its badge with it).
-fn kept_badges(conn: &Connection) -> Vec<Badge> {
-    let kept: Vec<Badge> = std::fs::read(badges_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let there = |name: &str| {
-        conn.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "NameHasOwner", &(name,))
-            .ok()
-            .and_then(|r| r.body().deserialize::<bool>().ok())
-            .unwrap_or(false)
-    };
-    kept.into_iter().filter(|b| !b.sender.is_empty() && there(&b.sender)).collect()
+/// Keep the desktop entry's spelling for lookup. Older versions stored
+/// separate badges for spellings that match the same Deskbar row.
+fn badge_app(uri: &str) -> &str {
+    let mut app = uri.trim();
+    while let Some((scheme, id)) = app.split_once("://")
+        && scheme.eq_ignore_ascii_case("application")
+    {
+        app = id.trim();
+    }
+    while let Some((id, ext)) = app.rsplit_once('.')
+        && ext.eq_ignore_ascii_case("desktop")
+    {
+        app = id.trim();
+    }
+    app
+}
+
+impl Badge {
+    fn active(&self) -> bool {
+        self.count.is_some_and(|n| n > 0) || self.progress.is_some() || self.urgent
+    }
+}
+
+fn save_badges(badges: &[Badge]) {
+    olo_kit::store::save_bytes(badges_path(), serde_json::to_vec(badges).unwrap_or_default());
+}
+
+/// The first active badge from a live sender owns the row. Save any
+/// cleanup now so a later restart cannot bring back a discarded owner.
+fn kept_badges(live: &HashSet<String>) -> Vec<Badge> {
+    let mut kept: Vec<Badge> = std::fs::read(badges_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut changed = false;
+    kept.retain_mut(|b| {
+        let app = badge_app(&b.app);
+        if app.is_empty() || !b.active() || !live.contains(&b.sender) || !seen.insert(app.to_ascii_lowercase()) {
+            changed = true;
+            return false;
+        }
+        if app != b.app {
+            b.app = app.to_owned();
+            changed = true;
+        }
+        true
+    });
+    if changed {
+        save_badges(&kept);
+    }
+    kept
 }
 
 fn run(conn: Connection, rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, registered: Arc<olo_sync::Mutex<Vec<String>>>, changed: impl Fn(Tray)) {
     let mut known: Vec<Known> = Vec::new();
-    let mut badges: Vec<Badge> = kept_badges(&conn);
+    let mut badges = match listen_badges(&conn, tx.clone()) {
+        Ok(live) => kept_badges(&live),
+        Err(e) => {
+            tracing::warn!("tray: cannot follow launcher badges and exits: {e}");
+            Vec::new()
+        }
+    };
     let mut kept = badges.clone();
     let mut serial = 0u64;
     // What apps say is waiting in them (a count, or urgency), told to the
@@ -418,7 +479,7 @@ fn run(conn: Connection, rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, reg
         tell_waiting(badges);
         // (Kept for the Deskbar after this one, as they change.)
         if kept != badges {
-            olo_kit::store::save_bytes(badges_path(), serde_json::to_vec(badges).unwrap_or_default());
+            save_badges(badges);
             kept = badges.to_vec();
         }
         changed(Tray { items: known.iter().map(|k| k.item.clone()).collect(), badges: badges.to_vec() });
@@ -465,17 +526,9 @@ fn run(conn: Connection, rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, reg
                 }
             }
             Event::Badge { sender, app, props } => {
-                let app = app.trim_start_matches("application://").trim_end_matches(".desktop").to_owned();
-                let i = match badges.iter().position(|b| b.app == app) {
-                    Some(i) => i,
-                    None => {
-                        badges.push(Badge { app, ..Default::default() });
-                        badges.len() - 1
-                    }
-                };
-                update_badge(&mut badges[i], sender, &props);
-                badges.retain(|b| b.count.is_some() || b.progress.is_some() || b.urgent);
-                publish(&known, &badges);
+                if receive_badge(&mut badges, sender, &app, &props) {
+                    publish(&known, &badges);
+                }
             }
             Event::Changed { sender, path, menu } => {
                 for k in known.iter().filter(|k| k.owner == sender || k.bus == sender) {
@@ -491,12 +544,11 @@ fn run(conn: Connection, rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, reg
                 let gone: Vec<String> = known.iter().filter(|k| k.bus == name || k.owner == name).map(|k| k.item.key.clone()).collect();
                 known.retain(|k| k.bus != name && k.owner != name);
                 registered.lock().unwrap().retain(|r| !gone.contains(r) && !r.starts_with(&format!("{name}/")) && *r != name);
-                let badges_before = badges.len();
-                badges.retain(|b| b.sender != name);
+                let badges_changed = remove_badges(&mut badges, &name);
                 if known.len() != before {
                     unregistered(&conn, &gone);
                 }
-                if known.len() != before || badges.len() != badges_before {
+                if known.len() != before || badges_changed {
                     publish(&known, &badges);
                 }
             }
@@ -509,11 +561,39 @@ fn run(conn: Connection, rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, reg
     }
 }
 
+/// A desktop entry identifies a row. Only the connection that posted an
+/// active badge may change it or the waiting items it contains.
+fn receive_badge(badges: &mut Vec<Badge>, sender: String, app: &str, props: &HashMap<String, OwnedValue>) -> bool {
+    let app = badge_app(app);
+    if app.is_empty() || !sender.starts_with(':') {
+        return false;
+    }
+    let i = match badges.iter().position(|b| b.app.eq_ignore_ascii_case(app)) {
+        Some(i) if badges[i].sender != sender => return false,
+        Some(i) => i,
+        None => {
+            badges.push(Badge { app: app.to_owned(), sender, ..Default::default() });
+            badges.len() - 1
+        }
+    };
+    let b = &mut badges[i];
+    update_badge(b, props);
+    if !b.active() {
+        badges.remove(i);
+    }
+    true
+}
+
+fn remove_badges(badges: &mut Vec<Badge>, sender: &str) -> bool {
+    let before = badges.len();
+    badges.retain(|b| b.sender != sender);
+    badges.len() != before
+}
+
 /// Apply a launcher Update's properties to `b`: each only changes what it
 /// names (`count` with `count-visible`, `progress` with
 /// `progress-visible`, `urgent`, an Olo app's what-waits-where).
-fn update_badge(b: &mut Badge, sender: String, props: &HashMap<String, OwnedValue>) {
-    b.sender = sender;
+fn update_badge(b: &mut Badge, props: &HashMap<String, OwnedValue>) {
     let get = |key: &str| props.get(key).and_then(|v| v.try_clone().ok());
     let visible = |key: &str| get(key).and_then(|v| bool::try_from(v).ok());
     let count = get("count").and_then(|v| i64::try_from(v.try_clone().ok()?).ok().or_else(|| i32::try_from(v).ok().map(i64::from)));
@@ -849,26 +929,136 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_badge_and_its_waiting_rows_belong_to_one_sender() {
+        let props = |count: i64, waits: &'static str| HashMap::from([("count".into(), OwnedValue::from(count)), ("olo-waits".into(), OwnedValue::try_from(Value::from(waits)).unwrap())]);
+        let mut badges = Vec::new();
+        let uri = "application://notes.desktop";
+        receive_badge(&mut badges, ":1.5".into(), uri, &props(1, r#"[{"what":"Unread","place":"Inbox","shows":[]}]"#));
+        assert_eq!(badges[0].waits.len(), 1);
+        let original = badges.clone();
+        receive_badge(&mut badges, ":1.6".into(), uri, &props(3, "[]"));
+        assert_eq!(badges, original, "another sender replaced the badge and its waiting rows");
+        receive_badge(&mut badges, ":1.6".into(), "Notes", &props(0, "[]"));
+        assert_eq!(badges, original, "another sender cleared the badge");
+        for app in [" application://notes.desktop ", "application://notes .desktop", "APPLICATION://Notes.DESKTOP"] {
+            receive_badge(&mut badges, ":1.6".into(), app, &props(2, "[]"));
+            assert_eq!(badges, original, "another spelling created a second badge for {app}");
+        }
+        remove_badges(&mut badges, ":1.6");
+        assert_eq!(badges, original, "an unrelated exit cleared the badge");
+        receive_badge(&mut badges, ":1.5".into(), uri, &props(2, "[]"));
+        assert_eq!(badges[0].count, Some(2));
+        remove_badges(&mut badges, ":1.5");
+        assert!(badges.is_empty());
+        receive_badge(&mut badges, ":1.7".into(), uri, &props(4, "[]"));
+        assert_eq!(badges[0].count, Some(4));
+        assert!(badges[0].waits.is_empty());
+    }
+
+    fn saved_badge(conn: &Connection, app: &str, count: i64) -> Badge {
+        let wait = olo_protocol::notifications::Waits { what: format!("Note {count}"), ..Default::default() };
+        Badge { app: app.into(), count: Some(count), sender: conn.unique_name().unwrap().to_string(), waits: vec![wait], ..Default::default() }
+    }
+
+    fn with_badge_senders(test: impl FnOnce(Connection, Connection, Connection, Connection)) {
+        use crate::power_test::{Broker, in_sandbox};
+        if in_sandbox("badges", &[]) {
+            let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
+            let _bus = Broker::start(&address);
+            let connect = || zbus::blocking::connection::Builder::address(address.as_str()).unwrap().build().unwrap();
+            test(connect(), connect(), connect(), connect());
+        }
+    }
+
+    #[test]
+    #[ignore = "live: private launcher senders with olo-bus and bubblewrap"]
+    fn restored_badges_keep_the_first_live_owner_across_spellings() {
+        with_badge_senders(|desk, a, b, c| {
+            let first = saved_badge(&a, "notes", 1);
+            let second = saved_badge(&b, "Notes", 2);
+            let old = [first.clone(), second.clone()];
+            std::fs::write(badges_path(), serde_json::to_vec(&old).unwrap()).unwrap();
+            let (tx, _rx) = mpsc::channel();
+            let owners = listen_badges(&desk, tx).unwrap();
+            let mut badges = kept_badges(&owners);
+            let restored = badges.clone();
+
+            let count = |n: i64| HashMap::from([("count".into(), OwnedValue::from(n))]);
+            receive_badge(&mut badges, second.sender, "application://Notes.desktop", &count(0));
+            remove_badges(&mut badges, &first.sender);
+            let next = saved_badge(&c, "notes", 3);
+            assert!(receive_badge(&mut badges, next.sender.clone(), "application://notes.desktop", &count(3)), "a cleared duplicate blocked the next owner");
+            assert_eq!(badges[0].sender, next.sender);
+            assert!(badges[0].waits.is_empty());
+            assert_eq!(restored, [first]);
+            olo_kit::store::flush();
+            let saved: Vec<Badge> = serde_json::from_slice(&std::fs::read(badges_path()).unwrap()).unwrap();
+            assert_eq!(saved, restored);
+            assert!(kept_badges(&HashSet::new()).is_empty());
+            olo_kit::store::flush();
+            assert_eq!(std::fs::read(badges_path()).unwrap(), b"[]");
+        });
+    }
+
+    #[test]
+    #[ignore = "live: private launcher senders with olo-bus and bubblewrap"]
+    fn restored_owner_precedes_updates_queued_during_startup() {
+        with_badge_senders(|desk, a, b, c| {
+            let first = saved_badge(&a, "notes", 1);
+            std::fs::write(badges_path(), serde_json::to_vec(&[first]).unwrap()).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let owners = listen_badges(&desk, tx).unwrap();
+            // Hold the saved file read until the competing update, exit and handoff are queued.
+            let next = || rx.recv_timeout(crate::power_test::HANG_GUARD).unwrap();
+            let post = |conn: &Connection, n: i64| {
+                let props = HashMap::from([("count", Value::from(n))]);
+                conn.emit_signal(None::<&str>, "/notes", LAUNCHER, "Update", &("application://notes.desktop", props)).unwrap();
+                next()
+            };
+            let competing = post(&b, 2);
+            a.close().unwrap();
+            let exit = next();
+            let handoff = post(&c, 3);
+
+            let mut badges = kept_badges(&owners);
+            for event in [competing, exit, handoff] {
+                match event {
+                    Event::Badge { sender, app, props } => {
+                        receive_badge(&mut badges, sender, &app, &props);
+                    }
+                    Event::Gone(sender) => {
+                        remove_badges(&mut badges, &sender);
+                    }
+                    _ => panic!("unexpected tray event"),
+                }
+            }
+            assert_eq!(badges.len(), 1);
+            assert_eq!(badges[0].count, Some(3), "the competing update took the saved owner's badge before its exit");
+            assert_eq!(badges[0].sender, c.unique_name().unwrap().as_str());
+        });
+    }
+
+    #[test]
     fn badges_follow_updates() {
         let props = |pairs: &[(&str, Value<'static>)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), OwnedValue::try_from(v.clone()).unwrap())).collect::<HashMap<_, _>>();
         let mut b = Badge { app: "slack".into(), ..Default::default() };
-        update_badge(&mut b, ":1.5".into(), &props(&[("count", Value::from(3i64)), ("count-visible", Value::from(true))]));
+        update_badge(&mut b, &props(&[("count", Value::from(3i64)), ("count-visible", Value::from(true))]));
         assert_eq!(b.count, Some(3));
         // A progress alone keeps the count.
-        update_badge(&mut b, ":1.5".into(), &props(&[("progress", Value::from(0.4f64)), ("progress-visible", Value::from(true))]));
+        update_badge(&mut b, &props(&[("progress", Value::from(0.4f64)), ("progress-visible", Value::from(true))]));
         assert_eq!((b.count, b.progress), (Some(3), Some(0.4)));
-        update_badge(&mut b, ":1.5".into(), &props(&[("count-visible", Value::from(false)), ("urgent", Value::from(true))]));
+        update_badge(&mut b, &props(&[("count-visible", Value::from(false)), ("urgent", Value::from(true))]));
         assert_eq!((b.count, b.urgent), (None, true));
         // Zero unread is no count.
-        update_badge(&mut b, ":1.5".into(), &props(&[("count", Value::from(0i64)), ("count-visible", Value::from(true))]));
+        update_badge(&mut b, &props(&[("count", Value::from(0i64)), ("count-visible", Value::from(true))]));
         assert_eq!(b.count, None);
         // An Olo app's what-waits-where, kept until it says again.
         let w = r#"[{"what":"Claude Code needs your answer","place":"Fix login","shows":["--show-shell","9"]}]"#;
-        update_badge(&mut b, ":1.5".into(), &props(&[("count", Value::from(1i64)), ("olo-waits", Value::from(w))]));
+        update_badge(&mut b, &props(&[("count", Value::from(1i64)), ("olo-waits", Value::from(w))]));
         assert_eq!(b.waits.iter().map(|w| (w.place.as_str(), w.shows.clone())).collect::<Vec<_>>(), [("Fix login", vec!["--show-shell".to_owned(), "9".to_owned()])]);
-        update_badge(&mut b, ":1.5".into(), &props(&[("urgent", Value::from(false))]));
+        update_badge(&mut b, &props(&[("urgent", Value::from(false))]));
         assert_eq!(b.waits.len(), 1);
-        update_badge(&mut b, ":1.5".into(), &props(&[("count", Value::from(0i64)), ("olo-waits", Value::from("[]"))]));
+        update_badge(&mut b, &props(&[("count", Value::from(0i64)), ("olo-waits", Value::from("[]"))]));
         assert!(b.waits.is_empty());
     }
 

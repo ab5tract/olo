@@ -41,6 +41,9 @@ mod waiting;
 mod web;
 
 #[cfg(test)]
+#[path = "../../../tools/dev/test_child.rs"]
+mod test_child;
+#[cfg(test)]
 #[path = "../../../tools/dev/test_dir.rs"]
 mod test_dir;
 #[cfg(test)]
@@ -230,7 +233,7 @@ pub struct Notifications {
     /// stayed there a moment (`follow_visits`); None between windows.
     in_front: Option<String>,
     /// The settings file and the screen shares, watched.
-    _watches: Vec<Watch>,
+    watches: Vec<Watch>,
 }
 
 /// Maximum number of recent `ClearMany` batches retained for receipt Undo.
@@ -298,6 +301,63 @@ pub fn now_secs() -> u64 {
 }
 
 impl Notifications {
+    fn load(proxy: olo_kit::Proxy) -> Self {
+        let bus = Arc::new(Mutex::new(None));
+        let snapshot = Arc::new(Mutex::new(String::new()));
+        let (history, mut archive) = History::load_pair(Some(History::path()), Some(History::archive_path()));
+        if archive.prune_archive(now_secs()) {
+            archive.save();
+        }
+        History::sweep_pictures(&[&history, &archive]);
+        // (Past the archive's too: an id names one notification, there or here.)
+        let first = history.entries.iter().chain(archive.entries.iter()).map(|e| e.id).max().unwrap_or(0).wrapping_add(1).max(1);
+        let archived_snapshot = Arc::new(Mutex::new(serde_json::json!({ "archived": &*archive.entries }).to_string()));
+        let next_id = Arc::new(std::sync::atomic::AtomicU32::new(first));
+        Self {
+            next_id,
+            bus,
+            me: Default::default(),
+            dirty: false,
+            win: None,
+            away: HashMap::new(),
+            next_away: 0,
+            away_timer: false,
+            holds: HashMap::new(),
+            held: Vec::new(),
+            cards: Vec::new(),
+            fits: SHOWN,
+            hovered: None,
+            dragging: None,
+            expiry: None,
+            pending: HashMap::new(),
+            next_tag: 0,
+            proxy,
+            settings: NotificationSettings::default(),
+            settings_read: None,
+            deskbar: Default::default(),
+            history,
+            waiting: waiting::WaitingApps::load(Some(waiting::WaitingApps::path())),
+            senders: HashMap::new(),
+            gens: HashMap::new(),
+            archive,
+            history_win: None,
+            view: history::HistoryState::default(),
+            snapshot,
+            archived_snapshot,
+            told: None,
+            sharing: false,
+            recording: false,
+            screen: Default::default(),
+            in_front: None,
+            watches: Vec::new(),
+            steps: Default::default(),
+            batch_prefix: generate_batch_prefix(),
+            next_batch_seq: 0,
+            clear_batches: VecDeque::new(),
+            pending_closes: Vec::new(),
+        }
+    }
+
     fn bus(&self, f: impl FnOnce(&Bus)) {
         if let Some(b) = self.bus.lock().unwrap().as_ref() {
             f(b);
@@ -318,13 +378,15 @@ impl Notifications {
         self.pending_closes.push((id, generation, reason));
     }
 
-    /// Read `notifications.json` again if it changed.
+    /// A share can start while quiet is enabled, or the person can enable it during a share.
     fn refresh_settings(&mut self) {
+        let was_quiet = self.sharing_quiet();
         let modified = std::fs::metadata(NotificationSettings::path()).and_then(|m| m.modified()).ok();
         if modified != self.settings_read || modified.is_none() && self.settings_read.is_none() {
             self.settings = NotificationSettings::load();
             self.settings_read = modified;
         }
+        self.refresh_sharing(was_quiet);
     }
 
     /// How long a banner stays (set to Never, 0 seconds, errors still
@@ -343,13 +405,7 @@ impl Notifications {
         self.settings.while_sharing && self.sharing
     }
 
-    /// Whether the screen is shared now, or recorded (a recording going
-    /// on this display: a banner would be in the video, as CleanShot X
-    /// turns on Do Not Disturb while recording); when that starts (and it
-    /// is to be quiet then), the banners on screen go into the history, as
-    /// if they had timed out.
-    fn refresh_sharing(&mut self) {
-        // (As last read off this thread: no file is read here.)
+    fn refresh_sharing(&mut self, was_quiet: bool) {
         let screen = *self.screen.lock().unwrap();
         // A recording asked for: Screenshot's banners off the screen now,
         // before its first frame, as if put away; and none comes up until
@@ -367,12 +423,8 @@ impl Notifications {
             }
         }
         self.recording = screen.reserved;
-        let sharing = screen.shared || screen.recording;
-        if sharing == self.sharing {
-            return;
-        }
-        self.sharing = sharing;
-        if self.sharing_quiet() {
+        self.sharing = screen.shared || screen.recording;
+        if !was_quiet && self.sharing_quiet() {
             // (Deskbar's notice that the session is ending stays.)
             let ids: Vec<u32> = self.cards.iter().filter(|c| !c.note.own).map(|c| c.note.id).collect();
             for id in ids {
@@ -524,11 +576,6 @@ impl Notifications {
 
     fn show(&mut self, mut note: Note) {
         self.refresh_settings();
-        // (Whether the screen is shared or recorded now, as it comes: a
-        // recording's own notification, sent as it ends, came before the
-        // tick for its status file's going, and went to the list alone,
-        // the recording taken to be going on.)
-        self.refresh_sharing();
         match &note.sender {
             Some(s) => {
                 self.senders.insert(note.id, s.clone());
@@ -609,6 +656,29 @@ impl Notifications {
         }
         self.publish(kept);
         self.changed();
+    }
+
+    fn restore_banners(&mut self) {
+        let notes = self.history.entries.iter().filter(|e| e.shown).map(|e| e.to_note((!e.stays).then(|| self.banner_time()))).collect();
+        self.resume_banners(notes);
+    }
+
+    /// A share can start while a banner waits for a restart or a PutAway hold to end.
+    fn resume_banners(&mut self, notes: Vec<Note>) {
+        let mut save = false;
+        for note in notes {
+            if note.own || !self.sharing_quiet() {
+                self.add_card(note);
+            } else if let Some(e) = self.history.newest_mut(note.id) {
+                e.shown = false;
+                save = true;
+            } else {
+                self.queue_closed(note.id, Reason::Expired);
+            }
+        }
+        if save {
+            self.history.save();
+        }
     }
 
     fn add_card(&mut self, note: Note) {
@@ -1121,9 +1191,7 @@ impl Notifications {
     /// holds that are over, let go of.
     fn release_held(&mut self) {
         let ready = release(&mut self.holds, &mut self.held, Instant::now());
-        for note in ready {
-            self.add_card(note);
-        }
+        self.resume_banners(ready);
     }
 
     /// The banners' surface closed if nothing is on it and nothing waits
@@ -1591,7 +1659,6 @@ impl Notifications {
         // Do Not Disturb may have begun or ended (a share or a recording
         // too): known before anything comes up.
         self.refresh_settings();
-        self.refresh_sharing();
         // (Banners held after a put-away, their hold over: on the screen.)
         self.release_held();
         self.wake_snoozed();
@@ -2038,6 +2105,25 @@ impl ScreenNow {
 
 pub type SharedScreen = Arc<Mutex<ScreenNow>>;
 
+/// The watcher and the bus read and publish in order. The UI only takes the
+/// snapshot lock, so it never waits for either thread to read the files.
+fn watch_screen(screen: SharedScreen, proxy: olo_kit::Proxy, read: impl FnMut() -> ScreenNow + Send + 'static) -> (Option<Watch>, impl Fn() + Clone) {
+    let reader = Arc::new(Mutex::new(read));
+    let refresh = move || {
+        let mut read = reader.lock().unwrap();
+        let now = read();
+        *screen.lock().unwrap() = now;
+    };
+    let paths = [olo_protocol::sharing::SharingState::path(), olo_protocol::recording::path_for(&olo_protocol::recording::this_display()), olo_protocol::airplay::dir()];
+    let changed = refresh.clone();
+    let watch = olo_kit_base::watch::watch(paths, move |_| {
+        changed();
+        proxy.send(Msg::Tick);
+    });
+    refresh();
+    (watch, refresh)
+}
+
 /// How long a window is in front before the person is taken to have
 /// gone to it: passing over it on the way to another (the window
 /// switcher, a pointer crossing it where focus follows the pointer)
@@ -2309,32 +2395,20 @@ fn main() -> std::process::ExitCode {
         startup::at_start();
         let proxy = olo_kit::proxy();
         let _ = REFRESH.set(proxy.clone());
-        let bus = Arc::new(Mutex::new(None));
-        let snapshot = Arc::new(Mutex::new(String::new()));
-        let (history, mut archive) = History::load_pair(Some(History::path()), Some(History::archive_path()));
-        if archive.prune_archive(now_secs()) {
-            archive.save();
-        }
-        History::sweep_pictures(&[&history, &archive]);
-        // (Past the archive's too: an id names one notification, there or here.)
-        let first = history.entries.iter().chain(archive.entries.iter()).map(|e| e.id).max().unwrap_or(0).wrapping_add(1).max(1);
-        let archived_snapshot = Arc::new(Mutex::new(serde_json::json!({ "archived": &*archive.entries }).to_string()));
-        let next_id = Arc::new(std::sync::atomic::AtomicU32::new(first));
-        let bus_ids = next_id.clone();
-        warm_app_icons(history.entries.iter().map(|e| (e.desktop_entry.clone(), e.app.clone())).collect(), || {});
-        // Whether the screen is shared or recorded, read here once and
-        // then off the UI's thread (`ScreenNow`).
-        let screen: SharedScreen = Arc::new(Mutex::new(ScreenNow::read()));
+        let mut n = Notifications::load(proxy.clone());
+        warm_app_icons(n.history.entries.iter().map(|e| (e.desktop_entry.clone(), e.app.clone())).collect(), || {});
+        let (watch, refresh_screen) = watch_screen(n.screen.clone(), proxy.clone(), ScreenNow::read);
+        n.watches.extend(watch);
         // Another notification service may have the name (a desktop
         // started before ours): wait for it to go rather than take it.
-        let (slot, to_ui, shared) = (bus.clone(), proxy.clone(), (snapshot.clone(), archived_snapshot.clone()));
-        let bus_screen = screen.clone();
+        let (slot, to_ui, shared) = (n.bus.clone(), proxy.clone(), (n.snapshot.clone(), n.archived_snapshot.clone()));
+        let bus_ids = n.next_id.clone();
         std::thread::Builder::new()
             .name("notifications-bus".into())
             .spawn(move || {
                 let mut said = false;
                 loop {
-                    let (to_ui, screen) = (to_ui.clone(), bus_screen.clone());
+                    let (to_ui, refresh_screen) = (to_ui.clone(), refresh_screen.clone());
                     match Bus::serve(address.as_deref(), bus_ids.clone(), shared.clone(), move |m| {
                         if let In::Show(n) = &m {
                             // Its app's icons, by the time it shows.
@@ -2343,7 +2417,7 @@ fn main() -> std::process::ExitCode {
                             // here on the bus's thread: a recording's own,
                             // sent as it ended, came before the watcher's
                             // word that it had.)
-                            *screen.lock().unwrap() = ScreenNow::read();
+                            refresh_screen();
                         }
                         to_ui.send(Msg::In(m))
                     }) {
@@ -2361,10 +2435,6 @@ fn main() -> std::process::ExitCode {
                 }
             })
             .expect("spawn");
-        // The settings change when Preferences or Deskbar write them, and
-        // a share or a recording starting or ending is news too: all
-        // watched (nothing read while nothing changes).
-        let mut watches = Vec::new();
         let path = olo_protocol::notifications::Attention::path();
         let attention = {
             let proxy = proxy.clone();
@@ -2376,80 +2446,21 @@ fn main() -> std::process::ExitCode {
             }
         };
         let initial = attention.clone();
-        watches.extend(olo_kit_base::watch::watch([path], move |_| attention()));
+        n.watches.extend(olo_kit_base::watch::watch([path], move |_| attention()));
         initial();
         follow_visits(proxy.clone());
         follow_deskbar(proxy.clone());
         let ticker = proxy.clone();
-        watches.extend(olo_kit_base::watch::watch([NotificationSettings::path()], move |_| ticker.send(Msg::Tick)));
-        // (A share, a recording or a show on AirPlay begun or ended: read
-        // on the watcher's thread, never the UI's, which is told to look.
-        // Each AirPlay play has a file of its own in its folder.)
-        for path in [olo_protocol::sharing::SharingState::path(), olo_protocol::recording::path_for(&olo_protocol::recording::this_display()), olo_protocol::airplay::dir()] {
-            let (ticker, screen) = (proxy.clone(), screen.clone());
-            watches.extend(olo_kit_base::watch::watch([path], move |_| {
-                *screen.lock().unwrap() = ScreenNow::read();
-                ticker.send(Msg::Tick);
-            }));
-        }
+        n.watches.extend(olo_kit_base::watch::watch([NotificationSettings::path()], move |_| ticker.send(Msg::Tick)));
         let shared: Shared = Arc::new_cyclic(|me| {
-            Mutex::new(Notifications {
-                next_id,
-                bus,
-                me: me.clone(),
-                dirty: false,
-                win: None,
-                away: HashMap::new(),
-                next_away: 0,
-                away_timer: false,
-                holds: HashMap::new(),
-                held: Vec::new(),
-                cards: Vec::new(),
-                fits: SHOWN,
-                hovered: None,
-                dragging: None,
-                expiry: None,
-                pending: HashMap::new(),
-                next_tag: 0,
-                proxy: proxy.clone(),
-                settings: NotificationSettings::default(),
-                settings_read: None,
-                deskbar: Default::default(),
-                history,
-                waiting: waiting::WaitingApps::load(Some(waiting::WaitingApps::path())),
-                senders: HashMap::new(),
-                gens: HashMap::new(),
-                archive,
-                history_win: None,
-                view: history::HistoryState::default(),
-                snapshot,
-                archived_snapshot,
-                told: None,
-                sharing: false,
-                recording: false,
-                screen: screen.clone(),
-                in_front: None,
-                _watches: watches,
-                steps: Default::default(),
-                batch_prefix: generate_batch_prefix(),
-                next_batch_seq: 0,
-                clear_batches: VecDeque::new(),
-                pending_closes: Vec::new(),
-            })
+            n.me = me.clone();
+            Mutex::new(n)
         });
         with(&shared, |n| {
-            n.refresh_sharing();
             n.refresh_settings();
             n.fade_out();
-            // Snoozed ones back on time.
             n.wake_snoozed();
-            // The banners that were on screen to stay before a restart (an
-            // upgrade) are again: the pinned ones, and those with no time
-            // of their own (urgent, an error, sticky) not yet dealt with.
-            let pinned: Vec<Note> = n.history.entries.iter().filter(|e| e.shown).map(|e| e.to_note((!e.stays).then(|| n.banner_time()))).collect();
-            for note in pinned {
-                n.add_card(note);
-            }
+            n.restore_banners();
             let now = now_secs();
             for until in n.history.entries.iter().filter_map(|e| e.snoozed_until).collect::<Vec<_>>() {
                 n.tick_after(Duration::from_secs(until.saturating_sub(now)));
@@ -2651,6 +2662,111 @@ mod tests {
 
     fn unread(id: u32, time: u64) -> Entry {
         Entry { id, app: "Rex".into(), summary: format!("Note {id}"), unread: true, live: true, shown: true, time, ..Default::default() }
+    }
+
+    // The service reads settings and writes Deskbar's state in the session's folders.
+    fn with_banners(test: impl FnOnce(&mut Notifications)) {
+        const CHILD: &str = "OLO_TEST_BANNERS";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = test_dir::new("banners-");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env_clear()
+                .env(CHILD, "1")
+                .env("HOME", dir.path())
+                .env("XDG_RUNTIME_DIR", dir.path())
+                .env("TMPDIR", dir.path())
+                .spawn()
+                .unwrap();
+            assert!(test_child::wait(&mut child, Instant::now() + Duration::from_secs(75)).success());
+            return;
+        }
+        let mut n = Notifications::load(olo_kit::Proxy::new(|_| {}));
+        test(&mut n);
+        olo_kit::store::flush();
+    }
+
+    #[test]
+    fn sharing_quiet_follows_a_share_started_during_the_initial_read() {
+        use olo_protocol::sharing::{Share, SharingState};
+        with_banners(|n| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let proxy = olo_kit::Proxy::new(move |_| {
+                let _ = tx.send(());
+            });
+            let mut first = true;
+            let (_watch, refresh) = watch_screen(n.screen.clone(), proxy, move || {
+                let now = ScreenNow::read();
+                if std::mem::take(&mut first) {
+                    SharingState { pid: std::process::id(), shares: vec![Share::default()] }.save().unwrap();
+                }
+                now
+            });
+            rx.recv_timeout(Duration::from_secs(30)).expect("the share started during the first read");
+            n.tick();
+            assert!(n.quiet());
+            SharingState::default().save().unwrap();
+            refresh();
+            n.show(unread(1, 1).to_note(None));
+            assert_eq!(n.cards.len(), 1, "the share ended before the next note arrived");
+        });
+    }
+
+    #[test]
+    fn sharing_quiet_keeps_restored_pins_and_sticky_notes_in_history() {
+        with_banners(|n| {
+            n.history.put(Entry { pinned: true, ..unread(1, 1) });
+            n.history.put(Entry { stays: true, urgent: true, ..unread(2, 2) });
+            n.history.save();
+            store::flush_writes();
+            n.history = History::load(Some(History::path()));
+            n.screen.lock().unwrap().shared = true;
+            n.tick();
+            assert_eq!(n.history.entries.iter().filter(|e| e.shown).count(), 2);
+            n.restore_banners();
+            n.publish(false);
+            assert!(n.cards.is_empty(), "a banner came back over a shared screen");
+            store::flush_writes();
+            let saved = History::load(Some(History::path()));
+            assert_eq!(saved.unread(), 2);
+            assert!(saved.newest(1).unwrap().pinned);
+            assert!(saved.entries.iter().all(|e| !e.shown), "a later restart would bring a banner back");
+        });
+    }
+
+    #[test]
+    fn sharing_quiet_applies_when_put_away_releases_a_banner() {
+        with_banners(|n| {
+            let note = |id| Entry { desktop_entry: Some("notes".into()), ..unread(id, 1) }.to_note(None);
+            n.holds.insert("notes".into(), Instant::now() + Duration::from_secs(3600));
+            n.show(note(1));
+            n.show(Note { transient: true, ..note(2) });
+            assert_eq!(n.held.len(), 2);
+            n.screen.lock().unwrap().recording = true;
+            n.holds.insert("notes".into(), Instant::now());
+            n.tick();
+            assert!(n.cards.is_empty() && n.held.is_empty(), "a held banner appeared in the recording");
+            assert_eq!(n.pending_closes, [(2, None, Reason::Expired)]);
+            store::flush_writes();
+            let saved = History::load(Some(History::path()));
+            assert!(saved.newest(1).is_some_and(|e| e.unread && !e.shown));
+        });
+    }
+
+    #[test]
+    fn enabling_sharing_quiet_mid_share_keeps_only_the_session_notice() {
+        with_banners(|n| {
+            NotificationSettings { while_sharing: false, ..Default::default() }.save().unwrap();
+            n.screen.lock().unwrap().shared = true;
+            n.show(Note { urgent: true, ..unread(1, 1).to_note(None) });
+            n.show(Note { own: true, transient: true, ..unread(2, 2).to_note(None) });
+            assert_eq!(n.cards.len(), 2);
+            // Restoring the default enables quiet without relying on the file timestamp changing.
+            std::fs::remove_file(NotificationSettings::path()).unwrap();
+            n.tick();
+            assert_eq!(n.cards.iter().map(|c| c.note.id).collect::<Vec<_>>(), [2]);
+            assert!(n.history.newest(1).is_some_and(|e| e.unread && e.live && !e.shown));
+        });
     }
 
     /// How a chosen action is done: on a live note that says what a click shows (`x-olo-show`: Rex's,
