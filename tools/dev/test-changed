@@ -163,6 +163,14 @@ else:
         # A removed program has no package to select by its file.
         changed[:] = ["crates/gone/src/main.rs"]
         check(["jato test --no-fail-fast -p olo-crash"])
+        changed[:] = [".claude/skills/otalk/SKILL.md"]
+        check(["jato test --no-fail-fast -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
+        for path in ("apps/hours/app.otalk", "apps/hours/spec.md", "apps/hours/catalogs/de.txt",
+                     "layers/weekly-totals.otalk", "fixtures/entries.json"):
+            changed[:] = ["data/otalk/" + path]
+            check(["jato test --no-fail-fast -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
+        changed[:] = ["crates/otalk-runtime/src/host.rs"]
+        check(["jato test --no-fail-fast -p olo-crash -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
         # A Ghostty rebuild can change the linked code without a Rust edit.
         for path in ["vendor/ghostty-vt/lib/x86_64-linux-gnu/libghostty-vt.a", "tools/build-ghostty-vt.sh"]:
             changed[:] = [path]
@@ -301,6 +309,13 @@ workspaces: dict[Path, dict[str, list[str]]] = {}
 live_tests: dict[Path, list[tuple[str, str, str, str]]] = {}   # package, test, why, path
 skipped: list[str] = []
 for rel in changed:
+    # The example crate embeds the source, checks, catalogs and fixtures.
+    # Changes to the APIs they use also need the host's integration tests.
+    if rel.startswith(("data/otalk/", "crates/otalk-", ".claude/skills/otalk/")):
+        for package in ("otalk-examples", "otalk-package", "otalk-tools", "olo-otalk"):
+            workspaces.setdefault(repo, {}).setdefault(package, []).append(rel)
+        if rel.startswith("data/otalk/"):
+            continue
     # The terminal archive has no Cargo manifest. Exercise its Rust wrapper,
     # the PTY that feeds it and both programs that link it.
     if rel.startswith("vendor/ghostty-vt/") or rel == "tools/build-ghostty-vt.sh":
