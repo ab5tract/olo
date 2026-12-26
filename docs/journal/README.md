@@ -6,6 +6,42 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Inspect an otalk package before trying it
+
+*02:09* — The viewer lists the access declared in Hours and the access listed by its publisher. Try Copy checks the program in a separate profile.
+
+![Inspect an otalk package before trying it](2026-12-26/020933-inspect-an-otalk-package-before-trying-it.png)
+
+### Review a reply to an otalk request
+
+*02:09* — The source editor shows what the button will say, the rule that changes and the checks that passed. Defer keeps the draft without changing the running app.
+
+![Review a reply to an otalk request](2026-12-26/020933-review-a-reply-to-an-otalk-request.png)
+
+### Research Notebook adds section counts during a search
+
+*02:09* — The left window shows 8,192 matches with a link to their heading and a count for the section. The unsaved text in the second window stayed in place.
+
+![Research Notebook adds section counts during a search](2026-12-26/020932-research-notebook-adds-section-counts-during-a-s.png)
+
+### Billing uses the same time entry
+
+*02:09* — The rate is in cents per hour. At $90 an hour, the corrected 135 minutes come to $202.50. Open in Hours goes back to the original entry.
+
+![Billing uses the same time entry](2026-12-26/020932-billing-uses-the-same-time-entry.png)
+
+### Two weeks open in Hours
+
+*02:09* — Billing added 15 minutes to Monday. The first window now shows 7 h. It kept the selection in Thursday’s unsaved note. The second window still shows the following week.
+
+![Two weeks open in Hours](2026-12-26/020931-two-weeks-open-in-hours.png)
+
+### Hours grouped by day and project
+
+*02:09* — The preview uses the same four sample entries on both sides. The new layer groups them under Atlas and Ferry. The week still totals 6 h 45.
+
+![Hours grouped by day and project](2026-12-26/020931-hours-grouped-by-day-and-project.png)
+
 ### Agent Screens: Stop says which screens keep running
 
 *00:54* — Stop did nothing for a screen with no recorded actions, and skipped one without a word when several were chosen. It now asks for that screen too. A screen whose history can't be read keeps running, and the dialog says which and why (issue #261).
