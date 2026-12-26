@@ -1,0 +1,122 @@
+#!/usr/bin/python3
+"""Audit the otalk source tree or bundle a tested binary with its public source."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+SOURCE = ROOT / "data/otalk"
+HOST = ROOT / "apps/otalk"
+DONOR = re.compile(rb"(?i)\bply3\b|\bply[-_](?:draw|agent|store|lang|spec|share|run)\b|\.ply\b|/home/ben/")
+ROOTS = [HOST, SOURCE, *sorted((ROOT / "crates").glob("otalk-*"))]
+
+
+def check(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def audit():
+    runner = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
+    info = json.loads(subprocess.check_output(
+        [*runner, "metadata", "--format-version", "1", "--no-deps", "--offline", "--locked"], cwd=ROOT))
+    packages = {Path(pkg["manifest_path"]).parent: pkg for pkg in info["packages"]}
+    for folder in ROOTS:
+        if folder != SOURCE:
+            check(folder in packages, f"Unregistered package {folder}")
+            package = packages[folder]
+            for dep in package["dependencies"]:
+                if dep.get("path"):
+                    check(Path(dep["path"]).resolve().is_relative_to(ROOT), f"Outside dependency in {folder}")
+                check(not (dep.get("source") or "").startswith("git+"), f"Git dependency in {folder}")
+        for path in [folder, *folder.rglob("*")]:
+            check(not path.is_symlink(), f"Symbolic link in pilot source at {path}")
+            if path.is_file() and path.name != "LICENSE-Ply3" and path.suffix != ".md":
+                check(not DONOR.search(path.read_bytes()), f"External source reference in {path}")
+    check(not DONOR.search((ROOT / "Cargo.lock").read_bytes()), "A donor reference reached the lockfile.")
+    bins = [target["name"] for target in packages[HOST]["targets"] if "bin" in target["kind"]]
+    check(bins == ["otalk"], f"Unexpected host programs {bins}")
+    release = (ROOT / "tools/release.sh").read_text()
+    check("for b in target/release/olo-*" in release and "otalk" not in release,
+          "Review the release inputs before shipping Olo.")
+    print(f"Checked {len(ROOTS) - 1} workspace packages, example inputs and release selection.")
+
+
+def smoke(binary, destination=None):
+    # Move only the binary and the installed data it writes into an empty home.
+    with tempfile.TemporaryDirectory(prefix="otalk-offline-", dir="/var/tmp") as temp:
+        base = Path(temp)
+        stage = base / "otalk"
+        exe = stage / "bin/otalk"
+        exe.parent.mkdir(parents=True)
+        shutil.copy2(binary, exe)
+        profile = base / "profile"
+        env = {"HOME": temp, "TMPDIR": temp, "XDG_RUNTIME_DIR": temp,
+               "OLO_REX_AGENTS_DIR": str(base / "empty"), "REX_SERVER_SOCKET": f"unix://{temp}/no-rex",
+               "OLO_POOL_PORT": "0", "OLO_POOL_PROXY_PORT": "0", "LANG": "C.UTF-8"}
+        def run(*args):
+            return json.loads(subprocess.check_output([exe, "--profile", profile, *args],
+                                                       cwd=base, env=env, timeout=120))
+        run("init", "atlas")
+        for app in ("hours", "billing", "notebook"):
+            check(run("probe", app)["controls"] > 1, f"Missing {app} view.")
+        check(run("probe", "hours", "--safe")["safe"], "Safe start failed.")
+        print("All three apps opened from the binary in a fresh home.")
+        if destination:
+            archive(stage, destination, env)
+
+
+def archive(stage, destination, env):
+    # The build output can change during the probe. Package the same
+    # private copy that opened all three apps.
+    check(not destination.exists(), f"Choose a new output path. {destination} already exists.")
+    data = stage / "share/olo/otalk"
+    data.parent.mkdir(parents=True)
+    subprocess.run([stage / "bin/otalk", "samples", data], check=True, cwd=stage.parent, env=env,
+                   stdout=subprocess.DEVNULL, timeout=120)
+    skill = ROOT / ".claude/skills/otalk"
+    for rel in ("SKILL.md", "agents/openai.yaml"):
+        dest = stage / "skills/otalk" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(skill / rel, dest)
+    shutil.copy2(SOURCE / "LICENSE-Ply3", stage)
+    shutil.copy2(ROOT / "LICENSE", stage)
+    for name in ("README.md", "ORIGIN.md", "PILOT.md"):
+        shutil.copy2(ROOT / "docs/otalk" / name, stage)
+    files = [p for p in sorted(stage.rglob("*")) if p.is_file()]
+    entries = {}
+    for path in files:
+        with path.open("rb") as source:
+            entries[str(path.relative_to(stage))] = hashlib.file_digest(source, "sha256").hexdigest()
+    (stage / "contents.json").write_text(json.dumps({"version": 1, "sha256": entries}, indent=2) + "\n")
+    with tempfile.NamedTemporaryFile(dir=destination.parent) as output:
+        with tarfile.open(fileobj=output, mode="w:gz") as tar:
+            tar.add(stage, "otalk")
+        output.flush()
+        os.fsync(output.fileno())
+        os.link(output.name, destination)
+    print(f"Wrote {destination}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, help="also test this binary outside the source tree")
+    parser.add_argument("--archive", type=Path, help="test and package a release binary without installing it")
+    args = parser.parse_args()
+    audit()
+    if args.binary or args.archive:
+        binary = args.binary or TARGET / "release/otalk"
+        smoke(binary, args.archive)
+
+
+if __name__ == "__main__":
+    main()

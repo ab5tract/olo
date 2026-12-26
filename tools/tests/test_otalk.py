@@ -1,0 +1,350 @@
+"""Exercise the pilot scripts without starting a desktop, building Rust or using a real profile."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+DEV = Path(__file__).resolve().parents[1] / "dev"
+
+
+def script(name, **env):
+    with patch.dict(os.environ, env):
+        return runpy.run_path(str(DEV / name))
+
+
+class PilotTest(unittest.TestCase):
+    def test_ordinary_olo_release_excludes_the_pilot(self):
+        audit = script("otalk-pilot")["audit"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host, source = root / "apps/otalk", root / "data/otalk"
+            for path in (host, source, root / "tools"):
+                path.mkdir(parents=True)
+            (root / "Cargo.lock").write_text("")
+            release = root / "tools/release.sh"
+            normal = (DEV.parent / "release.sh").read_text()
+            metadata = {"packages": [{"manifest_path": str(host / "Cargo.toml"), "dependencies": [],
+                                      "targets": [{"name": "otalk", "kind": ["bin"]}]}]}
+            with patch.dict(audit.__globals__, ROOT=root, HOST=host, SOURCE=source, ROOTS=[host, source]), \
+                    patch("subprocess.check_output", return_value=json.dumps(metadata)):
+                release.write_text(normal)
+                audit()
+                for unsafe in (normal.replace("for b in target/release/olo-*", "for b in target/release/*"),
+                               normal + "\ncp target/release/otalk bin/\n"):
+                    release.write_text(unsafe)
+                    with self.assertRaises(SystemExit):
+                        audit()
+
+    def test_build_selects_the_requested_profile(self):
+        for runner in ("jato", "cargo"):
+            for profile in ("debug", "release"):
+                with self.subTest(runner=runner, profile=profile), tempfile.TemporaryDirectory() as tmp:
+                    module = script("otalk", TSESSION_PROFILE=profile, CARGO_TARGET_DIR=tmp)
+                    with patch.object(sys, "argv", ["otalk", "--build"]), patch("subprocess.run") as run, \
+                            patch("shutil.which", return_value=runner if runner == "jato" else None):
+                        with self.assertRaises(SystemExit) as stop:
+                            module["main"]()
+                    self.assertIn(str(Path(tmp) / profile / "otalk"), str(stop.exception))
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[:2], [runner, "build"])
+                    self.assertIn("olo-otalk", command)
+                    self.assertEqual("--release" in command, profile == "release")
+
+    def test_archive_contains_the_binary_that_passed_the_offline_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            binary = target / "release/otalk"
+            binary.parent.mkdir()
+            archive = target / "pilot.tar.gz"
+            # Replace the build output at the end of the probe, as a concurrent
+            # build can. The bundle must still contain the tested executable.
+            binary.write_text(f'''#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+if sys.argv[1] == "samples":
+    dest = Path(sys.argv[2])
+    dest.mkdir()
+    (dest / "source").write_text("tested")
+else:
+    assert Path(os.environ["HOME"]) == Path.cwd()
+    assert os.environ["OLO_POOL_PORT"] == "0"
+    assert "WAYLAND_DISPLAY" not in os.environ
+    if sys.argv[-1] == "--safe":
+        Path({str(binary)!r}).write_text("#!/usr/bin/python3\\n")
+    print(json.dumps({{"controls": 3, "safe": True}}))
+''')
+            binary.chmod(0o700)
+            tested = binary.read_bytes()
+            pilot = script("otalk-pilot", CARGO_TARGET_DIR=tmp)
+            with patch.dict(pilot["main"].__globals__, audit=Mock()), \
+                    patch.object(sys, "argv", ["otalk-pilot", "--archive", str(archive)]):
+                pilot["main"]()
+            self.assertNotEqual(tested, binary.read_bytes())
+            with tarfile.open(archive) as files:
+                self.assertEqual(files.extractfile("otalk/bin/otalk").read(), tested)
+                self.assertEqual(files.extractfile("otalk/share/olo/otalk/source").read(), b"tested")
+                digest = json.load(files.extractfile("otalk/contents.json"))["sha256"]
+                self.assertIn("skills/otalk/SKILL.md", digest)
+                for name, expected in digest.items():
+                    data = files.extractfile("otalk/" + name).read()
+                    self.assertEqual(hashlib.sha256(data).hexdigest(), expected, name)
+
+    def test_hidden_then_presented_is_a_successful_frame(self):
+        cost = script("otalk-cost")
+        path = Mock()
+        path.read_text.side_effect = [json.dumps({"revision": rev, "status": state}) for rev, state in
+                                      [("old", "presented"), ("new", "submitted"), ("new", "hidden"), ("new", "presented")]]
+        self.assertEqual(cost["presentation"](path, "new")["status"], "presented")
+
+    def test_picture_waits_for_the_requested_surface_scale_and_look(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = script("otalk")["Session"](Path(tmp), Path(tmp))
+            session.failures = []
+            window = {"title": "Hours", "surface": 14}
+            review = dict(window, dark=True, scale=1.5, width=660, height=648, findings=[])
+            replies = iter([[dict(review, **wrong)] for wrong in
+                            ({"surface": 15}, {"scale": 1}, {"dark": False}, {"resizing": True}, {}, {}, {})])
+            reports = iter(["Other (660×648 at 1.5×): 0 findings"] + ["Hours (660×648 at 1.5×): 0 findings"] * 2)
+            events = []
+
+            def menu(**request):
+                if request.get("review"):
+                    events.append("review")
+                    return next(replies)
+                self.assertEqual(request, {"window_picture": 14})
+                events.append("picture")
+                return {"ready": events.count("picture") == 2}
+
+            def kit(op, *_):
+                if op == "review":
+                    return next(reports)
+                events.append(op)
+
+            session.kit, session.menu = kit, menu
+            with patch("time.sleep"):
+                session.capture("dark-1.5", window, [], 1.5, True)
+            self.assertEqual(events, ["review"] * 6 + ["picture", "review", "picture", "shot"])
+            self.assertEqual(json.loads((Path(tmp) / "dark-1.5.review.json").read_text()), review)
+
+    def test_refresh_requires_the_output_to_report_120_hz(self):
+        refresh = script("otalk-cost")["refresh"]
+        session = Mock()
+        session.kit.return_value = "{'type': 'error'}"
+        session.ipc.return_value = {"outputs": [{"name": "test", "current_mode": {"refresh": 60_000}}]}
+        with self.assertRaises(RuntimeError):
+            refresh(session, 120)
+        session.ipc.return_value["outputs"][0]["current_mode"]["refresh"] = 120_000
+        self.assertEqual(refresh(session, 120), {"test": 120_000})
+
+    def test_each_edit_has_first_and_last_latency_and_requires_typing_before_the_first_frame(self):
+        cost = script("otalk-cost")
+        response = {"times": {"compile_us": 5}, "receipt": {"revision": "new"}}
+        edits, rows = [], []
+        for i, (first, second, keys) in enumerate(((500, 600, [101]), (120, 260, [110]), (450, 130, [120]),
+                                                   (770, 780, [99, 775]), (700, 800, []), (300, None, [101]))):
+            marks = [{"window": j, "revision": "new", "status": "presented" if t else "timeout", "presented_us": t}
+                     for j, t in enumerate((first, second), 1)]
+            edit, samples = cost["classify"](i, response, 100, marks, keys, True)
+            edits.append(edit)
+            rows.extend(samples)
+        self.assertEqual([e["status"] for e in edits], ["measured"] * 3 + ["no_overlap", "no_overlap", "incomplete"])
+        summary = cost["latencies"](edits, rows)
+        self.assertEqual(summary["first_layer_us"], 400)
+        self.assertEqual(summary["first_layer_latest_us"], 500)
+        self.assertEqual(summary["earliest"], {"samples": 2, "p50_us": 20, "p95_us": 30})
+        self.assertEqual(summary["latest"], {"samples": 2, "p50_us": 160, "p95_us": 350})
+        self.assertEqual([summary["per_window"][w]["p95_us"] for w in ("1", "2")], [350, 160])
+        self.assertEqual(summary["typing_attempts_without_overlap"], 2)
+        self.assertEqual(summary["missing_presentations"], 1)
+        self.assertEqual(summary["measured_presentations"], 4)
+        self.assertIsNone(cost["percentiles"]([])["p95_us"])
+
+    def test_reload_waits_for_a_new_server_and_a_reconnected_window(self):
+        module = script("otalk")
+        with tempfile.TemporaryDirectory() as tmp:
+            session = module["Session"](Path(tmp), Path(tmp))
+            session.server_pid = Mock(side_effect=[42, 42, None, 43, 43, 43])
+            session.inspect = Mock(side_effect=[ConnectionResetError(), ({"id": 1}, ["restored"]), ({"id": 1}, ["visible"])])
+            log = Path(tmp) / "desks/pilot/app_server.log"
+            log.parent.mkdir(parents=True)
+            log.write_text("")
+            session.kit = Mock(side_effect=lambda _: log.write_text("the veil fades\n"))
+            with patch("time.sleep") as sleep:
+                _, nodes = session.reload(lambda tree: len(tree) == 1)
+            sleep.assert_called_with(0.5)
+        self.assertEqual(nodes, ["visible"])
+        self.assertEqual(session.server_pid.call_count, 6)
+        self.assertEqual(session.inspect.call_count, 3)
+
+    def test_the_input_target_belongs_to_the_focused_window(self):
+        module = script("otalk")
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            session = module["Session"](scratch, scratch)
+            session.pid = 120
+            path = scratch / "run/olo-test.sock"
+            desktop = scratch / "desks/pilot/env.json"
+            desktop.parent.mkdir(parents=True)
+            desktop.write_text(json.dumps({"OLO_SOCKET": str(path)}))
+            size = {"width": 512, "height": 700}
+            windows = [{"pid": 120, "title": "Hours", "surface": i, "focused": i == 2, "content": size} for i in (1, 2)]
+            trees = [dict(size, title="Hours", surface=i, nodes=[{"name": f"note-{i}"}]) for i in (1, 2)]
+            with patch("socket.socket") as socket:
+                connection = socket.return_value.__enter__.return_value
+                reply = connection.makefile.return_value.__enter__.return_value
+                reply.readline.side_effect = [json.dumps({"windows": windows}), json.dumps(trees)]
+                window, nodes = session.inspect()
+                self.assertEqual(window["surface"], 2)
+                self.assertEqual(nodes[0]["name"], "note-2")
+                desktop.write_text(json.dumps({"OLO_SOCKET": str(scratch / "outside.sock")}))
+                with self.assertRaises(RuntimeError):
+                    session.windows()
+                self.assertEqual(connection.connect.call_count, 2)
+
+    def test_night_uses_dark_with_the_night_light_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = script("otalk")["Session"](Path(tmp), Path(tmp))
+            settings = {"appearance": {"night_light": {}}}
+
+            def ipc(op, **args):
+                if op == "set_settings":
+                    appearance = args["settings"]["appearance"]
+                    appearance["effective_theme"] = appearance["theme"]
+                    appearance["night_light_active"] = appearance["night_light"]["mode"] == "on"
+                return {"settings": settings}
+
+            session.ipc = ipc
+            self.assertEqual(session.appearance("night"), {"theme": "dark", "night_light_active": True})
+            self.assertEqual(session.appearance("dark"), {"theme": "dark", "night_light_active": False})
+            self.assertEqual(session.appearance("light"), {"theme": "light", "night_light_active": False})
+
+    def test_two_grouped_windows_are_separated_before_measuring(self):
+        cost = script("otalk-cost")
+        session = Mock()
+        session.windows.side_effect = [
+            [{"id": 42, "group": 9}, {"id": 43, "group": 9}],
+            [{"id": 42, "settling": True}, {"id": 43}],
+            [{"id": 42, "content": {"x": 20, "width": 50}}, {"id": 43, "content": {"x": 80, "width": 50}}],
+        ]
+        with patch("time.sleep"):
+            cost["side_by_side"](session)
+        ops = session.ipc.call_args_list
+        self.assertEqual([op.args[0] for op in ops], ["ungroup_window", "arrange"])
+        self.assertEqual([w["x"] for w in ops[-1].kwargs["windows"]], [0, 0.5])
+
+    def test_story_undoes_and_redoes_the_note_without_losing_focus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = script("otalk")["Session"](Path(tmp), Path(tmp))
+            field = dict(name="Note", role="TextInput", focused=False, value="Review the tide chart",
+                         x=0, y=0, width=150, height=30)
+            window = {"surface": 9, "content": {"x": 10, "y": 10}}
+            grouped = False
+            days = {"Week total": "6 h 45", "Monday total": "2 h 00", "Tuesday total": "1 h 15",
+                    "Wednesday total": "1 h 30", "Thursday total": "2 h 00"}
+            projects = {"Week total": "6 h 45", "Atlas total": "3 h 30", "Ferry total": "3 h 15"}
+
+            def wait(predicate):
+                totals = projects if grouped else days
+                nodes = [field.copy(), *({"name": key, "value": value} for key, value in totals.items())]
+                self.assertTrue(predicate(nodes), nodes)
+                return window, nodes
+
+            def kit(op, *args):
+                if op == "click":
+                    field["focused"] = True
+                if op == "type":
+                    field["value"] += args[0]
+
+            def client(_, data):
+                nonlocal grouped
+                req = json.loads(data)
+                op = req["op"]
+                grouped = op in ("apply", "redo")
+                result = {}
+                if op == "batch":
+                    failure = dict(req["expect"][0], status="failed")
+                    result = {"valid": True, "draft": "draft", "before": {"evidence": [failure]}}
+                if op == "preview":
+                    for side, totals in (("before", days), ("after", projects)):
+                        controls = [{"props": {"name": k, "content": v}, "children": []} for k, v in totals.items()]
+                        result[side] = {"view": {"nodes": controls}, "effects": []}
+                return {"ok": True, "revision": op, "result": result}
+
+            def menu(invoke_in):
+                self.assertEqual(invoke_in["surface"], 9)
+                self.assertTrue(grouped)
+                field["value"] = field["value"].removesuffix(" 3") if invoke_in["command"] == "undo" else field["value"] + " 3"
+                return {"ok": True}
+
+            session.wait, session.kit, session.cli, session.menu = wait, kit, client, menu
+            session.capture = Mock()
+            restored = session.story()
+            nodes = wait(restored)[1]
+            self.assertEqual(nodes[0]["value"], "Review the tide chart, pier 3")
+            nodes[0]["focused"] = False
+            self.assertFalse(restored(nodes))
+            self.assertEqual([call.args[0] for call in session.capture.call_args_list],
+                             ["before", "applied", "text-undo", "text-redo", "undone"])
+
+    def test_typing_during_the_switch_must_survive(self):
+        cost = script("otalk-cost")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "measure"
+            exe.write_text("""#!/usr/bin/python3
+import sys, time
+from pathlib import Path
+assert sys.argv[3:5] == ["measure", "hours"]
+for _ in range(200):
+    if Path(sys.argv[2]).exists():
+        break
+    time.sleep(.01)
+else:
+    raise RuntimeError("No input arrived during the edit.")
+print('{"receipt":{"revision":"new"}}')
+""")
+            exe.chmod(0o700)
+            cost["dev"]["PROGRAM"] = exe
+            session = Mock(profile=Path(tmp) / "keystroke", env={})
+            field = {"name": "Note", "role": "TextInput", "focused": True, "value": "pier"}
+
+            def wait(predicate):
+                self.assertTrue(predicate([field]))
+                return {}, [field]
+
+            def type_key(op, events):
+                self.assertEqual(op, "synthetic")
+                self.assertEqual([e["pressed"] for e in events], [True, False])
+                field["value"] = field["value"][:2] + "a" + field["value"][2:]
+                session.profile.touch()
+
+            session.wait.side_effect = wait
+            session.ipc.side_effect = type_key
+            start, response, keys = cost["measure"](session, "example.otalk", True)
+            self.assertEqual(response["receipt"]["revision"], "new")
+            self.assertGreaterEqual(keys[0], start)
+            self.assertEqual(field["value"], "pi" + "a" * len(keys) + "er")
+            self.assertFalse(session.wait.call_args.args[0]([dict(field, value="pier")]))
+
+    def test_process_counts_include_worker_thread_switches(self):
+        sample = script("otalk-cost")["sample_processes"]
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "stat").write_text("10 (pilot) S " + "1 " * 24)
+            for tid in (10, 11):
+                task = proc / "task" / str(tid)
+                task.mkdir(parents=True)
+                (task / "children").write_text("")
+                (task / "status").write_text(f"voluntary_ctxt_switches: {tid}\nnonvoluntary_ctxt_switches: 1\n")
+            with patch.dict(sample.__globals__, Path=lambda p: proc):
+                self.assertEqual(sample(10)[10]["switches"], 23)
+
+
+if __name__ == "__main__":
+    unittest.main()

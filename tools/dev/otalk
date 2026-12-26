@@ -1,0 +1,319 @@
+#!/usr/bin/python3
+"""Exercise a packaged otalk app under a private headless Olo session."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+TSESSION = ROOT / "tools/dev/tsession"
+PYTHON = "/usr/bin/python3"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+PROFILE = os.environ.get("TSESSION_PROFILE", "debug")
+PROGRAM = TARGET / PROFILE / "otalk"
+
+
+def options():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", choices=["hours", "billing", "notebook"], nargs="?", default="hours")
+    parser.add_argument("--sample", choices=["atlas", "rae", "blank"], default="atlas")
+    parser.add_argument("--out", type=Path, help="new directory for pictures, trees and reports")
+    parser.add_argument("--build", action="store_true", help="build otalk and the headless session first")
+    parser.add_argument("--screen", default="2560x1600")
+    parser.add_argument("--reload", action="store_true", help="restart the session after collecting pictures")
+    parser.add_argument("--story", action="store_true", help="type into Hours, preview, activate, undo and redo")
+    args = parser.parse_args()
+    if args.build and PROFILE not in ("debug", "release"):
+        parser.error("--build needs TSESSION_PROFILE=debug or release")
+    if args.story and (args.app != "hours" or args.sample != "atlas"):
+        parser.error("--story needs Hours and the atlas sample")
+    return args
+
+
+class Session:
+    def __init__(self, scratch, out):
+        self.name = "pilot"
+        self.scratch = scratch
+        self.out = out
+        self.profile = scratch / "profile"
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in {"WAYLAND_DISPLAY", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION"}}
+        for key, child in (("HOME", "home"), ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"),
+                           ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run")):
+            (scratch / child).mkdir(mode=0o700)
+            self.env[key] = str(scratch / child)
+        self.env.update(TSESSION_DIR=str(scratch), TSESSION_TREE_ONLY="1", TMPDIR=str(scratch),
+                        CARGO_TARGET_DIR=str(TARGET), OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0",
+                        OLO_REX_AGENTS_DIR=str(scratch / "agents"), REX_SERVER_SOCKET="unix://" + str(scratch / "no-rex"))
+
+    def run(self, *args, data=None):
+        process = subprocess.run(args, cwd=ROOT, env=self.env, capture_output=True, text=True, input=data, timeout=120)
+        if process.returncode:
+            raise RuntimeError(f"{args[0]} failed. {process.stdout[-1000:]} {process.stderr[-1000:]}")
+        return process.stdout
+
+    def kit(self, command, *args):
+        return self.run(PYTHON, TSESSION, command, self.name, *map(str, args))
+
+    def cli(self, *args, data=None):
+        return json.loads(self.run(PROGRAM, "--profile", self.profile, *args, data=data))
+
+    def desktop(self):
+        return json.loads((self.scratch / "desks" / self.name / "env.json").read_text())
+
+    def server_pid(self):
+        # The session keeps its socket and PID across app_server restarts.
+        owner = int(self.desktop()["OLO_SESSION_PID"])
+        for task in Path(f"/proc/{owner}/task").iterdir():
+            try:
+                for pid in (task / "children").read_text().split():
+                    if Path(os.readlink(f"/proc/{pid}/exe")).name.removesuffix(" (deleted)") == "olo-app-server":
+                        return int(pid)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        return None
+
+    def ipc(self, op, **args):
+        path = Path(self.desktop()["OLO_SOCKET"])
+        if path.parent.resolve() != (self.scratch / "run").resolve():
+            raise RuntimeError("Expected the private desktop socket.")
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(5)
+            connection.connect(str(path))
+            connection.sendall((json.dumps({"type": op, **args}) + "\n").encode())
+            with connection.makefile("rb") as reply:
+                result = json.loads(reply.readline())
+        if result.get("type") == "error":
+            raise RuntimeError(result["message"])
+        return result
+
+    def windows(self):
+        return [w for w in self.ipc("list_windows")["windows"] if w.get("pid") == self.pid]
+
+    def appearance(self, mode):
+        settings = self.ipc("get_settings")["settings"]
+        theme = "light" if mode == "light" else "dark"
+        night = mode == "night"
+        settings["appearance"]["theme"] = theme
+        settings["appearance"]["night_light"]["mode"] = "on" if night else "off"
+        self.ipc("set_settings", settings=settings)
+        actual = self.ipc("get_settings")["settings"]["appearance"]
+        if actual["effective_theme"] != theme or actual["night_light_active"] != night:
+            raise RuntimeError(f"The test desktop did not switch to {mode}.")
+        return {"theme": actual["effective_theme"], "night_light_active": actual["night_light_active"]}
+
+    def menu(self, **request):
+        sock = self.scratch / "run" / f"olo-menus-{self.pid}.sock"
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(5)
+            connection.connect(str(sock))
+            connection.sendall((json.dumps(request) + "\n").encode())
+            with connection.makefile("rb") as reply:
+                return json.loads(reply.readline())
+
+    def inspect(self):
+        for window in sorted(self.windows(), key=lambda w: not w["focused"]):
+            content = window.get("content")
+            if not content or window.get("settling"):
+                continue
+            for tree in self.menu(tree=True):
+                if (tree.get("nodes") and tree["title"] == window["title"]
+                        and tree.get("surface") == window.get("surface")
+                        and all(abs(tree[axis] - content[axis]) <= 1 for axis in ("width", "height"))):
+                    return window, tree["nodes"]
+        return None, []
+
+    def wait(self, predicate, *, previous_server=None):
+        until = time.monotonic() + 40
+        seen = []
+        while time.monotonic() < until:
+            try:
+                if previous_server is None or self.server_pid() not in (None, previous_server):
+                    window, seen = self.inspect()
+                    if window and seen and predicate(seen):
+                        return window, seen
+            except (FileNotFoundError, ConnectionError, TimeoutError, json.JSONDecodeError):
+                pass
+            time.sleep(0.08)
+        (self.out / "last-tree.json").write_text(json.dumps(seen, indent=2))
+        raise TimeoutError(f"Window did not reach the expected state. See {self.out}.")
+
+    def capture(self, name, window, nodes, scale=2, dark=False):
+        surface = window.get("surface")
+        if surface is None:
+            raise RuntimeError("app_server did not identify this window's surface.")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            reviews = self.menu(review=True)
+            review = next((r for r in reviews if r.get("surface") == surface and not r.get("resizing")
+                           and r.get("title") == window["title"] and r.get("dark") is dark
+                           and r.get("scale") == scale), None)
+            if review:
+                report = self.kit("review")
+                expected = (f"{review['title']} ({review['width']}×{review['height']} at {scale:g}×): "
+                            f"{len(review['findings'])} findings")
+                if expected in report.splitlines() and self.menu(window_picture=surface).get("ready"):
+                    break
+            time.sleep(0.05)
+        else:
+            raise TimeoutError(f"No settled review and picture for {name}, surface {surface} at {scale:g}×.")
+        (self.out / f"{name}.review.json").write_text(json.dumps(review, indent=2))
+        (self.out / f"{name}.json").write_text(json.dumps(nodes, ensure_ascii=False, indent=2))
+        (self.out / f"{name}.txt").write_text(report)
+        self.kit("shot", self.out / f"{name}.png")
+        if " findings" not in report or re.search(r"\b[1-9][0-9]* findings", report):
+            self.failures.append(name)
+
+    def reload(self, restored):
+        before = self.server_pid()
+        if not before:
+            raise RuntimeError("Cannot identify app_server before reload.")
+        with (self.scratch / "desks" / self.name / "app_server.log").open("rb") as log:
+            log.seek(0, os.SEEK_END)
+            self.kit("reload")
+            self.wait(restored, previous_server=before)
+            # The window tree returns behind the restart screen. Its message
+            # in app_server/src/veil.rs starts the 400 ms fade. With logging
+            # disabled the screen can stay for six seconds before the fade.
+            limit = time.monotonic() + 6.1
+            while time.monotonic() < limit and b"the veil fades" not in log.read():
+                time.sleep(0.1)
+        time.sleep(0.5)
+        return self.wait(restored, previous_server=before)
+
+    def story(self):
+        days = {"Week total": "6 h 45", "Monday total": "2 h 00", "Tuesday total": "1 h 15",
+                "Wednesday total": "1 h 30", "Thursday total": "2 h 00"}
+        projects = {"Week total": "6 h 45", "Atlas total": "3 h 30", "Ferry total": "3 h 15"}
+
+        def totals(nodes):
+            return {n["name"]: n.get("value") for n in nodes if (n.get("name") or "").endswith(" total")}
+
+        def preview_controls(nodes):
+            for node in nodes:
+                props = node["props"]
+                yield {"name": props.get("name"), "value": props.get("content")}
+                yield from preview_controls(node["children"])
+
+        def note(nodes):
+            return next((n for n in nodes if n.get("name") == "Note" and n["role"] == "TextInput"), None)
+
+        def focused(nodes, text):
+            field = note(nodes)
+            return field and field.get("focused") and field.get("value") == text
+
+        def client(op, **extra):
+            msg = {"op": op, "app": "hours", "version": 1, "id": op, **extra}
+            response = self.cli("client", data=json.dumps(msg) + "\n")
+            (self.out / f"{op}.json").write_text(json.dumps(response, indent=2))
+            if not response["ok"]:
+                raise RuntimeError(response.get("error"))
+            return response
+
+        window, nodes = self.wait(lambda n: note(n) and totals(n) == days)
+        field = note(nodes)
+        bounds = window["content"]
+        self.kit("click", round(bounds["x"] + field["x"] + field["width"] / 2),
+                 round(bounds["y"] + field["y"] + field["height"] / 2))
+        self.kit("key", 107)  # End
+        self.kit("type", ", pier")
+        phrase = "Review the tide chart, pier 3"
+        self.wait(lambda n: focused(n, phrase[:-2]))
+        fixture = {r["op"]: r for r in map(json.loads, (ROOT / "crates/otalk-tools/tests/hours.jsonl").read_text().splitlines())}
+        base = client("discover")["revision"]
+        source = (ROOT / "data/otalk/layers/weekly-totals.otalk").read_text()
+        change = client("batch", base=base, expect=fixture["batch"]["expect"], edits=[{"edit": "write", "path": "layers/weekly-totals.otalk", "text": source}])
+        if not change["result"]["valid"]:
+            raise RuntimeError("The proposed layer failed. See batch.json.")
+        expected = fixture["batch"]["expect"][0]
+        failed = [e for e in change["result"]["before"]["evidence"] if e["status"] == "failed"]
+        if len(failed) != 1 or not all(failed[0][key] == value for key, value in expected.items()):
+            raise RuntimeError("The base failed for an unexpected reason. See batch.json.")
+        draft = change["result"]["draft"]
+        preview = client("preview", base=base, draft=draft, fixture=fixture["preview"]["fixture"])["result"]
+        for side, expected in (("before", days), ("after", projects)):
+            if totals(preview_controls(preview[side]["view"]["nodes"])) != expected or preview[side]["effects"]:
+                raise RuntimeError(f"Unexpected totals or effects in the {side} preview. See preview.json.")
+        self.kit("type", " 3")
+        window, nodes = self.wait(lambda n: focused(n, phrase) and totals(n) == days)
+        self.capture("before", window, nodes)
+        applied = client("apply", base=base, draft=draft)
+
+        def after(n, text=phrase):
+            return focused(n, text) and totals(n) == projects
+
+        window, nodes = self.wait(after)
+        self.capture("applied", window, nodes)
+        # Undo and redo the text entered after the preview, including the
+        # separating space, before asking the client to undo the code.
+        for command, text in (("undo", phrase[:-2]), ("redo", phrase)):
+            result = self.menu(invoke_in={"surface": window["surface"], "command": command})
+            if not result["ok"]:
+                raise RuntimeError(f"The Note editor refused {command}. {result}")
+            window, nodes = self.wait(lambda n: after(n, text))
+            self.capture(f"text-{command}", window, nodes)
+        undone = client("undo", base=applied["revision"])
+        window, nodes = self.wait(lambda n: focused(n, phrase) and totals(n) == days)
+        self.capture("undone", window, nodes)
+        client("redo", base=undone["revision"])
+        self.wait(after)
+        return after
+
+    def exercise(self, args):
+        self.failures = []
+        self.cli("init", args.sample)
+        self.kit("start", args.screen, "--session", "--owner", os.getpid())
+        try:
+            start = self.kit("run", "otalk", "--profile", self.profile, "open", args.app)
+            self.pid = int(start.split()[-1])
+            self.wait(lambda nodes: len(nodes) > 4)
+            restored = self.story() if args.story else lambda nodes: len(nodes) > 4
+            modes = {}
+            for mode in ("light", "dark", "night"):
+                modes[mode] = self.appearance(mode)
+                (self.out / "modes.json").write_text(json.dumps(modes, indent=2))
+                for scale in (1, 1.25, 1.5, 1.75, 2):
+                    self.kit("scale", scale)
+                    window, nodes = self.wait(lambda n: len(n) > 4)
+                    self.capture(f"{mode}-{scale}", window, nodes, scale, mode != "light")
+            if args.reload:
+                window, nodes = self.reload(restored)
+                self.capture("reloaded", window, nodes, 2, True)
+            if self.failures:
+                raise RuntimeError(f"Review these reports in {self.out}: {', '.join(self.failures)}")
+        finally:
+            log = self.scratch / "desks" / self.name / "otalk.log"
+            if log.exists():
+                shutil.copyfile(log, self.out / "otalk.log")
+            self.kit("stop")
+
+
+def main():
+    args = options()
+    if args.build:
+        runner = "jato" if shutil.which("jato") else "cargo"
+        flags = ["--release"] if PROFILE == "release" else []
+        subprocess.run([runner, "build", *flags, "-p", "olo-otalk", "-p", "app_server", "-p", "olo-session",
+                        "-p", "olo-fakesound", "-p", "olo-preview"], cwd=ROOT, check=True)
+    if not PROGRAM.is_file():
+        raise SystemExit(f"Build {PROGRAM} first or run tools/dev/otalk --build.")
+    out = args.out
+    if out:
+        out = out.resolve()
+        out.mkdir(mode=0o700)
+    else:
+        out = Path(tempfile.mkdtemp(prefix="otalk-review-", dir="/var/tmp"))
+    print(f"Reports and pictures in {out}", flush=True)
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ot-") as scratch:
+        Session(Path(scratch), out).exercise(args)
+
+
+if __name__ == "__main__":
+    main()

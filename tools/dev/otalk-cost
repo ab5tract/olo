@@ -1,0 +1,278 @@
+#!/usr/bin/python3
+"""Measure checked edits through presentation on a private release desktop."""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import runpy
+import subprocess
+import tempfile
+import time
+
+os.environ["TSESSION_PROFILE"] = "release"
+dev = runpy.run_path(str(Path(__file__).with_name("otalk")))
+Session, ROOT = dev["Session"], dev["ROOT"]
+
+
+def clock():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
+
+
+def refresh(session, hz):
+    session.kit("hz", hz)
+    outputs = session.ipc("outputs")["outputs"]
+    rates = {o["name"]: (o.get("current_mode") or {}).get("refresh") for o in outputs}
+    if not rates or any(rate != hz * 1000 for rate in rates.values()):
+        raise RuntimeError(f"Could not set the private desktop to {hz} Hz. Rates in mHz were {rates}.")
+    return rates
+
+
+def presentation(path, revision):
+    deadline = time.monotonic() + 15
+    last = {"status": "timeout", "revision": revision}
+    while time.monotonic() < deadline:
+        try:
+            record = json.loads(path.read_text())
+            if record["revision"] == revision:
+                if record["status"] in ("presented", "unavailable"):
+                    return record
+                if record["status"] == "hidden":
+                    last = record
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass
+        time.sleep(0.005)
+    return last
+
+
+def side_by_side(session):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        windows = session.windows()
+        if len(windows) == 2:
+            if windows[0].get("group") is not None and windows[0]["group"] == windows[1].get("group"):
+                session.ipc("ungroup_window", id=windows[1]["id"])
+            session.ipc("arrange", windows=[{"id": w["id"], "x": i / 2, "y": 0, "w": 0.5, "h": 1}
+                                            for i, w in enumerate(windows)])
+            break
+        time.sleep(0.05)
+    while time.monotonic() < deadline:
+        windows = session.windows()
+        if len(windows) == 2 and all(w.get("content") and not w.get("settling") for w in windows):
+            left, right = sorted((w["content"] for w in windows), key=lambda c: c["x"])
+            if left["x"] + left["width"] <= right["x"]:
+                return
+        time.sleep(0.05)
+    raise TimeoutError("Both Hours windows must be visible for this measurement.")
+
+
+def note(nodes):
+    return next((n for n in nodes if n.get("name") == "Note" and n["role"] == "TextInput"), None)
+
+
+def measure(session, edit, typing):
+    if not typing:
+        start = clock()
+        return start, session.cli("measure", "hours", edit), []
+    window, nodes = session.wait(note)
+    field = note(nodes)
+    if not field.get("focused"):
+        bounds = window["content"]
+        session.kit("click", round(bounds["x"] + field["x"] + 5), round(bounds["y"] + field["y"] + 5))
+        _, nodes = session.wait(lambda ns: note(ns) and note(ns).get("focused"))
+    before = note(nodes).get("value", "")
+    # Insert 'a' while the command is in flight. Use the private desktop's
+    # input channel directly so a tsession subprocess never times the edit.
+    events = [{"type": "key", "key": 30, "pressed": down} for down in (True, False)]
+    args = [dev["PROGRAM"], "--profile", session.profile, "measure", "hours", edit]
+    keys = []
+    start = clock()
+    with subprocess.Popen(args, cwd=ROOT, env=session.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as command:
+        try:
+            while True:
+                if command.poll() is None:
+                    session.ipc("synthetic", events=events)
+                    keys.append(clock())
+                try:
+                    out, errors = command.communicate(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if clock() - start >= 120_000_000:
+                        raise
+        finally:
+            if command.poll() is None:
+                command.kill()
+    if command.returncode:
+        raise RuntimeError(f"Measurement failed. {errors[-1000:]}")
+    def preserved(nodes):
+        field = note(nodes)
+        if not field:
+            return False
+        value = field.get("value", "")
+        at = next((i for i, (a, b) in enumerate(zip(before, value)) if a != b), len(before))
+        return value == before[:at] + "a" * len(keys) + before[at:]
+
+    session.wait(preserved)
+    return start, json.loads(out), keys
+
+
+def classify(index, response, start, marks, keys, typing):
+    revision = response["receipt"]["revision"]
+    rows = []
+    for number, mark in enumerate(marks, 1):
+        if mark["revision"] != revision or mark.get("window", number) != number:
+            raise RuntimeError(f"Stale presentation for edit {index}, window {number}.")
+        row = {**response["times"], **mark, "index": index, "window": number, "request_us": start}
+        if mark["status"] == "presented":
+            if mark["presented_us"] < start:
+                raise RuntimeError(f"Presentation predates edit {index}, window {number}.")
+            row["total_us"] = mark["presented_us"] - start
+        rows.append(row)
+    edit = {"index": index, "revision": revision, "request_us": start, "keystrokes_us": keys}
+    if all("total_us" in row for row in rows):
+        edit["earliest_us"] = min(row["total_us"] for row in rows)
+        edit["latest_us"] = max(row["total_us"] for row in rows)
+        # A key must arrive before even the first window presents this
+        # revision. Otherwise only the slower window could count it.
+        overlap = any(start <= key <= start + edit["earliest_us"] for key in keys)
+        edit["status"] = "no_overlap" if typing and not overlap else "measured"
+    else:
+        edit["status"] = "incomplete"
+    for row in rows:
+        row["edit_status"] = edit["status"]
+    return edit, rows
+
+
+def percentiles(values):
+    values = sorted(values)
+    def nearest(q):
+        return values[math.ceil(len(values) * q) - 1] if values else None
+    return {"samples": len(values), "p50_us": nearest(.5), "p95_us": nearest(.95)}
+
+
+def latencies(edits, rows):
+    first = edits[0] if edits[0]["status"] == "measured" else {}
+    warm = [e for e in edits if e["index"] and e["status"] == "measured"]
+    windows = {r["window"] for r in rows}
+    measured = [r for r in rows if r["index"] and r["edit_status"] == "measured"]
+    return {
+        "first_layer_us": first.get("earliest_us"), "first_layer_latest_us": first.get("latest_us"),
+        "measured_presentations": len(measured), "missing_presentations": sum("total_us" not in r for r in rows),
+        "typing_attempts_without_overlap": sum(e["status"] == "no_overlap" for e in edits),
+        "earliest": percentiles(e["earliest_us"] for e in warm),
+        "latest": percentiles(e["latest_us"] for e in warm),
+        "per_window": {str(w): percentiles(r["total_us"] for r in measured if r["window"] == w) for w in sorted(windows)},
+    }
+
+
+def sample_processes(pid):
+    # Include the data owner and child interpreters, which can change on activation.
+    def visit(pid, seen):
+        if pid in seen:
+            return
+        try:
+            proc = Path(f"/proc/{pid}")
+            fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+            seen[pid] = {"ticks": int(fields[11]) + int(fields[12]),
+                         "rss": int(fields[21]) * os.sysconf("SC_PAGE_SIZE"), "switches": 0}
+            for task in (proc / "task").iterdir():
+                try:
+                    seen[pid]["switches"] += sum(int(line.split()[-1]) for line in (task / "status").read_text().splitlines()
+                                                  if line.partition(":")[0] in ("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"))
+                    for kid in (task / "children").read_text().split():
+                        visit(int(kid), seen)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+        except (FileNotFoundError, ProcessLookupError):
+            return
+    found = {}
+    visit(pid, found)
+    return found
+
+
+def record(session, args):
+    session.cli("init", "atlas")
+    session.kit("start", "2560x1600", "--owner", os.getpid())
+    try:
+        rates = refresh(session, 120)
+        launch = clock()
+        session.pid = int(session.kit("run", "otalk", "--profile", session.profile, "open",
+                                      "hours", "--timings").split()[-1])
+        timing = session.profile / "hours" / "timings"
+        base = session.cli("status", "hours")["revision"]
+        initial = presentation(timing / "window-1.json", base)
+        if initial["status"] != "presented":
+            raise RuntimeError(f"Initial presentation unavailable. {initial}")
+        if args.windows == 2:
+            session.kit("run", "otalk", "--profile", session.profile, "open", "hours", "--new-window", "--timings")
+            side_by_side(session)
+            second = presentation(timing / "window-2.json", base)
+            if second["status"] != "presented":
+                raise RuntimeError(f"Second window unavailable. {second}")
+        time.sleep(1)
+        idle = sample_processes(session.pid)
+        time.sleep(args.idle)
+        end = sample_processes(session.pid)
+        cpu = sum(end[p]["ticks"] - first["ticks"] for p, first in idle.items() if p in end)
+        raw = (ROOT / "data/otalk/layers/weekly-totals.otalk").read_text()
+        edit = session.scratch / "weekly-totals.otalk"
+        rows, edits = [], []
+        for i in range(args.edits + 1):
+            # Change grouping order rather than varying only a comment.
+            source = raw if i % 2 == 0 else raw.replace("groups.sorted(by: g => g.title)",
+                                                       "groups.sorted(by: g => g.title).reversed()")
+            if i % 2 and source == raw:
+                raise RuntimeError("Update the test edit to match the grouping function.")
+            edit.write_text(source)
+            start, response, keys = measure(session, edit, args.typing)
+            revision = response["receipt"]["revision"]
+            marks = [presentation(timing / f"window-{w}.json", revision) for w in range(1, args.windows + 1)]
+            observation, samples = classify(i, response, start, marks, keys, args.typing)
+            edits.append(observation)
+            rows.extend(samples)
+            (session.out / "samples.json").write_text(json.dumps(rows, indent=2))
+            (session.out / "edits.json").write_text(json.dumps(edits, indent=2))
+            if observation["status"] == "no_overlap":
+                misses = [e for e in edits if e["status"] == "no_overlap"]
+                (session.out / "typing-attempts.json").write_text(json.dumps(misses, indent=2))
+        after = sample_processes(session.pid)
+        summary = {
+            "profile": "release", "architecture": platform.machine(), "os": platform.release(),
+            "cpu": next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                         if line.startswith("model name")), platform.processor()),
+            "sample": "atlas", "entries": 4, "windows": args.windows, "typing": args.typing,
+            "startup_us": initial["presented_us"] - launch,
+            "refresh_millihertz": rates,
+            "idle_seconds": args.idle, "cpu_seconds_at_rest": cpu / os.sysconf("SC_CLK_TCK"),
+            "initial_processes": idle, "after_idle": end, "final_processes": after,
+            **latencies(edits, rows),
+        }
+        (session.out / "summary.json").write_text(json.dumps(summary, indent=2))
+        print(json.dumps(summary, indent=2))
+        if summary["missing_presentations"]:
+            raise RuntimeError("Some edits have no presentation timestamp. See samples.json.")
+        if summary["typing_attempts_without_overlap"]:
+            raise RuntimeError("Some edits finished without a keystroke before presentation. See typing-attempts.json.")
+    finally:
+        session.kit("stop")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--edits", type=int, default=25)
+    parser.add_argument("--windows", type=int, choices=[1, 2], default=1)
+    parser.add_argument("--typing", action="store_true")
+    parser.add_argument("--idle", type=int, default=5)
+    args = parser.parse_args()
+    if args.edits < 1 or args.idle < 1:
+        parser.error("Supply at least one edit and one idle second.")
+    out = Path(tempfile.mkdtemp(prefix="otalk-cost-", dir="/var/tmp"))
+    print(f"Recording in {out}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="ot-", dir="/var/tmp") as scratch:
+        record(Session(Path(scratch), out), args)
+
+
+if __name__ == "__main__":
+    main()
