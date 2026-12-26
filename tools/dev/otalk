@@ -2,6 +2,7 @@
 """Exercise a packaged otalk app under a private headless Olo session."""
 
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 TSESSION = ROOT / "tools/dev/tsession"
@@ -23,13 +25,18 @@ PROGRAM = TARGET / PROFILE / "otalk"
 def options():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=["hours", "billing", "notebook"], nargs="?", default="hours")
-    parser.add_argument("--sample", choices=["atlas", "rae", "blank"], default="atlas")
+    parser.add_argument("--sample", choices=["atlas", "rae", "blank"])
     parser.add_argument("--out", type=Path, help="new directory for pictures, trees and reports")
     parser.add_argument("--build", action="store_true", help="build otalk and the headless session first")
     parser.add_argument("--screen", default="2560x1600")
     parser.add_argument("--reload", action="store_true", help="restart the session after collecting pictures")
     parser.add_argument("--story", action="store_true", help="type into Hours, preview, activate, undo and redo")
+    parser.add_argument("--controls", action="store_true", help="replay the Hours correction check through native controls in a blank profile")
     args = parser.parse_args()
+    if args.sample is None:
+        args.sample = "blank" if args.controls else "atlas"
+    if args.controls and (args.app != "hours" or args.sample != "blank" or args.story):
+        parser.error("--controls requires Hours with the blank sample and cannot run alongside --story")
     if args.build and PROFILE not in ("debug", "release"):
         parser.error("--build needs TSESSION_PROFILE=debug or release")
     if args.story and (args.app != "hours" or args.sample != "atlas"):
@@ -266,6 +273,115 @@ class Session:
         self.wait(after)
         return after
 
+    def controls(self):
+        """Replay the saved correction check in an ordinary, disposable Hours window."""
+        revision = self.cli("status", "hours")["revision"]
+
+        def suite(stage):
+            report = self.cli("check", "hours")
+            (self.out / f"checks-{stage}.json").write_text(json.dumps(report, indent=2))
+            if report["cached"] or report["issue"] or any(c["status"] != "passed" for c in report["evidence"]):
+                raise RuntimeError(f"Expected a fresh, passing Hours suite. See checks-{stage}.json.")
+            return report
+
+        def records(stage):
+            path = self.out / f"records-{stage}.json"
+            self.cli("backup", path)
+            return json.loads(path.read_text())["records"]
+
+        first = suite("before")
+        cases = [c for c in first["evidence"]
+                 if c["rule"] == "hours.entry" and c["name"] == "Correct the end time and change the project."]
+        if len(cases) != 1:
+            raise RuntimeError("Expected one saved Hours correction check.")
+        case = cases[0]
+        # Read the inputs and assertions out of the check the VM actually ran.
+        # Stop if its sequence changes instead of silently exercising another case.
+        steps = "click fill fill fill click screen.has expect fill click fill click screen.has expect screen.text expect"
+        labels = re.findall(r'"([^"\\]*)"', case["check"])
+        if len(labels) != 14 or [t.split()[0] for t in case["trace"]] != steps.split():
+            raise RuntimeError("Update the native replay to match the Hours correction check.")
+        (_, project, start, invalid, warning, end_field, end, save, project_field, target,
+         save_again, row, total_field, total) = labels
+        edits = case["effects"]
+        if ([(e["op"], e["kind"]) for e in edits] != [("add", "Project"), ("add", "Entry"),
+                                                      ("add", "Project"), ("change", "Entry")]
+                or edits[1]["id"] != edits[3]["id"] or records("before")):
+            raise RuntimeError("The correction check must update its own entry and leave the live profile empty.")
+
+        def click(name, role="Button"):
+            def control(nodes):
+                return next((n for n in nodes if n.get("name") == name and n["role"] == role and n["enabled"]), None)
+            window, nodes = self.wait(control)
+            item = control(nodes)
+            frame = window["content"]
+            self.kit("click", round(frame["x"] + item["x"] + item["width"] / 2),
+                     round(frame["y"] + item["y"] + item["height"] / 2))
+
+        def fill(name, value):
+            def focused(nodes):
+                return next((n for n in nodes if n["role"] == "TextInput" and n.get("name") == name and n.get("focused")), None)
+            click(name, "TextInput")
+            self.wait(focused)
+            self.kit("key", 29, 30)  # Ctrl+A
+            self.ipc("insert_text", text=value)
+            self.wait(lambda nodes: focused(nodes) and focused(nodes).get("value") == value)
+
+        click("New Entry")
+        fill(project_field, project)
+        fill("Start", start)
+        fill(end_field, invalid)
+        click(save)
+        window, nodes = self.wait(lambda ns: any(warning in (n.get("name"), n.get("value")) for n in ns))
+        self.capture("invalid-time", window, nodes)
+        if records("invalid"):
+            raise RuntimeError("The provider wrote a record despite the invalid end time.")
+
+        def complete(nodes):
+            return any(n.get("name") == total_field and n.get("value") == total for n in nodes)
+
+        def saved(stage, expected, names):
+            rows = records(stage)
+            projects = {r["body"]["name"]: r["id"] for r in rows if r["kind"] == "Project"}
+            entries = [r for r in rows if r["kind"] == "Entry"]
+            if len(entries) != 1:
+                raise RuntimeError(f"Expected exactly one entry. See records-{stage}.json.")
+            entry = entries[0]
+            zone = ZoneInfo(first["inputs"]["timezone"])
+            times = [int(datetime.fromisoformat(s).replace(tzinfo=zone).timestamp() * 1000) for s in (start, end)]
+            body = entry["body"]
+            if (set(projects) != names or len(rows) != len(names) + 1 or body["project"] != projects[expected]
+                    or [body["start"], body["end"]] != times or body.get("note") or body.get("deleted")):
+                raise RuntimeError(f"The provider stored different values. See records-{stage}.json.")
+            return entry, rows
+
+        fill(end_field, end)
+        # The text field can already show the new value while the worker
+        # is still removing the warning and moving the buttons down.
+        self.wait(lambda ns: not any(warning in (n.get("name"), n.get("value")) for n in ns))
+        click(save)
+        self.wait(complete)
+        original, added = saved("added", project, {project})
+        fill(project_field, target)
+        click(save_again)
+
+        def final(nodes):
+            return complete(nodes) and any(n.get("name") == row for n in nodes)
+
+        self.wait(final)
+        updated, changed = saved("changed", target, {project, target})
+        if (updated["id"] != original["id"] or updated["revision"] <= original["revision"]
+                or updated["body"]["project"] == original["body"]["project"]
+                or any(r not in changed for r in added if r["kind"] == "Project")):
+            raise RuntimeError("Expected a newer revision of the same entry after the project changed.")
+        # The second process must run every check again with clean fixtures
+        # even though Hours now has a real entry in the disposable profile.
+        if suite("after") != first or self.cli("status", "hours")["revision"] != revision:
+            raise RuntimeError("The saved checks or the installed revision changed during the replay.")
+        if records("after") != changed:
+            raise RuntimeError("The second suite changed the live records.")
+        return final
+
     def exercise(self, args):
         self.failures = []
         self.cli("init", args.sample)
@@ -274,7 +390,12 @@ class Session:
             start = self.kit("run", "otalk", "--profile", self.profile, "open", args.app)
             self.pid = int(start.split()[-1])
             self.wait(lambda nodes: len(nodes) > 4)
-            restored = self.story() if args.story else lambda nodes: len(nodes) > 4
+            if args.controls:
+                restored = self.controls()
+            elif args.story:
+                restored = self.story()
+            else:
+                restored = lambda nodes: len(nodes) > 4
             modes = {}
             for mode in ("light", "dark", "night"):
                 modes[mode] = self.appearance(mode)
