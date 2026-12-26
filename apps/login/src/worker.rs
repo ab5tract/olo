@@ -79,13 +79,16 @@ fn hear() -> Option<ToWorker> {
 struct Talk {
     /// A hidden question has been asked (the password's, mostly).
     asked: Cell<bool>,
-    /// That the account is locked, in pam_faillock's words and what followed
-    /// them (when to try again), said before a hidden question. Whatever is
-    /// answered then is refused.
+    /// That the account is locked and when to try again, in pam_faillock's
+    /// words, said before a hidden question. Whatever is answered then is
+    /// refused.
     lockout: RefCell<String>,
     /// Nobody is there to answer: this login is the login screen's own, or
     /// the session is opening and the greeter has quit for it.
     unattended: Cell<bool>,
+    /// The person gave up at a question (or the daemon that would answer has
+    /// gone).
+    gave_up: Cell<bool>,
 }
 
 impl Talk {
@@ -97,14 +100,18 @@ impl Talk {
             let _ = writeln!(std::io::stderr(), "olo-login: PAM asked {:?} when nobody can answer", text.trim());
             return pam::Answer::GiveUp;
         }
+        // (PAM goes on to the modules after the one they gave up at.)
+        if question && self.gave_up.get() {
+            return pam::Answer::GiveUp;
+        }
         if kind == PromptKind::Secret {
             self.asked.set(true);
         } else if !question && !self.asked.get() {
             let mut lockout = self.lockout.borrow_mut();
-            if !lockout.is_empty() {
-                lockout.push(' ');
+            if lockout.is_empty() && olo_system::auth::says_locked(text) {
                 lockout.push_str(text.trim());
-            } else if olo_system::auth::says_locked(text) {
+            } else if !lockout.is_empty() && olo_system::auth::says_when_unlocked(text) {
+                lockout.push(' ');
                 lockout.push_str(text.trim());
             }
         }
@@ -117,25 +124,18 @@ impl Talk {
         }
         match hear() {
             Some(ToWorker::Answer { text: Some(t) }) => pam::Answer::Said(Some(t)),
-            _ => pam::Answer::GiveUp,
+            _ => {
+                self.gave_up.set(true);
+                pam::Answer::GiveUp
+            }
         }
     }
 }
 
-/// PAM's words come in the computer's language, which the daemon's unit has
-/// from `/etc/locale.conf`: its modules translate nothing until the program
-/// they run in has set its locale. (With none set or installed they stay in
-/// English. Numbers are written as they were.)
-fn speak_the_computers_language() {
-    for category in [libc::LC_CTYPE, libc::LC_MESSAGES] {
-        // SAFETY: a terminated string, and one thread (the worker never
-        // starts another).
-        unsafe { libc::setlocale(category, c"".as_ptr()) };
-    }
-}
-
 pub fn run(setup: Setup) -> i32 {
-    speak_the_computers_language();
+    // (The daemon's unit has the language from `/etc/locale.conf`.)
+    // SAFETY: one thread (the worker never starts another).
+    unsafe { olo_system::auth::speak_the_computers_language() };
     let talk = Rc::new(Talk { unattended: Cell::new(setup.class == "greeter"), ..Talk::default() });
     let converse: pam::Converse = Box::new({
         let talk = talk.clone();
@@ -149,7 +149,14 @@ pub fn run(setup: Setup) -> i32 {
             return 1;
         }
     };
-    if let Err(reason) = p.authenticate() {
+    let came = p.authenticate();
+    // (Whatever PAM makes of it. An optional module lets them in all the same,
+    // and another takes the answer that didn't come for a wrong one.)
+    if talk.gave_up.get() {
+        say(&FromWorker::Failed { reason: came.err().unwrap_or_else(|| "the login was given up".to_owned()), wrong: false, cause: None });
+        return 1;
+    }
+    if let Err(reason) = came {
         // (A locked account refuses the right password too, in the words of
         // a wrong one.)
         let lockout = talk.lockout.take();

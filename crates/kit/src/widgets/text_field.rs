@@ -115,6 +115,10 @@ pub struct TextField {
     password: bool,
     /// A secret, shown or not ([`TextField::secret`]).
     secret: bool,
+    /// How often its text was written ([`TextField::written`]), and how often
+    /// it was cleared as a secret (a paste asked for before isn't taken).
+    written: u64,
+    cleared: u64,
     /// Shown dim while it's empty ("Password").
     hint: SharedString,
     /// Can't be typed in now (a password while PAM checks the last).
@@ -161,8 +165,9 @@ const BULLET: char = '•';
 
 /// What a field is told besides what's typed into it.
 pub enum FieldMessage {
-    /// The clipboard's text, read: put in.
-    Pasted(String),
+    /// The clipboard's text, read: put in, unless the field was `cleared`
+    /// since it was asked for (as a secret, by its count then).
+    Pasted { text: String, cleared: u64 },
     /// The caret's blink.
     Blink,
 }
@@ -200,6 +205,8 @@ impl TextField {
             blink: None,
             password: false,
             secret: false,
+            written: 0,
+            cleared: 0,
             enabled: true,
             hint: SharedString::default(),
             colors: None,
@@ -350,9 +357,18 @@ impl TextField {
         self.enabled
     }
 
+    /// Goes up each time its text is written, also by an input method, whose
+    /// composition no `Changed` tells of. While it is the same, so is the
+    /// text.
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
     /// Forgets the text, leaving no copy in freed memory (a password,
-    /// once used): no undo of it either.
+    /// once used): no undo of it either. A paste still on its way is dropped.
     pub fn clear_secret(&mut self, cx: &mut Cx<Self>) {
+        self.written += 1;
+        self.cleared += 1;
         // SAFETY: zero bytes keep the strings valid UTF-8.
         unsafe { self.text.as_bytes_mut().fill(0) };
         for (t, _) in self.undo.iter_mut().chain(self.redo.iter_mut()) {
@@ -467,6 +483,7 @@ impl TextField {
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Cx<Self>) {
         let text = text.into();
         if text != self.text {
+            self.written += 1;
             self.text = text;
             self.marked = None;
             self.forget_before_marked();
@@ -627,6 +644,7 @@ impl TextField {
             }
         }
         self.redo.clear();
+        self.written += 1;
         self.text.replace_range(range.clone(), new);
         let at = range.start + new.len();
         self.selected = at..at;
@@ -791,10 +809,10 @@ impl TextField {
     }
 
     fn paste_text(&mut self, cx: &mut Cx<Self>) {
-        let me = cx.messenger();
+        let (me, cleared) = (cx.messenger(), self.cleared);
         clipboard::paste_item(move |item| {
             if let Some(text) = item.and_then(|item| item.text()) {
-                me.send(FieldMessage::Pasted(text));
+                me.send(FieldMessage::Pasted { text, cleared });
             }
         });
     }
@@ -989,6 +1007,7 @@ impl TextField {
         self.typed = None;
         if let Some((text, selected)) = self.undo.pop() {
             self.redo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+            self.written += 1;
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
             cx.notify();
@@ -1001,6 +1020,7 @@ impl TextField {
         }
         if let Some((text, selected)) = self.redo.pop() {
             self.undo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+            self.written += 1;
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
             cx.notify();
@@ -1172,6 +1192,7 @@ impl TextField {
     /// what it ends with goes in over. (A password, which keeps no copy
     /// of them: the composition taken out, and its place.)
     fn end_marked(&mut self) -> Range<usize> {
+        self.written += 1;
         let marked = self.marked.take();
         match (self.before_marked.take(), marked) {
             (Some((text, selected)), _) => {
@@ -1250,6 +1271,7 @@ impl TextInput for TextField {
             self.before_marked = Some((self.text.clone(), self.selected.clone()));
         }
         let range = self.marked.clone().unwrap_or(self.selected.clone());
+        self.written += 1;
         self.text.replace_range(range.clone(), text);
         self.marked = Some(range.start..range.start + text.len());
         self.selected = range.start + text.len()..range.start + text.len();
@@ -1306,7 +1328,9 @@ impl View for TextField {
 
     fn message(&mut self, message: FieldMessage, cx: &mut Cx<Self>) {
         match message {
-            FieldMessage::Pasted(text) => self.insert(&text, cx),
+            FieldMessage::Pasted { text, cleared } if cleared == self.cleared => self.insert(&text, cx),
+            // SAFETY: zero bytes keep the string valid UTF-8.
+            FieldMessage::Pasted { mut text, .. } => unsafe { text.as_bytes_mut().fill(0) },
             FieldMessage::Blink => {
                 let Some((timer, shown)) = self.blink.as_mut() else { return };
                 *shown += BLINK;
@@ -1845,6 +1869,31 @@ mod input_method_tests {
         on(&window, deadline, |_, cx| cx.headless_key("backspace")).recv_timeout(wait).unwrap();
         on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("4".into())));
         assert_eq!(on(&window, deadline, painted), "124");
+        window.close();
+    }
+
+    /// A paste comes some time after it was asked for. One asked for before a
+    /// password's field was cleared went into it all the same: at the lock
+    /// screen it is another person's by then, or shows what is typed.
+    #[test]
+    fn a_paste_asked_for_before_a_secret_was_cleared_goes_nowhere() {
+        let wait = crate::lint::DRAWN_GUARD;
+        let deadline = Instant::now() + wait;
+        let _lint = crate::lint::Lint::new();
+        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), |cx| Form { field: text_field(cx, |f| f.password(true)), changes: 0 });
+        crate::clipboard::write(olo_interface::ClipboardItem::new_string("open sesame".to_owned()));
+        on(&window, deadline, |form, cx| {
+            form.field.update(cx, |field, cx| {
+                field.paste_from_clipboard(cx);
+                field.clear_secret(cx);
+                field.paste_from_clipboard(cx);
+            })
+        });
+        // (The clipboard is read in the order it is asked.)
+        let (read, reads) = mpsc::channel();
+        crate::clipboard::paste_item(move |_| read.send(()).unwrap());
+        reads.recv_timeout(wait).expect("the clipboard is read");
+        assert_eq!(on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned()), "open sesame");
         window.close();
     }
 

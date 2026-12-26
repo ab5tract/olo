@@ -104,19 +104,13 @@ struct Worker {
     input: std::process::ChildStdin,
     /// It has asked something.
     asked: bool,
-    /// It has been given an answer (a refusal after one is a wrong
-    /// password).
-    answered: bool,
     /// It began while the account was locked and refuses any password. The
     /// answer to this, its first question, goes to another login
     /// (`Daemon::answer`).
     outdated: Option<String>,
-    /// It began with a password to be given to it, and hasn't asked for
-    /// anything else first. A lockout it tells of shows with its refusal
-    /// then, not before.
-    checking: bool,
-    /// The question the person was answering and that password, until it
-    /// asks something or lets them in.
+    /// The question the person was answering and the password they typed for
+    /// it, kept until this login asks something or lets them in. Until then a
+    /// lockout it tells of shows with its refusal, not before.
     held: Option<(String, String)>,
     /// It said the person is in.
     authenticated: bool,
@@ -496,7 +490,7 @@ impl Daemon {
             }
             let _ = tx.send(Msg::WorkerGone(id));
         });
-        self.workers.insert(id, Worker { role, child, input, asked: false, answered: false, outdated: None, checking: false, held: None, authenticated: false, launching: false, started: false });
+        self.workers.insert(id, Worker { role, child, input, asked: false, outdated: None, held: None, authenticated: false, launching: false, started: false });
         Ok(id)
     }
 
@@ -520,7 +514,6 @@ impl Daemon {
         match self.spawn(Role::Login(Way::Password), &user, None) {
             Ok(id) => {
                 if let Some(w) = self.workers.get_mut(&id) {
-                    w.checking = held.is_some();
                     w.held = held;
                 }
             }
@@ -544,7 +537,6 @@ impl Daemon {
         {
             return self.begin(user, text.map(|password| (question, password)));
         }
-        w.answered = text.is_some();
         self.send(id, &ToWorker::Answer { text });
     }
 
@@ -813,13 +805,11 @@ impl Daemon {
                     // (Never for another question than the one it was typed
                     // for, a verification code's for one: the person is asked
                     // that, and types the password again after.)
-                    match w.held.take().filter(|(question, _)| kind == PromptKind::Secret && *question == text) {
-                        Some((_, password)) => return self.answer(Some(password)),
-                        None if first => w.checking = false,
-                        None => {}
+                    if let Some((_, password)) = w.held.take().filter(|(question, _)| kind == PromptKind::Secret && *question == text) {
+                        return self.answer(Some(password));
                     }
                     w.outdated = (locked && first && kind == PromptKind::Secret).then(|| text.clone());
-                } else if locked && w.checking {
+                } else if locked && w.held.is_some() && kind == PromptKind::Info {
                     return;
                 }
                 // (Words from a way the person hasn't set up stay quiet.)
@@ -838,8 +828,7 @@ impl Daemon {
                 }
                 // (An account PAM refuses after the right password is no
                 // wrong password.)
-                let wrong = wrong && w.answered && !w.authenticated;
-                w.answered = false;
+                let wrong = wrong && !w.authenticated;
                 // A wrong password from a device at the login screen
                 // counts toward its limit: the service is told, and told
                 // nothing else.
@@ -847,7 +836,9 @@ impl Daemon {
                     && let Some(r) = &mut self.remote
                     && r.stream.write_all(&remote::line(&FromLogin::WrongPassword)).is_err()
                 {
-                    self.remote_gone();
+                    // (Nobody at the computer typed that password. Their own
+                    // login begins.)
+                    return self.remote_gone();
                 }
                 self.tell(&Event::Failed { by: way, reason, wrong: Some(wrong) });
             }
@@ -977,9 +968,12 @@ impl Daemon {
 
     /// The device left the login screen (or it went, or the session it
     /// signed in to didn't start): everyone may log in again, to any
-    /// session.
+    /// session. A login it began stops, or whoever is at the computer would
+    /// be let in to its session. (One already starting goes on, held.)
     fn remote_gone(&mut self) {
         let Some(r) = self.remote.take() else { return };
+        self.stop_logins(None);
+        self.user = None;
         let _ = r.stream.shutdown(std::net::Shutdown::Both);
         eprintln!("olo-login: the device connected over Remote Desktop left the login screen");
         self.tell(&Event::Remote { device: None });

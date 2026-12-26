@@ -494,6 +494,16 @@ fn the_login_screen_goes_only_to_the_enrolled_persons_device() {
     let service = rig.attach();
     rig.g.ask(&Request::Start { session: "olo".into() });
     assert_eq!(rig.g.next(), Event::Error { reason: "nobody is logged in yet".into(), cause: None }, "a login from before the device came started");
+    // Nor is one the device signed in to there for whoever is at the
+    // computer once it has gone: its session opened there, unlocked.
+    rig.g.sign_in(&user);
+    drop(service);
+    assert_eq!(rig.g.next(), Event::Remote { device: None });
+    assert_eq!(rig.g.sessions(), ["olo", "test"]);
+    assert_eq!(rig.g.users(), everyone);
+    rig.g.ask(&Request::Start { session: "olo".into() });
+    assert_eq!(rig.g.next(), Event::Error { reason: "nobody is logged in yet".into(), cause: None }, "a login of a device that had gone started");
+    let service = rig.attach();
     // A wrong password: the service hears it.
     rig.g.ask(&Request::Begin { user: user.clone() });
     assert!(matches!(rig.g.next(), Event::Prompt { by: Way::Password, kind: PromptKind::Secret, .. }));
@@ -510,6 +520,18 @@ fn the_login_screen_goes_only_to_the_enrolled_persons_device() {
     assert!(matches!(rig.g.next(), Event::Failed { by: Way::Password, wrong: Some(false), .. }));
     assert!(quiet(&service), "an account refused after the right password counted as a wrong password");
     rig.pam("pam_permit.so", "pam_permit.so");
+
+    // It has gone by the time its wrong password is told. (The daemon finds
+    // out as it writes.) Whoever is at the computer hears of no refusal.
+    rig.g.ask(&Request::Begin { user: user.clone() });
+    assert!(matches!(rig.g.next(), Event::Prompt { by: Way::Password, .. }));
+    service.shutdown(std::net::Shutdown::Read).unwrap();
+    rig.g.ask(&Request::Answer { text: Some("open sesame!".into()) });
+    assert_eq!(rig.g.next(), Event::Remote { device: None });
+    assert_eq!(rig.g.sessions(), ["olo", "test"]);
+    assert_eq!(rig.g.users(), everyone);
+    rig.g.sign_in(&user);
+    let service = rig.attach();
 
     // Signed in: Olo's session alone starts, held, and the service hears
     // so once it has started.
@@ -551,6 +573,23 @@ fn a_session_starting_is_never_stopped_for_a_device() {
     assert_eq!(rig.refused(), Refusal::Busy);
     rig.gate.write_all(b"\n").unwrap();
     assert_eq!(rig.held("olo"), "held=", "the session signed in to at the computer didn't start, or started held");
+    rig.end_session();
+
+    // Nor for one that goes: the session it signed in to starts, held.
+    for left in ["gated", "held-olo"] {
+        std::fs::remove_file(rig.dir.join(left)).unwrap();
+    }
+    let service = rig.attach();
+    rig.g.sign_in(&user);
+    rig.g.ask(&Request::Start { session: "olo".into() });
+    assert_eq!(rig.g.next(), Event::Started);
+    assert!(wait_for(&rig.dir.join("gated")), "the session's PAM didn't begin");
+    drop(service);
+    assert_eq!(rig.g.next(), Event::Remote { device: None });
+    rig.g.sessions();
+    rig.g.users();
+    rig.gate.write_all(b"\n").unwrap();
+    assert_eq!(rig.held("olo"), "held=1", "the session of a device that had gone didn't start, or started unlocked");
     rig.end_session();
 
     // A device signs in, and the session can't open: the device goes,
@@ -681,7 +720,8 @@ fn a_daemon_that_cant_start_the_login_screen_ends() {
     rig.g.ask(&Request::Start { session: "olo".into() });
     assert_eq!(rig.g.next(), Event::Started);
     rig.greeter_quits();
-    rig.held("olo");
+    // (The daemon has heard so: until then a device is told `Busy`.)
+    assert!(wait_for(&rig.dir.join("started")), "the session didn't start");
     gone();
     rig.enrol(&user);
     assert_eq!(rig.refused(), Refusal::SomeoneSignedIn);
@@ -712,8 +752,8 @@ fn a_session_started_by_an_older_olo_session_is_heard_to_start() {
     rig.end_session();
 }
 
-/// The PAM module of this package's `examples/pam_asks.rs`, which Cargo
-/// builds with these tests.
+/// The PAM module `tools/dev/pam_asks.rs`, which Cargo builds as an example
+/// with these tests.
 fn pam_asks() -> String {
     let module = Path::new(OLO_LOGIN).with_file_name("examples").join("libpam_asks.so");
     assert!(module.exists(), "{} isn't there: test the whole package (jato test -p olo-login)", module.display());
@@ -809,11 +849,82 @@ fn a_lockout_isnt_a_wrong_password() {
     }
 }
 
+/// A module that refuses what the person typed for all to see (their role)
+/// was taken for a wrong password: the login screen said so, and Remote
+/// Desktop counted it against the device. No password had been asked for.
+#[test]
+fn a_role_refused_isnt_a_wrong_password() {
+    let mut rig = Rig::new("role", true);
+    let user = rig.user.clone();
+    rig.enrol(&user);
+    let device = rig.attach();
+    write(&rig.dir.join("pam/olo-login"), &format!("auth required {} want=staff\naccount required pam_permit.so\n", pam_asks()));
+    rig.g.ask(&Request::Begin { user });
+    assert!(matches!(rig.g.next(), Event::Prompt { kind: PromptKind::Visible, .. }));
+    rig.g.ask(&Request::Answer { text: Some("guest".into()) });
+    assert!(matches!(rig.g.next(), Event::Failed { wrong: Some(false), .. }));
+    assert!(quiet(&device), "a role counted as a wrong password");
+}
+
+/// A login given up at its second factor, after the first was typed, was a
+/// wrong password for the device, though nobody had finished answering. Where
+/// the module is optional it let the person in. Nobody is asked what the
+/// modules after it ask.
+#[test]
+fn a_login_given_up_at_its_second_factor_is_neither_wrong_nor_in() {
+    let mut rig = Rig::new("given-up", true);
+    let user = rig.user.clone();
+    rig.enrol(&user);
+    let device = rig.attach();
+    for (module, next) in [("required", "pam_permit.so"), ("optional", "pam_permit.so"), ("required", &pam_asks())] {
+        write(&rig.dir.join("pam/olo-login"), &format!("auth {module} {} factors\nauth required {next}\naccount required pam_permit.so\n", pam_asks()));
+        rig.g.ask(&Request::Begin { user: user.clone() });
+        for answer in [Some(RIGHT.to_owned()), None] {
+            assert!(matches!(rig.g.next(), Event::Prompt { kind: PromptKind::Secret, .. }));
+            rig.g.ask(&Request::Answer { text: answer });
+        }
+        let came = rig.g.next();
+        assert!(matches!(came, Event::Failed { wrong: Some(false), .. }), "{module}, then {next}: {came:?}");
+        assert!(quiet(&device), "{module}, then {next}: it counted as a wrong password");
+    }
+}
+
+/// A password given to a login that began while the account was locked goes
+/// to another one, whose notices the person has read. What a module says
+/// went wrong is new, and was held back with them.
+#[test]
+fn an_error_is_heard_as_a_password_is_given_again() {
+    let mut rig = Rig::new("error-again", true);
+    let Some((user, service)) = lockout(&mut rig) else { return };
+    let rules = std::fs::read_to_string(&service).unwrap();
+    rig.g.ask(&Request::Begin { user });
+    assert!(!rig.g.notices().is_empty(), "the lockout isn't said");
+    // (pam_nologin says its file as an error: here before the password is
+    // asked for, and after it was given.)
+    let says = |name: &str, text: &str| {
+        let file = rig.dir.join(name);
+        write(&file, text);
+        format!("auth optional pam_nologin.so file={}\n", file.display())
+    };
+    let (before, after) = (says("before", "Badge reader offline."), says("after", "Call the help desk."));
+    let last = "auth required pam_permit.so\n";
+    write(&service, &rules.replacen('\n', &format!("\n{before}"), 1).replacen(last, &format!("{after}{last}"), 1));
+    rig.g.ask(&Request::Answer { text: Some(RIGHT.into()) });
+    for error in ["Badge reader offline.", "Call the help desk."] {
+        assert_eq!(rig.g.next(), Event::Prompt { by: Way::Password, kind: PromptKind::Error, text: error.into() });
+    }
+    match rig.g.next() {
+        Event::Failed { reason, wrong: Some(false), .. } => assert!(!reason.contains("offline"), "{reason}"),
+        other => panic!("not refused for the lockout: {other:?}"),
+    }
+}
+
 /// PAM translates its words only in a program that has set its locale, and
 /// olo-login hadn't: a German reader was told in English why they can't sign
 /// in. A lockout is known for one in that language too, and the greeter is
 /// asked for the password in words it knows. Where the locale isn't
-/// installed PAM speaks English.
+/// installed PAM speaks English. A banner that follows the lockout is no
+/// part of the reason.
 #[test]
 fn pam_speaks_the_computers_language() {
     // SAFETY: a terminated name, and a locale that nothing uses.
@@ -832,12 +943,17 @@ fn pam_speaks_the_computers_language() {
         // (pam_debug says first what it was told to do.)
         assert!(matches!(rig.g.next(), Event::Prompt { kind: PromptKind::Info, .. }));
         assert_eq!(rig.g.next(), Event::Failed { by: Way::Password, reason: expired.into(), wrong: Some(false) });
-        let Some((user, _)) = lockout(&mut rig) else { return };
+        let Some((user, service)) = lockout(&mut rig) else { return };
+        let banner = rig.dir.join("banner.sh");
+        write(&banner, "#!/bin/sh\necho 'Welcome to Example Corp.'\n");
+        std::fs::set_permissions(&banner, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let rules = std::fs::read_to_string(&service).unwrap();
+        write(&service, &rules.replacen('\n', &format!("\nauth optional pam_exec.so stdout quiet {}\n", banner.display()), 1));
         rig.g.ask(&Request::Begin { user });
         rig.g.notices();
         rig.g.ask(&Request::Answer { text: Some(RIGHT.into()) });
         match rig.g.next() {
-            Event::Failed { reason, wrong: Some(false), .. } => assert!(reason.contains(locked), "{reason}"),
+            Event::Failed { reason, wrong: Some(false), .. } => assert!(reason.contains(locked) && reason.ends_with(')'), "{reason}"),
             other => panic!("not refused for the lockout: {other:?}"),
         }
     }

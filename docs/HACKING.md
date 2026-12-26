@@ -2710,8 +2710,8 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   (`layout_line`) doesn't order them.
   Text with no room keeps its start and its last two rows, with “…”
   between. An agent reads the whole text as one label. `olo_kit::NOTE_ROW`
-  is a row's height, for a panel with two notes (the login screen's
-  refusal and PAM's question).
+  is a row's height, for a panel with two notes (a refusal, or what PAM
+  said, and PAM's question).
 * Remote Desktop's line under the lock and login screens' panel:
   `olo_kit::remote_line(text)`, `REMOTE_LINE_GAP` below the panel, its
   monitor `olo_kit::monitor_mark` (Preferences' panel of a device
@@ -5264,12 +5264,12 @@ it.
   `alert::Cancel` (Escape) and `alert::Default` (Return); a text field
   emits `TextFieldEvent::Entered` for Return first.
   `TextField::password(true)` shows bullets and keeps no copies (no
-  undo, no copy); `clear_secret` zeroes it; `set_enabled(false)` dims
-  it and takes no typing. A field with a Show button also needs
-  `TextField::secret(true)`. Without it, agents read the text as soon as
-  `set_password(false)` shows it. With it they read `agent::MASKED`,
-  shown or not, and the text gets no tip and stays out of the caches of
-  laid-out text.
+  undo, no copy); `clear_secret` zeroes it and drops a paste still on its
+  way; `set_enabled(false)` dims it and takes no typing. A field with a
+  Show button also needs `TextField::secret(true)`. Without it, agents
+  read the text as soon as `set_password(false)` shows it. With it they
+  read `agent::MASKED`, shown or not, and the text gets no tip and stays
+  out of the caches of laid-out text.
   The review reports the name and widths of a single-line field whose
   value shortens while idle. Use `TextField::may_shorten()` where a
   long title or path can show an ellipsis.
@@ -9273,7 +9273,8 @@ with `--revert-plymouth`.
   until the person types or chooses someone else, though the next login
   begins by itself meanwhile. What that one says before it asks for a
   password shows only under “Incorrect password”: the wrong password may
-  have locked the account.
+  have locked the account. Where it says that the account is locked, only
+  the lockout's words show there, without a banner before or after them.
   The field is for whatever PAM asks. PAM's own question for the password
   is never shown, since the field says “Password” (nor is a question
   without words). Any other (“Verification code:”) shows at once in the
@@ -9283,6 +9284,44 @@ with `--revert-plymouth`.
   asked for that (`PAM_PROMPT_ECHO_ON`). It is emptied each time it is for
   another answer, so a password is never there to read. Where the panel
   has no room for both texts, the question is cut last.
+  When PAM refuses a login in which the person answered such a question,
+  PAM doesn't say which answer was wrong. The panel says “Can’t sign in”
+  with the module's error or PAM's reason, and shakes. A question that
+  names the password (“LDAP Password:”, `auth::names_password`) is the
+  password's all the same. A login given up at a question lets nobody in
+  and isn't a wrong password, whatever PAM's modules make of it, and
+  nobody is asked what the modules after it ask (the worker's
+  `gave_up`).
+  Once a login has had an answer, Escape begins it again at once, and so
+  do two minutes without a key while PAM waits for the next one
+  (`olo_system::unanswered`, on a clock that counts the time asleep). A
+  key or an answer that comes after the two minutes, but before the timer
+  has said that they are over, begins it again too, and the answer isn't
+  sent. Where the system has no descriptor or thread left for the timer,
+  or refuses to set it, the program's looper times the wait, by a clock
+  that stops while the computer sleeps. A login that has had no answer
+  waits for as long as it takes: where its first question is for a code,
+  beginning again would send another code.
+  While a password is checked the field takes the next one, and keeps a
+  Return pressed then. After “Incorrect password” with nothing else said
+  since the last one was sent, that password is sent to the next login,
+  if nothing has changed in the field since that Return
+  (`TextField::written`, which counts what an input method composes too).
+  After any other refusal the text stays and the Return doesn't, so the
+  person reads the refusal first. A Return held down since the last answer
+  is never taken for the next one. At a question, a fresh Return in an
+  empty field is, because a second factor may be optional. What was
+  typed goes when they get in, when PAM asks a question, and when
+  another person is chosen or a device connects or leaves. An answer
+  entered just before a device does isn't taken (`Shown::turn`), and the
+  login screen's field then takes nothing until the next login asks. Nor
+  is one taken from a window that has lost the panel since, even where it
+  has the panel again. (The lock screen gives a window a new number each
+  time it gets the panel, `Shown::panel`. Every window has the panel
+  until app_server has listed the displays, and the one that keeps it
+  then keeps its number.) The field takes nothing while the answer to a
+  question is checked, since it may show its text and the next thing
+  typed could be a password.
   A login that PAM ends before it asks for
   anything, with a refusal or with no session to start, is begun again
   after 1 s, doubling to 30 s; choosing a person begins at once.
@@ -9319,7 +9358,8 @@ with `--revert-plymouth`.
   installed PAM speaks English. The worker gives the greeter PAM's own
   question for the password in English (“Password:”), by which every
   build of the greeter knows it (`olo_system::auth::asks_password`). The
-  lock screen doesn't set its locale yet, so PAM speaks English there.
+  lock screen sets the same two from the session's environment
+  (`auth::speak_the_computers_language`), before it starts a thread.
 * **Remote Desktop before sign-in** (#152; the service's side is in
   "Remote Desktop's service"). Olo Doctor enrols the person who allows
   it, with an administrator's password (`olo-doctor
@@ -9357,14 +9397,17 @@ with `--revert-plymouth`.
   keeps it across a re-exec, then app_server). The service never
   connects to the login screen itself. Any login under way stops as a
   device attaches, so a password typed at the computer a moment before
-  can't carry the device into that session; a login whose session is
-  already starting is never stopped. While a device is attached, the
-  greeter is told (`Event::Remote`) and shows a line under its panel,
-  “Connected from sam-macbook over Tailscale” (or the address alone),
-  the user list holds the enrolled person alone, and the session list
-  Olo's alone (`sessions::OLO`), with no chooser shown; both lists come
-  back whole when the device goes, and a remote sign-in leaves the
-  session the greeter remembers as it was. `olo-login` refuses to begin
+  can't carry the device into that session. Any login stops as the
+  device leaves too: one it had signed in to could start its session at
+  the computer without `OLO_REMOTE_HELD`, open to whoever was there. A
+  login whose session is already starting is never stopped. While a
+  device is attached, the greeter is told (`Event::Remote`) and shows a
+  line under its panel, “Connected from sam-macbook over Tailscale” (or
+  the address alone), the user list holds the enrolled person alone, and
+  the session list Olo's alone (`sessions::OLO`), with no chooser shown;
+  both lists come back whole when the device goes, and a remote sign-in
+  leaves the session the greeter remembers as it was. `olo-login`
+  refuses to begin
   a login for anyone else, or any other session, whatever the greeter
   shows. It tells the service of each wrong password (`wrong_password`;
   only when PAM's authentication itself refused it, never an account
@@ -19584,6 +19627,11 @@ binaries, no linux-enable-ir-emitter.
   removes the directory if empty and leaves a linked directory alone.
   Set Up… takes the password and five looks, each a little turned.
   Set Up Again replaces the looks and Forget… deletes them.
+  Where PAM doesn't take the password, `Enroll` and `Forget` answer with
+  a word and the module's text on the lines under it (`face::refusal`:
+  `wrong-password`, `refused`, `asks`, or `error: …`), which Preferences
+  reads back with `face::refused`. An older Preferences knows only
+  `wrong-password` alone, and shows the rest as it is.
 * **Testing**, without root, a camera or anyone's face: a private bus
   (busd), a debug `olo-faced serve --bus A --root DIR --models DIR
   --camera-dir FRAMES` (pictures for frames: only on its command line,
@@ -32033,10 +32081,11 @@ keyring dismisses the request instead of hanging. The shared secret is
 padded to the prime's length before HKDF, as gcr's and libsecret's
 `egg_dh_gen_secret` write it (unpadded, one exchange in 256, whose
 secret starts with a zero byte, derived another key and a right password
-read as wrong). `keyring_prompt::ask_password(props, wrong, check)` is
+read as wrong). `keyring_prompt::ask_password(props, check)` is
 the other side, for a program of Olo's own that keeps secrets
 (olo-secrets): it asks through the same prompter, as gnome-keyring does,
-again with `wrong` as the warning till `check` says yes; blocking. Each
+again till `check` says yes, with the reason `check` gave as the warning;
+blocking. The window wraps a long warning and grows for it. Each
 prompt has a connection of its own. The person's answer has no time limit,
 nor has `BeginPrompting` until someone has the prompter's name, as the bus
 holds it while the agent starts. What a running prompter answers by itself
@@ -38423,12 +38472,39 @@ libpam, on a thread) while listening for Touch ID with
 (`olo_system::face`). A security key doesn't unlock it (see "Security
 keys": a key left plugged in mustn't open a computer someone found).
 
+PAM begins when the person presses Return. What it asks besides the
+password (“Verification code:”, “Which role?”) the person is asked in the
+same field: `auth::check_asking` calls the `auth::Person` it is given on
+PAM's thread, which sends the question to the app's looper and waits on a
+channel for the answer. The question and what PAM says show as they do on the login
+screen (`olo-greeter`, above). Typing during the check, Escape and the
+two minutes work as they do there too. Three things differ:
+
+- What was typed answers PAM's first hidden question whatever its words,
+  since many modules ask for the password in words of their own. When PAM
+  refuses it and the question doesn't name the password (“Verification
+  code:”), the field asks that question under the refusal, and the
+  answer begins the next login (`Refusal::first`). A question that names
+  the password stays the password's, so that unlocking the screen still
+  gives Passwords its key.
+- A finger or a face still unlocks while a question waits. “Fingerprint
+  not recognised” shows over the question if it came after it.
+- Each login has a number, and what a login that was given up comes to
+  isn't heard, a right password included. A login is given up on Escape,
+  after the two minutes, and when a device connects, leaves or takes
+  another's place. Each question has a number too (`Shown::turn`), so a
+  Return pressed for one doesn't answer the next.
+
 When PAM refuses a check, `olo_system::auth` keeps only messages from
 the stage that refused it. An explicit error takes precedence. Otherwise
 the lock screen says “Incorrect password” for a wrong password, which
 alone shakes the panel, with any notices given before the password under
 it. It says “Can’t unlock” for any other refusal, with pam_faillock's
 notices under it where the account is locked, and else PAM's own reason.
+A refusal after the person answered a question says “Can’t unlock” too,
+and shakes the panel, and so does the refusal of a password that went to
+a question for something else. Both count as a wrong password for the
+device it was typed on.
 A banner shown first (“Touch your device”) is never given as the reason.
 The note keeps the beginning and end of long messages
 (`olo_kit::PanelNote`) so the field
@@ -38436,6 +38512,16 @@ stays put and the retry time stays visible. The first password prompt
 ends notice collection, even if the account check follows. A successful
 check discards all messages. For Approve Without Asking, Deskbar
 translates the refusal line from app_server and leaves PAM's text alone.
+
+Passwords, Preferences ▸ Security, Approve Without Asking and the
+secrets' prompt have a field for the password alone. Where PAM asks for
+anything more, or refuses the password at a question for something else,
+`auth::check_password` answers `AuthError::Asks`, and they say “Your
+password can’t be checked here, because this computer also asks
+“Verification code”.” app_server and olo-secrets send that sentence in
+English. Deskbar and the polkit agent, whose windows show it, take the
+question out of it with `auth::also_asked` and say it in the person's
+language.
 
 Debug builds take `OLO_PAM_CONFDIR` +
 `OLO_PAM_SERVICE` (passed through by tsession), so tests use a private
@@ -38448,6 +38534,18 @@ printf 'auth required pam_exec.so expose_authtok quiet /path/check.sh\naccount r
 OLO_PAM_CONFDIR=$dir OLO_PAM_SERVICE=exec tools/dev/tsession start lk --light
 tools/dev/tsession ipc lk '{"type":"lock"}'; tools/dev/tsession type lk secret; tools/dev/tsession key lk 28
 ```
+
+For a stack that asks more, add `tools/dev/pam_asks.rs`, a PAM module
+Cargo builds as an example with the tests of olo-system, olo-login and
+olo-lock (`target/debug/examples/libpam_asks_lock.so`). Its options say
+what it asks: `hidden` for a code that isn't shown, `asks=WORDS` for a
+question in other words (in brackets where they have spaces:
+`[asks=Token value:]`), `factors` for a password and a code in one call,
+as pam_sss asks, and `want=ANSWER` to refuse any other answer. pam_exec
+returns a system error when its script fails, which isn't a wrong
+password. Give it `auth [success=1 default=ignore]`, put `auth requisite
+pam_deny.so` under it, and end the stack with a module that lets people
+in (this one, or `pam_permit.so`).
 
 ## Olo Rescue (app_server rescue.rs, apps/rescue, `olo_protocol::rescue`)
 

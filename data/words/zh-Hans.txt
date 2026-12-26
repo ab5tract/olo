@@ -22279,6 +22279,9 @@ Your palm over the left edge
 Your palm over the right edge
 将手掌放在右侧边缘
 
+Your password can’t be checked here, because this computer also asks “{}”.
+无法在此处验证您的密码，因为这台电脑还会询问“{}”。
+
 Your password couldn’t be checked ({}).
 无法验证您的密码（{}）。
 

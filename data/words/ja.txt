@@ -22279,6 +22279,9 @@ Your palm over the left edge
 Your palm over the right edge
 右端に手のひらを置く
 
+Your password can’t be checked here, because this computer also asks “{}”.
+このコンピューターは「{}」も尋ねるため、ここではパスワードを確認できません。
+
 Your password couldn’t be checked ({}).
 パスワードを確認できませんでした（{}）。
 

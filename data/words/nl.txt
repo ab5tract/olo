@@ -22379,6 +22379,9 @@ Uw handpalm over de linkerrand
 Your palm over the right edge
 Uw handpalm over de rechterrand
 
+Your password can’t be checked here, because this computer also asks “{}”.
+Uw wachtwoord kan hier niet worden gecontroleerd, omdat deze computer ook om ‘{}’ vraagt.
+
 Your password couldn’t be checked ({}).
 Uw wachtwoord controleren is mislukt ({}).
 

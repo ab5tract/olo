@@ -22379,6 +22379,9 @@ Your palm over the left edge
 Your palm over the right edge
 हथेली दाएँ किनारे पर
 
+Your password can’t be checked here, because this computer also asks “{}”.
+आपका पासवर्ड यहाँ जाँचा नहीं जा सकता, क्योंकि यह कंप्यूटर “{}” भी पूछता है।
+
 Your password couldn’t be checked ({}).
 आपका पासवर्ड जाँच नहीं सके ({})।
 

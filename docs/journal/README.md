@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### The lock screen asks for a code too
+
+*11:52* — On a computer whose login also asks for a verification code, the lock screen took the password alone and couldn’t be unlocked. It now asks each question in the same field, with the question under it. Escape goes back to the password. The lock and login screens also keep a password typed while the last one is checked.
+
+![The lock screen asks for a code too](2026-12-26/115252-the-lock-screen-asks-for-a-code-too.png)
+
 ### Olo Rescue: End keeps to the process you chose
 
 *11:31* — Above, before: the chosen process had quit by itself, the row below it was chosen in its place, and End would have ended that one. Now nothing is chosen once a process has quit, and End and Force End are dimmed. If it quits as End is clicked, Rescue says that it has already quit.

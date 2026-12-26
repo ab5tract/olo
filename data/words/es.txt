@@ -22379,6 +22379,9 @@ Tu palma sobre el borde izquierdo
 Your palm over the right edge
 Tu palma sobre el borde derecho
 
+Your password can’t be checked here, because this computer also asks “{}”.
+No se puede comprobar tu contraseña aquí, porque este ordenador también pide «{}».
+
 Your password couldn’t be checked ({}).
 No se pudo comprobar tu contraseña ({}).
 

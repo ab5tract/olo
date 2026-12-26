@@ -22379,6 +22379,9 @@ Votre paume sur le bord gauche
 Your palm over the right edge
 Votre paume sur le bord droit
 
+Your password can’t be checked here, because this computer also asks “{}”.
+Votre mot de passe ne peut pas être vérifié ici, car cet ordinateur demande aussi « {} ».
+
 Your password couldn’t be checked ({}).
 Votre mot de passe n’a pas pu être vérifié ({}).
 

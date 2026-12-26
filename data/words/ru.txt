@@ -22579,6 +22579,9 @@ Your palm over the left edge
 Your palm over the right edge
 Ладонь над правым краем
 
+Your password can’t be checked here, because this computer also asks “{}”.
+Здесь нельзя проверить пароль, потому что компьютер запрашивает ещё и «{}».
+
 Your password couldn’t be checked ({}).
 Не удалось проверить пароль ({}).
 

@@ -21,6 +21,7 @@ use olo_kit::{
     Child, ClickEvent, Cx, IntoElement as _, ParentElement as _, SharedString, Styled as _, WindowCx, div, metrics as m, px,
     widgets::{Button, StatusBar, StringView, TextControl, TextField, TextFieldEvent},
 };
+use olo_system::auth::AuthError;
 use zeroize::Zeroizing;
 
 use crate::{Msg, PanelView, form::Ui, integrations::buttons, panel};
@@ -175,6 +176,15 @@ fn about(i: &olo_fido::Info) -> Result<String, String> {
     Ok(parts.join(", "))
 }
 
+/// Why PAM didn't take the password, for the person.
+pub fn refused(e: AuthError) -> String {
+    match e {
+        AuthError::Denied(_) | AuthError::Told(..) => e.shown(olo_kit::words::tr("That password isn’t right.")),
+        AuthError::Asks(question) => olo_kit::tr!("Your password can’t be checked here, because this computer also asks “{}”.", question),
+        AuthError::Unavailable(e) => olo_kit::tr!("Your password couldn’t be checked ({}).", e),
+    }
+}
+
 /// Set `device` up: the password checked, then (its PIN given, if it has
 /// one) two touches.
 fn set_up(sh: &Arc<Mutex<Shared>>, proxy: &olo_kit::Proxy, me: &str, device: &Device, password: &str, pin: Option<&str>) {
@@ -193,11 +203,7 @@ fn set_up(sh: &Arc<Mutex<Shared>>, proxy: &olo_kit::Proxy, me: &str, device: &De
     if let Err(e) = checked {
         let mut s = sh.lock().unwrap();
         s.doing = None;
-        s.error = Some(match e {
-            olo_system::auth::AuthError::Denied(_) => olo_kit::words::tr("That password isn’t right.").into(),
-            told @ olo_system::auth::AuthError::Told(..) => told.shown(olo_kit::words::tr("That password isn’t right.")),
-            e => olo_kit::tr!("Your password couldn’t be checked ({}).", e),
-        });
+        s.error = Some(refused(e));
         return;
     }
     tracing::info!(key = %device.name, "setting a security key up: the password checked, waiting for its touches");

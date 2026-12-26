@@ -10608,3 +10608,23 @@ menu is `active` before it is drawn. Move the pointer over its item until
 the item is `selected`, then click. Leave the pointer somewhere else before
 a window opens. A push button that comes up under a pointer at rest takes
 no click for half a second (`InteractiveElement::guards_clicks`).
+
+## A PAM module built as an example (2026-12-26)
+
+`tools/dev/pam_asks.rs` is a `cdylib` example of three packages, and Cargo
+builds it with a package's tests. Run them as `jato test -p PKG -- FILTER`.
+With `--examples` Cargo builds the example as a test program under the same
+name. PAM can't load that, and refuses each login that needs the module.
+
+## Pictures of the lock screen with a made-up account (2026-12-26)
+
+The lock screen shows the account that runs it, which on a shared host is
+the host's own. A small library in `LD_PRELOAD` that answers `getpwuid_r`
+and `getpwnam_r` with another name and full name (and `getpwuid` and
+`getpwnam`, which olo-faced uses) gives every program of a test desktop
+the same made-up person. Set it for `tsession start`, not only for `run`:
+app_server starts olo-lock.
+
+`REMOTE-1` in a test desktop needs a stand-in for Remote Desktop's service
+that is app_server's parent and the program named in
+`OLO_REMOTE_DESKTOP_TEST_PEER`, so the script starts app_server itself.

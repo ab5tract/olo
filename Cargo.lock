@@ -9286,6 +9286,7 @@ dependencies = [
 name = "olo-lock"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "olo-crash",
  "olo-kit",
  "olo-login-key",

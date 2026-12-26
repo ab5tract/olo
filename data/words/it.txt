@@ -22379,6 +22379,9 @@ Appoggia il palmo sul bordo sinistro
 Your palm over the right edge
 Appoggia il palmo sul bordo destro
 
+Your password can’t be checked here, because this computer also asks “{}”.
+La password non può essere verificata qui, perché questo computer chiede anche “{}”.
+
 Your password couldn’t be checked ({}).
 Impossibile verificare la password ({}).
 

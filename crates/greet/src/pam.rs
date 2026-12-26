@@ -8,8 +8,10 @@
 //! [`Pam::open_session`] to its drop, which closes what was opened.
 
 use std::{
+    cell::Cell,
     ffi::{CStr, CString, c_char, c_int, c_void},
     path::Path,
+    rc::Rc,
 };
 
 use crate::PromptKind;
@@ -117,6 +119,8 @@ impl Lib {
 /// The conversation's state, PAM's `appdata_ptr`.
 struct Talk {
     converse: Converse,
+    /// A hidden question was answered (the password's, or a code's).
+    hidden_answered: Rc<Cell<bool>>,
 }
 
 /// PAM frees the responses with free(), so they come from malloc.
@@ -133,10 +137,14 @@ unsafe extern "C" fn conversation(n: c_int, msgs: *mut *const PamMessage, resp: 
             return PAM_BUF_ERR;
         }
         for i in 0..n as usize {
-            // (Linux-PAM: an array of pointers to messages.)
-            let m = *msgs.add(i);
-            let text = if (*m).msg.is_null() { String::new() } else { CStr::from_ptr((*m).msg).to_string_lossy().into_owned() };
-            let kind = match (*m).msg_style {
+            // (Linux-PAM: an array of pointers to messages. A module may have
+            // left one out.)
+            let Some(m) = (*msgs.add(i)).as_ref() else {
+                free_responses(out, i);
+                return PAM_CONV_ERR;
+            };
+            let text = if m.msg.is_null() { String::new() } else { CStr::from_ptr(m.msg).to_string_lossy().into_owned() };
+            let kind = match m.msg_style {
                 PAM_PROMPT_ECHO_OFF => PromptKind::Secret,
                 PAM_PROMPT_ECHO_ON => PromptKind::Visible,
                 PAM_ERROR_MSG => PromptKind::Error,
@@ -149,7 +157,15 @@ unsafe extern "C" fn conversation(n: c_int, msgs: *mut *const PamMessage, resp: 
                         free_responses(out, i);
                         return PAM_CONV_ERR;
                     };
-                    (*out.add(i)).resp = libc::strdup(c.as_ptr());
+                    let given = libc::strdup(c.as_ptr());
+                    if given.is_null() {
+                        free_responses(out, i);
+                        return PAM_BUF_ERR;
+                    }
+                    (*out.add(i)).resp = given;
+                    if kind == PromptKind::Secret {
+                        talk.hidden_answered.set(true);
+                    }
                 }
                 Answer::Said(None) => {}
                 Answer::GiveUp => {
@@ -190,6 +206,7 @@ pub struct Pam {
     credentials: bool,
     session: bool,
     last: c_int,
+    hidden_answered: Rc<Cell<bool>>,
     /// The last authentication refused the answers ([`Pam::wrong_answer`]).
     wrong: bool,
 }
@@ -202,7 +219,8 @@ impl Pam {
         let lib = Lib::load()?;
         let bad = |_| "a name with a NUL in it".to_string();
         let (c_service, c_user) = (CString::new(service).map_err(bad)?, CString::new(user).map_err(bad)?);
-        let mut talk = Box::new(Talk { converse });
+        let hidden_answered = Rc::<Cell<bool>>::default();
+        let mut talk = Box::new(Talk { converse, hidden_answered: hidden_answered.clone() });
         let conv = Box::new(PamConv { conv: conversation, appdata_ptr: (&mut *talk as *mut Talk).cast() });
         let mut handle: *mut c_void = std::ptr::null_mut();
         // SAFETY: the strings live through the call (PAM copies them); the
@@ -220,7 +238,7 @@ impl Pam {
         if r != PAM_SUCCESS || handle.is_null() {
             return Err(format!("PAM couldn't start {service} ({r})"));
         }
-        Ok(Pam { lib, handle, _talk: talk, _conv: conv, credentials: false, session: false, last: PAM_SUCCESS, wrong: false })
+        Ok(Pam { lib, handle, _talk: talk, _conv: conv, credentials: false, session: false, last: PAM_SUCCESS, hidden_answered, wrong: false })
     }
 
     fn check(&mut self, r: c_int) -> Result<(), String> {
@@ -236,9 +254,10 @@ impl Pam {
     /// Ask whoever is logging in (the conversation), and whether their
     /// account may log in now.
     pub fn authenticate(&mut self) -> Result<(), String> {
+        self.hidden_answered.set(false);
         // SAFETY: our handle.
         let r = unsafe { (self.lib.authenticate)(self.handle, 0) };
-        self.wrong = matches!(r, PAM_AUTH_ERR | PAM_MAXTRIES);
+        self.wrong = matches!(r, PAM_AUTH_ERR | PAM_MAXTRIES) && self.hidden_answered.get();
         self.check(r)?;
         // (The account's check says PAM_AUTH_ERR too, pam_deny's for one,
         // about an account and not the answers: never a wrong answer.)
@@ -251,7 +270,9 @@ impl Pam {
     /// themselves (`PAM_AUTH_ERR` or `PAM_MAXTRIES` from the
     /// authentication: a wrong password), rather than on the account
     /// after a right one (expired, locked, out of hours, a new password
-    /// needed) or on PAM.
+    /// needed) or on PAM. A login that got no hidden answer had no password
+    /// to find wrong: a module can refuse what was typed for all to see (a
+    /// role), or refuse before it asks.
     pub fn wrong_answer(&self) -> bool {
         self.wrong
     }
