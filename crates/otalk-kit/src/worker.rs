@@ -316,12 +316,9 @@ impl Request {
             denied = Denied::check(self.options.access.as_deref(), &vm.revision);
         }
         if let Some(denial) = &denied {
-            // Before the first grant the draft is unopened. A declined
-            // request must leave it intact for a later launch.
-            if self.first_open || !denial.confirmed() {
-                forget_file(self.options.inspection_path(self.id));
-            } else {
-                self.options.forget(self.id);
+            // A failed vote can still leave the old app running.
+            if candidate.is_none() {
+                self.options.forget_denied(self.id, self.first_open, denial);
             }
             // Destroy the child process on its worker. A staged candidate
             // keeps the current window alive until the broker decides.
@@ -504,6 +501,14 @@ fn forget_file(path: Option<PathBuf>) {
 }
 
 impl Options {
+    pub(crate) fn after_disconnect(self: &Arc<Self>, id: u64) -> impl FnOnce() + Send + 'static {
+        // The disconnect already removed the control list. Invalidate
+        // the old draft now, even if the cleanup runs after a new grant.
+        self.protection.after_disconnect(id);
+        let options = self.clone();
+        move || drop(options.draft_writer(id))
+    }
+
     pub(crate) fn app(&self) -> &str {
         self.authoring.as_ref().map_or(&self.app_id, |(_, id)| id)
     }
@@ -528,9 +533,65 @@ impl Options {
         self.drafts.as_ref().filter(|_| !self.private).map(|dir| dir.join(format!("window-{id}.json")))
     }
 
-    pub(crate) fn forget(&self, id: u64) {
-        forget_file(self.draft_path(id));
+    // The first writer after revocation removes the previous draft.
+    // A later cleanup must leave any new save in place.
+    pub(crate) fn draft_writer(&self, id: u64) -> std::sync::MutexGuard<'_, ()> {
+        let guard = self.protection.writing();
+        if self.protection.take_removal(id) {
+            forget_file(self.draft_path(id));
+        }
+        guard
+    }
+
+    pub(crate) fn forget_denied(&self, id: u64, first_open: bool, denial: &Denied) {
+        let erase = self.invalidate_denied(id, first_open, denial);
+        self.clear_files(id, erase);
+    }
+
+    // An initial refusal or a disconnect leaves the previous draft intact.
+    // On a confirmed revocation invalidate pending saves before queuing I/O.
+    pub(crate) fn invalidate_denied(&self, id: u64, first_open: bool, denial: &Denied) -> bool {
+        let erase = !first_open && denial.confirmed();
+        if erase {
+            self.protection.revoke(id);
+        }
+        erase
+    }
+
+    pub(crate) fn clear_files(&self, id: u64, erase_draft: bool) {
+        let _guard = self.protection.writing();
+        self.remove_files(id, erase_draft);
+    }
+
+    /// A late denial of a stale snapshot cannot revoke a newer grant or
+    /// delete the draft that a newly authorized window just saved.
+    pub(crate) fn forget_if_current(&self, id: u64, epoch: u64) {
+        let _guard = self.protection.writing();
+        if self.protection.revoke_if_current(id, epoch) {
+            self.remove_files(id, true);
+        }
+    }
+
+    fn remove_files(&self, id: u64, erase_draft: bool) {
+        if erase_draft {
+            forget_file(self.draft_path(id));
+        }
         forget_file(self.inspection_path(id));
+    }
+
+    /// Clear both public files before the first protected view. Sync the
+    /// containing directories so a restart cannot bring either file back.
+    pub(crate) fn protect(&self, id: u64) -> std::io::Result<()> {
+        let _guard = self.protection.writing();
+        let remove = |path: Option<PathBuf>| -> std::io::Result<()> {
+            let Some(path) = path else { return Ok(()) };
+            match std::fs::remove_file(&path) {
+                Ok(()) => std::fs::File::open(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?.sync_all(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        };
+        remove(self.draft_path(id)).and(remove(self.inspection_path(id)))
     }
 
     fn read_draft(&self, id: u64) -> Result<Option<Snapshot>> {

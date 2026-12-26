@@ -574,6 +574,9 @@ fn access_review_rechecks_the_requested_operation_and_preserves_input() {
     assert_eq!(read(window, "Count"), "1");
     assert!(inspect.exists());
     assert_eq!(denied.load(Ordering::SeqCst), 0);
+    let restored = on(window, |w, cx| w.save_state(cx)).unwrap();
+    assert_eq!(hub.options.handoff(vec![saved.clone()]).as_deref(), Some("[]"));
+    assert_eq!(serde_json::from_str::<Vec<String>>(&hub.options.handoff(vec![restored.clone()]).unwrap()).unwrap(), [restored]);
     on(window, |w, cx| w.message(Message::Offline(w.generation), cx));
     lint::until_drawn(window, "the disconnected service", |w, _| w.access.shown());
     assert!(!inspect.exists());
@@ -877,6 +880,42 @@ fn a_staged_access_denial_disposes_the_prior_view_on_commit() {
     wait(&window);
     assert!(on(&window, |w, cx| w.access.shown() && w.worker.is_none() && w.picture.is_none() && w.save_state(cx).is_none()));
     window.close();
+}
+
+#[test]
+fn a_staged_access_denial_preserves_public_files_until_the_decision() {
+    use std::sync::atomic::AtomicBool;
+    let _lint = Lint::new();
+    for accept in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let draft = root.path().join("drafts/window-1.json");
+        let inspect = root.path().join("inspect/window-1.json");
+        let denied = Arc::new(AtomicBool::new(false));
+        let missing = denied.clone();
+        let desktop = Desktop::new("olo.otalk-access", "Counter", || counter(1))
+            .drafts(draft.parent().unwrap())
+            .inspection(inspect.parent().unwrap())
+            .revisions(root.path().join("revision"), || counter(5))
+            .access_check(move || Ok(missing.load(Ordering::SeqCst).then(|| AccessRequest { operation: "read".into(), reason: "Read access expired.".into() })));
+        let mut host = Participant::pause(desktop, 1);
+        let w = host.hub.windows[&1].clone();
+        let saved = on(&w, |w, cx| w.save_state(cx)).unwrap();
+        olo_kit::store::write_private(&draft, saved.as_bytes()).unwrap();
+        denied.store(true, Ordering::SeqCst);
+        host.stage().unwrap();
+        assert!(draft.exists() && inspect.exists(), "The candidate deleted the running window's files before the vote.");
+        denied.store(accept, Ordering::SeqCst);
+        host.release(if accept { Ok(()) } else { Err("The other window refused.".into()) });
+        lint::until_drawn(&w, "the access decision", |w, _| w.revision.is_none() && w.running.is_none() && w.queue.is_empty());
+        assert_eq!(on(&w, |w, _| w.access.shown()), accept);
+        if accept {
+            assert!(!draft.exists() && !inspect.exists());
+        } else {
+            assert_eq!(std::fs::read_to_string(draft).unwrap(), saved);
+            assert!(inspect.exists());
+        }
+        w.close();
+    }
 }
 
 #[test]
@@ -1649,6 +1688,8 @@ fn hidden_secret_fields_keep_the_window_out_of_snapshots_and_updates() {
     assert!(inspect.exists());
     press(&w, "otalk:enter");
     wait(&w);
+    assert!(!draft.exists(), "The old draft survived until the secret field opened.");
+    assert!(!inspect.exists(), "The old controls survived until the secret field opened.");
     assert!(on(&w, |w, cx| w.save_state(cx)).is_none());
     on(&w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("secret-marker".into())));
     lint::until_drawn(&w, "the secret field closing", |w, _| w.picture.as_ref().is_some_and(|p| p.view.walk().any(|n| n.key == "enter")));
@@ -1674,6 +1715,134 @@ fn hidden_secret_fields_keep_the_window_out_of_snapshots_and_updates() {
     wait(&w);
     assert!(on(&w, |w, cx| w.picture.is_some() && w.worker.is_some() && w.save_state(cx).is_none()));
     w.close();
+}
+
+#[test]
+fn an_accepted_candidate_secret_view_removes_the_previous_files() {
+    let _lint = Lint::new();
+    let root = tempfile::tempdir().unwrap();
+    let draft = root.path().join("drafts/window-1.json");
+    let inspect = root.path().join("inspect/window-1.json");
+    let desktop = Desktop::new("olo.otalk-secret", "Protected", || counter(1)).drafts(draft.parent().unwrap()).inspection(inspect.parent().unwrap()).revisions(root.path().join("active"), || {
+        let app = r#"app Counter { view { Field("",id:"new",name:"Password",secret:true) } }"#;
+        let program = compile(Inputs { app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+        Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+    });
+    let mut host = Participant::pause(desktop, 1);
+    let w = host.hub.windows[&1].clone();
+    let original = on(&w, |w, cx| w.save_state(cx)).unwrap();
+    olo_kit::store::write_private(&draft, original.as_bytes()).unwrap();
+    host.stage().unwrap();
+    assert!(inspect.exists() && draft.exists());
+    host.release(Ok(()));
+    wait(&w);
+    assert!(on(&w, |w, cx| w.sensitive && w.save_state(cx).is_none() && w.picture.as_ref().unwrap().sensitive));
+    assert!(lint::nodes(&w).is_empty());
+    assert!(!draft.exists() && !inspect.exists());
+    w.close();
+}
+
+#[test]
+fn a_failed_cleanup_never_opens_the_protected_field() {
+    let _lint = Lint::new();
+    let root = tempfile::tempdir().unwrap();
+    let draft = root.path().join("drafts/window-1.json");
+    let inspect = root.path().join("inspect/window-1.json");
+    let desktop = Desktop::new("olo.otalk-secret", "Protected", protected_window).drafts(draft.parent().unwrap()).inspection(inspect.parent().unwrap());
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let w = hub.windows[&1].clone();
+    wait(&w);
+    assert!(inspect.exists());
+    std::fs::create_dir_all(&draft).unwrap();
+    press(&w, "otalk:enter");
+    lint::until_drawn(&w, "a failed cleanup", |w, _| w.running.is_none());
+    assert!(on(&w, |w, cx| w.sensitive && w.picture.is_none() && w.worker.is_none() && w.save_state(cx).is_none() && w.error.is_some()));
+    assert!(lint::nodes(&w).is_empty());
+    assert!(draft.is_dir() && !inspect.exists());
+    on(&w, |w, cx| {
+        w.message(Message::Pause(10), cx);
+        w.message(Message::Decision(10, Err(PROTECTED_UPDATE.into())), cx);
+        assert_eq!(w.error.as_deref(), Some(PROTECTED_FILES));
+    });
+    w.close();
+}
+
+#[test]
+fn protection_hides_old_controls_and_rechecks_access_after_removing_public_files() {
+    use std::sync::atomic::AtomicBool;
+    let _lint = Lint::new();
+    let root = tempfile::tempdir().unwrap();
+    let draft = root.path().join("drafts/window-1.json");
+    let denied = Arc::new(AtomicBool::new(false));
+    let missing = denied.clone();
+    let desktop = Desktop::new("olo.otalk-protect", "Protected", protected_window)
+        .drafts(draft.parent().unwrap())
+        .access_check(move || Ok(missing.load(Ordering::SeqCst).then(|| AccessRequest { operation: "read".into(), reason: "Read access expired.".into() })));
+    let options = Arc::new(desktop.options);
+    let mut hub = Hub::new(options.clone(), Proxy::new(|_| {}));
+    hub.open(None);
+    let w = &hub.windows[&1];
+    wait(w);
+    let saved = on(w, |w, cx| w.save_state(cx)).unwrap();
+    olo_kit::store::write_private(&draft, saved.as_bytes()).unwrap();
+    let hold = options.protection.writing();
+    press(w, "otalk:enter");
+    lint::until_drawn(w, "waiting for draft cleanup", |w, _| w.sensitive && w.progress);
+    let accepted = on(w, |w, cx| w.command("otalk:count", cx));
+    let cancelled = on(w, |w, _| {
+        w.cancel();
+        w.stop.stop.load(Ordering::Relaxed)
+    });
+    denied.store(true, Ordering::SeqCst);
+    drop(hold);
+    lint::until_drawn(w, "checking access after cleanup", |w, _| w.running.is_none() && w.queue.is_empty());
+    assert!(!draft.exists());
+    assert!(!accepted && !cancelled, "An old button or Cancel was still active during cleanup.");
+    assert!(on(w, |w, _| w.access.shown() && w.picture.is_none() && w.worker.is_none()));
+    w.close();
+}
+
+#[test]
+fn protection_waits_for_revocation_and_disconnect_notices_during_the_last_check() {
+    use std::sync::{Mutex, atomic::AtomicUsize};
+    let _lint = Lint::new();
+    for (offline, closing) in [(false, false), (true, false), (false, true), (true, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let calls = AtomicUsize::new(0);
+        let (began, busy) = mpsc::channel();
+        let (resume, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let desktop = Desktop::new("olo.otalk-protect", "Protected", protected_window).drafts(root.path()).access_check(move || {
+            let index = calls.fetch_add(1, Ordering::SeqCst);
+            if index == 1 {
+                began.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok((index > 1 && !offline).then(|| AccessRequest { operation: "read".into(), reason: "Read access expired.".into() }))
+        });
+        let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+        hub.open(None);
+        let w = &hub.windows[&1];
+        wait(w);
+        press(w, "otalk:enter");
+        busy.recv_timeout(Duration::from_secs(10)).unwrap();
+        let hidden = on(w, move |w, cx| {
+            if closing {
+                w.enqueue(Task::Refresh, None, cx);
+                assert!(!w.close_requested(cx));
+            }
+            w.message(if offline { Message::Offline(w.generation) } else { Message::Refresh }, cx);
+            // Hold the close so the test can inspect the access panel.
+            w.closing = false;
+            w.picture.is_none() && w.save_state(cx).is_none() && w.queue.iter().any(|q| matches!(q.task, Task::CheckAccess | Task::Disconnected))
+        });
+        resume.send(()).unwrap();
+        assert!(hidden);
+        lint::until_drawn(w, "an interrupted access check", |w, _| w.running.is_none() && w.queue.is_empty());
+        assert!(on(w, |w, _| w.access.shown() && w.picture.is_none() && w.worker.is_none()));
+        w.close();
+    }
 }
 
 #[test]

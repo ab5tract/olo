@@ -35,6 +35,10 @@ pub(crate) struct Snapshot {
     pub(crate) version: u32,
     pub(crate) app: String,
     pub(crate) window: u64,
+    // This process uses the epoch to reject a handoff captured before
+    // revocation. A fresh window checks access at its own store.
+    #[serde(default)]
+    pub(crate) access_epoch: u64,
     #[serde(default)]
     pub(crate) revision: Option<String>,
     pub(crate) size: (f32, f32),
@@ -45,6 +49,7 @@ pub(crate) struct Snapshot {
 
 pub(crate) enum Message {
     Done(Box<Completed>),
+    Protected(Result<Option<Box<ProtectedView>>, Denied>),
     Access(u64, Result<Option<AccessRequest>, String>),
     Revoked(u64, AccessRequest),
     Refresh,
@@ -72,6 +77,7 @@ const RETRY_COMMAND: &str = "The app is still processing your edits. It skipped 
 const SKIPPED_FOCUS: &str = "The app was processing your edits. It skipped a focus change. Check your edits before continuing.";
 const PROTECTED_STOPPED: &str = "Close this protected window and reopen the app. Retrying here could repeat a change.";
 const PROTECTED_UPDATE: &str = "Close the protected window before updating.";
+const PROTECTED_FILES: &str = "Olo couldn’t clear this window’s files. Check profile access.";
 
 struct Edits {
     limit: usize,
@@ -107,6 +113,7 @@ struct Running {
     reply: Option<mpsc::Sender<bool>>,
     progress: TimerId,
     checking: bool,
+    cleanup: bool,
 }
 
 struct Staged {
@@ -114,6 +121,12 @@ struct Staged {
     picture: Picture,
     serial: u64,
     initial: Option<Arc<Snapshot>>,
+}
+
+pub(crate) struct ProtectedView {
+    picture: Picture,
+    saved: Option<Arc<Snapshot>>,
+    changed: bool,
 }
 
 struct Revision {
@@ -163,6 +176,7 @@ impl Revision {
 
 pub(crate) struct Window {
     id: u64,
+    access_epoch: u64,
     options: Arc<Options>,
     hub: Proxy,
     controls: Controls,
@@ -207,6 +221,7 @@ impl Window {
         let to = cx.messenger();
         let mut window = Self {
             id,
+            access_epoch: options.protection.epoch(id),
             options,
             hub,
             controls: Controls::default(),
@@ -350,7 +365,9 @@ impl Window {
     }
 
     fn enqueue(&mut self, task: Task, reply: Option<mpsc::Sender<bool>>, cx: &mut Cx<Self>) {
-        if self.closing {
+        // A close can still be waiting for the protected view's last
+        // check. A notice invalidates that check even during close.
+        if self.closing && !(self.cleaning() && matches!(task, Task::CheckAccess | Task::Disconnected)) {
             return;
         }
         if self.access.shown() || (self.worker.is_none() && self.running.is_none() && !matches!(task, Task::Open)) {
@@ -418,13 +435,8 @@ impl Window {
         // it. A failed input must not leave a sleeping task stranded.
         self.stop.stop.store(false, Ordering::Relaxed);
         let turn = task.turn();
-        let progress = cx.after_do(Duration::from_millis(250), move |w, cx| {
-            if w.running.as_ref().is_some_and(|r| r.serial == serial) {
-                w.progress = true;
-                cx.invalidate();
-            }
-        });
-        self.running = Some(Running { serial, turn, reply, progress, checking: matches!(task, Task::CheckAccess | Task::Disconnected | Task::Edit { deferred: true, .. }) });
+        let progress = Self::progress_timer(serial, cx);
+        self.running = Some(Running { serial, turn, reply, progress, checking: matches!(task, Task::CheckAccess | Task::Disconnected | Task::Edit { deferred: true, .. }), cleanup: false });
         let probe = self.jobs.as_mut().map(|jobs| jobs.dispatch(serial, task.kind()));
         let work = Request {
             worker: self.worker.take(),
@@ -560,7 +572,21 @@ impl Window {
         match result {
             Ok(()) => {
                 if let Some(denied) = revision.denied {
-                    self.deny(denied, cx);
+                    // Only this decision retires the old window. Keep its
+                    // authorized draft in memory while clearing the files.
+                    if let Some(saved) = self.recovery(cx) {
+                        self.pending = Some(Arc::new(saved));
+                    }
+                    self.start_cleanup(self.serial, cx);
+                    let (options, id) = (self.options.clone(), self.id);
+                    let erase = options.invalidate_denied(id, self.first_open, &denied);
+                    cx.work(
+                        move || {
+                            options.clear_files(id, erase);
+                            Err(denied)
+                        },
+                        Message::Protected,
+                    );
                 } else if let Some(Staged { worker, picture, serial, initial }) = revision.staged {
                     self.stop.cancel();
                     self.stop = revision.stop;
@@ -568,7 +594,7 @@ impl Window {
                         // A restricted VM may have to wait for a child process.
                         olo_kit::app_kit::pool::run(move || drop(old)).detach();
                     }
-                    self.show(picture, initial.as_deref(), serial, revision.timing, cx);
+                    self.show(picture, initial, serial, revision.timing, cx);
                     if revision.restore {
                         self.subscribe(cx);
                     }
@@ -579,7 +605,9 @@ impl Window {
             }
             Err(why) => {
                 revision.discard();
-                self.error = Some(why);
+                if self.error.as_deref() != Some(PROTECTED_FILES) {
+                    self.error = Some(why);
+                }
             }
         }
         if self.reconnect {
@@ -589,16 +617,30 @@ impl Window {
         self.next(cx);
     }
 
-    fn done(&mut self, done: Completed, cx: &mut Cx<Self>) {
-        let Some(running) = self.running.take() else { return };
+    fn progress_timer(serial: u64, cx: &mut Cx<Self>) -> TimerId {
+        cx.after_do(Duration::from_millis(250), move |w, cx| {
+            if w.running.as_ref().is_some_and(|r| r.serial == serial) {
+                w.progress = true;
+                cx.invalidate();
+            }
+        })
+    }
+
+    fn finished(&mut self, cx: &mut Cx<Self>) -> Option<Running> {
+        let running = self.running.take()?;
         cx.cancel(running.progress);
-        self.worker = done.worker;
-        if done.activate {
-            cx.activate_window();
-        }
         if self.progress {
             self.progress = false;
             cx.invalidate();
+        }
+        Some(running)
+    }
+
+    fn done(&mut self, done: Completed, cx: &mut Cx<Self>) {
+        let Some(running) = self.finished(cx) else { return };
+        self.worker = done.worker;
+        if done.activate {
+            cx.activate_window();
         }
         if let Some(reply) = running.reply {
             let _ = reply.send(done.result.is_ok());
@@ -647,7 +689,7 @@ impl Window {
                 }
             }
             None => match done.result {
-                Ok(picture) => self.show(picture, done.initial.as_deref(), running.serial, None, cx),
+                Ok(picture) => self.show(picture, done.initial, running.serial, None, cx),
                 Err(e) => {
                     self.controls.inputs.failed(running.serial);
                     self.error = Some(if self.picture.is_some() && self.worker.as_ref().is_none_or(|worker| worker.stopped()) {
@@ -707,11 +749,45 @@ impl Window {
         }
     }
 
-    fn show(&mut self, picture: Picture, saved: Option<&Snapshot>, serial: u64, timing: Option<Staging>, cx: &mut Cx<Self>) {
+    fn cleaning(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.cleanup)
+    }
+
+    fn start_cleanup(&mut self, serial: u64, cx: &mut Cx<Self>) {
+        // The worker may already have changed. Retire the old controls
+        // before they can dispatch an action to the new worker.
+        self.picture = None;
+        self.capture = None;
+        self.error = None;
+        self.access.clear();
+        self.gestures = gestures::Gestures::default();
+        cx.set_window_title(self.options.title.clone());
+        self.running = Some(Running { serial, turn: None, reply: None, progress: Self::progress_timer(serial, cx), checking: true, cleanup: true });
+        cx.invalidate();
+    }
+
+    fn protect(&mut self, next: Box<ProtectedView>, remove: bool, cx: &mut Cx<Self>) {
+        let (options, id) = (self.options.clone(), self.id);
+        cx.work(
+            move || {
+                if remove && options.protect(id).is_err() {
+                    return Ok(None);
+                }
+                if let Some(denied) = Denied::check(options.access.as_deref(), &next.picture.revision) {
+                    return Err(denied);
+                }
+                Ok(Some(next))
+            },
+            Message::Protected,
+        );
+    }
+
+    fn show(&mut self, picture: Picture, saved: Option<Arc<Snapshot>>, serial: u64, timing: Option<Staging>, cx: &mut Cx<Self>) {
         // An access panel can precede the first successful open. Only
         // an app picture consumes startup recovery and reports success.
         self.first_open = false;
         self.pending = None;
+        let changed = self.picture.as_ref().is_none_or(|old| old.revision != picture.revision);
         // A callback can copy secret input into an ordinary state slot.
         // Keep this window protected even after the field disappears.
         if picture.sensitive && !self.sensitive {
@@ -720,11 +796,21 @@ impl Window {
             cx.set_window_title(self.options.title.clone());
             self.jobs = None;
             self.capture = None;
-            let (options, id) = (self.options.clone(), self.id);
-            olo_kit::app_kit::pool::run(move || options.forget(id)).detach();
+            self.options.protection.mark(self.id);
+            // Only an accepted revision reaches show. Staging a candidate
+            // must leave the original window's draft available on rejection.
+            if !self.options.private && (self.options.drafts.is_some() || self.options.inspection.is_some()) {
+                self.start_cleanup(serial, cx);
+                self.protect(Box::new(ProtectedView { picture, saved, changed }), true, cx);
+                return;
+            }
         }
-        let changed = self.picture.as_ref().is_none_or(|old| old.revision != picture.revision);
+        self.present(picture, saved, serial, timing, changed, cx);
+    }
+
+    fn present(&mut self, picture: Picture, saved: Option<Arc<Snapshot>>, serial: u64, timing: Option<Staging>, changed: bool, cx: &mut Cx<Self>) {
         if self.access.revision.is_some() {
+            self.access_epoch = self.options.protection.epoch(self.id);
             self.access.clear();
         }
         if changed {
@@ -737,7 +823,7 @@ impl Window {
             }
             self.subscribe(cx);
         }
-        self.controls.sync(&picture.view, saved, serial, cx);
+        self.controls.sync(&picture.view, saved.as_deref(), serial, cx);
         self.gestures.sync(&picture.view);
         // The compositor publishes window titles even when the agent
         // tree is protected. A private window keeps its manifest title.
@@ -872,7 +958,7 @@ impl Window {
     fn menus(&self, cx: &mut Cx<Self>) -> Vec<Menu> {
         let first = Menu::new("File").app_items(None).item("New Window", "new-window").close_quit();
         let mut menus = vec![first];
-        if !self.access.shown() {
+        if !self.access.shown() && !self.cleaning() {
             menus.push(self.controls.inputs.menu(cx));
         }
         if !self.access.shown()
@@ -935,8 +1021,8 @@ impl Window {
         // Leave the controls under the pointer in place. The menu bar
         // folds its last titles into » when the message needs their room.
         let label = waiting.unwrap_or(if self.revision.is_some() { "Updating this window…" } else { "Working…" });
-        let cancel =
-            self.revision.as_ref().is_none_or(|r| r.paused_at.is_none()).then(|| Button::new("Cancel").small().beside(style::SMALL_SIZE).on_click(cx.listener(|w: &mut Window, _, _| w.cancel())));
+        let cancel = (!self.cleaning() && self.revision.as_ref().is_none_or(|r| r.paused_at.is_none()))
+            .then(|| Button::new("Cancel").small().beside(style::SMALL_SIZE).on_click(cx.listener(|w: &mut Window, _, _| w.cancel())));
         let button = cancel.as_ref().map_or(0., |b| b.natural_width() + m::SPACING);
         let room = (self.viewport.0 - m::BUTTON_MIN_WIDTH - 2. * m::SPACING - button).max(0.);
         let width = f32::from(style::text_width(olo_kit::words::of(label), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))).ceil().min(room);
@@ -963,6 +1049,9 @@ impl Window {
     }
 
     fn cancel(&mut self) {
+        if self.cleaning() {
+            return;
+        }
         if let Some(revision) = &self.revision {
             if !revision.pause || revision.paused_at.is_none() {
                 revision.stop.cancel();
@@ -998,6 +1087,7 @@ impl Window {
             version: 1,
             app: self.options.app_id.clone(),
             window: self.id,
+            access_epoch: self.access_epoch,
             revision: Some(picture.revision.clone()),
             size: (f32::from(size.width), f32::from(size.height)),
             state: picture.state.clone(),
@@ -1018,10 +1108,13 @@ impl Window {
             move || -> anyhow::Result<()> {
                 if let Some(denial) = Denied::check(options.access.as_deref(), &revision) {
                     anyhow::ensure!(denial.confirmed(), "Couldn’t check access. Reconnect before closing this window.");
-                    options.forget(id);
+                    options.forget_if_current(id, saved.access_epoch);
                     return Ok(());
                 }
-                crate::drafts::replace(&path, &serde_json::to_vec(&saved)?)?;
+                let _guard = options.draft_writer(id);
+                if options.protection.permits(id, saved.access_epoch) {
+                    crate::drafts::replace(&path, &serde_json::to_vec(&saved)?)?;
+                }
                 Ok(())
             },
             |result| Message::Closed(result.map_err(|e| e.to_string())),
@@ -1067,7 +1160,7 @@ impl View for Window {
             }));
         }
         if let Some(error) = &self.error {
-            let title = if error == PROTECTED_STOPPED {
+            let title = if matches!(error.as_str(), PROTECTED_STOPPED | PROTECTED_FILES) {
                 "This window can’t resume"
             } else if self.picture.is_none() {
                 "Couldn’t open this revision"
@@ -1081,7 +1174,7 @@ impl View for Window {
                     cx.invalidate();
                 })));
             }
-            if matches!(error.as_str(), PROTECTED_STOPPED | PROTECTED_UPDATE) {
+            if matches!(error.as_str(), PROTECTED_STOPPED | PROTECTED_UPDATE | PROTECTED_FILES) {
                 if self.picture.is_none() {
                     buttons = buttons.child(Button::new("Close Window").on_click(cx.listener(|_: &mut Window, _, cx| cx.request_close())));
                 }
@@ -1128,12 +1221,65 @@ impl View for Window {
                 }
             }
             Message::Done(done) => self.done(*done, cx),
+            Message::Protected(result) => {
+                if !self.cleaning() {
+                    return;
+                }
+                // A grant change during the check needs another answer.
+                // Preserve the refresh that reads the changed records.
+                let result = match result {
+                    Ok(Some(next)) if self.queue.iter().any(|q| matches!(q.task, Task::Disconnected)) => Err(Denied::disconnected(&next.picture.revision)),
+                    Ok(Some(next)) if self.queue.iter().any(|q| matches!(q.task, Task::CheckAccess)) => {
+                        for q in &mut self.queue {
+                            if matches!(q.task, Task::CheckAccess) {
+                                q.task = Task::Refresh;
+                            }
+                        }
+                        self.protect(next, false, cx);
+                        return;
+                    }
+                    other => other,
+                };
+                let Some(running) = self.finished(cx) else { return };
+                match result {
+                    Err(denied) => self.deny(denied, cx),
+                    Ok(Some(next)) => self.present(next.picture, next.saved, running.serial, None, next.changed, cx),
+                    Ok(None) => {
+                        self.stop.cancel();
+                        if let Some(timer) = self.wake.take() {
+                            cx.cancel(timer);
+                        }
+                        self.generation += 1;
+                        self.subscription = None;
+                        let worker = self.worker.take();
+                        let queue = std::mem::take(&mut self.queue);
+                        olo_kit::app_kit::pool::run(move || {
+                            for queued in queue {
+                                if let Some(reply) = queued.reply {
+                                    let _ = reply.send(false);
+                                }
+                                if let Task::Offer(offer) = queued.task {
+                                    let _ = offer.reply.send(Err("This protected window can’t accept requests.".into()));
+                                }
+                            }
+                            drop(worker);
+                        })
+                        .detach();
+                        self.picture = None;
+                        self.controls = Controls::default();
+                        self.gestures = gestures::Gestures::default();
+                        self.edits = Edits::default();
+                        self.error = Some(PROTECTED_FILES.into());
+                        cx.invalidate();
+                    }
+                }
+                self.next(cx);
+            }
             Message::Access(epoch, Ok(Some(request))) if !self.first_open && self.access.waiting(epoch) => {
                 // A disconnect left the prior draft intact. A later check
                 // can confirm revocation while the worker is still gone.
                 // Finish removing it before allowing a fresh review.
-                let (options, id) = (self.options.clone(), self.id);
-                cx.work(move || options.forget(id), move |()| Message::Revoked(epoch, request));
+                cx.work(self.options.after_disconnect(self.id), move |()| Message::Revoked(epoch, request));
             }
             Message::Revoked(epoch, request) => {
                 self.access.completed(epoch, Ok(Some(request)), self.options.access.as_ref(), cx);
@@ -1209,7 +1355,7 @@ impl View for Window {
             Message::Changed(serial) if serial == self.generation => self.invalidated(cx),
             Message::Offline(serial) if serial == self.generation => {
                 self.subscription = None;
-                if self.revision.is_some() {
+                if self.revision.is_some() && !self.cleaning() {
                     // Publication retires the old subscription. Reconnect
                     // after the decision, even if the revision rolls back.
                     self.reconnect = true;
@@ -1238,7 +1384,7 @@ impl View for Window {
             "otalk-source" | "otalk-rules" | "otalk-layers" | "otalk-access" if !self.options.private && self.options.authoring.is_some() => {
                 self.hub.send(HubEvent::Author(command.into()));
             }
-            _ if self.access.shown() => return false,
+            _ if self.access.shown() || self.cleaning() => return false,
             _ if (command.starts_with("otalk:") || command.starts_with("otalk-item:")) && self.command_blocked(cx) => return false,
             _ if command.starts_with("otalk-item:") || command == "otalk-cancel-move" => return self.item_command(command, cx),
             _ => {

@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### A protected field waits for draft cleanup
+
+*06:56* — If otalk cannot remove the earlier files, it keeps the field closed. The shorter message leaves room for the Close Window button and the alert border.
+
+![A protected field waits for draft cleanup](2026-12-26/065634-a-protected-field-waits-for-draft-cleanup.png)
+
+### The draft warning at the smallest window size
+
+*06:56* — The earlier message pushed the bottom border out of view at 320 × 176 points.
+
+![The draft warning at the smallest window size](2026-12-26/065634-the-draft-warning-at-the-smallest-window-size.png)
+
 ### Hours keeps the week total in view
 
 *04:46* — The update message and Cancel share the menu row. The week still shows 6 h 45. Thursday stays selected and its unsaved note still reads “Review the tide chart, pier”.
