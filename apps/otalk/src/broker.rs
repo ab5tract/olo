@@ -92,12 +92,19 @@ pub fn load(profile: &Profile, id: &str, safe: bool) -> Result<Draft> {
     Ok(draft)
 }
 
-pub(super) fn parts(draft: &Draft, app: Effective) -> Parts {
+pub(super) fn parts(draft: &Draft, mut app: Effective) -> Parts {
+    let metadata = take_metadata(draft, &mut app);
+    Parts { code: app.source, checks: app.checks, ..metadata }
+}
+
+// Keep the code, checks and source owners together for layer verification.
+fn take_metadata(draft: &Draft, app: &mut Effective) -> Parts {
+    use std::mem::take;
     let mut extra = serde_json::Map::new();
-    extra.insert("otalk_base".into(), Value::String(app.base_sha256));
+    extra.insert("otalk_base".into(), Value::String(take(&mut app.base_sha256)));
     extra.insert("otalk_revision".into(), json!(draft.expected));
     extra.insert("otalk_layers".into(), json!(app.grant_sha256));
-    Parts { title: draft.base.manifest.name.clone(), code: app.source, checks: app.checks, spec: app.spec, settings: app.settings.into_iter().collect(), extra }
+    Parts { title: draft.base.manifest.name.clone(), spec: take(&mut app.spec), settings: take(&mut app.settings).into_iter().collect(), extra, ..Default::default() }
 }
 
 // Store the resolved owners with the binding. A changed layer cannot
@@ -107,6 +114,14 @@ fn bound_parts(profile: &Profile, draft: &Draft, source: Effective) -> Result<Pa
         return Ok(parts(draft, source));
     }
     let program = source.compile(&otalk_tools::interfaces(&profile.registry(), draft)?)?;
+    let (reads, offers) = read_scopes(&source, &program)?;
+    let mut result = parts(draft, source);
+    result.extra.insert("otalk_reads".into(), reads);
+    result.extra.insert("otalk_offer_reads".into(), offers);
+    Ok(result)
+}
+
+fn read_scopes(source: &Effective, program: &otalk_lang::Program) -> Result<(Value, Value)> {
     let mut reads = std::collections::BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut offers = std::collections::BTreeMap::<&str, BTreeSet<(String, String)>>::new();
     reads.entry("").or_default();
@@ -127,19 +142,14 @@ fn bound_parts(profile: &Profile, draft: &Draft, source: Effective) -> Result<Pa
             offers.entry(owner).or_default().insert(key);
         }
     }
-    for (layer, operation) in source.layer_uses(&program) {
+    for (layer, operation) in source.layer_uses(program) {
         if let otalk_lang::access::Access::Read(kind) = operation {
             reads.entry(layer).or_default().insert(kind);
         } else if let Some(key) = read_offer(operation) {
             offers.entry(layer).or_default().insert(key);
         }
     }
-    let scopes = serde_json::to_value(reads)?;
-    let calls = serde_json::to_value(offers)?;
-    let mut result = parts(draft, source);
-    result.extra.insert("otalk_reads".into(), scopes);
-    result.extra.insert("otalk_offer_reads".into(), calls);
-    Ok(result)
+    Ok((serde_json::to_value(reads)?, serde_json::to_value(offers)?))
 }
 
 pub fn bind(profile: &Profile, store: &Store, id: &str, safe: bool, expected: &str) -> Result<Arc<Ready>> {
@@ -157,7 +167,7 @@ pub fn bind(profile: &Profile, store: &Store, id: &str, safe: bool, expected: &s
             inner(profile, store, dep, false, &status.revision, stack)?;
         }
         stack.remove(id);
-        let effective = draft.effective()?;
+        let mut effective = draft.effective()?;
         let previous = store.bound(id).ok();
         // Other windows may have already bound these exact inputs. A
         // safe launch uses the same receipt but skips the personal layers.
@@ -178,7 +188,15 @@ pub fn bind(profile: &Profile, store: &Store, id: &str, safe: bool, expected: &s
                 return Ok(old.clone());
             }
         }
-        let ready = store.bind(id, bound_parts(profile, &draft, effective)?, now())?;
+        let ready = if !effective.order.is_empty() && draft.base.manifest.dependencies.is_empty() {
+            let parts = Parts { code: effective.source.clone(), checks: effective.checks.clone(), ..take_metadata(&draft, &mut effective) };
+            store.bind_local_layers(id, parts, now(), |program| {
+                effective.verify(program)?;
+                read_scopes(&effective, program)
+            })?
+        } else {
+            store.bind(id, bound_parts(profile, &draft, effective)?, now())?
+        };
         if let Some(old) = previous
             && old.version.id != ready.version.id
         {
@@ -512,5 +530,49 @@ pub fn serve(profile: &Profile) -> Result<()> {
 fn answer(socket: &UnixStream, reply: Reply) {
     if wire::send(socket, &reply).is_err() {
         let _ = wire::send(socket, &Reply::Err("The reply exceeds the local message limit.".into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otalk_lang::access::Access;
+
+    #[test]
+    fn a_local_layer_read_through_a_base_helper_still_needs_its_own_grant() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::new(Some(&dir.path().join("profile")))?;
+        let store = Store::open(&profile.records()?)?;
+        let registry = profile.registry();
+        let mut draft = registry.propose(otalk_examples::hours_release(3)?)?;
+        draft.put(otalk_package::Layer::parse(
+            r#"// @layer {"id":"latest","name":"Latest project","app":"hours","origin":"test","version":1,"host":[1,1],"base":[3,3]}
+// @after summary
+if let last = rows.last {
+    if let entry = Entry.get(last.entry) {
+        Text(fields(entry).project)
+    }
+}
+"#,
+        )?)?;
+        let installed = registry.activate(&draft, "test", |source| Ok(otalk_package::Proof::new(&source.compile(&[])?)))?;
+        let active = registry.edit("hours")?;
+        let preview = bound_parts(&profile, &active, active.effective()?)?;
+        let ready = bind(&profile, &store, "hours", false, &installed.revision)?;
+        assert!(!ready.version.parts.extra.contains_key("kinds"));
+        assert_eq!(*ready.version.parts, preview);
+        assert_eq!(preview.extra["otalk_reads"]["latest"], json!(["Entry", "Project"]));
+        let door = otalk_store::Door::new(&store, ready.clone());
+        for kind in ["Entry", "Project"] {
+            store.grant(&ready, &Access::Read(kind.into()), Long::Always, now())?;
+        }
+        assert!(door.window_reads().is_err());
+        let layer = Scope { layer: "latest".into(), ..Default::default() };
+        store.grant_scoped(&ready, &Access::Read("Entry".into()), &layer, Long::Always, now())?;
+        assert!(door.window_reads().is_err());
+        store.grant_scoped(&ready, &Access::Read("Project".into()), &layer, Long::Always, now())?;
+        assert!(door.window_reads().is_ok());
+        assert!(bind(&profile, &store, "hours", false, "stale").is_err());
+        Ok(())
     }
 }

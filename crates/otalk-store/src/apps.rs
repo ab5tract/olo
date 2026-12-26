@@ -1,5 +1,5 @@
-//! App versioning and lifecycle. [`Store::switch_in`] is the sole path for adding, updating, or
-//! removing an app.
+//! App versioning and lifecycle. Binding and [`Store::switch_in`] share
+//! one transaction path for adding, updating, and removing apps.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -354,9 +354,13 @@ fn build_to(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)], trying: b
         };
         others.extend(code.map(|c| interface_of(&c)));
     }
+    compile_parts(parts, &others, trying).map_err(|e| Stop::Broken { name: parts.title.as_str().into(), problems: e.show() }.into())
+}
+
+fn compile_parts(parts: &Parts, others: &[Interface], trying: bool) -> std::result::Result<Program, otalk_lang::Failed> {
     #[cfg(test)]
     tests::COMPILES.set(tests::COMPILES.get() + 1);
-    compile(Inputs { app: &parts.code, checks: &parts.checks, others: &others, trying }).map_err(|e| Stop::Broken { name: parts.title.as_str().into(), problems: e.show() }.into())
+    compile(Inputs { app: &parts.code, checks: &parts.checks, others, trying })
 }
 
 /// Resolves how each shared kind in `p` maps to stored kinds, including migration lenses for older
@@ -562,7 +566,7 @@ impl Store {
         let records = crate::data::shared_revision_in(&tx)?;
         let sequence = crate::batch::cursor(&tx)?;
         let old = schema_shapes(&tx)?;
-        stage(&tx, change, &self.zone())?;
+        stage(&tx, change, &self.zone(), None)?;
         let new = schema_shapes(&tx)?;
         let names = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
         let mut fields = vec![];
@@ -583,10 +587,14 @@ impl Store {
         Ok(MigrationPreview { schema, records, converted, fields })
     }
 
-    /// Atomically applies a change. This is the single path for adding, updating, or removing apps.
+    /// Atomically applies a change to one or more apps.
     pub fn switch_in(&self, change: &Change) -> std::result::Result<Switched, Stop> {
+        self.switch(change, None)
+    }
+
+    fn switch(&self, change: &Change, local: Option<Arc<Program>>) -> std::result::Result<Switched, Stop> {
         let zone = self.zone();
-        let done = self.step(|t| stage(t, change, &zone));
+        let done = self.step(|t| stage(t, change, &zone, local));
         match done {
             Ok(Staged { switched, touched, binding }) => {
                 // Only a committed transaction can populate the cache.
@@ -689,7 +697,12 @@ struct Staged {
     binding: Option<Ready>,
 }
 
-fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<Staged> {
+fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: Option<Arc<Program>>) -> Result<Staged> {
+    if let Some(program) = &local {
+        let [To::New { parts, .. } | To::Parts { parts, .. }] = change.apps.as_slice() else { return Err(anyhow!("Bind one app at a time.")) };
+        let same = program.source.strip_prefix(&parts.code).is_some_and(|rest| if parts.checks.is_empty() { rest.is_empty() } else { rest.strip_prefix('\n') == Some(&parts.checks) });
+        anyhow::ensure!(!change.restore && program.ends == parts.code.len() && same, "The app or its checks changed before binding.");
+    }
     t.execute("insert into changes(at, who, sort, title, body, apps) values(?1, ?2, ?3, ?4, ?5, '[]')", params![change.at, change.who, change.sort, change.title, change.body.to_string()])?;
     let id = t.last_insert_rowid();
     let mut steps: Vec<Step> = Vec::new();
@@ -699,13 +712,13 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<S
         .apps
         .iter()
         .filter_map(|to| match to {
-            To::New { parts, .. } | To::Parts { parts, .. } => Some((interface_of(&parts.code).app, parts)),
+            To::New { parts, .. } | To::Parts { parts, .. } => Some((local.as_ref().map_or_else(|| interface_of(&parts.code).app, |p| p.name.clone()), parts)),
             To::Remove { .. } => None,
         })
         .collect();
     let mut binding = None;
     for to in &change.apps {
-        let (step, ready) = switch_one(t, change, id, to, &new, zone, &mut touched)?;
+        let (step, ready) = switch_one(t, change, id, (to, local.take()), &new, zone, &mut touched)?;
         // Another step can still migrate these kinds. A rename can also
         // change which source an imported app name resolves to.
         if change.apps.len() == 1 && !change.restore {
@@ -734,7 +747,15 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<S
     Ok(Staged { switched: Switched { change: id, apps: steps }, touched, binding })
 }
 
-fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str>, &Parts)], zone: &jiff::tz::TimeZone, touched: &mut BTreeSet<Arc<str>>) -> Result<(Step, Option<Ready>)> {
+fn switch_one(
+    t: &Connection,
+    change: &Change,
+    id: i64,
+    (to, local): (&To, Option<Arc<Program>>),
+    new: &[(Arc<str>, &Parts)],
+    zone: &jiff::tz::TimeZone,
+    touched: &mut BTreeSet<Arc<str>>,
+) -> Result<(Step, Option<Ready>)> {
     let (app, from, parts) = match to {
         To::Remove { app } => {
             let v = newest(t, *app)?.ok_or_else(|| Stop::Other("That app isn't here any more.".into()))?;
@@ -743,7 +764,7 @@ fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str
             return Ok((Step { app: *app, name: v.name, from: Some(v.id), to: None }, None));
         }
         To::New { origin, auto, parts } => {
-            let name = interface_of(&parts.code).app;
+            let name = local.as_ref().map_or_else(|| interface_of(&parts.code).app, |p| p.name.clone());
             if name.is_empty() {
                 build(t, parts, new)?;
             }
@@ -768,7 +789,10 @@ fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str
             (*app, Some((now, removed.is_none())), parts)
         }
     };
-    let program = build(t, parts, new)?;
+    let program = match local {
+        Some(program) => program,
+        None => Arc::new(build(t, parts, new)?),
+    };
     let mut parts = parts.clone();
     let names = names_for_kinds(t, &program, app)?;
     if names.is_empty() {
@@ -790,7 +814,7 @@ fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str
         restore_kept(t, &program, app, &who)?;
     }
     let version = version(t, v)?;
-    let ready = Ready { app, mapped_at: id, vias: vias(t, &program, &version.parts.extra, app)?, program: Arc::new(program), version };
+    let ready = Ready { app, mapped_at: id, vias: vias(t, &program, &version.parts.extra, app)?, program, version };
 
     // Validate any new or modified lens against all existing records before committing.
     let idea = |p: &Program, vias: &HashMap<Arc<str>, Via>| -> Vec<String> {
@@ -973,7 +997,22 @@ impl Store {
         Ok(ready)
     }
 
-    pub fn bind(&self, app_id: &str, mut parts: Parts, now: i64) -> Result<Arc<Ready>> {
+    /// For a layered app without imports, let the owner verify the program and
+    /// identify each layer's record and offer reads before binding the same code.
+    pub fn bind_local_layers(&self, app_id: &str, mut parts: Parts, now: i64, scopes: impl FnOnce(&Program) -> Result<(J, J)>) -> Result<Arc<Ready>> {
+        let program = compile_parts(&parts, &[], false).map_err(|error| anyhow!(error.show()))?;
+        anyhow::ensure!(program.dependencies.is_empty() && program.from_others.is_empty() && uses_apps(&parts.code).is_empty(), "Bind imported apps with their dependencies.");
+        let (reads, offers) = scopes(&program)?;
+        parts.extra.insert("otalk_reads".into(), reads);
+        parts.extra.insert("otalk_offer_reads".into(), offers);
+        self.bind_parts(app_id, parts, now, Some(Arc::new(program)))
+    }
+
+    pub fn bind(&self, app_id: &str, parts: Parts, now: i64) -> Result<Arc<Ready>> {
+        self.bind_parts(app_id, parts, now, None)
+    }
+
+    fn bind_parts(&self, app_id: &str, mut parts: Parts, now: i64, local: Option<Arc<Program>>) -> Result<Arc<Ready>> {
         anyhow::ensure!(!app_id.is_empty() && self.is_live(), "Choose an installation ID and profile.");
         let bound = self
             .read(|c| Ok(c.query_row("select id,version,removed from apps where origin=?", [app_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?))).optional()?))?;
@@ -990,7 +1029,7 @@ impl Store {
                 To::Parts { app, from, parts }
             }
         };
-        self.switch_in(&Change { apps: vec![update], who: "host".into(), sort: "bind".into(), at: now, ..Default::default() })?;
+        self.switch(&Change { apps: vec![update], who: "host".into(), sort: "bind".into(), at: now, ..Default::default() }, local)?;
         self.bound(app_id)
     }
 
@@ -1065,6 +1104,92 @@ mod tests {
 
     fn update(old: &Ready, parts: Parts) -> To {
         To::Parts { app: old.app, from: old.version.id, parts }
+    }
+
+    #[test]
+    fn local_layer_binding_compiles_once_and_checks_each_read_owner() -> Result<()> {
+        use crate::{Door, Long, Scope};
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let code = r#"app Log {
+            needs Project(name) read because "Show project names"
+            view { Text("{now().hour}"); for p in Project.all() { Text(p.name) } }
+        }
+        kind Project { name: Text }"#;
+        let checks = r#"check log "An empty list" { expect !screen.has("Mill") }"#;
+        let mut app = parts(code);
+        app.checks = checks.into();
+        app.extra.insert("otalk_reads".into(), json!({"":[]}));
+        app.extra.insert("otalk_offer_reads".into(), json!(null));
+        let scopes = |p: &Program| {
+            assert_eq!(p.ends, code.len());
+            assert_eq!(&*p.source, format!("{code}\n{checks}"));
+            Ok((json!({"":["Project"],"list":["Project"]}), json!({"":[],"list":[]})))
+        };
+        COMPILES.set(0);
+        let ready = store.bind_local_layers("log", app.clone(), 1, scopes)?;
+        assert_eq!(COMPILES.get(), 1);
+        assert!(Arc::ptr_eq(&ready, &store.bound("log")?));
+        assert_eq!(ready.version.parts.extra["otalk_offer_reads"]["list"], json!([]));
+        let read = Access::Read("Project".into());
+        store.grant(&ready, &read, Long::Always, 2)?;
+        let door = Door::new(&store, ready.clone());
+        assert!(door.window_reads().is_err());
+        let layer = Scope { layer: "list".into(), ..Default::default() };
+        store.grant_scoped(&ready, &read, &layer, Long::Always, 2)?;
+        assert!(door.window_reads().is_ok());
+
+        // Even an identical save must pass the owner's checks.
+        assert!(store.bind_local_layers("log", app.clone(), 3, |_| Err(anyhow!("Denied"))).is_err());
+        assert!(Arc::ptr_eq(&ready, &store.bound("log")?));
+        app.extra.insert("otalk_revision".into(), json!("next"));
+        COMPILES.set(0);
+        let next = store.bind_local_layers("log", app, 4, scopes)?;
+        assert_eq!(COMPILES.get(), 1);
+        assert_ne!(next.version.id, ready.version.id);
+        assert!(Door::new(&store, next).window_reads().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn local_layer_binding_never_resolves_an_undeclared_import_from_the_store() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.bind("sounds", parts(r#"app Sounds { offer fn volume() -> Int "Volume" { 1 } view {} }"#), 1)?;
+        let game = parts(
+            r#"app Game {
+            needs Sounds.volume because "Show the volume"
+            view { Text("{Sounds.volume() ?? 0}") }
+        }"#,
+        );
+        let result = store.bind_local_layers("game", game.clone(), 2, |_| panic!("Imports need the package resolver."));
+        let err = result.err().context("Expected the compiler to reject the missing import.")?;
+        assert!(err.to_string().contains("There is no app called `Sounds`"), "{err}");
+        assert!(store.bound("game").is_err());
+        assert_eq!(store.bind("game", game, 3)?.program.dependencies.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn local_layer_binding_requires_the_same_source_split_and_current_version() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let app = parts(r#"app Gauge { view { Text("Ready") } }"#);
+        let old = store.bind("gauge", app.clone(), 1)?;
+        let mut candidate = app.clone();
+        candidate.checks = r#"check gauge "Open" { expect screen.has("Ready") }"#.into();
+        let program = Arc::new(compile_parts(&candidate, &[], false).unwrap());
+        let switch = |p: Parts| store.switch(&Change { apps: vec![update(&old, p)], ..Default::default() }, Some(program.clone()));
+        let mut changed = candidate.clone();
+        changed.checks.push('\n');
+        assert!(switch(changed).is_err());
+        // Joining all the bytes in the code slot would hide the checks.
+        assert!(switch(parts(&program.source)).is_err());
+        assert!(Arc::ptr_eq(&old, &store.bound("gauge")?));
+        let next = store.bind("gauge", Parts { title: "Clock".into(), ..app }, 2)?;
+        assert!(matches!(switch(candidate), Err(Stop::Moved { .. })));
+        assert!(Arc::ptr_eq(&next, &store.bound("gauge")?));
+        Ok(())
     }
 
     #[test]
