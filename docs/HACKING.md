@@ -25352,6 +25352,11 @@ has Show on TV ▸ for that workspace, `Shown::Workspace`, run as
 `--workspace N --display NAME`); Deskbar's tray says a showing as it
 says a play (its title, "on" the receiver, Pause, Stop) with AirPlay &
 Chromecast Preferences… under them.
+A receiver that refuses is said in a notification from AirPlay &
+Chromecast. It's still sent and filed as "AirPlay"
+(`notifications::AIRPLAY_SENDER`, `shown_sender`), so banners or sounds
+a person turned off for that name before there were Chromecasts stay
+off.
 
 **Tests answer their own questions**: a responder of the test's own on
 the loopback (`Via { to, from }` says where a question goes; `Via::lan`

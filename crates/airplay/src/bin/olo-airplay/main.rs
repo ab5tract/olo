@@ -427,7 +427,7 @@ fn thousandths(seconds: f64) -> f64 {
 fn tell(receiver: &str, title: &str, why: &str) {
     use olo_kit_base::notify::{Note, NoteEvent, Notifier};
     let (tx, rx) = std::sync::mpsc::channel();
-    let notes = Notifier::with_events("AirPlay & Chromecast", "olo-preferences", move |e| {
+    let notes = Notifier::with_events(olo_protocol::notifications::AIRPLAY_SENDER, "olo-preferences", move |e| {
         let _ = tx.send(e);
     });
     let mut why = why.to_owned();
