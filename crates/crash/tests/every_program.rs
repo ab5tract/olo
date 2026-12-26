@@ -69,8 +69,41 @@ fn after_comment(mut text: &str) -> Option<&str> {
     Some(text)
 }
 
-/// Read the words, quoted names and punctuation in the opening statements.
-fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
+/// Keep an entire literal together, even if it contains a program example.
+fn literal_len(text: &str) -> Option<usize> {
+    let start = text.strip_prefix(['b', 'c']).unwrap_or(text);
+    if let Some(raw) = start.strip_prefix('r') {
+        let quote = raw.find(|c| c != '#')?;
+        let hashes = &raw[..quote];
+        let body = raw[quote..].strip_prefix('"')?;
+        let (end, _) = body.match_indices('"').find(|(at, _)| body[at + 1..].starts_with(hashes))?;
+        return Some(text.len() - body.len() + end + 1 + hashes.len());
+    }
+    let mut chars = start.chars();
+    let quote = chars.next()?;
+    if quote == '\'' {
+        // A lifetime has no closing quote. A character has one after
+        // a single character or an escape.
+        let mut look = chars.clone();
+        if look.next()? != '\\' && look.next() != Some('\'') {
+            return None;
+        }
+    } else if quote != '"' {
+        return None;
+    }
+    while let Some(c) = chars.next() {
+        if c == quote {
+            return Some(text.len() - chars.as_str().len());
+        }
+        if c == '\\' {
+            chars.next()?;
+        }
+    }
+    None
+}
+
+/// Read words, literals and punctuation, skipping whitespace and comments.
+fn tokens(mut text: &str) -> impl Iterator<Item = &str> + Clone {
     std::iter::from_fn(move || {
         loop {
             text = text.trim_start();
@@ -83,10 +116,11 @@ fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
             }
         }
         let word = |c: char| c.is_alphanumeric() || c == '_';
-        let len = match text.chars().next()? {
-            '"' => text[1..].find('"')? + 2,
-            c if word(c) => text.find(|c| !word(c)).unwrap_or(text.len()),
-            c => c.len_utf8(),
+        let first = text.chars().next()?;
+        let len = match literal_len(text) {
+            Some(len) => len,
+            None if word(first) => text.find(|c| !word(c)).unwrap_or(text.len()),
+            None => first.len_utf8(),
         };
         let (token, rest) = text.split_at(len);
         text = rest;
@@ -94,13 +128,26 @@ fn tokens(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A program's main starts at the left margin. Some library helpers
-/// called main take arguments, and test modules have indented functions.
-fn main_body(text: &str) -> Option<impl Iterator<Item = &str>> {
-    let (at, _) = text.match_indices("fn main()").find(|(i, _)| matches!(text[..*i].rsplit('\n').next(), Some("" | "pub ")))?;
-    let mut body = tokens(&text[at..]);
-    body.find(|&token| token == "{")?;
-    Some(body)
+/// Check every top-level main, including versions selected by cfg.
+/// Library helpers called main take arguments or live inside modules.
+fn main_bodies(text: &str) -> impl Iterator<Item = impl Iterator<Item = &str>> {
+    let mut stream = tokens(text);
+    let mut depth = 0usize;
+    std::iter::from_fn(move || {
+        loop {
+            match stream.next()? {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                "fn" if depth == 0 => {
+                    let mut body = stream.clone();
+                    if body.by_ref().take(3).eq(["main", "(", ")"]) && body.find(|&t| matches!(t, "{" | ";")) == Some("{") {
+                        return Some(body);
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
 }
 
 fn installs_first<'a>(mut body: impl Iterator<Item = &'a str>, init: &str) -> bool {
@@ -118,14 +165,20 @@ fn every_program_installs_it_first() {
     let mut unseen = std::collections::BTreeMap::from(INIT_FIRST);
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap();
-        let Some(body) = main_body(&text) else { continue };
+        if !text.contains("main") {
+            continue;
+        }
+        let mut bodies = main_bodies(&text).peekable();
+        if bodies.peek().is_none() {
+            continue;
+        }
         mains += 1;
         let rel = f.strip_prefix(&root).unwrap_or(&f).display().to_string();
         if ON_A_HOST.contains(&rel.as_str()) {
             continue;
         }
         let init = unseen.remove(rel.as_str()).unwrap_or_default();
-        if !installs_first(body, init) {
+        if bodies.any(|body| !installs_first(body, init)) {
             missing.push(rel);
         }
     }
@@ -135,22 +188,55 @@ fn every_program_installs_it_first() {
 }
 
 #[test]
+fn comments_and_literals_cannot_stand_in_for_main() {
+    for (open, close) in [
+        ("/*", "*/"),
+        ("/* /* nested */", "*/"),
+        ("const S: &str = \"", "\";"),
+        ("const S: &str = \"escaped \\\"", "\";"),
+        ("const B: &[u8] = b\"", "\";"),
+        ("const R: &str = r##\"one \"#", "\"##;"),
+        ("const B: &[u8] = br#\"one \"", "\"#;"),
+        ("const C: &std::ffi::CStr = cr#\"one \"", "\"#;"),
+    ] {
+        let example = format!("{open}\nfn main() {{ olo_crash::install(); }}\n{close}\n");
+        assert!(main_bodies(&example).next().is_none(), "{open}");
+        let text = format!("{example}const QUOTE: char = '\"';\nfn main() {{ run(); }}");
+        assert!(!installs_first(main_bodies(&text).next().unwrap(), ""), "{open}");
+    }
+}
+
+#[test]
+fn each_cfg_variant_has_to_install_the_report() {
+    for init in std::iter::once("").chain(INIT_FIRST.map(|(_, init)| init)) {
+        let check = |first: &str, second: &str| {
+            let text = format!("#[cfg(unix)]\nfn main() {{ {first} }}\n#[cfg(not(unix))]\npub fn main() {{ {second} }}");
+            main_bodies(&text).map(|body| installs_first(body, init)).collect::<Vec<_>>()
+        };
+        let good = format!("{init} olo_crash::install();");
+        assert_eq!(check(&good, &good), [true, true]);
+        assert_eq!(check(&good, "run();"), [true, false]);
+        assert_eq!(check("run();", &good), [false, true]);
+    }
+}
+
+#[test]
 fn the_first_statement_can_share_a_line_with_the_brace() {
     for header in ["fn main()", "pub fn main() -> std::process::ExitCode"] {
-        let check = |body: &str| installs_first(main_body(&format!("{header} {{ {body} }}")).unwrap(), "");
+        let check = |body: &str| installs_first(main_bodies(&format!("{header} {{ {body} }}")).next().unwrap(), "");
         assert!(check("olo_crash::install(); run();"));
         assert!(check("/* before */ olo_crash::install(); // first\n run();"));
         assert!(!check("run();\n olo_crash::install();"));
         assert!(!check("/* olo_crash::install(); */ run();"));
     }
-    assert!(main_body("pub fn main(args: &[String]) -> i32 { 0 }").is_none());
-    assert!(main_body("mod test {\n    fn main() {}\n}").is_none());
+    assert!(main_bodies("pub fn main(args: &[String]) -> i32 { 0 }").next().is_none());
+    assert!(main_bodies("mod test {\n    fn main() {}\n}").next().is_none());
 }
 
 #[test]
 fn only_the_allowed_startup_code_can_precede_install() {
     for (_, init) in INIT_FIRST {
-        let check = |body: &str| installs_first(main_body(&format!("pub fn main() {{ {body} }}")).unwrap(), init);
+        let check = |body: &str| installs_first(main_bodies(&format!("pub fn main() {{ {body} }}")).next().unwrap(), init);
         assert!(check(&format!("/* tracing /* nested */ */ {init} // set_var\nolo_crash::install(); /* done */")));
         assert!(!check(&format!("extra();\n{init}\nolo_crash::install();")));
         assert!(!check(&format!("{init}\nextra(); olo_crash::install();")));

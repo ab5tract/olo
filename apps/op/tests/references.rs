@@ -504,6 +504,29 @@ fn invalid_switches_stop_even_help_and_version_before_any_output() {
 }
 
 #[test]
+fn an_unknown_option_cannot_swallow_the_next_switch() {
+    let dir = scratch();
+    let dir = dir.path();
+    let passwords = Passwords::start(dir, &[]);
+    std::fs::create_dir_all(dir.join("config/tabula")).unwrap();
+    for args in [
+        &["item", "get", "db", "--reveal", "--typo", "--reveal=false"][..],
+        &["item", "get", "deploy", "--reveal", "-z", "--reveal=false"],
+        &["item", "get", "db", "--otp", "--typo", "--otp=false"],
+        &["item", "edit", "deploy", "--typo=fixture", "--dry-run"],
+        &["--help", "--typo"],
+        &["--typo=fixture", "--version"],
+    ] {
+        let output = op(&passwords, dir, &[], args, "");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty() && stderr(&output).contains("unknown") && !stderr(&output).contains("fixture"), "{args:?}");
+        assert!(passwords.asked().is_empty());
+    }
+    assert!(!dir.join("config/olo").exists());
+    assert_eq!(stdout(&passwords, dir, &["run", "--", "/usr/bin/printf", "%s", "--typo"]), "--typo");
+}
+
+#[test]
 fn help_and_version_leave_the_configuration_alone() {
     let dir = scratch();
     let dir = dir.path();
@@ -545,6 +568,8 @@ fn false_leaves_files_and_masking_in_place() {
 fn archive_switches_override_the_environment_and_earlier_values() {
     let dir = scratch();
     let passwords = Passwords::start(dir.path(), &[]);
+    stdout(&passwords, dir.path(), &["item", "get", "db"]);
+    assert_eq!(passwords.asked(), ["query"]);
     for flags in [&[][..], &["--include-archive=false"], &["--include-archive=no", "--include-archive"]] {
         let output = op(&passwords, dir.path(), &[("OP_INCLUDE_ARCHIVE", "true")], &[&["item", "get", "db"][..], flags].concat(), "");
         assert!(output.status.success());

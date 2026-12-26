@@ -102,6 +102,28 @@ const SWITCHES: &[&str] = &[
     "strict",
 ];
 
+/// Only these options can take the next argument as their value.
+const VALUE_FLAGS: &[&str] = &[
+    "account",
+    "format",
+    "vault",
+    "current-vault",
+    "destination-vault",
+    "categories",
+    "category",
+    "fields",
+    "tags",
+    "template",
+    "title",
+    "url",
+    "env-file",
+    "file-mode",
+    "in-file",
+    "i",
+    "out-file",
+    "o",
+];
+
 impl Args {
     fn parse(argv: Vec<String>) -> Result<Args> {
         let mut a = Args::default();
@@ -133,14 +155,14 @@ impl Args {
                     Some(_) => return Err(Fail::Says(format!("--{name} needs true or false"))),
                 };
                 a.switches.insert(name.to_owned(), enabled);
+            } else if matches!(name, "generate-password" | "ssh-generate-key") {
+                // A recipe or key type is optional. The next word can be an assignment.
+                a.flags.push((name.to_owned(), value.map(str::to_owned)));
+            } else if VALUE_FLAGS.contains(&name) {
+                a.flags.push((name.to_owned(), value.map(str::to_owned).or_else(|| it.next())));
             } else {
-                let value = match value {
-                    Some(v) => Some(v.to_owned()),
-                    // A recipe or key type is optional. The next word can be an assignment.
-                    None if matches!(name, "generate-password" | "ssh-generate-key") => None,
-                    None => it.next(),
-                };
-                a.flags.push((name.to_owned(), value));
+                let option = x.split('=').next().unwrap();
+                return Err(Fail::Says(format!("unknown option {option}")));
             }
         }
         Ok(a)
@@ -1507,7 +1529,7 @@ mod tests {
         let off = args(&["item", "list", "--include-archive=false"]);
         assert!(!include_archive(&off));
         let default = args(&["item", "list"]);
-        assert!(!include_archive(&default));
+        assert!(!default.switches.contains_key("include-archive"));
     }
 
     /// Whether the folder's file system swaps two names in one step
