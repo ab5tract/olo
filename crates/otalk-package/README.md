@@ -168,6 +168,8 @@ checks and again after the coordinator has prepared the windows. The
 registry calls both without holding the profile lock. A changed input or
 a failed query rejects the candidate. After the registry releases its
 lock, the coordinator's completion callback receives the result. If the
+windows cannot record their decision, the callback returns an error.
+The editor must check the outcome again after recovery. If the
 receipt is visible but the directory sync failed, the windows receive
 the new revision. The caller gets an error describing the active revision
 and the risk of losing it after a restart. After a successful commit the

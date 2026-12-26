@@ -287,7 +287,7 @@ impl Registry {
             }
         };
         let result = self.decide(candidate, current);
-        finish(published(&result));
+        finish(published(&result))?;
         let published = result?;
         // The first frame can fail while finish is running. An editor
         // must never cache success for a revision that already went away.
@@ -464,7 +464,7 @@ mod tests {
     fn a_failed_directory_sync_after_rename_does_not_report_a_rejection() -> Result<()> {
         coordinate_activation(|root, _| {
             let decision = root.join("window");
-            Ok(Box::new(move |success| fs::write(decision, success.to_string()).unwrap()))
+            Ok(Box::new(move |success| Ok(fs::write(decision, success.to_string())?)))
         });
         let tmp = tempfile::tempdir()?;
         let registry = Registry::new(tmp.path());

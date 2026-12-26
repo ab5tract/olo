@@ -10,7 +10,7 @@ fn checked(effective: &Effective) -> Result<Proof> {
     Ok(Proof::new(&effective.compile(&[])?))
 }
 
-fn render(root: &Path, candidate: &Candidate) -> Result<Box<dyn FnOnce(bool) + Send>> {
+fn render(root: &Path, candidate: &Candidate) -> Result<otalk_package::Finish> {
     let choice = root.join(".render");
     let registry = Registry::new(root);
     let app = candidate.receipt().id.clone();
@@ -18,6 +18,7 @@ fn render(root: &Path, candidate: &Candidate) -> Result<Box<dyn FnOnce(bool) + S
     Ok(Box::new(move |published| {
         assert!(published);
         match fs::read_to_string(&choice).as_deref() {
+            Ok("uncertain") => anyhow::bail!("The windows could not record a decision."),
             Ok("revert") => {
                 registry.rendered(&app, &revision, false).unwrap();
             }
@@ -34,6 +35,7 @@ fn render(root: &Path, candidate: &Candidate) -> Result<Box<dyn FnOnce(bool) + S
                 registry.rendered(&app, &revision, true).unwrap();
             }
         }
+        Ok(())
     }))
 }
 
@@ -44,14 +46,18 @@ fn editor_receives_the_outcome_after_other_windows_report_the_first_frame() -> R
     let registry = Registry::new(tmp.path());
     let initial = registry.propose(Package::create("counter", "Counter", "workshop")?)?;
     let first = registry.activate(&initial, "person", checked)?;
-    for action in ["revert", "suspend", "replace"] {
+    for action in ["revert", "suspend", "replace", "uncertain"] {
         fs::write(tmp.path().join(".render"), action)?;
         let mut draft = registry.edit("counter")?;
         draft.base.files.insert(format!("catalogs/{action}.json"), b"{}".to_vec());
         let candidate = registry.prepare(&draft, "person", checked)?;
-        assert!(registry.commit(&candidate, candidate.inputs()).is_err());
+        let error = registry.commit(&candidate, candidate.inputs()).unwrap_err();
         let current = registry.status("counter")?;
         match action {
+            "uncertain" => {
+                assert_eq!(current.revision, candidate.receipt().revision);
+                assert!(error.to_string().contains("record a decision"));
+            }
             "revert" => assert_eq!(current.revision, first.revision),
             "suspend" => {
                 assert!(!current.enabled);

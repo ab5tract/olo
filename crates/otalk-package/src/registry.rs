@@ -35,7 +35,10 @@ pub struct LiveInputs {
     pub grants: String,
 }
 
-type Coordinator = fn(&Path, &Candidate) -> Result<Box<dyn FnOnce(bool) + Send>>;
+/// A visible receipt may still be waiting for the windows' decision.
+/// An error here prevents the editor from reporting success too early.
+pub type Finish = Box<dyn FnOnce(bool) -> Result<()> + Send>;
+type Coordinator = fn(&Path, &Candidate) -> Result<Finish>;
 static COORDINATOR: OnceLock<Coordinator> = OnceLock::new();
 
 /// Install the process's window coordinator at startup. It runs on the

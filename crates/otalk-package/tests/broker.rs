@@ -20,7 +20,7 @@ fn observe(root: &Path, app: &str) -> Result<LiveInputs> {
     Ok(serde_json::from_slice(&fs::read(root.join(".broker"))?)?)
 }
 
-fn coordinate(root: &Path, candidate: &Candidate) -> Result<Box<dyn FnOnce(bool) + Send>> {
+fn coordinate(root: &Path, candidate: &Candidate) -> Result<otalk_package::Finish> {
     File::open(root)?.try_lock()?;
     let registry = Registry::new(root);
     let status = registry.history(&candidate.receipt().id)?.pop().unwrap();
@@ -36,7 +36,8 @@ fn coordinate(root: &Path, candidate: &Candidate) -> Result<Box<dyn FnOnce(bool)
     Ok(Box::new(move |success| {
         let lock = File::open(&root).unwrap();
         lock.try_lock().expect("the registry lock should have been released");
-        fs::write(root.join(".decision"), success.to_string()).unwrap();
+        fs::write(root.join(".decision"), success.to_string())?;
+        Ok(())
     }))
 }
 
