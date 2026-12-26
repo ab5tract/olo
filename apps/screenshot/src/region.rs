@@ -497,7 +497,7 @@ pub fn run(to: Option<(&Path, capture::Format)>) -> Result<Option<(PathBuf, olo_
     crop.save_with_format(&png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     let shot = Shot { png: png.clone(), image: Arc::new(crop) };
     let r = match to {
-        Some((path, format)) => capture::save(&shot, path, format).map(|id| (path.to_path_buf(), id)),
+        Some((path, format)) => capture::save(&shot, path, format),
         None => capture::save_new(&shot, &settings.folder(), settings.format),
     };
     let _ = std::fs::remove_file(&png);

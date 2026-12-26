@@ -21250,6 +21250,10 @@ screenshot, `capture::step_aside`), the recorder starts on its own
 (`--toggle-record`, the pointer as Include mouse pointer has it, telling
 when it's saved) and Screenshot quits; with a recording going on this
 display the menu is Pause (or Resume) and Stop Recording instead.
+A recording that began since the menu was opened goes on, and with no
+other window active Record Active Window records nothing: an alert over
+Screenshot's window says which (`--only-start` keeps the recorder from
+ending one that begins after that).
 Settings are in `screenshot.json`.
 The preview is made on a worker at exactly
 the frame's size in device pixels for the window's scale (again when
@@ -21282,7 +21286,9 @@ that was killed is swept at the next start. `--silent [--window [ID]]`
 saves straight into the folder with no window: app_server runs it for ⌘⇧3
 and Print Screen (the screen) and Alt+Print Screen (the shortcut's target
 window by id: the active one, or the one the palette was opened over,
-since the palette is active by the time it runs).
+since the palette is active by the time it runs). `--window` alone is the
+active window, or the screen where there is none. A word after it that is
+no window's ID is refused with 2, and an ID that no window has with 1.
 `--region` (⌘⇧4, region.rs) captures every output, covers each with an
 exclusive overlay (a kit layer surface) showing its picture dimmed, one
 pixel to a device pixel, and saves the rectangle you drag (its size in
@@ -21301,8 +21307,14 @@ extension names (`.png`, `.jpg`, `.bmp`, `.tiff`, `.webp`), over a
 file of that name: nothing goes into the screenshots folder, on the
 clipboard or into a notification, and only the path is printed. It is
 for a program that takes a picture to hand on and keeps nothing of it.
+The path printed is the picture's own: where the folder was renamed while
+it was written, it is the new one.
 The picture takes over the permissions of a file it replaces, so a file
-made private beforehand stays private.
+made private beforehand stays private. Where they can't be set, nothing is
+saved and that file stays.
+Neither takes `--display`, nor does Screenshot's window (a picture is of
+the display that the pointer is on), and `--region` takes `X,Y,W,H` only
+for a recording. Both are refused with 2.
 When the person cancels `--region`, it prints nothing, leaves a file
 already at PATH as it was and ends with success, so the program must
 read the output to know whether there is a new picture.
@@ -21584,7 +21596,11 @@ Screens' Export Video uses too).
   decoded by symphonia (its priming dropped as its edit list says), the
   stretches kept taken to the sample, and coded again by libfdk-aac (a
   test cuts half of each of a 440 Hz and an 880 Hz second: a second
-  comes out, 440 then 880). A GIF is made of the edited video
+  comes out, 440 then 880). A stretch that can't be read, that is empty,
+  or that ends before it begins, is refused, as are a `--crop` that isn't
+  four numbers and a `--cut` that leaves nothing: each used to make the
+  whole video again, or more of it than was meant, over the file at `--to`.
+  A GIF is made of the edited video
   (`gif::from_mp4_into`), read back through the descriptor that wrote
   it, never by its name. On the caller's worker, `progress` told 0 to 1,
   `cancel` checked between any two pictures (for the command: SIGINT,
@@ -21653,7 +21669,11 @@ Screens' Export Video uses too).
   them, and one that comes after the last picture still puts nothing in
   place. They and `--export` open their video once, without waiting, and
   refuse what is no regular file before they make anything: a pipe that
-  nobody wrote to held them through all three signals.
+  nobody wrote to held them through all three signals. Once the file is in
+  its place, or taken away, the three signals end the program as they do any
+  other (`end_on_signals`, a recorder too, before it tells of what it made):
+  it used to wait for ever, through all of them, for a reader of its result
+  that didn't read.
 - **GIFs** (`olo_video::gif`): `--as-gif` (or the settings' `gif`,
   Record… ▸ Save as GIF, which dims the sound ticks) makes the recording
   a GIF when it's done. The MP4 is kept only if the GIF can't be made or
@@ -21746,7 +21766,9 @@ Screens' Export Video uses too).
 - **Marks** (`olo-screenshot --mark TITLE`, `olo-screen mark-video`):
   the moment marked, timed as the video is (pauses left out: the title
   left beside the going file, SIGRTMIN+1, the recorder taking them at
-  its next look), written as chapters (Nero's `chpl` in `moov`'s `udta`:
+  its next look; those of an earlier recorder that was killed go before
+  this one says that it records, so one made at once after that is kept),
+  written as chapters (Nero's `chpl` in `moov`'s `udta`:
   FFmpeg, mpv and VLC read it; `Mp4::chapters`) and listed in what it
   prints (`marks`, seconds and titles). The Viewer shows a video's
   chapters as ticks on its timeline and in Go (Previous and Next
@@ -21875,8 +21897,11 @@ Screens' Export Video uses too).
   `--controls` can go without one (a recording needs the ID of its window).
   Every other option that needs a value is refused without it, and a word
   that begins with `--` is not a value (a file of that name is `./--name`).
-  A line asks for one thing: two commands on it are refused, except
-  `--region` beside `--record`, `--toggle-record` or `--silent`. Everything
+  An option that takes a value is refused the second time, since only one of
+  the two would be used. A line asks for one thing: two commands on it are
+  refused, except `--region` beside `--record`, `--toggle-record` or
+  `--silent`. A word that isn't UTF-8 is refused too, a file's name as well:
+  the status and the receipts are text. Everything
   that a recording is asked for with (`Asked` in `recording.rs`: its window
   or region, length, encoder, codec, sound, pointer and file) is read before
   `--toggle-record` looks for a recording to end. All of these refusals exit
@@ -21895,6 +21920,9 @@ Screens' Export Video uses too).
   Checked headless: a 16:9 drag saved 356 × 200 (1.78), a placed
   1280 × 720 moved and taken saved 1280 × 720; `review --all` finds
   nothing on the bar.
+  A recording refuses a region that isn't on its display before it records
+  anything. Where the display is turned or made smaller meanwhile, and
+  nothing of the region is on it any more, the video is black from there.
 - **Quiet while recording**: Notifications treats a recording going on
   its display as it does a share (its `while_sharing`, Preferences ▸
   Notifications ▸ "While sharing or recording the screen"): no banners
@@ -21934,7 +21962,9 @@ Screens' Export Video uses too).
   keyboard. It follows the recording's file (watched; its clock ticks on
   the second while it records, not at all while paused), reading it again
   once the watch is on, and goes when that recording does; the next one has
-  controls of its own. Each action is told which recorder it is for
+  controls of its own. Where the kernel refuses a watch, all of them being
+  in use, the controls, `--stop`, `--discard` and `--restart` read the file
+  five times a second instead (`look_within`). Each action is told which recorder it is for
   (`one_going`) and does nothing to another: a Restart clicked as a
   recording ended used to discard one that had begun since. An action that
   fails before the recorder was asked to end gives the buttons back. After
@@ -21952,7 +21982,8 @@ Screens' Export Video uses too).
   --display NAME` so it isn't asked for again, and `--only-start` first: a
   `--toggle-record` with that never stops a recording, so one that began
   meanwhile goes on and `--restart` fails). A recording whose `args` don't
-  say how to start it again is left to go on. `--restart` prints `restarted`
+  say how to start it again is left to go on, and so is one whose region
+  isn't on its display any more. `--restart` prints `restarted`
   once the new recording's status is there, or its receipt if it is done by
   then, and fails if the new recorder ended with neither. The new recorder's
   standard error is the journal, so a program that reads `--restart` through
@@ -22015,10 +22046,14 @@ Screens' Export Video uses too).
   as it was written (`FileId`, its device, number and making, said
   `dev-ino-born`; read from the very descriptor that wrote it: a
   shortcut's picture written to a file of its own made exclusively,
-  `.olo-screenshot-PID-N.part`, then given the first free name with no
+  then given the first free name with no
   replacing, again if another took it meanwhile (`capture::save_new`;
   Save in the window replaces what it was told to); a recording's from
-  its writer before it's published, carried through its GIF), kept with what it is (a
+  its writer before it's published, carried through its GIF. Pictures,
+  recordings, GIFs and posters are all written so (`recording.rs`, `Place`
+  and `Unfinished`): under `.olo-recording-PID-N.part`, in a folder held
+  open, and put in place only while that name still holds the file that was
+  written), kept with what it is (a
   picture or a recording) as it's saved (`remember`: a line in
   `$XDG_STATE_HOME/olo/screenshot/saved.jsonl`, written whole and put
   in its place under a lock; lines that aren't whole passed over; past

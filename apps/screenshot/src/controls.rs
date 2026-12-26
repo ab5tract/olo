@@ -9,11 +9,12 @@
 //! `olo-screenshot --pause`, `--mark`, `--discard`, `--stop`.
 //!
 //! It follows the recorder's status file (`olo_protocol::recording`,
-//! watched, never polled): paused or going, and its clock (`recorded_ms`
-//! as of `as_of`), which ticks here once a second while it records and
-//! not at all while paused. It goes when the recording does.
+//! watched, and polled only where the kernel refuses a watch): paused or
+//! going, and its clock (`recorded_ms` as of `as_of`), which ticks here once
+//! a second while it records and not at all while paused. It goes when the
+//! recording does.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use olo_kit::{
     Bounds, BoxShadow, ClickEvent, Corners, Cx, Element, FontWeight, LayerKeyboard, LayerShellLayer, ParentElement as _, Styled as _, View, WindowOptions, canvas, div, hsla, metrics as m, point, px,
@@ -26,7 +27,7 @@ use olo_system::process::Id;
 
 use crate::{
     args,
-    recording::{self, Did, recorder_of},
+    recording::{self, Did, look_within, recorder_of},
 };
 
 const APP_ID: &str = "olo.screenshot-controls";
@@ -46,6 +47,9 @@ enum Msg {
     Done { busy: Option<Busy>, goes_on: bool },
     /// The clock's tick (the one numbered so: an older one is dropped).
     Tick(u64),
+    /// The status file to be read though nothing said that it changed (the
+    /// one numbered so).
+    Look(u64),
 }
 
 /// What the person asked for, while the recorder does it.
@@ -66,7 +70,11 @@ struct Controls {
     /// The clock's tick that counts (one asked for since isn't waited
     /// for twice).
     tick: u64,
-    _watch: Option<olo_kit::watch::Watch>,
+    /// The status file, and what tells of its changes.
+    path: PathBuf,
+    watch: Option<olo_kit::watch::Watch>,
+    /// The look at it that counts, as `tick`.
+    look: u64,
 }
 
 /// `m:ss`, or `h:mm:ss` past an hour.
@@ -99,8 +107,18 @@ impl Controls {
         cx.after(Duration::from_millis(next + 5), Msg::Tick(self.tick));
     }
 
+    /// The status looked at again after a moment, where nothing would tell of
+    /// a change to it.
+    fn look_again(&mut self, cx: &mut Cx<Self>) {
+        self.look += 1;
+        if let Some(within) = look_within(self.watch.as_ref(), &self.path) {
+            cx.after(within, Msg::Look(self.look));
+        }
+    }
+
     /// The recording as its status has it now.
     fn follow(&mut self, cx: &mut Cx<Self>) {
+        self.look_again(cx);
         match going().filter(|now| recorder_of(now) == recorder_of(&self.going)) {
             Some(g) => {
                 self.going = g;
@@ -140,6 +158,10 @@ impl View for Controls {
     fn message(&mut self, m: Msg, cx: &mut Cx<Self>) {
         match m {
             Msg::Changed => self.follow(cx),
+            // (Drawn again only for a change.)
+            Msg::Look(n) if n == self.look && going().as_ref() == Some(&self.going) => self.look_again(cx),
+            Msg::Look(n) if n == self.look => self.follow(cx),
+            Msg::Look(_) => {}
             Msg::Done { busy, goes_on } => {
                 if busy.is_some() && goes_on {
                     self.busy = None;
@@ -250,10 +272,10 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
             });
         olo_kit::open_window(options, move |cx| {
             let to = cx.messenger();
-            let watch = olo_kit::watch::watch([path], move |_| {
+            let watch = olo_kit::watch::watch([path.clone()], move |_| {
                 to.send(Msg::Changed);
             });
-            let mut c = Controls { going: first, busy: None, size: (0.0, 0.0), tick: 0, _watch: watch };
+            let mut c = Controls { going: first, busy: None, size: (0.0, 0.0), tick: 0, path, watch, look: 0 };
             // (Read again: it may have changed before it was watched.)
             c.follow(cx);
             c

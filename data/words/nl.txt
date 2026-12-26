@@ -649,6 +649,9 @@ Een programma dat om meer vraagt, mag er zoveel hebben als de eigen instellingen
 A project needs a folder on the host.
 Een project heeft een map op de host nodig.
 
+A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
+Er is al een opname bezig.\n\nOlo maakt één opname tegelijk. Om een andere te starten, opent u eerst het menu Opnemen… en kiest u Opname stoppen.
+
 A red dot beside a window’s or a tab’s name says something there is unread.
 Een rode stip naast de naam van een venster of tabblad zegt dat daar iets ongelezen is.
 
@@ -19338,6 +19341,9 @@ Er zijn geen verbindingen om te begrenzen.
 
 There are no network interfaces.
 Er zijn geen netwerkinterfaces.
+
+There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
+Er is geen actief venster om op te nemen.\n\nOpen het venster dat u wilt opnemen of klik erop, en kies daarna opnieuw Actief venster opnemen.
 
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 In /var/log/journal of /run/log/journal staat geen logboek dat deze gebruiker kan lezen.

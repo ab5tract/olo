@@ -646,6 +646,9 @@ A program that asks for more may have as many as this host’s own settings give
 A project needs a folder on the host.
 プロジェクトにはホスト上のフォルダーが必要です。
 
+A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
+すでに録画中です。\n\nOloが一度に行う録画は1つだけです。別の録画を始めるには、まず「録音…」メニューで「録画を停止」を選んでください。
+
 A red dot beside a window’s or a tab’s name says something there is unread.
 ウインドウやタブの名前の横の赤いドットは、そこに未読のものがあることを示します。
 
@@ -19251,6 +19254,9 @@ There are no links to shape.
 
 There are no network interfaces.
 ネットワークインターフェースがありません。
+
+There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
+収録できるアクティブウィンドウがありません。\n\n収録するウィンドウを開くかクリックし、もう一度「アクティブウィンドウを収録」を選んでください。
 
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 /var/log/journalにも/run/log/journalにも、このユーザーが読めるジャーナルはありません。

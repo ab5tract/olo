@@ -213,6 +213,7 @@ A process needs at least one core.
 A program is given your words alone: files go with a message to an agent.
 A program that asks for more may have as many as this host’s own settings give.
 A project needs a folder on the host.
+A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
 A red dot beside a window’s or a tab’s name says something there is unread.
 A red dot beside a window’s or a tab’s name says something there is unread. It goes the moment you look.
 A red dot for an app with something unread in it
@@ -6415,6 +6416,7 @@ Then the space only they took is freed, in {}.
 There
 There are no links to shape.
 There are no network interfaces.
+There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 There is no limit “{}”.
 There is nothing to share.

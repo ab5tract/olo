@@ -646,6 +646,9 @@ A program that asks for more may have as many as this host’s own settings give
 A project needs a folder on the host.
 프로젝트에는 호스트의 폴더가 필요합니다.
 
+A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
+이미 녹화 중입니다.\n\nOlo는 한 번에 하나만 녹화합니다. 다른 녹화를 시작하려면 먼저 ‘녹화…’ 메뉴에서 ‘녹음·녹화 중지’를 선택하세요.
+
 A red dot beside a window’s or a tab’s name says something there is unread.
 윈도우나 탭 이름 옆의 빨간 점은 거기에 읽지 않은 것이 있음을 알립니다.
 
@@ -19251,6 +19254,9 @@ There are no links to shape.
 
 There are no network interfaces.
 네트워크 인터페이스가 없습니다.
+
+There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
+녹화할 활성 창이 없습니다.\n\n녹화할 창을 열거나 클릭한 다음 ‘활성 창 녹화’를 다시 선택하세요.
 
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 읽을 수 있는 사용자 저널이 /var/log/journal과 /run/log/journal에 없습니다.

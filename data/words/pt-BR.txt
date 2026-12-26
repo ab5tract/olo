@@ -649,6 +649,9 @@ Um programa que pedir mais pode ter tantos quanto as configurações próprias d
 A project needs a folder on the host.
 Um projeto precisa de uma pasta no host.
 
+A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
+Já há uma gravação em andamento.\n\nO Olo faz uma gravação por vez. Para iniciar outra, primeiro abra o menu Gravar… e escolha Parar gravação.
+
 A red dot beside a window’s or a tab’s name says something there is unread.
 Um ponto vermelho ao lado do nome de uma janela ou de uma aba indica que há algo não lido ali.
 
@@ -19338,6 +19341,9 @@ Não há conexões para controlar.
 
 There are no network interfaces.
 Não há interfaces de rede.
+
+There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
+Não há nenhuma janela ativa para gravar.\n\nAbra a janela que você quer gravar ou clique nela e escolha Gravar janela ativa novamente.
 
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 Não há um diário que este usuário possa ler em /var/log/journal ou /run/log/journal.

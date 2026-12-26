@@ -655,6 +655,9 @@ A program that asks for more may have as many as this host’s own settings give
 A project needs a folder on the host.
 Проекту нужна папка на хосте.
 
+A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
+Запись уже идёт.\n\nOlo делает только одну запись за раз. Чтобы начать другую, сначала выберите «Остановить запись» в меню «Записать…».
+
 A red dot beside a window’s or a tab’s name says something there is unread.
 Красная точка рядом с именем окна или вкладки говорит, что там есть непрочитанное.
 
@@ -19512,6 +19515,9 @@ There are no links to shape.
 
 There are no network interfaces.
 Нет сетевых интерфейсов.
+
+There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
+Нет активного окна для записи.\n\nОткройте окно, которое хотите записать, или нажмите на него, затем снова выберите «Записать активное окно».
 
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 В /var/log/journal и /run/log/journal нет журнала, доступного этому пользователю.

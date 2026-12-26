@@ -140,19 +140,35 @@ pub fn command(args: &[String]) -> Result<Option<&'static str>, String> {
             (Takes::Needs(what), None | Some("")) => return Err(format!("{} needs {what}", g.name)),
             (Takes::Number, None) => return Err(format!("{} takes a number", g.name)),
             (Takes::Number, Some(n)) if n.parse::<u32>().is_err() => return Err(format!("{} takes a number", g.name)),
+            (Takes::Nothing, _) => {}
+            // (Only the first would be read, and nothing said of the other.)
+            _ if find(args, g.name).is_some_and(|first| first.at != g.at) => return Err(format!("{} can be given only once", g.name)),
             _ => {}
         }
     }
-    if given(args).filter(|g| g.name == "--to").count() > 1 {
-        return Err("--to can be given only once".into());
+    // (Taken for no window at all, it would be of the active one, or of the
+    // whole screen.)
+    if value(args, "--window").is_some_and(|id| id.parse::<olo_protocol::WindowId>().is_err()) {
+        return Err("--window takes a window's id".into());
     }
     if number::<f64>(args, "--seconds")?.is_some_and(|seconds| !seconds.is_finite()) {
         return Err("--seconds takes a number of seconds".into());
     }
     let asked: Vec<&'static str> = COMMANDS.into_iter().filter(|c| has(args, c)).collect();
-    match asked[..] {
-        [] => Ok(None),
-        [command] | [command @ ("--record" | "--toggle-record"), "--region"] | [command @ "--region", "--silent"] => Ok(Some(command)),
-        [one, other, ..] => Err(format!("{one} and {other} are two commands, and a line takes one: nothing was done")),
+    let command = match asked[..] {
+        [] => None,
+        [command] | [command @ ("--record" | "--toggle-record"), "--region"] | [command @ "--region", "--silent"] => Some(command),
+        [one, other, ..] => return Err(format!("{one} and {other} are two commands, and a line takes one: nothing was done")),
+    };
+    // A picture is of the display that the pointer is on, or of what is
+    // dragged out. (No command: Screenshot's window, which takes one.)
+    if matches!(command, None | Some("--silent" | "--region")) {
+        if value(args, "--region").is_some() {
+            return Err("--region takes X,Y,W,H only for a recording: for a picture, it is dragged out".into());
+        }
+        if has(args, "--display") {
+            return Err("--display is for a recording: a picture is of the display that the pointer is on".into());
+        }
     }
+    Ok(command)
 }
