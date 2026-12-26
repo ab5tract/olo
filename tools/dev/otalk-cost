@@ -2,6 +2,7 @@
 """Measure checked edits through presentation on a private release desktop."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -49,23 +50,49 @@ def presentation(path, revision):
 
 def side_by_side(session):
     deadline = time.monotonic() + 20
+    detached = None
+    arranged = False
     while time.monotonic() < deadline:
-        windows = session.windows()
+        windows = sorted(session.windows(), key=lambda w: w["id"])
         if len(windows) == 2:
-            if windows[0].get("group") is not None and windows[0]["group"] == windows[1].get("group"):
-                session.ipc("ungroup_window", id=windows[1]["id"])
-            session.ipc("arrange", windows=[{"id": w["id"], "x": i / 2, "y": 0, "w": 0.5, "h": 1}
-                                            for i, w in enumerate(windows)])
-            break
-        time.sleep(0.05)
-    while time.monotonic() < deadline:
-        windows = session.windows()
-        if len(windows) == 2 and all(w.get("content") and not w.get("settling") for w in windows):
-            left, right = sorted((w["content"] for w in windows), key=lambda c: c["x"])
-            if left["x"] + left["width"] <= right["x"]:
-                return
+            ids = tuple(w["id"] for w in windows)
+            grouped = windows[0].get("group") is not None and windows[0]["group"] == windows[1].get("group")
+            if detached != ids:
+                # Automatic grouping can run after the first list_windows reply.
+                # Turn it off only for this app on the disposable desktop.
+                app = windows[0].get("app_id")
+                if app and app == windows[1].get("app_id"):
+                    session.ipc("group_app", app_id=app, grouped=False)
+                    detached, arranged = ids, False
+            elif not grouped and all(w.get("content") and not w.get("settling") for w in windows):
+                if not arranged:
+                    session.ipc("arrange", windows=[{"id": w["id"], "x": i / 2, "y": 0, "w": 0.5, "h": 1}
+                                                    for i, w in enumerate(windows)])
+                    arranged = True
+                elif all(not w.get("covered") and not w.get("minimized") for w in windows):
+                    left, right = sorted((w["content"] for w in windows), key=lambda c: c["x"])
+                    if left["x"] + left["width"] <= right["x"]:
+                        return
         time.sleep(0.05)
     raise TimeoutError("Both Hours windows must be visible for this measurement.")
+
+
+def changes(original, series, edits):
+    order = "groups.sorted(by: g => g.title)"
+    if original.count(order) != 1 or original.count("// @spec") != 1:
+        raise RuntimeError("Update the test edits to match the grouping layer.")
+    seen = set()
+    for index in range(edits + 1):
+        text = original.replace(order, order + ".reversed()") if index % 2 else original
+        if series == "novel" and index:
+            # Count the portions over a new threshold on every edit.
+            minutes = index * 5
+            label = (f'// @after summary\nlet longer = rows.count(where: r => r.minutes > {minutes})\n'
+                     f'Text("{{longer}} over {minutes} min", id: "longer") for line hours.week.totals\n')
+            text = text.replace("// @spec", label + "// @spec")
+        digest = hashlib.sha256(text.encode()).digest()
+        yield ("first" if not index else "returning" if digest in seen else "novel"), text
+        seen.add(digest)
 
 
 def note(nodes):
@@ -163,6 +190,10 @@ def latencies(edits, rows):
         "typing_attempts_without_overlap": sum(e["status"] == "no_overlap" for e in edits),
         "earliest": percentiles(e["earliest_us"] for e in warm),
         "latest": percentiles(e["latest_us"] for e in warm),
+        "by_change": {
+            change: {when: percentiles(e[when + "_us"] for e in warm if e.get("change") == change)
+                     for when in ("earliest", "latest")} for change in ("novel", "returning")
+        },
         "per_window": {str(w): percentiles(r["total_us"] for r in measured if r["window"] == w) for w in sorted(windows)},
     }
 
@@ -219,17 +250,15 @@ def record(session, args):
         raw = (ROOT / "data/otalk/layers/weekly-totals.otalk").read_text()
         edit = session.scratch / "weekly-totals.otalk"
         rows, edits = [], []
-        for i in range(args.edits + 1):
-            # Change grouping order rather than varying only a comment.
-            source = raw if i % 2 == 0 else raw.replace("groups.sorted(by: g => g.title)",
-                                                       "groups.sorted(by: g => g.title).reversed()")
-            if i % 2 and source == raw:
-                raise RuntimeError("Update the test edit to match the grouping function.")
+        for i, (kind, source) in enumerate(changes(raw, args.series, args.edits)):
             edit.write_text(source)
             start, response, keys = measure(session, edit, args.typing)
             revision = response["receipt"]["revision"]
             marks = [presentation(timing / f"window-{w}.json", revision) for w in range(1, args.windows + 1)]
             observation, samples = classify(i, response, start, marks, keys, args.typing)
+            observation["change"] = kind
+            for sample in samples:
+                sample["change"] = kind
             edits.append(observation)
             rows.extend(samples)
             (session.out / "samples.json").write_text(json.dumps(rows, indent=2))
@@ -242,7 +271,7 @@ def record(session, args):
             "profile": "release", "architecture": platform.machine(), "os": platform.release(),
             "cpu": next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                          if line.startswith("model name")), platform.processor()),
-            "sample": "atlas", "entries": 4, "windows": args.windows, "typing": args.typing,
+            "sample": "atlas", "entries": 4, "windows": args.windows, "typing": args.typing, "series": args.series,
             "startup_us": initial["presented_us"] - launch,
             "refresh_millihertz": rates,
             "idle_seconds": args.idle, "cpu_seconds_at_rest": cpu / os.sysconf("SC_CLK_TCK"),
@@ -262,12 +291,16 @@ def record(session, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edits", type=int, default=25)
+    parser.add_argument("--series", choices=["novel", "alternating"], default="novel",
+                        help="change the duration threshold and group order, or alternate between two orders")
     parser.add_argument("--windows", type=int, choices=[1, 2], default=1)
     parser.add_argument("--typing", action="store_true")
     parser.add_argument("--idle", type=int, default=5)
     args = parser.parse_args()
     if args.edits < 1 or args.idle < 1:
         parser.error("Supply at least one edit and one idle second.")
+    if args.series == "novel" and args.edits > 300:
+        parser.error("Five-minute steps reach a 25-hour day at 300 edits. Choose 300 or fewer.")
     out = Path(tempfile.mkdtemp(prefix="otalk-cost-", dir="/var/tmp"))
     print(f"Recording in {out}", flush=True)
     with tempfile.TemporaryDirectory(prefix="ot-", dir="/var/tmp") as scratch:
