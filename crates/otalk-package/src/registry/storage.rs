@@ -210,11 +210,13 @@ impl Registry {
             let unchanged = previous.snapshot == pending.snapshot && previous.expected == draft.expected && previous.generation == draft.generation && previous.rollback == draft.rollback;
             let observed = draft.observed.token();
             ensure!((unchanged && observed.is_empty()) || (!observed.is_empty() && observed == previous.stamp), "The saved draft changed. Open it again.");
-            if last.phase == Phase::Draft && unchanged && last.actor == actor {
-                if !checking {
-                    draft.observed.set(&previous.stamp);
-                    return Ok(previous);
-                }
+            if !checking && last.phase == Phase::Draft && unchanged && last.actor == actor {
+                draft.observed.set(&previous.stamp);
+                return Ok(previous);
+            }
+            // Each check gets a new attempt. Keep the save token for an
+            // unchanged reply so cancelling the vote leaves it reviewable.
+            if checking && unchanged {
                 pending.stamp = previous.stamp;
             }
             ensure!(!matches!(last.phase, Phase::Checking | Phase::Waiting | Phase::Ready), "Cancel the pending activation before editing this draft.");

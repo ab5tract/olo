@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+pub mod agent;
 mod author;
 mod bridge;
 mod catalog;
@@ -63,6 +64,11 @@ pub struct Permission {
 /// The kit runs these calls outside the editor and app loopers.
 pub trait TrustedHost: Send + Sync {
     fn compare(&self, draft: &str) -> anyhow::Result<String>;
+    /// Use the same example records as Compare, even when someone has
+    /// edited their local copy of those records.
+    fn review_example(&self) -> anyhow::Result<otalk_check::Fixture> {
+        Ok(otalk_check::Fixture::default())
+    }
     fn stop_preview(&self, screen: &str) -> anyhow::Result<()>;
     fn permissions(&self) -> anyhow::Result<Vec<Permission>>;
     /// Open a separate protected confirmation for either decision.
@@ -71,6 +77,12 @@ pub trait TrustedHost: Send + Sync {
     fn ask(&self, request: &ChangeRequest) -> anyhow::Result<Option<String>>;
     fn choose_agent(&self, _request: &ChangeRequest, _cancel: &AtomicBool) -> anyhow::Result<()> {
         anyhow::bail!("This host can only save requests here.")
+    }
+    /// Prepare the agent folder and editable prompt on a worker. Hosts
+    /// with a separate agent picker can handle the request themselves.
+    fn agent_request(&self, request: &ChangeRequest, cancel: &AtomicBool) -> anyhow::Result<Option<agent::Request>> {
+        self.choose_agent(request, cancel)?;
+        Ok(None)
     }
     fn new_app(&self) -> anyhow::Result<()> {
         anyhow::bail!("This host can’t open New App.")
@@ -111,6 +123,47 @@ pub struct Desktop {
     files: Vec<PathBuf>,
 }
 
+/// A live sample with its own controls and sandbox worker. The parent
+/// keeps the previous child until the replacement has opened.
+pub struct EmbeddedPreview(olo_kit::Child<Window>);
+
+impl EmbeddedPreview {
+    /// Lay out the replacement at its final size. The empty child measures
+    /// the available space behind the previous, still interactive sample.
+    pub fn preparing(&self, previous: Option<&Self>) -> olo_kit::Element {
+        Self::surface(previous, Some(self))
+    }
+
+    /// A result for the current layout is available. It can be a build error.
+    pub fn ready<V: olo_kit::View>(&self, cx: &olo_kit::Cx<V>) -> bool {
+        self.0.read(cx).sample_ready()
+    }
+
+    /// Call after layout, while the pane is visible. None means the pane
+    /// changed size in the meantime and its next result is still pending.
+    pub fn present<V: olo_kit::View>(&self, cx: &mut olo_kit::Cx<V>) -> Option<Result<(), String>> {
+        self.0.update(cx, Window::show_sample)
+    }
+
+    pub fn body(&self) -> olo_kit::Element {
+        Self::surface(Some(self), None)
+    }
+
+    fn surface(current: Option<&Self>, pending: Option<&Self>) -> olo_kit::Element {
+        use olo_kit::{InteractiveElement as _, ParentElement as _, Styled as _, canvas, div, metrics as m, px, style, theme};
+        let frame = canvas(|g, b| style::sunken(g, style::snap(g, b), &theme::palette(), false)).absolute().inset_0();
+        let slot = || div().absolute().inset(px(m::TIGHT)).overflow_hidden();
+        let mut panel = div().relative().flex_1().min_w_0().min_h_0().overflow_hidden().bg(style::c(theme::palette().panel_background)).child(frame);
+        if let Some(next) = pending {
+            panel = panel.child(slot().id("preview-measure").child(&next.0));
+        }
+        if let Some(shown) = current {
+            panel = panel.child(slot().id("preview-app").child(&shown.0));
+        }
+        panel
+    }
+}
+
 struct Options {
     app_id: String,
     title: String,
@@ -131,6 +184,7 @@ struct Options {
     rendered: Option<Rendered>,
     private: bool,
     preview: bool,
+    embedded: bool,
     timings: Option<PathBuf>,
 }
 
@@ -165,6 +219,7 @@ impl Desktop {
                 rendered: None,
                 private: false,
                 preview: false,
+                embedded: false,
                 timings: None,
             },
             offers: None,
@@ -300,6 +355,20 @@ impl Desktop {
     pub fn preview(mut self) -> Self {
         self.options.preview = true;
         self
+    }
+
+    /// Prepare a synthetic preview for a trusted parent. Use
+    /// [`EmbeddedPreview::preparing`] until [`EmbeddedPreview::present`]
+    /// succeeds, then show [`EmbeddedPreview::body`]. A hidden pane waits
+    /// for layout without starting a worker or taking the keyboard.
+    pub fn embed<V: olo_kit::View>(mut self, on_frame: impl Fn(&mut V, &Result<(), String>, &mut olo_kit::Cx<V>) + 'static, cx: &mut olo_kit::Cx<V>) -> EmbeddedPreview {
+        self.isolate_preview();
+        self.options.preview = true;
+        self.options.embedded = true;
+        let options = Arc::new(self.options);
+        let child = cx.new_view(move |cx| Window::new(1, options, olo_kit::proxy(), None, cx));
+        cx.subscribe(&child, on_frame);
+        EmbeddedPreview(child)
     }
 
     fn isolate_preview(&mut self) {

@@ -207,7 +207,7 @@ pub(crate) fn require_pass(report: &Report) -> Result<()> {
 
 /// For a trusted local host. Code activation does not change any grants.
 pub fn activate(registry: &Registry, draft: &Draft, actor: &str) -> Result<Receipt> {
-    activate_local(registry, draft, actor, None, None)
+    activate_local(registry, draft, actor, None, None, || Ok(()))
 }
 
 /// Apply a draft from Registry::read_layers. The registry compares the
@@ -220,26 +220,26 @@ pub fn activate_watched(registry: &Registry, draft: &Draft) -> Result<Receipt> {
 /// Check a local approval against the prepared candidate before publication.
 /// The registry checks the same live inputs again when it commits.
 pub fn activate_reviewed(registry: &Registry, draft: &Draft, actor: &str, review: impl Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
-    activate_local(registry, draft, actor, None, Some(&review))
+    activate_local(registry, draft, actor, None, Some(&review), || Ok(()))
 }
 
 /// Use only for pilot measurements. Only this entry point measures the stages of the switch.
 pub fn activate_measured(registry: &Registry, draft: &Draft, actor: &str) -> Result<(Receipt, Measurements)> {
     let mut elapsed = Elapsed::default();
     let start = Instant::now();
-    let receipt = activate_local(registry, draft, actor, Some(&mut elapsed), None)?;
+    let receipt = activate_local(registry, draft, actor, Some(&mut elapsed), None, || Ok(()))?;
     let rest = start.elapsed().saturating_sub(elapsed.compile + elapsed.checks);
     let micros = |duration: Duration| duration.as_micros().try_into().unwrap_or(u64::MAX);
     Ok((receipt, Measurements { compile_us: micros(elapsed.compile), check_us: micros(elapsed.checks), activation_us: micros(rest), save_overlap_us: micros(elapsed.save_overlap) }))
 }
 
-pub(crate) fn activate_new(registry: &Registry, draft: &Draft, reserve: &dyn Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
-    activate_local(registry, draft, "authoring create", None, Some(reserve))
+pub(crate) fn activate_new(registry: &Registry, draft: &Draft, reserve: &dyn Fn(&Receipt) -> Result<()>, guard: impl FnOnce() -> Result<()>) -> Result<Receipt> {
+    activate_local(registry, draft, "authoring create", None, Some(reserve), guard)
 }
 
 type Reservation<'a> = &'a dyn Fn(&Receipt) -> Result<()>;
 
-fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Option<&mut Elapsed>, reserve: Option<Reservation<'_>>) -> Result<Receipt> {
+fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Option<&mut Elapsed>, reserve: Option<Reservation<'_>>, guard: impl FnOnce() -> Result<()>) -> Result<Receipt> {
     // These checks run on empty, isolated records. The immutable draft
     // supplies the code and spec. Only its save token changes during a save.
     // Keep failures until the registry can record them on the saved draft.
@@ -250,7 +250,7 @@ fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Optio
         Ok((checking, inputs))
     });
     let saving = (timing.is_some() && early.is_some()).then(Instant::now);
-    activate_verified(registry, draft, actor, reserve, |effective, observed| {
+    activate_verified(registry, draft, actor, reserve, guard, |effective, observed| {
         // The registry read back the saved bytes, compared them to the
         // draft and checked its revision and dependencies before calling us.
         // Dropping an unused job cancels its children.
@@ -272,9 +272,10 @@ pub(crate) fn activate_checked(
     draft: &Draft,
     actor: &str,
     reserve: &dyn Fn(&Receipt) -> Result<()>,
+    guard: impl FnOnce() -> Result<()>,
     verify: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<(Arc<Program>, Inputs)>,
 ) -> Result<Receipt> {
-    activate_verified(registry, draft, actor, Some(reserve), verify)
+    activate_verified(registry, draft, actor, Some(reserve), guard, verify)
 }
 
 fn activate_verified(
@@ -282,6 +283,7 @@ fn activate_verified(
     draft: &Draft,
     actor: &str,
     reserve: Option<Reservation<'_>>,
+    guard: impl FnOnce() -> Result<()>,
     verify: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<(Arc<Program>, Inputs)>,
 ) -> Result<Receipt> {
     let mut verified = None;
@@ -301,7 +303,7 @@ fn activate_verified(
     } else {
         registry.prepare_for_commit(draft, actor, check)?
     };
-    let receipt = registry.commit(&candidate, candidate.inputs())?;
+    let receipt = registry.commit_checked(&candidate, candidate.inputs(), guard)?;
     if let Some((program, mut inputs)) = verified {
         inputs.revision.clone_from(&receipt.revision);
         // The code decision is durable. Losing this optional index cannot undo it.

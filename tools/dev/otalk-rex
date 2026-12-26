@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Try the otalk picker on a private desktop with a real Rex server and fake agents.
+"""Try the external Rex Client picker with a private desktop and fake agents.
 
 Build olo-otalk, olo-rex, app_server, olo-bus and olo-fakesound in dev.
 Use --fixture-only to check the local Rex API without a desktop build.
@@ -79,8 +79,15 @@ with record.with_suffix(".input").open("xb", buffering=0) as log:
         block=os.getenv("REX_BLOCK"))))
     while data := os.read(0, 65536):
         log.write(data)
-        if b"\x1b[201~" in record.with_suffix(".input").read_bytes():
-            os.write(1, "\x1b[2J\x1b[H› Unsent prompt\r\n\r\n  GPT-6.2-Astra max · /work · Context 52% left\r\n".encode())
+        history = record.with_suffix(".input").read_bytes()
+        if b"\x1b[201~" in history:
+            if b"\r" in history:
+                screen = "Request received.\n\n" + screens[name]
+                if name == "codex":
+                    screen = screen.replace("› ", "› Draft follow-up")
+            else:
+                screen = screens[name].replace("› ", "› Unsent prompt").replace("❯ ", "❯ Unsent prompt")
+            os.write(1, ("\x1b[2J\x1b[H" + screen + "\n").replace("\n", "\r\n").encode())
 '''
 
 
@@ -738,7 +745,7 @@ def sandbox(scratch, out, args):
                OLO_REX_AGENTS_DIR="/work/agents", OLO_REX_LINK_LOCAL="/usr/bin/false",
                OLO_KEYCHAIN_SOCKET="/work/no-keychain", OLO_DATA="/src/data",
                OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0", REX_SERVER_SOCKET=ENDPOINT,
-               CARGO_TARGET_DIR="/target", TSESSION_TREE_ONLY="1")
+               CARGO_TARGET_DIR="/target", TSESSION_TREE_ONLY="1", OLO_OTALK_EXTERNAL_REX="1")
     env["OT_REX_OPTIONS"] = json.dumps({k: getattr(args, k) for k in ("fixture_only", "theme", "scale", "pictures", "fractional", "compact")})
     cmd += ["--chdir", WORK, "--", "/usr/bin/python3", "-IB", "-c",
             'import runpy; runpy.run_path("/src/tools/dev/otalk-rex")["exercise"]()']

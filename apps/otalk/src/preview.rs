@@ -128,13 +128,18 @@ fn tile(display: &screens::Screen, pids: &[u32]) -> Result<()> {
     }
 }
 
+pub(crate) fn example(profile: &Profile, id: &str) -> Result<Fixture> {
+    let mut fixture = crate::fixture(profile, id)?;
+    fixture.width = 680.;
+    fixture.height = 640.;
+    Ok(fixture)
+}
+
 pub fn start(profile: &Profile, id: &str, draft_id: &str) -> Result<Value> {
     let live = broker::load(profile, id, false)?;
     let base = live.expected.as_deref().context("Install the app before previewing a change.")?;
     let draft = otalk_tools::candidate(&profile.registry(), id, draft_id, base)?;
-    let mut fixture = crate::fixture(profile, id)?;
-    fixture.width = 680.;
-    fixture.height = 640.;
+    let fixture = example(profile, id)?;
     let root = profile.root.join(".previews");
     profile::private(&root)?;
     let temp = tempfile::Builder::new().prefix("otalk-").rand_bytes(12).permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(&root)?;

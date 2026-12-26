@@ -193,6 +193,8 @@ pub(crate) struct Window {
     serial: u64,
     stop: Cancellation,
     viewport: (f32, f32),
+    sample: Option<Box<Result<Picture, String>>>,
+    sample_size: Option<(f32, f32)>,
     theme: Arc<olo_kit::palette::Palette>,
     error: Option<String>,
     progress: bool,
@@ -208,6 +210,18 @@ pub(crate) struct Window {
     sensitive: bool,
 }
 
+impl Drop for Window {
+    fn drop(&mut self) {
+        // Replacing a child view does not close the containing window.
+        if self.options.embedded {
+            self.stop.cancel();
+            if let Some(worker) = self.worker.take() {
+                olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+            }
+        }
+    }
+}
+
 pub(crate) struct Subscription(otalk_data::Cancel);
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -217,7 +231,10 @@ impl Drop for Subscription {
 
 impl Window {
     pub(crate) fn new(id: u64, options: Arc<Options>, hub: Proxy, snapshot: Option<Snapshot>, cx: &mut Cx<Self>) -> Self {
-        agent::protect(cx, options.private);
+        if !options.embedded {
+            agent::protect(cx, options.private);
+        }
+        let room = if options.embedded { (0., 0.) } else { viewport(cx) };
         let jobs = options.timings.as_ref().filter(|_| !options.private && !options.preview).and_then(|dir| Jobs::start(dir.clone(), id));
         let to = cx.messenger();
         let mut window = Self {
@@ -237,7 +254,9 @@ impl Window {
             revision: None,
             serial: 0,
             stop: Cancellation::default(),
-            viewport: viewport(cx),
+            viewport: room,
+            sample: None,
+            sample_size: None,
             theme: theme::palette(),
             error: None,
             progress: false,
@@ -254,8 +273,51 @@ impl Window {
             first_open: true,
             sensitive: false,
         };
-        window.enqueue(Task::Open, None, cx);
+        if !window.options.embedded {
+            window.enqueue(Task::Open, None, cx);
+        }
         window
+    }
+
+    // An embedded preview gets its size from the native content rectangle.
+    // While it opens, a resize replaces the pending render. Only the host
+    // may mount its controls and start its timers.
+    fn size_sample(&mut self, room: (f32, f32), cx: &mut Cx<Self>) {
+        if room == self.viewport || room.0 < 1. || room.1 < 1. {
+            return;
+        }
+        self.viewport = room;
+        if !self.first_open {
+            self.enqueue(Task::Refresh, None, cx);
+        } else if self.running.is_none() {
+            self.open_sample(cx);
+        }
+    }
+
+    fn open_sample(&mut self, cx: &mut Cx<Self>) {
+        if self.sample.take().is_some_and(|result| result.is_ok()) {
+            self.enqueue(Task::Refresh, None, cx);
+        } else {
+            if let Some(worker) = self.worker.take() {
+                olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+            }
+            self.enqueue(Task::Open, None, cx);
+        }
+    }
+
+    pub(crate) fn sample_ready(&self) -> bool {
+        self.sample_size == Some(self.viewport) && (if self.first_open { self.sample.is_some() } else { self.error.is_none() })
+    }
+
+    pub(crate) fn show_sample(&mut self, cx: &mut Cx<Self>) -> Option<Result<(), String>> {
+        if !self.sample_ready() {
+            return None;
+        }
+        let result = *self.sample.take()?;
+        Some(result.map(|picture| {
+            self.show(picture, None, self.serial, None, cx);
+            self.next(cx);
+        }))
     }
 
     pub(crate) fn check_access(&mut self, review: bool, cx: &mut Cx<Self>) {
@@ -640,8 +702,24 @@ impl Window {
     fn done(&mut self, done: Completed, cx: &mut Cx<Self>) {
         let Some(running) = self.finished(cx) else { return };
         self.worker = done.worker;
-        if done.activate {
+        if done.activate && !self.options.embedded {
             cx.activate_window();
+        }
+        if self.options.embedded {
+            let previous = self.sample_size.replace(done.size);
+            if self.first_open {
+                let result = done.result.as_ref().map(|_| ()).map_err(Clone::clone);
+                self.sample = Some(Box::new(done.result));
+                if done.size != self.viewport {
+                    self.open_sample(cx);
+                } else {
+                    cx.emit(result);
+                }
+                return;
+            }
+            if previous != self.sample_size || done.result.is_err() || self.error.is_some() {
+                cx.emit(done.result.as_ref().map(|_| ()).map_err(Clone::clone));
+            }
         }
         if let Some(reply) = running.reply {
             let _ = reply.send(done.result.is_ok());
@@ -828,7 +906,7 @@ impl Window {
         self.gestures.sync(&picture.view);
         // The compositor publishes window titles even when the agent
         // tree is protected. A private window keeps its manifest title.
-        if !self.options.private && !self.sensitive {
+        if !self.options.embedded && !self.options.private && !self.sensitive {
             let title = picture.view.nodes.iter().find(|n| n.kind == "Title").map_or(&*self.options.title, |n| n.string("text"));
             if cx.window_title().as_ref() != title {
                 cx.set_window_title(title.to_owned());
@@ -1142,22 +1220,32 @@ impl View for Window {
         if let Some(capture) = &mut self.capture {
             capture.body();
         }
-        let room = viewport(cx);
+        let room = if self.options.embedded { self.viewport } else { viewport(cx) };
         let palette = theme::palette();
         if room != self.viewport || !Arc::ptr_eq(&self.theme, &palette) {
             self.viewport = room;
             self.theme = palette;
-            if self.running.is_some() || self.worker.is_some() {
+            if !(self.options.embedded && self.first_open) && (self.running.is_some() || self.worker.is_some()) {
                 self.enqueue(Task::Refresh, None, cx);
             }
         }
-        let bar = self.menu_row(cx);
-        let root = div().relative().size_full().flex().flex_col().child(bar);
+        let root = div().relative().size_full().flex().flex_col();
+        let root = if self.options.embedded {
+            let sample = root.overflow_hidden().on_bounds_changed(cx.listener(|w: &mut Window, b: &olo_kit::Bounds<olo_kit::Pixels>, cx| {
+                w.size_sample((f32::from(b.size.width), f32::from(b.size.height)), cx);
+            }));
+            if self.first_open {
+                return sample;
+            }
+            sample
+        } else {
+            root.child(self.menu_row(cx)).on_window_key_down(cx.listener(|w: &mut Window, e: &KeyDownEvent, cx| w.key(e, cx)))
+        };
         if let Some(card) = self.access.card(!self.options.private && self.options.access.as_ref().is_some_and(|h| h.review.is_some()), cx) {
             // An unavailable collection cannot be described as empty.
             return root.child(card);
         }
-        let mut root = self.gestures.watch(root, cx).on_window_key_down(cx.listener(|w: &mut Window, e: &KeyDownEvent, cx| w.key(e, cx)));
+        let mut root = self.gestures.watch(root, cx);
         if !self.options.preview && (self.handles("drop") || self.handles("open_file")) {
             root = root.on_drop(cx.listener(|w: &mut Window, files: &ExternalPaths, cx| {
                 w.enqueue(Task::Files { paths: files.paths().to_vec(), dropped: true }, None, cx);
@@ -1387,6 +1475,9 @@ impl View for Window {
     }
 
     fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        if self.options.embedded {
+            return self.controls.inputs.command(command, cx);
+        }
         match command {
             "quit" => olo_kit::close_all_and_quit(),
             "close" => cx.request_close(),

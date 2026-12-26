@@ -1,4 +1,7 @@
-//! The person chooses when to open Rex, create the checked app, and launch it.
+//! New App keeps the request, the agent and the running example in one window.
+//! Only the window's own Create App button can approve a submission.
+
+mod preview;
 
 use std::sync::{
     Arc,
@@ -11,8 +14,10 @@ use olo_kit::{
     style, theme,
     widgets::{Button, ScrollView, StringView, TextControl, TextField, TextFieldEvent, TextView, button_width, text_field, text_view},
 };
+use otalk_kit::agent;
 use serde::{Deserialize, Serialize};
 
+use self::preview::{Live, Prepared};
 use crate::{
     new_app::{self, Stage},
     profile::{self, Profile},
@@ -24,7 +29,12 @@ const REQUEST_HEIGHT: f32 = 120.;
 const CHOOSE: &str = "Choose Agent…";
 const CREATE: &str = "Create App";
 const EMPTY: &str = "No preview yet";
-const CHANGED: &str = "Changed since the check. Ask again.";
+const CHANGED: &str = "The original request is saved. Choose an agent for this draft.";
+
+// Labels and the Name field use the kit's single-line text layout.
+fn single_line(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], " ")
+}
 
 pub fn open(profile: Profile, resume: Option<&str>) -> Result<()> {
     let resume = resume.map(str::to_owned);
@@ -93,7 +103,9 @@ fn save_form(profile: &Profile, previous: Option<&Form>, next: Option<&Form>) ->
 
 struct Checked {
     digest: String,
+    sha256: String,
     summary: String,
+    displayed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,7 +125,8 @@ struct Pending {
 
 enum Done {
     Loaded(Stage, bool),
-    Reviewed(Option<olo_watch::Watch>, Result<Option<Checked>, String>),
+    Chosen(Option<agent::Request>),
+    Reviewed(Box<Prepared>),
     Installed(String),
     Close,
 }
@@ -123,9 +136,14 @@ enum Msg {
     Available(Option<Form>, Option<String>),
     Resume,
     Choose,
+    Preview,
+    Edit,
     Check,
-    Submitted(String),
+    Changed(Arc<AtomicBool>),
+    Present(u64),
+    Displayed(u64, String),
     Open,
+    Stop(u64),
     Cancel,
     Defer,
     Finished(u64, Result<Done, String>),
@@ -135,7 +153,7 @@ struct NewApp {
     profile: Profile,
     name: Child<TextField>,
     request: Child<TextField>,
-    preview: Child<TextView>,
+    summary: Child<TextView>,
     scroll: ScrollHandle,
     form_scroll: ScrollHandle,
     latest: Option<String>,
@@ -144,8 +162,11 @@ struct NewApp {
     stage: Option<Stage>,
     checked: Option<Checked>,
     installed: Option<String>,
-    watch: Option<olo_watch::Watch>,
-    recheck: bool,
+    external: bool,
+    workspace: Option<agent::Workspace>,
+    previewing: bool,
+    live: Live,
+    listing: Arc<AtomicBool>,
     pending: Option<Pending>,
     serial: u64,
     closing: bool,
@@ -155,6 +176,7 @@ struct NewApp {
 
 impl Drop for NewApp {
     fn drop(&mut self) {
+        self.listing.store(true, Ordering::Release);
         if let Some(job) = &self.pending {
             job.cancel.store(true, Ordering::Release);
         }
@@ -164,9 +186,9 @@ impl Drop for NewApp {
 impl NewApp {
     fn new(profile: Profile, saved: Saved, cx: &mut Cx<Self>) -> Self {
         let scroll = ScrollHandle::new();
-        let name = text_field(cx, |f| f.name("Name").max_len(256).no_controls().keeps_enter().with_text(saved.form.name));
+        let name = text_field(cx, |f| f.name("Name").max_len(256).no_controls().keeps_enter().with_text(single_line(&saved.form.name)));
         let request = text_field(cx, |f| f.name("What should it do?").max_len(16 * 1024).multiline(false).scrolled_by(&scroll).with_text(saved.form.text));
-        let preview = text_view(cx, |v| v.wrap(true).auto_hide(true).clear_foot(true).links(false).panel_well(true));
+        let summary = text_view(cx, |v| v.wrap(true).auto_hide(true).clear_foot(true).links(false).panel_well(true));
         for field in [&name, &request] {
             cx.subscribe(field, |view: &mut Self, e: &TextFieldEvent, cx| match e {
                 TextFieldEvent::Changed => view.edited(cx),
@@ -178,7 +200,7 @@ impl NewApp {
             profile,
             name,
             request,
-            preview,
+            summary,
             scroll,
             form_scroll: ScrollHandle::new(),
             latest: None,
@@ -187,8 +209,11 @@ impl NewApp {
             stage: None,
             checked: None,
             installed: saved.installed,
-            watch: None,
-            recheck: false,
+            external: rex::external(),
+            workspace: None,
+            previewing: false,
+            live: Live::default(),
+            listing: Arc::default(),
             pending: None,
             serial: 0,
             closing: false,
@@ -204,7 +229,11 @@ impl NewApp {
             view.name.focus(cx);
             view.show(EMPTY, false, cx);
             let p = view.profile.clone();
-            cx.work(move || (unfinished(&p).ok().flatten(), new_app::list(&p).ok().and_then(|v| v.into_iter().next()).map(|s| s.id)), |(draft, latest)| Msg::Available(draft, latest));
+            let cancel = view.listing.clone();
+            cx.work(
+                move || (unfinished(&p).ok().flatten(), new_app::list_with_cancel(&p, &cancel).ok().and_then(|v| v.into_iter().next()).map(|s| s.id)),
+                |(draft, latest)| Msg::Available(draft, latest),
+            );
         }
         view
     }
@@ -214,7 +243,7 @@ impl NewApp {
     }
 
     fn fill(&self, name: &str, text: &str, cx: &mut Cx<Self>) {
-        self.name.update(cx, |f, cx| f.set_text(name, cx));
+        self.name.update(cx, |f, cx| f.set_text(single_line(name), cx));
         self.request.update(cx, |f, cx| f.set_text(text, cx));
     }
 
@@ -226,17 +255,19 @@ impl NewApp {
 
     fn show(&mut self, status: &str, error: bool, cx: &mut Cx<Self>) {
         self.error = error;
-        self.status = status.into();
-        let text = self.checked.as_ref().map_or_else(|| status.to_owned(), |checked| checked.summary.clone());
-        self.preview.update(cx, |v, cx| v.set_text(text, None, cx));
+        self.status = single_line(status);
+        let text = self.checked.as_ref().filter(|_| !error).map_or_else(|| status.to_owned(), |checked| checked.summary.clone());
+        self.summary.update(cx, |v, cx| v.set_text(text, None, cx));
         cx.invalidate();
     }
 
     fn edited(&mut self, cx: &mut Cx<Self>) {
         let changed = self.stage.take().is_some();
-        self.watch = None;
-        self.checked = None;
-        self.recheck = false;
+        if changed {
+            self.leave_preview(cx);
+            self.live = Live::default();
+            self.checked = None;
+        }
         if self.pending.as_ref().is_some_and(|p| p.task == Task::Check)
             && let Some(job) = self.pending.take()
         {
@@ -254,16 +285,11 @@ impl NewApp {
         }
     }
 
-    // The kit marks a command socket invocation only during dispatch.
-    // Check here while the button still identifies the displayed review.
-    fn install(&mut self, displayed: &str, cx: &mut Cx<Self>) {
-        if olo_kit::agent::invoking() || !cx.is_window_active() || self.pending.is_some() || self.installed.is_some() {
-            return;
-        }
-        let Some(stage) = self.stage.as_ref().filter(|s| self.form(cx).matches(s)) else { return };
-        let Some(checked) = self.checked.as_ref().filter(|c| c.digest == displayed) else { return };
-        let (id, digest) = (stage.id.clone(), checked.digest.clone());
-        self.work(Task::Install, "Creating app…", cx, move |p, cancel| new_app::install_with_cancel(&p, &id, &digest, cancel).map(Done::Installed));
+    fn leave_preview(&mut self, cx: &mut Cx<Self>) {
+        self.workspace = None;
+        self.previewing = false;
+        self.enable_fields(self.installed.is_none() && self.pending.as_ref().is_none_or(|p| p.task == Task::Check), cx);
+        cx.invalidate();
     }
 
     fn work(&mut self, task: Task, status: &str, cx: &mut Cx<Self>, f: impl FnOnce(Profile, Arc<AtomicBool>) -> Result<Done> + Send + 'static) {
@@ -271,7 +297,7 @@ impl NewApp {
         let serial = self.serial;
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some(Pending { task, cancel: cancel.clone() });
-        self.enable_fields(task == Task::Check, cx);
+        self.enable_fields(task == Task::Check && !self.previewing, cx);
         self.show(status, false, cx);
         let p = self.profile.clone();
         cx.work(move || f(p, cancel).map_err(|e| e.to_string()), move |answer| Msg::Finished(serial, answer));
@@ -281,7 +307,7 @@ impl NewApp {
         let form = self.form(cx);
         if self.stage.as_ref().is_some_and(|s| form.matches(s)) {
             if choose {
-                self.check(true, cx);
+                self.choose(cx);
             } else {
                 cx.close_window();
             }
@@ -307,81 +333,70 @@ impl NewApp {
         });
     }
 
-    fn check(&mut self, choose: bool, cx: &mut Cx<Self>) {
+    fn choose(&mut self, cx: &mut Cx<Self>) {
         let Some(stage) = self.stage.clone().filter(|s| self.form(cx).matches(s)) else { return };
+        let external = self.external;
+        self.live.invalidate();
         self.checked = None;
-        self.recheck = false;
-        let subscribe = self.watch.is_none();
-        let to = cx.messenger();
-        let (task, status) = if choose { (Task::Choose, "Opening Rex…") } else { (Task::Check, "Checking…") };
-        self.work(task, status, cx, move |p, cancel| {
-            // Subscribe before the first read. A replacement during a check
-            // queues another check before Create App can become available.
-            let watch = if subscribe {
-                let id = stage.id.clone();
-                olo_watch::watch([stage.submission()], move |_| {
-                    to.send(Msg::Submitted(id.clone()));
-                })
+        self.work(Task::Choose, if external { "Opening Rex…" } else { "Preparing the request…" }, cx, move |p, cancel| {
+            if external {
+                rex::new_app(&p, &stage, &cancel)?;
+                Ok(Done::Chosen(None))
             } else {
-                None
-            };
-            let checked = || -> Result<Option<Checked>> {
-                if choose {
-                    rex::new_app(&p, &stage, &cancel)?;
-                }
-                let Some(review) = new_app::review_with_cancel(&p, &stage.id, cancel)? else { return Ok(None) };
-                ensure!(review.app == stage.id && review.name == stage.name, "The preview belongs to a different request.");
-                Ok(Some(Checked { digest: review.digest, summary: review.summary }))
-            };
-            Ok(Done::Reviewed(watch, checked().map_err(|e| e.to_string())))
+                rex::embedded_app(&p, &stage, &cancel).map(|req| Done::Chosen(Some(req)))
+            }
         });
+    }
+
+    fn show_preview(&mut self, request: Option<agent::Request>, cx: &mut Cx<Self>) {
+        self.previewing = true;
+        self.enable_fields(false, cx);
+        self.workspace = request.map(|req| agent::Workspace::new(req, "Preview", Self::leave_preview, cx));
+        cx.invalidate();
     }
 
     fn finish(&mut self, result: Result<Done, String>, cx: &mut Cx<Self>) {
         let Some(job) = self.pending.take() else { return };
         let cancelled = job.cancel.load(Ordering::Acquire);
-        self.enable_fields(self.installed.is_none(), cx);
+        self.enable_fields(!self.previewing && self.installed.is_none(), cx);
         match result {
             Ok(Done::Close) => return cx.close_window(),
             Ok(Done::Installed(id)) => {
                 self.installed = Some(id);
-                self.watch = None;
+                self.leave_preview(cx);
+                self.live = Live::default();
                 self.stage = None;
-                self.enable_fields(false, cx);
                 self.show("App created.", false, cx);
             }
             Ok(Done::Loaded(stage, choose)) => {
                 self.fill(&stage.name, &stage.text, cx);
                 self.stage = Some(stage);
                 self.partial = None;
-                self.watch = None;
+                self.live = Live::default();
                 if !cancelled && !self.closing {
-                    return self.check(choose, cx);
+                    return if choose { self.choose(cx) } else { self.refresh(false, cx) };
                 }
                 self.show(EMPTY, false, cx);
             }
-            Ok(Done::Reviewed(watch, reply)) => {
-                if watch.is_some() {
-                    self.watch = watch;
+            Ok(Done::Chosen(request)) if !cancelled && !self.closing => {
+                if request.is_some() {
+                    self.show_preview(request, cx);
                 }
-                if !cancelled && !self.closing && self.recheck {
-                    return self.check(false, cx);
-                }
-                if cancelled {
-                    self.show("Stopped.", false, cx);
-                } else {
-                    match reply {
-                        Ok(Some(checked)) => {
-                            self.checked = Some(checked);
-                            self.show("Checked. Choose Create App to add it.", false, cx);
-                        }
-                        Ok(None) => self.show(EMPTY, false, cx),
-                        Err(e) => self.show(&e, true, cx),
-                    }
-                }
+                return self.refresh(false, cx);
             }
+            Ok(Done::Chosen(_)) => {
+                self.live.reset_signal();
+                self.show("Stopped.", false, cx);
+            }
+            Ok(Done::Reviewed(build)) => self.prepared(*build, cancelled || self.closing, cx),
             Err(e) => {
                 self.checked = None;
+                if job.task == Task::Install || job.task == Task::Choose {
+                    self.live.invalidate();
+                    if self.live.reset_signal() && job.task == Task::Install && !self.closing {
+                        return self.refresh(false, cx);
+                    }
+                }
                 self.show(&e, true, cx);
             }
         }
@@ -402,23 +417,24 @@ impl View for NewApp {
                 self.latest = latest;
                 cx.invalidate();
             }
-            Msg::Submitted(id) if self.stage.as_ref().is_some_and(|s| s.id == id) => {
-                if self.pending.is_some() {
-                    self.recheck = true;
-                } else {
-                    self.check(false, cx);
-                }
-            }
-            Msg::Cancel => {
+            Msg::Changed(signal) => self.source_changed(signal, cx),
+            Msg::Present(serial) => self.present(serial, cx),
+            Msg::Displayed(serial, digest) => self.displayed(serial, &digest, cx),
+            Msg::Stop(serial) if serial != self.serial => {}
+            Msg::Cancel | Msg::Stop(_) => {
                 if let Some(job) = &self.pending {
                     job.cancel.store(true, Ordering::Release);
                     self.closing = false;
                     self.show("Stopping…", false, cx);
-                } else {
+                } else if self.live.opening() && self.preview_visible(cx) {
+                    self.live.invalidate();
+                    self.show("Stopped.", false, cx);
+                } else if matches!(msg, Msg::Cancel) {
                     cx.close_window();
                 }
             }
             Msg::Defer => cx.request_close(),
+            Msg::Edit if self.previewing && self.pending.as_ref().is_none_or(|p| p.task == Task::Check) => self.leave_preview(cx),
             _ if self.pending.is_some() => {}
             Msg::Open => {
                 let Some(app) = self.installed.clone() else { return };
@@ -442,8 +458,9 @@ impl View for NewApp {
             Msg::Load(id) if self.stage.is_none() => {
                 self.work(Task::Load, "Opening request…", cx, move |profile, _| Ok(Done::Loaded(new_app::load(&profile, &id)?, false)));
             }
-            Msg::Choose => self.save(true, cx),
-            Msg::Check => self.check(false, cx),
+            Msg::Choose if !self.previewing => self.save(true, cx),
+            Msg::Preview if !self.external && self.stage.is_some() && !self.previewing => self.show_preview(None, cx),
+            Msg::Check => self.refresh(true, cx),
             _ => {}
         }
     }
@@ -451,7 +468,9 @@ impl View for NewApp {
     fn command(&mut self, name: &str, cx: &mut Cx<Self>) -> bool {
         cx.send(match name {
             "choose-agent" => Msg::Choose,
-            "check-preview" => Msg::Check,
+            "preview" => Msg::Preview,
+            "edit-request" => Msg::Edit,
+            "check-preview" | "restart-preview" => Msg::Check,
             "open-app" => Msg::Open,
             "resume-latest" => Msg::Resume,
             "defer" | "close" | "quit" => Msg::Defer,
@@ -485,6 +504,10 @@ impl View for NewApp {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let button_height = (style::line_row(style::PLAIN_SIZE) + m::LABEL_GAP).max(28.);
+        if self.previewing {
+            return self.preview_body(button_height, cx);
+        }
         let free = self.pending.is_none();
         let installed = self.installed.is_some();
         let form = self.form(cx);
@@ -494,7 +517,6 @@ impl View for NewApp {
         let short = height < 420.;
         let request_height = if short { 40. + (height - 320.).max(0.) * 0.5 } else { REQUEST_HEIGHT + extra * 0.4 };
         let preview_height = if short { 58. + (height - 320.).max(0.) * 0.5 } else { (if self.checked.is_some() { 80. } else { 108. }) + extra * 0.6 };
-        let button_height = (style::line_row(style::PLAIN_SIZE) + m::LABEL_GAP).max(28.);
         let button = |text: &'static str| Button::new(text).height(button_height);
         let row = || div().flex().flex_row().items_center().gap(px(GAP)).min_h(px(button_height + m::SELECTION_PAD));
         let mut name = row().child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.name).label("Name")));
@@ -513,18 +535,19 @@ impl View for NewApp {
             )),
         );
         let request = div().flex().flex_col().gap(px(GAP)).child(StringView::new("What should it do?").height(m::LABEL_ROW)).child(div().h(px(request_height)).child(field));
-        let mut preview = row().child(div().flex_1().child(StringView::new("Preview").height(button_height).bold(true)));
+        let label =
+            if self.error { StringView::new("Problem").color(style::c(theme::palette().failure)) } else { StringView::new(if !self.external && self.stage.is_some() { "Status" } else { "Preview" }) };
+        let mut preview = row().child(div().flex_1().child(label.height(button_height).bold(true)));
         if self.stage.is_some() {
-            preview = preview.child(button("Check for Preview").enabled(free).on_click(cx.msg_with(|_| Msg::Check)));
+            preview = if self.external {
+                preview.child(button("Check for Preview").enabled(free).on_click(cx.msg_with(|_| Msg::Check)))
+            } else {
+                preview.child(button("Preview").enabled(free).on_click(cx.msg_with(|_| Msg::Preview)))
+            };
         }
-        let mut result = div().flex().flex_col().gap(px(GAP)).child(preview);
-        if self.error {
-            result = result.child(StringView::new(self.status.clone()).wrap(true).color(style::c(theme::palette().failure)));
-        } else {
-            result = result.child(div().h(px(preview_height)).child(&self.preview));
-            if self.checked.is_some() && (!short || !free || installed) {
-                result = result.child(StringView::new(self.status.clone()).wrap(true));
-            }
+        let mut result = div().flex().flex_col().gap(px(GAP)).child(preview).child(div().h(px(preview_height)).child(&self.summary));
+        if !self.error && self.checked.is_some() && (!short || !free || installed) {
+            result = result.child(StringView::new(self.status.clone()).wrap(true));
         }
         let form_view = div().w_full().flex().flex_col().gap(px(if short { GAP } else { m::WINDOW_INSET })).child(name).child(request).child(result);
         let actions = || div().flex().flex_row().items_center().justify_end().gap(px(GAP));
@@ -534,12 +557,7 @@ impl View for NewApp {
         } else {
             let defer = button("Defer").enabled(!form.empty() && free).on_click(cx.msg_with(|_| Msg::Defer));
             let choose = button(CHOOSE).enabled(free && form.complete()).on_click(cx.msg_with(|_| Msg::Choose));
-            let displayed = self.checked.as_ref().filter(|_| self.stage.as_ref().is_some_and(|s| form.matches(s))).map(|c| c.digest.clone());
-            let create = button(CREATE).enabled(free && displayed.is_some()).default(true).on_click(cx.listener(move |v: &mut Self, _: &ClickEvent, cx| {
-                if let Some(digest) = displayed.as_deref() {
-                    v.install(digest, cx);
-                }
-            }));
+            let create = self.create_button(button_height, cx);
             let needed = ["Cancel", "Defer", CHOOSE, CREATE].iter().map(|s| button_width(s, false)).sum::<f32>() + 3. * GAP + 2. * m::SPACING + m::TIGHT;
             if width < needed {
                 div().flex().flex_col().gap(px(GAP)).child(actions().child(cancel).child(defer)).child(actions().child(choose).child(create))
@@ -556,7 +574,7 @@ impl View for NewApp {
             .on_window_key_down(cx.listener(|view: &mut Self, e: &KeyDownEvent, cx| {
                 let key = &e.keystroke;
                 let m = &key.modifiers;
-                if e.is_held || view.request.read(cx).is_composing() || view.name.read(cx).is_composing() {
+                if view.previewing || e.is_held || view.request.read(cx).is_composing() || view.name.read(cx).is_composing() {
                     return;
                 }
                 if key.key == "escape" && !m.modified() {

@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Try a new otalk app beside the agent
+
+*12:23* — New App keeps the last working preview while the agent fixes a failing check. Here the example counts booklets in fives. Create App installs the reviewed submission.
+
+![Try a new otalk app beside the agent](2026-12-26/122359-try-a-new-otalk-app-beside-the-agent.png)
+
+### Review an Hours change beside its Rex terminal
+
+*12:23* — Ask for a Change shows project totals from sample entries. Accept checks that the reply still matches the draft on screen.
+
+![Review an Hours change beside its Rex terminal](2026-12-26/122359-review-an-hours-change-beside-its-rex-terminal.png)
+
 ### Review an otalk app before creating it
 
 *11:00* — Booklets passed two checks using example data. Create App verifies the submitted version and its data mapping again, then installs it without granting access.

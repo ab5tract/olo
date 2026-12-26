@@ -41,6 +41,46 @@ fn file(dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{}.json", hex::encode(Sha256::digest(id.as_bytes())))))
 }
 
+/// The editor watches this file for a reply to the selected question.
+pub fn path(registry: &Registry, app: &str, id: &str) -> Result<PathBuf> {
+    file(&folder(registry, app)?, id)
+}
+
+/// The native review displays both previews from one checked candidate.
+/// Its approval token stays in the host process.
+pub struct Review {
+    pub checked: Value,
+    pub preview: Option<Value>,
+    pub files: Vec<String>,
+    pub token: String,
+}
+
+pub(crate) fn review_token(draft: &Draft, changes: &crate::changes::Changes) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(stamp(draft)?, changes))?)))
+}
+
+pub(crate) fn changed_files(live: &Draft, proposed: &Draft) -> Vec<String> {
+    let mut files = std::collections::BTreeSet::new();
+    if live.base.manifest != proposed.base.manifest {
+        files.insert("manifest.json".to_owned());
+    }
+    for path in live.base.files.keys().chain(proposed.base.files.keys()) {
+        if live.base.files.get(path) != proposed.base.files.get(path) {
+            files.insert(path.clone());
+        }
+    }
+    fn layers(draft: &Draft) -> std::collections::BTreeMap<&str, &otalk_package::Layer> {
+        draft.layers.iter().map(|layer| (layer.info().id.as_str(), layer)).collect()
+    }
+    let (before, after) = (layers(live), layers(proposed));
+    for name in before.keys().chain(after.keys()) {
+        if before.get(name) != after.get(name) {
+            files.insert(format!("layers/{name}.otalk"));
+        }
+    }
+    files.into_iter().collect()
+}
+
 fn live(registry: &Registry, app: &str, base: &str) -> Result<()> {
     let state = registry.status(app)?;
     ensure!(state.installed && state.enabled && state.revision == base, "The app changed. Review its current revision before asking again.");

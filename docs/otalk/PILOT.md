@@ -114,36 +114,52 @@ choose **Source > Show Rules…**, select the rule and use the Change
 menu. Write what should change and how you will check it. For example,
 “Group this week’s entries by project. Keep the weekly total.”
 
-Choose **Ask with Rex** and **Choose Agent…**. This saves your request
-and opens Olo Rex Client. Use the matching build of `olo-rex` from the
-pilot or build both programs with `jato build -p olo-otalk -p olo-rex`.
-If an older client is running, the request stays here. Quit that client
-when convenient and try again. The picker needs protocol 5 or later.
+Choose **Ask with Rex** and **Choose Agent…**. This saves your request.
+Starting with r7, the terminal opens inside the source window. You can
+leave an older Olo Rex Client running. The pilot talks directly to the
+local Rex server. Install Rex and the agent you want on this computer.
 
 * Select a running local agent and choose **Use Tab**, or double-click
   its row. Remote sessions and managed subagents stay out of the list.
 * To start an installed agent, choose **Codex**, **Claude**,
   **Antigravity** (`agy`), **Droid** or **Pi**. Rex opens a new tab in
   the local `otalk` session, creating the session on the first request.
-* Review the prompt in Rex. It names the executable, the otalk skill
-  and the request. Edit it if needed. **Place in Tab** fills an empty
-  agent prompt. Press Return in the terminal when you want to send it.
-  Answer any folder or account questions in the terminal yourself.
-  If Rex cannot verify the editor, use **Copy Prompt** and paste it
-  yourself. This is also how you use Droid.
+* Choose **Prompt…** to read or edit the instructions. They include the
+  executable, a copy of the otalk skill and the saved request. Answer
+  folder or account questions in the terminal. **Insert Prompt** fills
+  the agent’s empty input. Press Return in the terminal to send it.
+  Use **Copy Prompt** for Droid, for a session shared with a desktop
+  Rex client or if otalk cannot confirm that the input is empty.
+  Before pasting, turn off **Keep It Going** and **Auto Approve** for
+  this pane in Rex. Another client can send Return even while you edit.
+* Drag the divider to resize the terminal. In a narrow window, switch
+  between **Terminal** and **Review**. The agent keeps running while
+  you read the reply. You can keep talking to it in the same terminal.
+  Tab, Escape and Return go to the terminal when it has focus.
+  Ctrl+Shift+F6 moves to the next control in the window.
+
+**Detach** returns to the request. Closing the window also leaves the
+agent running. Reopen the request and choose **Choose Agent… > Resume**
+to return to its terminal. **Switch…** lets you choose another agent.
+**Open in Rex** hands the tab to the desktop client. When another client
+takes the tab, otalk stops writing to it and leaves its size alone.
 
 The prompt leaves out your records and unsaved window contents.
 An agent runs with its usual account permissions and may send what
 you give it to its provider. Choose a tab you trust. Editing the prompt
-in Rex keeps the original saved question and its revision in otalk.
+keeps the original saved question and its revision in otalk.
 
 Choose **Save here for later** and **Ask** to work without Rex. An agent
 on this computer can retrieve the saved question with `requests` and
-attach a checked draft with `reply`. Either way, use **Check for Reply**
-in the source window. Read **Installed** and **Proposed** and the
-checks below them. Choose **Compare** for two sample windows, then
-**Accept** or **Defer**. To revise a saved question, use **Change >
-Edit as New Request…**. The earlier question keeps its own ID.
+attach a checked draft with `reply`. The embedded window watches for the
+reply. If needed, use **Check for Reply**. Read **Installed**, **Proposed**
+and the checks. **Compare** opens two sample windows. Choose **Accept**
+to apply the reviewed change. If the draft changes, review it again.
+**Edit** starts a new question and keeps the old request ID separate.
+
+To use the r6 external picker instead, set `OLO_OTALK_EXTERNAL_REX=1`
+when starting otalk. Only that option requires a desktop client with
+management protocol 5 or later.
 
 ## Build an app in Rex
 
@@ -152,13 +168,18 @@ Choose **File > New App…** from an ordinary otalk window, or run
 its behavior. Choose **Choose Agent…** and review the prompt as above.
 
 The agent edits a standalone starter in a separate folder beside the
-profile. It can run `preview-app` on synthetic data and `submit-app` to
-offer a checked package. The New App window checks the package again
-and shows its first screen as text, examples, collections and requested
-access. If the window misses a submission, choose **Check for Preview**.
-Changes to the package or its local data mapping require a new review.
-**Create App** installs the reviewed version without granting access.
-Use **Open App** to try it.
+profile. Click the controls in **Preview** to try the app with example
+data. In narrow windows, switch between **Terminal** and **Preview**.
+The preview runs in a sandbox with simulated file panels. Protected
+fields show a placeholder. **Restart** resets the example data.
+
+New App checks saved edits. If a change breaks a check, the last
+working preview stays on screen with an **Outdated** label. Ask the
+agent to fix the failure. The agent can run `preview-app` and use
+`submit-app` to offer a checked package. Review the preview, checks,
+collections and requested access. Changes to the package or its local
+data mapping require a new review. **Create App** installs the reviewed
+version without granting access. Use **Open App** to try it.
 
 To return later, choose **Resume Latest** or list pending requests with
 `otalk --profile "$profile" new-apps`. Pass the request ID to

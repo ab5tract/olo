@@ -193,17 +193,22 @@ fn the_hours_conversation_proves_the_new_subtotals_on_the_same_week() -> anyhow:
     let mut draft = String::new();
     let client = Client::new(profile.path());
     let skill = include_str!("../../../.claude/skills/otalk/SKILL.md");
-    let requests = skill.split_once("```jsonl\n").unwrap().1.split_once("```").unwrap().0;
+    let section = skill.split_once("## Change a running app\n").unwrap().1.split("\n## ").next().unwrap();
+    let requests = section.split_once("```jsonl\n").unwrap().1.split_once("```").unwrap().0;
+    let mut seen = Vec::new();
     for line in requests.lines() {
         let response = success(&client, serde_json::from_str(line)?);
         match response.id.as_str() {
+            "info" => assert_eq!(response.result["manifest"]["id"], "hours"),
             "total" => assert_eq!(response.result["at"]["file"], "app.otalk"),
             "week" => assert!(response.result["text"].as_str().unwrap().contains("Monday")),
             "group" => assert_eq!(response.result["effective"], response.result["shipped"]),
-            _ => panic!("Unexpected request in the Armada skill."),
+            _ => panic!("Unexpected request in the otalk skill's Hours example."),
         }
+        seen.push(response.id);
         assert_eq!(response.revision.as_ref(), Some(&receipt.revision));
     }
+    assert_eq!(seen, ["info", "total", "week", "group"]);
     for line in include_str!("hours.jsonl").lines() {
         let line = line.replace("$base", &receipt.revision).replace("$draft", &draft).replace("\"$layer\"", &json!(layer).to_string());
         let request: Value = serde_json::from_str(&line)?;

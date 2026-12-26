@@ -10,7 +10,10 @@ use std::{
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -22,6 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::profile::{self, Profile};
+
+mod watch;
+pub use watch::{SourceWatch, watch_source};
 
 const VERSION: u32 = 1;
 const REQUEST: &str = "request.json";
@@ -47,6 +53,12 @@ impl Stage {
 
     pub fn submission(&self) -> PathBuf {
         self.root.join(READY)
+    }
+
+    fn current(&self) -> Result<Request> {
+        let item = request(&self.root, &self.id)?;
+        ensure!(item.name == self.name && item.text == self.text, "This request changed. Reopen the current draft.");
+        Ok(item)
     }
 }
 
@@ -94,7 +106,7 @@ struct Reservation {
     revision: String,
 }
 
-fn running(cancel: &StopFlag) -> Result<()> {
+fn running(cancel: &AtomicBool) -> Result<()> {
     ensure!(!cancel.load(Ordering::Acquire), "The new app request was cancelled.");
     Ok(())
 }
@@ -180,6 +192,11 @@ pub fn load(profile: &Profile, id: &str) -> Result<Stage> {
 }
 
 pub fn list(profile: &Profile) -> Result<Vec<Stage>> {
+    list_with_cancel(profile, &AtomicBool::new(false))
+}
+
+pub fn list_with_cancel(profile: &Profile, cancel: &AtomicBool) -> Result<Vec<Stage>> {
+    running(cancel)?;
     let dir = index(profile);
     if !dir.try_exists()? {
         return Ok(Vec::new());
@@ -187,6 +204,7 @@ pub fn list(profile: &Profile) -> Result<Vec<Stage>> {
     directory(&dir)?;
     let mut stages = Vec::new();
     for entry in fs::read_dir(&dir)? {
+        running(cancel)?;
         let entry = entry?;
         let name = entry.file_name();
         let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else { continue };
@@ -198,6 +216,7 @@ pub fn list(profile: &Profile) -> Result<Vec<Stage>> {
         }
     }
     stages.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    running(cancel)?;
     Ok(stages.into_iter().map(|(_, stage)| stage).collect())
 }
 
@@ -251,6 +270,7 @@ fn access(package: &Package, program: &Program) -> Result<Vec<String>> {
 
 struct Checked {
     program: Arc<Program>,
+    fixture: Fixture,
     access: Vec<String>,
     checks: Report,
     preview: Preview,
@@ -280,7 +300,62 @@ fn check(package: &Package, cancel: &StopFlag) -> Result<Checked> {
     let preview = otalk_check::preview_with(program.clone(), &fixture, &[], &dependencies, cancel.clone())?;
     ensure!(!preview.view.nodes.is_empty(), "Give the app a visible first screen.");
     running(cancel)?;
-    Ok(Checked { program, access, checks, preview })
+    Ok(Checked { program, fixture, access, checks, preview })
+}
+
+pub struct LivePreview {
+    pub desktop: otalk_kit::Desktop,
+    pub sha256: String,
+    pub verdict: Result<Option<Review>>,
+}
+
+/// Run the checks once. An absent or outdated submission can still leave a
+/// working example to try, but only a matching submission gets a review.
+pub fn preview_and_review(profile: &Profile, stage: &Stage, cancel: StopFlag) -> Result<LivePreview> {
+    build_preview(stage, Some(profile), cancel)
+}
+
+#[cfg(test)]
+pub fn live_preview(stage: &Stage, cancel: StopFlag) -> Result<(otalk_kit::Desktop, String)> {
+    let live = build_preview(stage, None, cancel)?;
+    Ok((live.desktop, live.sha256))
+}
+
+fn build_preview(stage: &Stage, owner: Option<&Profile>, cancel: StopFlag) -> Result<LivePreview> {
+    running(&cancel)?;
+    let item = stage.current()?;
+    let package = source(&stage.root, &stage.id, &stage.name)?;
+    let sha256 = package.inspect()?.sha256;
+    let checked = check(&package, &cancel)?;
+    // Only the program and synthetic fixture go into the embedded view.
+    let program = checked.program.clone();
+    let fixture = checked.fixture.clone();
+    let clock = fixture.clock;
+    let size = (fixture.width as f32, fixture.height as f32);
+    let key = format!("olo.otalk.preview.{}", stage.id);
+    let desktop = otalk_kit::Desktop::cancellable(&key, &stage.name, move |stop| Ok(preview_runtime(program.clone(), &fixture, stop)?.0)).preview().clock(clock).size(size.0, size.1);
+    let verdict = (|| {
+        let Some(profile) = owner else { return Ok(None) };
+        ensure!(load(profile, &stage.id)? == *stage, "This request changed. Reopen the current draft.");
+        let Some(key) = submission(stage)? else { return Ok(None) };
+        ensure!(key == sha256, "The source changed after submission. Submit it again.");
+        checked_review(profile, &package, key, checked, &cancel).map(Some)
+    })();
+    running(&cancel)?;
+    // A complete review already checked the current source and request.
+    if !matches!(verdict, Ok(Some(_))) {
+        ensure!(stage.current()? == item && source(&stage.root, &stage.id, &stage.name)? == package, "The source changed during checks. Refresh the preview.");
+        running(&cancel)?;
+    }
+    Ok(LivePreview { desktop, sha256, verdict })
+}
+
+fn preview_runtime(program: Arc<Program>, fixture: &Fixture, stop: StopFlag) -> Result<(otalk_sandbox::Runtime, otalk_check::Recorder)> {
+    running(&stop)?;
+    let (mut runtime, recorder) = otalk_check::interactive(program, fixture, &[])?;
+    running(&stop)?;
+    runtime.set_cancel(stop);
+    Ok((runtime, recorder))
 }
 
 fn archive(root: &Path, sha256: &str) -> Result<PathBuf> {
@@ -326,18 +401,30 @@ pub fn submit(profile: &Profile, id: &str) -> Result<Value> {
     prepare(profile, id, true)
 }
 
-fn submitted(profile: &Profile, id: &str) -> Result<Option<(Package, String)>> {
-    let stage = load(profile, id)?;
+fn submission(stage: &Stage) -> Result<Option<String>> {
     let path = stage.submission();
     if !path.try_exists()? {
         return Ok(None);
     }
     let ready: Submission = serde_json::from_slice(&profile::read(&path, 1024)?)?;
-    ensure!(ready.version == VERSION && ready.id == id, "The submission belongs to another request.");
+    ensure!(ready.version == VERSION && ready.id == stage.id, "The submission belongs to another request.");
     verify_archive(&stage.root, &ready.sha256)?;
+    Ok(Some(ready.sha256))
+}
+
+fn submitted(profile: &Profile, id: &str) -> Result<Option<(Package, String)>> {
+    let stage = load(profile, id)?;
+    let Some(sha256) = submission(&stage)? else { return Ok(None) };
     let package = source(&stage.root, id, &stage.name)?;
-    ensure!(package.inspect()?.sha256 == ready.sha256, "The source changed after submission. Submit it again.");
-    Ok(Some((package, ready.sha256)))
+    ensure!(package.inspect()?.sha256 == sha256, "The source changed after submission. Submit it again.");
+    Ok(Some((package, sha256)))
+}
+
+fn verify_submission(profile: &Profile, package: &Package, sha256: &str) -> Result<()> {
+    let stage = load(profile, &package.manifest.id)?;
+    ensure!(submission(&stage)?.as_deref() == Some(sha256), "The submission changed. Review the new package.");
+    ensure!(source(&stage.root, &stage.id, &stage.name)? == *package, "The source changed after submission. Submit it again.");
+    Ok(())
 }
 
 // Resolve only the schema. No record values or grants enter the stage.
@@ -349,6 +436,21 @@ fn plan(profile: &Profile, sha256: &str, package: &Package, program: &Arc<Progra
     let plan = otalk_store::Store::match_kinds(&folder, &package.manifest.id, false, program.clone())?;
     let bytes = serde_json::to_vec(&(VERSION, &profile.key, otalk_package::HOST, otalk_lang::COMPILER_VERSION, sha256, &plan.kinds, &plan.permissions))?;
     Ok((plan, blake3::hash(&bytes).to_hex().to_string()))
+}
+
+fn verify_plan(profile: &Profile, package: &Package, program: &Arc<Program>, sha256: &str, digest: &str) -> Result<()> {
+    let (_, current) = plan(profile, sha256, package, program)?;
+    ensure!(current == digest, "The package or its access changed. Review the current proposal.");
+    Ok(())
+}
+
+// This also runs under the publication lock. Read the catalog and the
+// editor's files directly. Neither path calls the broker or takes that lock.
+fn verify_current(profile: &Profile, package: &Package, program: &Arc<Program>, sha256: &str, digest: &str, cancel: &AtomicBool) -> Result<()> {
+    running(cancel)?;
+    verify_plan(profile, package, program, sha256, digest)?;
+    verify_submission(profile, package, sha256)?;
+    running(cancel)
 }
 
 fn one_line(value: &str) -> String {
@@ -421,13 +523,16 @@ pub fn review_with_cancel(profile: &Profile, id: &str, cancel: StopFlag) -> Resu
     let Some((package, sha256)) = submitted(profile, id)? else { return Ok(None) };
     // Treat the marker as a notification. Recompute all evidence here.
     let checked = check(&package, &cancel)?;
-    let (plan, digest) = plan(profile, &sha256, &package, &checked.program)?;
-    let summary = summary(&package, &checked, &plan)?;
-    ensure!(submitted(profile, id)?.is_some_and(|(_, sha)| sha == sha256), "The agent submitted a newer package. Review it again.");
-    running(&cancel)?;
-    Ok(Some(Review {
-        name: package.manifest.name,
-        app: id.to_owned(),
+    checked_review(profile, &package, sha256, checked, &cancel).map(Some)
+}
+
+fn checked_review(profile: &Profile, package: &Package, sha256: String, checked: Checked, cancel: &AtomicBool) -> Result<Review> {
+    let (plan, digest) = plan(profile, &sha256, package, &checked.program)?;
+    let summary = summary(package, &checked, &plan)?;
+    verify_current(profile, package, &checked.program, &sha256, &digest, cancel)?;
+    Ok(Review {
+        name: package.manifest.name.clone(),
+        app: package.manifest.id.clone(),
         digest,
         summary,
         sha256,
@@ -437,7 +542,7 @@ pub fn review_with_cancel(profile: &Profile, id: &str, cancel: StopFlag) -> Resu
         grants: vec![],
         synthetic: true,
         installed: false,
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -461,23 +566,20 @@ pub fn install_with_cancel(profile: &Profile, id: &str, digest: &str, cancel: St
     }
     let (package, sha256) = submitted(profile, id)?.context("Wait for the agent to submit a checked app.")?;
     let checked = check(&package, &cancel)?;
-    let verify = |package: &Package| -> Result<()> {
-        let (_, current) = plan(profile, &sha256, package, &checked.program)?;
-        ensure!(current == digest, "The package or its access changed. Review the current proposal.");
-        running(&cancel)
-    };
-    verify(&package)?;
+    verify_plan(profile, &package, &checked.program, &sha256, digest)?;
+    running(&cancel)?;
     let draft = registry.propose(package)?;
     ensure!(draft.expected.is_none(), "A different installation claimed this app ID.");
     let candidate = registry.prepare_with_inputs(&draft, "new app", |effective, _| {
         ensure!(effective.base_sha256 == sha256, "The approved source changed.");
         // The registry has now recorded the schema version it will compare
         // again under the publication lock.
-        verify(&draft.base)?;
+        verify_plan(profile, &draft.base, &checked.program, &sha256, digest)?;
+        running(&cancel)?;
         Ok(Proof::new(&checked.program))
     })?;
     let reserve = || -> Result<()> {
-        ensure!(submitted(profile, id)?.is_some_and(|(_, sha)| sha == sha256), "The submission changed. Review the new package.");
+        verify_submission(profile, &draft.base, &sha256)?;
         let decision = Reservation { digest: digest.into(), revision: candidate.receipt().revision.clone() };
         profile::replace(&reservation, &serde_json::to_vec(&decision)?)?;
         running(&cancel)
@@ -486,13 +588,14 @@ pub fn install_with_cancel(profile: &Profile, id: &str, digest: &str, cancel: St
         let _ = registry.cancel(&candidate);
         return Err(error);
     }
-    Ok(registry.commit(&candidate, candidate.inputs())?.id)
+    let guard = || verify_current(profile, &draft.base, &checked.program, &sha256, digest, &cancel);
+    Ok(registry.commit_checked(&candidate, candidate.inputs(), guard)?.id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::{os::unix::fs::symlink, sync::mpsc, time::Duration};
 
     fn setup() -> Result<(tempfile::TempDir, Profile, Stage, Profile)> {
         let home = tempfile::tempdir_in("/var/tmp")?;
@@ -507,6 +610,105 @@ mod tests {
         let text = fs::read_to_string(&path)?;
         ensure!(text.contains(old), "Missing starter text.");
         Ok(fs::write(&path, text.replace(old, new))?)
+    }
+
+    #[test]
+    fn the_preview_uses_only_the_checked_example_and_records_its_effects() -> Result<()> {
+        let (_home, owner, stage, editor) = setup()?;
+        let stop = StopFlag::default();
+        stop.store(true, Ordering::Release);
+        assert!(list_with_cancel(&owner, &stop).is_err());
+        assert!(live_preview(&stage, stop).is_err());
+        update(&stage, "app.otalk", "state count", "needs notices because \"Announce the new count.\"\n    state count")?;
+        update(&stage, "app.otalk", "count += 1", "count += 1; notify(\"Added\")")?;
+        assert!(live_preview(&stage, StopFlag::default()).is_err());
+        update(&stage, "manifest.json", "\"access\": []", "\"access\": [\"notices\"]")?;
+        let live = preview_and_review(&owner, &stage, StopFlag::default())?;
+        let sha256 = live.sha256;
+        assert!(live.verdict?.is_none());
+        assert!(!stage.submission().exists());
+        let package = source(&stage.root, &stage.id, &stage.name)?;
+        assert_eq!(sha256, package.inspect()?.sha256);
+        let checked = check(&package, &StopFlag::default())?;
+        let (mut app, effects) = preview_runtime(checked.program, &checked.fixture, StopFlag::default())?;
+        app.open()?;
+        let view = app.render(800., 600.)?;
+        let button = view.walk().find(|n| n.label() == "Add one").unwrap();
+        app.invoke(button.callbacks["press"], &[])?;
+        assert_eq!(app.render(800., 600.)?.walk().find(|n| n.label() == "total").unwrap().text(), "1");
+        assert_eq!(effects.take(), [otalk_check::Proposal::Notification { text: "Added".into() }]);
+        for p in [&owner, &editor] {
+            assert!(!p.root.join(".records").exists());
+            assert!(p.registry().list()?.is_empty());
+        }
+        assert_eq!(submit(&editor, &stage.id)?["sha256"], sha256);
+        let ready = preview_and_review(&owner, &stage, StopFlag::default())?;
+        let approved = ready.verdict?.unwrap();
+        assert_eq!(ready.sha256, approved.sha256);
+        assert_eq!(approved.digest, review(&owner, &stage.id)?.unwrap().digest);
+        assert!(approved.synthetic && approved.grants.is_empty());
+        update(&stage, "app.otalk", "count += 1", "count += 3")?;
+        assert!(preview_and_review(&owner, &stage, StopFlag::default()).is_err());
+        update(&stage, "checks.otalk", "== 1", "== 3")?;
+        let newer = preview_and_review(&owner, &stage, StopFlag::default())?;
+        assert!(newer.verdict.unwrap_err().to_string().contains("source changed"));
+        assert_ne!(newer.sha256, sha256);
+        assert_eq!(live_preview(&stage, StopFlag::default())?.1, newer.sha256);
+        assert!(review(&owner, &stage.id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_watch_follows_new_folders_replacements_and_resubmissions() -> Result<()> {
+        let (_home, _owner, stage, _editor) = setup()?;
+        let (tx, rx) = mpsc::channel();
+        let _watch = watch_source(&stage, move || {
+            let _ = tx.send(());
+        })
+        .context("Cannot watch the test source.")?;
+        let changed = |what: &str| rx.recv_timeout(Duration::from_secs(10)).with_context(|| format!("No notification for {what}."));
+        let root = stage.root.join("source");
+        fs::write(root.join("app.otalk"), "edit")?;
+        changed("an ordinary save")?;
+        let next = stage.root.join("next");
+        fs::write(&next, "replacement")?;
+        fs::rename(&next, root.join("catalogs/en.json"))?;
+        changed("a replacement catalog")?;
+        let nested = root.join("assets/icons");
+        fs::create_dir_all(&nested)?;
+        changed("new folders")?;
+        fs::write(nested.join("new"), "icon")?;
+        changed("a new asset")?;
+        fs::rename(&root, stage.root.join("old"))?;
+        changed("removing source")?;
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        changed("restoring source")?;
+        fs::write(root.join("app.otalk"), "new")?;
+        changed("a file in the new source folder")?;
+        for what in ["submission", "resubmission"] {
+            profile::replace(&stage.submission(), b"same package")?;
+            changed(what)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_edit_at_publication_cannot_install_the_earlier_proposal() -> Result<()> {
+        let (_home, owner, stage, editor) = setup()?;
+        submit(&editor, &stage.id)?;
+        let approved = review(&owner, &stage.id)?.unwrap();
+        let registry = owner.registry();
+        let draft = registry.propose(submitted(&owner, &stage.id)?.unwrap().0)?;
+        let program = check(&draft.base, &StopFlag::default())?.program;
+        let candidate = registry.prepare(&draft, "new app", |_| Ok(Proof::new(&program)))?;
+        let result = registry.commit_checked(&candidate, candidate.inputs(), || {
+            update(&stage, "app.otalk", "gap: 8", "gap: 12")?;
+            verify_current(&owner, &draft.base, &program, &approved.sha256, &approved.digest, &AtomicBool::new(false))
+        });
+        assert!(result.unwrap_err().to_string().contains("source changed"));
+        assert!(!registry.active_path(&stage.id)?.exists());
+        assert!(review(&owner, &stage.id).is_err());
+        Ok(())
     }
 
     #[test]

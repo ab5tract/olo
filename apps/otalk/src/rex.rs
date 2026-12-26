@@ -1,10 +1,13 @@
-//! Ask Olo Rex Client to show a request. The picker chooses the tab and
-//! the owner submits the reviewed text in the agent's terminal.
+//! Prepare the skill and prompt for the embedded terminal or the
+//! optional picker in Olo Rex Client. Only the person sends the prompt.
 
 use std::{
+    fs::File,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -14,6 +17,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use olo_rex_manage::Otalk;
 use otalk_kit::ChangeRequest;
+use otalk_kit::agent::{Launch, Request};
 
 use crate::{
     new_app::Stage,
@@ -145,19 +149,79 @@ fn choose(request: Otalk, cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-pub fn change(profile: &Profile, app: &str, ask: &ChangeRequest, cancel: &AtomicBool) -> Result<()> {
+pub fn external() -> bool {
+    std::env::var_os("OLO_OTALK_EXTERNAL_REX").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+fn directory(path: &Path) -> Result<File> {
+    Ok(File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?)
+}
+
+// Keep the directory open so a replacement cannot reuse its inode.
+// The picker takes no locks until the person starts a new agent.
+fn launch_check(folder: &Path, check: impl Fn() -> Result<Vec<File>> + Send + Sync + 'static) -> Result<Launch> {
+    let original = directory(folder)?;
+    let folder = folder.to_owned();
+    Ok(Arc::new(move || {
+        let locks = check()?;
+        let before = original.metadata()?;
+        let now = folder.symlink_metadata()?;
+        ensure!(now.is_dir() && (now.dev(), now.ino()) == (before.dev(), before.ino()), "The agent folder changed. Reopen the picker.");
+        Ok((folder.clone(), locks))
+    }))
+}
+
+pub fn embedded_change(profile: &Profile, app: &str, ask: &ChangeRequest, cancel: &AtomicBool) -> Result<Request> {
     cancelled(cancel)?;
     let state = profile.registry().status(app)?;
     ensure!(state.installed && state.enabled && state.revision == ask.base, "The app changed. Ask again.");
-    choose(change_request(profile, &state.name, app, ask)?, cancel)
+    let handoff = change_request(profile, &state.name, app, ask)?;
+    let question = otalk_tools::requests::path(&profile.registry(), app, &ask.id)?;
+    let id = format!("change/{app}/{}", ask.id);
+    let (owner, app) = (profile.clone(), app.to_owned());
+    let mut pending = serde_json::to_value(ask)?;
+    pending["reply"] = serde_json::Value::Null;
+    let launch = launch_check(&handoff.folder, move || {
+        // A reply locks the questions folder before the registry. Use
+        // the same order and never recreate a question that disappeared.
+        let questions = directory(question.parent().context("Missing questions folder.")?)?;
+        questions.try_lock_shared().context("A reply is being saved. Try again.")?;
+        let registry = directory(&owner.root)?;
+        registry.try_lock_shared().context("The app is being updated. Try again.")?;
+        let live = owner.registry().status(&app)?;
+        ensure!(live.installed && live.enabled && live.revision == state.revision, "The app changed. Ask again.");
+        let saved: serde_json::Value = serde_json::from_slice(&profile::read(&question, 128 * 1024).context("Reopen the saved question.")?)?;
+        ensure!(saved == pending, "This question changed or has a reply. Reopen it to review the answer.");
+        Ok(vec![questions, registry])
+    })?;
+    cancelled(cancel)?;
+    Ok(Request { handoff, profile: profile.root.clone(), id, launch })
+}
+
+pub fn embedded_app(profile: &Profile, stage: &Stage, cancel: &AtomicBool) -> Result<Request> {
+    cancelled(cancel)?;
+    let _lock = stage.lock_for_agent(profile)?;
+    let handoff = app_request(stage)?;
+    ensure!(crate::new_app::load(profile, &stage.id)? == *stage, "Reopen the current draft.");
+    let (owner, draft) = (profile.clone(), stage.clone());
+    let launch = launch_check(&handoff.folder, move || Ok(vec![draft.lock_for_agent(&owner).context("Reopen the current New App request.")?]))?;
+    cancelled(cancel)?;
+    Ok(Request { handoff, profile: profile.root.clone(), id: format!("new/{}", stage.id), launch })
+}
+
+pub fn change(profile: &Profile, app: &str, ask: &ChangeRequest, cancel: &AtomicBool) -> Result<()> {
+    choose(embedded_change(profile, app, ask, cancel)?.handoff, cancel)
 }
 
 pub fn new_app(profile: &Profile, stage: &Stage, cancel: &AtomicBool) -> Result<()> {
-    cancelled(cancel)?;
-    let _lock = stage.lock_for_agent(profile)?;
-    let request = app_request(stage)?;
-    ensure!(crate::new_app::load(profile, &stage.id)? == *stage, "Reopen the current draft.");
-    choose(request, cancel)
+    handoff_app(embedded_app(profile, stage, cancel)?, |request| choose(request, cancel))
+}
+
+fn handoff_app(request: Request, send: impl FnOnce(Otalk) -> Result<()>) -> Result<()> {
+    // The external client may still be starting. Keep discard from
+    // retiring this request until that client answers or times out.
+    let (_, _locks) = (request.launch)()?;
+    send(request.handoff)
 }
 
 fn launch(mut program: Command) -> Result<()> {
@@ -246,6 +310,81 @@ mod tests {
         drop(held);
         crate::new_app::discard(&p, &stage.id).unwrap();
         assert!(stage.lock_for_agent(&p).is_err());
+    }
+
+    #[test]
+    fn the_external_picker_keeps_the_request_until_rex_answers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let owner = Profile::new(Some(&dir.path().join("profile")))?;
+        let stage = crate::new_app::create(&owner, "Shelves", "Count shelves.")?;
+        let picker = embedded_app(&owner, &stage, &AtomicBool::new(false))?;
+        handoff_app(picker, |request| {
+            assert_eq!(request.folder, stage.root);
+            assert!(crate::new_app::discard(&owner, &stage.id).is_err());
+            Ok(())
+        })?;
+        crate::new_app::discard(&owner, &stage.id)
+    }
+
+    #[test]
+    fn an_open_picker_cannot_launch_in_a_replaced_or_discarded_stage() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let owner = Profile::new(Some(&dir.path().join("profile")))?;
+        let stage = crate::new_app::create(&owner, "Booklets", "Count by five")?;
+        let picker = embedded_app(&owner, &stage, &AtomicBool::new(false))?;
+        let (folder, held) = (picker.launch)()?;
+        assert_eq!(folder, stage.root);
+        assert!(crate::new_app::discard(&owner, &stage.id).is_err());
+        drop(held);
+
+        let original = dir.path().join("original");
+        fs::rename(&folder, &original)?;
+        profile::private(&folder)?;
+        assert!((picker.launch)().is_err());
+        assert!(folder.read_dir()?.next().is_none());
+        fs::remove_dir(&folder)?;
+        fs::rename(original, &folder)?;
+        crate::new_app::discard(&owner, &stage.id)?;
+        assert!(folder.is_dir(), "discard keeps the person's files");
+        assert!((picker.launch)().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_picker_rechecks_the_question_app_and_original_folder() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::new(Some(&dir.path().join("profile")))?;
+        let registry = profile.registry();
+        let draft = registry.propose(otalk_package::Package::create("counter", "Counter", "local")?)?;
+        let receipt = otalk_tools::activate(&registry, &draft, "install")?;
+        let ask = ChangeRequest { id: "request".into(), base: receipt.revision, rule: None, text: "Count by five".into() };
+        otalk_tools::requests::ask(&registry, "counter", &ask.id, &ask.base, None, &ask.text)?;
+        let path = otalk_tools::requests::path(&registry, "counter", &ask.id)?;
+        let picker = embedded_change(&profile, "counter", &ask, &AtomicBool::new(false))?;
+        let (folder, held) = (picker.launch)()?;
+        assert!(File::open(&profile.root)?.try_lock().is_err());
+        assert!(File::open(path.parent().unwrap())?.try_lock().is_err());
+        drop(held);
+
+        let original = dir.path().join("original");
+        fs::rename(&folder, &original)?;
+        profile::private(&folder)?;
+        assert!((picker.launch)().is_err());
+        fs::remove_dir(&folder)?;
+        fs::rename(original, &folder)?;
+        let question = fs::read(&path)?;
+        fs::remove_file(&path)?;
+        assert!((picker.launch)().is_err());
+        assert!(!path.exists());
+        let mut answered: serde_json::Value = serde_json::from_slice(&question)?;
+        answered["reply"] = serde_json::json!({"draft":"saved", "source":"stamp"});
+        fs::write(&path, serde_json::to_vec(&answered)?)?;
+        assert!((picker.launch)().is_err());
+        fs::write(&path, question)?;
+        drop((picker.launch)()?);
+        registry.enable("counter", false)?;
+        assert!((picker.launch)().is_err());
+        Ok(())
     }
 
     #[test]

@@ -121,6 +121,9 @@ pub(crate) enum Msg {
     Done(Kind, u64, Box<Response>, Option<Work>, Option<String>),
     Host(changes::Finish),
     Compared(String),
+    QuestionWatch(String, Option<olo_kit::watch::Watch>),
+    QuestionChanged(String),
+    ReviewChanged(String),
     Progress(Event),
     Tab(usize),
     Rule(String),
@@ -535,11 +538,11 @@ impl Author {
                 | "ask-rex"
                 | "ask-local"
                 | "revise-request"
+                | "view-question"
                 | "choose-agent"
                 | "check-reply"
                 | "defer-change"
                 | "cancel-change"
-                | "accept-change"
                 | "compare-windows"
                 | "stop-preview"
         ) {
@@ -815,12 +818,12 @@ fn preview_lines(result: &Value) -> PreviewLines {
     })
 }
 
-fn preview_text(lines: &PreviewLines) -> String {
-    ["Installed view", "Proposed view"].into_iter().zip(lines).filter_map(|(heading, lines)| Some(format!("{heading}\n{}", lines.as_ref()?.join("\n")))).collect::<Vec<_>>().join("\n\n")
+fn preview_text(lines: &PreviewLines, headings: [&str; 2]) -> String {
+    headings.into_iter().zip(lines).filter_map(|(heading, lines)| Some(format!("{heading}\n{}", lines.as_ref()?.join("\n")))).collect::<Vec<_>>().join("\n\n")
 }
 
 fn preview(result: &Value) -> String {
-    preview_text(&preview_lines(result))
+    preview_text(&preview_lines(result), ["Installed view", "Proposed view"])
 }
 
 impl View for Author {
@@ -831,6 +834,9 @@ impl View for Author {
             "close" => cx.request_close(),
             "quit" => olo_kit::close_all_and_quit(),
             "undo" | "redo" | "cut" | "copy" | "paste" | "select-all" => {
+                if self.changes.embedded() {
+                    return false;
+                }
                 if self.manager.naming() {
                     return self.manager.field_command(command, cx);
                 }
@@ -851,7 +857,10 @@ impl View for Author {
     fn message(&mut self, message: Msg, cx: &mut Cx<Self>) {
         match message {
             Msg::Host(finish) => self.finished(finish, cx),
-            Msg::Compared(draft) => self.compared(&draft, cx),
+            Msg::Compared(id) => self.compared(&id, cx),
+            Msg::QuestionWatch(id, watch) => self.watching_question(&id, watch, cx),
+            Msg::QuestionChanged(id) => self.question_changed(&id, cx),
+            Msg::ReviewChanged(id) => self.review_changed(&id, cx),
             Msg::Exported(outcome) => {
                 self.request = None;
                 self.exporting = None;
@@ -917,6 +926,9 @@ impl View for Author {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        if self.changes.embedded() {
+            return self.agent_view(cx);
+        }
         let bar = MenuBar::of(self, cx, |a, cx| {
             let ready = a.request.is_none() && !a.manager.pending() && !a.changes.active();
             let checking = a.request.is_none() && a.manager.can_check() && !a.changes.active();
@@ -1066,6 +1078,7 @@ impl View for Author {
     }
 
     fn close_requested(&mut self, cx: &mut Cx<Self>) -> bool {
+        self.changes.detach();
         if self.request.is_some() {
             self.operation("cancel", cx);
         }

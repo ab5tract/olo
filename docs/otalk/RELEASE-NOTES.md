@@ -4,6 +4,21 @@ This is a draft for a separate Linux x86_64 pilot. Extracting it leaves
 Olo's installed programs, startup and default handlers alone.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
+## Seventh pilot build (r7)
+
+Ask for a Change and New App show a local Rex terminal in the window.
+Leave the desktop client open. Choose a running tab or start an agent,
+edit the prompt and press Return in the terminal when ready. Detach
+and Resume leave the agent running in Rex.
+
+Hours shows the checked reply beside the agent. New App runs a live
+preview using example data. Try its controls while the agent works.
+If a check fails, New App keeps the last working preview and disables
+Create App. A changed submission needs a new review.
+
+This archive needs the local Rex server and an installed agent for the
+terminal. The desktop Rex client is optional. See [the pilot guide](PILOT.md#ask-an-agent).
+
 ## Sixth pilot build (r6)
 
 The local test archive includes a development build of Olo Rex Client

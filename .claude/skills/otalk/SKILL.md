@@ -32,7 +32,9 @@ the manifest. Use the paths and ID from the prompt for these commands.
 ```
 
 Read the checks and `preview.view` before submitting. Fix any failure
-in the source and preview it again. A successful submission leaves a
+in the source and preview it again. New App watches the source and
+shows a working example beside the terminal. Leave the window and its
+controls to the person. A successful submission leaves a
 checked package for the person to review. Stop there. Leave Create App
 and all permission decisions to the person. Keep the staging profile
 separate from the person's installed apps.

@@ -23,6 +23,10 @@ impl TrustedHost for Editor {
         Ok(started["screen"].as_str().context("The comparison has no screen.")?.to_string())
     }
 
+    fn review_example(&self) -> Result<otalk_check::Fixture> {
+        preview::example(&self.profile, &self.app)
+    }
+
     fn stop_preview(&self, screen: &str) -> Result<()> {
         preview::stop(&self.profile, screen)?;
         Ok(())
@@ -66,6 +70,14 @@ impl TrustedHost for Editor {
 
     fn choose_agent(&self, request: &ChangeRequest, cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
         crate::rex::change(&self.profile, &self.app, request, cancel)
+    }
+
+    fn agent_request(&self, request: &ChangeRequest, cancel: &std::sync::atomic::AtomicBool) -> Result<Option<otalk_kit::agent::Request>> {
+        if crate::rex::external() {
+            self.choose_agent(request, cancel)?;
+            return Ok(None);
+        }
+        crate::rex::embedded_change(&self.profile, &self.app, request, cancel).map(Some)
     }
 
     fn new_app(&self) -> Result<()> {

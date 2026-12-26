@@ -11158,8 +11158,19 @@ name = "otalk-kit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "getrandom 0.4.3",
+ "libc",
+ "olo-agent-screen",
  "olo-kit",
+ "olo-protocol",
+ "olo-rex-client",
+ "olo-rex-link",
+ "olo-rex-manage",
+ "olo-rex-term",
+ "olo-rex-vt",
+ "olo-watch",
+ "olo-xdg",
  "otalk-check",
  "otalk-data",
  "otalk-lang",
@@ -11171,6 +11182,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

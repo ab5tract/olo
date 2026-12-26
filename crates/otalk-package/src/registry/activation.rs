@@ -310,7 +310,14 @@ impl Registry {
     }
 
     pub fn commit(&self, candidate: &Candidate, current: &LiveInputs) -> Result<Receipt> {
-        let Some(coordinate) = COORDINATOR.get() else { return self.decide(candidate, current) };
+        self.commit_checked(candidate, current, || Ok(()))
+    }
+
+    /// Recheck a separate source of approval after the windows have voted.
+    /// The guard runs under the registry lock before publishing the receipt.
+    /// It must not take that lock again or wait for the windows.
+    pub fn commit_checked(&self, candidate: &Candidate, current: &LiveInputs, guard: impl FnOnce() -> Result<()>) -> Result<Receipt> {
+        let Some(coordinate) = COORDINATOR.get() else { return self.decide(candidate, current, guard) };
         self.waiting(candidate)?;
         let finish = match coordinate(&self.root, candidate) {
             Ok(finish) => finish,
@@ -320,7 +327,7 @@ impl Registry {
                 return Err(error);
             }
         };
-        let result = self.decide(candidate, current);
+        let result = self.decide(candidate, current, guard);
         finish(published(&result))?;
         let published = result?;
         // The first frame can fail while finish is running. An editor
@@ -334,13 +341,13 @@ impl Registry {
         Ok(live)
     }
 
-    fn decide(&self, candidate: &Candidate, current: &LiveInputs) -> Result<Receipt> {
+    fn decide(&self, candidate: &Candidate, current: &LiveInputs, guard: impl FnOnce() -> Result<()>) -> Result<Receipt> {
         let app = &candidate.app;
         let observed = self.observe(app);
         let _lock = self.lock(app)?;
         let revision = &candidate.revision;
         let mut pending = self.ready(candidate)?;
-        let result = observed.and_then(|snapshot| self.publish(candidate, &pending, snapshot.as_ref().unwrap_or(current)));
+        let result = observed.and_then(|snapshot| self.publish(candidate, &pending, snapshot.as_ref().unwrap_or(current), guard));
         if published(&result) {
             // A failure writing the history cannot reverse active.json.
             let _ = self.record(app, &revision.draft, &mut pending, &[Phase::Active], Some(&candidate.receipt.revision));
@@ -350,7 +357,7 @@ impl Registry {
         result
     }
 
-    fn publish(&self, candidate: &Candidate, pending: &Pending, current: &LiveInputs) -> Result<Receipt> {
+    fn publish(&self, candidate: &Candidate, pending: &Pending, current: &LiveInputs, guard: impl FnOnce() -> Result<()>) -> Result<Receipt> {
         let app = &candidate.app;
         let revision = &candidate.revision;
         ensure!(current == &revision.inputs, "The records, schema or grants changed. Run the preview again.");
@@ -363,6 +370,7 @@ impl Registry {
         if let Some(current) = &live
             && current.revision == receipt.revision
         {
+            guard()?;
             return Ok(current.clone());
         }
         if let Some(current) = &live {
@@ -374,6 +382,7 @@ impl Registry {
         self.install_receipt(&receipt, |target, bytes| {
             archive::atomic_after(target, bytes, || {
                 write_json(&path, revision)?;
+                guard()?;
                 if !revision.from_editor {
                     return self.mirror(app, live.as_ref(), &revision.snapshot);
                 }
@@ -506,6 +515,24 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losing_approval_at_publication_rejects_the_pending_revision() -> Result<()> {
+        let tmp = tempfile::tempdir_in("/var/tmp")?;
+        let registry = Registry::new(tmp.path());
+        let draft = registry.propose(Package::create("count", "Count", "local")?)?;
+        let proposal = registry.prepare(&draft, "author", |source| Ok(Proof::new(&source.compile(&[])?)))?;
+        let result = registry.commit_checked(&proposal, proposal.inputs(), || {
+            assert!(registry.revision_path("count", &proposal.receipt().revision)?.exists());
+            assert!(!registry.active_path("count")?.exists());
+            assert!(File::open(tmp.path())?.try_lock().is_err());
+            bail!("The source changed.")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "The source changed.");
+        assert_eq!(registry.pending("count", &draft.id)?.events.last().unwrap().phase, Phase::Rejected);
+        assert!(!registry.active_path("count")?.exists());
+        Ok(())
+    }
 
     #[test]
     fn receipt_failures_before_and_after_rename_report_the_visible_revision() -> Result<()> {

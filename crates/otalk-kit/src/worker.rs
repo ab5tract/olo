@@ -25,6 +25,28 @@ use crate::{
     files::{Cancellation, Choices},
 };
 
+// Preview actions belong to the sample. A sample cannot name the
+// parent window, take the keyboard, or claim Return as a default action.
+fn prepare_sample(nodes: &mut [otalk_runtime::Node]) {
+    for n in nodes {
+        if n.props.get("secret") == Some(&Value::Bool(true)) {
+            // The trusted preview has a terminal beside it. Never let a
+            // sample ask for a password or show its starting value there.
+            n.kind = "Text".into();
+            n.callbacks.clear();
+            n.children.clear();
+            n.props.retain(|key, _| matches!(key.as_str(), "away" | "hidden"));
+            n.props.insert("content".into(), json!("Protected field unavailable in preview"));
+            continue;
+        }
+        n.props.remove("focus");
+        if n.kind == "Button" && n.props.get("kind").and_then(Value::as_str) == Some("main") {
+            n.props.remove("kind");
+        }
+        prepare_sample(&mut n.children);
+    }
+}
+
 pub(crate) enum Task {
     Open,
     Refresh,
@@ -136,6 +158,7 @@ impl<T: Send + 'static> Drop for Starting<T> {
 
 pub(crate) struct Completed {
     pub(crate) worker: Option<Box<Worker>>,
+    pub(crate) size: (f32, f32),
     pub(crate) result: Result<Picture, String>,
     pub(crate) candidate: Option<Box<Worker>>,
     pub(crate) initial: Option<Arc<Snapshot>>,
@@ -274,6 +297,9 @@ impl Request {
                 p.rendered();
             }
             vm.catalog.translate(&mut view, vm.vm.program());
+            if self.options.embedded {
+                prepare_sample(&mut view.nodes);
+            }
             gestures::prepare(&mut view.nodes, true);
             ensure!(view.nodes.iter().any(|node| node.kind != "Title" && node.props.get("away") != Some(&Value::Bool(true))), "This revision produced an empty window.");
             if opening {
@@ -330,7 +356,7 @@ impl Request {
         if let Some(p) = probe {
             p.finish(result.is_ok());
         }
-        Completed { worker: self.worker, result, candidate, initial, activate, denied }
+        Completed { worker: self.worker, size: self.size, result, candidate, initial, activate, denied }
     }
 }
 
@@ -671,6 +697,32 @@ fn source_id(expression: &str) -> Option<String> {
 mod tests {
     use super::*;
     use otalk_lang::{Inputs, compile};
+
+    #[test]
+    fn a_sample_cannot_claim_focus_return_or_secret_input() {
+        use otalk_runtime::Node;
+        let mut nodes = vec![Node {
+            kind: "Column".into(),
+            children: vec![
+                Node { kind: "Field".into(), props: [("focus".into(), json!(true))].into(), ..Default::default() },
+                Node { kind: "Button".into(), props: [("kind".into(), json!("main"))].into(), ..Default::default() },
+                Node {
+                    kind: "Field".into(),
+                    props: [("secret".into(), json!(true)), ("text".into(), json!("private example"))].into(),
+                    callbacks: [("change".into(), 1)].into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        prepare_sample(&mut nodes);
+        let controls = &nodes[0].children;
+        assert!(!controls[0].props.contains_key("focus"));
+        assert!(!controls[1].props.contains_key("kind"));
+        assert_eq!(controls[2].kind, "Text");
+        assert!(controls[2].callbacks.is_empty());
+        assert!(!serde_json::to_string(&nodes).unwrap().contains("private example"));
+    }
 
     #[test]
     fn an_abandoned_vote_reaps_the_waiting_child_off_the_looper() -> Result<()> {
