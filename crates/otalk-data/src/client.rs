@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::{
     Batch, Capabilities, VERSION,
-    wire::{Op, Reply, receive, send},
+    wire::{Check, Delivery, Op, Reply, receive, send},
 };
 
 pub struct Client {
@@ -41,7 +41,7 @@ impl Client {
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         send(&stream, &Op::Hello { version: VERSION, app: app_id.into() })?;
         let (capabilities, version) = match receive(&stream)? {
-            Reply::Hello(c, v) if c.protocol == VERSION => (c, v),
+            Reply::Hello(c, v) if c.protocol == VERSION && c.scoped_grants && c.checked_delivery => (c, v),
             Reply::Error(e) => bail!(e),
             _ => bail!("Unsupported data service version."),
         };
@@ -60,10 +60,24 @@ impl Client {
     }
 
     pub(crate) fn call(&mut self, op: Op) -> Result<Reply> {
-        send(&self.stream, &op)?;
-        match receive(&self.stream)? {
-            Reply::Error(s) => bail!(s),
-            v => Ok(v),
+        loop {
+            send(&self.stream, &op)?;
+            let value = match receive(&self.stream)? {
+                Reply::Error(s) => bail!(s),
+                Reply::Retry if matches!(op, Op::Next) => continue,
+                v => v,
+            };
+            if op.protected() {
+                send(&self.stream, &Op::Received)?;
+                let delivery: Delivery = receive(&self.stream)?;
+                if !delivery.valid || delivery.until.is_some_and(|end| crate::service::now() >= end) {
+                    if matches!(op, Op::Next) {
+                        continue;
+                    }
+                    bail!("Access changed before delivery. Try again.");
+                }
+            }
+            return Ok(value);
         }
     }
 
@@ -75,15 +89,31 @@ impl Client {
         Ok(())
     }
 
-    pub fn may(&mut self, access: &Access) -> Result<May> {
-        let Reply::May(m) = self.call(Op::May(access.to_string(), false))? else { bail!("Expected an access decision.") };
+    fn check(&mut self, access: &Access, purpose: Check) -> Result<May> {
+        let Reply::May(m) = self.call(Op::May(access.to_string(), purpose))? else { bail!("Expected an access decision.") };
         Ok(m)
+    }
+
+    pub fn may(&mut self, access: &Access) -> Result<May> {
+        self.check(access, Check::Access)
+    }
+
+    pub fn may_observe(&mut self, access: &Access) -> Result<May> {
+        self.check(access, Check::Observe)
+    }
+
+    /// Check delivery only after matching a response to a dispatched request.
+    pub fn receipt(&mut self, access: &Access) -> Result<May> {
+        self.check(access, Check::Receipt)
+    }
+
+    pub fn may_read_all_fields(&mut self, kind: &str) -> Result<bool> {
+        Ok(self.check(&Access::Read(kind.into()), Check::AllFields)? == May::Yes)
     }
 
     /// Consume a one-use grant when dispatching an offer or effect.
     pub fn dispatch(&mut self, access: &Access) -> Result<May> {
-        let Reply::May(m) = self.call(Op::May(access.to_string(), true))? else { bail!("Expected an access decision.") };
-        Ok(m)
+        self.check(access, Check::Dispatch)
     }
 
     pub fn begin(&mut self) -> Result<()> {
@@ -99,6 +129,15 @@ impl Client {
     pub fn things(&mut self, find: &Find, _now: i64) -> Result<Vec<Seen>> {
         let Reply::Records(rows) = self.call(Op::Read(find.clone()))? else { bail!("Expected records.") };
         Ok(rows)
+    }
+
+    /// Probe committed rows through a separate scoped connection. A passive
+    /// probe cannot spend a one-use approval or see an open turn's edits.
+    pub fn observed(&mut self, find: &Find) -> Result<Vec<Seen>> {
+        let mut watch = self.watch(find.clone())?;
+        let batch = watch.next_batch()?;
+        ensure!(batch.initial, "Expected an initial result.");
+        Ok(batch.changes.into_iter().filter_map(|change| change.row).collect())
     }
 
     pub fn page(&mut self, query: &otalk_store::Query) -> Result<otalk_store::Page> {
@@ -130,31 +169,57 @@ impl Client {
         Ok(v)
     }
 
+    /// A window must not restore its snapshot over a blocked saved value.
+    pub fn strict_kept(&mut self, name: &str) -> Result<Option<(Value, Arc<str>)>> {
+        let Reply::Kept(v) = self.call(Op::StrictKept(name.into()))? else { bail!("Expected an app value.") };
+        Ok(v)
+    }
+
+    pub fn window_reads(&mut self) -> Result<Value> {
+        let Reply::WindowReads(v) = self.call(Op::WindowReads)? else { bail!("Expected the window’s read requirements.") };
+        Ok(v)
+    }
+
+    pub fn allow_window(&mut self, previous: Option<Value>) -> Result<()> {
+        self.call(Op::AllowWindow(previous))?.ack()
+    }
+
     pub fn keep(&mut self, values: &[Kept], action: i64, now: i64) -> Result<()> {
         self.call(Op::Keep(action, now, values.to_vec()))?.ack()
     }
 
     pub fn watch(&self, find: Find) -> Result<Watch> {
-        self.observe(Some(find), None, None)
+        self.observe(Some(find), None, None, false)
     }
     pub fn watch_all(&self) -> Result<Watch> {
-        self.observe(None, None, None)
+        self.observe(None, None, None, false)
     }
+
+    /// Wake the trusted window for a change to a readable kind in the
+    /// base or any active layer. The signal carries no record values.
+    pub fn watch_window(&self) -> Result<Watch> {
+        ensure!(self.capabilities.window_notifications, "The data service cannot follow window changes.");
+        self.observe(None, None, None, true)
+    }
+    /// A bare sequence cannot establish what fields a previous process
+    /// received. Replace that view. A live Watch can replay a complete
+    /// projection with Watch::reconnect.
     pub fn watch_since(&self, find: Find, sequence: i64) -> Result<Watch> {
-        self.observe(Some(find), Some(sequence), None)
+        ensure!(sequence >= 0, "A record sequence cannot be negative.");
+        self.watch(find)
     }
 
     pub fn watch_week(&self, find: Find, first_day: u8) -> Result<Watch> {
-        self.observe(Some(find), None, Some(first_day))
+        self.observe(Some(find), None, Some(first_day), false)
     }
 
-    fn observe(&self, find: Option<Find>, since: Option<i64>, first_day: Option<u8>) -> Result<Watch> {
+    fn observe(&self, find: Option<Find>, since: Option<i64>, first_day: Option<u8>, window: bool) -> Result<Watch> {
         let mut client = Self::connect(&self.path, &self.app)?;
         ensure!(client.version.id == self.version.id, "The app changed. Reconnect before subscribing.");
         client.set_scope(&self.scope)?;
-        client.call(Op::Watch { find: find.clone(), since, first_day })?.ack()?;
+        client.call(if window { Op::Window } else { Op::Watch { find: find.clone(), since, first_day } })?.ack()?;
         client.stream.set_read_timeout(None)?;
-        Ok(Watch { client, find, sequence: since, first_day })
+        Ok(Watch { client, find, sequence: since, first_day, window })
     }
 }
 
@@ -169,12 +234,13 @@ pub struct Watch {
     find: Option<Find>,
     sequence: Option<i64>,
     first_day: Option<u8>,
+    window: bool,
 }
 
 impl Watch {
     pub fn next_batch(&mut self) -> Result<Batch> {
-        let Reply::Batch(batch) = self.client.call(Op::Next)? else { bail!("Expected a query update.") };
-        self.sequence = Some(batch.sequence);
+        let Reply::Batch(batch, resumable) = self.client.call(Op::Next)? else { bail!("Expected a query update.") };
+        self.sequence = resumable.then_some(batch.sequence);
         Ok(batch)
     }
 
@@ -185,8 +251,13 @@ impl Watch {
     pub fn reconnect(&mut self) -> Result<()> {
         let old = self.client.version.id;
         self.client.reconnect()?;
-        let since = if old == self.client.version.id { self.sequence } else { None };
-        self.client.call(Op::Watch { find: self.find.clone(), since, first_day: self.first_day })?.ack()?;
+        // The replacement snapshot may itself be interrupted. Retire the
+        // old cursor before sending the first request on this binding.
+        if old != self.client.version.id {
+            self.sequence = None;
+        }
+        let since = self.sequence;
+        self.client.call(if self.window { Op::Window } else { Op::Watch { find: self.find.clone(), since, first_day: self.first_day } })?.ack()?;
         self.client.stream.set_read_timeout(None)?;
         Ok(())
     }

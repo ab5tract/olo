@@ -500,10 +500,15 @@ impl Store {
 
     /// Notifications coalesce until the reader acknowledges its pending wakeup.
     pub fn subscribe(&self) -> Result<Subscription> {
-        self.subscribe_kinds(Default::default())
+        self.subscribe_to(None)
     }
 
+    /// An empty set listens only for access, clock and binding changes.
     pub fn subscribe_kinds(&self, kinds: std::collections::BTreeSet<Arc<str>>) -> Result<Subscription> {
+        self.subscribe_to(Some(kinds))
+    }
+
+    fn subscribe_to(&self, kinds: Option<std::collections::BTreeSet<Arc<str>>>) -> Result<Subscription> {
         let (reader, writer) = std::os::unix::net::UnixStream::pair()?;
         writer.set_nonblocking(true)?;
         let signal = Arc::new(Signal { writer, pending: Default::default(), kinds });
@@ -521,7 +526,9 @@ impl Store {
         use std::io::Write;
         self.0.wake.lock().unwrap().retain(|s| {
             let Some(signal) = s.upgrade() else { return false };
-            if !signal.kinds.is_empty() && changed.is_some_and(|s| s.is_disjoint(&signal.kinds)) {
+            if let (Some(kinds), Some(changed)) = (&signal.kinds, changed)
+                && changed.is_disjoint(kinds)
+            {
                 return true;
             }
             if !signal.pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -675,7 +682,7 @@ pub fn adding(kind: &str, body: J) -> Edit {
 }
 
 pub(crate) struct Signal {
-    kinds: std::collections::BTreeSet<Arc<str>>,
+    kinds: Option<std::collections::BTreeSet<Arc<str>>>,
     writer: std::os::unix::net::UnixStream,
     pending: std::sync::atomic::AtomicBool,
 }

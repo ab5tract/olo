@@ -8,7 +8,9 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 jiff = "0.2"
+olo-calendar.workspace = true
 olo-kit.workspace = true
+otalk-providers = { path = "../otalk-providers" }
 otalk-store = { path = "../otalk-store" }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
@@ -16,3 +18,4 @@ tempfile = "3"
 
 [dev-dependencies]
 olo-kit = { workspace = true, features = ["lint"] }
+olo-todo.workspace = true

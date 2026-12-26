@@ -140,11 +140,14 @@ fn going_back_puts_private_data_back_only_if_its_shape_changed() {
     let new = code.replace("keep best = 0 \"Your best score\"", "keep best: List<Int> = [] \"Your best scores\"\n convert best(old: Int) { [old] }").replace("{best}", "{best.count}");
     let two = w.store.switch_in(&w.alter(app, |p| p.code = new)).unwrap_or_else(|e| panic!("{e:?}"));
     // App migrates private data to the new schema on upgrade.
-    w.door(app).keep(&[("best".into(), json!([40, 60]), "List<Int>".into()), ("name".into(), json!("Bo"), text)], 2, NOW).expect("kept");
+    let mut upgraded = w.door(app);
+    assert_eq!(upgraded.kept("best").unwrap().unwrap().0, json!(40));
+    assert_eq!(upgraded.kept("name").unwrap().unwrap().0, json!("Ann"));
+    upgraded.keep(&[("best".into(), json!([40, 60]), "List<Int>".into()), ("name".into(), json!("Bo"), text)], 2, NOW).expect("kept");
     let plan = w.store.plan_undo(two.change).expect("a plan");
     assert_eq!(plan.lose, ["Game goes back to its earlier data: Your best score."]);
     let undone = w.store.undo(two.change, NOW).expect("undone");
-    let door = w.door(app);
+    let mut door = w.door(app);
     assert_eq!(door.kept("best").expect("asked"), Some((json!(40), int)));
     assert_eq!(door.kept("name").expect("asked").expect("there").0, json!("Bo"));
     // Re-applying after undo preserves all migrated data.

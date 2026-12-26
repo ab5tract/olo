@@ -61,6 +61,39 @@ struct Pending {
 
 type Overlay = BTreeMap<Arc<str>, (i64, Option<J>, bool)>;
 
+struct Saved {
+    name: Arc<str>,
+    revision: i64,
+    changed: Option<J>,
+}
+
+/// The original record and fields remain relevant even if a later app
+/// version renames an alias or removes the corresponding read declaration.
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+struct SavedRead {
+    layer: String,
+    source: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offer: Option<Arc<str>>,
+    fields: std::collections::BTreeSet<String>,
+    filter: Option<String>,
+}
+
+impl SavedRead {
+    fn covered(&self, current: &[Self]) -> bool {
+        current.iter().any(|read| {
+            self.layer == read.layer
+                && self.source == read.source
+                && self.offer == read.offer
+                && (read.filter.is_none() || self.filter == read.filter)
+                // Every record read carries id and waiting, including
+                // declarations that list only the stored fields.
+                && self.fields.iter().all(|field| read.fields.contains(field) || otalk_lang::types::HIDDEN.contains(&field.as_str()))
+        })
+    }
+}
+
 pub struct Door {
     pub store: Store,
     pub ready: Arc<Ready>,
@@ -142,15 +175,13 @@ impl Door {
     }
     pub fn things(&mut self, find: &Find, now: i64) -> Result<Vec<Seen>> {
         let rows = self.unobserved(find, now)?;
-        if let Some(kind) = self.ready.vias.get(&find.kind).map(|via| via.kind.clone()) {
-            self.observe(&kind, &rows);
-        }
+        self.delivered(&find.kind, &rows);
         Ok(rows)
     }
 
     /// A filter, count or page can inspect rows that never reach the app.
     /// Only the caller knows which revisions the app actually saw.
-    pub(crate) fn unobserved(&mut self, find: &Find, now: i64) -> Result<Vec<Seen>> {
+    pub fn unobserved(&mut self, find: &Find, now: i64) -> Result<Vec<Seen>> {
         self.refresh_binding()?;
         self.waits = false;
         let generation = self.store.gate_count();
@@ -170,7 +201,8 @@ impl Door {
         Ok(out)
     }
 
-    pub(crate) fn observe(&mut self, kind: &Arc<str>, rows: &[Seen]) {
+    pub fn delivered(&mut self, alias: &str, rows: &[Seen]) {
+        let Some(kind) = self.ready.vias.get(alias).map(|via| &via.kind) else { return };
         for row in rows {
             self.observed.insert((kind.clone(), split_id(&row.id).0.into()), row.revision);
         }
@@ -211,7 +243,21 @@ impl Door {
     /// A one-use grant belongs to the next explicit read. Passive watches
     /// require permission to deliver later updates, too.
     pub fn may_observe(&self, kind: &Arc<str>, now: i64) -> Result<bool> {
-        Ok(self.store.permission(&self.ready, &Access::Read(kind.clone()), &self.scope, now, Purpose::Observe)? == May::Yes)
+        Ok(self.may_observe_access(&Access::Read(kind.clone()), now)? == May::Yes)
+    }
+
+    pub fn may_observe_access(&self, access: &Access, now: i64) -> Result<May> {
+        self.store.permission(&self.ready, access, &self.scope, now, Purpose::Observe)
+    }
+
+    /// Only the host that dispatched the original request can match its
+    /// receipt. A spent approval never permits another dispatch.
+    pub fn receipt(&self, access: &Access, now: i64) -> Result<May> {
+        self.store.permission(&self.ready, access, &self.scope, now, Purpose::Receipt)
+    }
+
+    pub fn may_read_all_fields(&self, kind: &str, now: i64) -> Result<bool> {
+        Ok(self.store.permission(&self.ready, &Access::Read(kind.into()), &self.scope, now, Purpose::Persist)? == May::Yes)
     }
 
     /// Bind the initial rows and sequence in one SQLite read transaction.
@@ -636,6 +682,7 @@ impl Door {
         } else {
             String::new()
         };
+        let mut saved = vec![];
         let result = self.store.step(|t| {
             if !self.store.active(&self.ready)? {
                 return Ok(May::No);
@@ -660,6 +707,8 @@ impl Door {
                 let id: Arc<str> = split_id(e.id()).0.into();
                 anyhow::ensure!(*expected == crate::data::revision(t, self.space, e.kind(), &id)?, "The record changed. Read it again before saving.");
             }
+            let Some(changes) = self.prepare_kept(t, values)? else { return Ok(May::No) };
+            saved = changes;
             for (access, scope) in operations {
                 if self.store.permission(&self.ready, access, scope, now, Purpose::Dispatch)? != May::Yes {
                     return Ok(May::No);
@@ -681,7 +730,7 @@ impl Door {
                     prev = crate::batch::cursor(t)?;
                 }
             }
-            self.store_kept(t, values, action, at)?;
+            self.store_kept(t, &mut saved, action, at)?;
             if self.space.is_live() {
                 crate::batch::attribute(t, &request, prev)?;
                 if explicit {
@@ -691,6 +740,7 @@ impl Door {
             Ok(May::Yes)
         })?;
         if result == May::Yes {
+            self.remember(saved);
             for Pending { edit: e, .. } in &open {
                 self.observed.remove(&(e.kind().clone(), split_id(e.id()).0.into()));
             }
@@ -699,33 +749,266 @@ impl Door {
         Ok(result)
     }
 
-    fn store_kept(&self, t: &rusqlite::Connection, values: &[Kept], action: i64, now: i64) -> Result<()> {
+    // Validate every private slot before spending a grant on an accompanying
+    // record edit. Equal contents already agree with the proposed write.
+    fn prepare_kept(&self, t: &rusqlite::Connection, values: &[Kept]) -> Result<Option<Vec<Saved>>> {
+        let kind = keeps(self.ready.app);
+        let mut saved = Vec::with_capacity(values.len());
+        let mut names = std::collections::BTreeSet::new();
+        for (name, value, shape) in values {
+            anyhow::ensure!(names.insert(name), "Save each private value once per action.");
+            let Some(reads) = self.saved_reads(&self.ready, Some(name), true)? else { return Ok(None) };
+            let revision = crate::data::revision(t, self.space, &kind, name)?;
+            let prior = one(t, self.space, &kind, name)?.flatten();
+            if let Some(prior) = &prior {
+                anyhow::ensure!(self.covers_original(Some(name), prior.get("reads"), &reads)?, "Restore the original read access before replacing this saved value.");
+            }
+            let changed = prior.is_none_or(|prior| prior.get("value") != Some(value) || prior["shape"].as_str() != Some(shape));
+            if changed {
+                let seen = self.observed.get(&(kind.clone(), name.clone())).copied().unwrap_or(0);
+                anyhow::ensure!(seen == revision, "This saved value changed in another window. Reopen it before saving.");
+            }
+            saved.push(Saved { name: name.clone(), revision, changed: changed.then(|| json!({"value":value,"shape":shape,"reads":reads})) });
+        }
+        Ok(Some(saved))
+    }
+
+    fn store_kept(&self, t: &rusqlite::Connection, saved: &mut [Saved], action: i64, now: i64) -> Result<()> {
         let kind = keeps(self.ready.app);
         let who = Who { app: format!("app {}", self.ready.app), action, at: now, ..Default::default() };
-        for (name, value, shape) in values {
-            let body = json!({"value":value,"shape":shape});
-            if one(t, self.space, &kind, name)?.flatten().as_ref() != Some(&body) {
-                put(t, self.space, &kind, name, Some(&body), &who)?;
+        for slot in saved {
+            if let Some(body) = slot.changed.take() {
+                let seq = put(t, self.space, &kind, &slot.name, Some(&body), &who)?;
+                slot.revision = if self.space.is_live() { seq } else { -seq };
             }
+            anyhow::ensure!(self.may_reuse(&slot.name)?, "Access changed while saving. Review access and try again.");
         }
         Ok(())
     }
 
+    fn remember(&mut self, saved: Vec<Saved>) {
+        for slot in saved {
+            self.observed.insert((keeps(self.ready.app), slot.name), slot.revision);
+        }
+    }
+
+    // A draft may contain a copy of any readable value. Preserve it when
+    // access lapses and reopen it only after the original access returns.
+    fn may_reuse(&self, name: &str) -> Result<bool> {
+        Ok(self.saved_reads(&self.ready, Some(name), true)?.is_some())
+    }
+
+    /// Stamp a window with every active layer's source fields. Only the
+    /// trusted host holds this metadata alongside the window snapshot.
+    pub fn window_reads(&self) -> Result<J> {
+        let reads = self.saved_reads(&self.ready, None, true)?.ok_or_else(|| anyhow::anyhow!("Review access before saving this window."))?;
+        Ok(serde_json::to_value(reads)?)
+    }
+
+    pub fn allow_window(&self, previous: Option<J>) -> Result<()> {
+        let revision = self.store.access_revision();
+        let current = self.saved_reads(&self.ready, None, true)?.ok_or_else(|| anyhow::anyhow!("Review access before restoring this window."))?;
+        anyhow::ensure!(
+            self.covers_original(None, previous.as_ref(), &current)? && revision == self.store.access_revision() && self.saved_reads(&self.ready, None, true)?.is_some(),
+            "Restore the original read access before reopening this window."
+        );
+        Ok(())
+    }
+
+    fn covers_original(&self, name: Option<&str>, prior: Option<&J>, current: &[SavedRead]) -> Result<bool> {
+        if let Some(stored) = prior {
+            let required = Vec::<SavedRead>::deserialize(stored)?;
+            return Ok(required.iter().all(|read| read.covered(current)));
+        }
+        // Older records identify the installation but not the app version
+        // that saved them. Require coverage of every possible writer.
+        if !self.space.is_live() {
+            return Ok(self.space == Space::EMPTY);
+        }
+        let layer = name.and_then(|name| name.strip_prefix("layer/")?.split_once('/').map(|(owner, _)| owner));
+        let mut writer = false;
+        for version in self.store.versions_of_app(self.ready.app)? {
+            if let Some(owner) = layer
+                && let Some(installed) = version.parts.extra.get("otalk_layers").and_then(J::as_object)
+                && !installed.contains_key(owner)
+            {
+                continue;
+            }
+            writer = true;
+            let Ok(ready) = self.store.resolve_version(version.id, self.ready.mapped_at) else { return Ok(false) };
+            let Ok(Some(reads)) = self.saved_reads(&ready, name, false) else { return Ok(false) };
+            if !reads.iter().all(|read| read.covered(current)) {
+                return Ok(false);
+            }
+        }
+        Ok(writer)
+    }
+
+    fn saved_reads(&self, ready: &Ready, name: Option<&str>, check: bool) -> Result<Option<Vec<SavedRead>>> {
+        if self.space == Space::EMPTY {
+            return Ok(Some(vec![]));
+        }
+        if self.scope != Scope::default() {
+            return Ok(None);
+        }
+        let layer = match name.and_then(|n| n.strip_prefix("layer/")) {
+            Some(key) => match key.split_once('/') {
+                Some((layer, slot)) if !layer.is_empty() && !slot.is_empty() => layer,
+                _ => return Ok(None),
+            },
+            None => "",
+        };
+        let now = jiff::Timestamp::now().as_millisecond();
+        let mut sources = vec![];
+        let mut add = |owner: &str, alias: &str| -> Result<bool> {
+            let access = Access::Read(alias.into());
+            let Some(via) = ready.vias.get(alias) else { return Ok(false) };
+            if check {
+                let scope = Scope { layer: owner.into(), ..Default::default() };
+                if self.store.permission(ready, &access, &scope, now, Purpose::Persist)? != May::Yes {
+                    return Ok(false);
+                }
+            }
+            // A newly filtered lens may hide the row a draft came from.
+            let filter = if via.lenses.iter().any(|lens| !lens.only.is_empty()) { Some(crate::batch::digest(&format!("{:?}", via.lenses))?) } else { None };
+            let fields = ready.required_fields(&access)?;
+            if let Some(prior) = sources.iter_mut().find(|r: &&mut SavedRead| r.layer == owner && r.source == via.kind && r.filter == filter) {
+                prior.fields.extend(fields);
+            } else {
+                sources.push(SavedRead { layer: owner.into(), source: via.kind.clone(), offer: None, fields, filter });
+            }
+            Ok(true)
+        };
+        if let Some(reads) = ready.version.parts.extra.get("otalk_reads") {
+            let Some(map) = reads.as_object() else { return Ok(None) };
+            if !map.contains_key("") || !map.contains_key(layer) {
+                return Ok(None);
+            }
+            for owner in map.keys().filter(|o| name.is_none() || o.is_empty() || o.as_str() == layer) {
+                let Some(kinds) = reads.get(owner).and_then(J::as_array) else { return Ok(None) };
+                for kind in kinds {
+                    let Some(kind) = kind.as_str() else { return Ok(None) };
+                    if !add(owner, kind)? {
+                        return Ok(None);
+                    }
+                }
+            }
+        } else {
+            if !layer.is_empty() {
+                return Ok(None);
+            }
+            for need in &ready.program.needs {
+                if let Access::Read(kind) = &need.access
+                    && !add("", kind)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        // A saved result requires the caller's original read offer. This
+        // local check cannot observe a later change to the recipient's own
+        // data grants. Never invoke the recipient while restoring a window.
+        let mut methods = ready
+            .program
+            .needs
+            .iter()
+            .filter_map(|need| {
+                let Access::App(app, operation) = &need.access else { return None };
+                ready.program.from_others.iter().any(|(provider, offer)| provider == app && offer.name == *operation && !offer.acts).then_some((app.clone(), operation.clone()))
+            })
+            .peekable();
+        if methods.peek().is_some() {
+            type Methods = BTreeMap<String, std::collections::BTreeSet<(Arc<str>, Arc<str>)>>;
+            let owners = ready.version.parts.extra.get("otalk_offer_reads").map(Methods::deserialize).transpose()?;
+            for method in methods {
+                let scopes = match &owners {
+                    Some(map) => map.iter().filter(|(_, names)| names.contains(&method)).map(|(owner, _)| owner.as_str()).collect::<Vec<_>>(),
+                    None if ready.version.parts.extra.contains_key("otalk_reads") => return Ok(None),
+                    None => vec![""],
+                };
+                if scopes.is_empty() {
+                    return Ok(None);
+                }
+                let (app, operation) = method;
+                let access = Access::App(app.clone(), operation.clone());
+                for owner in scopes {
+                    if name.is_some() && !owner.is_empty() && owner != layer {
+                        continue;
+                    }
+                    let scope = Scope { layer: owner.into(), ..Default::default() };
+                    if check && self.store.permission(ready, &access, &scope, now, Purpose::Persist)? != May::Yes {
+                        return Ok(None);
+                    }
+                    sources.push(SavedRead { layer: scope.layer, source: app.clone(), offer: Some(operation.clone()), fields: Default::default(), filter: None });
+                }
+            }
+        }
+        sources.sort();
+        Ok(Some(sources))
+    }
+
     /// Reads a private-data key for this app, returning `(value, stored_type_shape)`.
-    pub fn kept(&self, name: &str) -> Result<Option<(J, Arc<str>)>> {
-        let b = self.store.read(|c| one(c, self.space, &keeps(self.ready.app), name))?.flatten();
+    pub fn kept(&mut self, name: &str) -> Result<Option<(J, Arc<str>)>> {
+        self.read_kept(name, false)
+    }
+
+    pub fn strict_kept(&mut self, name: &str) -> Result<Option<(J, Arc<str>)>> {
+        self.read_kept(name, true)
+    }
+
+    fn read_kept(&mut self, name: &str, strict: bool) -> Result<Option<(J, Arc<str>)>> {
+        self.discard_kept_read(name);
+        let blocked = || {
+            anyhow::ensure!(!strict, "Restore the original read access before opening this saved value.");
+            Ok(None)
+        };
+        let revision = self.store.access_revision();
+        let kind = keeps(self.ready.app);
+        let Some(current) = self.saved_reads(&self.ready, Some(name), true)? else {
+            if strict
+                && self.space.is_live()
+                && !self.store.read(|c| Ok(c.prepare_cached("select 1 from things where kind=? and id=? and next is null and body is not null")?.exists(rusqlite::params![kind, name])?))?
+            {
+                return Ok(None);
+            }
+            return blocked();
+        };
+        let (seq, b) = self.store.read(|c| {
+            let tx = c.unchecked_transaction()?;
+            let seq = crate::data::revision(&tx, self.space, &kind, name)?;
+            let body = one(&tx, self.space, &kind, name)?.flatten();
+            tx.commit()?;
+            Ok((seq, body))
+        })?;
+        if let Some(body) = &b
+            && !self.covers_original(Some(name), body.get("reads"), &current)?
+        {
+            return blocked();
+        }
+        if revision != self.store.access_revision() || !self.may_reuse(name)? {
+            return blocked();
+        }
+        self.observed.insert((kind, name.into()), seq);
         Ok(b.map(|mut b| {
             let shape = b["shape"].as_str().unwrap_or("").into();
             (b["value"].take(), shape)
         }))
     }
 
+    pub fn discard_kept_read(&mut self, name: &str) {
+        self.observed.remove(&(keeps(self.ready.app), name.into()));
+    }
+
     /// Saves multiple private-data keys for this app in a single transaction.
-    pub fn keep(&self, values: &[Kept], action: i64, now: i64) -> Result<()> {
-        self.store.step(|t| {
+    pub fn keep(&mut self, values: &[Kept], action: i64, now: i64) -> Result<()> {
+        let saved = self.store.step(|t| {
             anyhow::ensure!(self.store.active(&self.ready)?, "The app has changed.");
-            self.store_kept(t, values, action, now)
-        })
+            let mut saved = self.prepare_kept(t, values)?.ok_or_else(|| anyhow::anyhow!("Review access before saving private values."))?;
+            self.store_kept(t, &mut saved, action, now)?;
+            Ok(saved)
+        })?;
+        self.remember(saved);
+        Ok(())
     }
 
     pub fn setting(&self, name: &str) -> Option<J> {

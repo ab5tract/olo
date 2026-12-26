@@ -482,7 +482,7 @@ fn apply(store: &Store, reviewed: Review) -> Result<Response> {
         Change::Undo(sequence) => {
             let plan = store.plan_inverse(sequence)?;
             ensure!(!reviewed.blocked && reviewed.undo_stamp == Some(plan.stamp()?), "Review the newer edits before undoing this change.");
-            store.apply_inverse(&plan, now())?;
+            return Ok(Response::Done(crate::undo(store, &plan, now(), [])?.message));
         }
         _ => {
             let edit = mutation(key, &p.change, &schema(store, key)?)?;

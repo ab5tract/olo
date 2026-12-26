@@ -122,6 +122,63 @@ fn undo_review_lists_later_edits_and_blocks_a_conflicting_value() -> Result<()> 
 }
 
 #[test]
+fn undo_reports_each_requested_change_and_never_retries_mail() -> Result<()> {
+    use jiff::Timestamp;
+    use olo_todo::{item::ToDo, store};
+    use otalk_inspector::{OutsideChange, OutsideResult, undo};
+    use otalk_providers::{
+        Approval, Principal, Request as ProviderRequest,
+        mail::Delivery,
+        tasks::{Edit as TaskEdit, Tasks},
+    };
+    let dir = tempfile::tempdir_in("/var/tmp")?;
+    let db = Store::open(&dir.path().join("data"))?;
+    let local = Edit::Add { kind: "Note".into(), id: "one".into(), body: json!({"title":"Draft"}) };
+    db.edit(&[local], &Who::default())?;
+    let plan = db.plan_inverse(db.revision("Note", "one")?)?;
+
+    std::fs::create_dir(dir.path().join("work"))?;
+    store::create(dir.path(), "work", &ToDo::new("atlas", "Draft"))?;
+    let principal = Principal { app: "notebook".into(), revision: "1".into(), layer: None, caller: String::new() };
+    let request = || ProviderRequest::new(&principal, std::time::Duration::from_secs(20));
+    let approval = Approval { principal: principal.clone(), fields: None, expires: None, calls_per_minute: 40 };
+    let provider = Tasks::open(approval, dir.path(), &["work"], true)?;
+    let before = provider.refresh(&request())?.pop().unwrap();
+    let title = |text: &str| TaskEdit { title: Some(text.to_string()), notes: None };
+    let notes = |text: &str| TaskEdit { title: None, notes: Some(text.to_string()) };
+    // Another writer saved a note while our title edit was in flight.
+    let annotation = provider.edit(&request(), &before, notes("Keep this"), Timestamp::now())?;
+    let renamed = provider.edit(&request(), &before, title("Review"), Timestamp::now())?;
+    provider.edit(&request(), &renamed, notes("Newer"), Timestamp::now())?;
+    let effects = [
+        OutsideChange::Task { provider: &provider, request: &request(), before: &before, after: &renamed, changed: &title("Review") },
+        OutsideChange::Task { provider: &provider, request: &request(), before: &before, after: &annotation, changed: &notes("Keep this") },
+        OutsideChange::Mail(Delivery::Sent),
+        OutsideChange::Mail(Delivery::Uncertain),
+    ];
+    let report = undo(&db, &plan, 2, effects)?;
+    assert_eq!(report.local_changes, 1);
+    assert!(db.get("Note", "one")?.is_none());
+    assert!(matches!(
+        report.outside.as_slice(),
+        [OutsideResult::Confirmed { provider: "To-Do" }, OutsideResult::Unconfirmed { provider: "To-Do", .. }, OutsideResult::Sent, OutsideResult::DeliveryUnknown,]
+    ));
+    assert!(report.message.contains("sent message cannot be recalled"));
+    assert!(report.message.contains("did not confirm"));
+    assert!(!report.message.contains("Keep this"));
+    let current = provider.refresh(&request())?.pop().unwrap();
+    assert_eq!(current.data().title, "Draft");
+    assert_eq!(current.data().notes, "Newer");
+    // Retrying the old plan must fail before contacting the provider.
+    let would_change_title = OutsideChange::Task { provider: &provider, request: &request(), before: &renamed, after: &current, changed: &title("Draft") };
+    assert!(undo(&db, &plan, 3, [would_change_title]).is_err());
+    assert_eq!(provider.refresh(&request())?[0].data().title, "Draft");
+    db.apply_inverse(&db.plan_inverse(report.redo)?, 4)?;
+    assert_eq!(db.get("Note", "one")?.unwrap()["title"], "Draft");
+    Ok(())
+}
+
+#[test]
 fn inspector_times_round_trip_in_the_profiles_zone() -> Result<()> {
     let dir = tempfile::tempdir_in("/var/tmp")?;
     let db = Store::open(dir.path())?;
@@ -236,7 +293,7 @@ fn reset_and_reimport_preserves_inline_attachments_and_never_fetches_links() -> 
     std::fs::rename(&profile, folder.path().join("retired"))?;
     let clean = Store::open(&profile)?;
     assert!(clean.inspect(0)?.is_empty());
-    archive(|request| handle(request, &clean), &export, true)?;
+    assert_eq!(archive(|request| handle(request, &clean), &export, true)?, "Restored one record");
     assert_eq!(clean.get("Note", "one")?, Some(body));
     assert!(clean.versions("Note", "old")?.is_empty());
     assert!(clean.get("keep 4", "draft")?.is_none());

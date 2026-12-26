@@ -3,7 +3,9 @@
 
 mod records;
 mod transfer;
+mod undo;
 pub use records::*;
+pub use undo::{OutsideChange, OutsideResult, UndoReport, undo};
 
 use std::sync::Arc;
 type Broker = Arc<dyn Fn(Request) -> anyhow::Result<Response> + Send + Sync>;
@@ -16,6 +18,7 @@ pub fn archive(request: impl Fn(Request) -> anyhow::Result<Response>, path: &std
         Response::Done(message) => Ok(format!(
             "{message}. The export includes inline attachments and keeps links to files. It excludes private values, grants, history and deleted records. Linked files stay in their folders. Remote records stay with their providers."
         )),
+        Response::Restored(1) => Ok("Restored one record".into()),
         Response::Restored(n) => Ok(format!("Restored {n} records")),
         _ => anyhow::bail!("The transfer did not finish."),
     }

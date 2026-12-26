@@ -45,6 +45,12 @@ pub struct Page {
 
 impl Door {
     pub fn page(&mut self, query: &Query, now: i64) -> Result<Page> {
+        let page = self.unobserved_page(query, now)?;
+        self.delivered(&query.find.kind, &page.rows);
+        Ok(page)
+    }
+
+    pub fn unobserved_page(&mut self, query: &Query, now: i64) -> Result<Page> {
         self.refresh_binding()?;
         ensure!((1..=1024).contains(&query.limit) && query.fields.len() <= 128, "A page holds 1 to 1024 records and at most 128 selected fields.");
         let find = &query.find;
@@ -107,7 +113,6 @@ impl Door {
         } else {
             None
         };
-        self.observe(&via.kind, &rows);
         Ok(Page { sequence, rows, next })
     }
 }

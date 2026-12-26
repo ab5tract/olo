@@ -48,6 +48,8 @@ pub struct Batch {
 
 pub(crate) struct Stream {
     queries: Vec<Find>,
+    window: bool,
+    pub resumable: bool,
     wake: Subscription,
     sequence: i64,
     generation: u64,
@@ -58,7 +60,7 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    pub fn new(door: &mut Door, find: Option<Find>, since: Option<i64>, first_day: Option<u8>) -> Result<Self> {
+    pub fn new(door: &mut Door, find: Option<Find>, since: Option<i64>, first_day: Option<u8>, window: bool) -> Result<Self> {
         ensure!(first_day.is_none() || find.is_some(), "A weekly subscription needs a query.");
         let queries = if let Some(find) = find {
             door.check_fields(&find.kind, find.filters.iter().map(|(f, ..)| &**f))?;
@@ -74,19 +76,68 @@ impl Stream {
                 })
                 .collect()
         };
-        let kinds = queries.iter().filter_map(|q| door.ready.vias.get(&q.kind).map(|v| v.kind.clone())).collect();
-        let mut this =
-            Self { first_day, queries, wake: door.store.subscribe_kinds(kinds)?, sequence: since.unwrap_or(0), generation: door.store.gate_count(), expires: None, timer: None, pending: None };
-        let mut all_allowed = true;
-        for query in &this.queries {
-            all_allowed &= door.may_observe(&query.kind, now())?;
-        }
-        if since.is_none() || first_day.is_some() || !all_allowed || this.gap(door)? {
-            this.pending = Some(this.snapshot(door)?);
+        let generation = door.store.gate_count();
+        let at = now();
+        let (wake, resumable) = Self::subscribe(door, &queries, at, window)?;
+        let mut this = Self { first_day, queries, window, resumable, wake, sequence: since.unwrap_or(0), generation, expires: None, timer: None, pending: None };
+        if since.is_none() || first_day.is_some() || !resumable || this.gap(door)? {
+            this.pending = Some(this.snapshot(door, at)?);
         } else {
-            this.arm(door.store.next_expiry(&door.ready, now())?)?;
+            this.arm(door.store.next_expiry(&door.ready, at)?)?;
         }
         Ok(this)
+    }
+
+    fn subscribe(door: &Door, queries: &[Find], at: i64, window: bool) -> Result<(Subscription, bool)> {
+        let mut kinds = std::collections::BTreeSet::new();
+        if window {
+            let mut layer = Door::new(&door.store, door.ready.clone());
+            let owners = door.ready.version.parts.extra.get("otalk_reads").and_then(|v| v.as_object());
+            for query in queries {
+                let Some(via) = door.ready.vias.get(&query.kind) else { continue };
+                if let Some(owners) = owners {
+                    for (owner, reads) in owners {
+                        if !reads.as_array().is_some_and(|names| names.iter().any(|n| n.as_str() == Some(&query.kind))) {
+                            continue;
+                        }
+                        layer.scope.layer.clone_from(owner);
+                        if layer.may_read_all_fields(&query.kind, at)? {
+                            kinds.insert(via.kind.clone());
+                            break;
+                        }
+                    }
+                } else if door.may_read_all_fields(&query.kind, at)? {
+                    kinds.insert(via.kind.clone());
+                }
+            }
+            return Ok((door.store.subscribe_kinds(kinds)?, false));
+        }
+        let mut all = true;
+        for query in queries {
+            if let Some(via) = door.ready.vias.get(&query.kind)
+                && door.may_observe(&query.kind, at)?
+            {
+                kinds.insert(via.kind.clone());
+                // A sequence alone cannot identify the old subset of fields.
+                // Replay only between two complete projections.
+                all &= door.may_read_all_fields(&query.kind, at)?;
+            } else {
+                all = false;
+            }
+        }
+        Ok((door.store.subscribe_kinds(kinds)?, all))
+    }
+
+    fn reset(&mut self, door: &mut Door) -> Result<()> {
+        self.pending = None;
+        self.generation = door.store.gate_count();
+        door.refresh_binding()?;
+        let at = now();
+        // Drop subscriptions for revoked kinds. Keep a grant notification
+        // so renewal can subscribe before reading its replacement snapshot.
+        (self.wake, self.resumable) = Self::subscribe(door, &self.queries, at, self.window)?;
+        self.pending = Some(self.snapshot(door, at)?);
+        Ok(())
     }
 
     // Use wall time so suspend or a clock correction cannot delay a grant
@@ -109,37 +160,42 @@ impl Stream {
         Ok(self.sequence < door.store.oldest_cursor()? || self.sequence > door.store.newest()?)
     }
 
-    fn snapshot(&mut self, door: &mut Door) -> Result<Batch> {
-        self.generation = door.store.gate_count();
-        door.refresh_binding()?;
-        let mut expiry = door.store.next_expiry(&door.ready, now())?;
+    fn snapshot(&mut self, door: &mut Door, at: i64) -> Result<Batch> {
+        let mut expiry = door.store.next_expiry(&door.ready, at)?;
         door.refresh_zone();
         if let Some(day) = self.first_day {
-            let range = door.store.week(now(), day)?;
+            let range = door.store.week(at, day)?;
             self.queries[0].between = Some(range);
             expiry = Some(expiry.map_or(range.1, |t| t.min(range.1)));
         }
         self.arm(expiry)?;
-        let (seq, rows) = door.snapshot(&self.queries, now())?;
+        if self.window {
+            return Ok(Batch { initial: true, sequence: 0, changes: vec![] });
+        }
+        let (seq, rows) = door.snapshot(&self.queries, at)?;
         self.sequence = seq;
         let changes = rows.into_iter().map(|(k, s)| Delta::add(k, s, Event::Added)).collect();
         Ok(Batch { initial: true, sequence: seq, changes })
     }
 
-    fn invalid(&self, door: &Door) -> bool {
+    pub fn deadline(&self) -> Option<i64> {
+        self.expires
+    }
+
+    pub fn invalid(&self, door: &Door) -> bool {
         self.generation != door.store.gate_count() || self.expires.is_some_and(|t| now() >= t)
     }
 
     pub fn next(&mut self, door: &mut Door, socket: &UnixStream) -> Result<Batch> {
         loop {
-            if self.invalid(door) || self.gap(door)? {
-                self.pending = Some(self.snapshot(door)?);
+            if self.invalid(door) || (!self.window && self.gap(door)?) {
+                self.reset(door)?;
                 continue;
             }
             if let Some(batch) = self.pending.take() {
                 return Ok(batch);
             }
-            let latest = door.store.newest()?;
+            let latest = if self.window { self.sequence } else { door.store.newest()? };
             if self.sequence < latest {
                 let mut changes = Vec::new();
                 let page = door.store.touched_since(self.sequence)?;
@@ -185,10 +241,13 @@ impl Stream {
             ensure!(fds[0].revents().is_empty(), "The subscription closed.");
             let timer_fired = fds.get(2).is_some_and(|fd| !fd.revents().is_empty());
             if !fds[1].revents().is_empty() {
-                self.wake.wait()?
+                self.wake.wait()?;
+                if self.window {
+                    self.pending = Some(Batch { initial: false, sequence: 0, changes: vec![] });
+                }
             }
             if timer_fired {
-                self.pending = Some(self.snapshot(door)?);
+                self.reset(door)?;
             }
         }
     }

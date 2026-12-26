@@ -54,11 +54,13 @@ pub(crate) enum Purpose {
     Dispatch,
     Observe,
     Receipt,
+    Persist,
 }
 
 pub(crate) struct Gate {
     pub(crate) decisions: Mutex<Connection>,
     generation: AtomicU64,
+    authority: AtomicU64,
 }
 
 impl Gate {
@@ -85,7 +87,7 @@ impl Gate {
             }
             t.commit()?;
         }
-        Ok(Self { decisions: Mutex::new(c), generation: AtomicU64::new(0) })
+        Ok(Self { decisions: Mutex::new(c), generation: AtomicU64::new(0), authority: AtomicU64::new(0) })
     }
 }
 
@@ -122,7 +124,18 @@ impl Store {
         self.0.gate.generation.load(Ordering::Acquire)
     }
 
+    /// A dispatched one-use read can still deliver its own result. A new
+    /// decision, version or clock setting invalidates that delivery.
+    pub fn access_revision(&self) -> u64 {
+        self.0.gate.authority.load(Ordering::Acquire)
+    }
+
     pub(crate) fn invalidate(&self) {
+        self.0.gate.authority.fetch_add(1, Ordering::Release);
+        self.wake_readers();
+    }
+
+    fn wake_readers(&self) {
         self.0.gate.generation.fetch_add(1, Ordering::Release);
         self.notify();
     }
@@ -232,13 +245,13 @@ impl Store {
         if !allow && purpose != Purpose::Receipt {
             return Ok(May::Ask);
         }
-        if once && purpose == Purpose::Observe {
+        if once && matches!(purpose, Purpose::Observe | Purpose::Persist) {
             return Ok(May::No);
         }
         let actual: BTreeSet<String> = serde_json::from_str(&fields)?;
         let required = ready.required_fields(access)?;
         let covers = match access {
-            Access::Read(kind) => actual.is_subset(&required) && ready.yours(kind, vec![]).iter().all(|n| actual.contains(&**n)),
+            Access::Read(kind) if purpose != Purpose::Persist => actual.is_subset(&required) && ready.yours(kind, vec![]).iter().all(|n| actual.contains(&**n)),
             _ => actual == required,
         };
         if end.is_some_and(|t| now < issued || now >= t) || source != ready.real(access).to_string() || !covers {
@@ -247,7 +260,7 @@ impl Store {
         if purpose == Purpose::Dispatch && once {
             let _activation = self.write_guard()?;
             c.execute("update grants set allowed=0 where app=? and revision=? and scope=? and key=?", params![ready.app, ready.version.id, scope, key])?;
-            self.invalidate();
+            self.wake_readers();
         }
         Ok(May::Yes)
     }
