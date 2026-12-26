@@ -4,6 +4,20 @@ This is a draft for a separate Linux x86_64 pilot. It makes no change
 to Olo releases, startup, default handlers or existing applications.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
+## Second pilot build (r2)
+
+Use r2 if you edit a running app with `watch APP --apply`. Earlier builds
+could overwrite an editor's undo while a window waited to accept an
+update. In r2 the files you saved stay in place, including after a
+failed first frame. Stop the old watcher, close all pilot windows and
+copy the entire profile directory before upgrading. Use r2 for the
+windows and the watcher. Older windows still use the old recovery code.
+
+For an independent edit, otalk can run checks against sample records
+while saving the draft. A replacement window can compile code while
+the data service checks its revision and permissions. It waits for
+that check before running the program.
+
 ## What to try
 
 - Open Hours, begin a note, and group the week by project. Change the
@@ -35,7 +49,7 @@ or calendar account needs connecting. The package contains no model,
 background agent or dependencies on the checkout that supplied the
 original language sources.
 
-The live edit target of 100 ms is still open. On this pilot binary
+The live edit target of 100 ms is still open. On the earlier pilot
 25 new edits reached one window in 135 ms at the median and 177 ms at
 the 95th percentile. A separate run of 25 edits with two windows took
 143 ms and 154 ms respectively, measured until both showed the change.

@@ -91,6 +91,8 @@ leave normal startup, default handlers and the person’s data alone.
 - `/usr/bin/python3 -IB tools/dev/otalk --controls --reload` reads the saved correction check, repeats it through native fields and compares the data service's records before and after a fresh suite.
 - `/usr/bin/python3 -IB tools/dev/otalk-upgrade` checks cold, running and skipped versions, including a pending preview.
 - `/usr/bin/python3 -IB tools/dev/otalk-faults` runs disposable interruption tests. It needs Linux user and mount namespaces and local loopback. An overshoot of the intended write is inconclusive and stops the run.
+- `/usr/bin/python3 -IB tools/dev/otalk-faults --case editor` saves and reverts a layer while the watcher waits to publish it. It checks the file, the active revision, the next save and all six records.
+- `/usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --typing --watch` times editor saves on a private release desktop. It checks the typed note in the focused window and the project order, subtotals and calculation in both windows. Add `--profiles 25 --edits 1` to measure first edits across 25 new profiles.
 - `/usr/bin/python3 tools/dev/otalk billing` and `/usr/bin/python3 tools/dev/otalk notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
 - `/usr/bin/python3 tools/dev/ui-lint --dev --tiles --all-themes otalk` checks the pilot windows at the standard tile sizes.
 - `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to open all three programs in an empty home. The pre-push hook runs this check on the release binary from the commit it tests.

@@ -68,7 +68,23 @@ The last command undoes that setting change. It does not undo the note.
 You can edit `$profile/hours/layers/weekly-totals.otalk` directly.
 `otalk --profile "$profile" watch hours` saves drafts and prints check
 results after editor saves. Add `--apply` to request activation after
-passing checks. Incomplete source stays on disk. To remove a layer use
+passing checks. Incomplete source stays on disk.
+
+Use the second pilot build (r2) for direct editing. If you've used an
+earlier pilot, stop the old watcher and close all pilot windows first.
+Back up the whole profile directory. The `backup` command only exports
+shared records. Reopen the windows and start the watcher with r2.
+
+Earlier versions could put an unwanted edit back on disk if you undid
+a save while a window waited for you to finish a gesture. The r2
+watcher checks the files again before publishing. The r2 windows
+leave those files alone during recovery.
+If you save again while a check is running, the watcher reads the latest
+files on its next pass. Several quick saves can lead to one check.
+
+Keep the editor open if Hours rejects a change. The last working
+version stays on screen. Fix the source and save again. Stop the
+watcher with Ctrl+C when you're done. To remove a layer use
 `layer hours remove weekly-totals`. Deleting its working file cannot
 silently remove it from a running program.
 
