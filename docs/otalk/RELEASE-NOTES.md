@@ -4,11 +4,24 @@ This is a draft for a separate Linux x86_64 pilot. It makes no change
 to Olo releases, startup, default handlers or existing applications.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
-## Third pilot build (r3)
+## Fourth pilot build (r4)
 
 Stop the old watcher, close all pilot windows and copy the entire
-profile directory before upgrading. Use r3 for the windows and the
-watcher. Builds before r2 could overwrite an editor's undo while a
+profile directory before upgrading. Use r4 for the windows and the
+watcher.
+
+A private Hours window used to keep the old grouping and ask you to
+reconnect when only a setting changed. It now follows the installed
+revision and keeps the selected entry and its note.
+
+When an app changes an offer, the data service checks which apps call
+it before loading their settings and assets. Malformed metadata
+in an unrelated app no longer blocks the change. Removing an offer
+that another app uses still fails.
+
+## Earlier fixes
+
+Builds before r2 could overwrite an editor's undo while a
 window waited to accept an update.
 
 An editor save that renames a layer into place can now trigger checks

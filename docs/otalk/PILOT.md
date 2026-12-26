@@ -70,17 +70,27 @@ You can edit `$profile/hours/layers/weekly-totals.otalk` directly.
 results after editor saves. Add `--apply` to request activation after
 passing checks. Incomplete source stays on disk.
 
-Use the third pilot build (r3) for direct editing. If you've used an
+Use the fourth pilot build (r4) for direct editing. If you've used an
 earlier pilot, stop the old watcher and close all pilot windows first.
 Back up the whole profile directory. The `backup` command only exports
-shared records. Reopen the windows and start the watcher with r3.
+shared records. Reopen the windows and start the watcher with r4.
+
+After the rollback, keep Hours open. In another terminal, set
+`profile` to the same directory and run
+`otalk --profile "$profile" open hours --private`. Return to the
+terminal where you ran the rollback. With both windows open, run
+`otalk --profile "$profile" setting hours grouping '"Day"'` again.
+Thursday should show 2 h 00 in both windows. Run
+`otalk --profile "$profile" setting hours grouping null` to restore
+the layer's Project default. A private window omits the agent tree
+and saved draft. Its contents remain visible in screen captures.
 
 Builds before r2 could put an unwanted edit back on disk if you undid
-a save while a window waited for you to finish a gesture. Both r2 and
-r3 check the files again before publishing. Their windows leave those
+a save while a window waited for you to finish a gesture. Starting
+with r2, the host checks the files again before publishing and leaves those
 files alone during recovery.
 
-When your editor renames a completed layer into place, r3 can start
+When your editor renames a completed layer into place, otalk can start
 checking it immediately. For writes in place, the watcher gathers
 changes for 25 ms. If the watcher reports that it cannot watch the
 directory, check whether you can read that folder and whether the
