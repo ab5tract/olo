@@ -885,6 +885,40 @@ fn ui_lint_scheduled_night_mode() {
     assert_clean("Appearance with a gradual shift", &found);
 }
 
+/// AirPlay & Chromecast with a Chromecast chosen: its warning, which the
+/// panel lint, with nothing chosen, never draws, and the row chosen still
+/// in sight in the shorter list over it.
+#[ignore = "live: rendering, headless windows"]
+#[test]
+fn ui_lint_airplay_with_a_chromecast_chosen() {
+    use crate::{airplay, panel::State};
+    let mut lint = Lint::new();
+    fresh();
+    let (w, h) = Panel::AirPlay.size();
+    let options = WindowOptions::new(Panel::AirPlay.window_title(), w as f32, h as f32).fits_content();
+    let panel = |change: fn(&mut airplay::State, &mut olo_kit::WindowCx)| {
+        move |cx: &mut olo_kit::Cx<PanelView>| {
+            let mut view = PanelView::new(Panel::AirPlay, Settings::default(), cx);
+            if let State::AirPlay(st) = &mut view.state {
+                change(st, cx);
+            }
+            view
+        }
+    };
+    let found = lint.window(&options, panel(|st, _| airplay::choose(st, "Kitchen")));
+    assert_clean("AirPlay & Chromecast with a Chromecast chosen", &found);
+
+    let nodes = lint.tree_after(&options, panel(|st, cx| airplay::list_more(st, 20, cx)), |view, cx| {
+        if let State::AirPlay(st) = &mut view.state {
+            airplay::choose(st, "Kitchen");
+        }
+        cx.notify();
+    });
+    let one = |role: &str| nodes.iter().find(|n| n.role == role && n.name.as_ref().is_some_and(|name| name.contains("Kitchen"))).unwrap_or_else(|| panic!("no {role}: {nodes:?}"));
+    let (row, warning) = (one("Row"), one("Warning"));
+    assert!(row.selected == Some(true) && row.height == olo_kit::metrics::LIST_ROW && row.y + row.height < warning.y, "{row:?} {warning:?}");
+}
+
 /// Keyboard's Keyboards tab (beside the Keyboard tab the panel lint
 /// sees): the made-up keyboards plugged in, the Magic Keyboard with
 /// Touch ID among them, known, in its own box with its picture; and an

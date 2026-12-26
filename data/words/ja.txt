@@ -36823,6 +36823,9 @@ The accent colour of “{}” wasn’t changed: {}
 {} only has an older AirPlay, which Olo can't send to.
 {}は旧版のAirPlayにしか対応していないため、Oloから送信できません。
 
+Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
+「{}」は信頼できるネットワークでのみ使用してください。同じネットワークの別の機器が代わりに応答し、再生または表示する内容を受け取る可能性があります。
+
 {} changed the accent colour of the project “{}” to {}
 {} がプロジェクト「{}」のアクセントカラーを {} に変更しました
 

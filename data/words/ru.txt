@@ -37882,6 +37882,9 @@ The accent colour of “{}” wasn’t changed: {}
 {} only has an older AirPlay, which Olo can't send to.
 {} поддерживает только старый AirPlay, на который Olo не может ничего отправить.
 
+Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
+Используйте «{}» только в сети, которой доверяете. Другое устройство в ней может ответить вместо него и получить то, что вы воспроизводите или показываете.
+
 {} changed the accent colour of the project “{}” to {}
 {}: акцентный цвет проекта «{}» изменён на {}
 

@@ -5624,7 +5624,11 @@ it.
   `ScrollHandle::reveal_in_middle`: a list not yet shown has no view to
   centre it in, and a time zone's list opened at its top; what is taller
   than the view is shown from its start, 8 points under the view's top);
-  `typing()` says a name is being typed (a space is part of
+  `ListModel::keep_in_sight(row)`, said as the view builds the list,
+  scrolls the least that keeps the row chosen in sight when what the
+  view says under the list makes the list shorter, and leaves a row the
+  person scrolled away from where it is (AirPlay & Chromecast's
+  warning); `typing()` says a name is being typed (a space is part of
   it). Agents read `Row`s (named by their cells' text, selected or
   not) and `ColumnHeader`s (one scrolled out of view sideways is none
   wide at the view's edge, not clickable; the one sorted by is selected,
@@ -25263,7 +25267,9 @@ here from that.
   a key of Google's, which says the device is licensed and not whose it
   is; that isn't done here. Somebody on the person's own network can
   answer as the receiver, and would be sent what is played or shown.
-  Doctor's audit names Cast among the protocols others fix.
+  Preferences says so while a receiver with Google Cast is chosen,
+  `pair` once it's added, and Doctor's audit beside what Cast encrypts
+  (a film's file isn't: `play::serve` is plain HTTP, for AirPlay too).
 - **Playing a film** (`cast::play`) runs the receiver's own player
   (`CC1AD845`) and tells it the address, on the web or from the same
   one-file server as AirPlay's (which here also answers a page of the

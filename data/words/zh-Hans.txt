@@ -36823,6 +36823,9 @@ The accent colour of “{}” wasn’t changed: {}
 {} only has an older AirPlay, which Olo can't send to.
 {} 仅支持旧版 AirPlay，Olo 无法向其发送内容。
 
+Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
+请仅在您信任的网络中使用“{}”。该网络中的其他设备可能会代替它响应，并收到您播放或显示的内容。
+
 {} changed the accent colour of the project “{}” to {}
 {} 将项目“{}”的强调色更改为 {}
 

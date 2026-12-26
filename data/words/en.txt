@@ -12274,6 +12274,7 @@ The project’s accent colour wasn’t changed: {}
 The accent colour of “{}” wasn’t changed: {}
 {} on {}, {}
 {} only has an older AirPlay, which Olo can't send to.
+Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
 {} changed the accent colour of the project “{}” to {}
 {} removed the accent colour of the project “{}”
 Rich Text (RTF)

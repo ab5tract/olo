@@ -37180,6 +37180,9 @@ El color de acento de «{}» no se cambió: {}
 {} only has an older AirPlay, which Olo can't send to.
 {} solo tiene un AirPlay antiguo, al que Olo no puede enviar nada.
 
+Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
+Usa «{}» solo en una red de confianza. Otro dispositivo de esa red podría responder en su lugar y recibir lo que reproduzcas o muestres.
+
 {} changed the accent colour of the project “{}” to {}
 {} cambió el color de acento del proyecto «{}» a {}
 

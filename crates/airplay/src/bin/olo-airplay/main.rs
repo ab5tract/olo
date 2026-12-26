@@ -365,7 +365,7 @@ fn pair(args: &[String]) -> Result<(), String> {
         // (That it's there, and speaks Cast: nothing else is to be proved.)
         cast::check(at, WAIT).map_err(|e| e.to_string())?;
         kept::keep(kept::Kept { device_id, name: name.clone(), credentials: String::new(), speaks }).map_err(|e| format!("it couldn't be written down: {e}"))?;
-        println!("Added {name}. (A Chromecast asks for no code: whoever is on its network may use it.)");
+        println!("Added {name}.\nUse it only on a network you trust. Another device there could answer in its place and get what you play or show.");
         return Ok(());
     }
     let pairing = Pairing::begin(at, &device_id, &name, WAIT).map_err(said)?;

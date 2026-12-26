@@ -442,6 +442,20 @@ impl ListModel {
         scroll.reveal_in_middle(cx, px(row as f32 * row_h), px((row + 1) as f32 * row_h));
     }
 
+    /// Keeps `row`, if any of it shows now, wholly in sight once the
+    /// list is next laid out, by the least scroll: for a view that says
+    /// something of the row chosen under its list, which is shorter for
+    /// it. A row scrolled out of sight stays there. Said each time the
+    /// view builds the list.
+    pub fn keep_in_sight(&self, row: usize) {
+        let (scroll, row_h) = (self.scroll(), self.0.borrow().row_height);
+        let (top, bottom) = (row as f32 * row_h, (row + 1) as f32 * row_h);
+        let from = -f32::from(scroll.offset().y);
+        if bottom > from && top < from + f32::from(scroll.bounds().size.height) {
+            scroll.reveal_span(px(top), px(bottom));
+        }
+    }
+
     /// Whether its last row shows (scrolled to the end, or all fit): a
     /// list that follows what's added (Log Viewer's live lines) keeps
     /// following only then.

@@ -23,7 +23,7 @@ use std::{
 use olo_airplay::{Kind, Pairing, Receiver, Speaks, cast, kept};
 use olo_kit::{
     Child, Cx, ParentElement as _, Styled as _, ViewRef, WindowCx, div, metrics as m, px,
-    widgets::{Button, Column, ColumnListView, EmptyState, ListModel, StringView, TextControl, TextField, TextFieldEvent},
+    widgets::{Button, Column, ColumnListView, EmptyState, ListModel, StringView, TextControl, TextField, TextFieldEvent, inline_warning},
 };
 use olo_protocol::airplay::{self as ap, Paired, Playing, Shown};
 use olo_sync::Mutex;
@@ -253,6 +253,23 @@ impl State {
     }
 }
 
+/// For the layout lint: the receiver of this name chosen.
+#[cfg(test)]
+pub fn choose(st: &mut State, name: &str) {
+    st.selected = st.link.shared.lock().unwrap().found.iter().flatten().find(|r| r.name == name).map(key_of);
+}
+
+/// For the layout lint: as many Chromecasts more, listed first, and the
+/// list at its end. (A link of its own: other windows' lists stay as
+/// they are.)
+#[cfg(test)]
+pub fn list_more(st: &mut State, more: usize, cx: &mut WindowCx) {
+    let mut shared = test_shared();
+    shared.found.get_or_insert_default().splice(0..0, (0..more).map(|n| Receiver::of_a_test_cast(&format!("Classroom {n}"), std::net::SocketAddr::from(([127, 0, 0, 1], 8009)))));
+    st.link = Box::leak(Box::new(Link { shared: Arc::new(Mutex::new(shared)), pairing: Arc::default(), proxy: olo_kit::proxy() }));
+    st.list.scroll_to_end(cx);
+}
+
 fn clear(field: ViewRef<TextField>, cx: &mut WindowCx) {
     field.update(cx, |f, cx| f.set_text("", cx));
 }
@@ -329,6 +346,11 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
             if let Some(i) = at {
                 l.select(i);
             }
+        }
+        // (What's said of the one chosen, under the list, takes its room
+        // from the list.)
+        if let Some(i) = at {
+            st.list.keep_in_sight(i);
         }
         let columns = vec![Column::new("Receiver", 220.0), Column::new("Type", 100.0), Column::new("Status", 120.0)];
         let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
@@ -420,6 +442,11 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
 
     // What can be done with the one chosen.
     let picked = st.selected.as_ref().and_then(|k| rows.iter().find(|r| r.key == *k)).cloned();
+    // (Cast has no pairing: any device on the network can say it is this
+    // one, however long ago it was added.)
+    if let Some(r) = picked.as_ref().filter(|r| r.speaks == Speaks::Cast) {
+        ui.add(inline_warning(olo_kit::tr!("Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.", r.name)));
+    }
     let too_old = picked.as_ref().filter(|r| r.kept.is_none() && r.found.as_ref().is_some_and(|f| f.older)).map(|r| r.name.clone());
     let mut row = div().flex().flex_row().items_center().gap(px(m::SPACING)).child(Button::new(if searching { "Searching…" } else { "Search" }).enabled(!searching).on_click(move |_, _| search(link)));
     if let Some(r) = picked {
