@@ -122,7 +122,11 @@ impl Files for Bridge {
     }
 }
 
-fn apply(vm: &mut Runtime, command: Command) -> Result<Output, Stop> {
+fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>) -> Result<wire::Packet, Stop> {
+    wire::encode(&Message::Answer(Answer { result, wake, trace })).map_err(crate::encoding_error)
+}
+
+fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
     let Command { op, options, budget_ms } = command;
     vm.set_deadline(Instant::now() + Duration::from_millis(budget_ms.min(300_000)));
     if let Some(clock) = options.clock {
@@ -137,6 +141,7 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<Output, Stop> {
     for (key, rows, cols) in options.visible {
         vm.set_visible(&key, rows, cols)
     }
+    let mut output = Output::Done;
     match op {
         Operation::Open => vm.open()?,
         Operation::Invoke(id, args) => vm.invoke(id, &args)?,
@@ -144,8 +149,10 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<Output, Stop> {
         Operation::Key(key, down) => vm.key(&key, down)?,
         Operation::Advance(millis) => vm.advance(millis)?,
         Operation::Setting(name, value) => vm.setting(&name, value)?,
-        Operation::Settings => return vm.settings().map(Output::Json),
-        Operation::Render(w, h) => return Ok(Output::Rendered { view: vm.render(w, h)?, state: vm.window_state() }),
+        Operation::Settings => output = Output::Json(vm.settings()?),
+        Operation::Render(w, h) => {
+            return vm.render_with(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![]));
+        }
         Operation::Restore(state, window) => {
             if window {
                 vm.restore_window(&state)?
@@ -153,10 +160,10 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<Output, Stop> {
                 vm.restore(&state)?
             }
         }
-        Operation::Offer(name, args) => return vm.offer_from("external", &name, &args).map(Output::Json),
+        Operation::Offer(name, args) => output = Output::Json(vm.offer_from("external", &name, &args)?),
         Operation::Check(index) => vm.run_check(index)?,
     }
-    Ok(Output::Done)
+    answer(Ok(output), vm.next_wake(), vm.take_trace())
 }
 
 /// Enter from the host's sandbox-init argument before starting any threads.
@@ -166,6 +173,8 @@ pub fn worker() -> Result<()> {
     // SAFETY: the child exclusively owns fd 0. No other part of the child
     // reads stdin, and it exits immediately when this function returns.
     let mut socket = unsafe { File::from_raw_fd(0) };
+    wire::announce(&mut socket)?;
+    wire::agree(&mut socket)?;
     let config: Start = wire::receive(&mut socket)?;
     ensure!(config.ends <= config.source.len() && config.source.is_char_boundary(config.ends), "Invalid source length.");
     ensure!(config.imports.len() <= 128 && config.imports.iter().all(|i| i.validate().is_ok()), "Invalid dependency types.");
@@ -183,13 +192,16 @@ pub fn worker() -> Result<()> {
         }
     };
     vm.set_files(Box::new(bridge.clone()));
-    let mut result = Ok(Output::Done);
+    let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![])?;
     loop {
         let command = {
             let mut socket = bridge.socket.lock().unwrap();
-            wire::send(&mut *socket, &Message::Answer(Answer { result, wake: vm.next_wake(), trace: vm.take_trace() }))?;
+            packet.send(&mut *socket)?;
             wire::receive(&mut *socket)?
         };
-        result = apply(&mut vm, command);
+        packet = match apply(&mut vm, command) {
+            Ok(packet) => packet,
+            Err(e) => answer(Err(e), vm.next_wake(), vm.take_trace()).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![]))?,
+        };
     }
 }

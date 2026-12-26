@@ -301,6 +301,12 @@ impl Runtime {
     }
 
     pub fn render(&mut self, width: f64, height: f64) -> Res<View> {
+        self.render_with(width, height, |_, view| Ok(view))
+    }
+
+    /// A process host encodes the frame before replacing the callbacks. If
+    /// the packet is too large, controls on the last good frame still work.
+    pub fn render_with<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, View) -> Res<T>) -> Res<T> {
         if !(0.0..=1_000_000.0).contains(&width) || !(0.0..=1_000_000.0).contains(&height) {
             return stop("Invalid window size.");
         }
@@ -329,9 +335,11 @@ impl Runtime {
         })?;
         self.wake = self.vm.redraw_every.map(|duration| self.vm.now.saturating_add(duration));
         self.updated = false;
+        let screen = Arc::new(view.clone());
+        let result = prepare(self, view)?;
         self.callbacks = callbacks;
-        self.vm.screen = Arc::new(view.clone());
-        Ok(view)
+        self.vm.screen = screen;
+        Ok(result)
     }
 
     pub fn invoke(&mut self, callback: u64, args: &[J]) -> Res<()> {

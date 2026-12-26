@@ -2,7 +2,9 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("sandbox-init") {
         return otalk_sandbox::worker();
     }
+    incompatible_hosts()?;
     process_boundary()?;
+    large_frame_and_failed_task()?;
     scrolled_window()?;
     selected_files()
 }
@@ -16,6 +18,13 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::{
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 #[derive(Default)]
 struct Ledger {
@@ -23,6 +32,7 @@ struct Ledger {
     sources: Vec<Vec<Span>>,
     staged: Vec<String>,
     deny: bool,
+    full: bool,
     time: i64,
     interrupt: Option<Arc<AtomicBool>>,
 }
@@ -53,6 +63,9 @@ impl Host for Authority {
     }
     fn commit(&mut self) -> Result<(), String> {
         let mut state = self.0.lock().unwrap();
+        if state.full {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC).to_string());
+        }
         let notices = std::mem::take(&mut state.staged);
         state.notices.extend(notices);
         Ok(())
@@ -60,6 +73,26 @@ impl Host for Authority {
     fn rollback(&mut self) {
         self.0.lock().unwrap().staged.clear();
     }
+}
+
+fn incompatible_hosts() -> Result<()> {
+    let version = otalk_sandbox::VERSION;
+    for (v, flags) in [(version - 1, 7_u32), (version + 1, 7), (version, 0)] {
+        let (mut host, endpoint) = UnixStream::pair()?;
+        host.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut child = Command::new(std::env::current_exe()?).arg("sandbox-init").env_clear().stdin(Stdio::from(OwnedFd::from(endpoint))).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let mut hello = [0; 16];
+        host.read_exact(&mut hello)?;
+        ensure!(&hello[..4] == b"OTWK");
+        ensure!(hello[4..8] == version.to_be_bytes());
+        host.write_all(&[*b"OTWK", v.to_be_bytes(), v.to_be_bytes(), flags.to_be_bytes()].concat())?;
+        // No app or request follows the greeting. The worker rejects it
+        // immediately without waiting for source or calling the broker.
+        let closed = host.read(&mut [0]);
+        let _ = host.shutdown(Shutdown::Both);
+        ensure!(!child.wait()?.success() && closed? == 0);
+    }
+    Ok(())
 }
 
 fn process_boundary() -> Result<()> {
@@ -93,8 +126,13 @@ fn process_boundary() -> Result<()> {
     ensure!(ledger.lock().unwrap().notices == ["Added"]);
     ensure!(ledger.lock().unwrap().sources[0].len() >= 2);
     ledger.lock().unwrap().deny = true;
-    ensure!(r.invoke(add, &[]).is_err());
+    ensure!(r.invoke(add, &[]).unwrap_err().say.contains("Not permitted"));
     ledger.lock().unwrap().deny = false;
+    ledger.lock().unwrap().full = true;
+    let failure = r.invoke(add, &[]).unwrap_err();
+    ensure!(failure.say == io::Error::from_raw_os_error(libc::ENOSPC).to_string());
+    ledger.lock().unwrap().full = false;
+    ensure!(ledger.lock().unwrap().staged.is_empty());
     r.set_limits(Limits { steps: 10_000, ..Default::default() });
     ensure!(r.invoke(spin, &[]).unwrap_err().limit);
     let shown = r.render(640.0, 360.0)?;
@@ -112,8 +150,10 @@ fn process_boundary() -> Result<()> {
     ensure!(r.invoke(shown.nodes[0].callbacks["press"], &[]).is_err());
     ensure!(ledger.lock().unwrap().staged.is_empty());
     ensure!(ledger.lock().unwrap().notices == ["Added"]);
+    ensure!(r.stopped());
     r.stop();
     ensure!(r.render(640.0, 360.0).is_err());
+    ensure!(!second.stopped());
     ensure!(second.render(640.0, 360.0)?.nodes[2].text() == "1");
     let mut test = launch()?;
     test.run_check(0)?;
@@ -124,7 +164,41 @@ fn process_boundary() -> Result<()> {
     Ok(())
 }
 
-struct Documents(Arc<Mutex<Vec<String>>>);
+fn large_frame_and_failed_task() -> Result<()> {
+    let app = r#"app Overflow {
+        state n = 0
+        task divide() { wait(5ms); n += 1 / n }
+        on open { start divide() }
+        view {
+            Button("Add", press: () => n += 1)
+            Text("{n}")
+            if window.width > 500 {
+                let body = "x".repeated(3000000)
+                Text(body)
+                Text(body)
+                Text(body)
+                Text(body)
+                Text(body)
+                Text(body)
+            }
+        }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let mut worker = Runtime::launch(program, vec![], Box::new(Authority(Default::default())), 0, 1, "UTC")?;
+    worker.open()?;
+    let previous = worker.render(320.0, 180.0)?;
+    let failed = worker.advance(5).unwrap_err();
+    ensure!(failed.say.contains("zero") && failed.at.start > 0);
+    ensure!(worker.next_wake().is_none());
+    worker.set_limits(Limits { steps: 8_000_000, bytes: 64 << 20, ..Default::default() });
+    let large = worker.render(640.0, 180.0).unwrap_err();
+    ensure!(large.limit && large.say.contains("16 MiB"), "{large}");
+    let command = worker.event("key", &[json!("y".repeat(16 << 20))]).unwrap_err();
+    ensure!(command.limit && !worker.stopped(), "{command}");
+    worker.invoke(previous.nodes[0].callbacks["press"], &[])?;
+    ensure!(worker.render(320.0, 180.0)?.nodes[1].text() == "1");
+    Ok(())
+}
 
 fn scrolled_window() -> Result<()> {
     let app = r#"app Grid {
@@ -141,6 +215,8 @@ fn scrolled_window() -> Result<()> {
     ensure!(next.render(360.0, 180.0)?.nodes == before.nodes, "The visible cells changed across a window transfer.");
     Ok(())
 }
+
+struct Documents(Arc<Mutex<Vec<String>>>);
 
 impl otalk_runtime::Files for Documents {
     fn choose_files(&mut self) -> Result<Vec<String>, String> {

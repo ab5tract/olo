@@ -3,7 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    io::{self, Read},
+    io::{self, Read, Write},
     ops::Range,
     os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Command as Spawn, Stdio},
@@ -35,8 +35,8 @@ struct Pending<'a> {
     cancel: &'a AtomicBool,
 }
 
-impl Read for Pending<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+impl Pending<'_> {
+    fn attempt(&mut self, mut action: impl FnMut(&mut &UnixStream) -> io::Result<usize>) -> io::Result<usize> {
         loop {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::ConnectionAborted.into());
@@ -44,11 +44,27 @@ impl Read for Pending<'_> {
             if Instant::now() >= self.end {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            match self.socket.read(buffer) {
+            match action(&mut self.socket) {
                 Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => continue,
                 result => return result,
             }
         }
+    }
+}
+
+impl Read for Pending<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.attempt(|socket| socket.read(buffer))
+    }
+}
+
+impl Write for Pending<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.attempt(|socket| socket.write(buffer))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -77,7 +93,11 @@ impl Process {
         host.clock(clock);
         let start = Start { source: program.source.to_string(), ends: program.ends, imports, clock, seed, zone: zone.into(), isolated: host.isolated(), origins: host.origins() };
         let mut process = Self::spawn(Broker::new(host, program), clock).map_err(|_| error("Olo could not start the app worker."))?;
-        wire::send(&mut process.socket, &start).map_err(|_| error("Olo could not send the app to its worker."))?;
+        let mut pending = process.pending();
+        wire::announce(&mut pending)
+            .and_then(|()| wire::agree(&mut pending))
+            .map_err(|_| error(format!("The app worker did not confirm protocol {}. Reopen the app with a compatible host.", wire::VERSION)))?;
+        wire::encode(&start).map_err(crate::encoding_error)?.send(&mut pending).map_err(|_| error("Olo could not send the app to its worker."))?;
         match process.collect()? {
             Output::Done => Ok(process),
             _ => Err(error("The app worker did not finish starting.")),
@@ -87,15 +107,19 @@ impl Process {
     fn spawn(broker: Broker, clock: i64) -> Result<Self> {
         let (socket, endpoint) = UnixStream::pair()?;
         socket.set_read_timeout(Some(Duration::from_millis(50)))?;
-        socket.set_write_timeout(Some(TIMEOUT))?;
+        socket.set_write_timeout(Some(Duration::from_millis(50)))?;
         let child =
             Spawn::new(std::env::current_exe()?).arg("sandbox-init").env_clear().current_dir("/").stdin(Stdio::from(OwnedFd::from(endpoint))).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        Ok(Self::connected(broker, clock, socket, Some(child)))
+    }
+
+    fn connected(broker: Broker, clock: i64, socket: UnixStream, child: Option<Child>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Ok(Self {
+        Self {
             callbacks: HashMap::new(),
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             broker,
-            child: Some(child),
+            child,
             socket,
             options: Options::default(),
             visible: HashMap::new(),
@@ -105,7 +129,7 @@ impl Process {
             trace: Vec::new(),
             wake: None,
             state: J::Null,
-        })
+        }
     }
 
     pub fn callback(&self, id: u64) -> Result<u64, Stop> {
@@ -149,6 +173,10 @@ impl Process {
         self.deadline.map_or(TIMEOUT, |end| end.saturating_duration_since(Instant::now()).min(TIMEOUT))
     }
 
+    fn pending(&self) -> Pending<'_> {
+        Pending { socket: &self.socket, cancel: &self.cancel, end: Instant::now() + self.budget() }
+    }
+
     fn read_answer(&mut self) -> Result<Answer> {
         let mut remaining = self.budget();
         for _ in 0..32768 {
@@ -166,7 +194,16 @@ impl Process {
                 Message::Call(req) => {
                     ensure!(!self.cancel.load(Ordering::Relaxed) && !self.budget().is_zero(), "Cancelled.");
                     let reply = self.broker.route(req);
-                    wire::send(&mut self.socket, &reply)?;
+                    let packet = match wire::encode(&reply) {
+                        Ok(packet) => packet,
+                        Err(e) if e.is::<wire::TooLarge>() => wire::encode(&wire::Reply::Err(wire::TooLarge.to_string()))?,
+                        Err(e) => return Err(e),
+                    };
+                    let mut pending = self.pending();
+                    let from = Instant::now();
+                    pending.end = pending.end.min(from + remaining);
+                    packet.send(&mut pending)?;
+                    remaining = remaining.saturating_sub(from.elapsed());
                 }
             }
         }
@@ -179,7 +216,7 @@ impl Process {
         } else if self.budget().is_zero() {
             Stop { limit: true, ..error("The action exceeded its deadline.") }
         } else {
-            error("The app worker stopped responding. The previous window is still available.")
+            error("The app worker stopped responding. Reopen the app before trying again.")
         }
     }
 
@@ -206,22 +243,29 @@ impl Process {
         if self.broker.checking && !self.broker.host.isolated() {
             return Err(error("A check needs an isolated host."));
         }
-        if let Some(clock) = self.options.clock {
-            self.clock = clock;
-        }
+        let mut clock = self.options.clock.unwrap_or(self.clock);
         if let Operation::Advance(delta) = op {
             if delta < 0 {
                 return Err(error("A time interval cannot be negative."));
             }
-            self.clock = self.clock.saturating_add(delta);
+            clock = clock.saturating_add(delta);
         }
-        self.broker.host.clock(self.clock);
         let command =
             Command { op, options: std::mem::take(&mut self.options), budget_ms: self.deadline.map_or(300_000, |end| end.saturating_duration_since(Instant::now()).as_millis().min(300_000) as u64) };
-        if wire::send(&mut self.socket, &command).is_err() {
+        let packet = wire::encode(&command).map_err(|e| {
+            self.options = command.options;
+            crate::encoding_error(e)
+        })?;
+        self.clock = clock;
+        self.broker.host.clock(clock);
+        if packet.send(&mut self.pending()).is_err() {
             return Err(self.failed());
         }
         self.collect()
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.child.is_none()
     }
 
     pub fn stop(&mut self) {
@@ -245,6 +289,43 @@ impl Drop for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_worker_rolls_back_only_uncommitted_work() {
+        #[derive(Default)]
+        struct Writes {
+            commits: u32,
+            rollbacks: u32,
+        }
+        struct Recorder(Arc<std::sync::Mutex<Writes>>);
+        impl Host for Recorder {
+            fn commit(&mut self) -> Result<(), String> {
+                self.0.lock().unwrap().commits += 1;
+                Ok(())
+            }
+            fn rollback(&mut self) {
+                self.0.lock().unwrap().rollbacks += 1;
+            }
+        }
+
+        let app = r#"app Log { view { Text("Saved") } }"#;
+        let p = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
+        for committed in [false, true] {
+            let writes = Arc::new(std::sync::Mutex::new(Writes::default()));
+            let broker = Broker::new(Box::new(Recorder(writes.clone())), p.clone());
+            let (socket, mut worker) = UnixStream::pair().unwrap();
+            let mut host = Process::connected(broker, 0, socket, None);
+            wire::send(&mut worker, &Message::Call(wire::Request::Begin(1))).unwrap();
+            if committed {
+                wire::send(&mut worker, &Message::Call(wire::Request::Commit)).unwrap();
+            }
+            worker.shutdown(std::net::Shutdown::Write).unwrap();
+            assert!(host.collect().is_err());
+            host.stop();
+            assert_eq!(writes.lock().unwrap().commits, u32::from(committed));
+            assert_eq!(writes.lock().unwrap().rollbacks, u32::from(!committed));
+        }
+    }
 
     #[test]
     fn cancellation_does_not_need_another_worker_reply() {

@@ -12,14 +12,46 @@ use otalk_runtime::{Cause, Edit, Effect, Limits, Query, Stop, Thing, View};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as J;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const MAX: usize = 16 << 20;
 
-struct Packet(Vec<u8>);
+// Both endpoints announce a version range and the capabilities they can
+// provide. No source, state or host request precedes agreement.
+const MAGIC: [u8; 4] = *b"OTWK";
+const SCOPED_CALLS: u32 = 1;
+const WINDOW_STATE: u32 = 2;
+const ISOLATED_CHECKS: u32 = 4;
+const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
+
+pub fn announce(w: &mut impl Write) -> Result<()> {
+    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat())?;
+    Ok(())
+}
+
+pub fn agree(r: &mut impl Read) -> Result<()> {
+    let mut bytes = [0; 16];
+    r.read_exact(&mut bytes)?;
+    let word = |n| u32::from_be_bytes(bytes[n..n + 4].try_into().unwrap());
+    ensure!(bytes[..4] == MAGIC && (word(4)..=word(8)).contains(&VERSION), "Incompatible worker protocol.");
+    ensure!(word(12) & REQUIRED == REQUIRED, "The worker lacks required capabilities.");
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The worker message exceeds 16 MiB.")
+    }
+}
+impl std::error::Error for TooLarge {}
+
+pub struct Packet(Vec<u8>);
 impl Write for Packet {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() > MAX - self.0.len() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "The worker message exceeds 16 MiB."));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, TooLarge));
         }
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -29,13 +61,28 @@ impl Write for Packet {
     }
 }
 
-pub fn send<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
+pub fn encode<T: Serialize>(message: &T) -> Result<Packet> {
     let mut packet = Packet(Vec::new());
-    serde_json::to_writer(&mut packet, message)?;
-    w.write_all(&VERSION.to_be_bytes())?;
-    w.write_all(&(packet.0.len() as u32).to_be_bytes())?;
-    w.write_all(&packet.0)?;
-    Ok(())
+    if let Err(e) = serde_json::to_writer(&mut packet, message) {
+        if e.io_error_kind() == Some(io::ErrorKind::InvalidData) {
+            return Err(TooLarge.into());
+        }
+        return Err(e.into());
+    }
+    Ok(packet)
+}
+
+impl Packet {
+    pub fn send(self, w: &mut impl Write) -> Result<()> {
+        w.write_all(&VERSION.to_be_bytes())?;
+        w.write_all(&(self.0.len() as u32).to_be_bytes())?;
+        w.write_all(&self.0)?;
+        Ok(())
+    }
+}
+
+pub fn send<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
+    encode(message)?.send(w)
 }
 
 pub fn receive<T: DeserializeOwned>(r: &mut impl Read) -> Result<T> {
@@ -157,6 +204,24 @@ pub type Reply = std::result::Result<Response, String>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_endpoints_require_a_common_version_and_the_full_capability_set() {
+        let mut greeting = Vec::new();
+        announce(&mut greeting).unwrap();
+        agree(&mut greeting.as_slice()).unwrap();
+        let peer = |lo: u32, hi: u32, mask: u32| {
+            let bytes = [MAGIC, lo.to_be_bytes(), hi.to_be_bytes(), mask.to_be_bytes()].concat();
+            agree(&mut bytes.as_slice()).is_ok()
+        };
+        assert!(!peer(1, VERSION - 1, REQUIRED));
+        assert!(!peer(VERSION + 1, VERSION + 2, REQUIRED));
+        assert!(!peer(VERSION, VERSION, REQUIRED & !SCOPED_CALLS));
+        assert!(!peer(VERSION, VERSION, REQUIRED & !WINDOW_STATE));
+        assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
+        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x80));
+        assert!(agree(&mut &greeting[..15]).is_err());
+    }
 
     #[test]
     fn check_version_and_length_before_reading_body() {

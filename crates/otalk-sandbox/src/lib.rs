@@ -8,7 +8,12 @@
 //! compiled program, imported interfaces and the adapter that owns the grants.
 //! The child recompiles the source after installing its system call filter.
 //!
-//! Protocol version [`VERSION`] uses one private socket. Each message has
+//! On the private socket, each end sends a 16-byte greeting before the host
+//! sends source. It contains OTWK followed by three big-endian u32 values,
+//! the minimum and maximum supported versions and a capability mask. Bits
+//! zero through two require scoped calls, window state and isolated checks.
+//! Both endpoints must support [`VERSION`] and all three features.
+//! Each subsequent message has
 //! a big-endian u32 version and u32 length, then up to 16 MiB of UTF-8 JSON.
 //! A command may request host operations before returning its single answer.
 //! If the child exits, the parent rolls back open writes. The parent never
@@ -50,6 +55,10 @@ type Res<T> = Result<T, Stop>;
 
 fn error(text: impl Into<String>) -> Stop {
     Stop { say: text.into(), at: Default::default(), func: "".into(), expected: false, limit: false }
+}
+
+fn encoding_error(cause: anyhow::Error) -> Stop {
+    if cause.is::<wire::TooLarge>() { Stop { limit: true, ..error(wire::TooLarge.to_string()) } } else { error("The app could not encode a worker message.") }
 }
 
 enum Engine {
@@ -247,6 +256,12 @@ impl Runtime {
             self.set_visible(key, rows.clone(), cols.clone());
         }
         Ok(())
+    }
+
+    /// True after the worker has stopped or the host has detected a lost
+    /// connection. Retrying requires a fresh worker and the last snapshot.
+    pub fn stopped(&self) -> bool {
+        matches!(&self.0, Engine::Child(worker) if worker.stopped())
     }
 
     pub fn stop(&mut self) {
