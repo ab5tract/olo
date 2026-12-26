@@ -3141,6 +3141,9 @@ Kan niet inloggen
 Cap unwritten data in memory
 Ongeschreven gegevens in het geheugen begrenzen
 
+Caps Lock
+Caps Lock
+
 Caps Lock is another Control key
 Caps Lock als extra Control-toets gebruiken
 
@@ -5534,6 +5537,9 @@ Documentatie
 Documents
 Documenten
 
+Does nothing
+Doet niets
+
 Does “{}” show this number?
 Staat dit nummer op ‘{}’?
 
@@ -6175,6 +6181,9 @@ Esc wist de zoekopdracht
 
 Esc closes
 Esc sluit
+
+Escape
+Escape
 
 Ethernet
 Ethernet
@@ -7856,6 +7865,9 @@ Luchtvochtigheid
 Humidity and pressure ({})
 Vochtigheid en luchtdruk ({})
 
+Hyper key:
+Hyper-toets:
+
 I/O Pressure
 I/O-druk
 
@@ -8708,6 +8720,9 @@ Mail stopt zodra het bericht dat wordt verzonden weg is.
 Main display only
 Alleen hoofdscherm
 
+Menu key
+Menutoets
+
 Mirror Preview
 Voorvertoning spiegelen
 
@@ -8903,6 +8918,30 @@ Enter bewerkt deze toetsen. Ze halen het toetsenbord terug van een app die het o
 Reveal
 Tonen
 
+Right Alt
+Rechter Alt
+
+Right Control
+Rechter Control
+
+Right Ctrl
+Rechter Ctrl
+
+Right Option (the Super key)
+Rechter Option (de Super-toets)
+
+Right Windows key
+Rechter Windows-toets
+
+Right ⌃ Control
+Rechter ⌃ Control
+
+Right ⌘ Command
+Rechter ⌘ Command
+
+Right ⌥ Option
+Rechter ⌥ Option
+
 Rotate automatically in tablet mode
 Automatisch draaien in tabletmodus
 
@@ -8957,8 +8996,17 @@ Opname starten
 Take Photo
 Foto maken
 
+Tapped alone:
+Alleen aangetikt:
+
 That camera isn’t connected.
 Die camera is niet aangesloten.
+
+The Hyper key (✦) includes Shift
+De Hyper-toets (✦) omvat Shift
+
+The Hyper key (✦) includes ⇧ Shift
+De Hyper-toets (✦) omvat ⇧ Shift
 
 The Vault service and its passwords and keys stay on this host.
 De kluisdienst en de bijbehorende wachtwoorden en sleutels blijven op deze host staan.

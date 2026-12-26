@@ -3124,6 +3124,9 @@ Can’t sign in
 Cap unwritten data in memory
 メモリ内の未書き込みデータを制限する
 
+Caps Lock
+Caps Lock
+
 Caps Lock is another Control key
 Caps Lockをもう1つのControlキーにする
 
@@ -5497,6 +5500,9 @@ Documentation
 Documents
 ドキュメント
 
+Does nothing
+何もしない
+
 Does “{}” show this number?
 「{}」にもこの番号が表示されていますか？
 
@@ -6138,6 +6144,9 @@ Escで検索をクリア
 
 Esc closes
 Escで閉じる
+
+Escape
+Escape
 
 Ethernet
 Ethernet
@@ -7810,6 +7819,9 @@ Humidity
 Humidity and pressure ({})
 湿度と気圧（{}）
 
+Hyper key:
+Hyperキー:
+
 I/O Pressure
 I/O負荷
 
@@ -8656,6 +8668,9 @@ Mail quits once the message being sent has gone.
 Main display only
 メインディスプレイのみ
 
+Menu key
+メニューキー
+
 Mirror Preview
 プレビューを反転
 
@@ -8851,6 +8866,30 @@ Return キーで編集します。アプリがキャプチャしたキーボー�
 Reveal
 表示
 
+Right Alt
+右Alt
+
+Right Control
+右Control
+
+Right Ctrl
+右Ctrl
+
+Right Option (the Super key)
+右Option（Superキー）
+
+Right Windows key
+右Windowsキー
+
+Right ⌃ Control
+右⌃ Control
+
+Right ⌘ Command
+右⌘ Command
+
+Right ⌥ Option
+右⌥ Option
+
 Rotate automatically in tablet mode
 タブレットモードで自動的に回転
 
@@ -8902,8 +8941,17 @@ Start Recording
 Take Photo
 写真を撮る
 
+Tapped alone:
+単独で押したとき:
+
 That camera isn’t connected.
 そのカメラは接続されていません。
+
+The Hyper key (✦) includes Shift
+Hyperキー（✦）にShiftを含める
+
+The Hyper key (✦) includes ⇧ Shift
+Hyperキー（✦）に⇧ Shiftを含める
 
 The Vault service and its passwords and keys stay on this host.
 保管庫サービスと保管庫内のパスワードと鍵はこのホストに残ります。

@@ -3175,6 +3175,9 @@ Can’t sign in
 Cap unwritten data in memory
 Ограничить объём незаписанных данных в памяти
 
+Caps Lock
+Caps Lock
+
 Caps Lock is another Control key
 Использовать Caps Lock как ещё одну клавишу Control
 
@@ -5608,6 +5611,9 @@ Documentation
 Documents
 Документы
 
+Does nothing
+Ничего не делает
+
 Does “{}” show this number?
 На устройстве «{}» показано это число?
 
@@ -6249,6 +6255,9 @@ Esc очищает поиск
 
 Esc closes
 Esc закрывает
+
+Escape
+Escape
 
 Ethernet
 Ethernet
@@ -7948,6 +7957,9 @@ Humidity
 Humidity and pressure ({})
 Влажность и давление ({})
 
+Hyper key:
+Клавиша Hyper:
+
 I/O Pressure
 Нагрузка на ввод-вывод
 
@@ -8812,6 +8824,9 @@ Mail завершит работу, как только отправляемое
 Main display only
 Только главный экран
 
+Menu key
+Клавиша меню
+
 Mirror Preview
 Зеркальный просмотр
 
@@ -9007,6 +9022,30 @@ Enter изменяет эти клавиши. Они возвращают кла
 Reveal
 Показать
 
+Right Alt
+Правый Alt
+
+Right Control
+Правый Control
+
+Right Ctrl
+Правый Ctrl
+
+Right Option (the Super key)
+Правый Option (клавиша Super)
+
+Right Windows key
+Правая клавиша Windows
+
+Right ⌃ Control
+Правый ⌃ Control
+
+Right ⌘ Command
+Правый ⌘ Command
+
+Right ⌥ Option
+Правый ⌥ Option
+
 Rotate automatically in tablet mode
 Автоматически поворачивать в режиме планшета
 
@@ -9067,8 +9106,17 @@ Start Recording
 Take Photo
 Сделать фото
 
+Tapped alone:
+Одиночное нажатие:
+
 That camera isn’t connected.
 Эта камера не подключена.
+
+The Hyper key (✦) includes Shift
+Клавиша Hyper (✦) включает Shift
+
+The Hyper key (✦) includes ⇧ Shift
+Клавиша Hyper (✦) включает ⇧ Shift
 
 The Vault service and its passwords and keys stay on this host.
 Служба сейфа, пароли и ключи останутся на этом хосте.
