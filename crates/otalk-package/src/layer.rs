@@ -18,7 +18,7 @@ use otalk_lang::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Files, HOST, Inspection, Package, archive, compatible, label, package::check_assets, slug};
+use crate::{Files, HOST, Inspection, LayerConflict, Package, archive, compatible, label, package::check_assets, slug};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +75,9 @@ pub struct Effective {
     pub access: BTreeSet<String>,
     pub base_sha256: String,
     pub layer_sha256: BTreeMap<String, String>,
+    /// Grant comparison excludes the display name. The archive hash above
+    /// still identifies the exact editable source, including that name.
+    pub grant_sha256: BTreeMap<String, String>,
     pub layer_access: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     origins: Origins,
@@ -179,6 +182,17 @@ impl Layer {
         files.insert("layer.otalk".into(), self.source.as_bytes().to_vec());
         archive::check_files(&files)?;
         Ok(files)
+    }
+
+    fn grant_digest(&self, files: &mut Files) -> Result<String> {
+        let (_, body) = self.source.split_once('\n').context("The layer has no body.")?;
+        let mut info = self.info.clone();
+        info.name.clear();
+        let mut source = serde_json::to_vec(&info)?;
+        source.push(b'\n');
+        source.extend_from_slice(body.as_bytes());
+        files.insert("layer.otalk".into(), source);
+        Ok(archive::digest(&archive::encode(files)?))
     }
 
     pub fn inspect(&self) -> Result<Inspection> {
@@ -618,16 +632,22 @@ impl Package {
             bytes += layer.source.len();
             ensure!(bytes <= archive::MAX_SOURCE, "The combined source exceeds {} bytes.", archive::MAX_SOURCE);
             result.order.push(owner.clone());
-            result.layer_sha256.insert(owner.clone(), archive::digest(&archive::encode(&layer.all_files()?)?));
+            let mut files = layer.all_files()?;
+            result.layer_sha256.insert(owner.clone(), archive::digest(&archive::encode(&files)?));
+            result.grant_sha256.insert(owner.clone(), layer.grant_digest(&mut files)?);
             result.layer_access.insert(owner.clone(), info.access.clone());
             result.access.extend(info.access.iter().cloned());
             for (name, value) in &info.settings {
-                ensure!(result.settings.insert(name.clone(), value.clone()).is_none(), "Two layers set {name}. Keep one value.");
+                if result.settings.insert(name.clone(), value.clone()).is_some() {
+                    return Err(LayerConflict::new(owner, name, format!("Two layers set {name}. Keep one value.")).into());
+                }
                 result.record(&format!("setting:{name}"), Some(owner), "setting", &value.to_string());
             }
             for (name, asset) in &layer.assets {
                 if let Some(existing) = result.assets.get(name) {
-                    ensure!(existing == asset, "Two sources supply different copies of {name}.");
+                    if existing != asset {
+                        return Err(LayerConflict::new(owner, name, format!("Two sources supply different copies of {name}.")).into());
+                    }
                 } else {
                     result.assets.insert(name.clone(), asset.clone());
                 }
@@ -664,13 +684,15 @@ impl Package {
                     }
                     "add" => {
                         let block = Definition { body: edit.body.clone(), origin: Some(origin), ..Default::default() };
-                        ensure!(blocks.insert(target.clone(), block).is_none(), "Duplicate definition ID {target}.");
+                        if blocks.insert(target.clone(), block).is_some() {
+                            return Err(LayerConflict::new(owner, target, format!("Duplicate definition ID {target}.")).into());
+                        }
                         append(&mut extra, &format!("// @id {target}\n// @end"));
                         target.clone()
                     }
                     _ => {
-                        let block = blocks.get_mut(target).with_context(|| format!("The layer {owner} needs the missing definition {target}."))?;
-                        block.apply(origin, edit, &mut result.overrides)?;
+                        let block = blocks.get_mut(target).ok_or_else(|| LayerConflict::new(owner, target, format!("The layer {owner} needs the missing definition {target}.")))?;
+                        block.apply(origin, edit, &mut result.overrides).map_err(|e| LayerConflict::new(owner, target, e.to_string()))?;
                         target.clone()
                     }
                 };
@@ -743,8 +765,9 @@ impl Package {
             result.origins.mark(offset + start, offset + end, Some(&origin.layer));
             origin.emit(offset + start, offset + end, &mut result.editable);
         }
-        if let Some(id) = insertions.keys().next() {
-            bail!("The app has no anchor named {id}.");
+        if let Some((id, (before, after))) = insertions.first_key_value() {
+            let owner = before.first().or_else(|| after.first()).map_or("", |(origin, _)| origin.layer.as_ref());
+            return Err(LayerConflict::new(owner, id, format!("The app has no anchor named {id}.")).into());
         }
         Ok(result)
     }

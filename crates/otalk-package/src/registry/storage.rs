@@ -18,18 +18,28 @@ impl Registry {
         Ok(self.app(app)?.join("objects").join(hash))
     }
 
+    /// A fresh copy can also repair the exact object that a damaged
+    /// revision references. Preserve the displaced bytes beside it.
     pub(super) fn store(&self, app: &str, bytes: &[u8]) -> Result<String> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
         let key = archive::digest(bytes);
         let path = self.object(app, &key)?;
-        if !path.try_exists()? {
-            archive::atomic(&path, bytes)?;
+        if path.try_exists()? {
+            let meta = path.symlink_metadata()?;
+            ensure!(meta.is_file(), "The object path is not a regular file.");
+            if meta.len() != bytes.len() as u64 || archive::read(&path, archive::MAX_ARCHIVE)? != bytes {
+                let damaged = path.with_extension(format!("damaged-{}", Uuid::new_v4()));
+                archive::write_new(&damaged, bytes)?;
+                renameat_with(CWD, &damaged, CWD, &path, RenameFlags::EXCHANGE)?;
+                File::open(archive::parent(&path))?.sync_all()?;
+            }
         } else {
-            ensure!(path.symlink_metadata()?.is_file() && archive::read(&path, archive::MAX_ARCHIVE)? == bytes, "A saved source object is damaged. Restore {key} from a backup.");
+            archive::write_new(&path, bytes)?;
         }
         Ok(key)
     }
 
-    fn files(&self, app: &str, key: &str) -> Result<crate::Files> {
+    pub(super) fn files(&self, app: &str, key: &str) -> Result<crate::Files> {
         let path = self.object(app, key)?;
         ensure!(path.symlink_metadata()?.is_file(), "Expected a source file for {key}.");
         let bytes = archive::read(&path, archive::MAX_ARCHIVE)?;
@@ -265,7 +275,15 @@ impl Registry {
                 })
                 .collect()
         };
-        let previous = sources(&before)?;
+        // During repair an immutable layer may be unreadable. Leave the
+        // corresponding editor save alone. Only replace known old bytes.
+        let previous = before
+            .iter()
+            .filter_map(|key| {
+                let layer = Layer::from_files(self.files(app, key).ok()?).ok()?;
+                Some((layer.info.id.clone(), layer.source().to_owned()))
+            })
+            .collect::<BTreeMap<_, _>>();
         let current = sources(&next.layers)?;
         let all: BTreeSet<_> = previous.keys().chain(current.keys()).collect();
         for id in all {

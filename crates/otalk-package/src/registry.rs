@@ -4,7 +4,9 @@
 mod activation;
 mod offers;
 pub use offers::Consumer;
+mod repair;
 mod storage;
+pub use repair::{Comparison, Diagnosis, Issue, SourcePreview};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -187,7 +189,7 @@ pub struct Draft {
     rollback: bool,
     safe: bool,
     observed: Observed,
-    layer_origins: BTreeMap<String, String>,
+    pub(crate) layer_origins: BTreeMap<String, String>,
     pub(crate) shipped: Arc<BTreeMap<String, String>>,
 }
 
@@ -448,6 +450,10 @@ impl Registry {
             ensure!(path.file_stem().is_some_and(|stem| stem == layer.info.id.as_str()), "Name the layer file {}.otalk.", layer.info.id);
             if let Some(existing) = draft.layers.iter().find(|l| l.info.id == layer.info.id) {
                 layer.assets.clone_from(&existing.assets);
+            } else if draft.layer_origins.contains_key(&layer.info.id) {
+                // A repair can recover an editor file after its saved
+                // object was lost. Only an explicit enable may run it.
+                draft.disabled.insert(layer.info.id.clone());
             }
             draft.put(layer)?;
         }

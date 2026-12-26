@@ -6,6 +6,7 @@
 mod archive;
 mod layer;
 mod package;
+mod plan;
 mod registry;
 mod share;
 mod upgrade;
@@ -13,7 +14,8 @@ mod upgrade;
 pub use archive::{MAX_ARCHIVE, MAX_BYTES, MAX_DEPTH, MAX_FILE, MAX_FILES};
 pub use layer::{Change, Effective, Layer, LayerInfo};
 pub use package::{FORMAT, HOST, Inspection, Manifest, Package};
-pub use registry::{Candidate, Consumer, Draft, Event, LiveInputs, Phase, Proof, Receipt, Registry, coordinate_activation, observe_live_inputs};
+pub use plan::{LayerAction, LayerConflict, LayerPlan};
+pub use registry::{Candidate, Comparison, Consumer, Diagnosis, Draft, Event, Issue, LiveInputs, Phase, Proof, Receipt, Registry, SourcePreview, coordinate_activation, observe_live_inputs};
 pub use share::{Choice, Conflict, Preview, Review, inspect_bytes};
 pub use upgrade::Proposal;
 

@@ -99,6 +99,22 @@ the tuples from `Effective::editable_origins` to `SourceMap::set_editable`.
 This maps each generated name and inserted block back to the bytes in
 `layers/ID.otalk`.
 
+## Plan a layer change
+
+`Draft::plan` accepts one `LayerAction`. Its `old_order` and `new_order`
+include disabled layers. Compare `before` and `after` for the order in
+which the host would use them. The plan lists affected dependents,
+changes in requested access and any conflicting targets. A plan with a
+conflict has no candidate. The host still checks a candidate before use.
+`Draft::layer_summary` gives the same comparison for a batch of edits.
+
+`Draft::rename_layer` changes the display name and keeps the layer ID.
+The archive digest includes the new name. The host compares
+`Effective::grant_sha256` for access decisions. This digest ignores the
+display name and includes the ID, origin, remaining header, code and
+assets. `Draft::duplicate_layer` starts a disabled copy under a fresh ID.
+The copy receives no grants or private storage from the original.
+
 ## Installation and recovery
 
 `Registry::user()` uses `$XDG_DATA_HOME/olo/otalk` through olo-xdg.
@@ -157,6 +173,36 @@ registry reads the live receipt again. If the coordinator reverted,
 suspended or replaced the revision, the editor receives an error. Hosts
 that omit both callbacks can supply `LiveInputs` directly and control
 window preparation between `prepare` and `commit`.
+
+`Registry::diagnose` reports the current and working revisions, enabled
+and disabled layer IDs, latest attempt and failure locations. It omits
+compiler messages, source text, setting values and author names. Use
+`Registry::repair` to open the stored publisher release in a new draft.
+Readable layers start disabled. Unreadable layer objects and separate
+editor saves stay in place. Older settings and local base edits remain
+in the previous revision. If the publisher object itself is missing or
+damaged, pass the original package to `Registry::restore_base`. It
+accepts only the exact saved digest and keeps damaged bytes alongside
+the replacement. Both repair methods return a draft for normal checks.
+A recovered editor file starts disabled. When the file exactly matches
+a damaged source object's digest, saving it restores that object and
+preserves the damaged bytes in a separate file.
+
+`Registry::compare` shows the previous publisher release, local source,
+incoming release and proposed merge. It uses the installed provider
+interfaces to check signatures and reports changed record and private
+storage types, new access, renamed definitions and affected callers.
+It compiles source without launching an app or writing to the registry.
+This comparison includes source, so keep it with the editor. Unresolved
+choices retain local text in the proposed merge. To set aside an
+incompatible layer and its active dependents, include a decision such
+as `{"disable/short-dates":"take"}` in both the comparison and update.
+Those layers stay available for repair. The slash keeps this request
+distinct from a conflict key such as `disable:increment`, where
+`disable` is a layer name and `increment` is a definition ID.
+A `manifest:` prefix marks a request from the package manifest.
+The comparison lists actual operations separately, including requests
+reached through a helper in a different layer.
 
 For an app update, `Registry::update` returns either a proposal or
 conflicts showing previous, local and incoming source. Pass a decision

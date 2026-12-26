@@ -39,6 +39,17 @@ fn merge_text(name: &str, before: &[u8], local: &[u8], incoming: &[u8]) -> Resul
 
 pub(crate) fn merge(old: &Package, mut draft: Draft, mut incoming: Package, choices: &BTreeMap<String, Choice>) -> Result<Proposal> {
     let mut conflicts = vec![];
+    // Keeping a layer out of this upgrade leaves all its source and
+    // choices in the new snapshot. Disable its active dependents too.
+    for (key, choice) in choices {
+        if let Some(id) = key.strip_prefix("disable/")
+            && matches!(choice, Choice::Take)
+        {
+            ensure!(draft.layers.iter().any(|layer| layer.info.id == id), "No layer has the ID {id}.");
+            draft.disabled.extend(draft.dependents(id));
+            draft.disabled.insert(id.to_owned());
+        }
+    }
     let names: BTreeSet<_> = old.files.keys().chain(draft.base.files.keys()).collect();
     for name in names {
         let before = old.files.get(name);
