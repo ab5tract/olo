@@ -128,8 +128,10 @@ impl App {
         Ok(app)
     }
 
-    /// Stop it there. (Nothing is waited for: the connection may go
-    /// right after.)
+    /// Stop it there, with all that's in it: for a screen, whose app has
+    /// no other end. (Nothing is waited for: the connection may go right
+    /// after.)
+    #[cfg(feature = "show")]
     fn stop(&self, channel: &Channel) {
         let _ = channel.ask(RECEIVER, RECEIVERS, "requestId", json!({ "type": "STOP", "sessionId": self.session }), Duration::from_secs(1));
     }

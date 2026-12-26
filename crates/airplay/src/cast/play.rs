@@ -56,9 +56,7 @@ pub fn play(at: SocketAddr, what: &What, title: &str, options: &Options) -> Resu
 
     let app = App::start(&channel, PLAYER, options.wait)?;
     let _ = film.app.set(app.clone());
-    // From here on, whatever goes wrong before it has the film takes the
-    // app down again.
-    let mut session = Session { channel: Arc::new(channel), app: app.clone(), film: film.clone(), started: !app.joined, keep: None };
+    let mut session = Session { channel: Arc::new(channel), app: app.clone(), film: film.clone(), keep: None };
     let live = matches!(kind, "application/x-mpegURL" | "application/dash+xml");
     let mut load = json!({
         "type": "LOAD",
@@ -80,12 +78,8 @@ pub fn play(at: SocketAddr, what: &What, title: &str, options: &Options) -> Resu
     let answer = session.channel.ask(&app.name, MEDIA, "requestId", load, options.start.max(options.wait))?;
     let media = match answer["type"].as_str() {
         Some("MEDIA_STATUS") => answer["status"][0]["mediaSessionId"].as_i64().ok_or(Error::Unexpected("no film in its answer"))?,
-        // (Another film was asked for before this one had begun: the app
-        // is that one's now.)
-        Some("LOAD_CANCELLED") => {
-            session.started = false;
-            return Err(Error::Refused("to play it", "something else was played on it".into()).into());
-        }
+        // (Another film was asked for before this one had begun.)
+        Some("LOAD_CANCELLED") => return Err(Error::Refused("to play it", "something else was played on it".into()).into()),
         Some("LOAD_FAILED") => {
             let why = match film.came() {
                 Some(false) => return Err(Error::NeverCame.into()),
@@ -247,26 +241,18 @@ struct Session {
     channel: Arc<Channel>,
     app: App,
     film: Arc<Film>,
-    /// The app was started for this play, and is no one else's.
-    started: bool,
     keep: Option<JoinHandle<()>>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // The film is what's stopped, by its number, and not the app:
+        // The film is what's stopped, by its number, and never the app:
         // another sender's may be in it by now, which the receiver may
-        // not have said yet. Over, or left for something else, there's
-        // nothing to stop. The app goes only if it was started for a film
-        // that never got there.
+        // not have said yet. Over, left for something else, or never
+        // taken (it has no number), there's nothing of ours to stop.
         let number = self.film.media.lock().unwrap().number;
-        match (self.film.shared.state(), number) {
-            (State::Ended | State::Left, _) => {}
-            (_, Some(number)) => {
-                let _ = self.channel.ask(&self.app.name, MEDIA, "requestId", json!({ "type": "STOP", "mediaSessionId": number }), Duration::from_secs(1));
-            }
-            (_, None) if self.started => self.app.stop(&self.channel),
-            (_, None) => {}
+        if let Some(number) = number.filter(|_| !matches!(self.film.shared.state(), State::Ended | State::Left)) {
+            let _ = self.channel.ask(&self.app.name, MEDIA, "requestId", json!({ "type": "STOP", "mediaSessionId": number }), Duration::from_secs(1));
         }
         self.channel.close();
         if let Some(keep) = self.keep.take() {
@@ -397,10 +383,11 @@ mod tests {
             let ended = play(at, &what, "It", &options).map(|p| over(&p)).map(|n| (n.state, n.why.unwrap_or_default())).map_err(|e| e.to_string());
             (ended, asked(&tv))
         };
-        // It won't have the film: its app is taken down again.
+        // It won't have the film. Its app is left as it is, though it was
+        // started for this: another sender's film may be in it by now.
         let (ended, asked) = try_on(Tv { refuses: true, ..Tv::default() }, quick());
         assert_eq!(ended, Err("the receiver refused to play it (is it a film of a kind it plays?)".into()));
-        assert_eq!(asked, ["LAUNCH CC1AD845", "LOAD", "STOP", "CLOSE"]);
+        assert_eq!(asked, ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
         // It never came for it: that's what is said.
         let (ended, _) = try_on(Tv { refuses: true, fetches: false, ..Tv::default() }, quick());
         assert_eq!(ended, Err(play::never_began(Some(false)).into()));
@@ -434,8 +421,7 @@ mod tests {
         let (ended, asked) = try_on(Tv { leaves: true, ..Tv::default() }, quick());
         assert_eq!(ended, Ok((State::Left, "the receiver went on to something else".into())));
         assert_eq!(asked, ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
-        // Another film asked for while it takes this one: the app is
-        // that one's.
+        // Another film asked for while it takes this one.
         let (ended, asked) = try_on(Tv { cancels: true, ..Tv::default() }, quick());
         assert_eq!(ended, Err("the receiver refused to play it (something else was played on it)".into()));
         assert_eq!(asked, ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);

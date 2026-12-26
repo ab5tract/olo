@@ -274,10 +274,14 @@ fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
     // (--on is how a menu names it: spelled whole, whatever is kept by
     // now, so what's meant for one forgotten since goes to no other.)
     let on = option(args, "--on").is_some();
-    let bare = name.strip_prefix(airplay::CAST_NAME).unwrap_or(name);
-    // Those kept that are called this, whole.
+    // Those kept that are called this, whole. (By `cast:NAME` a menu
+    // names one that's kept without an id, and no other.)
     let mut whole = kept::among(all.clone(), name);
-    whole.retain(|k| !on || k.name == bare || k.device_id.eq_ignore_ascii_case(name));
+    whole.retain(|k| match name.strip_prefix(airplay::CAST_NAME) {
+        _ if !on => true,
+        Some(name) => k.name == name && k.device_id.is_empty(),
+        None => k.name == name || k.device_id.eq_ignore_ascii_case(name),
+    });
     if let Some(at) = option(args, "--at") {
         let (speaks, host) = at.strip_prefix("cast:").map_or((Speaks::AirPlay, at), |host| (Speaks::Cast, host));
         let mut addrs = host.to_socket_addrs().ok();
@@ -337,12 +341,17 @@ enum By {
 }
 
 /// The receiver on the network whose id is `name`, or whose name it is in
-/// any case or alone begins with it (given `whole`: spelled as it is;
-/// `cast:NAME`: of the Chromecasts, and all of its name), and which of
-/// these named it. `all`: those kept here.
+/// any case or alone begins with it (given `whole`: spelled as it is),
+/// and which of these named it. `cast:NAME` is a Chromecast by all of its
+/// name, never by an id; given `whole`, not one that's kept by its id: a
+/// menu names that one by it. `all`: those kept here.
 fn answered(all: &[Kept], name: &str, whole: bool) -> Result<(Receiver, By), String> {
     let mut found = olo_airplay::receivers(Duration::from_secs(2)).map_err(|e| format!("the network couldn't be asked: {e}"))?;
-    let cast = name.strip_prefix(airplay::CAST_NAME).inspect(|_| found.retain(|r| r.speaks == Speaks::Cast));
+    let as_kept = |r: &Receiver| kept::known(all.to_vec(), r.speaks, &r.device_id, &r.name);
+    let by_its_id = |r: &Receiver| as_kept(r).is_some_and(|k| !k.device_id.is_empty());
+    let cast = name.strip_prefix(airplay::CAST_NAME).inspect(|_| found.retain(|r| r.speaks == Speaks::Cast && !(whole && by_its_id(r))));
+    // (What it's called, for saying so: a receiver known by its id here.)
+    let called = called(all, name);
     let (name, begun) = (cast.unwrap_or(name), !whole && cast.is_none());
     let wanted = name.to_lowercase();
     // (By its id, which an app's menu names it by; else by its name. The
@@ -350,25 +359,20 @@ fn answered(all: &[Kept], name: &str, whole: bool) -> Result<(Receiver, By), Str
     // says it has an AirPlay receiver's, which would have to prove it,
     // isn't it.)
     let speaks = all.iter().find(|k| !k.device_id.is_empty() && k.device_id.eq_ignore_ascii_case(name)).map(|k| k.speaks);
-    let by_id: Vec<&Receiver> = found.iter().filter(|r| !r.device_id.is_empty() && r.device_id.to_lowercase() == wanted && speaks.is_none_or(|s| s == r.speaks)).collect();
+    let by_id: Vec<&Receiver> = found.iter().filter(|r| cast.is_none() && !r.device_id.is_empty() && r.device_id.to_lowercase() == wanted && speaks.is_none_or(|s| s == r.speaks)).collect();
     let mut exact: Vec<&Receiver> = found.iter().filter(|r| r.name.to_lowercase() == wanted).collect();
     if whole || exact.iter().any(|r| r.name == name) {
         exact.retain(|r| r.name == name);
     }
     let begins: Vec<&Receiver> = found.iter().filter(|r| begun && r.name.to_lowercase().starts_with(&wanted)).collect();
-    // (What it's called, for saying so: a receiver known by its id here.)
-    let called = called(all, name);
     // (A television that is both answers twice to one name: the one
     // paired with or added is meant.)
     let meant = |named: &[&Receiver]| match named {
-        [a, b] if a.speaks != b.speaks && a.name == b.name => {
-            let kept = |r: &Receiver| kept::known(all.to_vec(), r.speaks, &r.device_id, &r.name).is_some();
-            match (kept(a), kept(b)) {
-                (true, false) => vec![(*a).clone()],
-                (false, true) => vec![(*b).clone()],
-                _ => named.iter().map(|r| (*r).clone()).collect(),
-            }
-        }
+        [a, b] if a.speaks != b.speaks && a.name == b.name => match (as_kept(a).is_some(), as_kept(b).is_some()) {
+            (true, false) => vec![(*a).clone()],
+            (false, true) => vec![(*b).clone()],
+            _ => named.iter().map(|r| (*r).clone()).collect(),
+        },
         _ => named.iter().map(|r| (*r).clone()).collect::<Vec<_>>(),
     };
     let (exact, begins) = (meant(&exact), meant(&begins));

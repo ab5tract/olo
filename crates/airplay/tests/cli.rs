@@ -373,12 +373,25 @@ fn a_chromecast() {
     assert!(tv.lock().unwrap().asked.is_empty());
     assert!(run_with(&other, &["play", "den d", film]).0);
     // A Chromecast that says it has the id of an AirPlay receiver that's
-    // kept: it isn't that one.
-    keep(&id, "Study", serde_json::json!({ "credentials": "aa:bb:cc:dd" }));
+    // kept: it isn't that one, though that one's keys are lost. It's an
+    // AirPlay receiver still when the list is written again.
     let _ = cast::fake::asked(&tv);
-    let (ok, said) = run_with(&only, &["play", "--on", &id, film]);
-    assert!(!ok && said.contains("Study didn't answer"), "{said}");
-    assert!(tv.lock().unwrap().asked.is_empty());
+    let study = |more: &str| format!(r#"[{{"device_id":"{id}","name":"Study"{more}}}]"#);
+    for more in [r#","credentials":"aa:bb:cc:dd""#, r#","speaks":"airplay""#, r#","speaks":"airplay","credentials":"""#, ""] {
+        std::fs::write(&kept, study(more)).unwrap();
+        for _ in 0..2 {
+            let (ok, said) = run_with(&only, &["play", "--on", &id, film]);
+            assert!(!ok && said.contains("Study didn't answer"), "{more}: {said}");
+            assert!(tv.lock().unwrap().asked.is_empty());
+            assert!(run_with(&only, &["pair", "Attic", "--at", &format!("cast:{at}")]).0);
+            assert_eq!(cast::fake::asked(&tv), ["CLOSE"]);
+            assert!(run(&["paired"]).1.contains(&format!("Study  ({id})\n")), "{more}");
+        }
+    }
+    // Where such a one is there itself, it's said what to do.
+    std::fs::write(&kept, study("")).unwrap();
+    let (ok, said) = run_with("Study=127.0.0.1:9", &["play", "Study", film]);
+    assert!(!ok && said.contains("pair with it again"), "{said}");
     // Several added at once: all of them are.
     std::fs::remove_file(&kept).unwrap();
     std::thread::scope(|s| {
@@ -397,9 +410,10 @@ fn a_chromecast() {
 }
 
 /// A menu names the receiver it was made with, and what's meant for that
-/// one goes to no other: not to one whose name begins as its does, nor
-/// one spelled another way, though it's off, forgotten since, or in a
-/// file that's lost some of what it said or can't be read.
+/// one goes to no other: not to one whose name begins as its does, one
+/// spelled another way, one whose id its name is, nor one of its name
+/// that's kept by an id, though it's off, forgotten since, or in a file
+/// that's lost some of what it said or can't be read.
 #[test]
 fn a_menus_receiver_is_that_one_or_none() {
     let dir = own_dir();
@@ -449,6 +463,34 @@ fn a_menus_receiver_is_that_one_or_none() {
         std::fs::write(&kept, all.to_string()).unwrap();
         let (ok, said) = run_among(state, &format!("Den=cast:{at}"), &["play", "--on", "cast:Den", film]);
         assert!(ok, "{said}");
+    }
+    let _ = cast::fake::asked(&tv);
+    // One whose name is another's id is known by it as a name.
+    let there = format!("Den Upstairs=cast:{at}");
+    let key = format!("cast:{}", id_of(&there));
+    for all in [serde_json::json!([{ "device_id": "", "name": id_of(&there), "speaks": "cast" }]), serde_json::json!([])] {
+        std::fs::write(&kept, all.to_string()).unwrap();
+        for args in [&["play", "--on", &key, film][..], &["show", "--on", &key], &["play", &key, film]] {
+            refused(&there, args, "didn't answer");
+        }
+    }
+    // Two called Den, one kept by its id and one without: a menu names
+    // the one by its id and the other by the name. That name is never the
+    // first one, though the other is off, or forgotten since.
+    let there = format!("Den=cast:{at}");
+    let first = serde_json::json!({ "device_id": id_of(&there), "name": "Den", "credentials": "", "speaks": "cast" });
+    for all in [serde_json::json!([first, den]), serde_json::json!([first])] {
+        std::fs::write(&kept, all.to_string()).unwrap();
+        refused(&there, &["play", "--on", "cast:Den", film], "Den didn't answer");
+        refused(&there, &["show", "--on", "cast:Den"], "Den didn't answer");
+    }
+    let second = Arc::new(Mutex::new(cast::fake::Tv { film: Duration::ZERO, ..Default::default() }));
+    let both = format!("{there};Den=cast:{}", cast::fake::serve(second.clone()));
+    for all in [serde_json::json!([first, den]), serde_json::json!([first])] {
+        std::fs::write(&kept, all.to_string()).unwrap();
+        let (ok, said) = run_among(state, &both, &["play", "--on", "cast:Den", film]);
+        assert!(ok && tv.lock().unwrap().asked.is_empty(), "{said}");
+        assert_eq!(cast::fake::asked(&second), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
     }
 }
 

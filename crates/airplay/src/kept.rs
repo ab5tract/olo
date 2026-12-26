@@ -14,24 +14,38 @@
 
 use std::{io, path::PathBuf};
 
-use olo_protocol::airplay::{CAST_NAME, Speaks, legible};
+use olo_protocol::airplay::{CAST_NAME, Speaks, Written, legible};
 use serde::{Deserialize, Serialize};
 
 use crate::pairing::Credentials;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
 pub struct Kept {
     /// The receiver's id as it announces it ("AA:BB:CC:DD:EE:FF").
     pub device_id: String,
     /// Its name when it was paired with (it may have been renamed).
     pub name: String,
-    /// [`Credentials::to_line`]; nothing for a Chromecast. (Always
-    /// written: an Olo from before Chromecasts reads the whole file only
-    /// if every receiver in it has one, and would forget them all.)
-    #[serde(default)]
+    /// [`Credentials::to_line`]; nothing for a Chromecast, nor for an
+    /// AirPlay receiver whose keys the file has lost, which is to be
+    /// paired with again.
     pub credentials: String,
-    #[serde(default, skip_serializing_if = "Speaks::is_airplay")]
     pub speaks: Speaks,
+}
+
+impl From<Written> for Kept {
+    fn from(w: Written) -> Kept {
+        Kept { speaks: w.speaks(), name: legible(&w.name), device_id: w.device_id, credentials: w.credentials.unwrap_or_default() }
+    }
+}
+
+impl From<Kept> for Written {
+    fn from(k: Kept) -> Written {
+        // (A pairing with its keys is written as it was before
+        // Chromecasts; without them it has to say what it is.)
+        let speaks = (!k.speaks.is_airplay() || k.credentials.is_empty()).then_some(k.speaks);
+        Written { device_id: k.device_id, name: k.name, credentials: Some(k.credentials), speaks }
+    }
 }
 
 impl Kept {
@@ -61,25 +75,20 @@ pub fn written() -> io::Result<Vec<Kept>> {
 }
 
 fn read(text: &str) -> io::Result<Vec<Kept>> {
-    let mut all: Vec<Kept> = serde_json::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{} is damaged ({e})", olo_xdg::display_path(&path()))))?;
-    for k in &mut all {
-        k.speaks = k.speaks.or_by(&k.credentials);
-        // (An older Olo kept a name as the receiver gave it.)
-        k.name = legible(&k.name);
-    }
-    Ok(all)
+    serde_json::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{} is damaged ({e})", olo_xdg::display_path(&path()))))
 }
 
 /// Those of `all` that `which` names, in any case: the one of that id,
 /// else all of that name, or of them those spelled as it is ("Den" isn't
-/// "den" where both are kept). `cast:NAME` is a Chromecast's only, and
-/// the one kept without an id where there is one: that's its key
-/// (`olo_protocol::airplay::key_of`), and another has its id for one.
+/// "den" where both are kept). `cast:NAME` is a Chromecast's only and by
+/// its name only, and the one kept without an id where there is one:
+/// that's its key (`olo_protocol::airplay::key_of`), and another has its
+/// id for one.
 pub fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
-    if let Some(one) = all.iter().find(|k| !k.device_id.is_empty() && k.device_id.eq_ignore_ascii_case(which)) {
+    let (cast, name) = which.strip_prefix(CAST_NAME).map_or((false, which), |name| (true, name));
+    if let Some(one) = all.iter().find(|k| !cast && !k.device_id.is_empty() && k.device_id.eq_ignore_ascii_case(which)) {
         return vec![one.clone()];
     }
-    let (cast, name) = which.strip_prefix(CAST_NAME).map_or((false, which), |name| (true, name));
     let lower = name.to_lowercase();
     let mut all: Vec<Kept> = all.into_iter().filter(|k| k.name.to_lowercase() == lower && (!cast || k.speaks == Speaks::Cast)).collect();
     let mut rather = |better: &dyn Fn(&Kept) -> bool| {

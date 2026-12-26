@@ -25042,7 +25042,10 @@ tray). A workspace that isn't the one showing is still to come
   every `olo-airplay` command that goes by it (`kept::written`), and is
   left as it is: written again as if it were empty, it would lose every
   pairing, and played by as if it were, a film could go to the wrong
-  receiver. A pairing's key lets its holder send to that receiver and
+  receiver. An AirPlay receiver whose keys an entry has lost is still
+  one (`airplay::Written::speaks`, which everything that reads the file
+  goes by): nothing is sent to it, and pairing with it again mends the
+  entry. A pairing's key lets its holder send to that receiver and
   nothing else; it could move into Passwords.
 - `olo-airplay pair NAME [--code CODE] [--at HOST:PORT]` pairs (the
   code is asked for on the terminal when not given), `check NAME`
@@ -25218,7 +25221,11 @@ from Apple's, and LGPL where it's open).
   `signalfd`, by the thread that waits for them and by the capture's as
   each frame comes (`told`). A pause sent before the frame came is
   counted then, whichever thread is first, and the frame is let go even
-  if the showing has gone on again since.
+  if the showing has gone on again since. (Linux hands over signals that
+  wait together by their number, not in the order they were sent. Told
+  to pause and go on before it runs again, a showing does both. Told to
+  go on and pause while it's already paused, it's handed the pause first,
+  which changes nothing, and goes on. This was so with `sigwait` too.)
   SIGUSR1 pauses, SIGUSR2 goes on, SIGTERM stops, as for a play; it is
   said in the same folder (`Playing { live: true }`, "showing" or
   "paused"), so Deskbar's tray, `olo-airplay playing|pause|resume|stop`
@@ -25269,21 +25276,24 @@ here from that.
   the menus say "Den (AirPlay)" and "Den (Chromecast)"
   (`Paired::label`). Two Chromecasts of one name have the last four
   characters of their ids after it, "Living Room (3F2A)", there and in
-  Preferences' list (`ending`). `olo-airplay` takes the name for the one
-  that's paired with or added, or asks for the id. `cast:Den` is the
-  Chromecast of that name, all of it, which is also how a menu names one
-  with no id. Where the one kept here doesn't answer and another does,
-  of its name or with a name that begins as the one typed, `play` and
-  `show` say so and send that one nothing (`find`). That holds though
-  the other is kept too: "Den", which is off, is never "Den Upstairs".
-  A menu's `cast:Den` is never "Den Upstairs" or "den" either, whatever
-  `pairings.json` holds by then: a menu can be open while its receiver
-  is forgotten. Typed, "Den" is the one that's spelled so where "den" is
-  kept too, and "DEN" asks which. A play says its receiver's id beside
-  its name (`Playing::receiver_id`), so Preferences shows and stops it
-  on the right one of two with one name. A play that reached a
-  Chromecast by `--at` says that address there: it isn't known to be the
-  one that's kept by its name.
+  Preferences' list (`ending`). `olo-airplay` takes the name for the
+  one that's paired with or added, or asks for the id. `cast:Den` is
+  the Chromecast of that name, all of it, and never one whose id that
+  is. A menu names one with no id by it. Where the one kept here
+  doesn't answer and another does, of its name or with a name that
+  begins as the one typed, `play` and `show` say so and send that one
+  nothing (`find`). That holds though the other is kept too: "Den",
+  which is off, is never "Den Upstairs". A menu's `cast:Den` (after
+  `--on`) is never "Den Upstairs" or "den" either, nor a "Den" that's
+  kept by its id, whatever `pairings.json` holds by then: a menu can be
+  open while its receiver is forgotten. Typed, "Den" is the one that's
+  spelled so where "den" is kept too, and "DEN" asks which. A play says
+  its receiver's id beside its name (`Playing::receiver_id`), so
+  Preferences shows and stops it on the right one of two with one name.
+  A play that reached a Chromecast by `--at` says that address there:
+  it isn't known to be the one that's kept by its name, so it's on no
+  row of Preferences' list, and is stopped in Deskbar's tray or by
+  `olo-airplay stop`.
   A Chromecast that says it has the id of an AirPlay receiver kept here
   isn't taken for it. `unpair` forgets one receiver, and asks which when
   a name is two.
@@ -25293,10 +25303,9 @@ here from that.
   it in the menus; `play` and `show` take one that was never added. An
   AirPlay pairing is written as it was before, and an older Olo reads a
   file with a Chromecast in it. Writing that file, it leaves `speaks`
-  out, so an entry with no credentials is read as a Chromecast
-  (`Speaks::or_by`): an AirPlay pairing always has some. Whoever
-  changes the file locks `pairings.lock` first (`kept::alone`), so two
-  added at once are both kept.
+  out and the empty `credentials` in, so an entry with those is read as
+  a Chromecast. Whoever changes the file locks `pairings.lock` first
+  (`kept::alone`), so two added at once are both kept.
 - **The connection** (`cast::channel`): TLS to port 8009, protobuf
   messages with JSON in them (`cast::message`), a PING answered or it
   closes. **Who's there isn't proved**: a receiver signs its own
@@ -25323,10 +25332,10 @@ here from that.
   (`App::joined`). So a film is stopped by its number
   (`mediaSessionId`), never by ending the app, which would end whatever
   else had begun in it and not been heard of here yet. A film that's
-  over or gone, or has given way to another, leaves nothing to stop, and
-  the receiver's player stays as it left it. The app is ended only when
-  it was started for a film that it then didn't take. A screen's app is
-  ended once it has this computer's screen.
+  over or gone, has given way to another or was never taken leaves
+  nothing to stop, and the receiver's player stays as it left it. A
+  screen has no number, so its app is ended once it has this computer's
+  screen, or was started for it and didn't take it.
 - **Showing a screen** (`cast::mirror`, `cast::stream`) runs its
   mirroring app (`0F5096E8`) and offers it H.264 and Opus at 192 kbit/s,
   each with an AES-128 key of ours; it answers with a UDP port and

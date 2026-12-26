@@ -167,18 +167,11 @@ impl Speaks {
     pub fn is_airplay(&self) -> bool {
         *self == Speaks::AirPlay
     }
-
-    /// What a receiver kept with these credentials speaks, where the
-    /// file says this. An Olo from before Chromecasts, writing the file,
-    /// leaves out what it doesn't know; but a pairing always has its
-    /// keys, and a Chromecast never has any.
-    pub fn or_by(self, credentials: &str) -> Speaks {
-        if credentials.is_empty() { Speaks::Cast } else { self }
-    }
 }
 
 /// Before a Chromecast's name, where that has to say which it is (one
-/// added by its address has no id here): `cast:Den`.
+/// added by its address has no id here): `cast:Den`. What follows is a
+/// name, whatever it looks like, and never another's id.
 pub const CAST_NAME: &str = "cast:";
 
 /// What names a receiver to `olo-airplay --on`: its id, or (it announced
@@ -203,22 +196,36 @@ pub struct Paired {
     pub speaks: Speaks,
 }
 
-/// One as the file has it.
-#[derive(Deserialize)]
-struct Written {
-    device_id: String,
-    name: String,
-    /// (A pairing kept before Chromecasts were says nothing: AirPlay's.)
+/// One as the file has it, for all that read it (`olo_airplay::kept`
+/// writes it).
+#[derive(Serialize, Deserialize)]
+pub struct Written {
+    pub device_id: String,
+    /// (An older Olo kept a name as the receiver gave it: [`legible`].)
+    pub name: String,
+    /// The keys of a pairing, or an empty text: a Chromecast has none. An
+    /// Olo from before Chromecasts reads the whole file only if every
+    /// receiver in it has this, and would forget them all. None: the
+    /// entry has lost it.
     #[serde(default)]
-    speaks: Speaks,
-    #[serde(default)]
-    credentials: String,
+    pub credentials: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaks: Option<Speaks>,
+}
+
+impl Written {
+    /// What it speaks: what it says. One that doesn't say was written by
+    /// an Olo from before Chromecasts, which leaves out what it doesn't
+    /// know. It's a Chromecast if it's there without keys, as only that
+    /// is written so; a pairing that has lost its keys is a pairing.
+    pub fn speaks(&self) -> Speaks {
+        self.speaks.unwrap_or(if self.credentials.as_deref() == Some("") { Speaks::Cast } else { Speaks::AirPlay })
+    }
 }
 
 impl From<Written> for Paired {
     fn from(w: Written) -> Paired {
-        // (An older Olo kept a name as the receiver gave it.)
-        Paired { device_id: w.device_id, name: legible(&w.name), speaks: w.speaks.or_by(&w.credentials) }
+        Paired { speaks: w.speaks(), name: legible(&w.name), device_id: w.device_id }
     }
 }
 
@@ -384,8 +391,14 @@ mod tests {
         let read: Vec<Paired> =
             serde_json::from_str(r#"[{"device_id":"AA:BB","name":"Front Room","credentials":"aa:bb:cc:dd"},{"device_id":"0123abcd","name":"Den","credentials":"","speaks":"cast"}]"#).unwrap();
         assert_eq!(read, [Paired { device_id: "AA:BB".into(), name: "Front Room".into(), speaks: Speaks::AirPlay }, Paired { device_id: "0123abcd".into(), name: "Den".into(), speaks: Speaks::Cast }]);
-        // A Chromecast in a file that an older Olo wrote since.
-        let read: Paired = serde_json::from_str(r#"{"device_id":"0123abcd","name":"Den","credentials":""}"#).unwrap();
+        // One that has lost its keys is what it was; one that never had
+        // any, in a file that an older Olo wrote since, is a Chromecast.
+        let one = |more: &str| serde_json::from_str::<Paired>(&format!(r#"{{"device_id":"0123abcd","name":"Den"{more}}}"#)).unwrap();
+        for lost in ["", r#","speaks":"airplay""#, r#","speaks":"airplay","credentials":"""#] {
+            assert_eq!(one(lost).speaks, Speaks::AirPlay, "{lost}");
+        }
+        assert_eq!(one(r#","speaks":"cast""#).speaks, Speaks::Cast);
+        let read = one(r#","credentials":"""#);
         assert_eq!(read.speaks, Speaks::Cast);
         assert!(read.is(Speaks::Cast, "0123ABCD", "Another") && !read.is(Speaks::AirPlay, "0123abcd", "Den") && !read.is(Speaks::Cast, "", "Den"));
     }

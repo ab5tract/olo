@@ -299,10 +299,12 @@ struct Row {
 }
 
 impl Row {
-    /// Whether this is where `p` plays: by its id, or by its name where
-    /// either says none and no other row it could be has that name.
+    /// Whether this is where `p` plays: by the id it says, or by its name
+    /// where it says none and no other row it could be has that name. One
+    /// that says an id, or the address it was reached by, isn't on a
+    /// receiver that has only a name: several can be called that.
     fn has(&self, p: &Playing) -> bool {
-        p.speaks == self.speaks && if self.id.is_empty() || p.receiver_id.is_empty() { p.receiver == self.name && !self.twin } else { p.receiver_id.eq_ignore_ascii_case(&self.id) }
+        p.speaks == self.speaks && if p.receiver_id.is_empty() { p.receiver == self.name && !self.twin } else { p.receiver_id.eq_ignore_ascii_case(&self.id) }
     }
 
     /// What the list says after its name, where two have it: the end of
@@ -577,14 +579,19 @@ mod tests {
         assert_eq!(both.iter().map(|r| r.kept.as_ref().unwrap().device_id.as_str()).collect::<Vec<_>>(), [one.device_id.as_str(), ""]);
         let rows = rows(&[there], &[den, other, one]);
         assert_eq!(rows.iter().map(|r| r.name.clone() + &r.ending()).collect::<Vec<_>>(), ["Living Room (3F2A)", "Den", "Living Room (81C0)"]);
-        let on = |receiver: &str, id: &str| {
+        let on_any = |rows: &[Row], receiver: &str, id: &str| {
             let play = Playing { receiver: receiver.into(), receiver_id: id.into(), speaks: Speaks::Cast, ..test_shared().plays.remove(0) };
             rows.iter().map(|r| r.has(&play)).collect::<Vec<_>>()
         };
+        let on = |receiver: &str, id: &str| on_any(&rows, receiver, id);
         assert_eq!(on("Living Room", "5E0C7B1281C0"), [false, false, true]);
         assert_eq!(on("Living Room", ""), [false; 3]);
         assert_eq!(on("Den", ""), [false, true, false]);
         // One reached by its address isn't the one that's kept.
         assert_eq!(on("Den", "cast:192.0.2.7"), [false; 3]);
+        // Nor is it one kept by its name alone, which two at two addresses
+        // would both be: only a play that says nothing else is.
+        let named = super::rows(&[], &[cast("", "Den")]);
+        assert_eq!(["cast:192.0.2.7", "cast:192.0.2.8", "0123abcd", ""].map(|id| on_any(&named, "Den", id)[0]), [false, false, false, true]);
     }
 }
