@@ -475,9 +475,9 @@ impl RequestObject {
 }
 
 /// Serve the backend on the session bus (or `address`, a test's), taking
-/// the name; until the connection drops. `holds` are the wake locks taken
-/// over from the process before.
-pub fn serve(address: Option<&str>, to_ui: impl Fn(ToUi) + Send + Sync + 'static, holds: crate::inhibit::Holds) -> zbus::Result<zbus::blocking::Connection> {
+/// the name until the connection drops.
+pub fn serve(address: Option<&str>, to_ui: impl Fn(ToUi) + Send + Sync + 'static, grants: crate::Grants) -> zbus::Result<zbus::blocking::Connection> {
+    let crate::Grants { holds, shortcuts } = grants;
     let mut builder = match address {
         Some(a) => zbus::blocking::connection::Builder::address(a)?,
         None => zbus::blocking::connection::Builder::session()?,
@@ -492,7 +492,6 @@ pub fn serve(address: Option<&str>, to_ui: impl Fn(ToUi) + Send + Sync + 'static
     let files = crate::files::FileChooser { to_ui: to_ui.clone() };
     let chooser = crate::chooser::AppChooser { to_ui: to_ui.clone() };
     let wallpaper = crate::wallpaper::Wallpaper { to_ui: to_ui.clone() };
-    let shortcuts = crate::shortcuts::GlobalShortcuts::new(to_ui.clone(), registry.clone());
     let print = crate::print::Print { to_ui: to_ui.clone(), tokens: Arc::default(), next: Default::default() };
     let remote = crate::remote::RemoteDesktop::new(shared.clone());
     let settings = crate::settings::Settings::default();
@@ -515,12 +514,16 @@ pub fn serve(address: Option<&str>, to_ui: impl Fn(ToUi) + Send + Sync + 'static
         .serve_at(PATH, crate::background::Background)?
         .serve_at(PATH, crate::email::Email)?
         .serve_at(PATH, wallpaper)?
-        .serve_at(PATH, shortcuts)?
         .serve_at(PATH, print)?
         .serve_at(PATH, settings.clone())?
         .serve_at(PATH, notification.clone())?
         .build()?;
-    crate::inhibit::watch_owners(&conn, holds.clone(), registry)?;
+    crate::inhibit::watch_owners(&conn, holds.clone(), registry.clone())?;
+    // A caller can use our unique name as soon as we join the bus.
+    // Watch for departures before accepting or restoring shortcuts.
+    let keys = crate::shortcuts::GlobalShortcuts::new(to_ui, registry, shortcuts);
+    let restored = zbus::block_on(keys.restore(conn.inner()));
+    conn.object_server().at(PATH, keys.clone())?;
     crate::settings::follow(conn.clone(), settings);
     crate::notification::follow(conn.clone(), notification);
     let flags = zbus::fdo::RequestNameFlags::DoNotQueue.into();
@@ -534,6 +537,7 @@ pub fn serve(address: Option<&str>, to_ui: impl Fn(ToUi) + Send + Sync + 'static
         holds.end_programs(&taken);
     }
     holds.resume(conn.inner(), taken);
+    keys.resume(conn.inner(), restored);
     Ok(conn)
 }
 

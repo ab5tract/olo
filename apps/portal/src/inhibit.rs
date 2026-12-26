@@ -94,7 +94,7 @@ impl Drop for Awake {
 pub struct Holds(Arc<Mutex<Table>>);
 
 #[derive(Serialize, Deserialize)]
-struct Table {
+pub(crate) struct Table {
     last: u32,
     holds: HashMap<u32, Hold>,
     /// There once the next process has been given the holds. Until this one
@@ -122,8 +122,8 @@ struct Hold {
     /// The program (its id, for the portal's) and its reason.
     app: String,
     reason: String,
-    /// Until when app_server may grant it for the first time. None once it
-    /// has.
+    /// The first grant's deadline, expired on a refusal. None while
+    /// the caller has a grant.
     #[serde(with = "monotonic")]
     first: Option<Instant>,
     /// Closes once the reply to a program is sent: until then it has no
@@ -157,10 +157,10 @@ mod monotonic {
     }
 }
 
-/// What this process leaves for the next one in its place.
-#[derive(Serialize, Deserialize)]
-struct Left<T> {
-    wake_locks: T,
+impl From<Table> for Holds {
+    fn from(table: Table) -> Self {
+        Self(Arc::new(Mutex::new(table)))
+    }
 }
 
 impl Holds {
@@ -229,11 +229,21 @@ impl Holds {
         let mut wait = AGAIN;
         loop {
             let Some(first) = self.0.lock().unwrap().holds.get(&cookie).map(|hold| hold.first) else { return false };
+            if first.is_some_and(|until| until <= Instant::now()) {
+                return false;
+            }
             let e = match self.ask(cookie, first).await {
                 Ok(kept) => return kept,
                 Err(e) => e,
             };
-            if matches!(e, olo_protocol::ClientError::Server(_)) || first.is_some_and(|until| until <= Instant::now()) || wait > LONGEST {
+            // A refusal also ends retries in the next process. The
+            // frontend still needs its request to answer Close.
+            let refused = matches!(e, olo_protocol::ClientError::Server(_));
+            if refused && let Some(hold) = self.0.lock().unwrap().holds.get_mut(&cookie) {
+                hold.awake = None;
+                hold.first = Some(Instant::now());
+            }
+            if refused || first.is_some_and(|until| until <= Instant::now()) || wait > LONGEST {
                 tracing::warn!("portal: app_server won't keep awake: {e}");
                 return false;
             }
@@ -330,7 +340,7 @@ impl Holds {
     /// ([`carry_on`](Self::carry_on)). It waits `within` this time for
     /// cookies on their way to their programs, and ends the hold of a
     /// program whose cookie hasn't left by then.
-    pub fn hand_over(&self, within: Duration) -> Option<String> {
+    pub fn hand_over(&self, within: Duration) -> olo_sync::MutexGuard<'_, Table> {
         let replied: Vec<_> = {
             let mut table = self.0.lock().unwrap();
             table.handed_over = Some(async_channel::bounded(1));
@@ -347,24 +357,12 @@ impl Holds {
         zbus::block_on(futures_lite::future::or(all, late));
         let mut table = self.0.lock().unwrap();
         table.holds.retain(|_, hold| hold.replied.as_ref().is_none_or(|replied| replied.is_closed()));
-        serde_json::to_string(&Left { wake_locks: &*table }).map_err(|e| tracing::warn!("portal: couldn't hand over the wake locks: {e}")).ok()
+        table
     }
 
     /// The next process didn't start.
     pub fn carry_on(&self) {
         self.0.lock().unwrap().handed_over = None;
-    }
-
-    /// The holds that the process before handed over, if there was one.
-    pub fn taken_over(left: Option<String>) -> Holds {
-        let Some(left) = left else { return Holds::default() };
-        match serde_json::from_str::<Left<Table>>(&left) {
-            Ok(left) => Holds(Arc::new(Mutex::new(left.wake_locks))),
-            Err(e) => {
-                tracing::warn!("portal: couldn't take over the wake locks: {e}");
-                Holds::default()
-            }
-        }
     }
 
     /// The cookies of the holds taken over, for [`resume`](Self::resume).
@@ -417,16 +415,7 @@ async fn still_wanted(conn: &Connection, owner: &OwnedUniqueName, request: Optio
         Err(e) => tracing::warn!("portal: couldn't check who asked to keep awake: {e}"),
     }
     let Some(request) = request else { return true };
-    let answer = async { Some(conn.call_method(Some(owner), request, Some("org.freedesktop.DBus.Introspectable"), "Introspect", &()).await) };
-    let late = async {
-        async_io::Timer::after(ANSWER).await;
-        None
-    };
-    match futures_lite::future::or(answer, late).await {
-        Some(Ok(reply)) => reply.body().deserialize::<&str>().map_or(true, |objects| objects.contains("\"org.freedesktop.portal.Request\"")),
-        Some(Err(zbus::Error::MethodError(name, ..))) => name.as_str() != "org.freedesktop.DBus.Error.UnknownObject",
-        _ => true,
-    }
+    crate::session::frontend_has(conn, owner, request, "org.freedesktop.portal.Request", ANSWER).await.unwrap_or(true)
 }
 
 /// `org.freedesktop.impl.portal.Inhibit`.
@@ -621,11 +610,11 @@ pub fn watch_owners(conn: &zbus::blocking::Connection, holds: Holds, registry: R
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
-        portal,
-        session_tests::{WORKERS, on_a_private_bus},
+        Grants, portal,
+        session_tests::{WORKERS, off_the_bus, on_a_private_bus},
     };
     use std::{
         io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
@@ -724,20 +713,20 @@ mod tests {
         Builder::address(std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap().as_str()).unwrap().build().unwrap()
     }
 
-    fn serve(holds: Holds) -> Connection {
-        portal::serve(Some(&std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap()), |_| {}, holds).unwrap()
+    fn serve(grants: Grants) -> Connection {
+        portal::serve(Some(&std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap()), |_| {}, grants).unwrap()
     }
 
     /// A portal's way to the bus, which can get stuck.
-    struct Line {
-        address: String,
+    pub(crate) struct Line {
+        pub(crate) address: String,
         stop: Arc<AtomicBool>,
         stopped: mpsc::Receiver<()>,
-        go_on: mpsc::Sender<()>,
+        pub(crate) go_on: mpsc::Sender<()>,
     }
 
     impl Line {
-        fn new() -> Line {
+        pub(crate) fn new() -> Line {
             let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
             let bus = bus.strip_prefix("unix:path=").unwrap().to_owned();
             let line = format!("{bus}-line");
@@ -769,22 +758,12 @@ mod tests {
 
         /// Returns once the portal is sending a message too long for the
         /// line, which nothing it sends later can pass.
-        fn stop(&self, portal: &Connection) {
+        pub(crate) fn stop(&self, portal: &Connection) {
             self.stop.store(true, Ordering::SeqCst);
             let portal = portal.clone();
             std::thread::spawn(move || portal.emit_signal(None::<&str>, "/", "org.example.Long", "Message", &"x".repeat(1 << 25)));
             self.stopped.recv().unwrap();
         }
-    }
-
-    /// Returns once the bus has seen `who` leave.
-    fn off_the_bus(who: Connection) {
-        let watching = connect();
-        let names = zbus::blocking::fdo::DBusProxy::new(&watching).unwrap();
-        let mut changes = names.receive_name_owner_changed().unwrap();
-        let name = who.unique_name().unwrap().to_string();
-        who.close().unwrap();
-        assert!(changes.any(|change| change.args().is_ok_and(|args| args.name().as_str() == name && args.new_owner().is_none())));
     }
 
     fn send(from: &Connection, to: &str, path: &str, interface: &str, member: &str, body: &(impl serde::Serialize + DynamicType)) -> std::num::NonZeroU32 {
@@ -889,8 +868,8 @@ mod tests {
 
     fn exercise() {
         let display = Display::new();
-        let holds = Holds::default();
-        let backend = serve(holds.clone());
+        let grants = Grants::default();
+        let backend = serve(grants.clone());
         let asked = |reason: &str| display.asked(reason);
         // Returns once the portal has dealt with the departure. It takes
         // them in order, and a witness who leaves next has lost its hold.
@@ -1114,8 +1093,8 @@ mod tests {
         drop(hold);
         inhibit(&frontend, &handle(80), "Too late");
         Proxy::new(&frontend, portal::NAME, portal::PATH, "org.freedesktop.DBus.Peer").unwrap().call::<_, _, ()>("Ping", &()).unwrap();
-        let left = holds.hand_over(Duration::MAX);
-        holds.carry_on();
+        let left = grants.hand_over(Duration::MAX);
+        grants.carry_on();
         assert_eq!(ask(&owner, "Too late").join().unwrap(), 0, "a hold that was never granted has no cookie");
         drop(workers);
         let [mut hold] = display.each(["Kept"]);
@@ -1127,7 +1106,7 @@ mod tests {
         frontend.object_server().at(handle(80), AppRequest).unwrap();
         off_the_bus(backend);
         let mut calls = MessageIterator::from(&frontend);
-        let _next = serve(Holds::taken_over(left));
+        let _next = serve(Grants::taken_over(left));
         // (It asks the frontend about the request first.)
         calls.find(|call| call.as_ref().unwrap().header().member().is_some_and(|member| member == "Introspect")).unwrap().unwrap();
         drop(calls);
@@ -1156,8 +1135,8 @@ mod tests {
 
     fn restarts() {
         let display = Display::new();
-        let holds = Holds::default();
-        let first = serve(holds.clone());
+        let grants = Grants::default();
+        let first = serve(grants.clone());
         let (app, frontend) = (connect(), connect());
         let let_go = |cookie: u32| Proxy::new(&app, SAVER, "/ScreenSaver", SAVER).unwrap().call::<_, _, ()>("UnInhibit", &cookie).unwrap();
         let grant = |holds: &mut [Asked]| holds.iter_mut().for_each(Asked::grant);
@@ -1196,10 +1175,10 @@ mod tests {
         inhibit(&frontend, &handle(4), "Closed");
         let [mut closed] = display.each(["Closed"]);
         closed.grant();
-        assert!(holds.hand_over(Duration::MAX).is_some());
+        assert!(grants.hand_over(Duration::MAX).is_some());
         assert_eq!(ask(&app, "Between them").join().unwrap(), 0, "the next portal wouldn't know this hold");
         let calls = caller.let_go(ended, 4);
-        holds.carry_on();
+        grants.carry_on();
         for call in calls {
             assert_eq!(caller.answer(call).message_type(), Type::MethodReturn);
         }
@@ -1221,7 +1200,7 @@ mod tests {
         let mut late = display.asked("Unanswered");
         inhibit(&frontend, &handle(4), "In time");
         let waiting = display.asked("In time");
-        let left = holds.hand_over(Duration::MAX);
+        let left = grants.hand_over(Duration::MAX);
         late.grant();
         assert_eq!(unanswered.join().unwrap(), 0, "the next portal wouldn't know this hold");
         let calls = caller.let_go(player, 1);
@@ -1231,7 +1210,7 @@ mod tests {
         }
         off_the_bus(leaving);
         frontend.object_server().remove::<AppRequest, _>(handle(2)).unwrap();
-        let second = serve(Holds::taken_over(left));
+        let second = serve(Grants::taken_over(left));
         let [mut players, mut call, mut in_time] = display.each(["Player", "Call", "In time"]);
         players.grant();
         call.grant();
@@ -1253,7 +1232,7 @@ mod tests {
 
         step("olo-portal crashes, and an app still has its cookie");
         off_the_bus(second);
-        let third = serve(Holds::default());
+        let third = serve(Grants::default());
         let fresh = ask(&app, "Fresh");
         let [mut hold] = display.each(["Fresh"]);
         hold.grant();
@@ -1275,7 +1254,7 @@ mod tests {
                 let name = joined.find_map(|change| change.args().ok()?.new_owner().as_ref().map(|name| name.to_string())).unwrap();
                 inhibit_by(&asking, &name, &handle(5), "Early");
             });
-            portal = serve(Holds::default());
+            portal = serve(Grants::default());
             early.join().unwrap();
             // (Not granted yet, so that a second one would be asked for.)
             let [mut hold] = display.each(["Early"]);
@@ -1293,8 +1272,8 @@ mod tests {
         // Nobody could let go of the program's hold here any more.
         step("another service gets the ScreenSaver name");
         off_the_bus(portal);
-        let holds = Holds::default();
-        let portal = serve(holds.clone());
+        let grants = Grants::default();
+        let portal = serve(grants.clone());
         let program = ask(&app, "Program");
         let [mut first] = display.each(["Program"]);
         first.grant();
@@ -1305,9 +1284,9 @@ mod tests {
         let service = connect();
         let queue = zbus::fdo::RequestNameFlags::AllowReplacement.into();
         assert_eq!(service.request_name_with_flags(SAVER, queue).unwrap(), zbus::fdo::RequestNameReply::InQueue);
-        let left = holds.hand_over(Duration::MAX);
+        let left = grants.hand_over(Duration::MAX);
         off_the_bus(portal);
-        let _portal = serve(Holds::taken_over(left));
+        let _portal = serve(Grants::taken_over(left));
         let [mut request] = display.each(["Request"]);
         request.grant();
         inhibit(&frontend, &handle(6), "After it");
@@ -1318,39 +1297,78 @@ mod tests {
         drop((before, gone, waiting, first, second));
     }
 
+    #[test]
+    fn a_portal_that_only_saved_wake_locks_can_upgrade() {
+        let left = r#"{"wake_locks":{"last":42,"holds":{"42":{"owner":":1.5","request":null,"app":"Player","reason":"Film","first":null}}}}"#;
+        let grants = Grants::taken_over(Some(left.to_owned()));
+        assert_eq!(grants.holds.cookies(), [42]);
+        assert_eq!(grants.holds.cookie(), 43);
+    }
+
+    #[test]
+    #[ignore = "live: a refused wake lock through a restart on a private olo-bus"]
+    fn portal_reload_keeps_a_refused_request_for_close_only() {
+        on_a_private_bus(|| {
+            let display = Display::new();
+            let frontend = connect();
+            frontend.object_server().at(handle(1), AppRequest).unwrap();
+            let grants = Grants::default();
+            let cookie = grants.holds.cookie();
+            let request = OwnedObjectPath::try_from(handle(1)).unwrap();
+            let hold = Hold { owner: frontend.unique_name().unwrap().clone(), request: Some(request), app: String::new(), reason: "Film".into(), first: None, replied: None, awake: None };
+            assert!(grants.holds.begin(cookie, hold));
+            // Wait for get to consume the refusal before taking the snapshot.
+            let answer = std::thread::spawn(move || {
+                let mut ask = display.asked("Film");
+                writeln!(ask.0.get_mut(), "{}", serde_json::to_string(&olo_protocol::Reply::Error { message: "refused".into() }).unwrap()).unwrap();
+                let (why, mut next) = display.next();
+                next.grant();
+                why
+            });
+            assert!(!zbus::block_on(grants.holds.get(cookie)));
+            let after = Grants::taken_over(grants.hand_over(Duration::MAX));
+            assert!(after.holds.has(cookie), "the frontend still needs its Close");
+            assert!(!zbus::block_on(after.holds.get(cookie)), "a restart undid the refusal");
+            let _backend = serve(after);
+            let _cookie = ask(&frontend, "New").join().unwrap();
+            assert_eq!(answer.join().unwrap(), "New");
+            close(&frontend, &handle(1)).unwrap();
+        });
+    }
+
     fn cookies() {
         let display = Display::new();
         let mut caller = Caller::new();
-        let holds = Holds::default();
+        let grants = Grants::default();
         let line = Line::new();
-        let portal = portal::serve(Some(&line.address), |_| {}, holds.clone()).unwrap();
+        let portal = portal::serve(Some(&line.address), |_| {}, grants.clone()).unwrap();
         // Returns once `app` has its hold, with its cookie stuck.
         let grant = |from: &Connection, app: &'static str| {
             let call = send(from, SAVER, "/ScreenSaver", SAVER, "Inhibit", &(app, ""));
             let mut hold = display.asked(app);
             line.stop(&portal);
             hold.grant();
-            while holds.0.lock().unwrap().holds.values().any(|hold| hold.first.is_some()) {}
+            while grants.holds.0.lock().unwrap().holds.values().any(|hold| hold.first.is_some()) {}
             (call, hold)
         };
 
         step("a cookie leaves during the hand-over");
         let (call, mut told) = grant(&caller.bus, "Told");
         let handing_over = std::thread::spawn({
-            let holds = holds.clone();
-            move || holds.hand_over(Duration::MAX)
+            let grants = grants.clone();
+            move || grants.hand_over(Duration::MAX)
         });
-        while holds.0.lock().unwrap().handed_over.is_none() {}
+        while grants.holds.0.lock().unwrap().handed_over.is_none() {}
         line.go_on.send(()).unwrap();
         let left = handing_over.join().unwrap();
         let cookie: u32 = caller.answer(call).body().deserialize().unwrap();
-        assert_eq!(Holds::taken_over(left).cookies(), [cookie], "the next portal doesn't know a program's hold");
-        holds.carry_on();
+        assert_eq!(Grants::taken_over(left).holds.cookies(), [cookie], "the next portal doesn't know a program's hold");
+        grants.carry_on();
 
         step("olo-portal ends before a cookie has left");
         let (call, untold) = grant(&caller.bus, "Untold");
-        let left = holds.hand_over(Duration::ZERO);
-        assert_eq!(Holds::taken_over(left).cookies(), [cookie], "the next portal has a hold that its caller has no cookie for");
+        let left = grants.hand_over(Duration::ZERO);
+        assert_eq!(Grants::taken_over(left).holds.cookies(), [cookie], "the next portal has a hold that its caller has no cookie for");
         drop(line);
         assert_eq!(caller.answer(call).message_type(), Type::Error);
         untold.released();

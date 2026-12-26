@@ -22744,8 +22744,8 @@ olo-portal doesn't wait for it then.
   Then it drops the holds of callers who left meanwhile. It also asks
   xdg-desktop-portal, with `Introspect`, whether it still has each
   request, because an app can leave while no portal is there to hear of
-  it. It gets the others from app_server again, except requests that
-  weren't granted in time. Those stay only for their `Close`. If another
+  it. It gets the others from app_server again. Requests that app_server
+  refused or didn't grant in time stay only for their `Close`. If another
   service has taken `org.freedesktop.ScreenSaver` meanwhile, the programs'
   holds end, because their `UnInhibit` goes to that service now. If
   app_server isn't there, olo-portal asks again after 1 s, then after
@@ -22760,10 +22760,11 @@ olo-portal doesn't wait for it then.
   fraction of a second. What needs a dialog waits until the app is up. A
   caller who lets go while the names are gone isn't heard, and that hold
   ends when the caller leaves the bus.
-  Three tests in `inhibit.rs` cover this on a private bus:
+  Four tests in `inhibit.rs` cover this on a private bus, including
   `a_wake_lock_ends_with_its_request_and_its_caller`,
-  `a_wake_lock_outlasts_app_server_and_the_portal` and
-  `a_wake_lock_is_handed_over_if_its_caller_has_the_cookie`.
+  `a_wake_lock_outlasts_app_server_and_the_portal`,
+  `a_wake_lock_is_handed_over_if_its_caller_has_the_cookie` and
+  `portal_reload_keeps_a_refused_request_for_close_only`.
 - **The picker** (`picker.rs`): a fixed dialog over the asking
   window: who asks (from the app id; "An app" when the
   portal can't tell, as for unsandboxed apps), the screens and the
@@ -23061,9 +23062,23 @@ olo-portal doesn't wait for it then.
   connection alone (`Event::KeyGrab`; not to the focused window, not
   while locked; a plain letter or the like can't be taken, a function
   key can), which the portal passes on as Activated and Deactivated;
-  closing the connection lets them go. When app_server restarts (an
-  upgrade) the portal takes them again from the next one; closing the
-  session (or binding again) lets them go first.
+  closing the connection lets them go.
+  When olo-portal restarts, it hands over the shortcut sessions along
+  with its wake locks. Each session keeps its path, the frontend's
+  unique name on that bus, the app ID and the bindings. The next
+  process checks the bus ID, watches for owners leaving and exports
+  the sessions before it takes the backend name. It checks that the
+  frontend still has each session before listing or binding its keys.
+  Only that frontend can do either. It can close the session even
+  during the check. If only app_server restarts, the listener takes
+  the keys again itself. When the connection ends, the listener sends
+  Deactivated for each key still down before taking the keys again.
+  Before exec the portal waits up to one second in total for wake-lock
+  replies and key releases. If the bus stalls, exec can go ahead with a
+  release still pending. If exec fails, the old listener must finish
+  before another binding or session can use that path. A rebind or
+  Close also cancels any pending grab or question. The private bus test
+  `portal_reload_keeps_shortcuts_for_live_sessions` covers both restarts.
 - **Running in the background** (`background.rs`): the Background
   portal's backend. xdg-desktop-portal asks the person first (through
   Access, Olo's permission dialog), then here to write or remove the

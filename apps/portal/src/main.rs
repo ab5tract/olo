@@ -58,6 +58,59 @@ mod wallpaper;
 
 const APP_ID: &str = "olo.portal";
 
+/// The kit gives the next portal one state, before it connects to
+/// app_server. Earlier versions left only the wake locks.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Left<W, S> {
+    wake_locks: W,
+    #[serde(default)]
+    shortcuts: S,
+}
+
+#[derive(Clone, Default)]
+struct Grants {
+    holds: inhibit::Holds,
+    shortcuts: shortcuts::Sessions,
+}
+
+impl Grants {
+    fn hand_over(&self, within: std::time::Duration) -> Option<String> {
+        let started = std::time::Instant::now();
+        let holds = self.holds.hand_over(within);
+        let (shortcuts, sending) = self.shortcuts.hand_over();
+        let state = serde_json::to_string(&Left { wake_locks: &*holds, shortcuts: &*shortcuts });
+        drop((holds, shortcuts));
+        // Give the last key releases what remains of the cookie budget.
+        // A stalled write to the bus mustn't stop the upgrade.
+        let left = within.saturating_sub(started.elapsed());
+        if let Some(done) = sending
+            && !left.is_zero()
+            && !done.is_closed()
+        {
+            let sent = async { _ = done.recv().await };
+            let late = async { _ = async_io::Timer::after(left).await };
+            zbus::block_on(futures_lite::future::or(sent, late));
+        }
+        state.map_err(|e| tracing::warn!("portal: couldn't hand over the grants: {e}")).ok()
+    }
+
+    fn carry_on(&self) {
+        self.holds.carry_on();
+        self.shortcuts.carry_on();
+    }
+
+    fn taken_over(left: Option<String>) -> Self {
+        let Some(left) = left else { return Self::default() };
+        match serde_json::from_str::<Left<inhibit::Table, shortcuts::Table>>(&left) {
+            Ok(left) => Self { holds: left.wake_locks.into(), shortcuts: left.shortcuts.into() },
+            Err(e) => {
+                tracing::warn!("portal: couldn't take over the grants: {e}");
+                Self::default()
+            }
+        }
+    }
+}
+
 /// A screen that can be shared, as app_server describes it.
 pub struct ScreenInfo {
     pub output: String,
@@ -434,13 +487,13 @@ fn main() -> std::process::ExitCode {
     // for seconds while it restarts, and callers can't let go of anything
     // meanwhile.
     olo_kit::before_connecting(move || {
-        let holds = inhibit::Holds::taken_over(olo_kit::restored_state());
-        let (left, stayed) = (holds.clone(), holds.clone());
+        let grants = Grants::taken_over(olo_kit::restored_state());
+        let (left, stayed) = (grants.clone(), grants.clone());
         olo_kit::on_upgrade(move |_| left.hand_over(inhibit::COOKIES_OUT));
         olo_kit::on_upgrade_failed(move || stayed.carry_on());
         std::thread::Builder::new()
             .name("portal-bus".into())
-            .spawn(move || match portal::serve(address.as_deref(), move |m| to_ui.lock().unwrap().send(m), holds) {
+            .spawn(move || match portal::serve(address.as_deref(), move |m| to_ui.lock().unwrap().send(m), grants) {
                 // Serve until the app exits.
                 Ok(conn) => {
                     *slot.lock().unwrap() = Some(conn);
