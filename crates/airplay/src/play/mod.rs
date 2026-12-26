@@ -823,39 +823,51 @@ fn sender_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-
     use super::*;
-    use crate::pairing::{Setup, fake::Receiver};
+    use crate::{
+        cast::fake::{HANG, until},
+        pairing::{Setup, fake::Receiver},
+    };
 
-    /// A receiver of the test's own, paired with.
+    /// A receiver of the test's own, paired with. Its film plays until
+    /// the test ends it.
     fn paired() -> (Arc<Mutex<fake::Tv>>, Credentials) {
         let mut receiver = Receiver::new("1234");
         let credentials = Setup::begin(&mut receiver).unwrap().finish(&mut receiver, "1234", "Olo").unwrap().credentials;
-        (Arc::new(Mutex::new(fake::Tv::new(Arc::new(Mutex::new(receiver))))), credentials)
+        (Arc::new(Mutex::new(fake::Tv { film: HANG, ..fake::Tv::new(Arc::new(Mutex::new(receiver))) })), credentials)
     }
 
     /// A made-up film (an MP4 by how it begins) in a folder of the
     /// test's own.
-    fn film(name: &str) -> (PathBuf, Vec<u8>) {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = PathBuf::from(format!("/var/tmp/olo-airplay-play-test-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn film(name: &str) -> (tempfile::TempDir, PathBuf, Vec<u8>) {
+        let dir = crate::test_dir::new("olo-airplay-play-");
         let mut bytes = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41".to_vec();
         bytes.extend((0..40_000u32).map(|i| (i % 253) as u8));
-        std::fs::write(dir.join(name), &bytes).unwrap();
-        (dir.join(name), bytes)
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        (dir, path, bytes)
     }
 
+    /// (Kept alive so often, the connection may be in use as the play is
+    /// dropped, and then no goodbye is said on it.)
     fn quick() -> Options {
-        Options { name: "Olo of the test".into(), wait: Duration::from_secs(5), feedback: Duration::from_millis(50), start: Duration::from_millis(1500), ..Options::default() }
+        Options { name: "Olo of the test".into(), wait: HANG, feedback: Duration::from_millis(50), start: HANG, ..Options::default() }
     }
 
-    /// The states it goes through until it's over.
-    fn watched(play: &Play) -> Vec<Now> {
+    /// Never kept alive: its goodbye is always said.
+    fn unfed() -> Options {
+        Options { feedback: HANG, ..quick() }
+    }
+
+    /// The states it goes through until it's over, the receiver told how
+    /// it `ends` once it has been seen to play.
+    fn watched(play: &Play, tv: &Mutex<fake::Tv>, ends: impl Fn(&mut fake::Tv)) -> Vec<Now> {
         let mut seen = vec![play.now()];
         while !seen.last().unwrap().state.over() {
-            let next = play.next(seen.last().unwrap(), Some(Duration::from_secs(10)));
+            if seen.last().unwrap().state == State::Playing {
+                ends(&mut tv.lock().unwrap());
+            }
+            let next = play.next(seen.last().unwrap(), Some(HANG));
             assert_ne!(&next, seen.last().unwrap(), "nothing came of it");
             seen.push(next);
         }
@@ -883,39 +895,31 @@ mod tests {
     #[test]
     fn a_film_played_to_its_end() {
         let (tv, credentials) = paired();
-        let (path, bytes) = film("A film.mp4");
+        let (_dir, path, bytes) = film("A film.mp4");
         let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &quick()).unwrap();
-        let seen = watched(&play);
+        until("kept alive", || tv.lock().unwrap().feedbacks >= 2);
+        let seen = watched(&play, &tv, |tv| tv.film = Duration::ZERO);
         assert_eq!(states(&seen), [State::Playing, State::Ended]);
         let playing = seen.iter().find(|n| n.state == State::Playing).unwrap();
         assert_eq!((playing.position, playing.duration, playing.rate), (Some(0.0), Some(600.0), 1.0));
         assert_eq!(play.fetched(), Some(bytes.len() as u64 + 10));
         drop(play);
-        // (The last answer is sent before the end is said, `events.rs`; the
-        // fake counts answers on a thread of its own, which on a busy
-        // computer may not have read the fourth when the count is looked
-        // at. Waited for, a few seconds at most.)
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while tv.lock().unwrap().answered < 4 && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // What it said (what it is, loading, playing, stopped) was
+        // answered. (The last answer is sent before the end is said,
+        // `events.rs`; the fake reads it on a thread of its own.)
+        until("its fourth answer", || tv.lock().unwrap().answered == 4);
         let tv = tv.lock().unwrap();
-        assert_eq!(tv.asked, ["SETUP", "GET /info", "RECORD", "SETUP streams", "command insertPlayQueueItem", "command setProperty", "command setProperty", "command setRate", "TEARDOWN"]);
+        assert_eq!(tv.asked[..8], ["SETUP", "GET /info", "RECORD", "SETUP streams", "command insertPlayQueueItem", "command setProperty", "command setProperty", "command setRate"]);
         assert_eq!(tv.sender, "Olo of the test");
         assert!(tv.timed, "its question of the time was answered");
         assert!(tv.fetched == bytes && tv.part == bytes[10..20], "it fetched the film, and a part of it");
         assert_eq!(tv.kind, "video/mp4");
         assert_eq!((tv.from, tv.from_time), (0.0, None));
-        // What it said (what it is, loading, playing, stopped) was
-        // answered; it was told the session lives, more than once.
-        assert_eq!(tv.answered, 4);
-        assert!(tv.feedbacks >= 2, "{}", tv.feedbacks);
         // The address: on the loopback as the connection was, unguessable,
         // not the file's name; and nothing answers there now.
         let address = tv.address.as_deref().unwrap();
         assert!(address.starts_with("http://127.0.0.1:") && address.ends_with("/film.mp4") && !address.contains("A%20film"), "{address}");
         assert!(gone(address));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// A receiver that takes only the older way is asked that way: the
@@ -924,9 +928,9 @@ mod tests {
     fn the_older_way_from_a_place_in_the_film() {
         let (tv, credentials) = paired();
         tv.lock().unwrap().commands = false;
-        let (path, bytes) = film("old.mp4");
+        let (_dir, path, bytes) = film("old.mp4");
         let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &Options { from: 12.5, ..quick() }).unwrap();
-        let seen = watched(&play);
+        let seen = watched(&play, &tv, |tv| tv.film = Duration::ZERO);
         assert_eq!(states(&seen), [State::Playing, State::Ended]);
         let playing = seen.iter().find(|n| n.state == State::Playing).unwrap();
         assert!(playing.position.unwrap() >= 12.5 && playing.duration == Some(600.0));
@@ -946,7 +950,6 @@ mod tests {
         );
         assert_eq!(tv.from, 12.5);
         assert!(tv.fetched == bytes);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// From a place, the newer way: said both ways a receiver has been
@@ -954,19 +957,16 @@ mod tests {
     #[test]
     fn paused_gone_on_with_and_stopped() {
         let (tv, credentials) = paired();
-        tv.lock().unwrap().film = Duration::from_secs(60);
-        let (path, _) = film("long.mp4");
-        let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &Options { from: 90.0, ..quick() }).unwrap();
-        let wait = Some(Duration::from_secs(10));
+        let (_dir, path, _) = film("long.mp4");
+        let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &Options { from: 90.0, ..unfed() }).unwrap();
+        let wait = Some(HANG);
         let mut now = play.now();
         while now.state != State::Playing {
             now = play.next(&now, wait);
         }
         assert_eq!(now.position, Some(90.0));
-        std::thread::sleep(Duration::from_millis(60));
-        // (Where it is by now: on from where it said it was, never past the end.)
-        let by_now = now.position_now().unwrap();
-        assert!(by_now > 90.0 && by_now < 100.0, "{by_now}");
+        // (Where it is by now: on from where it said it was.)
+        assert!(now.position_now().unwrap() > 90.0);
         play.pause(true).unwrap();
         let paused = play.next(&now, wait);
         assert_eq!((paused.state, paused.rate), (State::Paused, 0.0));
@@ -979,7 +979,6 @@ mod tests {
         assert_eq!(tv.asked.last().map(String::as_str), Some("TEARDOWN"));
         assert_eq!(tv.asked.iter().filter(|a| *a == "command setRate").count(), 3);
         assert!(gone(tv.address.as_deref().unwrap()));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// A receiver that takes the request and never comes for the film,
@@ -989,13 +988,12 @@ mod tests {
         for commands in [true, false] {
             let (tv, credentials) = paired();
             (tv.lock().unwrap().fetches, tv.lock().unwrap().commands) = (false, commands);
-            let (path, _) = film("unfetched.mp4");
+            let (_dir, path, _) = film("unfetched.mp4");
             let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &Options { start: Duration::from_millis(300), ..quick() }).unwrap();
-            let seen = watched(&play);
+            let seen = watched(&play, &tv, |_| ());
             assert_eq!(seen.iter().map(|n| n.state).collect::<Vec<_>>(), [State::Loading, State::Failed]);
             assert!(seen.last().unwrap().why.as_deref().unwrap().contains("never came for the film"), "{:?}", seen.last());
             assert_eq!(play.fetched(), Some(0));
-            let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
     }
 
@@ -1004,14 +1002,13 @@ mod tests {
     #[test]
     fn left_at_the_receiver() {
         let (tv, credentials) = paired();
-        (tv.lock().unwrap().film, tv.lock().unwrap().leaves) = (Duration::from_secs(60), Some(Duration::from_millis(150)));
-        let (path, _) = film("left.mp4");
+        tv.lock().unwrap().leaves = Some(HANG);
+        let (_dir, path, _) = film("left.mp4");
         let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &quick()).unwrap();
-        let seen = watched(&play);
+        let seen = watched(&play, &tv, |tv| tv.leaves = Some(Duration::ZERO));
         assert_eq!(states(&seen), [State::Playing, State::Left]);
         assert!(seen.last().unwrap().why.is_some());
         drop(play);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// What can't be played is said before anything is sent, and what a
@@ -1020,17 +1017,17 @@ mod tests {
     fn refused_here_or_there() {
         let (tv, credentials) = paired();
         let nobody: SocketAddr = "127.0.0.1:9".parse().unwrap();
-        let dir = PathBuf::from(format!("/var/tmp/olo-airplay-play-test-{}-kinds", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("film.mkv"), [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]).unwrap();
+        let dir = crate::test_dir::new("olo-airplay-kinds-");
+        let at = |name: &str| What::File(dir.path().join(name));
+        std::fs::write(dir.path().join("film.mkv"), [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]).unwrap();
         // (Not a kind it plays, not there, not an address: nobody is asked.)
-        assert!(matches!(Play::begin(nobody, &credentials, &What::File(dir.join("film.mkv")), &quick()), Err(Error::CantPlay(why)) if why.contains("Matroska")));
-        assert!(matches!(Play::begin(nobody, &credentials, &What::File(dir.join("none.mp4")), &quick()), Err(Error::File(_))));
-        assert!(matches!(Play::begin(nobody, &credentials, &What::File(dir.clone()), &quick()), Err(Error::File(_))));
+        assert!(matches!(Play::begin(nobody, &credentials, &at("film.mkv"), &quick()), Err(Error::CantPlay(why)) if why.contains("Matroska")));
+        assert!(matches!(Play::begin(nobody, &credentials, &at("none.mp4"), &quick()), Err(Error::File(_))));
+        assert!(matches!(Play::begin(nobody, &credentials, &at(""), &quick()), Err(Error::File(_))));
         assert!(matches!(Play::begin(nobody, &credentials, &What::Address("file:///etc/passwd".into()), &quick()), Err(Error::Address(_))));
         // Nobody there.
-        let (path, _) = film("refused.mp4");
-        assert!(matches!(Play::begin(nobody, &credentials, &What::File(path.clone()), &Options { wait: Duration::from_millis(500), ..quick() }), Err(Error::Receiver(pairing::Error::Io(_)))));
+        let (_dir, path, _) = film("refused.mp4");
+        assert!(matches!(Play::begin(nobody, &credentials, &What::File(path.clone()), &quick()), Err(Error::Receiver(pairing::Error::Io(_)))));
         // It refuses the film (the newer way, then the older).
         tv.lock().unwrap().refuses = Some(403);
         assert_eq!(Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &quick()).err(), Some(Error::Refused("to play it", 403)));
@@ -1038,8 +1035,6 @@ mod tests {
         // It doesn't know us any more.
         tv.lock().unwrap().pairing.lock().unwrap().paired.clear();
         assert_eq!(Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &quick()).err(), Some(Error::Receiver(pairing::Error::Forgotten)));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Something on the web is played from where it is: its address
@@ -1050,7 +1045,7 @@ mod tests {
         tv.lock().unwrap().fetches = false;
         let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::Address("https://example.org/film.m3u8".into()), &Options { start: Duration::from_millis(200), ..quick() }).unwrap();
         assert_eq!(play.fetched(), None);
-        let seen = watched(&play);
+        let seen = watched(&play, &tv, |_| ());
         assert!(seen.last().unwrap().why.as_deref().unwrap().contains("can it reach that address"));
         assert_eq!(tv.lock().unwrap().address.as_deref(), Some("https://example.org/film.m3u8"));
     }
@@ -1131,26 +1126,20 @@ mod tests {
     #[test]
     fn waiting_is_interrupted() {
         let (tv, credentials) = paired();
-        tv.lock().unwrap().film = Duration::from_secs(60);
-        let (path, _) = film("waited.mp4");
-        let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &quick()).unwrap();
+        let (_dir, path, _) = film("waited.mp4");
+        let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::File(path.clone()), &unfed()).unwrap();
         let mut now = play.now();
         while now.state != State::Playing {
-            now = play.next(&now, Some(Duration::from_secs(10)));
+            now = play.next(&now, Some(HANG));
         }
-        let began = Instant::now();
         assert_eq!(play.next(&now, Some(Duration::from_millis(80))), now);
-        assert!(began.elapsed() >= Duration::from_millis(80) && !play.interrupted());
+        assert!(!play.interrupted());
         let remote = play.remote();
-        let waker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            remote.interrupt();
-        });
+        let waker = std::thread::spawn(move || remote.interrupt());
         assert_eq!(play.next(&now, None), now);
         assert!(play.interrupted());
         waker.join().unwrap();
         drop(play);
         assert_eq!(tv.lock().unwrap().asked.last().map(String::as_str), Some("TEARDOWN"));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

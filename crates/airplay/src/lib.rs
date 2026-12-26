@@ -27,6 +27,9 @@ pub mod mirror;
 pub mod pairing;
 pub mod play;
 mod receiver;
+#[cfg(test)]
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
 
 pub use browse::{Service, Via, browse};
 pub use olo_protocol::airplay::Speaks;

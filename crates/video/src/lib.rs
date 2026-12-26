@@ -1278,8 +1278,8 @@ mod tests {
         assert_eq!(nal_units(&s), vec![&[0x67, 1, 2][..], &[0x68, 3], &[0x65, 9, 9]]);
     }
 
-    /// A few pictures encoded and written, held for their durations: the
-    /// file's boxes where they should be, its samples and times as given.
+    /// The finest quality that keeps to a rate, for a receiver that takes
+    /// no more bits a second.
     #[test]
     fn the_finest_quality_within_a_rate() {
         // What a Chromecast takes (10 Mbit/s), at the sizes it's shown.

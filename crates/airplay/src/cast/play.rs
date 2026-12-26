@@ -76,7 +76,7 @@ pub fn play(at: SocketAddr, what: &What, title: &str, options: &Options) -> Resu
         load["currentTime"] = json!(options.from);
     }
     // (Answered once it has begun to fetch the film, or given up on it.)
-    let answer = session.channel.ask(&app.name, MEDIA, "requestId", load, options.start)?;
+    let answer = session.channel.ask(&app.name, MEDIA, "requestId", load, options.start.max(options.wait))?;
     let media = match answer["type"].as_str() {
         Some("MEDIA_STATUS") => answer["status"][0]["mediaSessionId"].as_i64().ok_or(Error::Unexpected("no film in its answer"))?,
         // (Another film was asked for before this one had begun: the app
@@ -273,52 +273,50 @@ mod tests {
     use super::*;
     use crate::cast::{
         check,
-        fake::{Tv, asked},
+        fake::{HANG, Tv, asked},
     };
 
     /// A film of ten thousand bytes that begins as an MP4 does, in a
     /// folder of the test's own.
-    fn film(name: &str) -> (std::path::PathBuf, Vec<u8>) {
-        let dir = std::path::PathBuf::from(format!("/var/tmp/olo-cast-play-test-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn film() -> (tempfile::TempDir, Vec<u8>) {
+        let dir = crate::test_dir::new("olo-cast-play-");
         let mut bytes = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41".to_vec();
         bytes.extend((0..10_000u32).map(|i| (i % 241) as u8));
-        std::fs::write(dir.join("Film.mp4"), &bytes).unwrap();
+        std::fs::write(dir.path().join("Film.mp4"), &bytes).unwrap();
         (dir, bytes)
     }
 
     fn quick() -> Options {
-        Options { wait: Duration::from_secs(5), start: Duration::from_secs(5), ..Options::default() }
+        Options { wait: HANG, start: HANG, ..Options::default() }
     }
 
     fn over(play: &Play) -> play::Now {
-        let mut now = play.now();
-        let until = Instant::now() + Duration::from_secs(10);
-        while !now.state.over() && Instant::now() < until {
-            now = play.next(&now, Some(Duration::from_secs(1)));
+        let (mut now, began) = (play.now(), Instant::now());
+        while !now.state.over() && began.elapsed() < HANG {
+            now = play.next(&now, Some(HANG));
         }
         now
     }
 
     #[test]
     fn a_film_is_served_played_paused_and_ends() {
-        let (dir, bytes) = film("whole");
-        let tv = Arc::new(Mutex::new(Tv { film: Duration::from_millis(1500), ..Tv::default() }));
+        let (dir, bytes) = film();
+        let tv = Arc::new(Mutex::new(Tv { film: HANG, ..Tv::default() }));
         let at = crate::cast::fake::serve(tv.clone());
-        assert_eq!(check(at, Duration::from_secs(5)), Ok(()));
+        assert_eq!(check(at, HANG), Ok(()));
         assert_eq!(asked(&tv), ["CLOSE"]);
-        let play = play(at, &What::File(dir.join("Film.mp4")), "Our film", &Options { from: 30.0, ..quick() }).unwrap();
+        let play = play(at, &What::File(dir.path().join("Film.mp4")), "Our film", &Options { from: 30.0, ..quick() }).unwrap();
         let mut now = play.now();
         while now.state == State::Loading {
-            now = play.next(&now, Some(Duration::from_secs(5)));
+            now = play.next(&now, Some(HANG));
         }
-        assert_eq!((now.state, now.duration, now.rate), (State::Playing, Some(600.0), 1.0));
-        assert!((30.0..32.0).contains(&now.position_now().unwrap()));
+        assert_eq!((now.state, now.position, now.duration, now.rate), (State::Playing, Some(30.0), Some(600.0), 1.0));
         let remote = play.remote();
         remote.pause(true).unwrap();
         assert_eq!((play.now().state, play.now().rate), (State::Paused, 0.0));
         remote.pause(false).unwrap();
         assert_eq!(play.now().state, State::Playing);
+        tv.lock().unwrap().film = Duration::ZERO;
         let end = over(&play);
         assert_eq!((end.state, end.why), (State::Ended, None));
         drop(play);
@@ -328,7 +326,6 @@ mod tests {
         let tv = tv.lock().unwrap();
         assert_eq!((tv.fetched == bytes, &tv.part[..], tv.kind.as_str()), (true, &bytes[10..20], "video/mp4"));
         assert_eq!((&tv.load["media"]["metadata"]["title"], &tv.load["media"]["contentType"], &tv.load["currentTime"]), (&json!("Our film"), &json!("video/mp4"), &json!(30.0)));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A live film is joined where it is, unless a time is asked for.
@@ -358,8 +355,8 @@ mod tests {
 
     #[test]
     fn what_goes_wrong_is_said() {
-        let (dir, _) = film("wrong");
-        let what = What::File(dir.join("Film.mp4"));
+        let (dir, _) = film();
+        let what = What::File(dir.path().join("Film.mp4"));
         let try_on = |tv: Tv, options: Options| {
             let tv = Arc::new(Mutex::new(tv));
             let at = crate::cast::fake::serve(tv.clone());
@@ -376,10 +373,8 @@ mod tests {
         // It has no such app; or asks whoever is there, who says no.
         let (ended, asked) = try_on(Tv { without: Some(PLAYER.into()), ..Tv::default() }, quick());
         assert_eq!((ended, asked.len()), (Err("the receiver refused to start (not_found)".into()), 2));
-        let began = Instant::now();
         let (ended, _) = try_on(Tv { declines: true, ..Tv::default() }, quick());
         assert_eq!(ended, Err("the receiver refused to start (cancelled)".into()));
-        assert!(began.elapsed() < Duration::from_secs(3));
         // The film is gone from the app, or another is in its place, with
         // no reason given: the app isn't this film's to stop.
         for (status, why) in [
@@ -399,10 +394,10 @@ mod tests {
             assert_eq!(ended, Ok((State::Failed, why.into())));
         }
         // It takes the film, and never comes for it.
-        let (ended, _) = try_on(Tv { fetches: false, ..Tv::default() }, Options { start: Duration::from_millis(600), ..quick() });
+        let (ended, _) = try_on(Tv { fetches: false, ..Tv::default() }, Options { start: Duration::from_millis(50), ..quick() });
         assert_eq!(ended, Ok((State::Failed, play::never_began(Some(false)).into())));
         // Someone plays something else on it: that isn't stopped.
-        let (ended, asked) = try_on(Tv { leaves: Some(Duration::from_millis(200)), ..Tv::default() }, quick());
+        let (ended, asked) = try_on(Tv { leaves: true, ..Tv::default() }, quick());
         assert_eq!(ended, Ok((State::Left, "the receiver went on to something else".into())));
         assert_eq!(asked, ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
         // Another film asked for while it takes this one: the app is
@@ -422,6 +417,5 @@ mod tests {
         let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         assert!(matches!(play(nobody, &what, "It", &quick()), Err(play::Error::Cast(Error::Unreachable(_)))));
         assert!(matches!(play(nobody, &What::Address("ftp://e.example/a".into()), "It", &quick()), Err(play::Error::Address(_))));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -27,6 +27,19 @@ use super::{
 };
 use crate::pairing::hap::random;
 
+/// What ends a test that's broken, and nothing else: none is judged by
+/// how long it takes.
+pub const HANG: Duration = Duration::from_secs(75);
+
+/// Wait until it `is` so.
+pub fn until(what: &str, mut is: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !is() {
+        assert!(began.elapsed() < HANG, "never: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[derive(Default)]
 pub struct Now {
     /// The app it runs: which, its session, its name.
@@ -54,8 +67,8 @@ pub struct Tv {
     /// What it says is in its player at the film's end, in place of the
     /// film played through.
     pub ends: Option<Value>,
-    /// Another sender takes it over after this long.
-    pub leaves: Option<Duration>,
+    /// Another sender takes it over once the film plays.
+    pub leaves: bool,
     /// It has no such app (a speaker, asked to show a screen).
     pub without: Option<String>,
     /// What it was asked, in order.
@@ -88,7 +101,7 @@ impl Default for Tv {
             busy: false,
             declines: false,
             ends: None,
-            leaves: None,
+            leaves: false,
             without: None,
             asked: Vec::new(),
             load: Value::Null,
@@ -130,8 +143,8 @@ impl Tv {
 /// the sender is done, its last words may not have come yet. The list
 /// starts again from there.
 pub fn asked(tv: &Mutex<Tv>) -> Vec<String> {
-    let until = Instant::now() + Duration::from_secs(5);
-    while tv.lock().unwrap().asked.last().is_none_or(|a| a != "CLOSE") && Instant::now() < until {
+    let began = Instant::now();
+    while tv.lock().unwrap().asked.last().is_none_or(|a| a != "CLOSE") && began.elapsed() < HANG {
         std::thread::sleep(Duration::from_millis(2));
     }
     std::mem::take(&mut tv.lock().unwrap().asked)
@@ -308,10 +321,10 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                 }
                 (MEDIA, "LOAD") => {
                     ask("LOAD".into());
-                    let (fetches, refuses, plays, leaves) = {
+                    let (fetches, refuses, leaves) = {
                         let mut tv = tv.lock().unwrap();
                         tv.load = said.clone();
-                        (tv.fetches, tv.refuses, tv.film, tv.leaves)
+                        (tv.fetches, tv.refuses, tv.leaves)
                     };
                     if tv.lock().unwrap().cancels {
                         answer(&m.to, json!({ "type": "LOAD_CANCELLED" }));
@@ -341,11 +354,14 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                     let from = said["currentTime"].as_f64().unwrap_or(-1.0);
                     says.say(&m.to, MEDIA, &film("BUFFERING", json!({ "currentTime": from })));
                     says.say(&m.to, MEDIA, &film("PLAYING", json!({ "currentTime": from, "media": { "duration": 600.0 } })));
-                    began = Some(Instant::now());
+                    let now = Instant::now();
+                    began = Some(now);
                     let (says, tv, name) = (says.clone(), tv.clone(), m.to.clone());
                     std::thread::spawn(move || {
-                        std::thread::sleep(leaves.unwrap_or(plays));
-                        if leaves.is_some() {
+                        while !leaves && now.elapsed() < tv.lock().unwrap().film {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        if leaves {
                             let mut tv = tv.lock().unwrap();
                             tv.now.app = Some(("YouTube".into(), "another".into(), "another".into()));
                             tv.tell_everyone();

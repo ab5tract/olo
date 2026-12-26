@@ -186,7 +186,8 @@ pub fn key_of(speaks: Speaks, device_id: &str, name: &str) -> String {
 }
 
 /// A receiver paired with (a Chromecast, which has no pairing: added),
-/// as a menu names it (its keys stay in the file, unread here).
+/// as a menu names it. Its keys aren't kept here: they're only looked at
+/// to tell which it speaks, where the file doesn't say.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(from = "Written")]
 pub struct Paired {

@@ -32,7 +32,7 @@ const REPORTS: Duration = Duration::from_millis(500);
 const FIRST_REPORTS: Duration = Duration::from_millis(50);
 /// Nothing from the receiver for this long, or nothing more of a stream
 /// taken: it's gone.
-const GONE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 });
+pub(crate) const GONE: Duration = Duration::from_secs(15);
 /// What it says is late, not newer by a clock set back, up to this far
 /// behind the last (32.32 bits of seconds).
 const LATE: u64 = 10 << 32;
@@ -253,6 +253,13 @@ impl Lane {
         (!self.known && self.due.is_empty() && !self.out.is_empty()).then(|| self.last + (delay / 20).max(rtt * 2))
     }
 
+    /// When its clock is to be told: at once the first time, and then
+    /// again and again, sooner till the receiver has said it knows it.
+    fn tells(&self, now: Instant) -> Option<Instant> {
+        let every = if self.told { REPORTS } else { FIRST_REPORTS };
+        self.clock.map(|_| self.reported.map_or(now, |r| r + every))
+    }
+
     /// The next packet due, written into `out`; false if there is none.
     fn packet(&mut self, now: Instant, out: &mut Vec<u8>) -> bool {
         while let Some((id, n)) = self.due.pop_first() {
@@ -345,6 +352,26 @@ impl State {
         self.sound.iter_mut().chain([&mut self.picture])
     }
 
+    /// Why it's over by `now`, if it is, for a receiver given `gone` to
+    /// answer in. Its answers may go on while it takes no more of a
+    /// stream. Without pictures there's nothing to show; sound that isn't
+    /// taken is let go, and tried once more from here.
+    fn over(&mut self, now: Instant, gone: Duration) -> Option<&'static str> {
+        if now.saturating_duration_since(self.heard) > gone {
+            return Some("the receiver stopped answering");
+        }
+        let stuck = |l: &Lane| !l.out.is_empty() && now.saturating_duration_since(l.moved) > gone;
+        if stuck(&self.picture) {
+            return Some("the receiver stopped taking the picture");
+        }
+        if let Some(sound) = self.sound.as_mut().filter(|s| stuck(s))
+            && !sound.let_go()
+        {
+            self.sound = None;
+        }
+        None
+    }
+
     fn room(&self, which: Which, at: Instant) -> bool {
         let (lane, most) = match (which, &self.sound) {
             (Which::Sound, Some(sound)) => (sound, self.delay.max(FLOOR)),
@@ -381,8 +408,8 @@ pub(crate) struct Stream {
 impl Stream {
     /// To the receiver's port `to`: a picture, of `bits` a second at
     /// most, and sound if there is any, each shown `delay` after it was
-    /// captured.
-    pub fn open(to: SocketAddr, picture: Offered, bits: u32, sound: Option<Offered>, delay: Duration, news: News) -> std::io::Result<Stream> {
+    /// captured. A receiver silent for `gone` is taken to have gone.
+    pub fn open(to: SocketAddr, picture: Offered, bits: u32, sound: Option<Offered>, delay: Duration, gone: Duration, news: News) -> std::io::Result<Stream> {
         let any: SocketAddr = if to.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
         let socket = UdpSocket::bind(any)?;
         // (Only its packets come in then.)
@@ -400,7 +427,7 @@ impl Stream {
         let shared = Arc::new(Shared { state: Mutex::new(state), wake, began: (Instant::now(), since), news });
         let thread = {
             let shared = shared.clone();
-            std::thread::Builder::new().name("cast-send".into()).spawn(move || run(&shared, &socket))?
+            std::thread::Builder::new().name("cast-send".into()).spawn(move || run(&shared, &socket, gone))?
         };
         Ok(Stream { shared, thread: Some(thread) })
     }
@@ -515,7 +542,7 @@ fn hear(shared: &Shared, mut recv: impl FnMut(&mut [u8]) -> std::io::Result<usiz
 }
 
 /// The sending thread's work, until stopped or the receiver is gone.
-fn run(shared: &Shared, socket: &UdpSocket) {
+fn run(shared: &Shared, socket: &UdpSocket, gone: Duration) {
     let mut burst = Instant::now();
     let mut packet = Vec::new();
     loop {
@@ -526,24 +553,11 @@ fn run(shared: &Shared, socket: &UdpSocket) {
             if state.stop {
                 return;
             }
-            if now.duration_since(state.heard) > GONE {
+            if let Some(why) = state.over(now, gone) {
                 drop(state);
-                return (shared.news)(Some("the receiver stopped answering"));
+                return (shared.news)(Some(why));
             }
-            // Its answers may go on while it takes no more of a stream.
-            // Without pictures there's nothing to show; sound that isn't
-            // taken is let go, and tried once more from here.
-            let stuck = |l: &Lane| !l.out.is_empty() && now.duration_since(l.moved) > GONE;
-            if stuck(&state.picture) {
-                drop(state);
-                return (shared.news)(Some("the receiver stopped taking the picture"));
-            }
-            if let Some(sound) = state.sound.as_mut().filter(|s| stuck(s))
-                && !sound.let_go()
-            {
-                state.sound = None;
-            }
-            let mut next = state.heard + GONE + Duration::from_millis(1);
+            let mut next = state.heard + gone + Duration::from_millis(1);
             if state.spent.over {
                 match state.spent.wait(now) {
                     Duration::ZERO => (state.spent.over, news) = (false, true),
@@ -554,19 +568,16 @@ fn run(shared: &Shared, socket: &UdpSocket) {
             let (delay, rtt) = (state.delay, state.rtt);
             for lane in state.lanes() {
                 if !lane.out.is_empty() {
-                    next = next.min(lane.moved + GONE + Duration::from_millis(1));
+                    next = next.min(lane.moved + gone + Duration::from_millis(1));
                 }
                 // Its clock, before its first packet and then now and again.
-                let every = if lane.told { REPORTS } else { FIRST_REPORTS };
-                if let Some((at, time)) = lane.clock {
-                    if lane.reported.is_none_or(|r| now.duration_since(r) >= every) {
-                        let ticks = |d: Duration| (d.as_nanos() * u128::from(lane.offered.rate) / 1_000_000_000) as u32;
-                        let time = if now >= at { time.wrapping_add(ticks(now - at)) } else { time.wrapping_sub(ticks(at - now)) };
-                        let _ = socket.send(&rtcp::report(lane.offered.source, shared.ntp(now), time, lane.packets, lane.bytes));
-                        lane.reported = Some(now);
-                    }
-                    next = next.min(lane.reported.unwrap_or(now) + every);
+                if let Some((at, time)) = lane.clock.filter(|_| lane.tells(now).is_some_and(|when| when <= now)) {
+                    let ticks = |d: Duration| (d.as_nanos() * u128::from(lane.offered.rate) / 1_000_000_000) as u32;
+                    let time = if now >= at { time.wrapping_add(ticks(now - at)) } else { time.wrapping_sub(ticks(at - now)) };
+                    let _ = socket.send(&rtcp::report(lane.offered.source, shared.ntp(now), time, lane.packets, lane.bytes));
+                    lane.reported = Some(now);
                 }
+                next = lane.tells(now).map_or(next, |when| next.min(when));
                 if let Some(when) = lane.nudge(delay, rtt) {
                     if when <= now {
                         lane.due.extend(lane.out.back().map(|o| (o.frame.id, o.frame.packets() - 1)));
@@ -615,6 +626,7 @@ fn run(shared: &Shared, socket: &UdpSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cast::fake::HANG;
 
     fn lane() -> Lane {
         Lane::new(Offered { source: 1, kind: 101, rate: 90_000, keys: Keys { key: [1; 16], mask: [2; 16] } })
@@ -844,6 +856,31 @@ mod tests {
         assert!((1_200_000..1_310_000).contains(&bytes), "{bytes}");
     }
 
+    /// A receiver that goes on saying how far it is and takes no more
+    /// pictures: it's over, not shown for ever as a picture that stands
+    /// still. So is one that says nothing. Sound it doesn't take is let
+    /// go, tried once more, and then done without.
+    #[test]
+    fn a_receiver_that_takes_no_more() {
+        let (now, second) = (Instant::now(), Duration::from_secs(1));
+        let (gone, has) = (second * 15, |through: u8| Said::Has { through, missing: vec![], has: vec![] });
+        let mut s = State { sound: Some(lane()), picture: lane(), delay: Duration::from_millis(400), spent: Spent::new(1), rtt: Duration::ZERO, least: Duration::ZERO, heard: now, stop: false };
+        s.picture.moved = now;
+        add(&mut s.picture, now, 10);
+        sent(&mut s.picture, now);
+        let late = now + gone + second;
+        s.heard = late;
+        assert_eq!((s.over(now + gone, gone), s.over(late, gone)), (None, Some("the receiver stopped taking the picture")));
+        s.picture.heard(has(0), second, late);
+        assert_eq!((s.over(late, gone), s.over(late + gone + second, gone)), (None, Some("the receiver stopped answering")));
+        for kept in [true, false] {
+            let sound = s.sound.as_mut().unwrap();
+            sound.moved = now;
+            add(sound, now, 10);
+            assert_eq!((s.over(late, gone), s.sound.as_ref().map(|l| l.out.len())), (None, kept.then_some(0)));
+        }
+    }
+
     /// Whoever makes the pictures is told when the next may go, with
     /// nothing said by the receiver meanwhile.
     #[test]
@@ -851,12 +888,13 @@ mod tests {
         let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (tx, told) = std::sync::mpsc::channel();
         let news: News = Box::new(move |over| drop(tx.send(over.map(str::to_owned))));
-        let s = Stream::open(receiver.local_addr().unwrap(), lane().offered, 1_000_000, None, Duration::from_millis(400), news).unwrap();
+        let s = Stream::open(receiver.local_addr().unwrap(), lane().offered, 1_000_000, None, Duration::from_millis(400), HANG, news).unwrap();
         // (50 KB: 0.15 s of them more than may wait.)
         let now = Instant::now();
         assert!(s.send(Which::Picture, true, now, 0, vec![0; 50_000]) && !s.room(Which::Picture, now));
-        assert_eq!(told.recv_timeout(Duration::from_secs(2)), Ok(None));
-        assert!(now.elapsed() >= Duration::from_millis(145), "{:?}", now.elapsed());
+        // (Told, there is room: a hair sooner, there wouldn't be.)
+        assert_eq!(told.recv_timeout(HANG), Ok(None));
+        assert!(s.room(Which::Picture, Instant::now()));
     }
 
     /// A receiver that hasn't said it knows of the newest frame is sent
@@ -873,6 +911,20 @@ mod tests {
         assert_eq!(l.nudge(delay, delay), Some(now + delay * 2));
         l.heard(Said::Has { through: 0xff, missing: vec![(0, WHOLE)], has: vec![] }, rtt, now);
         assert_eq!(l.nudge(delay, rtt), None);
+    }
+
+    /// A stream's clock is told until the receiver says it knows it, soon
+    /// after one another: it can show no picture before that.
+    #[test]
+    fn a_clock_told_till_its_known() {
+        let (mut l, now, ms) = (lane(), Instant::now(), Duration::from_millis);
+        assert_eq!(l.tells(now), None);
+        l.clock = Some((now, 0));
+        assert_eq!(l.tells(now), Some(now));
+        l.reported = Some(now);
+        assert!(l.tells(now + ms(1)).is_some_and(|when| when <= now + ms(100)));
+        l.heard(Said::Heard, ms(20), now);
+        assert!(l.tells(now + ms(1)).is_some_and(|when| when >= now + ms(400)));
     }
 
     /// Room for a picture by how long those before it wait, a still

@@ -109,8 +109,8 @@ impl App {
         // One already running is another sender's. The receiver may start
         // it again, a session of its own, or give this sender the same.
         let before = running(&channel.ask(RECEIVER, RECEIVERS, "requestId", json!({ "type": "GET_STATUS" }), wait)?["status"], id);
-        let begun = Instant::now();
-        let answer = channel.ask(RECEIVER, RECEIVERS, "requestId", json!({ "type": "LAUNCH", "appId": id }), START)?;
+        let (begun, start) = (Instant::now(), START.max(wait));
+        let answer = channel.ask(RECEIVER, RECEIVERS, "requestId", json!({ "type": "LAUNCH", "appId": id }), start)?;
         let refused = |said: &Value| Error::Refused("to start", said["reason"].as_str().unwrap_or_default().to_lowercase());
         if matches!(answer["type"].as_str(), Some("LAUNCH_ERROR" | "INVALID_REQUEST")) {
             return Err(refused(&answer));
@@ -121,7 +121,7 @@ impl App {
         let new = |s: &Value| running(&s["status"], id).filter(|a| before.as_ref() != Some(a) || s["requestId"] == answer["requestId"]);
         let mut app = match running(&answer["status"], id) {
             Some(app) => app,
-            None => channel.status(START.saturating_sub(begun.elapsed()), |s| channel.refused().map(|said| Err(refused(&said))).or_else(|| new(s).map(Ok)))??,
+            None => channel.status(start.saturating_sub(begun.elapsed()), |s| channel.refused().map(|said| Err(refused(&said))).or_else(|| new(s).map(Ok)))??,
         };
         app.joined = before.is_some_and(|b| b.session == app.session);
         channel.connect(&app.name)?;

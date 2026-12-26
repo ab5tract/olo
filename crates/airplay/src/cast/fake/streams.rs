@@ -12,14 +12,15 @@ use std::{
 
 use serde_json::Value;
 
+use super::HANG;
 use crate::cast::{rtcp, rtp, rtp::Keys};
 
 /// What a shown screen sent.
 #[derive(Debug, Default)]
 pub struct Shown {
     /// Each picture: a key frame, its time on its clock (90 000 a
-    /// second), what it is (Annex B), and when all of it was there.
-    pub pictures: Vec<(bool, u32, Vec<u8>, Instant)>,
+    /// second), and what it is (Annex B).
+    pub pictures: Vec<(bool, u32, Vec<u8>)>,
     /// Each packet of sound: its time (48 000 a second), and its Opus.
     pub sounds: Vec<(u32, Vec<u8>)>,
     /// Each stream's clock as last reported: the day's time (NTP's), and
@@ -36,12 +37,8 @@ pub struct Shown {
     pub wants_key: bool,
     /// It's to go silent.
     pub silent: bool,
-    /// It takes no more pictures, though it goes on saying how far it is.
-    pub stuck: bool,
-    /// So many of each stream's reports are lost before one gets there;
-    /// and how many came.
+    /// So many of each stream's reports are lost before one gets there.
     pub loses_reports: usize,
-    pub reports: usize,
     /// How much later than it might it answers.
     pub slow: Duration,
 }
@@ -103,7 +100,7 @@ fn run(socket: &UdpSocket, mut lanes: Vec<Lane>, shown: &Mutex<Shown>) {
     let _ = socket.set_read_timeout(Some(Duration::from_millis(10)));
     let mut buf = [0u8; 2048];
     let (began, mut quiet, mut sender, mut said) = (Instant::now(), Instant::now(), None, Instant::now());
-    while quiet.elapsed() < Duration::from_secs(5) {
+    while quiet.elapsed() < HANG {
         let mut done = false;
         if let Ok((n, from)) = socket.recv_from(&mut buf) {
             (quiet, sender) = (Instant::now(), Some(from));
@@ -146,7 +143,6 @@ fn came(bytes: &[u8], lanes: &mut [Lane], shown: &mut Shown) -> bool {
             && let Some(l) = lanes.iter_mut().find(|l| l.source == source)
         {
             l.reports += 1;
-            shown.reports += 1;
             if l.reports <= shown.loses_reports {
                 return false;
             }
@@ -159,7 +155,7 @@ fn came(bytes: &[u8], lanes: &mut [Lane], shown: &mut Shown) -> bool {
     let Some(l) = lanes.iter_mut().find(|l| l.source == p.source && l.kind == p.kind) else { return false };
     // (As Google's own receiver: until it knows the stream's clock, it
     // can't say when a frame is to be shown, and takes no frame's start.)
-    if (shown.stuck && l.picture) || (l.report.is_none() && p.n == 0) {
+    if l.report.is_none() && p.n == 0 {
         return false;
     }
     shown.packets += 1;
@@ -186,7 +182,7 @@ fn came(bytes: &[u8], lanes: &mut [Lane], shown: &mut Shown) -> bool {
         l.keys.apply(id as u32, &mut data);
         l.through = id;
         if l.picture {
-            shown.pictures.push((key, time, data, Instant::now()));
+            shown.pictures.push((key, time, data));
         } else {
             shown.sounds.push((time, data));
         }

@@ -241,11 +241,11 @@ mod tests {
     /// anything that isn't the film; and nothing once it's dropped.
     #[test]
     fn served_whole_and_in_parts_to_who_has_the_address() {
-        let dir = std::path::PathBuf::from(format!("/var/tmp/olo-airplay-serve-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::new("olo-airplay-serve-");
+        let path = dir.path().join("a film.mp4");
         let film: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
-        std::fs::write(dir.join("a film.mp4"), &film).unwrap();
-        let served = Served::start(&dir.join("a film.mp4"), Kind { mime: "video/mp4", ext: "mp4" }, "127.0.0.1".parse().unwrap(), "X-Asked-For: yes\r\n").unwrap();
+        std::fs::write(&path, &film).unwrap();
+        let served = Served::start(&path, Kind { mime: "video/mp4", ext: "mp4" }, "127.0.0.1".parse().unwrap(), "X-Asked-For: yes\r\n").unwrap();
         let (at, path) = served.url.strip_prefix("http://").unwrap().split_once('/').map(|(a, p)| (a.to_owned(), format!("/{p}"))).unwrap();
         assert!(path.ends_with("/film.mp4") && path.len() == "/film.mp4".len() + 33, "{path}");
         // Whoever asks for something else hasn't come for the film. One
@@ -281,6 +281,5 @@ mod tests {
         }
         drop(served);
         assert!(TcpStream::connect(&at).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

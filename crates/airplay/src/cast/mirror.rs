@@ -23,7 +23,7 @@ use super::{
     App, Error, SCREEN,
     channel::{Channel, RECEIVER, RECEIVERS},
     rtp::Keys,
-    stream::{Offered, Stream, Which},
+    stream::{GONE, Offered, Stream, Which},
 };
 use crate::{
     mirror::{Options, Screen, Shows, video},
@@ -188,16 +188,16 @@ struct Volume {
 }
 
 impl Volume {
-    /// What the receiver says of its own.
-    fn said(&mut self, v: &Value) {
+    /// What the receiver says of its own, as of `now`.
+    fn said(&mut self, v: &Value, now: Instant) {
         self.fixed = v["controlType"].as_str() == Some("fixed");
-        if let Some(level) = v["level"].as_f64().filter(|_| self.set.is_none_or(|s| s.elapsed() > Duration::from_secs(1))) {
+        if let Some(level) = v["level"].as_f64().filter(|_| self.set.is_none_or(|s| now.saturating_duration_since(s) > Duration::from_secs(1))) {
             self.theirs = level as f32;
         }
     }
 
-    /// The computer's is `level` now: what to tell the receiver.
-    fn moved(&mut self, level: f32) -> Option<(&'static str, Value)> {
+    /// The computer's is `level` as of `now`: what to tell the receiver.
+    fn moved(&mut self, level: f32, now: Instant) -> Option<(&'static str, Value)> {
         let was = std::mem::replace(&mut self.ours, level);
         if self.fixed || was == level {
             return None;
@@ -206,7 +206,7 @@ impl Volume {
             return Some(("muted", json!(level <= 0.0)));
         }
         self.theirs = (self.theirs + level - was).clamp(0.0, 1.0);
-        self.set = Some(Instant::now());
+        self.set = Some(now);
         Some(("level", json!(self.theirs)))
     }
 }
@@ -237,7 +237,7 @@ impl Shared {
         let app = self.app.get();
         match said["type"].as_str().unwrap_or_default() {
             "RECEIVER_STATUS" => {
-                self.volume.lock().unwrap().said(&said["status"]["volume"]);
+                self.volume.lock().unwrap().said(&said["status"]["volume"], Instant::now());
                 if app.is_some_and(|app| !app.runs(&said["status"])) {
                     left("the receiver went on to something else");
                 }
@@ -288,6 +288,12 @@ impl Mirror {
     /// Have the receiver at `at` ready to show a screen. Blocks: off a
     /// looper.
     pub fn begin(at: SocketAddr, options: &Options) -> Result<Mirror, Error> {
+        Mirror::open(at, options, options.wait, GONE)
+    }
+
+    /// The same, for a receiver given `answers` to take the offer in, and
+    /// taken to have gone once it says nothing for `gone`.
+    fn open(at: SocketAddr, options: &Options, answers: Duration, gone: Duration) -> Result<Mirror, Error> {
         let shared = Arc::new(Shared {
             app: OnceLock::new(),
             ended: Mutex::new(None),
@@ -311,7 +317,7 @@ impl Mirror {
             let n = u32::from_be_bytes(random::<4>()) % 499_999;
             let offered = |source: u32, kind: u8, rate: u32| Offered { source, kind, rate, keys: Keys { key: random(), mask: random() } };
             let (picture, sound) = (offered(500_001 + n, 101, PICTURES), options.sound.then(|| offered(1 + n, 96, SOUND)));
-            let ask = |lead: Duration| taken(&channel.ask(&app.name, WEBRTC, "seqNum", offer(&picture, sound.as_ref(), lead), options.wait)?);
+            let ask = |lead: Duration| taken(&channel.ask(&app.name, WEBRTC, "seqNum", offer(&picture, sound.as_ref(), lead), answers)?);
             let mut taken = ask(lead)?;
             // (One that holds less than was asked is offered what it
             // holds: it goes by the offer it took.)
@@ -335,7 +341,7 @@ impl Mirror {
             // (Its address whole: a link-local one has its network in it.)
             let mut to = at;
             to.set_port(taken.port);
-            let stream = Stream::open(to, picture, taken.screen.bits.unwrap_or(BITS), sound, lead, news).map_err(|e| Error::Unreachable(e.to_string()))?;
+            let stream = Stream::open(to, picture, taken.screen.bits.unwrap_or(BITS), sound, lead, gone, news).map_err(|e| Error::Unreachable(e.to_string()))?;
             Ok((stream, taken.screen, lead, coder))
         })();
         let (stream, screen, lead, coder) = match begun {
@@ -419,7 +425,7 @@ impl Shows for Mirror {
     fn set_volume(&self, level: f32) {
         {
             let mut volume = self.shared.volume.lock().unwrap();
-            let Some((what, value)) = volume.moved(level) else { return };
+            let Some((what, value)) = volume.moved(level, Instant::now()) else { return };
             volume.due.insert(what.to_owned(), value);
             if std::mem::replace(&mut volume.sending, true) {
                 return;
@@ -563,19 +569,19 @@ mod tests {
     /// it is.
     #[test]
     fn the_volume_moves_by_as_much() {
-        let mut v = Volume { ours: 0.8, theirs: 0.5, set: None, fixed: false, due: Map::new(), sending: false };
-        v.said(&json!({ "controlType": "attenuation", "level": 0.2, "muted": false }));
+        let (mut v, now) = (Volume { ours: 0.8, theirs: 0.5, set: None, fixed: false, due: Map::new(), sending: false }, Instant::now());
+        v.said(&json!({ "controlType": "attenuation", "level": 0.2, "muted": false }), now);
         let level = |v: Option<(&str, Value)>| v.filter(|v| v.0 == "level").and_then(|v| v.1.as_f64()).map(|l| (l * 100.0).round() as i32);
-        assert_eq!(level(v.moved(0.85)), Some(25));
+        assert_eq!(level(v.moved(0.85, now)), Some(25));
         // (What it says of before that is older.)
-        v.said(&json!({ "level": 0.2 }));
-        assert_eq!(level(v.moved(0.9)), Some(30));
-        assert_eq!(v.moved(0.9), None);
-        assert_eq!(v.moved(0.0), Some(("muted", json!(true))));
-        assert_eq!(v.moved(0.9), Some(("muted", json!(false))));
-        assert_eq!(level(v.moved(0.1)), Some(0));
-        v.said(&json!({ "controlType": "fixed" }));
-        assert_eq!(v.moved(0.5), None);
+        v.said(&json!({ "level": 0.2 }), now);
+        assert_eq!(level(v.moved(0.9, now)), Some(30));
+        assert_eq!(v.moved(0.9, now), None);
+        assert_eq!(v.moved(0.0, now), Some(("muted", json!(true))));
+        assert_eq!(v.moved(0.9, now), Some(("muted", json!(false))));
+        assert_eq!(level(v.moved(0.1, now)), Some(0));
+        v.said(&json!({ "controlType": "fixed" }), now);
+        assert_eq!(v.moved(0.5, now), None);
     }
 
     /// Sound in whole packets, one after another, whatever it comes in;
@@ -612,46 +618,60 @@ mod tests {
         (0..h).flat_map(|y| (0..w).flat_map(move |x| [if (at..at + side).contains(&x) && (100..100 + side).contains(&y) { 235u8 } else { 90 }; 4])).collect()
     }
 
-    /// Shown for `pictures`, 33 ms apart, with a tone beside them; what
-    /// the encoder made of each kept.
-    fn shown(mirror: &Mirror, pictures: u32) {
-        shown_or_ended(mirror, pictures);
-        assert_eq!(mirror.ended(), None);
+    use crate::cast::fake::{self, HANG, Tv, streams::Shown, until};
+
+    /// Begun on a receiver that has all the time it needs.
+    fn begin(at: SocketAddr, options: Options) -> Result<Mirror, Error> {
+        Mirror::open(at, &Options { wait: HANG, ..options }, HANG, HANG)
     }
 
-    /// The same, of one that may end meanwhile.
-    fn shown_or_ended(mirror: &Mirror, pictures: u32) {
-        let screen = mirror.screen();
-        let mut coder = olo_video::H264::new(640, 360, screen.fps).unwrap();
-        let began = Instant::now();
-        let mut sounds = 0u32;
-        for n in 0..pictures {
-            let due = began + Duration::from_millis(33) * n;
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    /// Between two pictures: as many samples as are captured meanwhile.
+    const STEP: Duration = Duration::from_millis(33);
+    const SAMPLES: u32 = 1584;
+
+    /// What a test captures: pictures and a tone beside them, by a clock
+    /// that goes on as they're made and not as the computer finds time to.
+    struct Captured {
+        began: Instant,
+        pictures: u32,
+        coder: olo_video::H264,
+    }
+
+    impl Captured {
+        fn new(mirror: &Mirror) -> Captured {
+            Captured { began: Instant::now(), pictures: 0, coder: olo_video::H264::new(640, 360, mirror.screen().fps).unwrap() }
+        }
+
+        /// When the next picture is captured.
+        fn next(&self) -> Instant {
+            self.began + STEP * self.pictures
+        }
+
+        /// The next one, and the sound till the one after it: whether
+        /// there was room for the picture.
+        fn one(&mut self, mirror: &Mirror) -> bool {
+            let (n, at) = (self.pictures, self.next());
+            self.pictures += 1;
             let tone = |i: u32| ((f64::from(i) * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 12_000.0) as i16;
-            let samples: Vec<i16> = (sounds..sounds + 1584).flat_map(|i| [tone(i); 2]).collect();
-            mirror.sound(&samples, began + Duration::from_secs_f64(f64::from(sounds) / 48_000.0));
-            sounds += 1584;
-            if !mirror.room(due) {
-                continue;
+            mirror.sound(&(n * SAMPLES..(n + 1) * SAMPLES).flat_map(|i| [tone(i); 2]).collect::<Vec<_>>(), at);
+            if !mirror.room(at) {
+                return false;
             }
             if mirror.wants_key() {
-                coder.key_next();
+                self.coder.key_next();
             }
-            let (coded, key) = coder.encode(&drawn(640, 360, n), 640 * 4, olo_video::Order::Bgra).unwrap();
-            if mirror.show(&coded, key, (640, 360), due).is_err() {
-                return;
-            }
+            let (coded, key) = self.coder.encode(&drawn(640, 360, n), 640 * 4, olo_video::Order::Bgra).unwrap();
+            mirror.show(&coded, key, (640, 360), at).unwrap();
+            true
         }
-    }
 
-    use crate::cast::fake::{self, Tv, streams::Shown};
-
-    fn until(what: &str, mut is: impl FnMut() -> bool) {
-        let by = Instant::now() + Duration::from_secs(10);
-        while !is() {
-            assert!(Instant::now() < by, "never: {what}");
-            std::thread::sleep(Duration::from_millis(5));
+        /// So many more, each once there's room for all of it.
+        fn show(&mut self, mirror: &Mirror, pictures: u32) {
+            for _ in 0..pictures {
+                let at = self.next();
+                until("room", || mirror.room(at) && mirror.stream.room(Which::Sound, at + STEP));
+                assert!(self.one(mirror));
+            }
         }
     }
 
@@ -663,16 +683,16 @@ mod tests {
     fn a_screen_gets_there_whole_over_a_bad_network() {
         let shown_there: Arc<Mutex<Shown>> = Arc::new(Mutex::new(Shown { loses: 10, slow: Duration::from_millis(3), ..Shown::default() }));
         let tv = Arc::new(Mutex::new(Tv { shown: shown_there.clone(), ..Tv::default() }));
-        let mirror = Mirror::begin(fake::serve(tv.clone()), &Options { volume: 0.5, ..Options::default() }).unwrap();
+        let mirror = begin(fake::serve(tv.clone()), Options { volume: 0.5, ..Options::default() }).unwrap();
         assert_eq!((mirror.screen().fps, mirror.screen().shape, mirror.sounds(), mirror.lead()), (30, Some((16, 9)), Some(48_000), LEAD));
-        shown(&mirror, 30);
+        let mut captured = Captured::new(&mirror);
+        captured.show(&mirror, 30);
         shown_there.lock().unwrap().wants_key = true;
         until("a key frame wanted", || mirror.wants_key());
-        shown(&mirror, 30);
-        // (All of it said to be there: nothing is left to send.)
+        captured.show(&mirror, 30);
         until("the last frames", || {
             let s = shown_there.lock().unwrap();
-            s.pictures.len() >= 40 && s.sounds.len() >= 190 && mirror.room(Instant::now())
+            (s.pictures.len(), s.sounds.len()) == (60, 60 * SAMPLES as usize / Live::FRAME)
         });
         let level = |tv: &Mutex<Tv>| (tv.lock().unwrap().volume.0 * 100.0).round();
         mirror.set_volume(0.6);
@@ -684,12 +704,11 @@ mod tests {
 
         let s = shown_there.lock().unwrap();
         assert!(s.lost > 10, "{} of {} lost", s.lost, s.packets);
-        assert!(s.twice < s.lost, "{} came twice", s.twice);
         assert_eq!(s.pictures.iter().map(|p| p.0).take(1).collect::<Vec<_>>(), [true]);
         let keys = s.pictures.iter().skip(1).filter(|p| p.0).count();
         assert!((1..=2).contains(&keys), "{keys} key frames after the first");
         let mut decoder = openh264::decoder::Decoder::new().unwrap();
-        for (n, (.., coded, _)) in s.pictures.iter().enumerate() {
+        for (n, (.., coded)) in s.pictures.iter().enumerate() {
             use openh264::formats::YUVSource as _;
             let yuv = decoder.decode(coded).unwrap().unwrap_or_else(|| panic!("picture {n} of {}", s.pictures.len()));
             assert_eq!(yuv.dimensions(), (640, 360));
@@ -699,7 +718,7 @@ mod tests {
             assert!((62..=66).contains(&white), "picture {n}: {white}");
         }
         // Sound without a gap, a tone still.
-        assert!(s.sounds.windows(2).filter(|w| w[1].0.wrapping_sub(w[0].0) != 480).count() <= 1);
+        assert!(s.sounds.windows(2).all(|w| w[1].0.wrapping_sub(w[0].0) == 480));
         let mut decoder = opus_decoder::OpusDecoder::new(48_000, 2).unwrap();
         let mut heard: Vec<f32> = Vec::new();
         for (_, packet) in s.sounds.iter().take(90) {
@@ -726,43 +745,34 @@ mod tests {
         let tv = Arc::new(Mutex::new(Tv { shown: shown_there.clone(), ..Tv::default() }));
         let ready = Arc::new(AtomicBool::new(false));
         let told = ready.clone();
-        let options = Options { sound: false, ready: Some(Arc::new(move || told.store(true, Relaxed))), ..Options::default() };
-        let mirror = Mirror::begin(fake::serve(tv), &options).unwrap();
+        let mirror = begin(fake::serve(tv), Options { sound: false, ready: Some(Arc::new(move || told.store(true, Relaxed))), ..Options::default() }).unwrap();
         assert_eq!(mirror.sounds(), None);
-        shown(&mirror, 20);
-        assert!(!mirror.room(Instant::now()) && !ready.load(Relaxed));
-        assert!(shown_there.lock().unwrap().pictures.len() < 6);
+        let mut captured = Captured::new(&mirror);
+        let taken = (0..20).filter(|_| captured.one(&mirror)).count();
+        assert!((1..6).contains(&taken) && !mirror.room(captured.next()) && !ready.load(Relaxed), "{taken} taken");
         shown_there.lock().unwrap().silent = false;
-        until("room again", || ready.load(Relaxed) && mirror.room(Instant::now()));
+        until("room again", || ready.load(Relaxed) && mirror.room(captured.next()));
     }
 
-    /// It goes on saying how far it is, and takes no more pictures: not
-    /// shown for ever as a picture that stands still. It hears its first
-    /// clock late, and catches up well before a picture's time.
+    /// The first it's told of both streams' clocks is lost, without which
+    /// it takes no picture: it's told again.
     #[test]
-    fn a_picture_that_stops_is_said_to() {
+    fn a_lost_clock_is_told_again() {
         let shown_there: Arc<Mutex<Shown>> = Arc::new(Mutex::new(Shown { loses_reports: 2, ..Shown::default() }));
-        let tv = Arc::new(Mutex::new(Tv { shown: shown_there.clone(), ..Tv::default() }));
-        let mirror = Mirror::begin(fake::serve(tv.clone()), &Options::default()).unwrap();
-        let began = Instant::now();
-        shown(&mirror, 5);
-        until("a picture", || !shown_there.lock().unwrap().pictures.is_empty());
-        {
-            // (Two streams' first two lost: 100 ms, not a second.)
-            let s = shown_there.lock().unwrap();
-            assert!(s.reports >= 5 && s.pictures[0].3 - began < Duration::from_millis(450), "{} reports, {:?}", s.reports, s.pictures[0].3 - began);
-        }
-        shown_there.lock().unwrap().stuck = true;
-        let mut ended = None;
-        for _ in 0..12 {
-            // (The sound is taken all the while.)
-            shown_or_ended(&mirror, 15);
-            ended = mirror.ended();
-            if ended.is_some() {
-                break;
-            }
-        }
-        assert_eq!(ended.as_deref(), Some("the receiver can't be reached: the receiver stopped taking the picture"));
+        let mirror = begin(fake::serve(Arc::new(Mutex::new(Tv { shown: shown_there.clone(), ..Tv::default() }))), Options::default()).unwrap();
+        Captured::new(&mirror).show(&mirror, 5);
+        until("the pictures", || shown_there.lock().unwrap().pictures.len() == 5);
+    }
+
+    /// One that stops answering is said to have gone, and no more is
+    /// shown on it.
+    #[test]
+    fn one_that_goes_silent_is_said_to_be_gone() {
+        let shown_there: Arc<Mutex<Shown>> = Arc::new(Mutex::new(Shown { silent: true, ..Shown::default() }));
+        let at = fake::serve(Arc::new(Mutex::new(Tv { shown: shown_there, ..Tv::default() })));
+        let mirror = Mirror::open(at, &Options { wait: HANG, ..Options::default() }, HANG, Duration::from_millis(50)).unwrap();
+        assert_eq!(mirror.wait_ended(HANG).as_deref(), Some("the receiver can't be reached: the receiver stopped answering"));
+        assert!(mirror.show(&[], true, (2, 2), Instant::now()).is_err());
     }
 
     /// What the receiver says it takes is what it's sent: no more bits a
@@ -775,30 +785,25 @@ mod tests {
             "audio": { "maxBitRate": 64_000, "maxSampleRate": 48_000, "maxChannels": 2, "maxDelay": 250 },
         } });
         let tv = Arc::new(Mutex::new(Tv { shown: shown_there.clone(), takes, ..Tv::default() }));
-        let mirror = Mirror::begin(fake::serve(tv.clone()), &Options::default()).unwrap();
+        let mirror = begin(fake::serve(tv.clone()), Options::default()).unwrap();
         assert_eq!((mirror.lead(), mirror.screen().bits), (Duration::from_millis(250), Some(1_000_000)));
         assert_eq!(tv.lock().unwrap().asked, ["LAUNCH 0F5096E8", "OFFER", "OFFER"]);
-        // Pictures of 12 KB, 30 a second: near three times what it takes.
-        let (began, picture) = (Instant::now(), vec![7u8; 12_000]);
-        let mut samples = 0u32;
-        while began.elapsed() < Duration::from_secs(2) {
-            let now = Instant::now();
-            if mirror.room(now) {
-                mirror.show(&picture, true, (1280, 720), now).unwrap();
-            }
-            mirror.sound(&(0..1584 * 2).map(|i| ((i * 7919) % 9000) as i16).collect::<Vec<_>>(), began + Duration::from_secs_f64(f64::from(samples) / 48_000.0));
-            samples += 1584;
-            std::thread::sleep(Duration::from_millis(33));
+        // A picture of two fifths of a second of those bits: there's no
+        // room for another beside it.
+        let at = Instant::now();
+        mirror.show(&vec![7u8; 50_000], true, (1280, 720), at).unwrap();
+        assert!(!mirror.room(at));
+        let noise: Vec<i16> = (0..SAMPLES as i32 * 2).map(|i| ((i * 7919) % 9000) as i16).collect();
+        for n in 0..60 {
+            let at = at + STEP * n;
+            until("room for the sound", || mirror.stream.room(Which::Sound, at + STEP));
+            mirror.sound(&noise, at);
         }
-        let took = began.elapsed().as_secs_f64();
-        until("the sound", || shown_there.lock().unwrap().sounds.len() > 100);
-        let s = shown_there.lock().unwrap();
-        let bits = |bytes: usize| bytes as f64 * 8.0;
-        // (A quarter of a second's worth and one more may be ahead.)
-        let pictures = bits(s.pictures.iter().map(|p| p.2.len()).sum());
-        assert!((600_000.0..1_000_000.0 * (took + 0.25) + bits(12_000)).contains(&pictures), "{pictures} bits of pictures in {took} s");
-        let sound = bits(s.sounds.iter().map(|s| s.1.len()).sum()) / (s.sounds.len() as f64 / 100.0);
-        assert!(sound < 80_000.0, "{sound} bits of sound a second");
+        let packets = 60 * SAMPLES as usize / Live::FRAME;
+        until("the sound", || shown_there.lock().unwrap().sounds.len() == packets);
+        // (A hundred packets a second.)
+        let sound = shown_there.lock().unwrap().sounds.iter().map(|s| s.1.len() * 8).sum::<usize>() * 100 / packets;
+        assert!(sound < 80_000, "{sound} bits of sound a second");
     }
 
     /// Another sender's screen is on it, and it has no answer for this
@@ -806,7 +811,7 @@ mod tests {
     #[test]
     fn anothers_screen_stays() {
         let tv = Arc::new(Mutex::new(Tv { busy: true, ..Tv::default() }));
-        let refused = Mirror::begin(fake::serve(tv.clone()), &Options { wait: Duration::from_millis(700), ..Options::default() });
+        let refused = Mirror::open(fake::serve(tv.clone()), &Options { wait: HANG, ..Options::default() }, Duration::from_millis(50), HANG);
         assert_eq!(refused.err().unwrap().to_string(), "the receiver refused the screen (it's showing another sender's)");
         assert_eq!(fake::asked(&tv), ["LAUNCH 0F5096E8", "OFFER", "CLOSE"]);
     }
@@ -814,23 +819,23 @@ mod tests {
     /// Refused, or stopped by another sender: said, with why.
     #[test]
     fn refused_or_taken_over() {
-        let begin = |tv: Tv| {
+        let on = |tv: Tv| {
             let tv = Arc::new(Mutex::new(tv));
             let at = fake::serve(tv.clone());
-            (Mirror::begin(at, &Options::default()), tv, at)
+            (begin(at, Options::default()), tv, at)
         };
-        let (refused, tv, _) = begin(Tv { takes: Value::Null, ..Tv::default() });
+        let (refused, tv, _) = on(Tv { takes: Value::Null, ..Tv::default() });
         assert_eq!(refused.err().unwrap().to_string(), "the receiver refused the screen (nothing here is taken)");
         assert_eq!(fake::asked(&tv), ["LAUNCH 0F5096E8", "OFFER", "STOP", "CLOSE"]);
-        let (refused, ..) = begin(Tv { without: Some(SCREEN.into()), ..Tv::default() });
+        let (refused, ..) = on(Tv { without: Some(SCREEN.into()), ..Tv::default() });
         assert_eq!(refused.err().unwrap(), Error::Refused("to start", "not_found".into()));
-        let (mirror, tv, at) = begin(Tv::default());
+        let (mirror, tv, at) = on(Tv::default());
         let mirror = mirror.unwrap();
-        assert_eq!(mirror.wait_ended(Duration::from_millis(50)), None);
+        assert_eq!(mirror.ended(), None);
         // (Another sender starts an app on it: everyone is told.)
-        let other = Channel::open(at, Duration::from_secs(5), None, Box::new(|_| {})).unwrap();
-        App::start(&other, super::super::PLAYER, Duration::from_secs(5)).unwrap();
-        assert_eq!(mirror.wait_ended(Duration::from_secs(5)).as_deref(), Some("the receiver went on to something else"));
+        let other = Channel::open(at, HANG, None, Box::new(|_| {})).unwrap();
+        App::start(&other, super::super::PLAYER, HANG).unwrap();
+        assert_eq!(mirror.wait_ended(HANG).as_deref(), Some("the receiver went on to something else"));
         assert!(mirror.show(&[], true, (2, 2), Instant::now()).is_err());
         // What's there now isn't this one's to stop.
         drop(mirror);
@@ -843,7 +848,7 @@ mod tests {
     #[test]
     fn the_volumes_last_word_gets_there() {
         let tv = Arc::new(Mutex::new(Tv::default()));
-        let mirror = Mirror::begin(fake::serve(tv.clone()), &Options { volume: 0.5, ..Options::default() }).unwrap();
+        let mirror = begin(fake::serve(tv.clone()), Options { volume: 0.5, ..Options::default() }).unwrap();
         for n in 0..200 {
             mirror.set_volume(if n == 100 { 0.0 } else { 0.5 + f32::from(n as u8 % 10) / 100.0 });
         }

@@ -113,14 +113,14 @@ fn keep(dir: &std::path::Path, name: &str, n: usize, s: &Shown) -> Result<String
 /// they came, each on its stream's clock.
 fn keep_cast(dir: &std::path::Path, name: &str, n: usize, s: &cast::fake::streams::Shown) -> Result<String, String> {
     use openh264::formats::YUVSource as _;
-    let Some((_, _, first, _)) = s.pictures.first() else { return Ok("nothing shown".into()) };
+    let Some((_, _, first)) = s.pictures.first() else { return Ok("nothing shown".into()) };
     let mut decoder = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
     let (w, h) = decoder.decode(first).map_err(|e| e.to_string())?.ok_or("its first picture isn't one")?.dimensions();
     let (w, h) = (w as u32, h as u32);
     let path = dir.join(format!("{name}-{n}.mp4"));
     let mut mp4 = olo_video::Mp4::create(&path, w, h, 90_000).map_err(|e| e.to_string())?;
     let mut gaps = Vec::new();
-    for (i, (key, time, coded, _)) in s.pictures.iter().enumerate() {
+    for (i, (key, time, coded)) in s.pictures.iter().enumerate() {
         let shown = s.pictures.get(i + 1).map_or(3000, |p| p.1.wrapping_sub(*time)).max(1);
         gaps.push(shown / 90);
         mp4.add(coded, *key, shown).map_err(|e| e.to_string())?;

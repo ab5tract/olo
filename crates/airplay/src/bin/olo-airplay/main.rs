@@ -292,8 +292,9 @@ enum By {
     Beginning,
 }
 
-/// The receiver on the network whose id is `name` (then true), or whose
-/// name it is or alone begins with it (`cast:NAME`: of the Chromecasts).
+/// The receiver on the network whose id is `name`, or whose name it is or
+/// alone begins with it (`cast:NAME`: of the Chromecasts), and which of
+/// these named it.
 fn answered(name: &str) -> Result<(Receiver, By), String> {
     let mut found = olo_airplay::receivers(Duration::from_secs(2)).map_err(|e| format!("the network couldn't be asked: {e}"))?;
     let name = name.strip_prefix(airplay::CAST_NAME).inspect(|_| found.retain(|r| r.speaks == Speaks::Cast)).unwrap_or(name);

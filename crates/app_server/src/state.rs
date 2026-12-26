@@ -1919,7 +1919,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let image_copy_capture_state = ImageCopyCaptureState::new::<Self>(&dh);
         let toplevel_capture_source_state = ToplevelCaptureSourceState::new::<Self>(&dh);
         // Olo's own sources: a workspace, and a source fitted to a size
-        // (Show on AirPlay).
+        // (Show on TV).
         crate::capture::OloSources::offer::<Self>(&dh);
         // Whether a person sees a window of Olo's own programs (Camera's
         // countdown for another program's photo).

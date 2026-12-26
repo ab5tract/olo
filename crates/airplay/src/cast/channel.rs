@@ -420,7 +420,7 @@ fn brief(said: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cast::fake;
+    use crate::cast::fake::{self, HANG};
 
     /// A receiver that says goodbye, and more after it: the connection is
     /// over, and lets go of whoever has it.
@@ -455,13 +455,13 @@ mod tests {
                 }
             });
             // (Its goodbye may come before anything can be said to it.)
-            let channel = Channel::open(at, Duration::from_secs(5), None, heard);
+            let channel = Channel::open(at, HANG, None, heard);
             // (Not let go before the goodbye came: that would end it too.)
-            let said = is_over.recv_timeout(Duration::from_secs(5));
+            let said = is_over.recv_timeout(HANG);
             drop(channel);
             let _ = tx.send(said);
         });
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+        assert_eq!(rx.recv_timeout(HANG), Ok(Ok(())));
         receiver.join().unwrap();
     }
 }

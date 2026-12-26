@@ -4,8 +4,10 @@
 //! of the test's own.
 
 use std::{
-    process::Command,
+    io::{BufRead as _, BufReader, Read as _},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use olo_airplay::{cast, pairing::fake, play};
@@ -43,6 +45,28 @@ fn run(state: &std::path::Path, args: &[&str]) -> (bool, String) {
 fn run_among(state: &std::path::Path, receivers: &str, args: &[&str]) -> (bool, String) {
     let out = command(state, receivers).args(args).output().expect("olo-airplay runs");
     (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// The command, playing a film that ends (`film`: how long it now goes on
+/// for) once the command has said that it plays. One of a set length
+/// would be over before a busy computer let the command say so.
+fn played_through(state: &std::path::Path, receivers: &str, args: &[&str], film: impl Fn(Duration)) -> (bool, String) {
+    film(cast::fake::HANG);
+    let mut child = command(state, receivers).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("olo-airplay runs");
+    let (mut out, mut err) = (BufReader::new(child.stdout.take().unwrap()), child.stderr.take().unwrap());
+    // (Read beside it: the command waits on a pipe that's full.)
+    let errors = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        err.read_to_end(&mut said).unwrap();
+        said
+    });
+    let mut said = String::new();
+    while out.read_line(&mut said).unwrap() > 0 {
+        if said.lines().last().is_some_and(|line| line.starts_with("Playing on ") || line.contains("\"state\":\"playing\"")) {
+            film(Duration::ZERO);
+        }
+    }
+    (child.wait().unwrap().success(), said + &String::from_utf8_lossy(&errors.join().unwrap()))
 }
 
 #[test]
@@ -121,7 +145,6 @@ fn an_older_airplay_is_listed_as_one_and_not_asked_to_pair() {
 /// there when the command is told to end.
 #[test]
 fn a_film_played_and_one_stopped() {
-    use std::io::{BufRead as _, BufReader};
     let dir = own_dir();
     let state = dir.path().to_owned();
     let mut bytes = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41".to_vec();
@@ -137,14 +160,15 @@ fn a_film_played_and_one_stopped() {
     let at = |tv: &Arc<Mutex<play::fake::Tv>>| play::fake::serve(tv.clone()).to_string();
 
     // In words.
-    let (ok, said) = run(&state, &["play", "front", "room", film, "--at", &at(&tv)]);
-    assert!(ok && said.ends_with("Playing on front room (it is 10:00 long).\nIt played to its end.\n"), "{said}");
+    let lasts = |long| tv.lock().unwrap().film = long;
+    let (ok, said) = played_through(&state, "", &["play", "front", "room", film, "--at", &at(&tv)], lasts);
+    assert!(ok && said.contains("Playing on front room") && said.ends_with(" (it is 10:00 long).\nIt played to its end.\n"), "{said}");
     assert!(tv.lock().unwrap().fetched == bytes && tv.lock().unwrap().sender.starts_with("Olo"));
     assert_eq!(tv.lock().unwrap().asked.last().map(String::as_str), Some("TEARDOWN"));
 
     // As JSON, from a place, with each step said beside it.
     tv.lock().unwrap().asked.clear();
-    let (ok, said) = run(&state, &["play", "Front Room", film, "--from", "1:30", "--json", "--trace", "--at", &at(&tv)]);
+    let (ok, said) = played_through(&state, "", &["play", "Front Room", film, "--from", "1:30", "--json", "--trace", "--at", &at(&tv)], lasts);
     assert!(ok, "{said}");
     let lines: Vec<serde_json::Value> = said.lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).unwrap()).collect();
     let states: Vec<&str> = lines.iter().map(|l| l["state"].as_str().unwrap()).filter(|s| *s != "loading").collect();
@@ -171,10 +195,11 @@ fn a_film_played_and_one_stopped() {
     assert!(!run(&state, &["stop"]).0 && !run(&state, &["pause", "Front Room"]).0);
 
     // A long one: said to be playing, paused and gone on with from
-    // another command, and stopped by one.
-    tv.lock().unwrap().film = std::time::Duration::from_secs(120);
+    // another command, and stopped by one. (Where it is moves on as it
+    // plays: a minute is given.)
+    tv.lock().unwrap().film = Duration::from_secs(120);
     tv.lock().unwrap().asked.clear();
-    let mut child = command(&state, "").args(["play", "Front Room", film, "--from", "2:00", "--at", &at(&tv)]).stdout(std::process::Stdio::piped()).spawn().expect("olo-airplay runs");
+    let mut child = command(&state, "").args(["play", "Front Room", film, "--from", "2:00", "--at", &at(&tv)]).stdout(Stdio::piped()).spawn().expect("olo-airplay runs");
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let mut said = String::new();
     // (Read on until it has said this, this many times.)
@@ -183,9 +208,10 @@ fn a_film_played_and_one_stopped() {
             assert!(out.read_line(said).unwrap() > 0, "it ended before saying {what:?}: {said}");
         }
     };
-    until(&mut said, "Playing on Front Room, from 2:00 (it is 10:00 long).", 1);
+    until(&mut said, "Playing on Front Room, from 2:", 1);
+    assert!(said.ends_with(" (it is 10:00 long).\n") && tv.lock().unwrap().from == 120.0, "{said}");
     let (ok, listed) = run(&state, &["playing"]);
-    assert!(ok && listed.starts_with("A film.mp4 on Front Room: playing, 2:0") && listed.ends_with(" of 10:00\n"), "{listed}");
+    assert!(ok && listed.starts_with("A film.mp4 on Front Room: playing, 2:") && listed.ends_with(" of 10:00\n"), "{listed}");
     let (_, listed) = run(&state, &["playing", "--json"]);
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
     assert_eq!((listed[0]["pid"].as_u64(), listed[0]["receiver"].as_str(), listed[0]["path"].as_str()), (Some(u64::from(child.id())), Some("Front Room"), Some(film)));
@@ -193,14 +219,14 @@ fn a_film_played_and_one_stopped() {
     assert!(!run(&state, &["pause", "Den"]).0);
     assert!(!run(&state, &["pause", "--pid", "1"]).0 && !run(&state, &["pause", "--pid", "that one"]).0);
     assert_eq!(run(&state, &["pause", "--pid", &child.id().to_string()]), (true, "Paused A film.mp4 on Front Room.\n".into()));
-    until(&mut said, "Paused at 2:0", 1);
-    assert!(run(&state, &["playing"]).1.contains(": paused, 2:0"));
+    until(&mut said, "Paused at 2:", 1);
+    assert!(run(&state, &["playing"]).1.contains(": paused, 2:"));
     assert_eq!(run(&state, &["resume", "front"]), (true, "Going on with A film.mp4 on Front Room.\n".into()));
-    until(&mut said, "Playing on Front Room, from 2:0", 2);
-    assert!(run(&state, &["playing"]).1.contains(": playing, 2:0"));
+    until(&mut said, "Playing on Front Room, from 2:", 2);
+    assert!(run(&state, &["playing"]).1.contains(": playing, 2:"));
     assert_eq!(run(&state, &["stop", "Front Room"]), (true, "Stopped A film.mp4 on Front Room.\n".into()));
     let mut rest = String::new();
-    std::io::Read::read_to_string(&mut out, &mut rest).unwrap();
+    out.read_to_string(&mut rest).unwrap();
     assert!(child.wait().unwrap().success());
     assert!(rest.ends_with("Stopped.\n"), "{rest}");
     assert_eq!(tv.lock().unwrap().asked.last().map(String::as_str), Some("TEARDOWN"));
@@ -234,8 +260,8 @@ fn asked_as_an_apps_menu_asks() {
     assert_eq!(run(&["paired"]).1, format!("Front Room  ({id})\n"));
 
     // Played as a menu asks: by its id, apart from the film.
-    let (ok, said) = run(&["play", "--on", &id, film.to_str().unwrap()]);
-    assert!(ok && said.ends_with("Playing on Front Room (it is 10:00 long).\nIt played to its end.\n"), "{said}");
+    let (ok, said) = played_through(&state, &receivers, &["play", "--on", &id, film.to_str().unwrap()], |long| tv.lock().unwrap().film = long);
+    assert!(ok && said.contains("Playing on Front Room") && said.ends_with(" (it is 10:00 long).\nIt played to its end.\n"), "{said}");
     assert!(tv.lock().unwrap().fetched == bytes);
     // One that isn't there, and one not paired with: said by its name.
     let (ok, said) = run(&["play", "--on", "Den", film.to_str().unwrap()]);
@@ -251,9 +277,8 @@ fn asked_as_an_apps_menu_asks() {
 /// which of the two is meant.
 #[test]
 fn a_chromecast() {
-    let state = std::path::PathBuf::from(format!("/var/tmp/olo-airplay-cli-cast-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&state);
-    std::fs::create_dir_all(&state).unwrap();
+    let dir = own_dir();
+    let state = dir.path().to_owned();
     // (WebM: a Chromecast plays it, and an AirPlay receiver doesn't.)
     let mut bytes = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm".to_vec();
     bytes.extend((0..20_000u32).map(|i| (i % 239) as u8));
@@ -263,18 +288,7 @@ fn a_chromecast() {
     let tv = Arc::new(Mutex::new(cast::fake::Tv::default()));
     let at = cast::fake::serve(tv.clone());
     let receivers = format!("Den=127.0.0.1:9;Den=cast:{at}");
-    let run_with = |receivers: &str, args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_olo-airplay"))
-            .args(args)
-            .env("XDG_STATE_HOME", &state)
-            .env("XDG_RUNTIME_DIR", state.join("run"))
-            .env("OLO_AIRPLAY_RECEIVERS", receivers)
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("OLO_SOCKET")
-            .output()
-            .expect("olo-airplay runs");
-        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
-    };
+    let run_with = |receivers: &str, args: &[&str]| run_among(&state, receivers, args);
     let run = |args: &[&str]| run_with(&receivers, args);
 
     let (ok, said) = run(&["list"]);
@@ -284,12 +298,12 @@ fn a_chromecast() {
     // By its name alone it could be either; by its id, it's played to.
     let (ok, said) = run(&["play", "Den", film]);
     assert!(!ok && said.contains("say which by its id") && said.contains(&id), "{said}");
-    let (ok, said) = run(&["play", "--on", &id, film, "--from", "1:30"]);
-    assert!(ok && said.contains("Playing on Den, from 1:30 (it is 10:00 long).\nIt played to its end.\n"), "{said}");
+    let (ok, said) = played_through(&state, &receivers, &["play", "--on", &id, film, "--from", "1:30"], |long| tv.lock().unwrap().film = long);
+    assert!(ok && said.contains("Playing on Den, from ") && said.contains(" (it is 10:00 long).\nIt played to its end.\n"), "{said}");
     assert_eq!(cast::fake::asked(&tv), ["LAUNCH CC1AD845", "LOAD", "STOP", "CLOSE"]);
     {
         let tv = tv.lock().unwrap();
-        assert!(tv.fetched == bytes && tv.kind == "video/webm" && tv.load["media"]["metadata"]["title"] == "A film.webm");
+        assert!(tv.fetched == bytes && tv.kind == "video/webm" && tv.load["media"]["metadata"]["title"] == "A film.webm" && tv.load["currentTime"] == 90.0);
     }
 
     // Added, its name means it; the menus' list has it.

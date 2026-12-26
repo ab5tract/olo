@@ -6389,7 +6389,7 @@ it.
   `app_menu::open_settings`). Nothing says "Settings…" any more: a
   button in a window that leads to a panel says "*Panel* Preferences…"
   too, and an item that leads there to do one thing says the thing
-  (Pair a Receiver…, Connect GitHub for Pull Requests…).
+  (Add a Receiver…, Connect GitHub for Pull Requests…).
   then Keyboard Shortcuts… (`keyboard-shortcuts`: `olo-palette
   --shortcuts`, the sheet of the front app's keys then the desktop's,
   showing the profile's keys for it; its "…" as it opens a window), and
@@ -24968,17 +24968,16 @@ has the number by then, the inspector says that the process has quit.
 
 ## AirPlay and Chromecast (crates/airplay, `olo-airplay`)
 
-Sending to an AirPlay receiver (or a Chromecast: "Chromecasts", below)
-(Ben, 2026-11-12: a window, a
-workspace, an agent screen or a video file, "high quality video and
-audio"). docs/TODO.md has the plan and what a sender that isn't
-Apple's may and may not do. So far: **finding the receivers**,
-**pairing with one**, **playing a film on one**, **showing a window, a
-display or an agent screen on one live**, with its sound, and **the
-way to all of it from the desktop** (Preferences ▸ AirPlay &
-Chromecast, Show on TV and Play On in the menus, Deskbar's tray). A workspace that
-isn't the one showing is still to come (app_server can capture a
-display or a window, not yet a workspace).
+Sending to an AirPlay receiver, or a Chromecast ("Chromecasts", below)
+(Ben, 2026-11-12: a window, a workspace, an agent screen or a video
+file, "high quality video and audio"). docs/TODO.md has the plan and
+what a sender that isn't Apple's may and may not do. So far: **finding
+the receivers**, **pairing with one**, **playing a film on one**,
+**showing a window, a display or an agent screen on one live**, with
+its sound, and **the way to all of it from the desktop** (Preferences ▸
+AirPlay & Chromecast, Show on TV and Play On in the menus, Deskbar's
+tray). A workspace that isn't the one showing is still to come
+(app_server can capture a display or a window, not yet a workspace).
 
 - `olo_airplay::receivers(wait)` asks the networks the computer is on
   who offers `_airplay._tcp`, by mDNS, itself (`dns`: a question
