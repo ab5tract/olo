@@ -455,6 +455,75 @@ impl Participant {
 }
 
 #[test]
+fn a_private_window_applies_a_setting_once_when_the_source_stays_the_same() -> anyhow::Result<()> {
+    use otalk_package::{Effective, Package, Proof, Registry};
+    let _lint = Lint::new();
+    let root = tempfile::tempdir()?;
+    let registry = Registry::new(root.path());
+    let check = |effective: &Effective| Ok(Proof::new(&effective.compile(&[])?));
+    let mut package = Package::create("counter", "Counter", "local")?;
+    let source = String::from_utf8(package.files.remove("app.otalk").unwrap())?;
+    let source = source.replace(
+        "state count = 0",
+        r#"setting size: Int in 1...5 = 1 {
+            for line countUp
+            effect "Add {size}"
+        }
+        state count = 0"#,
+    );
+    package.files.insert("app.otalk".into(), source.replace("count += 1", "count += size").into_bytes());
+    let first = registry.activate(&registry.propose(package)?, "person", check)?;
+    let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let built = builds.clone();
+    let active = registry.clone();
+    let build = move || -> anyhow::Result<otalk_sandbox::Runtime> {
+        built.fetch_add(1, Ordering::SeqCst);
+        let source = active.launch("counter", false)?;
+        let mut vm = otalk_runtime::Runtime::new(Arc::new(source.compile(&[])?))?;
+        for (name, value) in source.settings {
+            vm.setting(&name, value)?;
+        }
+        Ok(vm.into())
+    };
+    let desktop = Desktop::new("olo.otalk-private", "Counter", build.clone()).private(true).sandboxed_revisions(&registry, "counter", move |_| build())?;
+    let mut host = Participant::pause(desktop, 1);
+    let window = host.hub.windows[&1].clone();
+    let mut draft = registry.edit("counter")?;
+    draft.settings.insert("size".into(), json!(4));
+    let next = registry.activate(&draft, "person", check)?;
+    assert_ne!(first.revision, next.revision);
+    // Deliver the real receipt notification during the vote. The next
+    // one comes from recording the first successful frame.
+    let receipt_changed = |host: &mut Participant| -> anyhow::Result<()> {
+        loop {
+            let event = host.events.recv_timeout(Duration::from_secs(10))?;
+            let changed = matches!(event, HubEvent::Changed);
+            host.hub.event(event);
+            if changed {
+                return Ok(());
+            }
+        }
+    };
+    receipt_changed(&mut host)?;
+    host.stage().unwrap();
+    host.release(Ok(()));
+    wait(&window);
+    assert_eq!(on(&window, |w, _| w.picture.as_ref().unwrap().state["size"].clone()), 4);
+    registry.rendered("counter", &next.revision, true)?;
+    receipt_changed(&mut host)?;
+    while host.hub.decision.is_some() {
+        host.step();
+    }
+    wait(&window);
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    assert!(lint::nodes(&window).is_empty());
+    assert!(host.hub.options.authoring.is_none());
+    assert!(on(&window, |w, cx| w.save_state(cx).is_none()));
+    window.close();
+    Ok(())
+}
+
+#[test]
 fn a_private_window_can_reject_staging_while_another_window_waits_to_close() {
     let _lint = Lint::new();
     let dir = tempfile::tempdir().unwrap();

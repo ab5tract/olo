@@ -113,7 +113,7 @@ struct Options {
     drafts: Option<PathBuf>,
     protection: drafts::Protection,
     revisions: Option<(PathBuf, Build)>,
-    start_during_vote: bool,
+    installation: Option<(otalk_package::Registry, String)>,
     refresh: Option<PathBuf>,
     subscription: Option<(PathBuf, String)>,
     inspection: Option<PathBuf>,
@@ -147,7 +147,7 @@ impl Desktop {
                 drafts: None,
                 protection: drafts::Protection::default(),
                 revisions: None,
-                start_during_vote: false,
+                installation: None,
                 refresh: None,
                 subscription: None,
                 inspection: None,
@@ -194,16 +194,17 @@ impl Desktop {
     /// Cancelling its build leaves that window's VM running.
     pub fn cancellable_revisions<R: Into<Runtime>>(mut self, path: impl Into<PathBuf>, build: impl Fn(Arc<AtomicBool>) -> anyhow::Result<R> + Send + Sync + 'static) -> Self {
         self.options.revisions = Some((path.into(), Arc::new(move |start| build(start.cancel).map(Into::into))));
-        self.options.start_during_vote = false;
+        self.options.installation = None;
         self
     }
 
-    /// An ordinary window can start its next restricted process once
-    /// input settles. The build callback still waits for publication.
-    pub fn sandboxed_revisions(mut self, path: impl Into<PathBuf>, build: impl Fn(WindowStart) -> anyhow::Result<Runtime> + Send + Sync + 'static) -> Self {
-        self.options.revisions = Some((path.into(), Arc::new(build)));
-        self.options.start_during_vote = true;
-        self
+    /// Every installed window follows its receipt, including settings
+    /// changes in a private window with no authoring controls. Ordinary
+    /// windows can start an empty process while the publisher saves.
+    pub fn sandboxed_revisions(mut self, registry: &otalk_package::Registry, app: &str, build: impl Fn(WindowStart) -> anyhow::Result<Runtime> + Send + Sync + 'static) -> anyhow::Result<Self> {
+        self.options.revisions = Some((registry.active_path(app)?, Arc::new(build)));
+        self.options.installation = Some((registry.clone(), app.into()));
+        Ok(self)
     }
 
     pub fn rendered(mut self, callback: impl Fn(&str, bool) + Send + Sync + 'static) -> Self {
@@ -301,7 +302,7 @@ impl Desktop {
         let options = &mut self.options;
         options.drafts = None;
         options.revisions = None;
-        options.start_during_vote = false;
+        options.installation = None;
         options.refresh = None;
         options.subscription = None;
         options.authoring = None;

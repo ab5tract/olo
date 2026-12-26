@@ -522,6 +522,9 @@ impl Options {
     }
 
     pub(crate) fn revision(&self) -> Result<Option<String>> {
+        if let Some((registry, id)) = &self.installation {
+            return Ok(Some(registry.status(id)?.revision));
+        }
         self.authoring.as_ref().map(|(profile, id)| Registry::new(profile).status(id).map(|r| r.revision)).transpose()
     }
 

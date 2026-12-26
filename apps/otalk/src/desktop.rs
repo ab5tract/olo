@@ -93,7 +93,7 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         if let Some(rx) = participant {
             desktop = desktop.barriers(rx);
         }
-        desktop = desktop.sandboxed_revisions(registry.active_path(id)?, build);
+        desktop = desktop.sandboxed_revisions(&registry, id, build)?;
         if !private {
             let app = id.to_owned();
             let started = profile.clone();

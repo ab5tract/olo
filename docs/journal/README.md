@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### A private Hours window follows the grouping setting
+
+*08:01* — The same four entries now appear under Monday through Thursday. The Ferry entry stays selected, its note stays open and the week still totals 6 h 45.
+
+![A private Hours window follows the grouping setting](2026-12-26/080103-a-private-hours-window-follows-the-grouping-sett.png)
+
+### Hours missed a change in a private window
+
+*08:01* — In the Atlas sample, changing the grouping to Day left the entries under project names. Hours asked for a new connection because the window still used the earlier version.
+
+![Hours missed a change in a private window](2026-12-26/080103-hours-missed-a-change-in-a-private-window.png)
+
 ### A protected field waits for draft cleanup
 
 *06:56* — If otalk cannot remove the earlier files, it keeps the field closed. The shorter message leaves room for the Close Window button and the alert border.

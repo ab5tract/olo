@@ -495,7 +495,7 @@ impl Window {
         self.serial += 1;
         if revision.pause {
             revision.paused_at = Some(self.serial);
-            if self.options.start_during_vote && !self.options.private && !self.options.preview {
+            if self.options.installation.is_some() && !self.options.private && !self.options.preview {
                 let cancelled = revision.stop.stop.clone();
                 revision.starting = Some(Starting::launch(move || otalk_sandbox::PendingWindow::start(&cancelled).ok()));
             }
