@@ -687,7 +687,15 @@ pub fn open_alert(cx: &mut WindowCx, title: &str, icon: &str, message: &str, but
 /// Opens a BAlert as [`open_alert`] does whose button `keeps` answers and leaves it open
 /// (Copy Link, beside the OK that closes it: copied, the alert still says what it was
 /// about). `on_choose` hears that button each time it is pressed.
-pub fn open_alert_keeping(cx: &mut WindowCx, title: &str, icon: &str, message: &str, buttons: &[&str], keeps: usize, on_choose: impl Fn(&Option<usize>, &mut WindowCx) + 'static) -> Option<LocalWindow<Alert>> {
+pub fn open_alert_keeping(
+    cx: &mut WindowCx,
+    title: &str,
+    icon: &str,
+    message: &str,
+    buttons: &[&str],
+    keeps: usize,
+    on_choose: impl Fn(&Option<usize>, &mut WindowCx) + 'static,
+) -> Option<LocalWindow<Alert>> {
     let (options, mut alert) = alert(title, icon, message, buttons, None, Chosen::Owner(cx.window_id(), Rc::new(on_choose)));
     alert.keeps = Some(keeps);
     // (Escape takes the default, the button that closes it: the first, as it is elsewhere,
@@ -1090,7 +1098,16 @@ impl Drop for Opening {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_app(title: &str, icon: &str, message: &str, buttons: &[&str], place: Option<crate::RaisePlace>, on_choose: Arc<dyn Fn(Option<usize>) + Send + Sync>, chain: Option<AlertChain>, no_parent: bool) -> WindowHandle<Alert> {
+fn open_app(
+    title: &str,
+    icon: &str,
+    message: &str,
+    buttons: &[&str],
+    place: Option<crate::RaisePlace>,
+    on_choose: Arc<dyn Fn(Option<usize>) + Send + Sync>,
+    chain: Option<AlertChain>,
+    no_parent: bool,
+) -> WindowHandle<Alert> {
     let (title, icon, message) = (title.to_owned(), icon.to_owned(), message.to_owned());
     let buttons: Vec<String> = buttons.iter().map(|b| b.to_string()).collect();
     // (Sized here: text is measured on any thread.)
@@ -1125,6 +1142,16 @@ fn open_app(title: &str, icon: &str, message: &str, buttons: &[&str], place: Opt
 /// to something that can't be taken back ("Delete", then "Deny": both
 /// keys deny, the click deletes).
 pub fn open_app_alert_escaping(title: &str, icon: &str, message: &str, buttons: &[&str], escape: usize, on_choose: impl Fn(Option<usize>) + Send + Sync + 'static) -> WindowHandle<Alert> {
+    app_choice(title, icon, message, buttons, escape, false, on_choose)
+}
+
+/// Ask the person to approve a permission. The alert has no agent commands.
+/// Put Cancel last so both Return and Escape leave permissions unchanged.
+pub fn open_protected_alert(title: &str, icon: &str, message: &str, buttons: &[&str], on_choose: impl Fn(Option<usize>) + Send + Sync + 'static) -> WindowHandle<Alert> {
+    app_choice(title, icon, message, buttons, buttons.len().saturating_sub(1), true, on_choose)
+}
+
+fn app_choice(title: &str, icon: &str, message: &str, buttons: &[&str], escape: usize, protected: bool, on_choose: impl Fn(Option<usize>) + Send + Sync + 'static) -> WindowHandle<Alert> {
     let (title, icon, message) = (title.to_owned(), icon.to_owned(), message.to_owned());
     let buttons: Vec<String> = buttons.iter().map(|b| b.to_string()).collect();
     let on_choose: Arc<dyn Fn(Option<usize>) + Send + Sync> = Arc::new(on_choose);
@@ -1132,6 +1159,9 @@ pub fn open_app_alert_escaping(title: &str, icon: &str, message: &str, buttons: 
     let (options, _) = alert(&title, &icon, &message, &labels, None, Chosen::App(on_choose.clone()));
     crate::open_window(options, move |cx| {
         cx.activate_window();
+        if protected {
+            crate::agent::protect(cx, true);
+        }
         let labels: Vec<&str> = buttons.iter().map(String::as_str).collect();
         let mut alert = alert(&title, &icon, &message, &labels, None, Chosen::App(on_choose)).1;
         alert.escape = escape;

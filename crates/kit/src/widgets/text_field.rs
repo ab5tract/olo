@@ -504,6 +504,11 @@ impl TextField {
         self.focused.get()
     }
 
+    /// Wait for the input method to finish before replacing this field.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     /// The selection (bytes; empty: the caret).
     pub fn selection(&self) -> Range<usize> {
         self.selected.clone()

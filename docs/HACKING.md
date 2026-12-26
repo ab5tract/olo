@@ -4144,6 +4144,18 @@ found (not on a selected row's colours).
 
 ### The text editor (`olo_kit::editor`)
 
+When replacing controls in a running window, check `Editor::is_composing()`
+and `TextField::is_composing()`. While either returns true the input method
+still owns marked text. Keep that child alive until the input method
+commits or cancels the composition.
+Use `Editor::set_name` to label an editor in the agent tree. Choose a
+label that stays the same as the document changes.
+
+When a permission belongs to the person at the keyboard, use
+`widgets::alert::open_protected_alert`. The kit keeps that alert off the
+agent command socket and maps Return and Escape to its last button. Put
+Cancel there.
+
 For documents (StyledEdit's window; anything a person writes at length)
 use the editor, BTextView, not a multi-line `TextField`: it lays out
 each paragraph on its own, only while it shows, so a long document

@@ -639,6 +639,7 @@ pub struct Editor {
     /// The text as agents read it, kept until it changes (a long
     /// document's copy each frame cost a share of the frame).
     agent_text: Option<SharedString>,
+    agent_name: Option<SharedString>,
     /// Paragraphs about to show were left to measure (the frame's budget
     /// ran out): another frame does more.
     more: bool,
@@ -785,6 +786,7 @@ impl Editor {
             shown: Shown::default(),
             marked: None,
             agent_text: None,
+            agent_name: None,
             more: false,
             elastic: olo_interface::Elastic::default(),
             springing: false,
@@ -810,6 +812,16 @@ impl Editor {
 
     pub fn is_focused(&self, cx: &WindowCx) -> bool {
         self.focus.is_focused(cx)
+    }
+
+    /// Wait for the input method to finish before replacing this editor.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// Give agents and screen readers a label independent of the document text.
+    pub fn set_name(&mut self, name: impl Into<SharedString>) {
+        self.agent_name = Some(name.into());
     }
 
     /// Check the spelling again (a word was learnt or ignored).
@@ -2306,7 +2318,10 @@ impl Editor {
             }
         }
         // For agents (and screen readers): the whole text, where it shows.
-        agent::record(window, agent::Node { role: "TextInput", name: None, value: self.agent_text.clone(), bounds: view, enabled: o.editable, clickable: true, focused, ..Default::default() });
+        agent::record(
+            window,
+            agent::Node { role: "TextInput", name: self.agent_name.clone(), value: self.agent_text.clone(), bounds: view, enabled: o.editable, clickable: true, focused, ..Default::default() },
+        );
     }
 }
 
