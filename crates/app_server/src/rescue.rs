@@ -34,6 +34,7 @@
 
 use std::{
     collections::HashMap,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     process::Child,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
@@ -47,7 +48,7 @@ use olo_sync::Mutex;
 use smithay::{
     desktop::LayerSurface,
     output::Output,
-    reexports::calloop::{Interest, Mode, PostAction, Readiness, generic::Generic},
+    reexports::calloop::{Interest, Mode, PostAction, Readiness, RegistrationToken, generic::Generic},
 };
 use tracing::{info, warn};
 
@@ -62,6 +63,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// olo-rescue, until it has ended and [`rescue_app_is_there`] has waited for
 /// it: its number is its own that long.
 static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+/// Keep the child's PID reserved until the fallback worker has finished using it.
+static WAITING_FOR_EXIT: AtomicBool = AtomicBool::new(false);
 /// app_server was started with `OLO_RESCUE` set (main.rs).
 static START: AtomicBool = AtomicBool::new(false);
 
@@ -474,11 +477,9 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// rtkit for Rescue's priority itself as it starts (`RESCUE_NICE`),
     /// before its threads.
     pub fn start_rescue_app(&mut self) {
-        // (Never in this crate's own tests, whose app_server is in the test
-        // binary: `find_program` looks beside it before PATH.)
-        if cfg!(test) {
-            return;
-        }
+        // Tests may start only the private stand-in.
+        #[cfg(test)]
+        let Some(mut cmd) = tests::command() else { return };
         let there = rescue_app_is_there();
         if let Some(r) = &mut self.rescue {
             r.again = there;
@@ -487,11 +488,14 @@ impl<B: Backend + 'static> AnvilState<B> {
             return;
         }
         let program = olo_protocol::rescue::PROGRAM;
-        let Some(path) = olo_xdg::find_program(program) else {
-            warn!(program, "not installed: Rescue has its safe settings, and nothing to show");
-            return;
+        #[cfg(not(test))]
+        let mut cmd = {
+            let Some(path) = olo_xdg::find_program(program) else {
+                warn!(program, "not installed: Rescue has its safe settings, and nothing to show");
+                return;
+            };
+            std::process::Command::new(path)
         };
-        let mut cmd = std::process::Command::new(path);
         crate::realtime::start_off_kept(&mut cmd);
         if let Some(socket) = &self.socket_name {
             cmd.env("WAYLAND_DISPLAY", socket);
@@ -499,22 +503,41 @@ impl<B: Backend + 'static> AnvilState<B> {
         match cmd.spawn() {
             Ok(child) => {
                 info!(pid = child.id(), "olo-rescue started");
+                #[cfg(not(test))]
                 let end = rustix::process::pidfd_open(rustix::process::Pid::from_child(&child), rustix::process::PidfdFlags::empty());
-                *CHILD.lock().unwrap() = Some(child);
-                let followed = end.map_err(|e| e.to_string()).and_then(|end| {
-                    let ended = |_: Readiness, _: &mut _, state: &mut Self| {
-                        state.rescue_app_ended();
-                        Ok(PostAction::Remove)
-                    };
-                    self.handle.insert_source(Generic::new(end, Interest::READ, Mode::Level), ended).map_err(|e| e.to_string())
-                });
-                if let Err(e) = followed {
-                    // (The keys still bring the next one.)
-                    warn!("olo-rescue can't be followed: {e}");
+                #[cfg(test)]
+                let end = tests::exit_fd();
+                if let Err(e) = end.map_err(|e| e.to_string()).and_then(|end| self.watch_rescue_end(end)) {
+                    warn!("cannot watch the olo-rescue pidfd: {e}");
+                    if let Err(e) = self.watch_rescue_on_worker(child.id()) {
+                        // Leave can still stop the child. The next chord checks for its exit.
+                        warn!("cannot watch olo-rescue on a worker: {e}");
+                    }
                 }
+                *CHILD.lock().unwrap() = Some(child);
             }
             Err(e) => warn!(program, %e, "could not start"),
         }
+    }
+
+    fn watch_rescue_end(&self, end: OwnedFd) -> Result<RegistrationToken, String> {
+        let ended = |_: Readiness, _: &mut _, state: &mut Self| {
+            state.rescue_app_ended();
+            Ok(PostAction::Remove)
+        };
+        self.handle.insert_source(Generic::new(end, Interest::READ, Mode::Level), ended).map_err(|e| e.to_string())
+    }
+
+    fn watch_rescue_on_worker(&self, pid: u32) -> Result<(), String> {
+        let (end, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let token = self.watch_rescue_end(end.into())?;
+        WAITING_FOR_EXIT.store(true, Ordering::Release);
+        if let Err(e) = wait_for_rescue(pid, wake) {
+            WAITING_FOR_EXIT.store(false, Ordering::Release);
+            self.handle.remove(token);
+            return Err(e.to_string());
+        }
+        Ok(())
     }
 
     /// The next olo-rescue, where it was wanted while this one was still
@@ -549,14 +572,47 @@ impl<B: Backend + 'static> AnvilState<B> {
     }
 }
 
-/// Whether olo-rescue is running, or ending. One that has ended is waited
-/// for here and nowhere else.
+/// Wait without reaping so Leave can still signal the child safely. Closing
+/// the socket wakes the event loop, which owns both the signal and the wait.
+fn wait_for_rescue(pid: u32, wake: UnixStream) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL.get() == Some(tests::Failure::Worker) {
+        return Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+    }
+    std::thread::Builder::new().name("rescue-exit".into()).spawn(move || {
+        loop {
+            let mut info = std::mem::MaybeUninit::uninit();
+            // SAFETY: waitid fills info. WNOWAIT leaves the child in CHILD.
+            if unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT) } == 0 {
+                break;
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                warn!("cannot wait for olo-rescue: {e}");
+                break;
+            }
+        }
+        WAITING_FOR_EXIT.store(false, Ordering::Release);
+        drop(wake);
+    })?;
+    Ok(())
+}
+
+/// Only the event loop reaps olo-rescue, under the same lock as stop_rescue_app.
 fn rescue_app_is_there() -> bool {
     let mut child = CHILD.lock().unwrap();
     let Some(running) = child.as_mut() else { return false };
-    let status = running.try_wait();
-    if let Ok(None) = status {
+    if WAITING_FOR_EXIT.load(Ordering::Acquire) {
         return true;
+    }
+    let status = running.try_wait();
+    match &status {
+        Ok(None) => return true,
+        Err(e) if e.raw_os_error() != Some(libc::ECHILD) => {
+            warn!("cannot check olo-rescue: {e}");
+            return true;
+        }
+        _ => {}
     }
     info!(pid = running.id(), ?status, "olo-rescue ended");
     *child = None;
@@ -574,6 +630,138 @@ fn stop_rescue_app() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(super) enum Failure {
+        Pidfd,
+        Registration,
+        Worker,
+    }
+
+    thread_local! {
+        pub(super) static FAIL: std::cell::Cell<Option<Failure>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn command() -> Option<std::process::Command> {
+        use std::process::{Command, Stdio};
+        FAIL.get()?;
+        let mut cmd = Command::new("/bin/cat");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        Some(cmd)
+    }
+
+    pub(super) fn exit_fd() -> rustix::io::Result<std::os::fd::OwnedFd> {
+        if FAIL.get() == Some(Failure::Registration) {
+            // epoll refuses to register this descriptor.
+            Ok(std::fs::File::open("/dev/null").unwrap().into())
+        } else {
+            Err(rustix::io::Errno::PERM)
+        }
+    }
+
+    #[cfg(feature = "udev")]
+    mod watcher {
+        use super::*;
+        use crate::test_panels::{HANG_GUARD, Rig, isolated, ready};
+        use rustix::process::{Pid, WaitOptions, waitpid};
+        use smithay::wayland::session_lock::SessionLockHandler;
+        use std::{
+            io::{Read, Write},
+            os::fd::AsRawFd,
+        };
+
+        struct Cleanup;
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                FAIL.set(None);
+                let child = CHILD.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(mut child) = child {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        fn responsive() -> Pid {
+            let pipes = CHILD.lock().unwrap().as_mut().map(|c| (Pid::from_child(c), c.stdin.take(), c.stdout.take()));
+            let (pid, Some(mut input), Some(mut output)) = pipes.expect("Rescue lost its window") else { panic!("expected a new Rescue child") };
+            input.write_all(b"r").unwrap();
+            assert!(ready(output.as_raw_fd(), HANG_GUARD.as_millis() as i32));
+            let mut reply = [0];
+            output.read_exact(&mut reply).unwrap();
+            assert_eq!(reply, *b"r");
+            CHILD.lock().unwrap().as_mut().unwrap().stdin = Some(input);
+            pid
+        }
+
+        fn reaped(pid: Pid) {
+            assert!(matches!(waitpid(Some(pid), WaitOptions::NOHANG), Err(rustix::io::Errno::CHILD)));
+        }
+
+        fn exercise(case: &str, failure: Failure) {
+            isolated(case, || {
+                let mut rig = Rig::start();
+                let _cleanup = Cleanup;
+                FAIL.set(Some(failure));
+                rig.state.rescue_chord();
+                let first = responsive();
+                assert!(WAITING_FOR_EXIT.load(Ordering::Acquire));
+                // Request another window before the first exits normally.
+                rig.state.rescue_chord();
+                assert!(rig.state.rescue.as_ref().unwrap().again);
+                drop(CHILD.lock().unwrap().as_mut().unwrap().stdin.take());
+                rig.until("no replacement after exit", |_| CHILD.lock().unwrap().as_ref().is_some_and(|c| Pid::from_child(c) != first));
+                reaped(first);
+                let next = responsive();
+                rig.state.leave_rescue();
+                rig.state.rescue_chord();
+                rig.until("Rescue did not return after Leave", |_| CHILD.lock().unwrap().as_ref().is_some_and(|c| Pid::from_child(c) != next));
+                reaped(next);
+                let back = responsive();
+                rig.state.leave_rescue();
+                rig.until("Leave did not reap Rescue", |_| CHILD.lock().unwrap().is_none());
+                reaped(back);
+
+                rig.state.lock_screen();
+                rig.state.rescue_chord();
+                assert!(CHILD.lock().unwrap().is_none());
+                rig.state.unlock();
+                let last = responsive();
+                rig.state.leave_rescue();
+                rig.until("Rescue survived Leave after unlock", |_| CHILD.lock().unwrap().is_none());
+                reaped(last);
+            });
+        }
+
+        #[test]
+        fn rescue_survives_a_missing_pidfd() {
+            exercise("rescue::tests::watcher::rescue_survives_a_missing_pidfd", Failure::Pidfd);
+        }
+
+        #[test]
+        fn rescue_survives_failed_registration() {
+            exercise("rescue::tests::watcher::rescue_survives_failed_registration", Failure::Registration);
+        }
+
+        #[test]
+        fn rescue_survives_a_failed_worker() {
+            isolated("rescue::tests::watcher::rescue_survives_a_failed_worker", || {
+                let mut rig = Rig::start();
+                let _cleanup = Cleanup;
+                FAIL.set(Some(Failure::Worker));
+                rig.state.rescue_chord();
+                let pid = responsive();
+                assert!(!WAITING_FOR_EXIT.load(Ordering::Acquire));
+                rig.state.rescue_chord();
+                let current = CHILD.lock().unwrap().as_ref().map(Pid::from_child);
+                assert_eq!(current, Some(pid));
+                rig.state.leave_rescue();
+                rig.until("lost the child on worker failure", |_| !rescue_app_is_there());
+                reaped(pid);
+            });
+        }
+    }
 
     #[test]
     fn the_chord_from_any_side_and_its_delete_unseen() {

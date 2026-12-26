@@ -49,7 +49,16 @@ fn query(program: &Path, args: &[&str], input: &str) -> io::Result<String> {
     let (mut stderr, err) = UnixStream::pair()?;
     stdout.set_nonblocking(true)?;
     stderr.set_nonblocking(true)?;
-    let mut child = Command::new(program).args(args).env_clear().stdin(Stdio::piped()).stdout(OwnedFd::from(out)).stderr(OwnedFd::from(err)).spawn()?;
+    // A process forked by another test can still hold the script open for
+    // writing. Linux refuses to execute it (ETXTBSY), but the shell can read it.
+    let mut command = if cfg!(test) {
+        let mut shell = Command::new("/bin/sh");
+        shell.arg(program);
+        shell
+    } else {
+        Command::new(program)
+    };
+    let mut child = command.args(args).env_clear().stdin(Stdio::piped()).stdout(OwnedFd::from(out)).stderr(OwnedFd::from(err)).spawn()?;
     let result = (|| {
         // The input fits in a single Linux pipe buffer, even before the
         // child starts reading. Close it so sshd sees the end of the file.
@@ -634,7 +643,10 @@ esac"#,
         let dir = fixture();
         let root = dir.path();
         let without = |s: &str| s.replace("mlkem1024nistp384-sha384,mlkem768nistp256-sha256,", "");
+        // A concurrent fork can still hold the writer that created the stand-in.
+        let writer = OpenOptions::new().write(true).open(root.join(CLIENT)).unwrap();
         let full = scan(root, true);
+        drop(writer);
         assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "kex\ncipher\nmac\n");
         for server in [false, true] {
             assert!(matches!(&full.os_upgrades[server as usize].fix.steps[..], [Step::OpenSsh { after: Some(text), .. }] if text == template(server)));

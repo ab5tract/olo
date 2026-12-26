@@ -1246,6 +1246,18 @@ pub fn run() {
     });
 }
 
+fn fix_reply(rx: &std::sync::mpsc::Receiver<Option<FromHelper>>, expected: u64, mut progress: impl FnMut(String)) -> Result<helper::Ran, &'static str> {
+    loop {
+        match rx.recv() {
+            Ok(Some(FromHelper::Done { id, results, undo, kept })) if id == expected => return Ok(helper::Ran { results, undo, kept }),
+            Ok(Some(FromHelper::Done { .. })) => return Err("the root helper returned a result for a different fix"),
+            Ok(Some(FromHelper::Progress { id, text })) if id == expected => progress(text),
+            Ok(Some(_)) => continue,
+            _ => return Err("the root helper stopped"),
+        }
+    }
+}
+
 /// `olo-doctor --fix [all | suggestions | ID…]` (`--apply` the same):
 /// what the window's buttons do, from a terminal or an agent. No IDs:
 /// the findings that have a fix, and what can be undone, listed, each
@@ -1337,13 +1349,13 @@ fn fix_from_the_command_line(ids: &[String]) -> i32 {
                 }
             }
             let (h, rx) = helper.as_ref().unwrap();
-            h.send(&ToHelper::Run { id: n as u64, steps: fix.steps.clone() });
-            loop {
-                match rx.recv() {
-                    Ok(Some(FromHelper::Done { id, results, undo, kept })) if id == n as u64 => break helper::Ran { results, undo, kept },
-                    Ok(Some(FromHelper::Progress { text, .. })) => println!("  {text}"),
-                    Ok(Some(_)) => continue,
-                    _ => break helper::Ran { results: vec![Err("the root helper stopped".into())], ..Default::default() },
+            let request = n as u64;
+            h.send(&ToHelper::Run { id: request, steps: fix.steps.clone() });
+            match fix_reply(rx, request, |text| println!("  {text}")) {
+                Ok(ran) => ran,
+                Err(e) => {
+                    eprintln!("{program}: {e}");
+                    return 1;
                 }
             }
         };
@@ -1404,6 +1416,31 @@ fn ignore_from_the_command_line(on: bool, ids: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fix_reports_only_its_own_progress() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Some(FromHelper::Progress { id: 7, text: "earlier".into() })).unwrap();
+        tx.send(Some(FromHelper::Progress { id: 8, text: "current".into() })).unwrap();
+        tx.send(Some(FromHelper::Done { id: 8, results: vec![Ok(())], undo: vec![], kept: vec!["saved".into()] })).unwrap();
+        drop(tx);
+        let mut shown = Vec::new();
+        let ran = fix_reply(&rx, 8, |text| shown.push(text)).unwrap();
+        assert_eq!(shown, ["current"]);
+        assert_eq!(ran.results, [Ok(())]);
+        assert_eq!(ran.kept, ["saved"]);
+    }
+
+    #[test]
+    fn a_reply_for_a_different_fix_stops_the_request() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for id in [7, 8] {
+            tx.send(Some(FromHelper::Done { id, results: vec![Ok(())], undo: vec![], kept: vec![] })).unwrap();
+        }
+        drop(tx);
+        assert!(fix_reply(&rx, 8, |_| {}).is_err());
+        assert!(matches!(rx.try_recv(), Ok(Some(FromHelper::Done { id: 8, .. }))));
+    }
 
     /// A fix under way says what it is doing; that it waits where
     /// another is ahead of it; after a while how long it has been at

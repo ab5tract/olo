@@ -3,8 +3,9 @@
 
   rescue-check
 
-Release builds (`cargo build --release -p app_server -p olo-rescue -p
-olo-session -p olo-styled-edit`). Checks, exiting 1 on a mismatch:
+Build with `jato build --release -p app_server -p olo-rescue -p
+olo-session -p olo-styled-edit -p olo-bus -p olo-lock`. Set TSESSION_PROFILE to use
+another build. Each run has its own desktop under TMPDIR.
 
   the keys    Ctrl+Shift+Super+Delete (and Backspace) from a window that
               has the keyboard: Rescue on, the window put away, Rescue's
@@ -27,28 +28,32 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TSESSION = ["/usr/bin/python3", os.path.join(ROOT, "tools/dev/tsession")]
 NAME = "rescuec"
-OUT = "/var/tmp/olo-rescue-check"
 CHORD = ["29", "42", "125", "111"]
 failures = []
 
 
-def ts(*args):
-    env = dict(os.environ, TSESSION_PROFILE="release")
+def ts(*args, timeout=None):
+    env = dict(os.environ, TSESSION_TREE_ONLY="1")
+    env.setdefault("TSESSION_PROFILE", "release")
     for k in ("WAYLAND_DISPLAY", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID"):
         env.pop(k, None)
-    return subprocess.run(TSESSION + list(args), capture_output=True, text=True, env=env)
+    result = subprocess.run(TSESSION + list(args), capture_output=True, text=True, env=env, timeout=timeout)
+    if result.returncode and args[0] in ("start", "run"):
+        sys.exit(f"rescue-check: tsession {args[0]} failed: {result.stdout}{result.stderr}")
+    return result
 
 
-def ipc(req):
-    out = ts("ipc", NAME, json.dumps(req)).stdout.strip()
+def ipc(req, timeout=10):
     try:
-        return json.loads(out.replace("'", '"')) if out else {}
-    except json.JSONDecodeError:
+        out = ts("ipc", NAME, json.dumps(req), timeout=timeout).stdout
+        return json.loads(out) or {}
+    except (json.JSONDecodeError, subprocess.TimeoutExpired):
         return {}
 
 
@@ -76,11 +81,18 @@ def start(screens, session=False):
     ts("stop", NAME)
     ts("start", NAME, screens, *(["--session"] if session else []), "--owner", str(os.getpid()))
     ts("run", NAME, "olo-styled-edit")
-    time.sleep(2.5)
+    deadline = time.monotonic() + 30
+    while (left := deadline - time.monotonic()) > 0:
+        for w in ipc({"type": "list_windows"}, timeout=left).get("windows", []):
+            content = w.get("content") or {}
+            if w["app_id"] == "olo.styled-edit" and w.get("focused") and content.get("width", 0) > 0 and content.get("height", 0) > 0:
+                return
+        time.sleep(0.1)
+    sys.exit("rescue-check: StyledEdit didn't show a focused window within 30 seconds")
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    desk = os.path.join(os.environ["TSESSION_DIR"], "desks", NAME)
     try:
         print("one display, 2560×1600:")
         start("2560x1600")
@@ -90,10 +102,8 @@ def main():
         check(rescue_on() is True, "the keys: Rescue on")
         ws = dict(windows())
         check(ws.get("olo.styled-edit") == 0, f"the window put away, on its workspace: {ws}")
-        shot = os.path.join(OUT, "typed")
-        if os.path.exists(shot):
-            os.remove(shot)
-        ts("type", NAME, f"touch {shot}")
+        shot = os.path.join(desk, "home", "typed")
+        ts("type", NAME, "touch typed")
         ts("key", NAME, "28")
         time.sleep(1)
         check(os.path.exists(shot), "its shell has the keyboard at once")
@@ -115,7 +125,8 @@ def main():
         time.sleep(2)
         st = ipc({"type": "power_status"}).get("status", {})
         check(st.get("locked") and st.get("rescue"), "the keys while locked: Rescue's displays")
-        log = open(os.path.join("/var/tmp/olo-dev", NAME, "app_server.log")).read()
+        with open(os.path.join(desk, "app_server.log")) as f:
+            log = f.read()
         check(log.count("olo-rescue started") == 1, "nothing of Rescue's over the lock")
         ipc({"type": "rescue", "on": False})
 
@@ -153,4 +164,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if not os.environ.get("TMPDIR"):
+        sys.exit("rescue-check: set TMPDIR to a folder on disk")
+    with tempfile.TemporaryDirectory(prefix="rc-", dir=os.environ["TMPDIR"]) as scratch:
+        os.environ["TSESSION_DIR"] = os.path.abspath(scratch)
+        main()
