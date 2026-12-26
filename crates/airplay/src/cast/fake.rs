@@ -381,6 +381,10 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                         }
                     });
                 }
+                (MEDIA, "STOP") => {
+                    ask(format!("STOP {}", said["mediaSessionId"]));
+                    answer(&m.to, film("IDLE", json!({ "idleReason": "CANCELLED" })));
+                }
                 (MEDIA, "PAUSE" | "PLAY") => {
                     ask(format!("{kind} {}", said["mediaSessionId"]));
                     let at = tv.lock().unwrap().load["currentTime"].as_f64().unwrap_or(0.0) + began.map_or(0.0, |b| b.elapsed().as_secs_f64());

@@ -302,7 +302,7 @@ fn a_chromecast() {
     assert!(!ok && said.contains("say which by its id") && said.contains(&id), "{said}");
     let (ok, said) = played_through(&state, &receivers, &["play", "--on", &id, film, "--from", "1:30"], |long| tv.lock().unwrap().film = long);
     assert!(ok && said.contains("Playing on Den, from ") && said.contains(" (it is 10:00 long).\nIt played to its end.\n"), "{said}");
-    assert_eq!(cast::fake::asked(&tv), ["LAUNCH CC1AD845", "LOAD", "STOP", "CLOSE"]);
+    assert_eq!(cast::fake::asked(&tv), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
     {
         let tv = tv.lock().unwrap();
         assert!(tv.fetched == bytes && tv.kind == "video/webm" && tv.load["media"]["metadata"]["title"] == "A film.webm" && tv.load["currentTime"] == 90.0);
@@ -332,7 +332,8 @@ fn a_chromecast() {
     let only = format!("Den=cast:{at}");
     let (ok, said) = run_with(&only, &["play", "den", film]);
     assert!(!ok && said.contains("Den didn't answer") && said.contains("a Chromecast of that name did"), "{said}");
-    tv.lock().unwrap().asked.clear();
+    // (Its goodbye to the command before may come after that has ended.)
+    let _ = cast::fake::asked(&tv);
     assert!(!run_with(&only, &["show", "den"]).0 && tv.lock().unwrap().asked.is_empty());
     let id = said.split("its id, ").nth(1).unwrap().split(',').next().unwrap().to_owned();
     let (ok, said) = run_with(&only, &["play", "--on", &id, film]);
@@ -359,14 +360,14 @@ fn a_chromecast() {
     let there: serde_json::Value = serde_json::from_str(&run_with(&upstairs, &["list", "--json"]).1).unwrap();
     let both = serde_json::json!([den, { "device_id": there[0]["device_id"], "name": "Den Upstairs", "credentials": "", "speaks": "cast" }]);
     std::fs::write(&kept, both.to_string()).unwrap();
-    tv.lock().unwrap().asked.clear();
+    let _ = cast::fake::asked(&tv);
     let (ok, said) = run_with(&upstairs, &["play", "den", film]);
     assert!(!ok && said.contains("Den didn't answer") && said.contains("a Chromecast called Den Upstairs did"), "{said}");
     assert!(!run_with(&upstairs, &["show", "Den"]).0 && tv.lock().unwrap().asked.is_empty());
     assert!(run_with(&upstairs, &["check", "den up"]).0);
     keep("0123", "Den Upstairs", serde_json::json!({ "speaks": "cast" }));
     let other = format!("Den Downstairs=cast:{at}");
-    tv.lock().unwrap().asked.clear();
+    let _ = cast::fake::asked(&tv);
     let (ok, said) = run_with(&other, &["play", "den", film]);
     assert!(!ok && said.contains("Den Upstairs didn't answer") && said.contains("a Chromecast called Den Downstairs did"), "{said}");
     assert!(tv.lock().unwrap().asked.is_empty());
@@ -393,6 +394,137 @@ fn a_chromecast() {
     assert!(ok && said == "Attic answers.\n", "{said}");
     let (ok, said) = run(&["play", "Attic", film, "--at", "cast:127.0.0.1:9"]);
     assert!(!ok && said.contains("couldn't be reached"), "{said}");
+}
+
+/// A menu names the receiver it was made with, and what's meant for that
+/// one goes to no other: not to one whose name begins as its does, nor
+/// one spelled another way, though it's off, forgotten since, or in a
+/// file that's lost some of what it said or can't be read.
+#[test]
+fn a_menus_receiver_is_that_one_or_none() {
+    let dir = own_dir();
+    let state = dir.path();
+    let film = state.join("Film.mp4");
+    std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41").unwrap();
+    let film = film.to_str().unwrap();
+    let tv = Arc::new(Mutex::new(cast::fake::Tv { film: Duration::ZERO, ..Default::default() }));
+    let at = cast::fake::serve(tv.clone());
+    let kept = state.join("olo/airplay/pairings.json");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let id_of = |there: &str| serde_json::from_str::<serde_json::Value>(&run_among(state, there, &["list", "--json"]).1).unwrap()[0]["device_id"].as_str().unwrap().to_owned();
+    let refused = |there: &str, args: &[&str], why: &str| {
+        let (ok, said) = run_among(state, there, args);
+        assert!(!ok && said.contains(why), "{args:?}: {said}");
+        assert!(tv.lock().unwrap().asked.is_empty(), "{args:?}: it was asked");
+    };
+
+    let den = serde_json::json!({ "device_id": "", "name": "Den", "credentials": "", "speaks": "cast" });
+    let bare = serde_json::json!({ "device_id": "", "name": "Den", "speaks": "cast" });
+    for name in ["Den Upstairs", "den"] {
+        let there = format!("{name}=cast:{at}");
+        let other = serde_json::json!({ "device_id": id_of(&there), "name": name, "credentials": "", "speaks": "cast" });
+        for all in [serde_json::json!([den, other]), serde_json::json!([bare, other]), serde_json::json!([other]), serde_json::json!([])] {
+            std::fs::write(&kept, all.to_string()).unwrap();
+            refused(&there, &["play", "--on", "cast:Den", film], "didn't answer");
+            refused(&there, &["show", "--on", "cast:Den"], "didn't answer");
+        }
+        std::fs::write(&kept, "[{").unwrap();
+        refused(&there, &["play", "--on", "cast:Den", film], "couldn't be read");
+    }
+    // Typed, a Chromecast's name is all of it too.
+    std::fs::write(&kept, "[]").unwrap();
+    refused(&format!("Den Upstairs=cast:{at}"), &["play", "cast:den", film], "didn't answer");
+    // Without that, it's the one spelled so; as neither is, it's to be
+    // said which.
+    std::fs::write(&kept, serde_json::json!([den, { "device_id": id_of(&format!("den=cast:{at}")), "name": "den", "credentials": "" }]).to_string()).unwrap();
+    let there = format!("den=cast:{at}");
+    refused(&there, &["play", "Den", film], "Den didn't answer");
+    refused(&there, &["play", "DEN", film], &format!("say which by its id, cast:Den or {}", id_of(&there)));
+    let (ok, said) = run_among(state, &there, &["play", "den", film]);
+    assert!(ok, "{said}");
+    let _ = cast::fake::asked(&tv);
+    // There again (it says an id by now), it's the menu's, whether it's
+    // kept still or only the other is.
+    for all in [serde_json::json!([den, { "device_id": "0c4", "name": "den", "credentials": "" }]), serde_json::json!([{ "device_id": "0c4", "name": "den", "credentials": "" }])] {
+        std::fs::write(&kept, all.to_string()).unwrap();
+        let (ok, said) = run_among(state, &format!("Den=cast:{at}"), &["play", "--on", "cast:Den", film]);
+        assert!(ok, "{said}");
+    }
+}
+
+/// Two receivers of one name, each reached by its address: neither is
+/// taken for the other. A film on the one isn't said to be on the other
+/// (or its Stop would end both), and one paired with or added leaves the
+/// other as it's kept.
+#[test]
+fn an_address_is_not_whose_name_it_is_given() {
+    let dir = own_dir();
+    let state = dir.path();
+    let film = state.join("Film.mp4");
+    std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41").unwrap();
+    let film = film.to_str().unwrap();
+    let kept = state.join("olo/airplay/pairings.json");
+    let ids = || {
+        let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+        all.as_array().unwrap().iter().map(|k| k["device_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+
+    // Two that AirPlay goes to: each has its own pairing, by the id it
+    // proves as it pairs, again as the first time.
+    let receiver = |id: &str| {
+        let mut r = fake::Receiver::new("4321");
+        r.id = id.into();
+        Arc::new(Mutex::new(r))
+    };
+    let at = |r: &Arc<Mutex<fake::Receiver>>| fake::serve(r.clone()).to_string();
+    let (one, two) = (receiver("AA:BB"), receiver("CC:DD"));
+    for r in [&one, &two, &one] {
+        let (ok, said) = run(state, &["pair", "Den", "--code", "4321", "--at", &at(r)]);
+        assert!(ok, "{said}");
+    }
+    assert_eq!(ids(), ["CC:DD", "AA:BB"]);
+    let (ok, said) = run(state, &["check", "Den", "--at", &at(&two)]);
+    assert!(!ok && said.contains("say which by its id, CC:DD or AA:BB"), "{said}");
+    for (id, r) in [("AA:BB", &one), ("CC:DD", &two)] {
+        let (ok, said) = run(state, &["check", id, "--at", &at(r)]);
+        assert!(ok, "{said}");
+    }
+    // Kept by another id than it proves (the one it announced), it keeps
+    // that one.
+    let text = std::fs::read_to_string(&kept).unwrap().replace("\"device_id\": \"AA:BB\"", "\"device_id\": \"0A0B\"");
+    std::fs::write(&kept, text).unwrap();
+    assert!(run(state, &["pair", "Den", "--code", "4321", "--at", &at(&one)]).0);
+    assert_eq!(ids(), ["CC:DD", "0A0B"]);
+
+    // Two Chromecasts, the first of them added.
+    let tvs = [(); 2].map(|()| Arc::new(Mutex::new(cast::fake::Tv { film: cast::fake::HANG, ..Default::default() })));
+    let at = tvs.each_ref().map(|tv| format!("cast:{}", cast::fake::serve(tv.clone())));
+    let there = format!("Den={}", at[0]);
+    std::fs::remove_file(&kept).unwrap();
+    assert!(run_among(state, &there, &["pair", "Den"]).0);
+    let first = ids().remove(0);
+    let mut plays = [&["play", "--on", &first, film][..], &["play", "Den", film, "--at", &at[1]]].map(|args| {
+        let mut play = command(state, &there).args(args).stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = BufReader::new(play.stdout.take().unwrap()).lines();
+        assert!(out.any(|line| line.unwrap().starts_with("Playing on Den")));
+        (play, out)
+    });
+    let playing: serde_json::Value = serde_json::from_str(&run(state, &["playing", "--json"]).1).unwrap();
+    let of = |pid: u32| playing.as_array().unwrap().iter().find(|p| p["pid"] == pid).unwrap()["receiver_id"].as_str().unwrap_or_default().to_owned();
+    assert_eq!((of(plays[0].0.id()), of(plays[1].0.id())), (first.clone(), at[1].clone()));
+    for (play, _) in &mut plays {
+        assert!(run(state, &["stop", "--pid", &play.id().to_string()]).0);
+        assert!(play.wait().unwrap().success());
+    }
+    // One added by its address says no id: those that have one stay.
+    let other = serde_json::json!({ "device_id": "0c4", "name": "Den", "credentials": "", "speaks": "cast" });
+    let mut all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    all.as_array_mut().unwrap().push(other);
+    std::fs::write(&kept, all.to_string()).unwrap();
+    for _ in 0..2 {
+        assert!(run(state, &["pair", "Den", "--at", &at[1]]).0);
+        assert_eq!(ids(), [&first, "0c4", ""]);
+    }
 }
 
 /// What a receiver writes comes to the terminal as text alone: neither
@@ -426,9 +558,10 @@ fn a_damaged_list_is_left_alone() {
     let damaged = r#"[{"device_id":"AA:BB","name":"Den","credentials":"aa:bb:cc:dd"},{"device_id"#;
     std::fs::write(&kept, damaged).unwrap();
     let at = format!("cast:{}", cast::fake::serve(Arc::default()));
-    for (args, why) in [(&["pair", "Attic", "--at", &at][..], "couldn't be written down"), (&["unpair", "den"], "couldn't be read")] {
-        let (ok, said) = run(state, args);
-        assert!(!ok && said.contains(why) && said.contains("airplay/pairings.json is damaged"), "{said}");
+    for args in [&["pair", "Attic", "--at", &at][..], &["unpair", "den"], &["paired"]] {
+        let out = command(state, "").env("HOME", state).args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("couldn't be read: ~/olo/airplay/pairings.json is damaged"), "{said}");
     }
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), damaged);
 }
@@ -436,7 +569,8 @@ fn a_damaged_list_is_left_alone() {
 /// A screen shown on a Chromecast, paused and gone on with: the picture
 /// there is the screen as it is then, though it changed once while it was
 /// paused and is still now. What it showed only meanwhile never gets
-/// there.
+/// there, though its frame came before the command had got to the pause,
+/// or after it was told to go on again.
 #[test]
 fn a_screen_gone_on_with_is_as_it_is_now() {
     const FIRST: u8 = 240;
@@ -491,7 +625,37 @@ fn a_screen_gone_on_with_is_as_it_is_now() {
         says("showing");
         cast::fake::until("the screen as it is now is there", || shades().last() == Some(&now));
     }
-    assert_eq!(shades(), [FIRST, NEXT, LAST]);
+    // The command doesn't run while it's told, and has a frame from after
+    // the pause waiting when it does: whichever of the two it comes to
+    // first, that frame isn't shown; what the screen is as it's gone on
+    // with is, though nothing changes after. (Many times: it could come
+    // to them in the right order by luck.)
+    let mut seen = vec![FIRST, NEXT, LAST];
+    for (n, now) in [NEXT, LAST].into_iter().cycle().take(12).enumerate() {
+        let (on_at_once, still) = (n % 4 > 1, n % 4 == 3);
+        cast::fake::until("a frame is waited for", || desk.asked());
+        tell(libc::SIGSTOP);
+        cast::fake::until("it's held", || std::fs::read_to_string(format!("/proc/{}/stat", show.id())).unwrap().rsplit(") ").next().unwrap().starts_with('T'));
+        tell(libc::SIGUSR1);
+        desk.draw(if still { now } else { MEANWHILE });
+        cast::fake::until("a frame comes while it's held", || !desk.asked());
+        if on_at_once {
+            if !still {
+                desk.draw(now);
+            }
+            tell(libc::SIGUSR2);
+            tell(libc::SIGCONT);
+        } else {
+            tell(libc::SIGCONT);
+            says("paused");
+            desk.draw(now);
+            tell(libc::SIGUSR2);
+            says("showing");
+        }
+        cast::fake::until("the screen as it is now is there", || shades().last() == Some(&now));
+        seen.push(now);
+    }
+    assert_eq!(shades(), seen);
     tell(libc::SIGTERM);
     says("stopped");
     assert!(show.wait().unwrap().success());

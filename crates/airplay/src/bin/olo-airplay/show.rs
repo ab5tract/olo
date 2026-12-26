@@ -38,14 +38,14 @@
 use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
     },
     time::{Duration, Instant},
 };
 
 use olo_airplay::{
-    Speaks, cast,
+    Speaks, cast, kept,
     mirror::{Mirror, Options, Screen, Shows},
     our_name,
 };
@@ -59,7 +59,34 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// GPU): the screen is captured afresh, as its next frame comes only
 /// once something on it changes.
 static AFRESH: AtomicBool = AtomicBool::new(false);
+/// As [`told`] last had it.
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// Where the signals sent to this come (`signalfd`).
+static SIGNALS: OnceLock<OwnedFd> = OnceLock::new();
+
+/// How many times it was told to pause or to go on by now, in turn: an
+/// odd number, and it's paused. Every signal sent before this is asked is
+/// counted, though the thread that waits for them hasn't got to it.
+fn told() -> u32 {
+    static TIMES: Mutex<u32> = Mutex::new(0);
+    let mut times = TIMES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(signals) = SIGNALS.get() else { return *times };
+    loop {
+        // SAFETY: a signal read into one of ours, whole or not at all.
+        let mut signal: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&signal);
+        if unsafe { libc::read(signals.as_raw_fd(), (&raw mut signal).cast(), size) } != size as isize {
+            break;
+        }
+        match signal.ssi_signo as i32 {
+            libc::SIGUSR1 => *times += u32::from(times.is_multiple_of(2)),
+            libc::SIGUSR2 => *times += u32::from(!times.is_multiple_of(2)),
+            _ => STOP.store(true, SeqCst),
+        }
+    }
+    PAUSED.store(!times.is_multiple_of(2), SeqCst);
+    *times
+}
 
 /// What is shown, and how it's named to the person.
 pub(crate) struct What {
@@ -247,7 +274,7 @@ pub fn show(args: &[String]) -> Result<(), String> {
     let notify = args.iter().any(|a| a == "--notify");
     let shown = shown(args);
     if notify && let Err(why) = &shown {
-        let receiver = option(args, "--on").map(called);
+        let receiver = option(args, "--on").map(|on| called(&kept::all(), on));
         let title = what_of(args).map(|w| w.title).unwrap_or_else(|_| "it".into());
         tell(receiver.as_deref().unwrap_or("The receiver"), &title, why);
     }
@@ -268,15 +295,17 @@ fn shown(args: &[String]) -> Result<(), String> {
     let receiver = option(args, "--on").map(str::to_owned).or_else(|| (!words.is_empty()).then(|| words.join(" "))).ok_or(super::USAGE)?;
     let found = find(&receiver, args, false)?;
     let name = found.name.clone();
-    let credentials = super::credentials(found.speaks, &found.device_id, &name)?;
+    let credentials = super::credentials(&found)?;
     if found.blind {
         return Err(format!("{name} has no screen: it plays sound only"));
     }
 
-    // Signals, waited for by a thread of their own (blocked in every other,
-    // made after this): stop, pause, go on, each waking the capture's wait.
+    // Signals, blocked in every thread (made after this) and read from a
+    // file ([`told`]). A thread of their own waits for them: stop, pause,
+    // go on, each waking the capture's wait.
     let wake = Wake::new()?;
     let poke = wake.poker();
+    // SAFETY: a set of ours, and the file made for it, which is ours.
     let signals = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -284,19 +313,19 @@ fn shown(args: &[String]) -> Result<(), String> {
             libc::sigaddset(&mut set, signal);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
+        let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        OwnedFd::from_raw_fd(fd)
     };
+    let signals = SIGNALS.get_or_init(|| signals).as_raw_fd();
     {
         let poke = poke.clone();
         std::thread::spawn(move || {
             loop {
-                let mut signal = 0;
-                unsafe { libc::sigwait(&signals, &mut signal) };
-                match signal {
-                    libc::SIGUSR1 => PAUSED.store(true, SeqCst),
-                    libc::SIGUSR2 => PAUSED.store(false, SeqCst),
-                    _ => STOP.store(true, SeqCst),
-                }
+                wait(signals, -1, None);
+                told();
                 poke();
             }
         });
@@ -369,7 +398,7 @@ fn shown(args: &[String]) -> Result<(), String> {
             pid,
             receiver: name.clone(),
             speaks: found.speaks,
-            receiver_id: found.device_id.clone(),
+            receiver_id: found.says(args),
             title: what.title.clone(),
             path: None,
             state: if paused { "paused" } else { "showing" }.into(),
@@ -438,7 +467,8 @@ fn shown(args: &[String]) -> Result<(), String> {
     // Frames, as they come.
     let mut conn = capture.fd()?;
     let mut asked_at: Option<Instant> = None;
-    let mut paused = false;
+    // Whether it's paused, by how often it was told.
+    let (mut paused, mut times) = (false, 0);
     // app_server went (a reload, an upgrade: it comes back), and when it
     // ended the capture (what was shown went, or app_server is going,
     // which the connection soon says).
@@ -449,6 +479,7 @@ fn shown(args: &[String]) -> Result<(), String> {
     let result: Result<Option<String>, String> = (|| {
         loop {
             wake.drain();
+            let now = told();
             if STOP.load(SeqCst) {
                 return Ok(None);
             }
@@ -488,14 +519,18 @@ fn shown(args: &[String]) -> Result<(), String> {
                 lost = capture.poll().is_err();
                 continue;
             }
-            let now_paused = PAUSED.load(SeqCst);
-            if now_paused != paused {
-                paused = now_paused;
-                if let Some(Heard::Tv(tv)) = &sound {
-                    tv.pause(paused);
+            if now != times {
+                times = now;
+                let was = std::mem::replace(&mut paused, !now.is_multiple_of(2));
+                if paused != was {
+                    if let Some(Heard::Tv(tv)) = &sound {
+                        tv.pause(paused);
+                    }
+                    publish(paused);
+                    say(if paused { "paused" } else { "showing" }, None);
                 }
-                publish(paused);
-                say(if paused { "paused" } else { "showing" }, None);
+                // (What waits for the encoder is from before.)
+                slot.0.lock().unwrap_or_else(|e| e.into_inner()).waiting = None;
                 asked_at = None;
                 if !paused {
                     // Begun again: the screen as it is now, at once. (The
@@ -538,6 +573,10 @@ fn shown(args: &[String]) -> Result<(), String> {
             wait(conn.as_raw_fd(), wake.read.as_raw_fd(), None);
             match capture.poll() {
                 Err(_) => lost = true,
+                // (Told to pause while this was on its way: it may show
+                // what came after, so it's let go, though it was told to
+                // go on again since.)
+                Ok(Some(Ok(()))) if told() != times => {}
                 Ok(Some(Ok(()))) => {
                     let at = Instant::now();
                     let Some((w, h)) = capture.frame_size() else { continue };

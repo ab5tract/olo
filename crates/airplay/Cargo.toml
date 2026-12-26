@@ -64,6 +64,11 @@ tempfile = "3"
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server", "staging"] }
 
+# (It runs the program, and shows a screen with it.)
+[[test]]
+name = "cli"
+required-features = ["show"]
+
 [[example]]
 name = "fake-receiver"
 required-features = ["show"]

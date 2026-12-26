@@ -20,8 +20,10 @@ pub struct Playing {
     /// What it speaks: a television may be there both ways under one name.
     #[serde(default, skip_serializing_if = "Speaks::is_airplay")]
     pub speaks: Speaks,
-    /// Its id, which tells two of one name apart. Empty: it says none, or
-    /// an older Olo wrote this.
+    /// Its id, which tells two of one name apart; for one reached by an
+    /// address (`--at`) that hasn't proved an id, the address as it was
+    /// given, so it isn't taken for one kept by its name. Empty: it says
+    /// none, or an older Olo wrote this.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub receiver_id: String,
     /// What plays: the file's name, or its address on the web.
@@ -170,8 +172,8 @@ impl Speaks {
     /// file says this. An Olo from before Chromecasts, writing the file,
     /// leaves out what it doesn't know; but a pairing always has its
     /// keys, and a Chromecast never has any.
-    pub fn or_by(self, credentials: Option<&str>) -> Speaks {
-        if credentials == Some("") { Speaks::Cast } else { self }
+    pub fn or_by(self, credentials: &str) -> Speaks {
+        if credentials.is_empty() { Speaks::Cast } else { self }
     }
 }
 
@@ -179,8 +181,8 @@ impl Speaks {
 /// added by its address has no id here): `cast:Den`.
 pub const CAST_NAME: &str = "cast:";
 
-/// What names a receiver to `olo-airplay`: its id, or (it announced none)
-/// its name.
+/// What names a receiver to `olo-airplay --on`: its id, or (it announced
+/// none) its name, whole.
 pub fn key_of(speaks: Speaks, device_id: &str, name: &str) -> String {
     match (device_id, speaks) {
         ("", Speaks::AirPlay) => name.to_owned(),
@@ -209,13 +211,14 @@ struct Written {
     /// (A pairing kept before Chromecasts were says nothing: AirPlay's.)
     #[serde(default)]
     speaks: Speaks,
-    credentials: Option<String>,
+    #[serde(default)]
+    credentials: String,
 }
 
 impl From<Written> for Paired {
     fn from(w: Written) -> Paired {
         // (An older Olo kept a name as the receiver gave it.)
-        Paired { device_id: w.device_id, name: legible(&w.name), speaks: w.speaks.or_by(w.credentials.as_deref()) }
+        Paired { device_id: w.device_id, name: legible(&w.name), speaks: w.speaks.or_by(&w.credentials) }
     }
 }
 

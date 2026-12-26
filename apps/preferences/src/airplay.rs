@@ -305,13 +305,10 @@ impl Row {
         p.speaks == self.speaks && if self.id.is_empty() || p.receiver_id.is_empty() { p.receiver == self.name && !self.twin } else { p.receiver_id.eq_ignore_ascii_case(&self.id) }
     }
 
-    /// What the list calls it: its name, and the end of its id where two
-    /// have it.
-    fn label(&self) -> String {
-        match ap::ending(&self.id).filter(|_| self.twin) {
-            Some(end) => format!("{} ({end})", self.name),
-            None => self.name.clone(),
-        }
+    /// What the list says after its name, where two have it: the end of
+    /// its id (nothing for one without).
+    fn ending(&self) -> String {
+        ap::ending(&self.id).filter(|_| self.twin).map_or_else(String::new, |end| format!(" ({end})"))
     }
 
     /// The receiver, if it's one to pair with (a Chromecast, to add): it's
@@ -326,7 +323,8 @@ fn rows(found: &[Receiver], paired: &[Paired]) -> Vec<Row> {
     let mut rows: Vec<Row> = found
         .iter()
         .map(|r| {
-            let kept = paired.iter().find(|p| p.is(r.speaks, &r.device_id, &r.name)).cloned();
+            // (By its id before one that's kept by its name alone.)
+            let kept = paired.iter().filter(|p| p.is(r.speaks, &r.device_id, &r.name)).max_by_key(|p| !p.device_id.is_empty()).cloned();
             Row { key: key_of(r), id: r.device_id.clone(), name: r.name.clone(), speaks: r.speaks, kept, found: Some(r.clone()), twin: false }
         })
         .collect();
@@ -406,7 +404,8 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         let list = ColumnListView::new(ui.cx, "airplay-receivers", &st.list, columns, rows.len(), move |_: &PanelView, cell, g| {
             let r = &cells[cell.row];
             match cell.column {
-                0 => cell.text(g, r.label()),
+                // (A name too long for the column is cut before its end.)
+                0 => cell.text_keeping(g, &r.name, &r.ending()),
                 1 => cell.text(g, r.found.as_ref().map_or(if r.speaks == Speaks::Cast { "Chromecast" } else { "" }, kind_said).to_owned()),
                 _ => {
                     let on: Vec<&Playing> = plays2.iter().filter(|p| r.has(p)).collect();
@@ -573,8 +572,11 @@ mod tests {
         let cast = |id: &str, name: &str| Paired { device_id: id.into(), name: name.into(), speaks: Speaks::Cast };
         let (one, other, den) = (cast("c4d1e07a9b3f3f2a", "Living Room"), cast("5e0c7b1281c0", "Living Room"), cast("0123abcd", "Den"));
         let there = Receiver { device_id: one.device_id.clone(), ..Receiver::of_a_test_cast("Living Room", std::net::SocketAddr::from(([127, 0, 0, 1], 8009))) };
+        // (Kept by its name alone too, it's the one with its id.)
+        let both = super::rows(std::slice::from_ref(&there), &[cast("", "Living Room"), one.clone()]);
+        assert_eq!(both.iter().map(|r| r.kept.as_ref().unwrap().device_id.as_str()).collect::<Vec<_>>(), [one.device_id.as_str(), ""]);
         let rows = rows(&[there], &[den, other, one]);
-        assert_eq!(rows.iter().map(Row::label).collect::<Vec<_>>(), ["Living Room (3F2A)", "Den", "Living Room (81C0)"]);
+        assert_eq!(rows.iter().map(|r| r.name.clone() + &r.ending()).collect::<Vec<_>>(), ["Living Room (3F2A)", "Den", "Living Room (81C0)"]);
         let on = |receiver: &str, id: &str| {
             let play = Playing { receiver: receiver.into(), receiver_id: id.into(), speaks: Speaks::Cast, ..test_shared().plays.remove(0) };
             rows.iter().map(|r| r.has(&play)).collect::<Vec<_>>()
@@ -582,5 +584,7 @@ mod tests {
         assert_eq!(on("Living Room", "5E0C7B1281C0"), [false, false, true]);
         assert_eq!(on("Living Room", ""), [false; 3]);
         assert_eq!(on("Den", ""), [false, true, false]);
+        // One reached by its address isn't the one that's kept.
+        assert_eq!(on("Den", "cast:192.0.2.7"), [false; 3]);
     }
 }

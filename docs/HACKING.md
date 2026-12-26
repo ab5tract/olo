@@ -25035,19 +25035,27 @@ tray). A workspace that isn't the one showing is still to come
   all: each receiver's id, its name when paired with and its
   `Credentials` as one line (pyatv's form, so a pairing made with
   either reads in the other). A receiver is one by its id, whatever
-  it's renamed to; one kept without an id is known by its name. A file
-  that isn't there yet is an empty list. One that can't be read is an
-  error to whoever would change it (`kept::written`), and is left as it
-  is: written again as if it were empty, it would lose every pairing. A
-  pairing's key lets its holder send to that receiver and nothing else;
-  it could move into Passwords.
+  it's renamed to; one kept without an id is known by its name, and
+  gives way to one of that name that has an id. One without an id never
+  takes the place of one that has it (`kept::keep`). A file that isn't
+  there yet is an empty list. One that can't be read is an error to
+  every `olo-airplay` command that goes by it (`kept::written`), and is
+  left as it is: written again as if it were empty, it would lose every
+  pairing, and played by as if it were, a film could go to the wrong
+  receiver. A pairing's key lets its holder send to that receiver and
+  nothing else; it could move into Passwords.
 - `olo-airplay pair NAME [--code CODE] [--at HOST:PORT]` pairs (the
   code is asked for on the terminal when not given), `check NAME`
   proves a kept pairing at a new connection, `paired` lists them,
   `unpair NAME` forgets one here (the receiver keeps its side until
   the computer is removed there). NAME is a receiver's name or the
-  start of it, in any case; `--at` says where it is without asking
-  the network.
+  start of it, in any case; `play` and `show` also take it after
+  `--on`, which is how a menu names one: its id, or its whole name as
+  it's spelled. `--at` says where it is without asking the network. An
+  address doesn't say whose it is, so a name given with one doesn't
+  either: pairing keeps the receiver under the id it proves
+  (`kept::id_of`, for one kept by another), and a command for a kept
+  AirPlay receiver asks for its id where two have the name.
 - **Playing a film** (`play`): the receiver is told where the film is
   and fetches and plays it itself, so the picture and sound are the
   file's own (nothing is decoded or encoded here, and a play costs
@@ -25206,7 +25214,11 @@ from Apple's, and LGPL where it's open).
   silence and keeps the last picture. Going on begins the capture again
   (`Capture::anew`), so the screen as it is then gets there at once,
   even if it changed during the pause and is still now. A frame
-  captured during the pause is never sent.
+  captured during the pause is never sent. The signals are read from a
+  `signalfd`, by the thread that waits for them and by the capture's as
+  each frame comes (`told`). A pause sent before the frame came is
+  counted then, whichever thread is first, and the frame is let go even
+  if the showing has gone on again since.
   SIGUSR1 pauses, SIGUSR2 goes on, SIGTERM stops, as for a play; it is
   said in the same folder (`Playing { live: true }`, "showing" or
   "paused"), so Deskbar's tray, `olo-airplay playing|pause|resume|stop`
@@ -25259,13 +25271,19 @@ here from that.
   characters of their ids after it, "Living Room (3F2A)", there and in
   Preferences' list (`ending`). `olo-airplay` takes the name for the one
   that's paired with or added, or asks for the id. `cast:Den` is the
-  Chromecast of that name, which is also how a menu names one with no
-  id. Where the one kept here doesn't answer and another does, of its
-  name or with a name that begins as the one typed, `play` and `show`
-  say so and send that one nothing (`find`). That holds though the other
-  is kept too: "Den", which is off, is never "Den Upstairs". A play says
-  its receiver's id beside its name (`Playing::receiver_id`), so
-  Preferences shows and stops it on the right one of two with one name.
+  Chromecast of that name, all of it, which is also how a menu names one
+  with no id. Where the one kept here doesn't answer and another does,
+  of its name or with a name that begins as the one typed, `play` and
+  `show` say so and send that one nothing (`find`). That holds though
+  the other is kept too: "Den", which is off, is never "Den Upstairs".
+  A menu's `cast:Den` is never "Den Upstairs" or "den" either, whatever
+  `pairings.json` holds by then: a menu can be open while its receiver
+  is forgotten. Typed, "Den" is the one that's spelled so where "den" is
+  kept too, and "DEN" asks which. A play says its receiver's id beside
+  its name (`Playing::receiver_id`), so Preferences shows and stops it
+  on the right one of two with one name. A play that reached a
+  Chromecast by `--at` says that address there: it isn't known to be the
+  one that's kept by its name.
   A Chromecast that says it has the id of an AirPlay receiver kept here
   isn't taken for it. `unpair` forgets one receiver, and asks which when
   a name is two.
@@ -25302,10 +25320,13 @@ here from that.
   had begun (`Film::came`).
 - **Whose app it is**: an app already running there may be another
   sender's, and the receiver may give both the same session
-  (`App::joined`). It's told to stop only once it has this computer's
-  film or screen, and left alone if it takes something else, before this
-  film is over or after it (`Film::taken`), or its film is gone, with a
-  reason or without.
+  (`App::joined`). So a film is stopped by its number
+  (`mediaSessionId`), never by ending the app, which would end whatever
+  else had begun in it and not been heard of here yet. A film that's
+  over or gone, or has given way to another, leaves nothing to stop, and
+  the receiver's player stays as it left it. The app is ended only when
+  it was started for a film that it then didn't take. A screen's app is
+  ended once it has this computer's screen.
 - **Showing a screen** (`cast::mirror`, `cast::stream`) runs its
   mirroring app (`0F5096E8`) and offers it H.264 and Opus at 192 kbit/s,
   each with an AES-128 key of ours; it answers with a UDP port and

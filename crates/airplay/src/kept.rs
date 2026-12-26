@@ -26,8 +26,9 @@ pub struct Kept {
     /// Its name when it was paired with (it may have been renamed).
     pub name: String,
     /// [`Credentials::to_line`]; nothing for a Chromecast. (Always
-    /// there: an Olo from before Chromecasts reads the whole file only if
-    /// every receiver in it has one, and would forget them all.)
+    /// written: an Olo from before Chromecasts reads the whole file only
+    /// if every receiver in it has one, and would forget them all.)
+    #[serde(default)]
     pub credentials: String,
     #[serde(default, skip_serializing_if = "Speaks::is_airplay")]
     pub speaks: Speaks,
@@ -60,41 +61,43 @@ pub fn written() -> io::Result<Vec<Kept>> {
 }
 
 fn read(text: &str) -> io::Result<Vec<Kept>> {
-    let mut all: Vec<Kept> = serde_json::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("airplay/pairings.json is damaged ({e})")))?;
+    let mut all: Vec<Kept> = serde_json::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{} is damaged ({e})", olo_xdg::display_path(&path()))))?;
     for k in &mut all {
-        k.speaks = k.speaks.or_by(Some(&k.credentials));
+        k.speaks = k.speaks.or_by(&k.credentials);
         // (An older Olo kept a name as the receiver gave it.)
         k.name = legible(&k.name);
     }
     Ok(all)
 }
 
-/// Those `which` names, in any case: the one of that id, else all of
-/// that name (`cast:NAME`: Chromecasts only).
-pub fn named(which: &str) -> Vec<Kept> {
-    among(all(), which)
-}
-
-/// The same among `all` ([`written`]'s, say).
+/// Those of `all` that `which` names, in any case: the one of that id,
+/// else all of that name, or of them those spelled as it is ("Den" isn't
+/// "den" where both are kept). `cast:NAME` is a Chromecast's only, and
+/// the one kept without an id where there is one: that's its key
+/// (`olo_protocol::airplay::key_of`), and another has its id for one.
 pub fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
     if let Some(one) = all.iter().find(|k| !k.device_id.is_empty() && k.device_id.eq_ignore_ascii_case(which)) {
         return vec![one.clone()];
     }
     let (cast, name) = which.strip_prefix(CAST_NAME).map_or((false, which), |name| (true, name));
-    let name = name.to_lowercase();
-    all.into_iter().filter(|k| k.name.to_lowercase() == name && (!cast || k.speaks == Speaks::Cast)).collect()
+    let lower = name.to_lowercase();
+    let mut all: Vec<Kept> = all.into_iter().filter(|k| k.name.to_lowercase() == lower && (!cast || k.speaks == Speaks::Cast)).collect();
+    let mut rather = |better: &dyn Fn(&Kept) -> bool| {
+        if all.iter().any(better) {
+            all.retain(better);
+        }
+    };
+    rather(&|k| k.name == name);
+    if cast {
+        rather(&|k| k.device_id.is_empty());
+    }
+    all
 }
 
-/// Those whose name begins as `which`, in any case (`cast:NAME`:
-/// Chromecasts only).
-pub fn begun(which: &str) -> Vec<Kept> {
-    beginning(all(), which)
-}
-
-fn beginning(mut all: Vec<Kept>, which: &str) -> Vec<Kept> {
-    let (cast, name) = which.strip_prefix(CAST_NAME).map_or((false, which), |name| (true, name));
-    let name = name.to_lowercase();
-    all.retain(|k| k.name.to_lowercase().starts_with(&name) && (!cast || k.speaks == Speaks::Cast));
+/// Those of `all` whose name begins as `which`, in any case.
+pub fn beginning(mut all: Vec<Kept>, which: &str) -> Vec<Kept> {
+    let which = which.to_lowercase();
+    all.retain(|k| k.name.to_lowercase().starts_with(&which));
     all
 }
 
@@ -114,23 +117,28 @@ pub fn known(mut all: Vec<Kept>, speaks: Speaks, device_id: &str, name: &str) ->
     all.iter().find(|k| !device_id.is_empty() && k.device_id.eq_ignore_ascii_case(device_id)).or_else(|| all.iter().find(by_name)).cloned()
 }
 
-/// Keep a pairing, in place of any with the same receiver: the one of
-/// its id, or (either without an id) of its name. Two receivers that
-/// share a name and differ in id are two. Nothing is written over a
-/// file that can't be read.
+/// The id kept for the AirPlay receiver that calls itself `proved` as it
+/// pairs, whatever it's named and wherever it is.
+pub fn id_of(proved: &[u8]) -> Option<String> {
+    all().into_iter().find(|k| k.speaks.is_airplay() && k.credentials().is_some_and(|c| c.receiver_id == proved)).map(|k| k.device_id)
+}
+
+/// Keep a pairing, in place of any with the same receiver ([`replaces`]).
+/// Nothing is written over a file that can't be read.
 pub fn keep(new: Kept) -> io::Result<()> {
     let _alone = alone()?;
     let mut all = written()?;
-    all.retain(|k| !same(k, &new));
+    all.retain(|k| !replaces(&new, k));
     all.push(new);
     write(&all)
 }
 
-fn same(a: &Kept, b: &Kept) -> bool {
-    if a.speaks != b.speaks {
-        return false;
-    }
-    if a.device_id.is_empty() || b.device_id.is_empty() { a.name == b.name } else { a.device_id.eq_ignore_ascii_case(&b.device_id) }
+/// Whether `new` is the receiver kept as `old`: the one of its id, or one
+/// kept by the same name and no id. Two receivers that share a name and
+/// differ in id are two, and one that says no id is none of those that
+/// have one.
+fn replaces(new: &Kept, old: &Kept) -> bool {
+    new.speaks == old.speaks && if old.device_id.is_empty() { old.name == new.name } else { old.device_id.eq_ignore_ascii_case(&new.device_id) }
 }
 
 /// Forget the one of this id, or (it was kept without one) of this name,
@@ -184,12 +192,15 @@ mod tests {
 
     #[test]
     fn one_receiver_is_one_by_its_id_whatever_its_called() {
-        assert!(same(&kept("AA:BB", "Front Room"), &kept("aa:bb", "Den")));
-        assert!(!same(&kept("AA:BB", "Front Room"), &kept("CC:DD", "Front Room")));
-        assert!(same(&kept("", "Front Room"), &kept("CC:DD", "Front Room")));
-        assert!(!same(&kept("", "Front Room"), &kept("", "Den")));
+        assert!(replaces(&kept("AA:BB", "Front Room"), &kept("aa:bb", "Den")));
+        assert!(!replaces(&kept("AA:BB", "Front Room"), &kept("CC:DD", "Front Room")));
+        // Kept by its name alone, it's the one of that name; one that has
+        // an id isn't taken for one that says none.
+        assert!(replaces(&kept("CC:DD", "Front Room"), &kept("", "Front Room")));
+        assert!(!replaces(&kept("", "Front Room"), &kept("CC:DD", "Front Room")));
+        assert!(!replaces(&kept("", "Front Room"), &kept("", "Den")));
         // A television kept both ways is two, whatever its name.
-        assert!(!same(&kept("", "Front Room"), &cast("0123abcd", "Front Room")));
+        assert!(!replaces(&cast("0123abcd", "Front Room"), &kept("", "Front Room")));
     }
 
     fn cast(id: &str, name: &str) -> Kept {
@@ -228,7 +239,7 @@ mod tests {
         assert_eq!((of(Speaks::Cast, "99", "Den"), of(Speaks::Cast, "", "Den"), of(Speaks::Cast, "aa:bb", "Den")), (None, None, None));
         assert_eq!((of(Speaks::Cast, "99", "Attic"), of(Speaks::Cast, "", "Attic")), (Some(all[2].clone()), Some(all[2].clone())));
         let begun = |which: &str| beginning(all.clone(), which);
-        assert_eq!((begun("D"), begun("cast:d"), begun("attics")), (all[..2].to_vec(), all[1..2].to_vec(), vec![]));
+        assert_eq!((begun("D"), begun("attics")), (all[..2].to_vec(), vec![]));
     }
 
     /// A television kept both ways, told apart by its ids or as a

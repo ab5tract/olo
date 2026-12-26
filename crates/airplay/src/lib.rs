@@ -119,8 +119,10 @@ impl Pairing {
     /// is paired with all the same). Blocks: off a looper.
     pub fn finish(mut self, code: &str) -> Result<bool, String> {
         let paired = self.setup.finish(&mut self.http, code, &our_name()).map_err(|e| e.to_string())?;
-        // (One that announced no id: the one it gave in pairing.)
-        let device_id = if self.device_id.is_empty() { String::from_utf8_lossy(&paired.credentials.receiver_id).into_owned() } else { self.device_id };
+        // (One that announced no id, or was found by its address: the one
+        // it gave in pairing, and what it's kept as by that.)
+        let theirs = &paired.credentials.receiver_id;
+        let device_id = if self.device_id.is_empty() { kept::id_of(theirs).unwrap_or_else(|| String::from_utf8_lossy(theirs).into_owned()) } else { self.device_id };
         kept::keep(kept::Kept { device_id, name: self.name, credentials: paired.credentials.to_line(), speaks: Speaks::AirPlay })
             .map_err(|e| format!("paired, but the pairing couldn't be kept: {e}"))?;
         Ok(paired.signed)
