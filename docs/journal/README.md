@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Crumpet in Viewer
+
+*14:17* — Viewer and Quick Look use the same colors for Crumpet declarations, capabilities, numbers and function calls as StyledEdit.
+
+![Crumpet in Viewer](2026-12-26/141737-crumpet-in-viewer.png)
+
+### Ply source in StyledEdit
+
+*14:17* — StyledEdit recognizes Ply files and colors the expression inside a string. Olo uses the same grammar for otalk.
+
+![Ply source in StyledEdit](2026-12-26/141737-ply-source-in-stylededit.png)
+
 ### Start an otalk app from the O menu
 
 *13:37* — At the bottom of the O menu, New App uses the profile of the otalk app in front. With no app open, Deskbar can start the installed pilot.

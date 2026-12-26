@@ -6281,6 +6281,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn ply_otalk_and_crumpet_keep_their_language_across_a_reload() {
+        use super::Mode;
+        for (file, language) in [("app.ply", "ply"), ("calendar.checks.ply", "ply"), ("entry.otalk", "otalk"), ("chart.crum", "crumpet")] {
+            let path = Path::new(file);
+            let mode = Mode::for_file(path, "// Draft", false);
+            assert_eq!(mode.id(), language);
+            assert_eq!(Mode::named(&mode.id(), "// Draft").unwrap().name(), mode.name());
+            assert!(Mode::for_file(path, "// Draft", true).is_styled());
+        }
+        assert!(Mode::for_file(Path::new("part.ply"), "ply\nformat ascii 1.0\n", false).is_styled());
+    }
+
+    #[test]
     fn the_ruler_meets_the_editor_frame_at_fractional_scales() {
         use super::{Arc, Common, DocView, Mutex, Shared, WindowOptions, fonts, style};
         use std::time::{Duration, Instant};
