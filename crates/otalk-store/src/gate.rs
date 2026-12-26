@@ -66,7 +66,11 @@ pub(crate) struct Gate {
 impl Gate {
     pub(crate) fn open(profile: Option<(&Path, &str)>) -> Result<Self> {
         let mut c = match profile {
-            Some((path, _)) => Connection::open(path.join("access.sqlite3"))?,
+            Some((path, _)) => {
+                let db = Connection::open(path.join("access.sqlite3"))?;
+                configure_journal(&db)?;
+                db
+            }
             None => Connection::open_in_memory()?,
         };
         c.execute_batch(
@@ -89,6 +93,17 @@ impl Gate {
         }
         Ok(Self { decisions: Mutex::new(c), generation: AtomicU64::new(0), authority: AtomicU64::new(0) })
     }
+}
+
+fn configure_journal(db: &Connection) -> Result<()> {
+    // SQLite can open a read-only connection when the writer lacks access.
+    // The live owner must be able to record a denial or spend a single use.
+    ensure!(!db.is_readonly("main")?, "The permissions database is read-only.");
+    let mode = db.query_row("pragma journal_mode = wal", [], |r| r.get::<_, String>(0))?;
+    // A filesystem without WAL support may keep its rollback journal.
+    ensure!(matches!(mode.as_str(), "wal" | "delete" | "truncate" | "persist"), "SQLite cannot keep a durable journal for permissions.");
+    db.execute_batch("pragma synchronous = full;")?;
+    Ok(())
 }
 
 impl Ready {
@@ -308,12 +323,18 @@ impl Store {
     /// The broker calls this after verifying the package and publisher.
     /// A later decision on the new revision always takes precedence.
     pub fn carry_grants(&self, old: &Ready, new: &Ready, scope: &Scope, now: i64) -> Result<usize> {
+        self.carry_grants_for(old, new, std::slice::from_ref(scope), now)
+    }
+
+    /// Move the broker's verified scopes in one transaction. A caller and
+    /// a layer keep separate decisions even when both need the same fields.
+    pub fn carry_grants_for(&self, old: &Ready, new: &Ready, scopes: &[Scope], now: i64) -> Result<usize> {
         ensure!(self.is_live() && old.app == new.app && self.active(new)?, "Only successive revisions of one app may retain access.");
         if old.version.id == new.version.id {
             return Ok(0);
         }
         ensure!(self.previous_version(new)? == Some(old.version.id), "Review access again after skipping a local revision.");
-        self.transfer_grants(old, new, Some(scope), None, now)
+        self.transfer_grants(old, new, scopes, None, now)
     }
 
     /// Only the immediate rollback of a failed activation can restore a
@@ -331,12 +352,14 @@ impl Store {
                 && self.version(restored.version.id)? == restored.version,
             "The restored package differs from its original version."
         );
-        self.transfer_grants(prior, restored, None, Some(failed.version.id), now)
+        self.transfer_grants(prior, restored, &[], Some(failed.version.id), now)
     }
 
-    fn transfer_grants(&self, old: &Ready, new: &Ready, scope: Option<&Scope>, failed: Option<i64>, now: i64) -> Result<usize> {
+    fn transfer_grants(&self, old: &Ready, new: &Ready, scopes: &[Scope], failed: Option<i64>, now: i64) -> Result<usize> {
         let _activation = self.write_guard()?;
-        let scope = scope.map(serde_json::to_string).transpose()?;
+        // Only a verified rollback can select every scope. An empty list
+        // on a normal update carries no permissions.
+        let scopes = if failed.is_some() { vec![None] } else { scopes.iter().map(|scope| serde_json::to_string(scope).map(Some)).collect::<Result<Vec<_>, _>>()? };
         let mut grants = self.0.gate.decisions.lock().unwrap();
         let tx = grants.transaction()?;
         let mut count = 0;
@@ -361,7 +384,8 @@ impl Store {
             }
             // A denial during the failed revision follows both the access
             // name and the underlying source, even if the alias changed.
-            let changed = tx.execute(
+            let key = access.to_string();
+            let mut insert = tx.prepare_cached(
                 "with candidates as (
                      select a.*, not exists (
                          select 1 from grants b where b.app=a.app and b.revision=?7 and b.scope=a.scope
@@ -373,13 +397,15 @@ impl Store {
                  insert or ignore into grants
                  select app,?1,scope,key,source,fields,allowed and permitted,once_only and permitted,issued,expires
                  from candidates",
-                params![new.version.id, new.app, old.version.id, scope, access.to_string(), now, failed],
             )?;
-            // A single use moves to the new revision. A rollback must never
-            // revive the old copy after that use has been spent.
-            if changed > 0 {
-                tx.execute("delete from grants where app=?1 and revision=?2 and (?3 is null or scope=?3) and key=?4 and once_only", params![old.app, old.version.id, scope, access.to_string()])?;
-                count += changed;
+            for scope in &scopes {
+                let changed = insert.execute(params![new.version.id, new.app, old.version.id, scope, key, now, failed])?;
+                // A single use moves to the new revision. A rollback must never
+                // revive the old copy after that use has been spent.
+                if changed > 0 {
+                    tx.execute("delete from grants where app=?1 and revision=?2 and (?3 is null or scope=?3) and key=?4 and once_only", params![old.app, old.version.id, scope, key])?;
+                    count += changed;
+                }
             }
         }
         tx.commit()?;
@@ -388,5 +414,21 @@ impl Store {
             self.invalidate()
         }
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_live_gate_requires_writes_and_full_sync() -> Result<()> {
+        let dir = tempfile::tempdir_in("/var/tmp")?;
+        let gate = Gate::open(Some((dir.path(), "test")))?;
+        let db = gate.decisions.lock().unwrap();
+        assert_eq!(db.query_row("pragma synchronous", [], |r| r.get::<_, i32>(0))?, 2);
+        let reader = Connection::open_with_flags(dir.path().join("access.sqlite3"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert!(configure_journal(&reader).is_err());
+        Ok(())
     }
 }
