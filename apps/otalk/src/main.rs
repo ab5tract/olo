@@ -434,6 +434,15 @@ fn client(api: otalk_tools::Client) -> Result<()> {
     })
 }
 
+fn apply_watched(reg: &otalk_package::Registry, draft: &Draft) -> Result<Value> {
+    let receipt = otalk_tools::activate_reviewed(reg, draft, "editor", |_| {
+        let current = reg.read_layers(&draft.base.manifest.id)?;
+        ensure!(current.layers == draft.layers && current.expected == draft.expected, "Another save replaced this draft.");
+        Ok(())
+    })?;
+    Ok(serde_json::to_value(receipt)?)
+}
+
 fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
     let reg = profile.registry();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -447,20 +456,11 @@ fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
         if live.layers == draft.layers {
             return Ok(json!({"active":live.expected,"changed":false}));
         }
-        reg.save(&draft, "editor")?;
         if apply {
-            let candidate = reg.prepare(&draft, "editor", |_| {
-                let checked = otalk_tools::validate(&reg, &draft)?;
-                ensure!(checked.report.passed(), "The draft failed its checks. Review it before applying.");
-                Ok(otalk_package::Proof::new(&checked.program))
-            })?;
-            let current = reg.read_layers(id)?;
-            if current.layers != draft.layers || current.expected != draft.expected {
-                reg.cancel(&candidate)?;
-                bail!("Another save replaced this draft.");
-            }
-            return Ok(serde_json::to_value(reg.commit(&candidate, candidate.inputs())?)?);
+            // Activation saves the exact source and the checking event together.
+            return apply_watched(&reg, &draft);
         }
+        reg.save(&draft, "editor")?;
         let checked = otalk_tools::validate(&reg, &draft)?;
         Ok(json!({"draft":draft.id,"report":checked.report}))
     };
@@ -469,17 +469,53 @@ fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
             Ok(reply) => output(&reply)?,
             Err(e) => output(&json!({"ok":false,"error":format!("{e:#}")}))?,
         }
+        // The kit already gathers the events in an editor save. The
+        // channel holds one more wake if a new save arrived during checks.
         if rx.recv().is_err() {
             return Ok(());
         }
-        // A rename and its close notification belong to the same editor save.
-        while rx.recv_timeout(std::time::Duration::from_millis(15)).is_ok() {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watched_edit_keeps_newer_source_and_records_a_broken_draft() -> Result<()> {
+        use otalk_package::{Phase, Registry};
+        let root = tempfile::tempdir()?;
+        let reg = Registry::new(root.path());
+        let install = reg.propose(Package::create("notes", "Notes", "local")?)?;
+        let original = otalk_tools::activate(&reg, &install, "install")?;
+        let path = reg.layer_path("notes", "caption")?;
+        let first = r#"// @layer {"id":"caption","app":"notes","name":"Caption","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @after buttons
+Text("First")
+"#;
+        std::fs::write(&path, first)?;
+        let old = reg.read_layers("notes")?;
+        let newer = first.replace("First", "Second");
+        std::fs::write(&path, &newer)?;
+        assert!(apply_watched(&reg, &old).unwrap_err().to_string().contains("Another save"));
+        assert_eq!(reg.history("notes")?.last().unwrap().phase, Phase::Cancelled);
+        assert_eq!(std::fs::read_to_string(&path)?, newer);
+        assert_eq!(reg.status("notes")?, original);
+
+        std::fs::write(&path, first.replace("Text(", "Unknown("))?;
+        let broken = reg.read_layers("notes")?;
+        assert!(apply_watched(&reg, &broken).is_err());
+        assert_eq!(reg.history("notes")?.last().unwrap().phase, Phase::Rejected);
+        assert_eq!(reg.load("notes", &broken.id)?, broken);
+        assert_eq!(reg.status("notes")?, original);
+
+        std::fs::write(&path, newer)?;
+        let fixed = reg.read_layers("notes")?;
+        let applied = apply_watched(&reg, &fixed)?;
+        assert_eq!(applied["revision"], reg.status("notes")?.revision);
+        assert!(reg.launch("notes", false)?.source.contains("Second"));
+        Ok(())
+    }
 
     #[test]
     fn resumes_after_an_invalid_line() -> Result<()> {

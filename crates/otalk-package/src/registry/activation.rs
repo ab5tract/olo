@@ -71,6 +71,7 @@ impl Registry {
             published,
             rollback: false,
             safe: false,
+            from_editor: false,
         })))
     }
 
@@ -175,6 +176,7 @@ impl Registry {
             imports: proof.imports,
             inputs: observed.unwrap_or(proof.inputs),
             dependencies,
+            from_editor: draft.from_editor,
         };
         let id = archive::digest(&serde_json::to_vec(&revision)?);
         let mut versions = Vec::new();
@@ -340,7 +342,15 @@ impl Registry {
         self.install_receipt(&receipt, |target, bytes| {
             archive::atomic_after(target, bytes, || {
                 write_json(&path, revision)?;
-                self.mirror(app, live.as_ref(), &revision.snapshot)
+                if !revision.from_editor {
+                    return self.mirror(app, live.as_ref(), &revision.snapshot);
+                }
+                // A window can pause a vote long enough for the editor to
+                // restore the previous text. Never mirror over that save.
+                let editor = self.read_layers(app)?;
+                let keys = editor.layers.iter().map(|layer| layer.inspect().map(|info| info.sha256)).collect::<Result<Vec<_>>>()?;
+                ensure!(editor.expected == revision.parent && keys == revision.snapshot.layers, "Another save replaced this draft.");
+                Ok(())
             })
         })?;
         Ok(receipt)
@@ -393,7 +403,7 @@ impl Registry {
         })
     }
 
-    fn fallback(&self, live: &Receipt, id: &str) -> Result<Receipt> {
+    fn fallback(&self, live: &Receipt, id: &str, failed: &Revision) -> Result<Receipt> {
         let prior = self.read_revision(&live.id, id)?;
         let old = self.restore(live, id, false)?;
         self.dependencies(&old.base)?;
@@ -415,7 +425,9 @@ impl Registry {
         };
         self.check_imports(&restored, &prior)?;
         self.check_consumers(live, &restored)?;
-        self.mirror(&live.id, Some(live), &prior.snapshot)?;
+        if !failed.from_editor {
+            self.mirror(&live.id, Some(live), &prior.snapshot)?;
+        }
         Ok(restored)
     }
 
@@ -432,7 +444,7 @@ impl Registry {
         } else {
             let failed = self.read_revision(app, revision)?;
             if let Some(id) = receipt.working.as_ref().or(receipt.previous.as_ref()) {
-                match self.fallback(&receipt, id) {
+                match self.fallback(&receipt, id, &failed) {
                     Ok(restored) => receipt = restored,
                     Err(error) => {
                         // A newer client may already use an offer that the

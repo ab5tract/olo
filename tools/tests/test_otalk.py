@@ -210,7 +210,7 @@ else:
     def test_fresh_profiles_keep_first_layers_separate_and_reject_missing_samples(self):
         cost = script("otalk-cost")
         profiles = []
-        args = Mock(profiles=2, edits=2, windows=2, typing=True, series="novel")
+        args = Mock(profiles=2, edits=2, windows=2, typing=True, series="novel", watch=False)
 
         def record(session, config, raw):
             self.assertEqual(raw, "One pinned layer")
@@ -253,6 +253,62 @@ else:
         rows = [dict(window=1, edit_status="measured", index=i, presented_us=20, layout_paint_us=t)
                 for i, t in enumerate([None, 7, 0], start=1)]
         self.assertEqual(stages(rows)["earliest"]["layout_paint_us"], dict(samples=2, p50_us=0, p95_us=7))
+
+    def test_watch_measurement_requires_a_new_revision_of_the_same_app(self):
+        cost = script("otalk-cost")
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as folder, patch("subprocess.Popen") as spawn:
+            root = Path(folder)
+            session = Mock(profile=root / "profile", env={})
+            destination = session.profile / "hours/layers/weekly-totals.otalk"
+            destination.parent.mkdir(parents=True)
+            edit = root / "layer"
+            reader, writer = os.pipe()
+            child = spawn.return_value
+            child.stdout = os.fdopen(reader, "rb")
+            watcher = cost["Watcher"](session)
+            self.assertEqual(spawn.call_args.args[0][-3:], ["watch", "hours", "--apply"])
+            try:
+                with os.fdopen(writer, "w") as stream:
+                    for message in [{"active": "base", "changed": False}] * 2 + [
+                        {"id": "hours", "previous": "base", "revision": "next"},
+                        {"id": "hours", "previous": "base", "revision": "stale"},
+                        {"id": "hours", "previous": "next", "revision": "next"},
+                        {"id": "other", "previous": "next", "revision": "elsewhere"},
+                        {"ok": False, "error": "Check failed"},
+                    ]:
+                        print(json.dumps(message), file=stream)
+                watcher.ready("base")
+                edit.write_text("New behavior")
+                typed = Mock()
+                start, reply = watcher.save(edit, typed)
+                self.assertEqual(reply["receipt"]["revision"], "next")
+                typed.assert_called_once()
+                self.assertFalse(edit.exists())
+                self.assertEqual(destination.read_text(), "New behavior")
+                for error in ["stale", "stale", "unrelated", "Check failed", "Watcher stopped"]:
+                    edit.write_text("Another edit")
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        watcher.save(edit)
+            finally:
+                watcher.close()
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once()
+            self.assertTrue(child.stdout.closed)
+
+    def test_timed_changes_check_the_threshold_and_project_order_in_both_windows(self):
+        verify = script("otalk-cost")["verify_behavior"]
+        nodes = [{"name": "Week total", "value": "6 h 45"}, {"name": "Ferry total", "value": "3 h 15"},
+                 {"name": "Atlas total", "value": "3 h 30"}, {"value": "3 over 75 min"}]
+        trees = [dict(surface=n, title="Hours", nodes=list(nodes)) for n in (1, 2)]
+        verify(trees, 2, "novel", 15)
+        with self.assertRaisesRegex(RuntimeError, "Missing or duplicate"):
+            verify(trees[:1] * 2, 2, "novel", 15)
+        with self.assertRaisesRegex(RuntimeError, "project order"):
+            verify(trees, 2, "alternating", 16)
+        trees[1]["nodes"].pop()
+        with self.assertRaisesRegex(RuntimeError, "75 min"):
+            verify(trees, 2, "novel", 15)
+        verify(trees, 2, "alternating", 15)
 
     def test_reload_waits_for_a_new_server_and_a_reconnected_window(self):
         module = script("otalk")

@@ -194,13 +194,16 @@ pub struct Draft {
     published: String,
     rollback: bool,
     safe: bool,
+    // Only an activation taken directly from read_layers follows the
+    // working files. Reopening a saved draft is a separate edit.
+    from_editor: bool,
     observed: Observed,
     pub(crate) layer_origins: BTreeMap<String, String>,
     pub(crate) shipped: Arc<BTreeMap<String, String>>,
 }
 
 // Approval compares source, settings and revision. The draft file's
-// compare-and-save token is local bookkeeping, separate from that content.
+// save token and the choice to follow working files are local to a save.
 impl PartialEq for Draft {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -259,6 +262,10 @@ struct Revision {
     imports: BTreeMap<String, BTreeMap<String, String>>,
     inputs: LiveInputs,
     dependencies: BTreeMap<String, (String, u64)>,
+    // Preserve the editor's files even if a later process has to roll
+    // this revision back before its first successful frame.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_editor: bool,
 }
 
 impl Revision {
@@ -450,8 +457,10 @@ impl Registry {
 
     /// Read a complete batch of editor saves into a fresh draft. An
     /// incomplete save stays in layers/ and cannot change the live source.
+    /// Activation rechecks the working files and never writes back to them.
     pub fn read_layers(&self, app: &str) -> Result<Draft> {
         let mut draft = self.edit(app)?;
+        draft.from_editor = true;
         let mut files = Vec::new();
         for entry in fs::read_dir(self.app(app)?.join("layers"))? {
             let entry = entry?;

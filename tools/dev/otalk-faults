@@ -183,6 +183,74 @@ class Run:
         assert live["enabled"] and live["installed"]
         return live["revision"], self.records()
 
+    def editor(self):
+        self.ok("layer", "hours", "add", WEEK)
+        initial = self.stable()
+        app = self.profile / "hours"
+        path = app / "layers/weekly-totals.otalk"
+        first = path.read_bytes()
+        order = b"groups.sorted(by: g => g.title)"
+        assert first.count(order) == 1
+        changed = first.replace(order, order + b".reversed()")
+        before = set((app / "drafts").glob("*.json"))
+
+        def save(body):
+            new = self.home / "save"
+            new.write_bytes(body)
+            new.replace(path)
+
+        def waiting():
+            for file in set((app / "drafts").glob("*.json")) - before:
+                last = json.loads(file.read_bytes())["events"][-1]
+                if last["actor"] == "editor" and last["phase"] == "waiting":
+                    return file
+            return None
+
+        with subprocess.Popen([*self.command, "watch", "hours", "--apply"], cwd=ROOT, env=self.env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as watcher:
+            pending = bytearray()
+
+            def reply():
+                end = time.monotonic() + 40
+                while b"\n" not in pending:
+                    timeout = end - time.monotonic()
+                    if timeout <= 0 or not select.select([watcher.stdout], [], [], timeout)[0]:
+                        raise TimeoutError("No reply from the editor watcher.")
+                    data = os.read(watcher.stdout.fileno(), 65536)
+                    assert data and len(pending) + len(data) <= MAX
+                    pending.extend(data)
+                stop = pending.index(b"\n")
+                result = json.loads(pending[:stop])
+                del pending[:stop + 1]
+                return result
+
+            try:
+                unchanged = {"active": initial[0], "changed": False}
+                assert reply() == unchanged
+                # This lock holds the publisher between checking the draft
+                # and asking the windows to prepare the revision.
+                with (self.runtime / "launch-hours").open("a+b") as gate:
+                    fcntl.flock(gate, fcntl.LOCK_EX)
+                    save(changed)
+                    draft = wait_until(waiting, 30)
+                    save(first)
+                result = reply()
+                assert path.read_bytes() == first, "The watcher overwrote the editor's revert."
+                assert result.get("ok") is False and "Another save" in result["error"], result
+                assert json.loads(draft.read_bytes())["events"][-1]["phase"] == "rejected"
+                assert reply() == unchanged and self.stable() == initial
+                save(changed)
+                activated = reply()
+                assert activated["previous"] == initial[0] and activated["revision"] != initial[0]
+                assert self.stable() == (activated["revision"], initial[1]) and path.read_bytes() == changed
+                emit("editor-revert", previous=initial[0], next=activated["revision"], preserved=True, rows=len(initial[1]))
+            finally:
+                watcher.terminate()
+                try:
+                    watcher.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    watcher.kill()
+
     def mount_test(self, mode):
         # This branch belongs to a private mount namespace made by unshare.
         # Never mount into the namespace that started the check.
@@ -899,7 +967,7 @@ def main():
         raise RuntimeError("Run with assertions enabled.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--case", choices=["storage", "memory", "crash", "migration", "transfer", "publication", "native", "all"], default="all"
+        "--case", choices=["storage", "memory", "crash", "migration", "transfer", "publication", "editor", "native", "all"], default="all"
     )
     parser.add_argument("--mount-test", choices=["readonly", "full"], help=argparse.SUPPRESS)
     parser.add_argument("--scratch", type=Path, help=argparse.SUPPRESS)
@@ -925,7 +993,7 @@ def main():
     REPORT = out / "report.jsonl"
     with PROGRAM.open("rb") as binary:
         emit("binary", sha256=hashlib.file_digest(binary, "sha256").hexdigest(), out=str(out))
-    for name in ["storage", "memory", "crash", "migration", "publication", "native", "transfer"]:
+    for name in ["storage", "memory", "crash", "migration", "publication", "editor", "native", "transfer"]:
         if a.case not in (name, "all"):
             continue
         with tempfile.TemporaryDirectory(prefix="fc-", dir=WORK) as temp:

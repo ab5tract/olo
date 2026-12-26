@@ -90,6 +90,7 @@ impl Registry {
             published: snapshot.published,
             rollback: false,
             safe,
+            from_editor: false,
         };
         if safe {
             return Ok(draft);

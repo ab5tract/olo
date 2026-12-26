@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import runpy
+import select
 import subprocess
 import tempfile
 import time
@@ -99,8 +100,99 @@ def note(nodes):
     return next((n for n in nodes if n.get("name") == "Note" and n["role"] == "TextInput"), None)
 
 
-def measure(session, edit, typing):
+def verify_behavior(trees, windows, series, index):
+    # Check the result after the presentation timestamp. A fresh receipt
+    # alone cannot tell us whether the edited rule reached both views.
+    expected = [("Atlas total", "3 h 30"), ("Ferry total", "3 h 15")]
+    if index % 2:
+        expected.reverse()
+    hours = [t for t in trees if t.get("title") == "Hours" and t.get("nodes")]
+    if len(hours) != windows or len({t["surface"] for t in hours}) != windows:
+        raise RuntimeError("Missing or duplicate Hours window after the edit.")
+    for tree in hours:
+        nodes = tree["nodes"]
+        totals = [(n["name"], n.get("value")) for n in nodes if (n.get("name") or "").endswith(" total")]
+        if totals != [("Week total", "6 h 45"), *expected]:
+            raise RuntimeError(f"Wrong totals or project order after edit {index}. {totals}")
+        if index and series == "novel":
+            threshold = index * 5
+            count = sum(t > threshold for t in (120, 75, 90, 120))
+            label = f"{count} over {threshold} min"
+            if not any(label in (node.get("value"), node.get("name")) for node in nodes):
+                raise RuntimeError(f"Missing {label!r} after edit {index}.")
+
+
+class Watcher:
+    """One long-lived editor watcher on the driver’s disposable profile."""
+
+    def __init__(self, session):
+        self.path = session.profile / "hours/layers/weekly-totals.otalk"
+        self.buffer = bytearray()
+        self.seen = set()
+        self.revision = None
+        self.child = subprocess.Popen([dev["PROGRAM"], "--profile", session.profile, "watch", "hours", "--apply"],
+                                      cwd=ROOT, env=session.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+
+    def close(self):
+        try:
+            self.child.terminate()
+            try:
+                self.child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait()
+        finally:
+            self.child.stdout.close()
+
+    def reply(self, type_key=None):
+        deadline = time.monotonic() + 120
+        next_key = time.monotonic()
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            if type_key and now >= next_key:
+                type_key()
+                next_key = now + 0.1
+            if b"\n" in self.buffer:
+                line, _, self.buffer = self.buffer.partition(b"\n")
+                value = json.loads(line)
+                if value.get("ok") is False:
+                    raise RuntimeError(f"Watcher rejected the edit. {value['error']}")
+                if self.revision and value == {"active": self.revision, "changed": False}:
+                    continue
+                return value
+            timeout = min(next_key, deadline) if type_key else deadline
+            if select.select([self.child.stdout], [], [], max(0, timeout - time.monotonic()))[0]:
+                chunk = os.read(self.child.stdout.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError("Watcher stopped before reporting the edit.")
+                self.buffer.extend(chunk)
+                if len(self.buffer) > 8 << 20:
+                    raise RuntimeError("Watcher response exceeded 8 MiB.")
+        raise TimeoutError("Watcher did not report an edit.")
+
+    def ready(self, revision):
+        if self.reply() != {"active": revision, "changed": False}:
+            raise RuntimeError("Watcher started on the wrong revision.")
+        self.revision = revision
+        self.seen.add(revision)
+
+    def save(self, edit, type_key=None):
+        start = clock()
+        edit.replace(self.path)
+        result = self.reply(type_key)
+        revision = result.get("revision")
+        if result.get("id") != "hours" or result.get("previous") != self.revision or not revision or revision in self.seen:
+            raise RuntimeError("Watcher returned an unrelated or stale revision.")
+        self.revision = revision
+        self.seen.add(revision)
+        return start, {"receipt": result, "times": {}}
+
+
+def measure(session, edit, typing, watcher=None):
     if not typing:
+        if watcher:
+            start, response = watcher.save(edit)
+            return start, response, []
         start = clock()
         return start, session.cli("measure", "hours", edit), []
     window, nodes = session.wait(note)
@@ -113,26 +205,35 @@ def measure(session, edit, typing):
     # Insert 'a' while the command is in flight. Use the private desktop's
     # input channel directly so a tsession subprocess never times the edit.
     events = [{"type": "key", "key": 30, "pressed": down} for down in (True, False)]
-    args = [dev["PROGRAM"], "--profile", session.profile, "measure", "hours", edit]
     keys = []
-    start = clock()
-    with subprocess.Popen(args, cwd=ROOT, env=session.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as command:
-        try:
-            while True:
+
+    def type_key():
+        session.ipc("synthetic", events=events)
+        keys.append(clock())
+
+    if watcher:
+        start, response = watcher.save(edit, type_key)
+    else:
+        args = [dev["PROGRAM"], "--profile", session.profile, "measure", "hours", edit]
+        start = clock()
+        with subprocess.Popen(args, cwd=ROOT, env=session.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as command:
+            try:
+                while True:
+                    if command.poll() is None:
+                        type_key()
+                    try:
+                        out, errors = command.communicate(timeout=0.1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if clock() - start >= 120_000_000:
+                            raise
+            finally:
                 if command.poll() is None:
-                    session.ipc("synthetic", events=events)
-                    keys.append(clock())
-                try:
-                    out, errors = command.communicate(timeout=0.1)
-                    break
-                except subprocess.TimeoutExpired:
-                    if clock() - start >= 120_000_000:
-                        raise
-        finally:
-            if command.poll() is None:
-                command.kill()
-    if command.returncode:
-        raise RuntimeError(f"Measurement failed. {errors[-1000:]}")
+                    command.kill()
+        if command.returncode:
+            raise RuntimeError(f"Measurement failed. {errors[-1000:]}")
+        response = json.loads(out)
+
     def preserved(nodes):
         field = note(nodes)
         if not field:
@@ -142,7 +243,7 @@ def measure(session, edit, typing):
         return value == before[:at] + "a" * len(keys) + before[at:]
 
     session.wait(preserved)
-    return start, json.loads(out), keys
+    return start, response, keys
 
 
 def classify(index, response, start, marks, keys, typing):
@@ -198,7 +299,7 @@ def latencies(edits, rows):
     }
 
 
-def sample_processes(pid):
+def sample_processes(pid, *additional):
     # Include the data owner and child interpreters, which can change on activation.
     def visit(pid, seen):
         if pid in seen:
@@ -220,6 +321,8 @@ def sample_processes(pid):
             return
     found = {}
     visit(pid, found)
+    for other in additional:
+        visit(other, found)
     return found
 
 
@@ -255,6 +358,7 @@ def stages(rows):
 
 def record(session, args, raw):
     session.cli("init", "atlas")
+    watcher = None
     try:
         session.kit("start", "2560x1600", "--owner", os.getpid())
         rates = refresh(session, 120)
@@ -272,19 +376,32 @@ def record(session, args, raw):
             second = presentation(timing / "window-2.json", base)
             if second["status"] != "presented":
                 raise RuntimeError(f"Second window unavailable. {second}")
+        processes = [session.pid]
+        if args.watch:
+            watcher = Watcher(session)
+            watcher.ready(base)
+            processes.append(watcher.child.pid)
         time.sleep(1)
-        idle = sample_processes(session.pid)
+        idle = sample_processes(*processes)
         time.sleep(args.idle)
-        end = sample_processes(session.pid)
+        end = sample_processes(*processes)
         cpu = sum(end[p]["ticks"] - first["ticks"] for p, first in idle.items() if p in end)
         edit = session.scratch / "weekly-totals.otalk"
         rows, edits = [], []
         for i, (kind, source) in enumerate(changes(raw, args.series, args.edits)):
             edit.write_text(source)
-            start, response, keys = measure(session, edit, args.typing)
+            start, response, keys = measure(session, edit, args.typing, watcher)
             revision = response["receipt"]["revision"]
             marks = [presentation(timing / f"window-{w}.json", revision) for w in range(1, args.windows + 1)]
             observation, samples = classify(i, response, start, marks, keys, args.typing)
+            if observation["status"] == "measured":
+                trees = session.menu(tree=True)
+                try:
+                    verify_behavior(trees, args.windows, args.series, i)
+                except RuntimeError:
+                    (session.out / "unexpected-view.json").write_text(json.dumps(trees, indent=2))
+                    raise
+                observation["verified_windows"] = args.windows
             observation["change"] = kind
             for sample in samples:
                 sample["change"] = kind
@@ -295,12 +412,12 @@ def record(session, args, raw):
             if observation["status"] == "no_overlap":
                 misses = [e for e in edits if e["status"] == "no_overlap"]
                 (session.out / "typing-attempts.json").write_text(json.dumps(misses, indent=2))
-        after = sample_processes(session.pid)
+        after = sample_processes(*processes)
         summary = {
             "profile": "release", "architecture": platform.machine(), "os": platform.release(),
             "cpu": next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                          if line.startswith("model name")), platform.processor()),
-            "sample": "atlas", "entries": 4, "windows": args.windows, "typing": args.typing, "series": args.series,
+            "sample": "atlas", "entries": 4, "windows": args.windows, "typing": args.typing, "series": args.series, "watch": args.watch,
             "layer_sha256": hashlib.sha256(raw.encode()).hexdigest(),
             "startup_us": initial["presented_us"] - launch,
             "refresh_millihertz": rates,
@@ -317,7 +434,11 @@ def record(session, args, raw):
             raise RuntimeError("Some edits finished without a keystroke before presentation. See typing-attempts.json.")
         return summary, edits, rows
     finally:
-        session.kit("stop")
+        try:
+            if watcher:
+                watcher.close()
+        finally:
+            session.kit("stop")
 
 
 def repeat(args, out):
@@ -339,7 +460,7 @@ def repeat(args, out):
         first.append(edits[0])
         later.extend(edits[1:])
         startup.append(summary["startup_us"])
-    aggregate = {"profiles": args.profiles, "windows": args.windows, "typing": args.typing, "series": args.series,
+    aggregate = {"profiles": args.profiles, "windows": args.windows, "typing": args.typing, "series": args.series, "watch": args.watch,
                  "layer_sha256": hashlib.sha256(raw.encode()).hexdigest(),
                  "startup": percentiles(startup)}
     for name, group in (("first_layer", first), ("subsequent_edits", later)):
@@ -358,6 +479,7 @@ def main():
                         help="change the duration threshold and group order, or alternate between two orders")
     parser.add_argument("--windows", type=int, choices=[1, 2], default=1)
     parser.add_argument("--typing", action="store_true")
+    parser.add_argument("--watch", action="store_true", help="measure an atomic editor save with watch hours --apply already running")
     parser.add_argument("--idle", type=int, default=5)
     args = parser.parse_args()
     if args.edits < 1 or args.idle < 1 or args.profiles < 1:
