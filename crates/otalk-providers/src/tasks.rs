@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tempfile::NamedTempFile;
 
+#[cfg(test)]
+use crate::recovery::{Cut, interrupt};
 use crate::{
     Approval, Error, Grant, Kind, MAX_BYTES, MAX_ROWS, Request, Result, Row,
     calendar::local,
@@ -272,17 +274,25 @@ impl Tasks {
         };
         let mut tmp = NamedTempFile::new_in(held(&dir.fd))?;
         tmp.write_all(updated.as_bytes())?;
+        #[cfg(test)]
+        interrupt(Cut::TaskWritten);
         tmp.as_file().sync_all()?;
+        #[cfg(test)]
+        interrupt(Cut::TaskSynced);
         dir.verify()?;
         if text(dir, path)? != raw {
             return Err(Error::Conflict);
         }
         self.grant.check(request)?;
         tmp.persist(held(&dir.fd).join(path)).map_err(|e| Error::from(e.error))?;
+        #[cfg(test)]
+        interrupt(Cut::TaskRenamed);
         dir.fd.sync_all().map_err(|_| {
             self.grant.invalidate();
             Error::Uncertain
         })?;
+        #[cfg(test)]
+        interrupt(Cut::ListSynced);
         drop(lock);
         if let Some(next) = next {
             self.grant.replace(next)?;

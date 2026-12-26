@@ -17,6 +17,8 @@ use olo_mail::{
 use serde_json::json;
 use tempfile::NamedTempFile;
 
+#[cfg(test)]
+use crate::recovery::{Cut, interrupt};
 use crate::{Approval, Error, Grant, Kind, MAX_BYTES, MAX_ROWS, Principal, Request, Result, Row, id};
 
 pub struct Mailbox {
@@ -234,7 +236,11 @@ impl Drafts {
         saved.saved = now;
         saved.rev = new_rev();
         self.grant.check(request)?;
+        #[cfg(test)]
+        crate::recovery::before_draft_save(&self.store);
         self.store.save_draft(&saved)?;
+        #[cfg(test)]
+        interrupt(Cut::DraftSaved);
         self.grant.check(request)?;
         Compose::of(self, saved)
     }
@@ -281,12 +287,20 @@ impl Drafts {
             }
             fs::create_dir_all(&self.receipts)?;
             File::open(self.receipts.parent().ok_or(Error::Invalid)?)?.sync_all()?;
+            #[cfg(test)]
+            interrupt(Cut::ReceiptFolder);
             let mut tmp = NamedTempFile::new_in(&self.receipts)?;
             tmp.write_all(pending.as_bytes())?;
             tmp.as_file().sync_all()?;
+            #[cfg(test)]
+            interrupt(Cut::ClaimStaged);
             self.grant.check(request)?;
             tmp.persist_noclobber(&receipt).map_err(|e| Error::from(e.error))?;
+            #[cfg(test)]
+            interrupt(Cut::ClaimPublished);
             File::open(&self.receipts)?.sync_all()?;
+            #[cfg(test)]
+            interrupt(Cut::ClaimSynced);
         }
         self.grant.check(request)?;
         if transport(&self.account, &outgoing).is_err() {
@@ -296,11 +310,19 @@ impl Drafts {
             let mut tmp = NamedTempFile::new_in(&self.receipts)?;
             tmp.write_all(sent.as_bytes())?;
             tmp.as_file().sync_all()?;
+            #[cfg(test)]
+            interrupt(Cut::SentStaged);
             tmp.persist(&receipt)?;
+            #[cfg(test)]
+            interrupt(Cut::SentPublished);
             File::open(&self.receipts)?.sync_all()?;
+            #[cfg(test)]
+            interrupt(Cut::SentSynced);
             let _all = self.store.lock_all()?;
             if self.store.drafts().contains(saved) {
                 self.store.remove_draft(&saved.id)?;
+                #[cfg(test)]
+                interrupt(Cut::DraftRemoved);
             }
             Ok(())
         };

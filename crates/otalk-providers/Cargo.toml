@@ -25,6 +25,7 @@ otalk-runtime = { path = "../otalk-runtime" }
 
 [dev-dependencies]
 anyhow.workspace = true
+rustix = { version = "1", features = ["process", "thread"] }
 
 [[example]]
 name = "planner"

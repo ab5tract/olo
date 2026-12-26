@@ -20,6 +20,8 @@ use sha2::{Digest, Sha256};
 
 mod fixture;
 mod host;
+#[cfg(test)]
+mod recovery;
 mod schema;
 pub use fixture::{DEMO_CLOCK_MS, FREE_SOURCE, PLANNER_SOURCE, demo};
 pub use host::{NativeHost, PreviewHost};

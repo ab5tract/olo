@@ -311,12 +311,18 @@ impl Calendar {
                 entry.set(end.line("DTEND"));
                 entry.remove("DURATION");
                 event::stamp(entry, now);
+                #[cfg(test)]
+                crate::recovery::interrupt(crate::recovery::Cut::BeforePut);
                 Ok(())
             })
             .map_err(|e| match e {
                 dav::Error::Network(_) | dav::Error::Answer(_) => Error::Uncertain,
                 other => failure(other),
             });
+        #[cfg(test)]
+        if changed.is_ok() {
+            crate::recovery::interrupt(crate::recovery::Cut::AfterPut);
+        }
         if matches!(changed, Ok(()) | Err(Error::Conflict)) {
             self.project(request).inspect_err(|_| self.grant.invalidate())?;
         } else {
