@@ -70,15 +70,23 @@ You can edit `$profile/hours/layers/weekly-totals.otalk` directly.
 results after editor saves. Add `--apply` to request activation after
 passing checks. Incomplete source stays on disk.
 
-Use the second pilot build (r2) for direct editing. If you've used an
+Use the third pilot build (r3) for direct editing. If you've used an
 earlier pilot, stop the old watcher and close all pilot windows first.
 Back up the whole profile directory. The `backup` command only exports
-shared records. Reopen the windows and start the watcher with r2.
+shared records. Reopen the windows and start the watcher with r3.
 
-Earlier versions could put an unwanted edit back on disk if you undid
-a save while a window waited for you to finish a gesture. The r2
-watcher checks the files again before publishing. The r2 windows
-leave those files alone during recovery.
+Builds before r2 could put an unwanted edit back on disk if you undid
+a save while a window waited for you to finish a gesture. Both r2 and
+r3 check the files again before publishing. Their windows leave those
+files alone during recovery.
+
+When your editor renames a completed layer into place, r3 can start
+checking it immediately. For writes in place, the watcher gathers
+changes for 25 ms. If the watcher reports that it cannot watch the
+directory, check whether you can read that folder and whether the
+system has run out of file watches. Restart the watcher after you fix
+the problem. It checks the current files on startup.
+
 If you save again while a check is running, the watcher reads the latest
 files on its next pass. Several quick saves can lead to one check.
 
@@ -248,6 +256,13 @@ draft into the profile. If the profile is full, a normal session
 handoff can still carry the current text. If both paths fail, the next
 launch can recover only the last complete draft. A draft is separate
 from a saved time entry or document.
+
+Before showing its first secret field, a normal window clears its earlier
+draft and the list of controls kept for inspection. If Olo can’t
+clear those files, it leaves the field closed. Close the window and
+check that you can write to the app’s `window-drafts` and `windows`
+folders in your profile before reopening the app. If you used
+`--safe`, check the `safe-windows` folder instead.
 
 After a window displays a secret field, it stays protected until you
 close it, even if the field disappears. It leaves no recovery copy.

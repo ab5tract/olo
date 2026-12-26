@@ -4,14 +4,31 @@ This is a draft for a separate Linux x86_64 pilot. It makes no change
 to Olo releases, startup, default handlers or existing applications.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
-## Second pilot build (r2)
+## Third pilot build (r3)
 
-Use r2 if you edit a running app with `watch APP --apply`. Earlier builds
-could overwrite an editor's undo while a window waited to accept an
-update. In r2 the files you saved stay in place, including after a
-failed first frame. Stop the old watcher, close all pilot windows and
-copy the entire profile directory before upgrading. Use r2 for the
-windows and the watcher. Older windows still use the old recovery code.
+Stop the old watcher, close all pilot windows and copy the entire
+profile directory before upgrading. Use r3 for the windows and the
+watcher. Builds before r2 could overwrite an editor's undo while a
+window waited to accept an update.
+
+An editor save that renames a layer into place can now trigger checks
+without the usual 25 ms delay. When an edit goes straight to the
+windows, otalk saves two history events together. If a review needs
+to happen first, the update still waits for approval.
+
+Once you finish a gesture, the window can start an empty worker while
+the host saves the revision. The worker gets the new source only after
+publication. If you cancel, the window keeps its original worker.
+
+Before showing a secret field, a normal window clears the earlier draft
+and control list, then checks access again. A restart that overlaps
+cleanup leaves that window out of the saved session. Rejecting a
+proposed edit leaves the running window’s files in place.
+
+For a layered app with no imports, the data service uses one compiled
+program to identify which layer reads each collection and to bind
+the records. A layer still needs its own access to each collection it reads,
+including reads through functions in the base app.
 
 For an independent edit, otalk can run checks against sample records
 while saving the draft. A replacement window can compile code while

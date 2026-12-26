@@ -162,6 +162,19 @@ If a new caller already depends on an incompatible offer, the registry
 suspends the failed provider and keeps both revisions for repair.
 Removing the registration preserves personal files, records and history.
 
+For a change that goes directly to a coordinated vote, use
+`prepare_for_commit` followed by `commit`. The draft history records
+`Ready` and `Waiting` in one file replacement. Use `prepare_with_inputs`
+if the caller needs to review the ready candidate or reserve a request
+before it goes to the windows.
+
+`follow_layers` calls the reader after subscribing and after each burst
+of layer saves. Call `read_layers` in the reader and pass its draft to
+`otalk_tools::activate_watched`. A different save during checking
+cancels the attempt. One during the vote can still prevent publication.
+Recovery leaves the editor's files alone. A draft reopened with `load`
+cannot stand in for a new read of the working files.
+
 The native host can register `observe_live_inputs` and
 `coordinate_activation` once during startup. The input reader runs before
 checks and again after the coordinator has prepared the windows. The
