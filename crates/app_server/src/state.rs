@@ -2654,6 +2654,12 @@ pub trait Backend {
     /// Running as the real desktop session (not nested for development).
     /// Only then do we touch user-global settings like the GTK colour scheme.
     const IS_SESSION: bool = false;
+    /// Whether this session has the computer's own seat now. A session
+    /// that another took the screens and the keyboard from (another
+    /// virtual terminal) hasn't, and nor has one on a test seat.
+    fn has_the_seat(&self) -> bool {
+        false
+    }
     /// Whether `output` is one of this computer's own screens on the
     /// session's seat, which a person in front of it sees: not a
     /// headless app_server's virtual screen, a nested one's window, or a

@@ -647,6 +647,9 @@ impl Backend for UdevData {
     const HAS_RELATIVE_MOTION: bool = true;
     const HAS_GESTURES: bool = true;
     const IS_SESSION: bool = true;
+    fn has_the_seat(&self) -> bool {
+        self.session.is_active() && test_seat().is_none()
+    }
     /// (A display of a GPU on the session's seat; never a test seat's,
     /// whose virtual display vkms draws in software.)
     fn output_local(&self, output: &Output) -> bool {
@@ -1727,6 +1730,7 @@ pub fn run_udev(running: std::sync::Arc<std::sync::atomic::AtomicBool>) {
                     thread.view.lock().unwrap_or_else(|e| e.into_inner()).plane = None;
                 }
                 info!("pausing session");
+                data.headphones_settings();
 
                 for backend in data.backend_data.backends.values_mut() {
                     backend.drm_output_manager.pause();
@@ -1738,6 +1742,7 @@ pub fn run_udev(running: std::sync::Arc<std::sync::atomic::AtomicBool>) {
             }
             SessionEvent::ActivateSession => {
                 info!("resuming session");
+                data.headphones_settings();
 
                 if let Some((libinput, _)) = data.backend_data.libinput.as_mut()
                     && let Err(err) = libinput.resume()

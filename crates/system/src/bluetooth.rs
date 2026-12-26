@@ -103,7 +103,7 @@ pub struct Status {
     pub devices: Vec<Device>,
 }
 
-type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+pub(crate) type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 
 fn get<T: TryFrom<OwnedValue>>(props: &HashMap<String, OwnedValue>, key: &str) -> Option<T> {
     props.get(key).and_then(|v| T::try_from(v.try_clone().ok()?).ok())
@@ -121,15 +121,20 @@ pub fn status() -> Result<Status> {
 /// hears it stop: asking with [`status`] then would start it again, and
 /// nobody could stop Bluetooth's service.
 pub fn status_if_running() -> Result<Option<Status>> {
+    Ok(objects_if_running(bus::system()?)?.map(status_of))
+}
+
+/// BlueZ's objects, asked for as [`status_if_running`] does.
+pub(crate) fn objects_if_running(conn: &Connection) -> Result<Option<Objects>> {
     use zbus::proxy::{CacheProperties, MethodFlags};
-    let bluez = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(bus::system()?)
+    let bluez = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(conn)
         .destination(DEST)?
         .path("/")?
         .interface("org.freedesktop.DBus.ObjectManager")?
         .cache_properties(CacheProperties::No)
         .build()?;
     match bluez.call_with_flags("GetManagedObjects", MethodFlags::NoAutoStart.into(), &()) {
-        Ok(objects) => Ok(objects.map(status_of)),
+        Ok(objects) => Ok(objects),
         // (Nobody has its name, as the different buses say it.)
         Err(zbus::Error::MethodError(name, ..)) if ["ServiceUnknown", "NameHasNoOwner"].iter().any(|n| name.as_str() == format!("org.freedesktop.DBus.Error.{n}")) => Ok(None),
         Err(e) => Err(e),

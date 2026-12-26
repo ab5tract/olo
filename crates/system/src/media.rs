@@ -92,9 +92,10 @@ const WAITING: usize = 8;
 /// would keep the thread busy for good.
 const ROUNDS: usize = 8;
 
-/// The most players `Played` remembers. A player is forgotten when it
-/// leaves the bus, but only at the next key, so a browser restarted
-/// again and again with no key pressed would otherwise add one each time.
+/// The most players `Played` remembers. A player is forgotten as it gives
+/// up its name. A program that says it plays and never took a player's
+/// name is forgotten only at the next key, so one started again and again
+/// with no key pressed would otherwise add one each time.
 const REMEMBERED: usize = 64;
 
 /// Sends the media keys' commands to the player each is for, on a
@@ -114,7 +115,8 @@ pub struct Remote {
     headphones: bool,
 }
 
-/// How a thread connects to its bus, again after the bus has gone.
+/// How a thread connects to its bus. The players' thread connects again
+/// after the bus has gone. The headphones' thread ends with its bus.
 type Connect = Arc<dyn Fn() -> Result<Connection> + Send + Sync>;
 
 impl Remote {
@@ -256,7 +258,7 @@ fn serve(connect: &dyn Fn() -> Result<Connection>, keys: &async_channel::Receive
 /// have said.
 struct Link {
     conn: Connection,
-    /// Their changes, and players leaving the bus.
+    /// Their changes, and players coming to the bus and leaving it.
     signals: futures_lite::stream::Or<zbus::MessageStream, zbus::MessageStream>,
     played: Played,
     /// What each player said of its playback last.
@@ -279,10 +281,10 @@ impl Link {
             let changes = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(256))?.into_inner();
             // A player that leaves while it plays says nothing more, and
             // headphones told that it plays would play another when put
-            // back on.
+            // back on. One that comes may play already (`told`).
             let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(DBUS)?.interface(DBUS)?.member("NameOwnerChanged")?.arg0ns(PREFIX.trim_end_matches('.'))?.build();
-            let gone = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(256))?.into_inner();
-            let signals = futures_lite::stream::or(changes, gone);
+            let names = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(256))?.into_inner();
+            let signals = futures_lite::stream::or(changes, names);
             let mut link = Link { conn, signals, played: Played::default(), now: HashMap::new(), silent: HashSet::new() };
             // What plays already counts too (app_server was reloaded with
             // music on): paused before the first key, it is still the one
@@ -297,10 +299,10 @@ impl Link {
     /// `first` on. All of it counts in the order it reached this connection:
     /// an answer is older than the signals that came while another player
     /// was slow to give its own. A player that announces a change without
-    /// its value is asked as well. This returns the players that answered,
-    /// with their status now.
-    fn hear(&mut self, first: Option<Said>, mut ask: Vec<String>) -> HashMap<String, Status> {
-        let mut said: Vec<Said> = first.into_iter().collect();
+    /// its value, or that has just come, is asked as well. This returns the
+    /// players that answered, with their status now.
+    fn hear(&mut self, first: Vec<Said>, mut ask: Vec<String>) -> HashMap<String, Status> {
+        let mut said = first;
         let mut answered = HashMap::new();
         for _ in 0..ROUNDS {
             let mut silent = Vec::new();
@@ -398,14 +400,15 @@ impl Link {
         self.played.keep(&owners);
         self.now.retain(|p, _| owners.contains(p));
         self.silent.retain(|p| owners.contains(p));
-        let answered = self.hear(None, owners.clone());
+        let answered = self.hear(Vec::new(), owners.clone());
         Ok(owners.into_iter().filter_map(|p| answered.get(&p).copied().map(|status| (p, status))).collect())
     }
 
     /// What the player a command would go to says of its playback:
-    /// Playing if any plays.
+    /// Playing if any plays. A player that hangs gets no command, so what
+    /// it said last doesn't count.
     fn playback(&self) -> Status {
-        let players: Vec<(String, Status)> = self.now.iter().map(|(p, status)| (p.clone(), *status)).collect();
+        let players: Vec<(String, Status)> = self.now.iter().filter(|(p, _)| !self.silent.contains(*p)).map(|(p, status)| (p.clone(), *status)).collect();
         self.played.choose(&players).map_or(Status::Stopped, |(_, status)| status)
     }
 
@@ -481,20 +484,31 @@ struct Said {
 
 enum What {
     Answer(Status),
-    /// A change of its status, or None when it announced one without the
-    /// value.
+    /// A change of its status, or None when it is to be asked: it announced
+    /// a change without the value, or has just come.
     Signal(Option<Status>),
     /// It has left the bus, or given up its player's name.
     Gone,
 }
 
-/// What the signal `msg` tells of a player's playback, if anything: its
-/// sender's, or of one that has gone.
-fn told(msg: &zbus::Message) -> Option<Said> {
+/// What the signal `msg` tells of players' playback, if anything. A
+/// player's name that changes hands tells of the one that gave it up and
+/// the one that took it. The one that took it is asked, because it may
+/// play already and say nothing more. (Firefox says "Playing" before it is
+/// on the bus, so nobody hears it.)
+fn told(msg: &zbus::Message) -> Vec<Said> {
+    let at = msg.recv_position();
     if msg.header().member().is_some_and(|m| m == "NameOwnerChanged") {
-        let (_, player, _) = msg.body().deserialize::<(String, String, String)>().ok()?;
-        return (!player.is_empty()).then(|| Said { at: msg.recv_position(), player, what: What::Gone });
+        let Ok((_, left, came)) = msg.body().deserialize::<(String, String, String)>() else { return Vec::new() };
+        let said = [(left, What::Gone), (came, What::Signal(None))].into_iter().filter(|(player, _)| !player.is_empty());
+        return said.map(|(player, what)| Said { at, player, what }).collect();
     }
+    changed(msg).map(|(player, status)| Said { at, player, what: What::Signal(status) }).into_iter().collect()
+}
+
+/// The player that sent `msg`, and its status if `msg` says it. None when
+/// `msg` tells of something else.
+fn changed(msg: &zbus::Message) -> Option<(String, Option<Status>)> {
     let player = msg.header().sender()?.to_string();
     let (_, mut changed, invalidated) = msg.body().deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>().ok()?;
     let status = match changed.remove("PlaybackStatus") {
@@ -502,7 +516,7 @@ fn told(msg: &zbus::Message) -> Option<Said> {
         None if invalidated.iter().any(|p| p == "PlaybackStatus") => None,
         None => return None,
     };
-    Some(Said { at: msg.recv_position(), player, what: What::Signal(status) })
+    Some((player, status))
 }
 
 fn timed_out(e: &zbus::Error) -> bool {
@@ -810,17 +824,27 @@ mod tests {
         const ANSWER: Duration = Duration::from_secs(10);
         on_a_bus(|stage| {
             let _b = stage.player("b", "Paused");
-            let remote = stage.remote(ANSWER);
+            let mut remote = stage.remote(ANSWER);
             assert_eq!(stage.press(&remote, Command::PlayPause), ("b", "PlayPause"));
+            let bluez = Bluez::start(&stage.address, "/org/bluez/hci0");
+            remote.headphones(true);
+            bluez.until("Paused");
 
-            // It says it plays, and answers nothing.
+            // It says it plays, and answers nothing (but the question it
+            // gets as it comes, so that the wait for it is one).
+            assert_eq!(stage.answered(2), ["b", "b"]);
             let hung = stage.player("hung", "Paused");
+            assert_eq!(stage.answered(1), ["hung"]);
             hung.does(Does::Hangs);
             hung.plays("Playing");
+            bluez.until("Playing");
 
             for press in ["first", "second"] {
                 assert_eq!(stage.press(&remote, Command::PlayPause), ("b", "PlayPause"), "the {press} key");
             }
+            // (Told that it still plays, headphones put back on would have
+            // played b, which nobody had paused.)
+            assert_eq!(bluez.heard(), Heard::Says("Paused".into()), "headphones hear of the player that gets the keys");
         });
     }
 
@@ -1017,7 +1041,11 @@ mod tests {
     /// told them, and taking them off did nothing (a Bowers & Wilkins
     /// Px8, 2026-12-26). The player stays registered when BlueZ starts
     /// again or an adapter comes, says Stopped when the one playing leaves
-    /// the bus, and leaves BlueZ when turned off.
+    /// the bus, and leaves BlueZ when turned off. BlueZ tells headphones
+    /// connected already of a change and not of the status a player is
+    /// registered with, so each time it is registered as stopped and what
+    /// plays comes after. A player already playing as it takes its name
+    /// says nothing of it (Firefox), and is asked.
     #[test]
     fn headphones_pause_what_plays_and_play_it_again() {
         on_a_bus(|stage| {
@@ -1025,9 +1053,8 @@ mod tests {
             let mut remote = stage.remote(HANG_GUARD);
             let bluez = Bluez::start(&stage.address, "/org/bluez/hci0");
             remote.headphones(true);
-            let (adapter, _, controls) = bluez.registered();
-            assert_eq!((adapter.as_str(), controls), ("/org/bluez/hci0", true), "registered, with its controls");
-            bluez.until("Playing");
+            assert_eq!(bluez.registered(), ("/org/bluez/hci0".into(), "Stopped".into(), true), "registered, with its controls");
+            assert_eq!(bluez.heard(), Heard::Says("Playing".into()));
 
             bluez.sends("Pause");
             assert_eq!(stage.heard.recv().unwrap(), ("a", "Pause"), "taken off, the player playing pauses");
@@ -1040,12 +1067,16 @@ mod tests {
 
             bluez.stops();
             let bluez = Bluez::start(&stage.address, "/org/bluez/hci0");
-            assert_eq!(bluez.registered(), ("/org/bluez/hci0".into(), "Playing".into(), true), "BlueZ started again");
+            assert_eq!(bluez.registered(), ("/org/bluez/hci0".into(), "Stopped".into(), true), "BlueZ started again");
+            assert_eq!(bluez.heard(), Heard::Says("Playing".into()));
             bluez.adds("/org/bluez/hci1");
-            assert_eq!(bluez.registered(), ("/org/bluez/hci1".into(), "Playing".into(), true), "an adapter that came");
+            assert_eq!(bluez.registered(), ("/org/bluez/hci1".into(), "Stopped".into(), true), "an adapter that came");
+            assert_eq!(bluez.heard(), Heard::Says("Playing".into()));
 
             a.leaves("a");
             assert_eq!(bluez.heard(), Heard::Says("Stopped".into()), "the player playing has left");
+            let _b = stage.player("b", "Playing");
+            assert_eq!(bluez.heard(), Heard::Says("Playing".into()), "one that came playing, and said nothing");
             remote.headphones(false);
             assert_eq!(bluez.heard(), Heard::Gone, "turned off");
         });

@@ -20,7 +20,7 @@ use zbus::blocking::Connection;
 use zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 use super::{Command, Status};
-use crate::{Result, bus};
+use crate::{Result, bluetooth, bus};
 
 const BLUEZ: &str = "org.bluez";
 const MEDIA: &str = "org.bluez.Media1";
@@ -167,35 +167,39 @@ fn heard(conn: &Connection, msg: &zbus::Message) {
     if let Ok((adapter, interfaces)) = msg.body().deserialize::<(OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>)>()
         && interfaces.contains_key(MEDIA)
     {
-        register(conn, adapter.as_str());
+        register(conn, &[adapter]);
     }
 }
 
-/// With every adapter BlueZ has. Without BlueZ, nothing: it is registered
-/// when BlueZ starts.
+/// With every adapter BlueZ has. The bus isn't to start a BlueZ that is
+/// stopped: the player is registered when BlueZ starts.
 fn register_all(conn: &Connection) {
-    let objects: HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>> = match bus::call(conn, BLUEZ, "/", OBJECTS, "GetManagedObjects", &()) {
-        Ok(objects) => objects,
-        Err(e) => return tracing::info!("headphones: no Bluetooth to register with yet ({e})"),
-    };
-    for (path, interfaces) in &objects {
-        if interfaces.contains_key(MEDIA) {
-            register(conn, path.as_str());
+    match bluetooth::objects_if_running(conn) {
+        Ok(Some(objects)) => register(conn, &objects.into_iter().filter(|(_, interfaces)| interfaces.contains_key(MEDIA)).map(|(adapter, _)| adapter).collect::<Vec<_>>()),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("headphones: BlueZ doesn't say which adapters it has ({e})"),
+    }
+}
+
+/// With each of `adapters`, as stopped, and then its status is said if it
+/// is another. BlueZ tells headphones that are connected already of a
+/// change, and not of the status a player is registered with, so with
+/// music on they would take it for stopped until the next pause.
+fn register(conn: &Connection, adapters: &[OwnedObjectPath]) {
+    for adapter in adapters {
+        let yes = || Value::from(true);
+        let properties =
+            HashMap::from([("PlaybackStatus", Value::from(Status::Stopped.name())), ("CanControl", yes()), ("CanPlay", yes()), ("CanPause", yes()), ("CanGoNext", yes()), ("CanGoPrevious", yes())]);
+        match bus::call::<_, ()>(conn, BLUEZ, adapter.as_str(), MEDIA, "RegisterPlayer", &(ObjectPath::from_static_str_unchecked(PATH), properties)) {
+            Ok(()) => tracing::info!("headphones: registered with {adapter}"),
+            Err(zbus::Error::MethodError(name, ..)) if name.as_str() == "org.bluez.Error.AlreadyExists" => {}
+            Err(e) => tracing::warn!("headphones: registering with {adapter}: {e}"),
         }
     }
-}
-
-fn register(conn: &Connection, adapter: &str) {
-    let status = match conn.object_server().interface::<_, Given>(PATH) {
-        Ok(given) => *given.get().status.lock().unwrap(),
-        Err(_) => return,
-    };
-    let yes = || Value::from(true);
-    let properties = HashMap::from([("PlaybackStatus", Value::from(status.name())), ("CanControl", yes()), ("CanPlay", yes()), ("CanPause", yes()), ("CanGoNext", yes()), ("CanGoPrevious", yes())]);
-    match bus::call::<_, ()>(conn, BLUEZ, adapter, MEDIA, "RegisterPlayer", &(ObjectPath::from_static_str_unchecked(PATH), properties)) {
-        Ok(()) => tracing::info!("headphones: registered with {adapter}, {}", status.name()),
-        Err(zbus::Error::MethodError(name, ..)) if name.as_str() == "org.bluez.Error.AlreadyExists" => {}
-        Err(e) => tracing::warn!("headphones: registering with {adapter}: {e}"),
+    let Ok(given) = conn.object_server().interface::<_, Given>(PATH) else { return };
+    let status = *given.get().status.lock().unwrap();
+    if status != Status::Stopped {
+        say(conn, status);
     }
 }
 

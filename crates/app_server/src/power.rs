@@ -1861,10 +1861,13 @@ impl<B: Backend> AnvilState<B> {
 
     /// Bluetooth headphones told whether music plays, and their play and
     /// pause sent to the player as the playback keys are, while the
-    /// setting is on (Preferences ▸ Bluetooth). Only where players are
-    /// followed: the person's session, with the system's Bluetooth.
+    /// setting is on (Preferences ▸ Bluetooth). Only in the person's
+    /// session, and only while it has the seat, as the keys are: BlueZ
+    /// gives headphones one player, so a session left in the background
+    /// (another person's) would take their play and pause from the one in
+    /// front.
     pub fn headphones_settings(&mut self) {
-        let on = self.settings.headphones_pause();
+        let on = self.settings.headphones_pause() && self.backend_data.has_the_seat() && !crate::desktop::greeter_session();
         if let Some(remote) = &mut self.power.media {
             remote.headphones(on);
         }
