@@ -332,6 +332,46 @@ fn the_check_machine_uses_real_callbacks_and_reports_the_assertion_site() {
 }
 
 #[test]
+fn isolated_checks_report_each_clock_change_once_and_still_run_due_tasks() {
+    struct Clock(Arc<Mutex<Vec<i64>>>);
+    impl Host for Clock {
+        fn isolated(&self) -> bool {
+            true
+        }
+        fn clock(&mut self, time: i64) {
+            self.0.lock().unwrap().push(time);
+        }
+    }
+    let code = r#"app Counter {
+        state n = 0
+        task delayed() {
+            n += 1
+            wait(200ms)
+            n += 10
+        }
+        on open { start delayed() }
+        on every 100ms { n += 1 }
+        view {
+            Text("{n}", name: "Total")
+            Button("Add", press: () => n += 1)
+        }
+    }"#;
+    let checks = r#"check clock "Timers and a task share a deadline" {
+        expect screen.text("Total") == "1"
+        click("Add")
+        expect screen.text("Total") == "2"
+        wait(200ms)
+        expect screen.text("Total") == "14"
+        wait(50ms)
+        expect screen.text("Total") == "14"
+    }"#;
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let mut vm = Runtime::with_host(app(code, checks), Box::new(Clock(times.clone()))).unwrap();
+    vm.run_check(0).unwrap();
+    assert_eq!(*times.lock().unwrap(), [0, 100, 200, 250]);
+}
+
+#[test]
 fn timers_and_tasks_use_the_simulated_clock_and_stop_after_replacement() {
     let source = r#"app Counter {
         state count = 0

@@ -48,6 +48,15 @@ impl Runtime {
         Ok(tasks)
     }
 
+    fn advance_clock(&mut self, at: i64) {
+        // Simulated input drains due tasks before each check step. Avoid
+        // a round trip to the host when the clock still reads the same.
+        if !self.checking || self.vm.now != at {
+            self.vm.now = at;
+            self.vm.host.clock(at);
+        }
+    }
+
     fn advance_with(&mut self, millis: i64, mut times: Option<&mut TaskTimings>) -> Res<()> {
         if self.startup.pending() {
             return stop("Finish opening the window before starting tasks.");
@@ -64,8 +73,7 @@ impl Runtime {
                 return too_much("Too many tasks woke in one turn.");
             }
             remaining -= 1;
-            self.vm.now = self.vm.now.max(at);
-            self.vm.host.clock(self.vm.now);
+            self.advance_clock(self.vm.now.max(at));
             if self.wake == Some(at) {
                 self.wake = None;
             }
@@ -107,8 +115,7 @@ impl Runtime {
                 })?;
             }
         }
-        self.vm.now = end;
-        self.vm.host.clock(end);
+        self.advance_clock(end);
         Ok(())
     }
 
