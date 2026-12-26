@@ -294,6 +294,12 @@ fn now() -> u64 {
 }
 
 impl Draft {
+    /// An ordinary edit without imports has all its code in this draft.
+    /// Installs, rollbacks and safe starts use the registry's normal order.
+    pub fn can_check_during_save(&self) -> bool {
+        self.expected.is_some() && !self.safe && !self.rollback && self.base.manifest.dependencies.is_empty()
+    }
+
     /// Identifies the last save this editor made or loaded, including
     /// disabled layers. A new draft has an empty stamp until its first save.
     pub fn saved_stamp(&self) -> String {

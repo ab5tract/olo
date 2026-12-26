@@ -58,7 +58,7 @@ pub struct Progress {
 pub struct Job {
     pub progress: mpsc::Receiver<Progress>,
     cancel: StopFlag,
-    result: mpsc::Receiver<Report>,
+    result: mpsc::Receiver<(Report, Instant)>,
     finished: bool,
 }
 
@@ -66,10 +66,16 @@ impl Job {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
-    pub fn wait(mut self) -> Report {
-        let report = self.result.recv().expect("the worker sends one report");
+    pub fn wait(self) -> Report {
+        self.wait_with_completion().0
+    }
+
+    /// The worker may finish while the publisher is still saving source.
+    /// Return its completion time so a slow save cannot inflate check time.
+    pub fn wait_with_completion(mut self) -> (Report, Instant) {
+        let result = self.result.recv().expect("the worker sends one report");
         self.finished = true;
-        report
+        result
     }
 }
 
@@ -108,7 +114,7 @@ struct Work {
     options: Options,
     deadline: Instant,
     progress: mpsc::SyncSender<Progress>,
-    result: mpsc::SyncSender<Report>,
+    result: mpsc::SyncSender<(Report, Instant)>,
     cache: Arc<Mutex<Cache>>,
     fixture: OnceLock<Fixture>,
     suite: Mutex<Option<Suite>>,
@@ -268,7 +274,7 @@ impl Drop for Work {
                 self.cache.lock().unwrap_or_else(|err| err.into_inner()).remember(&state.report, state.bytes);
             }
         }
-        let _ = self.result.send(state.report);
+        let _ = self.result.send((state.report, Instant::now()));
     }
 }
 

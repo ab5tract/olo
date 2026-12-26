@@ -9,19 +9,22 @@ use otalk_package::{Draft, Effective, LiveInputs, Proof, Receipt, Registry};
 use sha2::{Digest, Sha256};
 
 /// Elapsed wall time in microseconds. Compilation includes dependency
-/// resolution. Activation includes staging, verification of the revision
-/// and the durable registry decision. It ends before the first frame.
+/// resolution. Activation counts time outside compilation and checks.
+/// The overlap is already part of check time. The host separately records
+/// the first frame.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Measurements {
     pub compile_us: u64,
     pub check_us: u64,
     pub activation_us: u64,
+    pub save_overlap_us: u64,
 }
 
 #[derive(Default)]
 struct Elapsed {
     compile: Duration,
     checks: Duration,
+    save_overlap: Duration,
 }
 
 pub struct Validation {
@@ -153,24 +156,41 @@ fn compile_for_checks(registry: &Registry, draft: &Draft, effective: &Effective)
     Ok((program, imports))
 }
 
-fn verified(registry: &Registry, draft: &Draft, effective: &Effective, observed: Option<&LiveInputs>, timing: Option<&mut Elapsed>) -> Result<Validation> {
-    let began = timing.as_ref().map(|_| Instant::now());
+struct Checking {
+    program: Arc<Program>,
+    dependencies: Vec<Arc<Program>>,
+    job: otalk_check::Job,
+    clock: Option<(Instant, Instant)>,
+}
+
+fn submit(registry: &Registry, draft: &Draft, effective: &Effective, observed: Option<&LiveInputs>, measure: bool) -> Result<Checking> {
+    let began = measure.then(Instant::now);
     let (program, imports) = compile_for_checks(registry, draft, effective)?;
-    let compiled = began.map(|_| Instant::now());
+    let clock = began.map(|start| (start, Instant::now()));
     let mut opts = options(effective, &imports, observed)?;
     opts.rerun = draft.expected.is_none();
-    let report = Runner::default().run(program.clone(), &opts);
-    if let (Some(began), Some(compiled), Some(elapsed)) = (began, compiled, timing) {
-        elapsed.compile = compiled.duration_since(began);
-        elapsed.checks = compiled.elapsed();
+    let job = Runner::default().submit(program.clone(), opts);
+    Ok(Checking { program, job, dependencies: imports.programs, clock })
+}
+
+impl Checking {
+    fn finish(self, timing: Option<&mut Elapsed>, saving: Option<(Instant, Instant)>) -> Validation {
+        let (report, finished) = self.job.wait_with_completion();
+        if let (Some((began, compiled)), Some(elapsed)) = (self.clock, timing) {
+            elapsed.compile = compiled.duration_since(began);
+            elapsed.checks = finished.duration_since(compiled);
+            if let Some((start, end)) = saving {
+                elapsed.save_overlap = end.min(finished).saturating_duration_since(start);
+            }
+        }
+        Validation { program: self.program, report, dependencies: self.dependencies }
     }
-    Ok(Validation { program, report, dependencies: imports.programs })
 }
 
 pub fn validate(registry: &Registry, draft: &Draft) -> Result<Validation> {
     // An unpacked source check has no installation to observe.
     let observed = if draft.expected.is_some() { registry.observe(&draft.base.manifest.id)? } else { None };
-    verified(registry, draft, &draft.effective()?, observed.as_ref(), None)
+    Ok(submit(registry, draft, &draft.effective()?, observed.as_ref(), false)?.finish(None, None))
 }
 
 pub(crate) fn require_pass(report: &Report) -> Result<()> {
@@ -203,7 +223,7 @@ pub fn activate_measured(registry: &Registry, draft: &Draft, actor: &str) -> Res
     let receipt = activate_local(registry, draft, actor, Some(&mut elapsed), &|_| Ok(()))?;
     let rest = start.elapsed().saturating_sub(elapsed.compile + elapsed.checks);
     let micros = |duration: Duration| duration.as_micros().try_into().unwrap_or(u64::MAX);
-    Ok((receipt, Measurements { compile_us: micros(elapsed.compile), check_us: micros(elapsed.checks), activation_us: micros(rest) }))
+    Ok((receipt, Measurements { compile_us: micros(elapsed.compile), check_us: micros(elapsed.checks), activation_us: micros(rest), save_overlap_us: micros(elapsed.save_overlap) }))
 }
 
 pub(crate) fn activate_new(registry: &Registry, draft: &Draft, reserve: &dyn Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
@@ -211,8 +231,28 @@ pub(crate) fn activate_new(registry: &Registry, draft: &Draft, reserve: &dyn Fn(
 }
 
 fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Option<&mut Elapsed>, reserve: &dyn Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
+    // These checks run on empty, isolated records. The immutable draft
+    // supplies the code and spec. Only its save token changes during a save.
+    // Keep failures until the registry can record them on the saved draft.
+    let early = draft.can_check_during_save().then(|| -> Result<_> {
+        let effective = draft.effective()?;
+        let inputs = registry.observe(&draft.base.manifest.id)?;
+        let checking = submit(registry, draft, &effective, inputs.as_ref(), timing.is_some())?;
+        Ok((checking, inputs))
+    });
+    let saving = (timing.is_some() && early.is_some()).then(Instant::now);
     activate_checked(registry, draft, actor, reserve, |effective, observed| {
-        let validation = verified(registry, draft, effective, observed, timing)?;
+        // The registry read back the saved bytes, compared them to the
+        // draft and checked its revision and dependencies before calling us.
+        // Dropping an unused job cancels its children.
+        let checking = if let Some(attempt) = early {
+            let (checking, inputs) = attempt?;
+            ensure!(inputs.as_ref() == observed, "The records, schema or grants changed. Run the preview again.");
+            checking
+        } else {
+            submit(registry, draft, effective, observed, timing.is_some())?
+        };
+        let validation = checking.finish(timing, saving.map(|start| (start, Instant::now())));
         require_pass(&validation.report)?;
         Ok((validation.program, validation.report.inputs))
     })
