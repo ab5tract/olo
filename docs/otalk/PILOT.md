@@ -70,10 +70,11 @@ You can edit `$profile/hours/layers/weekly-totals.otalk` directly.
 results after editor saves. Add `--apply` to request activation after
 passing checks. Incomplete source stays on disk.
 
-Use the fifth pilot build (r5) for direct editing. If you've used an
-earlier pilot, stop the old watcher and close all pilot windows first.
-Back up the whole profile directory. The `backup` command only exports
-shared records. Reopen the windows and start the watcher with r5.
+Use the same build for the watcher and the app windows. For direct editing,
+use r5 or later. Before switching builds, stop the old watcher, close all
+pilot windows and back up the whole profile directory. The `backup`
+command only exports shared records. Reopen the windows and start the
+watcher with the new build.
 
 After the rollback, keep Hours open. In another terminal, set
 `profile` to the same directory and run
@@ -108,14 +109,65 @@ silently remove it from a running program.
 
 ## Ask an agent
 
-Open Source in an ordinary app window. Use the behavior list to find
-the rule for a control, its definition and its checks. In the source
-window choose Change, then Ask for a Change. The host saves the request
-in this profile. An agent you run separately can retrieve it with the
-`requests` operation and attach a checked draft with `reply`. Use
-Check for Reply to review it, compare the windows and apply the change
-when you're ready. Defer keeps the request for later. No model account
-or resident agent is required.
+In Hours choose **Source > Ask for a Change…**. To start from a rule,
+choose **Source > Show Rules…**, select the rule and use the Change
+menu. Write what should change and how you will check it. For example,
+“Group this week’s entries by project. Keep the weekly total.”
+
+Choose **Ask with Rex** and **Choose Agent…**. This saves your request
+and opens Olo Rex Client. Use the matching build of `olo-rex` from the
+pilot or build both programs with `jato build -p olo-otalk -p olo-rex`.
+If an older client is running, the request stays here. Quit that client
+when convenient and try again. The picker needs protocol 5 or later.
+
+* Select a running local agent and choose **Use Tab**, or double-click
+  its row. Remote sessions and managed subagents stay out of the list.
+* To start an installed agent, choose **Codex**, **Claude**,
+  **Antigravity** (`agy`), **Droid** or **Pi**. Rex opens a new tab in
+  the local `otalk` session, creating the session on the first request.
+* Review the prompt in Rex. It names the executable, the otalk skill
+  and the request. Edit it if needed. **Place in Tab** fills an empty
+  agent prompt. Press Return in the terminal when you want to send it.
+  Answer any folder or account questions in the terminal yourself.
+  If Rex cannot verify the editor, use **Copy Prompt** and paste it
+  yourself. This is also how you use Droid.
+
+The prompt leaves out your records and unsaved window contents.
+An agent runs with its usual account permissions and may send what
+you give it to its provider. Choose a tab you trust. Editing the prompt
+in Rex keeps the original saved question and its revision in otalk.
+
+Choose **Save here for later** and **Ask** to work without Rex. An agent
+on this computer can retrieve the saved question with `requests` and
+attach a checked draft with `reply`. Either way, use **Check for Reply**
+in the source window. Read **Installed** and **Proposed** and the
+checks below them. Choose **Compare** for two sample windows, then
+**Accept** or **Defer**. To revise a saved question, use **Change >
+Edit as New Request…**. The earlier question keeps its own ID.
+
+## Build an app in Rex
+
+Choose **File > New App…** from an ordinary otalk window, or run
+`otalk --profile "$profile" new-app`. Give the app a name and describe
+its behavior. Choose **Choose Agent…** and review the prompt as above.
+
+The agent edits a standalone starter in a separate folder beside the
+profile. It can run `preview-app` on synthetic data and `submit-app` to
+offer a checked package. The New App window checks the package again
+and shows its first screen as text, examples, collections and requested
+access. If the window misses a submission, choose **Check for Preview**.
+Changes to the package or its local data mapping require a new review.
+**Create App** installs the reviewed version without granting access.
+Use **Open App** to try it.
+
+To return later, choose **Resume Latest** or list pending requests with
+`otalk --profile "$profile" new-apps`. Pass the request ID to
+`new-app ID` to reopen it, `review-app ID` for the checked preview or
+`discard-app ID` to retire the request and keep its source. Pending requests depend
+on their original profile and sibling `.otalk-new-*` directory. Keep
+both in place. An installed app has its own copy of the source.
+
+## Use the client directly
 
 Run `otalk --profile "$profile" client`. Each line is a JSON request.
 Use distinct request IDs and copy the revision from discovery into

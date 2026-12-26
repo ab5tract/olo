@@ -331,7 +331,7 @@ pub struct BlockRuntime {
     pub muted: bool,
     pub last_bell: Option<Instant>,
     pub data_connected: bool,
-    input_ready: bool,
+    pub(crate) input_ready: bool,
     /// What is typed here shown at once, over a link that takes its
     /// time (`predict`).
     pub predict: crate::predict::Predictor,
@@ -1246,6 +1246,8 @@ impl FocusTarget {
 
 /// Ordered terminal input operation serialized strictly FIFO per host so fast typing never reorders.
 enum HostInputOp {
+    /// A reviewed paste must follow all the keys typed before it.
+    Otalk(std::pin::Pin<Box<dyn Future<Output = ()> + Send>>),
     /// (`seq`: its number among what was typed in that terminal, given
     /// back to the terminal's predictions when the host has answered.)
     Write {
@@ -6963,6 +6965,10 @@ impl RexHub {
         self.write_input(key, data, None);
     }
 
+    pub(crate) fn queue_otalk(&self, key: &BlockKey, control: &ControlClient, paste: impl Future<Output = ()> + Send + 'static) -> bool {
+        self.writer_for_key(key, Some(control)).is_some_and(|tx| tx.send(HostInputOp::Otalk(Box::pin(paste))).is_ok())
+    }
+
     /// What the pointer did over a pane, for a program that asked to be
     /// told (a press, a release, a move, a step of the wheel, and the
     /// wheel's arrows where it asked for those): its input like any
@@ -11589,6 +11595,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                         }
                                         (inner_in.notify)(HubNotice::StateChanged);
                                     }
+                                    HostInputOp::Otalk(paste) => {
+                                        while let Some(done) = oldest_answer(&mut unanswered).await {
+                                            inner_in.input_answered(&host_in, &done.session_id, &done.block_id, done.seq);
+                                        }
+                                        paste.await;
+                                    }
                                     HostInputOp::Write { session_id, block_id, text, seq } => {
                                         inner_in.input_went(&host_in, &session_id, &block_id, seq);
                                         match in_order.then(|| ctrl_in.send_terminal_write(&session_id, &block_id, &text)) {
@@ -14922,16 +14934,18 @@ mod tests {
             seq: 0,
             event: RexKeyEvent { key: "key_c".into(), mods: "ctrl".into(), consumed_mods: String::new(), text: String::new(), unshifted_codepoint: 99, composing: false, action: "press".into() },
         };
-        let mut waiting: VecDeque<HostInputOp> = [text("a", "e"), text("a", "c"), text("a", "ho"), key(), text("a", " x"), text("b", "ls"), text("a", "\r")].into();
+        let mut waiting: VecDeque<HostInputOp> =
+            [text("a", "e"), text("a", "c"), text("a", "ho"), key(), text("a", " x"), text("b", "ls"), text("a", "\r"), HostInputOp::Otalk(Box::pin(async {})), text("a", "after")].into();
         let mut out = Vec::new();
         while let Some(op) = typed_together(&mut waiting) {
             out.push(match op {
                 HostInputOp::Write { block_id, text, .. } => format!("{block_id}:{text}"),
                 HostInputOp::Key { .. } => "key".to_owned(),
                 HostInputOp::Own { .. } => "own".to_owned(),
+                HostInputOp::Otalk(_) => "otalk".to_owned(),
             });
         }
-        assert_eq!(out, ["a:echo", "key", "a: x", "b:ls", "a:\r"]);
+        assert_eq!(out, ["a:echo", "key", "a: x", "b:ls", "a:\r", "otalk", "a:after"]);
         assert!(typed_together(&mut waiting).is_none());
     }
 

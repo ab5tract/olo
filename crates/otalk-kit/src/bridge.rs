@@ -48,6 +48,7 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) enum Message {
+    NewApp(Result<(), String>),
     Done(Box<Completed>),
     Protected(Result<Option<Box<ProtectedView>>, Denied>),
     Access(u64, Result<Option<AccessRequest>, String>),
@@ -956,8 +957,11 @@ impl Window {
     }
 
     fn menus(&self, cx: &mut Cx<Self>) -> Vec<Menu> {
-        let first = Menu::new("File").app_items(None).item("New Window", "new-window").close_quit();
-        let mut menus = vec![first];
+        let mut first = Menu::new("File").app_items(None).item("New Window", "new-window");
+        if !self.options.private && self.options.authoring.is_some() && self.options.trusted.is_some() {
+            first = first.item("New App…", "otalk-new-app");
+        }
+        let mut menus = vec![first.close_quit()];
         if !self.access.shown() && !self.cleaning() {
             menus.push(self.controls.inputs.menu(cx));
         }
@@ -985,7 +989,7 @@ impl Window {
         if !self.options.private && self.options.authoring.is_some() {
             let mut source = Menu::new("Source").item("Edit Source…", "otalk-source").item("Show Rules…", "otalk-rules").item("Manage Layers…", "otalk-layers");
             if self.options.trusted.is_some() {
-                source = source.item("Review Access…", "otalk-access");
+                source = source.item("Ask for a Change…", "otalk-ask").item("Review Access…", "otalk-access");
             }
             if !self.access.shown()
                 && let Some(p) = &self.picture
@@ -1368,6 +1372,12 @@ impl View for Window {
             }
             Message::Subscribed(..) | Message::Changed(_) | Message::Offline(_) => {}
             Message::Closed(Ok(())) => cx.close_window(),
+            Message::NewApp(result) => {
+                if let Err(reason) = result {
+                    self.error = Some(format!("Couldn’t open New App. {reason}"));
+                    cx.invalidate();
+                }
+            }
             Message::Closed(Err(e)) => {
                 self.error = Some(format!("Couldn’t save this window’s draft. {e}"));
                 self.closing = false;
@@ -1381,7 +1391,11 @@ impl View for Window {
             "quit" => olo_kit::close_all_and_quit(),
             "close" => cx.request_close(),
             "new-window" => self.hub.send(HubEvent::New),
-            "otalk-source" | "otalk-rules" | "otalk-layers" | "otalk-access" if !self.options.private && self.options.authoring.is_some() => {
+            "otalk-new-app" if !self.options.private && self.options.authoring.is_some() => {
+                let Some(host) = self.options.trusted.clone() else { return false };
+                cx.work(move || host.new_app().map_err(|e| e.to_string()), Message::NewApp);
+            }
+            "otalk-source" | "otalk-rules" | "otalk-layers" | "otalk-access" | "otalk-ask" if !self.options.private && self.options.authoring.is_some() => {
                 self.hub.send(HubEvent::Author(command.into()));
             }
             _ if self.access.shown() || self.cleaning() => return false,

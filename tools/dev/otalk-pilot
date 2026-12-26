@@ -51,7 +51,7 @@ def audit():
     print(f"Checked {len(ROOTS) - 1} workspace packages, example inputs and release selection.")
 
 
-def smoke(binary, destination=None):
+def smoke(binary, destination=None, rex=None):
     # Move only the binary and the installed data it writes into an empty home.
     with tempfile.TemporaryDirectory(prefix="otalk-offline-", dir="/var/tmp") as temp:
         base = Path(temp)
@@ -72,6 +72,8 @@ def smoke(binary, destination=None):
         check(run("probe", "hours", "--safe")["safe"], "Safe start failed.")
         print("All three apps opened from the binary in a fresh home.")
         if destination:
+            if rex:
+                shutil.copy2(rex, stage / "bin/olo-rex")
             archive(stage, destination, env)
 
 
@@ -130,12 +132,17 @@ def archive(stage, destination, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, help="also test this binary outside the source tree")
-    parser.add_argument("--archive", type=Path, help="test and package a release binary without installing it")
+    parser.add_argument("--archive", type=Path, help="test and package the binary without installing it")
+    parser.add_argument("--rex", type=Path, help="include a matching, tested Olo Rex Client beside otalk in the archive")
     args = parser.parse_args()
+    if args.rex and not args.archive:
+        parser.error("--rex requires --archive")
+    if args.rex and not (args.rex.is_file() and os.access(args.rex, os.X_OK)):
+        parser.error("--rex needs the path to the executable")
     audit()
     if args.binary or args.archive:
         binary = args.binary or TARGET / "release/otalk"
-        smoke(binary, args.archive)
+        smoke(binary, args.archive, args.rex)
 
 
 if __name__ == "__main__":

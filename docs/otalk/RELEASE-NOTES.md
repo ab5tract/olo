@@ -1,8 +1,25 @@
 # otalk pilot notes, December 26, 2026
 
-This is a draft for a separate Linux x86_64 pilot. It makes no change
-to Olo releases, startup, default handlers or existing applications.
+This is a draft for a separate Linux x86_64 pilot. Extracting it leaves
+Olo's installed programs, startup and default handlers alone.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
+
+## Sixth pilot build (r6)
+
+The local test archive includes a development build of Olo Rex Client
+for use on this computer. It leaves out the helpers Olo deploys to
+remote hosts. Keep your regular Rex installation for remote work.
+
+Choose **Source > Ask for a Change…** in Hours or **File > New App…**
+to work with a local agent in Olo Rex Client. Use a running tab or
+start Codex, Claude, Antigravity, Droid or Pi in the local `otalk`
+session. You can edit the prompt in Rex. Send it yourself with Return
+in the terminal. Use Copy Prompt for Droid or when the terminal is busy.
+
+For changes, compare the reply in the original app. New App checks the
+agent's standalone package in a staging folder. Create App checks the
+reviewed version again and installs it with no grants. See the
+[Rex instructions](PILOT.md#ask-an-agent) for setup and recovery.
 
 ## Fifth pilot build (r5)
 

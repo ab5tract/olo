@@ -63,4 +63,12 @@ impl TrustedHost for Editor {
     fn ask(&self, request: &ChangeRequest) -> Result<Option<String>> {
         otalk_tools::requests::ask(&self.profile.registry(), &self.app, &request.id, &request.base, request.rule.as_deref(), &request.text)
     }
+
+    fn choose_agent(&self, request: &ChangeRequest, cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
+        crate::rex::change(&self.profile, &self.app, request, cancel)
+    }
+
+    fn new_app(&self) -> Result<()> {
+        crate::rex::open_new(&self.profile)
+    }
 }

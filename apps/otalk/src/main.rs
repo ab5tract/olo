@@ -8,11 +8,14 @@ mod editor;
 mod exchange;
 mod host;
 mod launcher;
+mod new_app;
+mod new_window;
 mod offers;
 mod parcel;
 mod permission;
 mod preview;
 mod profile;
+mod rex;
 mod sharing;
 mod startup;
 mod wire;
@@ -34,6 +37,10 @@ otalk [--profile /absolute/path] COMMAND
   provider-demo planner|availability   Use synthetic records
   probe APP [--safe]          Render once without returning any record values
   open APP [--safe] [--private] [--new-window] [--file /path] [--timings]
+  new-app [ID]                Ask a local agent to build an app or resume a draft
+  new-apps | review-app ID    List drafts or inspect a checked submission
+  discard-app ID             Retire a new app request and keep its source
+  preview-app ID | submit-app ID    Check or submit source in a draft profile
   register APP | unregister APP       Add or remove a Deskbar launcher
   list | status APP | history APP | diagnose APP | repair APP [ORIGINAL_PACKAGE]
   acknowledge-start APP SERIAL    Clear a startup receipt after checking the result
@@ -184,6 +191,15 @@ fn run(args: Vec<String>) -> Result<()> {
     let profile = Profile::new(path)?;
     let reg = profile.registry();
     match args {
+        ["new-app"] | ["new-app", _] => new_window::open(profile, args.get(1).copied()),
+        ["new-apps"] => output(&new_app::list(&profile)?),
+        ["preview-app", id] => output(&new_app::preview(&profile, id)?),
+        ["submit-app", id] => output(&new_app::submit(&profile, id)?),
+        ["review-app", id] => output(&new_app::review(&profile, id)?),
+        ["discard-app", id] => {
+            new_app::discard(&profile, id)?;
+            output(&json!({"discarded": id}))
+        }
         ["open-package"] | ["open-package", _] => parcel::open(profile, args.get(1).map(std::path::PathBuf::from)),
         ["send-preview", path] => exchange::preview(path),
         ["try-package", path, digest] => exchange::trial(&profile, path, digest),

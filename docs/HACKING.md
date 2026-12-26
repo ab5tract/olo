@@ -1685,6 +1685,21 @@ It covers creating an app, changing a running one and replying to an
 in-app request. A separately running agent uses the pilot's `client`
 command on the computer with the named profile.
 
+**Source > Ask for a Change…** and **File > New App…** can open a
+chooser in Olo Rex Client. Protocol 5 adds `Do::Otalk` to the manage
+socket. Its three fields are the title, prompt and local folder. The
+request cannot choose a tab or start a program. Rex checks the local
+connection, pane, foreground agent and editor again on **Place in Tab**.
+It uses bracketed paste and leaves Return to the person. The New App
+window verifies the submitted package against its original request and
+the local schema before publishing a first revision.
+
+Build `olo-rex` alongside `olo-otalk` and the headless tools to run
+`/usr/bin/python3 -IB tools/dev/otalk-rex`. It uses Bubblewrap, a private
+Rex server and five stand-in programs. The test records the exact bytes
+the terminal receives. See [the pilot guide](otalk/PILOT.md#ask-an-agent)
+for the user steps.
+
 The command-line editor watcher uses `olo_watch::follow_saves` on
 the layer directory. It subscribes before reading. It reads again
 immediately if an editor renames a complete file into place. An

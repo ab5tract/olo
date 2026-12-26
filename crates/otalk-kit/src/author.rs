@@ -36,7 +36,10 @@ pub(crate) fn open(profile: &Path, app: &str, title: &str, command: &str, restor
         "otalk-layers" => 2,
         _ => 0,
     };
-    let spec = WindowOptions::new(format!("{title} · Source"), 680.0, 510.0).min_size(364.0, 204.0).restore_key("source");
+    let ask = command == "otalk-ask" && actions.is_some();
+    let title = format!("{title} · Source");
+    let spec =
+        if ask { WindowOptions::new(title, 480., 320.).floating().min_size(360., 320.).restore_key("ask") } else { WindowOptions::new(title, 680., 510.).min_size(364., 204.).restore_key("source") };
     olo_kit::open_window(spec, move |cx| {
         let root = profile.join(&app).join("source-draft.json");
         let client = Client::new(profile);
@@ -72,7 +75,7 @@ pub(crate) fn open(profile: &Path, app: &str, title: &str, command: &str, restor
             requested_rule: None,
             layers: vec![],
             manager: layers::Manager::new(cx),
-            changes: changes::Changes::new(actions, cx),
+            changes: changes::Changes::new(actions, ask, cx),
             status: "Opening…".into(),
             request: None,
             generation: 0,
@@ -117,6 +120,7 @@ pub(crate) enum Kind {
 pub(crate) enum Msg {
     Done(Kind, u64, Box<Response>, Option<Work>, Option<String>),
     Host(changes::Finish),
+    Compared(String),
     Progress(Event),
     Tab(usize),
     Rule(String),
@@ -523,7 +527,22 @@ impl Author {
     }
 
     fn operation(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
-        if matches!(command, "review-access" | "send-request" | "ask-change" | "check-reply" | "defer-change" | "accept-change" | "compare-windows" | "stop-preview") {
+        if matches!(
+            command,
+            "review-access"
+                | "send-request"
+                | "ask-change"
+                | "ask-rex"
+                | "ask-local"
+                | "revise-request"
+                | "choose-agent"
+                | "check-reply"
+                | "defer-change"
+                | "cancel-change"
+                | "accept-change"
+                | "compare-windows"
+                | "stop-preview"
+        ) {
             return self.change_command(command, cx);
         }
         if command == "cancel" {
@@ -727,16 +746,81 @@ fn describe(result: &Value) -> String {
     lines.join("\n")
 }
 
-fn preview(result: &Value) -> String {
-    let mut lines = vec![];
-    for (key, heading) in [("before", "Installed"), ("after", "Proposed")] {
-        if let Ok(view) = serde_json::from_value::<otalk_runtime::View>(result[key]["view"].clone()) {
-            lines.push(heading.into());
-            lines.extend(view.walk().filter(|n| n.kind == "Text" || n.kind == "Button").map(|n| n.text().to_owned()));
-            lines.push(String::new());
+/// Return each control's kind, name and displayed words for the two
+/// sample previews. The accessibility name can differ from the label on screen.
+pub fn preview_controls(view: &otalk_runtime::View) -> impl Iterator<Item = (&str, &str, String)> {
+    use crate::controls::Props;
+    let mut stack: Vec<_> = view.nodes.iter().rev().collect();
+    std::iter::from_fn(move || {
+        loop {
+            let n = stack.pop()?;
+            if n.flag("away") || n.flag("hidden") || n.flag("secret") {
+                continue;
+            }
+            stack.extend(n.children.iter().rev());
+            let name = n.string("name");
+            let words = match n.kind.as_str() {
+                "Check" | "Switch" => {
+                    let state = if n.flag("on") { "checked" } else { "unchecked" };
+                    match n.string("label") {
+                        label if label.is_empty() || label == name => state.to_owned(),
+                        label => format!("{label}    {state}"),
+                    }
+                }
+                "Choices" => {
+                    let chosen = n.usize("chosen");
+                    n.props
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .enumerate()
+                        .map(|(i, option)| if i == chosen { format!("{option} (selected)") } else { option.to_owned() })
+                        .collect::<Vec<_>>()
+                        .join("    ")
+                }
+                "Field" | "Editor" if n.string("text").is_empty() => n.string("hint").to_owned(),
+                "Field" | "Editor" => n.string("text").to_owned(),
+                "Text" | "Span" => n.string("content").to_owned(),
+                "Button" if !n.string("label").is_empty() => n.string("label").to_owned(),
+                "Button" => n.label().to_owned(),
+                _ => n.text().to_owned(),
+            };
+            if !name.is_empty() || !words.is_empty() {
+                return Some((n.kind.as_str(), name, words));
+            }
         }
-    }
-    lines.join("\n")
+    })
+}
+
+type PreviewLines = [Option<Vec<String>>; 2];
+
+fn preview_lines(result: &Value) -> PreviewLines {
+    ["before", "after"].map(|key| {
+        let view = serde_json::from_value::<otalk_runtime::View>(result[key]["view"].clone()).ok()?;
+        Some(
+            preview_controls(&view)
+                .map(|(_, name, words)| {
+                    if name.is_empty() || name == words {
+                        words
+                    } else if words.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name}    {words}")
+                    }
+                })
+                .collect(),
+        )
+    })
+}
+
+fn preview_text(lines: &PreviewLines) -> String {
+    ["Installed view", "Proposed view"].into_iter().zip(lines).filter_map(|(heading, lines)| Some(format!("{heading}\n{}", lines.as_ref()?.join("\n")))).collect::<Vec<_>>().join("\n\n")
+}
+
+fn preview(result: &Value) -> String {
+    preview_text(&preview_lines(result))
 }
 
 impl View for Author {
@@ -767,6 +851,7 @@ impl View for Author {
     fn message(&mut self, message: Msg, cx: &mut Cx<Self>) {
         match message {
             Msg::Host(finish) => self.finished(finish, cx),
+            Msg::Compared(draft) => self.compared(&draft, cx),
             Msg::Exported(outcome) => {
                 self.request = None;
                 self.exporting = None;
@@ -786,6 +871,9 @@ impl View for Author {
                     self.safe_start = safe_start;
                 }
                 self.done(kind, n, *response, saved, cx);
+                if self.request.is_none() && std::mem::take(&mut self.changes.open_after_load) && self.work.base.is_some() {
+                    self.change_command("ask-change", cx);
+                }
             }
             Msg::Rule(rule) => {
                 if self.request.is_some() && self.changes.active() {
@@ -915,12 +1003,13 @@ impl View for Author {
             );
             menus
         });
+        if self.changes.active() {
+            return div().size_full().flex().flex_col().child(bar).child(self.change_view(cx));
+        }
         let width = f32::from(cx.viewport_size().width);
         let ready = self.request.is_none();
         let mut body = div().flex().flex_col().gap(px(m::TIGHT)).flex_1().min_h_0();
-        if self.changes.active() {
-            body = body.child(self.change_heading());
-        } else if self.tab == 2 && self.manager.naming() {
+        if self.tab == 2 && self.manager.naming() {
             body = body.child(self.manager.name_row(cx));
         } else if self.tab < 3 {
             let (name, items) = match self.tab {
@@ -958,23 +1047,11 @@ impl View for Author {
         } else if self.jump.is_some() {
             body = body.child(div().flex().child(Button::new("Show Problem").enabled(ready).on_click(cx.msg_with(|_| Msg::Command("show-source")))));
         }
-        let page = if self.changes.editing() {
-            &self.changes.page
-        } else if self.tab == 0 {
-            &self.source
-        } else {
-            &self.details
-        };
+        let page = if self.tab == 0 { &self.source } else { &self.details };
         body = body.child(div().flex_1().min_h_0().child(page));
-        let mut labels = TABS;
-        if self.changes.active() {
-            labels[3] = "Request";
-        }
-        let tabs = TabView::new("source-tabs", labels.map(SharedString::from), self.tab).on_select(cx.msg_with(|i: &usize| Msg::Tab(*i))).child(body);
+        let tabs = TabView::new("source-tabs", TABS.map(SharedString::from), self.tab).on_select(cx.msg_with(|i: &usize| Msg::Tab(*i))).child(body);
         let mut footer = div().flex().flex_shrink_0().items_center().gap(px(m::TIGHT)).child(div().flex_1().min_w_0().child(StringView::new(self.status.clone()).cut(true)));
-        if ready && self.changes.active() {
-            footer = self.change_footer(footer, width, cx);
-        } else if ready && self.manager.naming() {
+        if ready && self.manager.naming() {
             footer = footer.child(Button::new("Cancel").on_click(cx.msg_with(|_| Msg::Command("cancel-layer")))).child(Button::new("Review").on_click(cx.msg_with(|_| Msg::Command("review-name"))));
         } else if ready {
             footer = footer.child(Button::new("Check").enabled(self.manager.can_check()).on_click(cx.msg_with(|_| Msg::Command("check"))));

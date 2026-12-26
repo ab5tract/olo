@@ -24,6 +24,7 @@ use std::{
 };
 
 pub use access::AccessRequest;
+pub use author::preview_controls;
 use bridge::{Message, Snapshot, Window};
 use olo_kit::{Proxy, WindowHandle, WindowOptions, instance};
 use otalk_sandbox::{PendingWindow, Runtime};
@@ -68,6 +69,12 @@ pub trait TrustedHost: Send + Sync {
     fn review(&self, operation: &str, revoke: bool) -> anyhow::Result<()>;
     /// Post a new request, or get the checked draft ID for a prior one.
     fn ask(&self, request: &ChangeRequest) -> anyhow::Result<Option<String>>;
+    fn choose_agent(&self, _request: &ChangeRequest, _cancel: &AtomicBool) -> anyhow::Result<()> {
+        anyhow::bail!("This host can only save requests here.")
+    }
+    fn new_app(&self) -> anyhow::Result<()> {
+        anyhow::bail!("This host can’t open New App.")
+    }
 }
 
 /// A request for an operation in one revision. The window checks its
@@ -496,11 +503,12 @@ impl Hub {
         if let Some(window) = &self.author
             && window.is_open()
         {
-            window.messenger().send(author::Msg::Tab(match command {
-                "otalk-rules" => 1,
-                "otalk-layers" => 2,
-                _ => 0,
-            }));
+            window.messenger().send(match command {
+                "otalk-ask" => author::Msg::Command("ask-change"),
+                "otalk-rules" => author::Msg::Tab(1),
+                "otalk-layers" => author::Msg::Tab(2),
+                _ => author::Msg::Tab(0),
+            });
             window.with(|cx| cx.activate_window());
         } else {
             let actions = self.options.trusted.clone().map(|host| author::Actions { host, hub: self.proxy.clone() });

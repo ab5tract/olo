@@ -6,6 +6,24 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Review an otalk app before creating it
+
+*11:00* — Booklets passed two checks using example data. Create App verifies the submitted version and its data mapping again, then installs it without granting access.
+
+![Review an otalk app before creating it](2026-12-26/110050-review-an-otalk-app-before-creating-it.png)
+
+### Choose a local Rex tab for otalk
+
+*11:00* — Use the running Codex tab or open a new tab in the local otalk session. Rex shows the editable prompt before placing it. Press Return in the terminal to send it.
+
+![Choose a local Rex tab for otalk](2026-12-26/110050-choose-a-local-rex-tab-for-otalk.png)
+
+### Ask for a change while Hours stays open
+
+*11:00* — Hours saves the question and revision in the current profile. Choose an agent in Rex or save the request for later.
+
+![Ask for a change while Hours stays open](2026-12-26/110050-ask-for-a-change-while-hours-stays-open.png)
+
 ### A private Hours window follows the grouping setting
 
 *08:01* — The same four entries now appear under Monday through Thursday. The Ferry entry stays selected, its note stays open and the week still totals 6 h 45.

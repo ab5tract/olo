@@ -1,0 +1,604 @@
+//! The person chooses when to open Rex, create the checked app, and launch it.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use anyhow::{Context, Result, ensure};
+use olo_kit::{
+    Child, ClickEvent, Cx, Element, InteractiveElement as _, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, ScrollHandle, Styled as _, View, WindowOptions, div, metrics as m, px,
+    style, theme,
+    widgets::{Button, ScrollView, StringView, TextControl, TextField, TextFieldEvent, TextView, button_width, text_field, text_view},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    new_app::{self, Stage},
+    profile::{self, Profile},
+    rex,
+};
+
+const GAP: f32 = m::WINDOW_INSET / 2.;
+const REQUEST_HEIGHT: f32 = 120.;
+const CHOOSE: &str = "Choose Agent…";
+const CREATE: &str = "Create App";
+const EMPTY: &str = "No preview yet";
+const CHANGED: &str = "Changed since the check. Ask again.";
+
+pub fn open(profile: Profile, resume: Option<&str>) -> Result<()> {
+    let resume = resume.map(str::to_owned);
+    olo_kit::run("olo.otalk.new-app", move |_| {
+        let saved = olo_kit::restored_state().and_then(|s| serde_json::from_str::<Saved>(&s).ok());
+        let options = WindowOptions::new("New App", 480., 432.).dialog().min_size(360., 320.);
+        olo_kit::open_window(options, move |cx| NewApp::new(profile, saved.unwrap_or_else(|| Saved { request: resume, ..Default::default() }), cx));
+    });
+    Ok(())
+}
+
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Form {
+    name: String,
+    text: String,
+}
+
+impl Form {
+    fn empty(&self) -> bool {
+        self.name.is_empty() && self.text.is_empty()
+    }
+
+    fn complete(&self) -> bool {
+        !self.name.trim().is_empty() && !self.text.trim().is_empty()
+    }
+
+    fn matches(&self, stage: &Stage) -> bool {
+        self.name == stage.name && self.text == stage.text
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    form: Form,
+    request: Option<String>,
+    installed: Option<String>,
+    partial: Option<Form>,
+}
+
+// An incomplete form has no staging profile yet. Keep it separate from
+// requests that an agent can open. Another window may have saved since.
+fn unfinished(profile: &Profile) -> Result<Option<Form>> {
+    let path = profile.root.join(".new-app-form.json");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let form: Form = serde_json::from_slice(&profile::read(&path, 128 * 1024)?)?;
+    ensure!(form.name.chars().count() <= 256 && form.text.chars().count() <= 16 * 1024, "The saved form is too long.");
+    Ok(Some(form))
+}
+
+fn save_form(profile: &Profile, previous: Option<&Form>, next: Option<&Form>) -> Result<()> {
+    let lock = profile.lock("new-app-form")?;
+    lock.try_lock().context("Another window is saving a draft. Try again.")?;
+    let current = unfinished(profile)?;
+    if current.as_ref() == next {
+        return Ok(());
+    }
+    ensure!(current.as_ref() == previous, "Another draft is saved here. Finish both fields to save this request separately.");
+    let path = profile.root.join(".new-app-form.json");
+    match next {
+        Some(form) => profile::replace(&path, &serde_json::to_vec(form)?),
+        None => Ok(std::fs::remove_file(path)?),
+    }
+}
+
+struct Checked {
+    digest: String,
+    summary: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Load,
+    Save,
+    Choose,
+    Check,
+    Install,
+    Open,
+}
+
+struct Pending {
+    task: Task,
+    cancel: Arc<AtomicBool>,
+}
+
+enum Done {
+    Loaded(Stage, bool),
+    Reviewed(Option<olo_watch::Watch>, Result<Option<Checked>, String>),
+    Installed(String),
+    Close,
+}
+
+enum Msg {
+    Load(String),
+    Available(Option<Form>, Option<String>),
+    Resume,
+    Choose,
+    Check,
+    Submitted(String),
+    Open,
+    Cancel,
+    Defer,
+    Finished(u64, Result<Done, String>),
+}
+
+struct NewApp {
+    profile: Profile,
+    name: Child<TextField>,
+    request: Child<TextField>,
+    preview: Child<TextView>,
+    scroll: ScrollHandle,
+    form_scroll: ScrollHandle,
+    latest: Option<String>,
+    unfinished: Option<Form>,
+    partial: Option<Form>,
+    stage: Option<Stage>,
+    checked: Option<Checked>,
+    installed: Option<String>,
+    watch: Option<olo_watch::Watch>,
+    recheck: bool,
+    pending: Option<Pending>,
+    serial: u64,
+    closing: bool,
+    status: String,
+    error: bool,
+}
+
+impl Drop for NewApp {
+    fn drop(&mut self) {
+        if let Some(job) = &self.pending {
+            job.cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl NewApp {
+    fn new(profile: Profile, saved: Saved, cx: &mut Cx<Self>) -> Self {
+        let scroll = ScrollHandle::new();
+        let name = text_field(cx, |f| f.name("Name").max_len(256).no_controls().keeps_enter().with_text(saved.form.name));
+        let request = text_field(cx, |f| f.name("What should it do?").max_len(16 * 1024).multiline(false).scrolled_by(&scroll).with_text(saved.form.text));
+        let preview = text_view(cx, |v| v.wrap(true).auto_hide(true).clear_foot(true).links(false).panel_well(true));
+        for field in [&name, &request] {
+            cx.subscribe(field, |view: &mut Self, e: &TextFieldEvent, cx| match e {
+                TextFieldEvent::Changed => view.edited(cx),
+                TextFieldEvent::Entered => view.request.focus(cx),
+                _ => {}
+            });
+        }
+        let mut view = Self {
+            profile,
+            name,
+            request,
+            preview,
+            scroll,
+            form_scroll: ScrollHandle::new(),
+            latest: None,
+            unfinished: None,
+            partial: saved.partial,
+            stage: None,
+            checked: None,
+            installed: saved.installed,
+            watch: None,
+            recheck: false,
+            pending: None,
+            serial: 0,
+            closing: false,
+            status: String::new(),
+            error: false,
+        };
+        if view.installed.is_some() {
+            view.enable_fields(false, cx);
+            view.show("App created.", false, cx);
+        } else if let Some(id) = saved.request {
+            cx.send(Msg::Load(id));
+        } else {
+            view.name.focus(cx);
+            view.show(EMPTY, false, cx);
+            let p = view.profile.clone();
+            cx.work(move || (unfinished(&p).ok().flatten(), new_app::list(&p).ok().and_then(|v| v.into_iter().next()).map(|s| s.id)), |(draft, latest)| Msg::Available(draft, latest));
+        }
+        view
+    }
+
+    fn form(&self, cx: &Cx<Self>) -> Form {
+        Form { name: self.name.read(cx).text().to_owned(), text: self.request.read(cx).text().to_owned() }
+    }
+
+    fn fill(&self, name: &str, text: &str, cx: &mut Cx<Self>) {
+        self.name.update(cx, |f, cx| f.set_text(name, cx));
+        self.request.update(cx, |f, cx| f.set_text(text, cx));
+    }
+
+    fn enable_fields(&self, on: bool, cx: &mut Cx<Self>) {
+        for field in [&self.name, &self.request] {
+            field.update(cx, |f, cx| f.set_enabled(on, cx));
+        }
+    }
+
+    fn show(&mut self, status: &str, error: bool, cx: &mut Cx<Self>) {
+        self.error = error;
+        self.status = status.into();
+        let text = self.checked.as_ref().map_or_else(|| status.to_owned(), |checked| checked.summary.clone());
+        self.preview.update(cx, |v, cx| v.set_text(text, None, cx));
+        cx.invalidate();
+    }
+
+    fn edited(&mut self, cx: &mut Cx<Self>) {
+        let changed = self.stage.take().is_some();
+        self.watch = None;
+        self.checked = None;
+        self.recheck = false;
+        if self.pending.as_ref().is_some_and(|p| p.task == Task::Check)
+            && let Some(job) = self.pending.take()
+        {
+            job.cancel.store(true, Ordering::Release);
+            self.serial = self.serial.wrapping_add(1);
+            self.closing = false;
+        }
+        if self.pending.is_none() {
+            let status = if changed || self.status == CHANGED { CHANGED } else { EMPTY };
+            if self.status == status {
+                cx.invalidate();
+            } else {
+                self.show(status, false, cx);
+            }
+        }
+    }
+
+    // The kit marks a command socket invocation only during dispatch.
+    // Check here while the button still identifies the displayed review.
+    fn install(&mut self, displayed: &str, cx: &mut Cx<Self>) {
+        if olo_kit::agent::invoking() || !cx.is_window_active() || self.pending.is_some() || self.installed.is_some() {
+            return;
+        }
+        let Some(stage) = self.stage.as_ref().filter(|s| self.form(cx).matches(s)) else { return };
+        let Some(checked) = self.checked.as_ref().filter(|c| c.digest == displayed) else { return };
+        let (id, digest) = (stage.id.clone(), checked.digest.clone());
+        self.work(Task::Install, "Creating app…", cx, move |p, cancel| new_app::install_with_cancel(&p, &id, &digest, cancel).map(Done::Installed));
+    }
+
+    fn work(&mut self, task: Task, status: &str, cx: &mut Cx<Self>, f: impl FnOnce(Profile, Arc<AtomicBool>) -> Result<Done> + Send + 'static) {
+        self.serial = self.serial.wrapping_add(1);
+        let serial = self.serial;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pending = Some(Pending { task, cancel: cancel.clone() });
+        self.enable_fields(task == Task::Check, cx);
+        self.show(status, false, cx);
+        let p = self.profile.clone();
+        cx.work(move || f(p, cancel).map_err(|e| e.to_string()), move |answer| Msg::Finished(serial, answer));
+    }
+
+    fn save(&mut self, choose: bool, cx: &mut Cx<Self>) {
+        let form = self.form(cx);
+        if self.stage.as_ref().is_some_and(|s| form.matches(s)) {
+            if choose {
+                self.check(true, cx);
+            } else {
+                cx.close_window();
+            }
+            return;
+        }
+        if choose && !form.complete() {
+            self.show("Enter a name and describe what the app should do.", true, cx);
+            return;
+        }
+        let partial = self.partial.clone();
+        self.work(Task::Save, "Saving…", cx, move |p, cancel| {
+            ensure!(!cancel.load(Ordering::Acquire), "Saving cancelled.");
+            if !form.complete() {
+                save_form(&p, partial.as_ref(), Some(&form))?;
+                return Ok(Done::Close);
+            }
+            let stage = new_app::create(&p, &form.name, &form.text)?;
+            if partial.is_some() {
+                // A different draft saved meanwhile still belongs to its author.
+                let _ = save_form(&p, partial.as_ref(), None);
+            }
+            Ok(if choose { Done::Loaded(stage, true) } else { Done::Close })
+        });
+    }
+
+    fn check(&mut self, choose: bool, cx: &mut Cx<Self>) {
+        let Some(stage) = self.stage.clone().filter(|s| self.form(cx).matches(s)) else { return };
+        self.checked = None;
+        self.recheck = false;
+        let subscribe = self.watch.is_none();
+        let to = cx.messenger();
+        let (task, status) = if choose { (Task::Choose, "Opening Rex…") } else { (Task::Check, "Checking…") };
+        self.work(task, status, cx, move |p, cancel| {
+            // Subscribe before the first read. A replacement during a check
+            // queues another check before Create App can become available.
+            let watch = if subscribe {
+                let id = stage.id.clone();
+                olo_watch::watch([stage.submission()], move |_| {
+                    to.send(Msg::Submitted(id.clone()));
+                })
+            } else {
+                None
+            };
+            let checked = || -> Result<Option<Checked>> {
+                if choose {
+                    rex::new_app(&p, &stage, &cancel)?;
+                }
+                let Some(review) = new_app::review_with_cancel(&p, &stage.id, cancel)? else { return Ok(None) };
+                ensure!(review.app == stage.id && review.name == stage.name, "The preview belongs to a different request.");
+                Ok(Some(Checked { digest: review.digest, summary: review.summary }))
+            };
+            Ok(Done::Reviewed(watch, checked().map_err(|e| e.to_string())))
+        });
+    }
+
+    fn finish(&mut self, result: Result<Done, String>, cx: &mut Cx<Self>) {
+        let Some(job) = self.pending.take() else { return };
+        let cancelled = job.cancel.load(Ordering::Acquire);
+        self.enable_fields(self.installed.is_none(), cx);
+        match result {
+            Ok(Done::Close) => return cx.close_window(),
+            Ok(Done::Installed(id)) => {
+                self.installed = Some(id);
+                self.watch = None;
+                self.stage = None;
+                self.enable_fields(false, cx);
+                self.show("App created.", false, cx);
+            }
+            Ok(Done::Loaded(stage, choose)) => {
+                self.fill(&stage.name, &stage.text, cx);
+                self.stage = Some(stage);
+                self.partial = None;
+                self.watch = None;
+                if !cancelled && !self.closing {
+                    return self.check(choose, cx);
+                }
+                self.show(EMPTY, false, cx);
+            }
+            Ok(Done::Reviewed(watch, reply)) => {
+                if watch.is_some() {
+                    self.watch = watch;
+                }
+                if !cancelled && !self.closing && self.recheck {
+                    return self.check(false, cx);
+                }
+                if cancelled {
+                    self.show("Stopped.", false, cx);
+                } else {
+                    match reply {
+                        Ok(Some(checked)) => {
+                            self.checked = Some(checked);
+                            self.show("Checked. Choose Create App to add it.", false, cx);
+                        }
+                        Ok(None) => self.show(EMPTY, false, cx),
+                        Err(e) => self.show(&e, true, cx),
+                    }
+                }
+            }
+            Err(e) => {
+                self.checked = None;
+                self.show(&e, true, cx);
+            }
+        }
+        if std::mem::take(&mut self.closing) {
+            cx.request_close();
+        }
+    }
+}
+
+impl View for NewApp {
+    type Message = Msg;
+
+    fn message(&mut self, msg: Msg, cx: &mut Cx<Self>) {
+        match msg {
+            Msg::Finished(serial, result) if serial == self.serial => self.finish(result, cx),
+            Msg::Available(form, latest) => {
+                self.unfinished = form;
+                self.latest = latest;
+                cx.invalidate();
+            }
+            Msg::Submitted(id) if self.stage.as_ref().is_some_and(|s| s.id == id) => {
+                if self.pending.is_some() {
+                    self.recheck = true;
+                } else {
+                    self.check(false, cx);
+                }
+            }
+            Msg::Cancel => {
+                if let Some(job) = &self.pending {
+                    job.cancel.store(true, Ordering::Release);
+                    self.closing = false;
+                    self.show("Stopping…", false, cx);
+                } else {
+                    cx.close_window();
+                }
+            }
+            Msg::Defer => cx.request_close(),
+            _ if self.pending.is_some() => {}
+            Msg::Open => {
+                let Some(app) = self.installed.clone() else { return };
+                self.work(Task::Open, "Opening app…", cx, move |profile, cancel| {
+                    ensure!(!cancel.load(Ordering::Acquire), "Opening cancelled.");
+                    rex::open_app(&profile, &app)?;
+                    Ok(Done::Close)
+                });
+            }
+            _ if self.installed.is_some() => {}
+            Msg::Resume if self.form(cx).empty() => {
+                if let Some(form) = self.unfinished.take() {
+                    self.fill(&form.name, &form.text, cx);
+                    self.partial = Some(form);
+                    self.request.focus(cx);
+                    self.show(EMPTY, false, cx);
+                } else if let Some(id) = self.latest.take() {
+                    cx.send(Msg::Load(id));
+                }
+            }
+            Msg::Load(id) if self.stage.is_none() => {
+                self.work(Task::Load, "Opening request…", cx, move |profile, _| Ok(Done::Loaded(new_app::load(&profile, &id)?, false)));
+            }
+            Msg::Choose => self.save(true, cx),
+            Msg::Check => self.check(false, cx),
+            _ => {}
+        }
+    }
+
+    fn command(&mut self, name: &str, cx: &mut Cx<Self>) -> bool {
+        cx.send(match name {
+            "choose-agent" => Msg::Choose,
+            "check-preview" => Msg::Check,
+            "open-app" => Msg::Open,
+            "resume-latest" => Msg::Resume,
+            "defer" | "close" | "quit" => Msg::Defer,
+            "cancel" => Msg::Cancel,
+            _ => return false,
+        });
+        true
+    }
+
+    fn close_requested(&mut self, cx: &mut Cx<Self>) -> bool {
+        if let Some(job) = &self.pending {
+            self.closing = true;
+            if job.task != Task::Save {
+                job.cancel.store(true, Ordering::Release);
+                self.show("Stopping…", false, cx);
+            }
+            return false;
+        }
+        let form = self.form(cx);
+        if self.installed.is_some() || form.empty() || self.stage.as_ref().is_some_and(|s| form.matches(s)) {
+            return true;
+        }
+        self.save(false, cx);
+        false
+    }
+
+    fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> {
+        let form = self.form(cx);
+        let request = self.stage.as_ref().filter(|s| form.matches(s)).map(|s| s.id.clone());
+        serde_json::to_string(&Saved { form, request, installed: self.installed.clone(), partial: self.partial.clone() }).ok()
+    }
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let free = self.pending.is_none();
+        let installed = self.installed.is_some();
+        let form = self.form(cx);
+        let width = f32::from(cx.viewport_size().width);
+        let height = f32::from(cx.viewport_size().height);
+        let extra = (height - 432.).max(0.);
+        let short = height < 420.;
+        let request_height = if short { 40. + (height - 320.).max(0.) * 0.5 } else { REQUEST_HEIGHT + extra * 0.4 };
+        let preview_height = if short { 58. + (height - 320.).max(0.) * 0.5 } else { (if self.checked.is_some() { 80. } else { 108. }) + extra * 0.6 };
+        let button_height = (style::line_row(style::PLAIN_SIZE) + m::LABEL_GAP).max(28.);
+        let button = |text: &'static str| Button::new(text).height(button_height);
+        let row = || div().flex().flex_row().items_center().gap(px(GAP)).min_h(px(button_height + m::SELECTION_PAD));
+        let mut name = row().child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.name).label("Name")));
+        if free && !installed && form.empty() && (self.unfinished.is_some() || self.latest.is_some()) {
+            let label = if self.unfinished.is_some() { "Resume Draft" } else { "Resume Latest" };
+            name = name.child(button(label).on_click(cx.msg_with(|_| Msg::Resume)));
+        }
+        let fill = if self.request.read(cx).enabled() { theme::palette().document_background } else { theme::palette().panel_background };
+        let field = ScrollView::new(&self.scroll).auto_hide(true).focused(self.request.is_focused(cx)).background(fill).child(
+            div().min_h(px(request_height - 4.)).flex().flex_col().px(px(m::TEXT_INSET)).py(px(m::TIGHT / 2.)).child(&self.request).child(div().flex_1().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view: &mut Self, _: &MouseDownEvent, cx| {
+                    view.request.focus(cx);
+                    view.request.update(cx, |f, cx| f.caret_to_end(cx));
+                }),
+            )),
+        );
+        let request = div().flex().flex_col().gap(px(GAP)).child(StringView::new("What should it do?").height(m::LABEL_ROW)).child(div().h(px(request_height)).child(field));
+        let mut preview = row().child(div().flex_1().child(StringView::new("Preview").height(button_height).bold(true)));
+        if self.stage.is_some() {
+            preview = preview.child(button("Check for Preview").enabled(free).on_click(cx.msg_with(|_| Msg::Check)));
+        }
+        let mut result = div().flex().flex_col().gap(px(GAP)).child(preview);
+        if self.error {
+            result = result.child(StringView::new(self.status.clone()).wrap(true).color(style::c(theme::palette().failure)));
+        } else {
+            result = result.child(div().h(px(preview_height)).child(&self.preview));
+            if self.checked.is_some() && (!short || !free || installed) {
+                result = result.child(StringView::new(self.status.clone()).wrap(true));
+            }
+        }
+        let form_view = div().w_full().flex().flex_col().gap(px(if short { GAP } else { m::WINDOW_INSET })).child(name).child(request).child(result);
+        let actions = || div().flex().flex_row().items_center().justify_end().gap(px(GAP));
+        let cancel = button(if installed && free { "Close" } else { "Cancel" }).on_click(cx.msg_with(|_| Msg::Cancel));
+        let footer = if installed {
+            actions().child(cancel).child(button("Open App").enabled(free).default(true).on_click(cx.msg_with(|_| Msg::Open)))
+        } else {
+            let defer = button("Defer").enabled(!form.empty() && free).on_click(cx.msg_with(|_| Msg::Defer));
+            let choose = button(CHOOSE).enabled(free && form.complete()).on_click(cx.msg_with(|_| Msg::Choose));
+            let displayed = self.checked.as_ref().filter(|_| self.stage.as_ref().is_some_and(|s| form.matches(s))).map(|c| c.digest.clone());
+            let create = button(CREATE).enabled(free && displayed.is_some()).default(true).on_click(cx.listener(move |v: &mut Self, _: &ClickEvent, cx| {
+                if let Some(digest) = displayed.as_deref() {
+                    v.install(digest, cx);
+                }
+            }));
+            let needed = ["Cancel", "Defer", CHOOSE, CREATE].iter().map(|s| button_width(s, false)).sum::<f32>() + 3. * GAP + 2. * m::SPACING + m::TIGHT;
+            if width < needed {
+                div().flex().flex_col().gap(px(GAP)).child(actions().child(cancel).child(defer)).child(actions().child(choose).child(create))
+            } else {
+                actions().child(cancel).child(defer).child(choose).child(create)
+            }
+        };
+        div()
+            .size_full()
+            .p(px(m::SPACING))
+            .flex()
+            .flex_col()
+            .gap(px(m::WINDOW_INSET))
+            .on_window_key_down(cx.listener(|view: &mut Self, e: &KeyDownEvent, cx| {
+                let key = &e.keystroke;
+                let m = &key.modifiers;
+                if e.is_held || view.request.read(cx).is_composing() || view.name.read(cx).is_composing() {
+                    return;
+                }
+                if key.key == "escape" && !m.modified() {
+                    cx.stop_propagation();
+                    cx.send(Msg::Defer);
+                } else if key.key == "enter" && m.control && !m.alt && !m.shift && !m.platform {
+                    cx.stop_propagation();
+                    cx.send(Msg::Choose);
+                }
+            }))
+            .child(div().flex_1().min_h_0().child(ScrollView::new(&self.form_scroll).auto_hide(true).border(false).child(form_view)))
+            .child(footer.flex_shrink_0())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_fields_must_still_match_the_checked_request() {
+        let stage = Stage { id: "example".into(), root: "unused".into(), name: "Steps".into(), text: "Add two.\nShow the sum.".into() };
+        let mut form = Form { name: stage.name.clone(), text: stage.text.clone() };
+        assert!(form.complete() && form.matches(&stage));
+        form.name.push('!');
+        assert!(!form.matches(&stage));
+        form.name.pop();
+        form.text.push('\n');
+        assert!(!form.matches(&stage));
+    }
+
+    #[test]
+    fn an_incomplete_draft_survives_a_close_without_replacing_another_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::new(Some(&dir.path().join("new")))?;
+        let first = Form { name: "Steps".into(), text: String::new() };
+        let other = Form { text: "Count rows.".into(), ..Default::default() };
+        save_form(&profile, None, Some(&first))?;
+        assert!(save_form(&profile, None, Some(&other)).is_err());
+        assert!(unfinished(&profile)?.as_ref() == Some(&first));
+        save_form(&profile, Some(&first), None)?;
+        assert!(unfinished(&profile)?.is_none());
+        Ok(())
+    }
+}

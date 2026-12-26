@@ -9505,7 +9505,9 @@ dependencies = [
  "olo-crash",
  "olo-kit",
  "olo-protocol",
+ "olo-rex-manage",
  "olo-screen-pane",
+ "olo-watch",
  "olo-xdg",
  "otalk-check",
  "otalk-data",
@@ -10114,8 +10116,11 @@ dependencies = [
 name = "olo-rex-manage"
 version = "0.1.0"
 dependencies = [
+ "rustix 1.1.5",
  "serde",
  "serde_json",
+ "tempfile",
+ "unicode-properties",
 ]
 
 [[package]]

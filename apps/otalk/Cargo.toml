@@ -13,6 +13,8 @@ libc = "0.2"
 olo-crash.workspace = true
 olo-kit.workspace = true
 olo-protocol.workspace = true
+olo-rex-manage.workspace = true
+olo-watch.workspace = true
 olo-screen-pane.workspace = true
 olo-xdg.workspace = true
 otalk-check = { path = "../../crates/otalk-check" }
