@@ -303,8 +303,8 @@ impl Process {
         }
         // Give the next case a new broker and command buffers. In particular
         // no file permission, pending write, callback or trace crosses over.
-        let broker = Broker::new(host, self.broker.program.clone());
         let socket = self.socket.try_clone().map_err(|_| error("Olo could not reconnect to the check worker."))?;
+        let broker = self.broker.next_check(host);
         let mut next = Self::connected(broker, clock, socket, self.child.take());
         next.window_import = self.window_import;
         next.task_timings = self.task_timings;

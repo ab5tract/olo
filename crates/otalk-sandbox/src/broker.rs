@@ -43,9 +43,21 @@ impl Broker {
         for g in &program.globals {
             sites.entry(g.at).or_default();
         }
+        Self::with_sites(host, program, sites)
+    }
+
+    fn with_sites(host: Box<dyn Host>, program: Arc<Program>, sites: HashMap<Span, Vec<Op>>) -> Self {
         let reads = otalk_runtime::WindowReads::new(&program, &host.origins());
         Self { host, startup: Default::default(), reads, files: None, program, sites, active: None, source: None, files_requested: vec![], permitted: vec![], checking: false }
     }
+
+    /// The retiring check and its successor run the same program. Only
+    /// the instruction table belongs to that program. The new host
+    /// supplies its own reads, permissions and transaction state.
+    pub(super) fn next_check(&mut self, host: Box<dyn Host>) -> Self {
+        Self::with_sites(host, self.program.clone(), std::mem::take(&mut self.sites))
+    }
+
     pub fn idle(&self) -> bool {
         self.active.is_none()
     }
@@ -225,6 +237,31 @@ mod tests {
         fn rollback(&mut self) {
             *self.0.lock().unwrap() += 1;
         }
+    }
+
+    #[test]
+    fn a_fresh_check_keeps_the_program_sites_and_drops_the_previous_permissions() {
+        let app = r#"app Counter { state n = 0
+            view { Text("{n}") }
+        }"#;
+        let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).unwrap());
+        let host = || Box::new(Guard(Arc::default()));
+        let mut broker = Broker::new(host(), program.clone());
+        let (&span, ops) = broker.sites.iter().find(|(_, ops)| !ops.is_empty()).unwrap();
+        let original = ops.as_ptr();
+        broker.checking = true;
+        broker.permitted.push("read_text".into());
+        broker.files_requested.push("save_text".into());
+        broker.source = Some(span);
+
+        let mut next = broker.next_check(host());
+        assert!(Arc::ptr_eq(&next.program, &program));
+        assert!(next.idle() && !next.checking && next.source.is_none());
+        assert!(next.files_requested.is_empty() && next.permitted.is_empty());
+        assert!(next.route(Request::Begin(1)).is_ok());
+        assert!(next.route(Request::Source(vec![span])).is_ok());
+        next.abort();
+        assert_eq!(next.sites[&span].as_ptr(), original);
     }
 
     #[test]
