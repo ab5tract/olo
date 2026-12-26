@@ -1,7 +1,5 @@
-//! Agent skills: a real session puts Olo's skills where coding agents
-//! look for them, so an agent run under Olo knows how to use it (Agent
-//! Screens, `apps/screen/SKILL.md`) and how to add a computer's hardware
-//! to it (`docs/skills/olo-hardware/SKILL.md`). Claude Code reads
+//! A desktop session installs Olo's instructions for Agent Screens,
+//! hardware support and building otalk apps. Claude Code reads
 //! `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`); Codex reads
 //! `~/.agents/skills`, and so does Antigravity (agy 1.5.16: "user-global
 //! skills in `~/.agents/skills`, so cross-tool Agent Skills appear …").
@@ -17,6 +15,7 @@ const SKILLS: &[(&str, &str)] = &[
     ("olo-screens", include_str!("../../../apps/screen/SKILL.md")),
     // Adding a computer's hardware to Olo (docs/skills/olo-hardware).
     ("olo-hardware", include_str!("../../../docs/skills/olo-hardware/SKILL.md")),
+    ("otalk", include_str!("../../../.claude/skills/otalk/SKILL.md")),
 ];
 
 /// In every skill Olo writes: without it, the file is the person's.
@@ -69,37 +68,57 @@ fn skill_dirs(home: &Path, claude_config: Option<PathBuf>) -> Vec<PathBuf> {
     dirs
 }
 
-/// Write `dir/SKILL.md` unless it is already this or is the person's own;
-/// whether it was written.
-fn install(dir: &Path, text: &str) -> std::io::Result<bool> {
+/// Leave personal files and linked skill folders alone. As in Armada, check
+/// only the three directories below the home. Some systems
+/// reach the home itself through a link.
+fn needs_change(dir: &Path, marker: &str, replacement: Option<&str>) -> std::io::Result<bool> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const LIMIT: u64 = 1 << 20;
+    if dir.ancestors().take(3).any(Path::is_symlink) {
+        return Ok(false);
+    }
     let path = dir.join("SKILL.md");
-    match std::fs::read_to_string(&path) {
-        Ok(old) if old == text || !old.contains(MARKER) => return Ok(false),
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() || meta.len() > LIMIT => return Ok(false),
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(replacement.is_some()),
         Err(e) => return Err(e),
     }
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    let mut previous = String::new();
+    file.take(LIMIT + 1).read_to_string(&mut previous)?;
+    Ok(previous.len() as u64 <= LIMIT && previous.contains(marker) && replacement != Some(previous.as_str()))
+}
+
+/// Publish a complete file under the same name on each update.
+fn install(dir: &Path, text: &str) -> std::io::Result<bool> {
+    use std::io::Write;
+    if !needs_change(dir, MARKER, Some(text))? {
+        return Ok(false);
+    }
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(".SKILL.md.olo");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)?;
+    let tmp = dir.join(format!(".SKILL.md.olo.{}", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp)?;
+    if let Err(err) = file.write_all(text.as_bytes()).and_then(|()| std::fs::rename(&tmp, dir.join("SKILL.md"))) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
     Ok(true)
 }
 
-/// Remove `dir/SKILL.md` if it is one Tabula wrote (and then `dir`, if
-/// that leaves it empty); whether it was removed.
+/// Retire only files installed under the old name.
 fn retire(dir: &Path) -> std::io::Result<bool> {
-    let path = dir.join("SKILL.md");
-    match std::fs::read_to_string(&path) {
-        Ok(old) if old.contains(OLD_MARKER) => {
-            std::fs::remove_file(&path)?;
-            let _ = std::fs::remove_dir(dir);
-            Ok(true)
-        }
-        Ok(_) => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    if !needs_change(dir, OLD_MARKER, None)? {
+        return Ok(false);
     }
+    std::fs::remove_file(dir.join("SKILL.md"))?;
+    let _ = std::fs::remove_dir(dir);
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -112,6 +131,67 @@ mod tests {
             assert!(text.starts_with("---\nname: "));
             assert!(text.contains(MARKER));
         }
+    }
+
+    #[test]
+    fn otalk_reaches_both_skill_folders_and_preserves_personal_copies() {
+        let home = tempfile::tempdir().unwrap();
+        for folder in [".claude", ".codex"] {
+            std::fs::create_dir(home.path().join(folder)).unwrap();
+        }
+        let dirs = skill_dirs(home.path(), None);
+        assert_eq!(dirs.len(), 2);
+        let (_, text) = SKILLS.iter().find(|(name, _)| *name == "otalk").unwrap();
+        for parent in dirs {
+            let folder = parent.join("otalk");
+            let file = folder.join("SKILL.md");
+            assert!(install(&folder, text).unwrap());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), *text);
+            assert!(!install(&folder, text).unwrap());
+            std::fs::write(&file, "My instructions").unwrap();
+            assert!(!install(&folder, text).unwrap());
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "My instructions");
+        }
+    }
+
+    #[test]
+    fn a_linked_otalk_skill_stays_with_its_owner() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let target = root.join("checkout");
+        std::fs::create_dir(&target).unwrap();
+        let old = format!("{MARKER} old -->\n");
+        std::fs::write(target.join("SKILL.md"), &old).unwrap();
+        let text = include_str!("../../../.claude/skills/otalk/SKILL.md");
+        for link in ["agent", "agent/skills", "agent/skills/otalk", "agent/skills/otalk/SKILL.md"] {
+            let link = root.join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(if link.ends_with("SKILL.md") { target.join("SKILL.md") } else { target.clone() }, &link).unwrap();
+            assert!(!install(&root.join("agent/skills/otalk"), text).unwrap());
+            assert!(link.is_symlink());
+            assert_eq!(std::fs::read_to_string(target.join("SKILL.md")).unwrap(), old);
+            std::fs::remove_file(link).unwrap();
+        }
+        let dir = root.join("agent/skills/otalk");
+        symlink(root.join("missing"), dir.join("SKILL.md")).unwrap();
+        assert!(!install(&dir, text).unwrap());
+        assert!(dir.join("SKILL.md").is_symlink());
+    }
+
+    #[test]
+    fn the_session_skips_special_files_and_oversized_skills() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("agent/skills/otalk");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("SKILL.md");
+        let _socket = std::os::unix::net::UnixListener::bind(&file).unwrap();
+        assert!(!install(&dir, "updated").unwrap());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, MARKER).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_len((1 << 20) + 1).unwrap();
+        assert!(!install(&dir, "updated").unwrap());
+        assert_eq!(file.metadata().unwrap().len(), (1 << 20) + 1);
     }
 
     #[test]

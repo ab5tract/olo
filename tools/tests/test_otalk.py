@@ -20,6 +20,36 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_host_upgrade_refreshes_only_existing_olo_copies_of_otalk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            refresh = script("host-upgrade", HOME=tmp)["upgrade_armada_skills"]
+            root = DEV.parents[1]
+            current = (root / ".claude/skills/otalk/SKILL.md").read_bytes()
+            ours = home / ".agents/skills/otalk/SKILL.md"
+            custom = home / ".claude/skills/otalk/SKILL.md"
+            self.assertEqual(refresh(root, False), [])
+            self.assertFalse(ours.exists())
+            for file in (ours, custom):
+                file.parent.mkdir(parents=True)
+            old = b"<!-- Kept up to date by Olo; earlier copy -->"
+            ours.write_bytes(old)
+            custom.write_text("My own instructions")
+            self.assertEqual(refresh(root, True), ["otalk (.agents)"])
+            self.assertEqual(ours.read_bytes(), old)
+            self.assertEqual(refresh(root, False), ["otalk (.agents)"])
+            self.assertEqual(ours.read_bytes(), current)
+            self.assertEqual(custom.read_text(), "My own instructions")
+            self.assertEqual(refresh(root, False), [])
+            custom.unlink()
+            custom.parent.rmdir()
+            checkout = home / "checkout"
+            checkout.mkdir()
+            (checkout / "SKILL.md").write_bytes(old)
+            custom.parent.symlink_to(checkout, target_is_directory=True)
+            self.assertEqual(refresh(root, False), [])
+            self.assertEqual((checkout / "SKILL.md").read_bytes(), old)
+
     def test_direct_activation_stops_after_both_ready_and_waiting(self):
         previous = os.umask(0o077)
         try:

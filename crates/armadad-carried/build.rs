@@ -50,6 +50,7 @@ fn main() {
         // agents and the pin kinds. Unlisted, a skill's change left the daemons built with
         // the text before it.)
         ".claude/skills/olo-agent-armada/SKILL.md",
+        ".claude/skills/otalk/SKILL.md",
         "apps/screen/SKILL.md",
         "crates/armada-proto/kinds",
         "crates/armada-pty/src",

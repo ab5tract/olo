@@ -7,18 +7,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use olo_armada_proto::{
-    AgentManifest, AgentState, AgyLoginSession, AgyLoginState, AuthLevel, BoardSection, CallerContext, CliKind, DEFAULT_HOST_USER, ENV_AGENT, ENV_SESSION, ENV_TREE, Effort, MessageEnvelope, Request, ResponseData,
-    RpcEnvelope, RpcReply, ScreenFillDestination, TargetSelector, TreeManifest, UserIdentity, VaultFieldPayload, WaitState, new_id, now_ms,
-};
 use olo_armada_proto::activity::{ActivityFind, ActivityKind, ActivitySort, ActivitySortBy, ActivityState};
+use olo_armada_proto::{
+    AgentManifest, AgentState, AgyLoginSession, AgyLoginState, AuthLevel, BoardSection, CallerContext, CliKind, DEFAULT_HOST_USER, ENV_AGENT, ENV_SESSION, ENV_TREE, Effort, MessageEnvelope, Request,
+    ResponseData, RpcEnvelope, RpcReply, ScreenFillDestination, TargetSelector, TreeManifest, UserIdentity, VaultFieldPayload, WaitState, new_id, now_ms,
+};
 use olo_screen_fill_wire::{Find as FillFind, REFUSED_EXIT as FILL_REFUSED, Refusal as FillRefusal, Report as FillReport};
 
 use crate::provision::{format_authorized_key, setup_host};
 use crate::quic_server::run_quic_bridge;
-use olo_armada_proto::{VaultKeyUse, VaultOptions, VaultShare, VaultSharing};
 use crate::server::{RpcFailure, default_socket_path, default_state_dir, run_daemon, unix_rpc, unix_rpc_tracked};
 use crate::stdio_bridge::run_stdio_bridge;
+use olo_armada_proto::{VaultKeyUse, VaultOptions, VaultShare, VaultSharing};
 
 const SCREEN_STOP_HELP: &str = "  oa screen stop SCREEN...
         For an agent, NAME means a screen in its current run. For a person, NAME means an account screen.
@@ -558,7 +558,7 @@ PROVIDERS, SKILLS, TOKEN MANAGER & DIRECT ACCOUNT SIGN-IN:
   oa skill list [--json]                         Olo's skills for each harness here: where it reads them, how they stand
   oa skill install [CLI...]                      Put them there now, as whoever runs this, no daemon (none named: each
                                                  harness on the host); an agent's own CLAUDE_CONFIG_DIR/CODEX_HOME too
-  oa skill show [NAME]                           Print one (olo-agent-armada, the default; olo-screens)
+  oa skill show [NAME]                           Print olo-agent-armada (default), olo-screens or otalk.
   oa agy status | oa agy login                   Shortcuts for Antigravity direct sign-in
 ";
 
@@ -605,10 +605,15 @@ fn verb_help(args: &[String]) -> Option<String> {
 }
 
 pub fn run_from_args(args: Vec<String>) -> i32 {
-    if let [verb, socket, revision] = args.as_slice() && verb == "mcp-pipe" {
+    if let [verb, socket, revision] = args.as_slice()
+        && verb == "mcp-pipe"
+    {
         return i32::from(integrations::pipe(socket, revision).is_err());
     }
-    if let [hook, status, program] = args.as_slice() && hook == "hook" && status == "quota-v1" {
+    if let [hook, status, program] = args.as_slice()
+        && hook == "hook"
+        && status == "quota-v1"
+    {
         return crate::status::run(program);
     }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
@@ -682,12 +687,14 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     }
     // (Olo's skills where this account's harnesses read them, as whoever runs it, with no
     // daemon: `run_skill`.)
-    if args[0] == "skill" && match args.get(1).map(String::as_str) {
-        Some("list") => args[2..].iter().all(|a| a == "--json"),
-        Some("show") => args.len() <= 3,
-        None | Some("install" | "--json") => true,
-        _ => false,
-    } {
+    if args[0] == "skill"
+        && match args.get(1).map(String::as_str) {
+            Some("list") => args[2..].iter().all(|a| a == "--json"),
+            Some("show") => args.len() <= 3,
+            None | Some("install" | "--json") => true,
+            _ => false,
+        }
+    {
         return run_skill(&args[1..]);
     }
     // (A harness's hook, given by the daemon as it started the agent: see `run_hook`.)
@@ -901,7 +908,9 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             0
         }
         Ok(reply) => {
-            if reply.ok && let Some(target) = show {
+            if reply.ok
+                && let Some(target) = show
+            {
                 return show_agent(reply, target, json_out);
             }
             if let Some(ResponseData::ScreenFillReport(report)) = &reply.data {
@@ -1075,11 +1084,7 @@ impl<'a> ShowTarget<'a> {
     fn parse(words: &'a [String]) -> Result<Self, String> {
         const USAGE: &str = "usage: oa agent show TREE HANDLE, TREE/HANDLE or ID";
         match words {
-            [reference, ..] if reference.contains(char::is_whitespace)
-                || (reference.contains('/') && words.len() > 1) =>
-            {
-                Err("Give TREE/HANDLE or the ID by itself.".into())
-            }
+            [reference, ..] if reference.contains(char::is_whitespace) || (reference.contains('/') && words.len() > 1) => Err("Give TREE/HANDLE or the ID by itself.".into()),
             [reference] => match reference.split_once('/') {
                 Some((tree, handle)) if !tree.is_empty() && !handle.is_empty() && !handle.contains('/') => Ok(Self::Handle { tree, handle }),
                 None if olo_armada_proto::is_full_id(reference) => Ok(Self::Id(reference)),
@@ -1470,7 +1475,8 @@ fn run_skill(args: &[String]) -> i32 {
         return 2;
     };
     let given = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let carried = skills::carried_for(&home);
+    // Show any bundled skill, even on a host without Agent Screens.
+    let carried = if args.first().is_some_and(|a| a == "show") { skills::carried(true) } else { skills::carried_for(&home) };
     let on_host = |cli: CliKind| olo_armada_core::agy_auth::find_program(&home, cli).is_some();
     match args.first().map(String::as_str) {
         None | Some("list" | "--json") => {
@@ -1482,7 +1488,8 @@ fn run_skill(args: &[String]) -> i32 {
                 })
                 .collect();
             if args.iter().any(|a| a == "--json") {
-                let json: Vec<serde_json::Value> = rows.iter().map(|(cli, folder, stand, program)| serde_json::json!({ "cli": cli, "folder": folder, "skills": stand, "program_on_host": program })).collect();
+                let json: Vec<serde_json::Value> =
+                    rows.iter().map(|(cli, folder, stand, program)| serde_json::json!({ "cli": cli, "folder": folder, "skills": stand, "program_on_host": program })).collect();
                 println!("{}", serde_json::to_string_pretty(&json).unwrap_or_default());
             } else {
                 for (cli, folder, stand, program) in rows {
@@ -1545,13 +1552,14 @@ fn run_skill(args: &[String]) -> i32 {
         }
         Some("show") => {
             let name = args.get(1).map_or(skills::ARMADA.name, String::as_str);
-            match [skills::ARMADA, skills::SCREENS].into_iter().find(|s| s.name == name) {
+            match carried.iter().find(|s| s.name == name) {
                 Some(skill) => {
                     print!("{}", skill.text);
                     0
                 }
                 None => {
-                    eprintln!("oa skill show: Olo has no skill `{name}` (olo-agent-armada, olo-screens)");
+                    let names = carried.iter().map(|s| s.name).collect::<Vec<_>>().join(", ");
+                    eprintln!("oa skill show: Olo has no skill `{name}` ({names})");
                     2
                 }
             }
@@ -1678,7 +1686,13 @@ pub fn run_hook_wait(sock: &std::path::Path) -> i32 {
     // Code to go: whether it went. (A kernel with no pidfds, before 5.3: its parent is looked
     // for every 30 s.)
     let went = |on: Option<RawFd>, ms: i32| -> bool {
-        let ms = if parent_fd.is_some() { ms } else if !(0..=30_000).contains(&ms) { 30_000 } else { ms };
+        let ms = if parent_fd.is_some() {
+            ms
+        } else if !(0..=30_000).contains(&ms) {
+            30_000
+        } else {
+            ms
+        };
         let mut fds: Vec<libc::pollfd> = on.into_iter().chain(parent_fd.as_ref().map(|p| p.as_raw_fd())).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         // SAFETY: `fds` is a live array of `fds.len()` pollfds.
         while unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) } < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
@@ -1827,7 +1841,9 @@ fn run_setup_host_cmd(args: &[String]) -> i32 {
     let bin = flag_val(args, "--bin").unwrap_or_else(|| std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "/usr/local/bin/olo-armadad".into()));
     // (Its account's passwordless sudo, given before Ben's E5: refused, and why.)
     if args.iter().any(|a| a == "--allow-sudo") {
-        eprintln!("oa daemon setup-host: --allow-sudo is no more: with no sandbox, every agent the account runs would be root. For containers, Set Up's \"Let agents here run containers\" in Olo Agent Armada; to take back what an earlier setup gave, Set Up Again there, with \"Take back olo-agent-armada\u{2019}s passwordless sudo\" ticked.");
+        eprintln!(
+            "oa daemon setup-host: --allow-sudo is no more: with no sandbox, every agent the account runs would be root. For containers, Set Up's \"Let agents here run containers\" in Olo Agent Armada; to take back what an earlier setup gave, Set Up Again there, with \"Take back olo-agent-armada\u{2019}s passwordless sudo\" ticked."
+        );
         return 2;
     }
     let dry_run = args.iter().any(|a| a == "--dry-run");
@@ -2214,7 +2230,8 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                 };
                 let uid = unsafe { libc::getuid() };
                 let user_h = std::env::var("USER").unwrap_or_else(|_| "operator".into());
-                let envelope = MessageEnvelope::Human { user: UserIdentity { handle: user_h.clone(), email: String::new(), display_name: user_h, auth_level: AuthLevel::LocalPeer { uid } }, place: None };
+                let envelope =
+                    MessageEnvelope::Human { user: UserIdentity { handle: user_h.clone(), email: String::new(), display_name: user_h, auth_level: AuthLevel::LocalPeer { uid } }, place: None };
                 let selector = TargetSelector { tree_id, handles: vec![positionals[0].clone()], ..Default::default() };
                 return Ok(Request::Send { selector, text, envelope, pin: false, place: Some(OA_PLACE.into()), about: None, files: attach });
             }
@@ -3341,16 +3358,8 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 None => println!("  Token Manager: this daemon did not report its switches"),
             }
             if let Some(hp) = &st.host_pieces {
-                let sc = if hp.screens.installed {
-                    hp.screens.release.as_deref().unwrap_or("installed")
-                } else {
-                    "not installed"
-                };
-                let pool = if hp.pool.installed {
-                    hp.pool.release.as_deref().unwrap_or("installed")
-                } else {
-                    "not installed"
-                };
+                let sc = if hp.screens.installed { hp.screens.release.as_deref().unwrap_or("installed") } else { "not installed" };
+                let pool = if hp.pool.installed { hp.pool.release.as_deref().unwrap_or("installed") } else { "not installed" };
                 println!("  agent screens: {sc}, olo-pool-host: {pool}");
                 for p in &hp.pending_updates {
                     let span = match (&p.from, &p.to) {
@@ -3416,7 +3425,10 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
             // (Whether its agents can run containers, and how: an agent reads it here.)
             if let Some(c) = &st.containers {
                 if c.on {
-                    println!("  containers: the account's podman service, at {}: each agent's run, job and terminal is given it as CONTAINER_HOST (except an agent under a sandbox a person set), so its podman is that service's client; a container started outlives its agent's stop", c.host);
+                    println!(
+                        "  containers: the account's podman service, at {}: each agent's run, job and terminal is given it as CONTAINER_HOST (except an agent under a sandbox a person set), so its podman is that service's client; a container started outlives its agent's stop",
+                        c.host
+                    );
                 } else {
                     println!("  containers: none for agents here: the account's podman service isn't on (Set Up's \u{201c}Let agents here run containers\u{201d} in Olo Agent Armada turns it on)");
                 }
@@ -3446,7 +3458,14 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 let ago = now_ms().saturating_sub(r.at_ms) / 60_000;
                 let when = if ago < 1 { "just now".to_owned() } else { format!("{ago} min ago") };
                 let cut = if r.cut_short { " (stopped at its time limit: the rest at the next)" } else { "" };
-                println!("  last cleaned {when}: {} file{} ({}) and {} empty folder{} removed{cut}", r.files, if r.files == 1 { "" } else { "s" }, shown_bytes(r.bytes), r.folders, if r.folders == 1 { "" } else { "s" });
+                println!(
+                    "  last cleaned {when}: {} file{} ({}) and {} empty folder{} removed{cut}",
+                    r.files,
+                    if r.files == 1 { "" } else { "s" },
+                    shown_bytes(r.bytes),
+                    r.folders,
+                    if r.folders == 1 { "" } else { "s" }
+                );
             }
         }
         ResponseData::PathLimitsRemoved { named } if named.is_empty() => println!("no manifest or kind names folders to keep from or to"),
@@ -3463,12 +3482,14 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 // (A person's to read: how the host knows them, since when, and how they came.)
                 let mut how = Vec::new();
                 if let Some(level) = &p.known_by {
-                    how.push(match level {
-                        olo_armada_proto::AuthLevel::VerifiedKey { .. } => "known by their own SSH key",
-                        olo_armada_proto::AuthLevel::ClaimedHandle { .. } => "by a shared SSH key (the name is their own word)",
-                        olo_armada_proto::AuthLevel::LocalPeer { .. } => "by this computer's account (the name is their own word)",
-                    }
-                    .to_owned());
+                    how.push(
+                        match level {
+                            olo_armada_proto::AuthLevel::VerifiedKey { .. } => "known by their own SSH key",
+                            olo_armada_proto::AuthLevel::ClaimedHandle { .. } => "by a shared SSH key (the name is their own word)",
+                            olo_armada_proto::AuthLevel::LocalPeer { .. } => "by this computer's account (the name is their own word)",
+                        }
+                        .to_owned(),
+                    );
                 }
                 if let Some(at) = p.connected_at {
                     how.push(format!("connected {}", ago(at)));
@@ -3716,12 +3737,7 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
         }
         ResponseData::Activity(page) => {
             if let Some(reading) = page.reading {
-                println!(
-                    "the host reads its history once after an update, to list it here: {}% read ({} of {} events); ask again in a moment",
-                    reading.percent(),
-                    reading.read,
-                    reading.of
-                );
+                println!("the host reads its history once after an update, to list it here: {}% read ({} of {} events); ask again in a moment", reading.percent(), reading.read, reading.of);
                 return;
             }
             if page.items.is_empty() {
@@ -3934,7 +3950,9 @@ fn vault_options(verb: &str, flags: &[String]) -> Result<VaultOptions, String> {
             }
             "--ask" | "--no-ask" if verb == "edit" && options.ask_before_signing.is_none() => options.ask_before_signing = Some(flag == "--ask"),
             "--password-stdin" if verb == "add" => {}
-            "--username" | "--password" | "--url" | "--category" | "--notes" if verb == "add" => { args.next().ok_or("Missing item field value.")?; }
+            "--username" | "--password" | "--url" | "--category" | "--notes" if verb == "add" => {
+                args.next().ok_or("Missing item field value.")?;
+            }
             _ => return Err(format!("Check the options for oa vault {verb}.")),
         }
     }
@@ -3974,8 +3992,7 @@ fn parse_vault_share(args: &[String], at: i64) -> Result<Request, String> {
                 "d" => 86_400_000,
                 _ => return Err(usage.into()),
             };
-            let end = number.parse::<i64>().ok().filter(|n| *n > 0)
-                .and_then(|n| n.checked_mul(unit)).and_then(|ms| at.checked_add(ms)).ok_or(usage)?;
+            let end = number.parse::<i64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(unit)).and_then(|ms| at.checked_add(ms)).ok_or(usage)?;
             VaultShare::Until(end)
         }
         _ => return Err(usage.into()),
@@ -3997,8 +4014,14 @@ fn parse_vault_share(args: &[String], at: i64) -> Result<Request, String> {
 fn print_vault(v: &olo_armada_proto::VaultSnapshot) {
     use olo_armada_proto::VaultStorage;
     match v.storage {
-        VaultStorage::Moving => { println!("Armada is moving this host’s Vault."); return; }
-        VaultStorage::Unavailable => { println!("The Vault service is unavailable."); return; }
+        VaultStorage::Moving => {
+            println!("Armada is moving this host’s Vault.");
+            return;
+        }
+        VaultStorage::Unavailable => {
+            println!("The Vault service is unavailable.");
+            return;
+        }
         _ => {}
     }
     if let Some(became) = v.became_shared.as_ref().filter(|b| !b.shell_told) {
@@ -4016,24 +4039,38 @@ fn print_vault(v: &olo_armada_proto::VaultSnapshot) {
         println!("  Request {} from {} (run {}) for {} {} with {} ({}, {})", q.id, q.handle, q.spawn, q.repo, q.tag, q.item_id, q.role.name(), q.fingerprint);
         println!("  SHA256 {}   Expires {} UTC", q.digest, clock_of(q.expires));
     }
-    let rows: Vec<[String; 10]> = v.items.iter().map(|it| {
-        let or_dash = |s: &Option<String>| s.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("–").to_owned();
-        let shared = match it.share {
-            _ if !v.shared_with_project => "Lead only".into(),
-            VaultShare::On => "On".into(),
-            VaultShare::Until(end) if end > at => format!("Until {} {}", day_of(end), clock_of(end)),
-            _ => "Off".into(),
-        };
-        let key = match it.key_use {
-            None => "",
-            Some(VaultKeyUse::Inactive) => "Inactive",
-            Some(VaultKeyUse::Ssh) => "SSH",
-            Some(VaultKeyUse::Signing(role)) => role.name(),
-        };
-        let ask = it.ask_before_signing.map_or("", |ask| if ask { "On" } else { "Off" });
-        [it.item_id.clone(), it.title.clone(), shared, key.into(), ask.into(), it.tags.join(", "), or_dash(&it.username), or_dash(&it.url),
-         if it.added_by_agent { format!("agent {}", it.created_by) } else { it.created_by.clone() }, day_of(it.created_at)]
-    }).collect();
+    let rows: Vec<[String; 10]> = v
+        .items
+        .iter()
+        .map(|it| {
+            let or_dash = |s: &Option<String>| s.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("–").to_owned();
+            let shared = match it.share {
+                _ if !v.shared_with_project => "Lead only".into(),
+                VaultShare::On => "On".into(),
+                VaultShare::Until(end) if end > at => format!("Until {} {}", day_of(end), clock_of(end)),
+                _ => "Off".into(),
+            };
+            let key = match it.key_use {
+                None => "",
+                Some(VaultKeyUse::Inactive) => "Inactive",
+                Some(VaultKeyUse::Ssh) => "SSH",
+                Some(VaultKeyUse::Signing(role)) => role.name(),
+            };
+            let ask = it.ask_before_signing.map_or("", |ask| if ask { "On" } else { "Off" });
+            [
+                it.item_id.clone(),
+                it.title.clone(),
+                shared,
+                key.into(),
+                ask.into(),
+                it.tags.join(", "),
+                or_dash(&it.username),
+                or_dash(&it.url),
+                if it.added_by_agent { format!("agent {}", it.created_by) } else { it.created_by.clone() },
+                day_of(it.created_at),
+            ]
+        })
+        .collect();
     let heads = ["ID", "TITLE", "SHARED (UTC)", "KEY USE", "ASK", "TAGS", "USERNAME", "FOR", "ADDED BY", "ADDED (UTC)"];
     let caps = [usize::MAX, 32, usize::MAX, 10, 3, 32, 28, 36, 20, usize::MAX];
     let cut = |text: &str, cap: usize| if text.chars().count() > cap { format!("{}…", text.chars().take(cap - 1).collect::<String>()) } else { text.to_owned() };
@@ -4340,10 +4377,9 @@ mod tests {
             let args: Vec<_> = format!("vault share web one two {options}").split_whitespace().map(str::to_owned).collect();
             parse_vault_share(&args, 42)
         };
-        for (options, expected) in [
-            ("", VaultShare::On), ("--off", VaultShare::Off), ("--for 15m", VaultShare::Until(900_042)),
-            ("--for 60m", VaultShare::Until(3_600_042)), ("--for 2d", VaultShare::Until(172_800_042)),
-        ] {
+        for (options, expected) in
+            [("", VaultShare::On), ("--off", VaultShare::Off), ("--for 15m", VaultShare::Until(900_042)), ("--for 60m", VaultShare::Until(3_600_042)), ("--for 2d", VaultShare::Until(172_800_042))]
+        {
             let Request::VaultShare { tree_id, item_ids, share } = parse(options).unwrap() else { panic!() };
             assert_eq!(tree_id, "web");
             assert_eq!(item_ids, ["one", "two"]);
@@ -4361,8 +4397,7 @@ mod tests {
 
     #[test]
     fn managed_integration_lead_can_prepare_sign_in_without_a_token() {
-        let add = ["mcp", "add", "website", "linear", "--url", "https://issues.example/mcp",
-                   "--auth", "oauth", "--harnesses", "claude,codex"];
+        let add = ["mcp", "add", "website", "linear", "--url", "https://issues.example/mcp", "--auth", "oauth", "--harnesses", "claude,codex"];
         let request = serde_json::to_value(parse(&add).unwrap()).unwrap();
         assert_eq!(request["params"]["scope"], "project");
         assert_eq!(request["params"]["tree_id"], "website");
@@ -4372,17 +4407,38 @@ mod tests {
     #[test]
     fn managed_integration_scope_survives_the_wire_and_server_arguments() {
         use olo_armada_proto::integrations::{Change, Mcp, Scope, Selection, Skill, Transport};
-        let args = ["mcp", "add", "notes", "--project", "website", "--project", "shop", "--command", "notes",
-            "--env", "KEY=website=a:token,shop=b:secret", "--harnesses", "codex", "--", "--project", "other"];
+        let args = [
+            "mcp",
+            "add",
+            "notes",
+            "--project",
+            "website",
+            "--project",
+            "shop",
+            "--command",
+            "notes",
+            "--env",
+            "KEY=website=a:token,shop=b:secret",
+            "--harnesses",
+            "codex",
+            "--",
+            "--project",
+            "other",
+        ];
         let wire = serde_json::to_vec(&parse(&args).unwrap()).unwrap();
-        let Request::Manage { tree_id, selection: Selection::Projects(ids), change: Change::Server(Mcp::Add {
-            transport: Transport::Stdio { args, env_bindings, .. }, .. }), .. } = serde_json::from_slice(&wire).unwrap() else { panic!() };
+        let Request::Manage { tree_id, selection: Selection::Projects(ids), change: Change::Server(Mcp::Add { transport: Transport::Stdio { args, env_bindings, .. }, .. }), .. } =
+            serde_json::from_slice(&wire).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(tree_id, "website");
         assert_eq!(ids, ["website", "shop"]);
         assert_eq!(env_bindings["KEY"].by_project["shop"].0, "b");
         assert_eq!(args, ["--project", "other"]);
-        assert!(matches!(parse(&["skill", "assign", "shop", "notes", "--global", "--harnesses", "pi"]),
-            Ok(Request::Manage { scope: Scope::Project, selection: Selection::Global, change: Change::Skill(Skill::Assign { .. }), .. })));
+        assert!(matches!(
+            parse(&["skill", "assign", "shop", "notes", "--global", "--harnesses", "pi"]),
+            Ok(Request::Manage { scope: Scope::Project, selection: Selection::Global, change: Change::Skill(Skill::Assign { .. }), .. })
+        ));
         assert!(parse(&["skill", "remove", "notes", "--global", "--project", "shop"]).is_err());
         assert!(parse(&["mcp", "list", "--global", "--global"]).is_err());
     }
@@ -4403,8 +4459,7 @@ mod tests {
                 assert_eq!(serde_json::to_value(parse(&words).unwrap()).unwrap()["params"]["scope"], "host");
             }
         }
-        assert!(matches!(parse(&["skill", "import", "demo", "--host", "--from", "source", "--harnesses", "codex"]),
-            Ok(Request::Skill { scope: Scope::Host, change: Skill::Import { .. }, .. })));
+        assert!(matches!(parse(&["skill", "import", "demo", "--host", "--from", "source", "--harnesses", "codex"]), Ok(Request::Skill { scope: Scope::Host, change: Skill::Import { .. }, .. })));
         let args = ["mcp", "add", "demo", "--host", "--command", "server", "--harnesses", "codex", "--", "--host", "localhost"];
         let Request::Mcp { scope: Scope::Host, change: Mcp::Add { transport: Transport::Stdio { args, .. }, .. }, .. } = parse(&args).unwrap() else { panic!() };
         assert_eq!(args, ["--host", "localhost"]);
@@ -4478,8 +4533,30 @@ mod tests {
     #[test]
     fn oa_agent_add_and_set_take_an_entry_whole_and_refuse_what_they_dont_take() {
         let words = [
-            "agent", "add", "website", "b-1", "--cli", "codex", "--cwd", "/srv/site", "--env", "API_TOKEN=a=b", "--env", "REGION=eu", "--deny-tool", "Agent",
-            "--deny-tool", "Workflow", "--token-pool", "off", "--start", "--", "--model", "x", "--tools", "Read",
+            "agent",
+            "add",
+            "website",
+            "b-1",
+            "--cli",
+            "codex",
+            "--cwd",
+            "/srv/site",
+            "--env",
+            "API_TOKEN=a=b",
+            "--env",
+            "REGION=eu",
+            "--deny-tool",
+            "Agent",
+            "--deny-tool",
+            "Workflow",
+            "--token-pool",
+            "off",
+            "--start",
+            "--",
+            "--model",
+            "x",
+            "--tools",
+            "Read",
         ];
         match parse(&words) {
             Ok(Request::AgentUpsert { manifest: m, start_now }) => {
@@ -4677,10 +4754,15 @@ mod tests {
             finished.recv_timeout(std::time::Duration::from_secs(60)).expect("oa and the fake host still at it after 60 s, or one of them failed (above)")
         };
         let line = |line: &str| parse_request(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap();
-        let manifest = |accent: Option<&str>| Request::TreeCreate { manifest: serde_json::from_value(serde_json::json!({ "tree_id": "shop", "name": "Shop", "root_cwd": "/srv/shop", "accent": accent })).unwrap() };
+        let manifest = |accent: Option<&str>| Request::TreeCreate {
+            manifest: serde_json::from_value(serde_json::json!({ "tree_id": "shop", "name": "Shop", "root_cwd": "/srv/shop", "accent": accent })).unwrap(),
+        };
         for request in [line("project accent shop teal"), line("project accent shop none"), line("project create Shop --folder /srv/shop --make-folder --accent pink"), manifest(Some("teal"))] {
             let (answer, asked) = ask(false, request);
-            assert_eq!((answer.error_code.as_deref(), answer.error.as_deref()), (Some("host_too_old"), Some("This host’s Armada is older than accent colours. Update Olo Agent Armada on the host and try again.")));
+            assert_eq!(
+                (answer.error_code.as_deref(), answer.error.as_deref()),
+                (Some("host_too_old"), Some("This host’s Armada is older than accent colours. Update Olo Agent Armada on the host and try again."))
+            );
             assert!(matches!(asked[..], [Request::DaemonStatus]), "sent to an older host: {asked:?}");
         }
         let (_, asked) = ask(false, manifest(Some("None")));
@@ -4690,7 +4772,10 @@ mod tests {
         let (_, asked) = ask(false, line("project create Shop --folder /srv/shop --make-folder"));
         assert!(matches!(&asked[..], [Request::ProjectCreate { make_folder: true, accent: None, .. }]), "a project with no colour, held back: {asked:?}");
         let (_, asked) = ask(true, line("project accent shop teal"));
-        assert!(matches!(&asked[..], [Request::DaemonStatus, Request::ProjectEdit { tree_id, name: None, root_cwd: None, accent: Some(accent), .. }] if tree_id == "shop" && accent == "teal"), "{asked:?}");
+        assert!(
+            matches!(&asked[..], [Request::DaemonStatus, Request::ProjectEdit { tree_id, name: None, root_cwd: None, accent: Some(accent), .. }] if tree_id == "shop" && accent == "teal"),
+            "{asked:?}"
+        );
     }
 
     /// `oa project create`, `rename`, `folder` and `accent` take each of their options once,
@@ -4813,7 +4898,9 @@ mod tests {
         let asked = serve(vec![Some(r#"{"id":1,"ok":false,"error":"no","error_code":"refused"}"#), Some(r#"{"id":2,"ok":true}"#)]);
         assert!(!send_with_files(&sock, &send, vec!["plan.txt".into()]).unwrap().ok);
         match asked.join().unwrap().as_slice() {
-            [Request::Send { .. }, Request::PastedRemove { tree_id, handle, names, all: false }] => assert_eq!((tree_id.as_str(), handle.as_str(), names.as_slice()), ("site", "b-1", &["plan.txt".to_owned()][..])),
+            [Request::Send { .. }, Request::PastedRemove { tree_id, handle, names, all: false }] => {
+                assert_eq!((tree_id.as_str(), handle.as_str(), names.as_slice()), ("site", "b-1", &["plan.txt".to_owned()][..]))
+            }
             other => panic!("{other:?}"),
         }
 
@@ -4828,7 +4915,9 @@ mod tests {
         let asked = serve(vec![Some(r#"{"id":1,"ok":false,"error":"no","error_code":"pin_owner_changed"}"#), Some(r#"{"id":2,"ok":true}"#)]);
         assert!(!send_with_files(&sock, &press, vec!["shot.png".into()]).unwrap().ok);
         match asked.join().unwrap().as_slice() {
-            [Request::PinAction { .. }, Request::PastedRemove { tree_id, handle, names, all: false }] => assert_eq!((tree_id.as_str(), handle.as_str(), names.as_slice()), ("site", "b-2", &["shot.png".to_owned()][..])),
+            [Request::PinAction { .. }, Request::PastedRemove { tree_id, handle, names, all: false }] => {
+                assert_eq!((tree_id.as_str(), handle.as_str(), names.as_slice()), ("site", "b-2", &["shot.png".to_owned()][..]))
+            }
             other => panic!("{other:?}"),
         }
         let asked = serve(vec![None]);

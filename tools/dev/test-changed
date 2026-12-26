@@ -164,7 +164,7 @@ else:
         changed[:] = ["crates/gone/src/main.rs"]
         check(["jato test --no-fail-fast -p olo-crash"])
         changed[:] = [".claude/skills/otalk/SKILL.md"]
-        check(["jato test --no-fail-fast -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
+        check(["jato test --no-fail-fast -p olo-armada-core -p olo-armadad -p olo-otalk -p olo-session -p otalk-examples -p otalk-package -p otalk-tools"])
         for path in ("apps/hours/app.otalk", "apps/hours/spec.md", "apps/hours/catalogs/de.txt",
                      "layers/weekly-totals.otalk", "fixtures/entries.json"):
             changed[:] = ["data/otalk/" + path]
@@ -314,7 +314,10 @@ for rel in changed:
     if rel.startswith(("data/otalk/", "crates/otalk-", ".claude/skills/otalk/")):
         for package in ("otalk-examples", "otalk-package", "otalk-tools", "olo-otalk"):
             workspaces.setdefault(repo, {}).setdefault(package, []).append(rel)
-        if rel.startswith("data/otalk/"):
+        if rel == ".claude/skills/otalk/SKILL.md":
+            for package in ("olo-session", "olo-armada-core", "olo-armadad"):
+                workspaces[repo].setdefault(package, []).append(rel)
+        if not rel.startswith("crates/"):
             continue
     # The terminal archive has no Cargo manifest. Exercise its Rust wrapper,
     # the PTY that feeds it and both programs that link it.

@@ -723,7 +723,7 @@ oa agent add website b-research --cli agy --cwd "$cwd" --parent lead --tag resea
 # daemon is no account's own, so it writes none itself, and the account's ~/.claude and
 # ~/.agents are never written.)
 skills_as() { # HARNESS FOLDER STATE
-  rm -rf "$2/olo-agent-armada" "$2/olo-screens"
+  rm -rf "$2/olo-agent-armada" "$2/olo-screens" "$2/otalk"
   [ "$3" = none ] && return
   words=$(env -u CLAUDE_CONFIG_DIR -u CODEX_HOME "$host/oa" skill install "$1" 2>&1 >/dev/null) || {
     failed=$((failed + 1))
