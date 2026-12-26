@@ -2,16 +2,19 @@
 
 [Vision and architecture deck](otalk.html) · [Verification record](otalk/EVIDENCE.md) · [Run the pilot](otalk/PILOT.md)
 
-**December 26, 2026.** The x86_64 pilot has 297 of 310 steps verified.
+**December 26, 2026.** The second x86_64 pilot has 297 of 310 steps
+verified across 53 complete deliverables out of 60. Use r2 for live
+editing. The earlier watcher could [overwrite a revert](otalk/EVIDENCE.md#undoing-an-editor-save).
 See the [evidence for each deliverable](otalk/EVIDENCE.md#where-to-check-each-deliverable),
-[timings](otalk/MEASUREMENTS.md#pilot-binary) and [pilot decision](otalk/DECISION.md).
+[timings](otalk/MEASUREMENTS.md#second-pilot-build) and [pilot decision](otalk/DECISION.md).
 
 - E2 and K2 still need a decision on private pictures and an independent
   design review. Olo’s screen captures include visible private windows.
 - K3 and T1 need a human author and opt-in participants doing real work.
   Two agent runs used synthetic records.
-- R4 measured live edits during typing. The 95th percentile exceeded the
-  proposed 100 ms target in both one-window and two-window runs.
+- R4 measured live edits during typing. At the 95th percentile, an
+  editor save took 218 ms in one window and 251 ms until both showed
+  the change. The proposed target is 100 ms.
 - S3 has a local review package. The publication step is conditional.
   T2 remains deferred until someone authorizes a named successor.
 

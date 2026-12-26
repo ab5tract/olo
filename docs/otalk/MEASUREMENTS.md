@@ -90,6 +90,8 @@ jato build --release -p otalk-providers --example burst
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --series novel
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --edits 25 --typing --series novel
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --series alternating
+/usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --edits 25 --typing --watch
+/usr/bin/python3 -IB tools/dev/otalk-cost --profiles 25 --windows 2 --edits 1 --idle 1 --typing
 /usr/bin/python3 -IB tools/dev/otalk-workload atlas
 /usr/bin/python3 -IB tools/dev/otalk-workload large
 /usr/bin/python3 -IB tools/dev/otalk-workload notebook
@@ -500,3 +502,143 @@ substantially and the alternating series had a higher p95 on the
 pilot. This comparison includes the load changes and disk activity
 on the shared host. We cannot isolate any one optimization from
 these timings.
+
+## Second pilot build
+
+We measured the same grouping rule through two paths. The command
+path starts a new process for each change. The editor path keeps
+`watch hours --apply` running and starts the clock just before renaming
+the new layer into place. That includes the file notification and the
+time Olo spends gathering related events. Both paths start with the
+new source already written. Neither includes the time someone spends
+deciding on the change or writing it.
+
+The driver types in the focused note while the change is pending.
+Each sample needs a keystroke before the first presentation. After
+the compositor reports the revision, the driver reads the controls in
+each window. It checks the week total, the order and subtotals of Atlas
+and Ferry and, for new rules, how many entries exceeded the current
+threshold. It also checks the exact note in the focused window.
+For windows presented together, the lower window ID supplies the first
+trace and the higher one supplies the last trace.
+
+A first edit starts with a fresh profile, data service, window process,
+desktop and check cache. The operating system's file cache stays warm.
+The `--profiles` run repeats this setup for each pair of changes.
+The first adds project grouping. The second reverses the groups and
+counts the entries over five minutes. The longer series keep one
+profile for all 25 changes after the first layer.
+
+The new `save_overlap_us` measurement counts time shared by isolated
+checks and the work to save and read back the draft, compose the source
+and verify the inputs. It is part of check time. Readiness to publication
+includes the wait for the other windows, the recovery marker, publication
+and the draft history write. A window can compile its worker while the
+owner binds the data. The worker waits for the owner to confirm the
+revision before it runs. The editor path records the window phases
+without separate compiler or check timings.
+
+### Paired runs with a note in progress
+
+The [earlier pilot](#pilot-binary) and [r2](EVIDENCE.md#second-pilot-archive)
+used the same release build of the headless desktop. Each pair ran
+consecutively in the order below. Load gives the one-minute load average
+at the start and finish. Times are milliseconds. The first layer is a
+single observation through the last window. Each following column gives
+p50 / p95 over 25 more edits. All rows except “Returning” changed the
+threshold on each edit. “Returning” alternated between two group orders.
+
+| Build | Path | Windows | Load | First layer | First window | Last window |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Earlier | Command | 1 | 39.44 to 40.73 | 252.3 | 259.7 / 293.1 | 259.7 / 293.1 |
+| r2 | Command | 1 | 40.73 to 40.23 | 220.1 | 223.1 / 283.0 | 223.1 / 283.0 |
+| r2 | Command | 2 | 40.23 to 35.88 | 218.5 | 188.1 / 208.6 | 197.0 / 218.6 |
+| Earlier | Command | 2 | 35.88 to 32.57 | 306.5 | 227.0 / 252.5 | 235.3 / 269.3 |
+| Earlier | Editor | 2 | 32.57 to 33.83 | 279.8 | 251.8 / 293.0 | 260.8 / 310.4 |
+| r2 | Editor | 2 | 34.24 to 35.33 | 219.7 | 182.8 / 242.5 | 191.0 / 251.1 |
+| r2 | Returning | 1 | 35.33 to 37.76 | 165.6 | 173.7 / 205.2 | 173.7 / 205.2 |
+| Earlier | Returning | 1 | 37.76 to 38.68 | 268.7 | 228.1 / 257.9 | 228.1 / 257.9 |
+| Earlier | Editor | 1 | 38.68 to 41.04 | 288.6 | 268.6 / 312.2 | 268.6 / 312.2 |
+| r2 | Editor | 1 | 41.04 to 43.16 | 199.9 | 189.9 / 217.9 | 189.9 / 217.9 |
+
+All 260 edits overlapped input. The 364 window presentations matched
+the requested behavior. In the ten five-second idle observations, the
+app, watcher where present and their children had zero CPU ticks and
+zero context switches. Other workloads included a build of Preferences.
+The load was higher than in the earlier pilot's original run.
+In all five pairs, r2 had the lower p95. We cannot tell how much of
+the difference came from any one code change.
+
+| One window, new command edits | Earlier p50 / p95 | r2 p50 / p95 |
+| --- | ---: | ---: |
+| Request to readiness | 101.2 / 119.9 | 69.8 / 95.1 |
+| Compilation | 5.4 / 6.4 | 5.5 / 6.8 |
+| Isolated checks | 38.9 / 43.3 | 34.8 / 40.3 |
+| Checks during save and verification | No overlap | 23.4 / 30.7 |
+| Readiness to publication | 78.0 / 96.5 | 80.0 / 124.3 |
+| Window build | 42.2 / 57.0 | 32.4 / 52.0 |
+| Vote to activation | 13.3 / 19.2 | 9.5 / 15.4 |
+| Layout and paint | 0.8 / 1.2 | 0.7 / 1.3 |
+| Submission to presentation | 16.9 / 19.9 | 17.5 / 24.8 |
+
+**The proposed 100 ms p95 is still open.** Readiness to publication
+alone exceeded it in the one-window command run. On the editor path
+that interval took 38.2 / 43.8 ms. The editor already owns the working
+file, so the host checks it again and skips the write back to that file.
+We timed the remaining [file and directory syncs](#what-the-editor-watcher-waits-for)
+separately.
+
+### First use across 75 new profiles
+
+Each row covers 25 new profiles on r2. We measured two changes per
+profile, first adding the layer and then revising it once. Each cell
+gives p50 / p95 in milliseconds. “First” and “last” refer to the
+windows that displayed each edit first and last. With one window the
+two times match.
+
+| Path | Windows | Load | Add, first | Add, last | Revise, first | Revise, last |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Command | 2 | 43.16 to 31.66 | 215.9 / 287.4 | 233.4 / 295.8 | 207.7 / 283.6 | 226.0 / 294.0 |
+| Command | 1 | 32.49 to 41.25 | 185.9 / 227.8 | 185.9 / 227.8 | 180.3 / 208.9 | 180.3 / 208.9 |
+| Editor | 2 | 41.25 to 47.56 | 241.3 / 267.0 | 251.3 / 296.0 | 203.5 / 352.0 | 222.8 / 368.6 |
+
+All 150 edits overlapped typing and produced the expected results
+in all 250 window presentations. The 75 one-second idle observations
+recorded zero CPU ticks and zero context switches. In the editor run,
+revising the layer was faster at the median and slower at p95 than
+adding it. With 25 profiles, the second-slowest observation sets the
+p95. This run measures fresh app state with a warm OS file cache on
+a busy machine.
+
+### What the editor watcher waits for
+
+We repeated the one-window editor run twice with typing and the same
+r2 host. We sampled the watcher main thread's Linux `schedstat`
+counters immediately before each save and after the reply. In the
+first run we also timed that thread's `fsync` calls with `strace`.
+We kept the results separate from the paired runs. The one-minute
+load average went from 26.79 to 27.49 with tracing and from 26.34 to
+25.75 without it. Each cell gives p50 / p95 in milliseconds for the
+25 changes after the first layer.
+
+| Elapsed time | Sync trace and counters | Counters alone |
+| --- | ---: | ---: |
+| Save to frame | 217.5 / 234.2 | 173.8 / 191.0 |
+| Readiness to publication | 46.1 / 67.4 | 33.6 / 44.9 |
+| Watcher CPU through reply | 22.6 / 24.4 | 14.5 / 15.6 |
+| Watcher ready but waiting for CPU through reply | 11.2 / 17.7 | 2.6 / 4.4 |
+
+In the trace, each save made nine file syncs and ten directory syncs
+on this thread. Seven fell between readiness and publication. Together
+those seven took 32.7 / 58.2 ms. They cover the recovery marker, the
+revision, the directory holding the active receipt and the draft history.
+The [receipt writer](../../crates/otalk-package/src/archive.rs) synced
+the file itself on another thread.
+
+The trace adds work, and a sync can include time waiting to run again.
+The scheduler counters cover the watcher through its reply. They omit
+the checks, receipt writer, window and desktop running elsewhere.
+The [file watcher](../../crates/watch/src/lib.rs) also gathers events
+for 25 ms. A change to that delay would affect other Olo apps. The
+next experiment should keep the existing recovery and stale-save tests
+and check which draft writes can share a durable commit.

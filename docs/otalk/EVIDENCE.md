@@ -166,6 +166,48 @@ profiles on separate test runs each showed 1, 2, 7 and 8 after two
 clicks, changing the increment to five, clicking, undoing that change
 and clicking again. No delay was added between publication and the click.
 
+### Undoing an editor save
+
+The first pilot could overwrite a revert during a vote. We opened two
+Hours windows, typed “, pier” into a note and held the pointer down.
+We saved a change to the project order, waited for the update message
+and saved the original order again. On release, the first pilot replaced
+the second save with the first. The [regression test](../../crates/otalk-tools/tests/watched.rs)
+also supplies an unrelated third save and an incomplete layer.
+
+The watcher rechecks the ordered layer digests at publication. A
+revision created that way records that the editor owns the working
+files. If the first frame fails, recovery leaves those files alone
+even after a restart. The
+[interruption test](../../tools/dev/otalk-faults) holds the same edit
+at the launch lock. It checks the file, the rejected draft, all six
+records and the next successful save.
+
+The [pointer tests](../../crates/otalk-kit/src/tests/pointer.rs) cover
+a pending click, selection in a single-line field, moving a word,
+transferring a drag to the display and pressing Cancel while a menu
+closes. One original failure changed “Review the tide chart” to
+“the tide chartReview” on an unrelated release. Another let a vote
+through before the user released Cancel. The waiting message and
+Cancel now share the menu row. Previously they covered Save Entry and
+Discard at 1× and the week total at 2×. Keys and agent requests use
+the same menu width as clicks when the titles fold.
+
+In three more tests, dragging a caption changed a slider from 0.23 to
+0.07, another drag moved the table by nearly 74,000 points and a
+window voted with a scroll arrow held down. Sliders and scroll bars now
+register a cancellation callback for the duration of the press.
+The host cancels tracking if the window loses focus. A text drag sent
+to the display still waits for the outcome of the move.
+
+The last case replaced the slider with an icon on mouse-down.
+They shared a source ID, so the native canvas outlived the slider and
+its release handler. The update then waited for a control that had
+already gone. Native identity now includes the control kind. Existing
+scripts and saved state still use the original source ID.
+
+### Previewing records and recovering window state
+
 The selected-record preview requires local confirmation. Only the
 approved public fields and directly linked local IDs can travel to the
 preview. The host assigns fresh IDs and substitutes example text. Tests
@@ -315,7 +357,44 @@ publication, personal account access or conversion of an existing app.
 
 ## Packaged pilot
 
-The December 26 x86_64 archive has SHA-256
+### Second pilot archive
+
+Use `otalk-pilot-2026-12-26-r2-x86_64.tar.gz`. Its SHA-256 is
+`613cb6ccc4343a9f532e30b71725628b041626698b03b0c78c914a86e5c7d521`.
+The executable has SHA-256
+`613b45ed1145171664c711050e966ebcb8efea184310857ebfb35a822defb42a`.
+The [pilot guide](PILOT.md#change-grouping-while-a-window-stays-open)
+explains how to move a closed profile to this build.
+
+The archive test opened all three examples from a fresh home.
+A second run mounted the extracted executable, `/usr` and `/etc`
+read-only, with disposable home and runtime directories. The host had
+no network or checkout. It opened Hours, Billing and Notebook,
+added grouping and started Hours in safe mode. A different
+profile restored all six records, keeping their IDs and contents.
+The receiving store assigned local revision numbers. Removing
+and reinstalling Hours kept those revisions and contents.
+
+The independent tester verified all 42 files both before and after
+each run. The normal run and the repeat without a network passed the
+same 13 scenarios. Their reports were identical, with SHA-256
+`ed309eeded0e90bdd652387423255e6177e26a2e504ee740a2190eb41703721a`.
+Each run issued 166 commands to r2 and nine to each of the two earlier
+pilot hosts. Both profiles upgraded directly to r2 with their records,
+layers and pending drafts. All 28 built-in checks passed. The tester
+confirmed the 12 expected command failures and two client refusals.
+
+The release host passed 26 failure cases, eight session replacements
+and five upgrades. We ran the extracted binary on a private desktop
+with copies of the installed Olo programs. All 70 window reviews
+reported zero findings. Comparing the 12 saved views with the previous
+pilot, seven matched pixel for pixel. In the other five the caret had
+blinked between shots. The update message was outside those views.
+We checked it separately in the [pointer tests](#undoing-an-editor-save).
+
+### Earlier pilot archive
+
+The earlier December 26 x86_64 archive has SHA-256
 `da10d00330643dda34cbd5275e264556a7a30e612218c431273a770c9a875dcc`.
 The [performance runs](MEASUREMENTS.md#pilot-binary) used the exact host
 in that archive. The pilot supports x86_64. We did not run an ARM64
@@ -362,6 +441,8 @@ profiles and the original machine-readable reports.
 
 ## Build and review
 
+### Earlier pilot
+
 The base was `e2b0eceaaca2676e1985cb9b3596bd48990bc563`. The implementation
 through `c2907aebb4d40c5b540904d1fe76f8f17c0ebf77` has a binary Git diff
 with SHA-256 `761ba3fc77344f20cf73feecb714e6ee60c039a5bcb8ae7c149e37b97d936b1f`.
@@ -383,9 +464,56 @@ before the second code review. The independent QA runs used disposable
 profiles. No external designer approved the controls. This branch has
 no approval to replace an existing app or publish an Olo release.
 
+### Second pilot build
+
+The eight commits after `e88616132` end at
+`2178098eb9b4b043ffbcb7e61bc48a9dcbd42249`. Their binary Git diff has
+SHA-256 `2b806e51d0bf018acafe195a8426d4067ff6d4e8bca90e17340084e8443e8737`.
+The [paired measurements](MEASUREMENTS.md#second-pilot-build) used
+the exact executable in the [second archive](#second-pilot-archive).
+
+The dev and release snapshots matched 276 files. These include the
+pilot packages, examples and the seven shared interface and kit files
+used by the new pointer tests. The sorted digest list has SHA-256
+`0c300ebb56cd39928ae85a0bbfb9e298b2075a5b4a7cd3a384a39147da7955c7`.
+
+The dev run used Jato with the test cache disabled. All 506 otalk
+tests passed with no skips. The process boundary test, build, checks
+for all targets, Clippy with warnings denied on the pilot packages,
+formatting and crash registration passed. The Python suites passed
+24 tests and one Notebook trace test.
+
+The shared interface and kit passed 149 and 308 library tests.
+Two additional offscreen renderer tests passed separately. We left
+the other 12 ignored measurement tests out of the dev run. Clippy on
+the shared libraries reported 53 interface and 49 kit warnings.
+None of its source locations pointed to a line added in this update.
+
+The [before](../journal/2026-12-26/044615-hours-before-the-update-message-moved.png)
+and [after](../journal/2026-12-26/044615-hours-keeps-the-week-total-in-view.png)
+pictures show the same gesture with Thursday selected. The dev build
+kept the note and accepted the next save in 36 two-window runs. We
+tested a selection, a press low in the editor, a button, Escape and
+a vertical third. The two editor positions covered five scales in
+light, dark and night modes. The 72 window reviews reported no
+findings. All 1,561 journal entries had pictures.
+
+The release build repeated the 36 runs, including Escape while a
+window waited for the pointer. Each run kept the prior revision,
+the typed note and the editor's saved file, then accepted the next
+valid edit. Both windows showed the new order. All 72 reviews of the
+waiting state returned zero findings.
+
+The layout hook passed in English and German. We repeated the live
+tiling run on the dev build with every theme. All 55 cases on the
+five screens passed. The same 21 comparisons appeared in both runs,
+including the same coordinates and text for the [Billing icon and
+Hours labels](#r-and-s-independent-verification). The five upgrade
+tests produced 19 more window reviews with no findings.
+
 ## Where to check each deliverable
 
-The links below refer to the sources at `c2907aebb`. Each row covers the
+The links below point to the sources in this checkout. Each row covers the
 steps under that ID in the [checklist](../OTALK-TODO.md). The conditions
 and results of the live runs appear above. An open step needs the
 additional evidence named in its row.
@@ -422,7 +550,7 @@ additional evidence named in its row.
 | I2 | [Before and after](../../crates/otalk-tools/src/trial.rs) and [proof tests](../../crates/otalk-tools/tests/proofs.rs) |
 | I3 | [Preview host](../../apps/otalk/src/preview.rs) and [side-by-side run](#h-i-and-j-live-changes) |
 | J1 | [Validation](../../crates/otalk-tools/src/validation.rs) and [publication](../../crates/otalk-package/src/registry/activation.rs) |
-| J2 | [Window votes](../../apps/otalk/src/activation.rs) and [first frame](../../crates/otalk-package/tests/first_frame.rs) |
+| J2 | [Window votes](../../apps/otalk/src/activation.rs), [undo while waiting](#undoing-an-editor-save) and [first frame](../../crates/otalk-package/tests/first_frame.rs) |
 | J3 | [Startup](../../apps/otalk/src/startup.rs) and [interruptions](#recovery-boundaries) |
 | K1 | [Client messages](../../crates/otalk-tools/src/protocol.rs), [installed skill](../../.claude/skills/otalk/SKILL.md) and [requests](../../crates/otalk-tools/tests/replies.rs) |
 | K2 | [Authoring window](../../crates/otalk-kit/src/author.rs) and [rule navigation](#k-authoring). Independent design review remains open. |
