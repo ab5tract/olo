@@ -20,6 +20,10 @@ pub struct Playing {
     /// What it speaks: a television may be there both ways under one name.
     #[serde(default, skip_serializing_if = "Speaks::is_airplay")]
     pub speaks: Speaks,
+    /// Its id, which tells two of one name apart. Empty: it says none, or
+    /// an older Olo wrote this.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub receiver_id: String,
     /// What plays: the file's name, or its address on the web.
     pub title: String,
     /// The file, where it is one on this computer.
@@ -210,7 +214,8 @@ struct Written {
 
 impl From<Written> for Paired {
     fn from(w: Written) -> Paired {
-        Paired { device_id: w.device_id, name: w.name, speaks: w.speaks.or_by(w.credentials.as_deref()) }
+        // (An older Olo kept a name as the receiver gave it.)
+        Paired { device_id: w.device_id, name: legible(&w.name), speaks: w.speaks.or_by(w.credentials.as_deref()) }
     }
 }
 
@@ -226,23 +231,42 @@ impl Paired {
         self.speaks == speaks && if self.device_id.is_empty() { self.name == name } else { self.device_id.eq_ignore_ascii_case(device_id) }
     }
 
-    /// What a menu calls it among `all` of them: its name, and which of
-    /// the two it is where a television is there both ways under one name
-    /// (many speak AirPlay and Cast).
+    /// What a menu calls it among `all` of them: its name, and what tells
+    /// it from another of that name. That is which of the two it is where
+    /// a television is there both ways (many speak AirPlay and Cast), and
+    /// the end of its id where another speaks the same: "Den
+    /// (Chromecast)", "Living Room (3F2A)", "Den (Chromecast 3F2A)".
     pub fn label(&self, all: &[Paired]) -> String {
-        if all.iter().any(|p| p.speaks != self.speaks && p.name == self.name) {
-            format!("{} ({})", self.name, if self.speaks.is_airplay() { "AirPlay" } else { "Chromecast" })
-        } else {
-            self.name.clone()
-        }
+        let of_its_name = || all.iter().filter(|p| p.name == self.name);
+        let both_ways = of_its_name().any(|p| p.speaks != self.speaks).then(|| if self.speaks.is_airplay() { "AirPlay" } else { "Chromecast" }.to_owned());
+        let twin = of_its_name().filter(|p| p.speaks == self.speaks).count() > 1;
+        let more: Vec<String> = [both_ways, ending(&self.device_id).filter(|_| twin)].into_iter().flatten().collect();
+        if more.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, more.join(" ")) }
     }
 }
 
-/// The receivers paired with, by name: what "Play On" lists. Read from
-/// the file as it is (a small one), no network asked.
+/// The end of a receiver's id, which tells two of one name apart: its last
+/// four characters, in capitals and without colons. None: it has no id.
+pub fn ending(device_id: &str) -> Option<String> {
+    let id: Vec<char> = legible(device_id).to_uppercase().chars().filter(|c| *c != ':').collect();
+    (!id.is_empty()).then(|| id[id.len().saturating_sub(4)..].iter().collect())
+}
+
+/// What a receiver says of itself or answers, for a person to read,
+/// without its control characters and those that turn the writing's
+/// direction round: whoever is on the network can call a receiver
+/// anything, a terminal obeys an escape sequence in a name, and an
+/// override makes a name read as another.
+pub fn legible(said: &str) -> String {
+    said.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
+}
+
+/// The receivers paired with, by name (those of one name by what they
+/// speak, then by id): what "Play On" lists. Read from the file as it is
+/// (a small one), no network asked.
 pub fn paired() -> Vec<Paired> {
     let mut all: Vec<Paired> = std::fs::read(pairings_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    all.sort_by_key(|p| p.name.to_lowercase());
+    all.sort_by_cached_key(|p| (p.name.to_lowercase(), !p.speaks.is_airplay(), p.device_id.clone()));
     all
 }
 
@@ -370,6 +394,25 @@ mod tests {
         assert_eq!(all.iter().map(|p| p.label(&all)).collect::<Vec<_>>(), ["Den (AirPlay)", "Den (Chromecast)", "Kitchen"]);
     }
 
+    /// Two of one name that speak the same are told apart by their ids,
+    /// and one kept without an id by having none said.
+    #[test]
+    fn two_of_one_name_are_told_apart() {
+        let of = |id: &str, name: &str, speaks| Paired { device_id: id.into(), name: name.into(), speaks };
+        let labels = |all: &[Paired]| all.iter().map(|p| p.label(all)).collect::<Vec<_>>();
+        let (one, other) = (of("c4d1e07a9b3f3f2a", "Living Room", Speaks::Cast), of("02:00:00:00:81:C0", "Living Room", Speaks::Cast));
+        assert_eq!(labels(&[one.clone(), other.clone(), of("", "Living Room", Speaks::Cast)]), ["Living Room (3F2A)", "Living Room (81C0)", "Living Room"]);
+        assert_eq!(labels(&[of("AA:BB", "Living Room", Speaks::AirPlay), one, other]), ["Living Room (AirPlay)", "Living Room (Chromecast 3F2A)", "Living Room (Chromecast 81C0)"]);
+    }
+
+    /// What drives a terminal or turns a name round is left out of it. A
+    /// family's emoji, joined by a character that doesn't show, is whole.
+    #[test]
+    fn a_name_reads_as_it_is_written() {
+        let read: Paired = serde_json::from_str(r#"{"device_id":"1","name":"Den\u001b[2J \u202e\u2066moordeB\u2069 👨\u200d👧","credentials":""}"#).unwrap();
+        assert_eq!(read.name, "Den[2J moordeB 👨\u{200d}👧");
+    }
+
     #[test]
     fn a_showing_asked_for_in_words_and_menus() {
         let on = "AA:BB:CC:DD:EE:FF";
@@ -395,6 +438,7 @@ mod tests {
             pid: 1,
             receiver: "Front Room".into(),
             speaks: Speaks::AirPlay,
+            receiver_id: String::new(),
             title: "A film.mp4".into(),
             path: None,
             state: "playing".into(),
@@ -418,6 +462,7 @@ mod tests {
         assert_eq!(p.position_now(), None);
         // What an older play wrote reads (fields added since have defaults).
         let old: Playing = serde_json::from_str(r#"{"pid":7,"receiver":"Den","title":"x","state":"loading","started":3}"#).unwrap();
-        assert_eq!((old.position, old.rate, old.path), (None, 0.0, None));
+        assert_eq!((old.position, old.rate, old.path.clone(), old.receiver_id.as_str()), (None, 0.0, None, ""));
+        assert!(!serde_json::to_string(&old).unwrap().contains("receiver_id"));
     }
 }

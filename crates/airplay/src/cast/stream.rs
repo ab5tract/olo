@@ -372,6 +372,52 @@ impl State {
         None
     }
 
+    /// What's due by `now` (`ntp`, the day's time then), given to `send`,
+    /// which says whether the network took it, and when to look again,
+    /// whatever is heard meanwhile. (`burst`: when more packets may go;
+    /// `packet`: where each is written, kept from one turn to the next.)
+    fn turn(&mut self, now: Instant, gone: Duration, ntp: u64, burst: &mut Instant, packet: &mut Vec<u8>, mut send: impl FnMut(&[u8]) -> bool) -> Instant {
+        let (delay, rtt) = (self.delay, self.rtt);
+        for lane in self.lanes() {
+            // Its clock, before its first packet and then now and again.
+            if let Some((at, time)) = lane.clock.filter(|_| lane.tells(now).is_some_and(|when| when <= now)) {
+                let ticks = |d: Duration| (d.as_nanos() * u128::from(lane.offered.rate) / 1_000_000_000) as u32;
+                let time = if now >= at { time.wrapping_add(ticks(now - at)) } else { time.wrapping_sub(ticks(at - now)) };
+                send(&rtcp::report(lane.offered.source, ntp, time, lane.packets, lane.bytes));
+                lane.reported = Some(now);
+            }
+            if lane.nudge(delay, rtt).is_some_and(|when| when <= now) {
+                lane.due.extend(lane.out.back().map(|o| (o.frame.id, o.frame.packets() - 1)));
+            }
+        }
+        if now >= *burst {
+            let mut left = BURST;
+            'sending: for lane in self.lanes() {
+                while left > 0 && lane.packet(now, packet) {
+                    left -= 1;
+                    // (The network's queue full: what's lost is asked
+                    // for again.)
+                    if !send(packet) {
+                        left = 0;
+                        break 'sending;
+                    }
+                }
+            }
+            if left < BURST {
+                *burst = now + EVERY;
+            }
+        }
+        // (As it is after what went: a frame all sent now is one to nudge
+        // about.)
+        let mut next = now + gone;
+        for lane in self.lanes() {
+            let stuck = (!lane.out.is_empty()).then(|| lane.moved + gone + Duration::from_millis(1));
+            let more = (!lane.due.is_empty()).then_some(*burst);
+            next = [stuck, more, lane.tells(now), lane.nudge(delay, rtt)].into_iter().flatten().fold(next, Instant::min);
+        }
+        next
+    }
+
     fn room(&self, which: Which, at: Instant) -> bool {
         let (lane, most) = match (which, &self.sound) {
             (Which::Sound, Some(sound)) => (sound, self.delay.max(FLOOR)),
@@ -565,48 +611,7 @@ fn run(shared: &Shared, socket: &UdpSocket, gone: Duration) {
                     wait => next = next.min(now + wait + Duration::from_millis(1)),
                 }
             }
-            let (delay, rtt) = (state.delay, state.rtt);
-            for lane in state.lanes() {
-                if !lane.out.is_empty() {
-                    next = next.min(lane.moved + gone + Duration::from_millis(1));
-                }
-                // Its clock, before its first packet and then now and again.
-                if let Some((at, time)) = lane.clock.filter(|_| lane.tells(now).is_some_and(|when| when <= now)) {
-                    let ticks = |d: Duration| (d.as_nanos() * u128::from(lane.offered.rate) / 1_000_000_000) as u32;
-                    let time = if now >= at { time.wrapping_add(ticks(now - at)) } else { time.wrapping_sub(ticks(at - now)) };
-                    let _ = socket.send(&rtcp::report(lane.offered.source, shared.ntp(now), time, lane.packets, lane.bytes));
-                    lane.reported = Some(now);
-                }
-                next = lane.tells(now).map_or(next, |when| next.min(when));
-                if let Some(when) = lane.nudge(delay, rtt) {
-                    if when <= now {
-                        lane.due.extend(lane.out.back().map(|o| (o.frame.id, o.frame.packets() - 1)));
-                    } else {
-                        next = next.min(when);
-                    }
-                }
-            }
-            if now >= burst {
-                let mut left = BURST;
-                'sending: for lane in state.lanes() {
-                    while left > 0 && lane.packet(now, &mut packet) {
-                        left -= 1;
-                        // (The network's queue full: what's lost is asked
-                        // for again.)
-                        if socket.send(&packet).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
-                            left = 0;
-                            break 'sending;
-                        }
-                    }
-                }
-                if left < BURST {
-                    burst = now + EVERY;
-                }
-            }
-            if state.lanes().any(|l| !l.due.is_empty()) {
-                next = next.min(burst);
-            }
-            next
+            next.min(state.turn(now, gone, shared.ntp(now), &mut burst, &mut packet, |p| !socket.send(p).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)))
         };
         if news {
             (shared.news)(None);
@@ -911,6 +916,36 @@ mod tests {
         assert_eq!(l.nudge(delay, delay), Some(now + delay * 2));
         l.heard(Said::Has { through: 0xff, missing: vec![(0, WHOLE)], has: vec![] }, rtt, now);
         assert_eq!(l.nudge(delay, rtt), None);
+    }
+
+    /// The sender wakes to say the end of a frame again as soon as that's
+    /// due, counted from the turn that sent it, not whenever it next has
+    /// something else to do.
+    #[test]
+    fn wakes_to_nudge_about_what_it_just_sent() {
+        let now = Instant::now();
+        let mut s = State {
+            sound: None,
+            picture: lane(),
+            delay: Duration::from_millis(400),
+            spent: Spent::new(1_000_000),
+            rtt: Duration::from_millis(3),
+            least: Duration::from_millis(3),
+            heard: now,
+            stop: false,
+        };
+        add(&mut s.picture, now, 10);
+        let mut sent = 0;
+        let mut turn = |now| {
+            s.turn(now, HANG, 0, &mut { now }, &mut Vec::new(), |_| {
+                sent += 1;
+                true
+            })
+        };
+        let next = turn(now);
+        assert_eq!(next, now + Duration::from_millis(20));
+        turn(next);
+        assert_eq!(sent, 2);
     }
 
     /// A stream's clock is told until the receiver says it knows it, soon

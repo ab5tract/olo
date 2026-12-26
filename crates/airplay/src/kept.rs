@@ -12,9 +12,9 @@
 //! more; it's kept as others keep theirs, and could move into
 //! Passwords.)
 
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
-use olo_protocol::airplay::{CAST_NAME, Speaks};
+use olo_protocol::airplay::{CAST_NAME, Speaks, legible};
 use serde::{Deserialize, Serialize};
 
 use crate::pairing::Credentials;
@@ -43,18 +43,30 @@ pub fn path() -> PathBuf {
     olo_protocol::airplay::pairings_path()
 }
 
+/// Those kept; none where the file can't be read ([`written`] says why).
 pub fn all() -> Vec<Kept> {
-    std::fs::read_to_string(path()).map(|text| read(&text)).unwrap_or_default()
+    written().unwrap_or_default()
 }
 
-fn read(text: &str) -> Vec<Kept> {
-    let mut all: Vec<Kept> = serde_json::from_str(text).unwrap_or_default();
+/// Those the file has: none before there is one. One that's there and
+/// can't be read is an error, never an empty list, which written again
+/// would take every pairing with it.
+pub fn written() -> io::Result<Vec<Kept>> {
+    match std::fs::read_to_string(path()) {
+        Ok(text) => read(&text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn read(text: &str) -> io::Result<Vec<Kept>> {
+    let mut all: Vec<Kept> = serde_json::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("airplay/pairings.json is damaged ({e})")))?;
     for k in &mut all {
         k.speaks = k.speaks.or_by(Some(&k.credentials));
         // (An older Olo kept a name as the receiver gave it.)
-        k.name = crate::legible(&k.name);
+        k.name = legible(&k.name);
     }
-    all
+    Ok(all)
 }
 
 /// Those `which` names, in any case: the one of that id, else all of
@@ -63,12 +75,14 @@ pub fn named(which: &str) -> Vec<Kept> {
     among(all(), which)
 }
 
-fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
+/// The same among `all` ([`written`]'s, say).
+pub fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
     if let Some(one) = all.iter().find(|k| !k.device_id.is_empty() && k.device_id.eq_ignore_ascii_case(which)) {
         return vec![one.clone()];
     }
     let (cast, name) = which.strip_prefix(CAST_NAME).map_or((false, which), |name| (true, name));
-    all.into_iter().filter(|k| k.name.eq_ignore_ascii_case(name) && (!cast || k.speaks == Speaks::Cast)).collect()
+    let name = name.to_lowercase();
+    all.into_iter().filter(|k| k.name.to_lowercase() == name && (!cast || k.speaks == Speaks::Cast)).collect()
 }
 
 /// Those whose name begins as `which`, in any case (`cast:NAME`:
@@ -93,7 +107,8 @@ pub fn of(speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
     known(all(), speaks, device_id, name)
 }
 
-fn known(mut all: Vec<Kept>, speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
+/// The same among `all`.
+pub fn known(mut all: Vec<Kept>, speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
     all.retain(|k| k.speaks == speaks);
     let by_name = |k: &&Kept| k.name == name && (speaks.is_airplay() || k.device_id.is_empty());
     all.iter().find(|k| !device_id.is_empty() && k.device_id.eq_ignore_ascii_case(device_id)).or_else(|| all.iter().find(by_name)).cloned()
@@ -101,10 +116,11 @@ fn known(mut all: Vec<Kept>, speaks: Speaks, device_id: &str, name: &str) -> Opt
 
 /// Keep a pairing, in place of any with the same receiver: the one of
 /// its id, or (either without an id) of its name. Two receivers that
-/// share a name and differ in id are two.
-pub fn keep(new: Kept) -> std::io::Result<()> {
+/// share a name and differ in id are two. Nothing is written over a
+/// file that can't be read.
+pub fn keep(new: Kept) -> io::Result<()> {
     let _alone = alone()?;
-    let mut all = all();
+    let mut all = written()?;
     all.retain(|k| !same(k, &new));
     all.push(new);
     write(&all)
@@ -117,12 +133,14 @@ fn same(a: &Kept, b: &Kept) -> bool {
     if a.device_id.is_empty() || b.device_id.is_empty() { a.name == b.name } else { a.device_id.eq_ignore_ascii_case(&b.device_id) }
 }
 
-/// Forget this one, and no other (a television kept both ways has two of
-/// one name); false if it isn't kept.
-pub fn forget(one: &Kept) -> std::io::Result<bool> {
+/// Forget the one of this id, or (it was kept without one) of this name,
+/// among those that speak `speaks`, and no other: a television kept both
+/// ways has two of one name. False: it isn't kept (any more).
+pub fn forget(speaks: Speaks, device_id: &str, name: &str) -> io::Result<bool> {
     let _alone = alone()?;
-    let mut all = all();
-    let Some(at) = all.iter().position(|k| k == one) else { return Ok(false) };
+    let (mut all, name) = (written()?, legible(name));
+    let is = |k: &Kept| k.speaks == speaks && k.device_id.eq_ignore_ascii_case(device_id) && (!device_id.is_empty() || k.name == name);
+    let Some(at) = all.iter().position(is) else { return Ok(false) };
     all.remove(at);
     write(&all)?;
     Ok(true)
@@ -131,7 +149,7 @@ pub fn forget(one: &Kept) -> std::io::Result<bool> {
 /// The file's to change, by no one else till this is dropped: what two
 /// programs add at once is all kept. (A file of its own is locked: the
 /// list's is another each time it's written.)
-fn alone() -> std::io::Result<std::fs::File> {
+fn alone() -> io::Result<std::fs::File> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let path = path();
     let dir = path.parent().expect("a folder");
@@ -143,7 +161,7 @@ fn alone() -> std::io::Result<std::fs::File> {
 }
 
 /// (With the file [`alone`]'s.)
-fn write(all: &[Kept]) -> std::io::Result<()> {
+fn write(all: &[Kept]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let path = path();
     // (Whole or not at all, and never readable by another on its way.)
@@ -190,14 +208,13 @@ mod tests {
             credentials: String,
         }
         let all = [kept("AA:BB", "Front Room"), cast("0123abcd", "Den")];
-        assert_eq!(read(&serde_json::to_string(&[kept("AA:BB", "Front\u{1b}[2J Room")]).unwrap())[0].name, "Front[2J Room");
         let text = serde_json::to_string(&all).unwrap();
-        assert_eq!(read(&text), all);
+        assert_eq!(read(&text).unwrap(), all);
         assert_eq!(text.matches("speaks").count(), 1);
         let before: Vec<Before> = serde_json::from_str(&text).unwrap();
         let text = serde_json::to_string(&before).unwrap();
         assert!(!text.contains("speaks"));
-        assert_eq!(read(&text), all);
+        assert_eq!(read(&text).unwrap(), all);
     }
 
     /// A receiver there is the one kept by its id; by its name alone

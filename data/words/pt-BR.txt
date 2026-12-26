@@ -19112,9 +19112,6 @@ Não foi possível ler os pacotes
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 O touchpad registra um clique em {}/{} somando todos os pontos de contato. Se houver uma palma apoiada, o Olo só aceita o clique quando os dedos, sozinhos, atingem essa pressão.
 
-The pairing with {} couldn't be forgotten: {}.
-Não foi possível esquecer o emparelhamento com {}: {}.
-
 The password couldn’t be kept in the keyring ({}).
 Não foi possível guardar a senha no chaveiro ({}).
 
@@ -25138,6 +25135,9 @@ até {} cd/m², {} na tela inteira
 
 {} couldn't be added: {}.
 Não foi possível adicionar {}: {}.
+
+{} couldn't be forgotten: {}.
+Não foi possível esquecer {}: {}.
 
 {} couldn't be found: {}
 Não foi possível encontrar {}: {}

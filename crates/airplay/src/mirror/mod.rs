@@ -98,15 +98,35 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// The largest picture made smaller for it: its size, or, where it
+    /// wants all of one shape, the largest of that shape inside it (16 to
+    /// 10 in 1280 × 720: 1152 × 720).
+    pub fn most(&self) -> (u32, u32) {
+        self.shaped((self.width, self.height))
+    }
+
+    /// The largest of its shape, if it wants one, inside `most`.
+    fn shaped(&self, most: (u32, u32)) -> (u32, u32) {
+        let Some((sw, sh)) = self.shape.filter(|s| s.0 > 0 && s.1 > 0) else { return most };
+        let (across, down) = (u64::from(most.0) * u64::from(sh), u64::from(most.1) * u64::from(sw));
+        if of_a_shape(across, down) {
+            return most;
+        }
+        let even = |n: u64| (n as u32 & !1).max(2);
+        if across > down { (even(down / u64::from(sh)), most.1) } else { (most.0, even(across / u64::from(sw))) }
+    }
+
     /// The size a picture of `w` × `h` is encoded at: as it is where the
-    /// receiver takes it, else made smaller, its shape kept, to fit the
-    /// receiver's screen. Even (H.264's), never 0.
+    /// receiver takes it (in its shape, if it wants one), else made
+    /// smaller, its shape kept, to fit the receiver's screen. Even
+    /// (H.264's), never 0.
     pub fn fit(&self, w: u32, h: u32) -> (u32, u32) {
         let (w, h) = (w.max(2), h.max(2));
-        let (fw, fh) = if w <= self.largest.0 && h <= self.largest.1 {
+        let (largest, most) = (self.shaped(self.largest), self.most());
+        let (fw, fh) = if w <= largest.0 && h <= largest.1 {
             (w, h)
         } else {
-            let k = (f64::from(self.width) / f64::from(w)).min(f64::from(self.height) / f64::from(h)).min(1.0);
+            let k = (f64::from(most.0) / f64::from(w)).min(f64::from(most.1) / f64::from(h)).min(1.0);
             ((f64::from(w) * k).round() as u32, (f64::from(h) * k).round() as u32)
         };
         ((fw & !1).max(2), (fh & !1).max(2))
@@ -118,14 +138,20 @@ impl Screen {
     pub fn canvas(&self, w: u32, h: u32) -> (u32, u32) {
         let Some((sw, sh)) = self.shape.filter(|s| s.0 > 0 && s.1 > 0) else { return (w, h) };
         let (across, down) = (u64::from(w) * u64::from(sh), u64::from(h) * u64::from(sw));
-        // (A hundredth off, it is that shape: 1366 × 768 is 16 to 9.)
-        if across.abs_diff(down) * 100 <= across.max(down) {
+        if of_a_shape(across, down) {
             return (w, h);
         }
         let (cw, ch) = if across > down { (u64::from(w), across.div_ceil(u64::from(sw))) } else { (down.div_ceil(u64::from(sh)), u64::from(h)) };
         let even = |n: u64, most: u32, least: u32| (n.next_multiple_of(2).min(u64::from(most & !1)) as u32).max(least);
-        (even(cw, self.width, w), even(ch, self.height, h))
+        let most = self.most();
+        (even(cw, most.0, w), even(ch, most.1, h))
     }
+}
+
+/// Whether two shapes are one, by the width of each times the height of
+/// the other: a hundredth off, they are (1366 × 768 is 16 to 9).
+fn of_a_shape(across: u64, down: u64) -> bool {
+    across.abs_diff(down) * 100 <= across.max(down)
 }
 
 /// A receiver showing a screen live, whichever way it's spoken to.
@@ -1139,6 +1165,14 @@ mod tests {
             assert!((i64::from(cw) * 9 - i64::from(ch) * 16).abs() <= (i64::from(cw) * 9 / 100).max(48), "{cw} × {ch} isn't 16 to 9");
         }
         assert_eq!(Screen { shape: Some((0, 9)), ..any }.canvas(1000, 1000), (1000, 1000));
+        // A 16 to 10 screen whose decoder takes less of its height than
+        // of its width: black above and below a wide picture, never one
+        // drawn out of its shape.
+        let tall = Screen { width: 1280, height: 720, largest: (1280, 720), shape: Some((16, 10)), ..any };
+        assert_eq!((tall.most(), tall.fit(1280, 720), tall.canvas(1152, 648)), ((1152, 720), (1152, 648), (1152, 720)));
+        // And a wide one that takes 4 to 3.
+        let wide = Screen { width: 1024, height: 768, largest: (1024, 768), ..wide };
+        assert_eq!((wide.most(), wide.fit(1024, 768), wide.canvas(768, 576)), ((1024, 576), (768, 576), (1024, 576)));
     }
 
     #[test]

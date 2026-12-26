@@ -64,9 +64,9 @@ pub struct Tv {
     /// It asks whoever is in front of it before it starts an app, and
     /// they say no.
     pub declines: bool,
-    /// What it says is in its player at the film's end, in place of the
-    /// film played through.
-    pub ends: Option<Value>,
+    /// What it says is in its player at the film's end, one status after
+    /// another, in place of the film played through.
+    pub ends: Vec<Value>,
     /// Another sender takes it over once the film plays.
     pub leaves: bool,
     /// It has no such app (a speaker, asked to show a screen).
@@ -102,7 +102,7 @@ impl Default for Tv {
             cancels: false,
             busy: false,
             declines: false,
-            ends: None,
+            ends: Vec::new(),
             leaves: false,
             without: None,
             why: "NOT_FOUND".into(),
@@ -247,6 +247,9 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
     let says = Says(Arc::new(Mutex::new(Tls { conn, tcp: tcp.try_clone()? })));
     tv.lock().unwrap().now.everyone.push(says.clone());
     let mut heard = HashSet::new();
+    // (What takes the screens shown on it: gone when the connection is.)
+    #[cfg(feature = "show")]
+    let mut screens = Vec::new();
     let (mut came, mut began) = (Vec::new(), None::<Instant>);
     loop {
         plain(&mut says.0.lock().unwrap().conn, &mut came)?;
@@ -345,8 +348,8 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                     says.say(&m.to, MEDIA, &json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 6, "playerState": "IDLE", "idleReason": "INTERRUPTED" }] }));
                     answer(&m.to, film("IDLE", json!({ "extendedStatus": { "playerState": "LOADING" } })));
                     if !fetches {
-                        if let Some(ends) = &tv.lock().unwrap().ends {
-                            says.say(&m.to, MEDIA, &json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": ends }));
+                        for status in &tv.lock().unwrap().ends {
+                            says.say(&m.to, MEDIA, &json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": status }));
                         }
                         continue;
                     }
@@ -364,14 +367,17 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                         while !leaves && now.elapsed() < tv.lock().unwrap().film {
                             std::thread::sleep(Duration::from_millis(5));
                         }
+                        // (Kept till it has said all of it: what it's
+                        // asked meanwhile is answered after that.)
+                        let mut tv = tv.lock().unwrap();
                         if leaves {
-                            let mut tv = tv.lock().unwrap();
                             tv.now.app = Some(("YouTube".into(), "another".into(), "another".into()));
                             tv.tell_everyone();
-                        } else if let Some(ends) = &tv.lock().unwrap().ends {
-                            says.say(&name, MEDIA, &json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": ends }));
-                        } else {
+                        } else if tv.ends.is_empty() {
                             says.say(&name, MEDIA, &film("IDLE", json!({ "idleReason": "FINISHED" })));
+                        }
+                        for status in &tv.ends {
+                            says.say(&name, MEDIA, &json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": status }));
                         }
                     });
                 }
@@ -392,8 +398,9 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                     };
                     let mut reply = json!({ "type": "ANSWER", "seqNum": said["seqNum"], "result": "error", "error": { "code": 1, "description": "nothing here is taken" } });
                     if takes.is_object()
-                        && let Some((port, indexes, sources)) = streams::take(&said["offer"], shown)
+                        && let Some((port, indexes, sources, taker)) = streams::take(&said["offer"], shown)
                     {
+                        screens.push(taker);
                         (takes["udpPort"], takes["sendIndexes"], takes["ssrcs"]) = (json!(port), json!(indexes), json!(sources));
                         reply = json!({ "type": "ANSWER", "seqNum": said["seqNum"], "result": "ok", "answer": takes });
                     }

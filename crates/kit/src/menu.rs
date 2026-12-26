@@ -399,7 +399,7 @@ impl Menu {
     /// Show on TV ▸ or Play On ▸ (titled `title`): each AirPlay receiver
     /// paired with and Chromecast added, by name
     /// (`olo_protocol::airplay::paired`: a small file, no network asked;
-    /// `Paired::label`, for a television there both ways), then Add a
+    /// `Paired::label` tells those of one name apart), then Add a
     /// Receiver… for another (greyed "No Receivers Added" above it when
     /// there are none): what one goes to the receivers' panel from here
     /// to do, said as that. (It

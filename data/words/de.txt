@@ -19112,9 +19112,6 @@ Die Pakete können nicht gelesen werden
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 Das Pad klickt bei {}/{} (alle Kontakte zusammen); liegt eine Handfläche darauf, zählt Olo den Klick nur, wenn die Finger allein so fest drücken.
 
-The pairing with {} couldn't be forgotten: {}.
-Die Kopplung mit {} konnte nicht vergessen werden: {}.
-
 The password couldn’t be kept in the keyring ({}).
 Das Passwort konnte nicht im Schlüsselbund aufbewahrt werden ({}).
 
@@ -25138,6 +25135,9 @@ höchstens {} cd/m², {} über den ganzen Bildschirm
 
 {} couldn't be added: {}.
 {} konnte nicht hinzugefügt werden: {}.
+
+{} couldn't be forgotten: {}.
+{} konnte nicht vergessen werden: {}.
 
 {} couldn't be found: {}
 {} wurde nicht gefunden: {}

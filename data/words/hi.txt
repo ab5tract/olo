@@ -19112,9 +19112,6 @@ The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 सभी स्पर्शों का कुल दबाव {}/{} होने पर पैड क्लिक करता है। हथेली टिकी हो तो Olo क्लिक तभी गिनता है जब अकेली उँगलियों से इतना दबाव पड़े।
 
-The pairing with {} couldn't be forgotten: {}.
-{} से पेयरिंग नहीं हटा सके: {}।
-
 The password couldn’t be kept in the keyring ({}).
 पासवर्ड कीरिंग में नहीं रख सके ({})।
 
@@ -25134,6 +25131,9 @@ other: {n} कार्यरत
 
 {} couldn't be added: {}.
 {} को जोड़ा नहीं जा सका: {}।
+
+{} couldn't be forgotten: {}.
+{} को हटाया नहीं जा सका: {}।
 
 {} couldn't be found: {}
 {} नहीं मिला: {}

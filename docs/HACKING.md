@@ -24991,11 +24991,15 @@ tray). A workspace that isn't the one showing is still to come
   kind (an Apple TV, a Mac, a speaker, a television, by its model),
   where it is, AirPlay's feature bits and status flags, and what they
   mean here (`plays_video`, `shows_screens`, `plays_sound`,
-  `asks_to_pair`, `older`). Control characters are taken out of all of
-  its text (`olo_airplay::legible`), as they are from the reason a
-  Chromecast gives when it refuses, from an AirPlay player's error and
-  from what `--trace` prints: whoever is on the network can call a
-  receiver anything, and a terminal obeys an escape sequence in a name.
+  `asks_to_pair`, `older`). Control characters, and the ones that turn
+  the direction of writing round, are taken out of all of its text
+  (`olo_protocol::airplay::legible`), as they are from the reason a
+  Chromecast gives when it refuses, from an AirPlay player's error, from
+  what `--trace` prints and from the names and ids read back from
+  `pairings.json`: whoever is on the network can call a receiver
+  anything, a terminal obeys an escape sequence in a name, and an
+  override makes a name read as another. The file keeps an id as the
+  receiver gave it.
 - **An older AirPlay** (`Receiver::older`): a receiver that announces
   none of AirPlay 2's features (an Apple TV of the third generation, an
   app that says it is one) pairs another way, and never answers the
@@ -25031,8 +25035,12 @@ tray). A workspace that isn't the one showing is still to come
   all: each receiver's id, its name when paired with and its
   `Credentials` as one line (pyatv's form, so a pairing made with
   either reads in the other). A receiver is one by its id, whatever
-  it's renamed to. A pairing's key lets its holder send to that
-  receiver and nothing else; it could move into Passwords.
+  it's renamed to; one kept without an id is known by its name. A file
+  that isn't there yet is an empty list. One that can't be read is an
+  error to whoever would change it (`kept::written`), and is left as it
+  is: written again as if it were empty, it would lose every pairing. A
+  pairing's key lets its holder send to that receiver and nothing else;
+  it could move into Passwords.
 - `olo-airplay pair NAME [--code CODE] [--at HOST:PORT]` pairs (the
   code is asked for on the terminal when not given), `check NAME`
   proves a kept pairing at a new connection, `paired` lists them,
@@ -25195,7 +25203,10 @@ from Apple's, and LGPL where it's open).
   known), the computer's sound as it plays here
   (`recording::Capture::start_as`, the default output's monitor),
   heard here and on the receiver. While paused, the receiver hears
-  silence and keeps the last picture.
+  silence and keeps the last picture. Going on begins the capture again
+  (`Capture::anew`), so the screen as it is then gets there at once,
+  even if it changed during the pause and is still now. A frame
+  captured during the pause is never sent.
   SIGUSR1 pauses, SIGUSR2 goes on, SIGTERM stops, as for a play; it is
   said in the same folder (`Playing { live: true }`, "showing" or
   "paused"), so Deskbar's tray, `olo-airplay playing|pause|resume|stop`
@@ -25244,14 +25255,20 @@ here from that.
   (`fn`), model (`md`), id (`id`) and what it can do (`ca`: a screen, a
   speaker). A television there both ways is two receivers of one name:
   the menus say "Den (AirPlay)" and "Den (Chromecast)"
-  (`Paired::label`), and `olo-airplay` takes the name for the one
+  (`Paired::label`). Two Chromecasts of one name have the last four
+  characters of their ids after it, "Living Room (3F2A)", there and in
+  Preferences' list (`ending`). `olo-airplay` takes the name for the one
   that's paired with or added, or asks for the id. `cast:Den` is the
   Chromecast of that name, which is also how a menu names one with no
   id. Where the one kept here doesn't answer and another does, of its
   name or with a name that begins as the one typed, `play` and `show`
-  say so and send that one nothing (`find`). A Chromecast that says it
-  has the id of an AirPlay receiver kept here isn't taken for it.
-  `unpair` forgets one receiver, and asks which when a name is two.
+  say so and send that one nothing (`find`). That holds though the other
+  is kept too: "Den", which is off, is never "Den Upstairs". A play says
+  its receiver's id beside its name (`Playing::receiver_id`), so
+  Preferences shows and stops it on the right one of two with one name.
+  A Chromecast that says it has the id of an AirPlay receiver kept here
+  isn't taken for it. `unpair` forgets one receiver, and asks which when
+  a name is two.
 - **Adding one**: Cast has no pairing and shows no code, so `pair` (and
   Preferences' Add) asks whether it answers and keeps it in
   `pairings.json` with no credentials and `"speaks": "cast"`. That puts
@@ -25286,8 +25303,9 @@ here from that.
 - **Whose app it is**: an app already running there may be another
   sender's, and the receiver may give both the same session
   (`App::joined`). It's told to stop only once it has this computer's
-  film or screen, and left alone if it takes something else first or
-  its film is gone, with a reason or without.
+  film or screen, and left alone if it takes something else, before this
+  film is over or after it (`Film::taken`), or its film is gone, with a
+  reason or without.
 - **Showing a screen** (`cast::mirror`, `cast::stream`) runs its
   mirroring app (`0F5096E8`) and offers it H.264 and Opus at 192 kbit/s,
   each with an AES-128 key of ours; it answers with a UDP port and
@@ -25326,7 +25344,10 @@ here from that.
   What's shown is centred in the receiver's shape here
   (`Screen::canvas`), unless it says that it does that itself (its
   answer's `scaling` is "receiver"). One that says nothing gets 16 to 9:
-  some stretch what they're given over the whole screen.
+  some stretch what they're given over the whole screen. The largest
+  picture is the largest of that shape inside what it takes
+  (`Screen::most`): a 16 to 10 screen that takes 1280 × 720 gets 1152 ×
+  720, a wide picture 1152 × 648 inside it.
 - The volume keys move a Chromecast's own volume by as much as they
   move the default output's, from wherever it was. Starting to show
   leaves it alone: it belongs to the room, and its place isn't told in
@@ -25377,7 +25398,9 @@ was asked and what it fetched; a screen mirrored on it is opened with
 the pairing's key and the sound with ours, and kept: `mirror::fake`).
 A Chromecast's is `cast::fake::Tv`: TLS with a certificate of its own,
 the apps, the film fetched, and the streams taken with some packets
-lost on purpose, put together again and decoded.
+lost on purpose, put together again and decoded. What `show` captures in
+a test is a Wayland display of the test's own, one shade of grey that
+answers a capture as app_server does (`tests/desk`).
 To look at what shows while a film plays, `cargo run --release -p
 olo-airplay --example fake-receiver [SECONDS [NAME…]]` is that
 receiver run by hand, a Chromecast for a NAME that begins with `cast:`

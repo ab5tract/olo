@@ -19112,9 +19112,6 @@ Impossibile leggere i pacchetti
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 Il touchpad registra un clic a {}/{} sommando tutti i contatti. Se c’è un palmo appoggiato, Olo accetta il clic solo quando le dita da sole raggiungono la soglia.
 
-The pairing with {} couldn't be forgotten: {}.
-Impossibile rimuovere l’abbinamento con {}: {}.
-
 The password couldn’t be kept in the keyring ({}).
 Impossibile salvare la password nel portachiavi ({}).
 
@@ -25138,6 +25135,9 @@ fino a {} cd/m², {} su tutto lo schermo
 
 {} couldn't be added: {}.
 Impossibile aggiungere {}: {}.
+
+{} couldn't be forgotten: {}.
+Impossibile rimuovere {}: {}.
 
 {} couldn't be found: {}
 Impossibile trovare {}: {}

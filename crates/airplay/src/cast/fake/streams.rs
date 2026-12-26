@@ -6,13 +6,15 @@
 use std::{
     collections::BTreeMap,
     net::UdpSocket,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
 use serde_json::Value;
 
-use super::HANG;
 use crate::cast::{rtcp, rtp, rtp::Keys};
 
 /// What a shown screen sent.
@@ -74,9 +76,19 @@ fn keys(stream: &Value) -> Option<Keys> {
     Some(Keys { key: hex("aesKey")?, mask: hex("aesIvMask")? })
 }
 
+/// What takes a screen's packets, on a thread of its own till this is
+/// dropped.
+pub(super) struct Taker(Arc<AtomicBool>);
+
+impl Drop for Taker {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
 /// Takes the H.264 and the Opus of an offer: the port they go to, their
-/// indexes, and the sources its own packets name.
-pub(super) fn take(offer: &Value, shown: Arc<Mutex<Shown>>) -> Option<(u16, Vec<u64>, Vec<u32>)> {
+/// indexes, the sources its own packets name, and what takes them.
+pub(super) fn take(offer: &Value, shown: Arc<Mutex<Shown>>) -> Option<(u16, Vec<u64>, Vec<u32>, Taker)> {
     let mut lanes = Vec::new();
     let mut indexes = Vec::new();
     for s in offer["supportedStreams"].as_array()? {
@@ -92,18 +104,20 @@ pub(super) fn take(offer: &Value, shown: Arc<Mutex<Shown>>) -> Option<(u16, Vec<
     let socket = UdpSocket::bind("127.0.0.1:0").ok()?;
     let port = socket.local_addr().ok()?.port();
     let sources = lanes.iter().map(|l| l.ours).collect();
-    std::thread::spawn(move || run(&socket, lanes, &shown));
-    Some((port, indexes, sources))
+    let over = Arc::new(AtomicBool::new(false));
+    let taker = Taker(over.clone());
+    std::thread::spawn(move || run(&socket, lanes, &shown, &over));
+    Some((port, indexes, sources, taker))
 }
 
-fn run(socket: &UdpSocket, mut lanes: Vec<Lane>, shown: &Mutex<Shown>) {
+fn run(socket: &UdpSocket, mut lanes: Vec<Lane>, shown: &Mutex<Shown>, over: &AtomicBool) {
     let _ = socket.set_read_timeout(Some(Duration::from_millis(10)));
     let mut buf = [0u8; 2048];
-    let (began, mut quiet, mut sender, mut said) = (Instant::now(), Instant::now(), None, Instant::now());
-    while quiet.elapsed() < HANG {
+    let (began, mut sender, mut said) = (Instant::now(), None, Instant::now());
+    while !over.load(Relaxed) {
         let mut done = false;
         if let Ok((n, from)) = socket.recv_from(&mut buf) {
-            (quiet, sender) = (Instant::now(), Some(from));
+            sender = Some(from);
             done = came(&buf[..n], &mut lanes, &mut shown.lock().unwrap());
         }
         // Said when a frame is whole, and now and again.

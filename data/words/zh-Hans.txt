@@ -19024,9 +19024,6 @@ The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 触控板所有接触点的总压力达到 {}/{} 时触发点击。有手掌放在上面时，只有手指自身的压力达到此值，Olo 才会将其识别为点击。
 
-The pairing with {} couldn't be forgotten: {}.
-无法取消与 {} 的配对：{}。
-
 The password couldn’t be kept in the keyring ({}).
 无法将密码存入密钥环（{}）。
 
@@ -24876,6 +24873,9 @@ other: {n} 个工作中
 
 {} couldn't be added: {}.
 无法添加 {}：{}。
+
+{} couldn't be forgotten: {}.
+无法忘记 {}：{}。
 
 {} couldn't be found: {}
 找不到 {}：{}

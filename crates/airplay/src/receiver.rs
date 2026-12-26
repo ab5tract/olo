@@ -109,9 +109,10 @@ impl Receiver {
         }
     }
 
-    /// A Chromecast of a test's own, at an address.
+    /// A Chromecast of a test's own, at an address (its id ends in the
+    /// port: two may have one name).
     pub fn of_a_test_cast(name: &str, at: std::net::SocketAddr) -> Receiver {
-        let n = name.bytes().fold(0u128, |n, b| n.wrapping_mul(31).wrapping_add(u128::from(b)));
+        let n = name.bytes().fold(0u128, |n, b| n.wrapping_mul(31).wrapping_add(u128::from(b))) << 16 | u128::from(at.port());
         Receiver {
             speaks: Speaks::Cast,
             kind: Kind::Chromecast,

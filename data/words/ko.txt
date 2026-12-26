@@ -19024,9 +19024,6 @@ The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 패드 전체 접촉 압력이 {}/{}에 이르면 클릭됩니다. 손바닥이 닿았을 때는 손가락만으로 그 압력에 도달해야 Olo가 클릭으로 인식합니다.
 
-The pairing with {} couldn't be forgotten: {}.
-{} 기기의 페어링을 해제할 수 없습니다: {}.
-
 The password couldn’t be kept in the keyring ({}).
 키 모음에 암호를 보관할 수 없습니다({}).
 
@@ -24876,6 +24873,9 @@ other: {n}개 작업 중
 
 {} couldn't be added: {}.
 {} 기기를 추가할 수 없습니다: {}.
+
+{} couldn't be forgotten: {}.
+{} 등록을 해제할 수 없습니다: {}.
 
 {} couldn't be found: {}
 {} 찾기 실패: {}

@@ -19024,9 +19024,6 @@ The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 觸控板所有接觸點的總壓力達到 {}/{} 時觸發點按。有手掌放在上面時，只有手指自身的壓力達到此值，Olo 才會將其辨識為點按。
 
-The pairing with {} couldn't be forgotten: {}.
-無法取消與 {} 的配對：{}。
-
 The password couldn’t be kept in the keyring ({}).
 無法將密碼存入鑰匙圈（{}）。
 
@@ -24876,6 +24873,9 @@ other: {n} 個工作中
 
 {} couldn't be added: {}.
 無法加入 {}：{}。
+
+{} couldn't be forgotten: {}.
+無法忘記 {}：{}。
 
 {} couldn't be found: {}
 找不到 {}：{}

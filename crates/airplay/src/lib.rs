@@ -32,7 +32,7 @@ mod receiver;
 mod test_dir;
 
 pub use browse::{Service, Via, browse};
-pub use olo_protocol::airplay::Speaks;
+pub use olo_protocol::airplay::{Speaks, legible};
 pub use receiver::{Kind, Receiver};
 
 /// AirPlay's service, as receivers announce it.
@@ -47,8 +47,9 @@ pub const SERVICE: &str = "_airplay._tcp";
 pub const RECEIVERS_ENV: &str = "OLO_AIRPLAY_RECEIVERS";
 
 /// The receivers that answer within `wait` on the networks this
-/// computer is on, by name: AirPlay's and Chromecasts, both asked for at
-/// once. Blocks for `wait`: off a looper.
+/// computer is on, by name (those of one name by what they speak, then
+/// by id): AirPlay's and Chromecasts, both asked for at once. Blocks for
+/// `wait`: off a looper.
 pub fn receivers(wait: std::time::Duration) -> std::io::Result<Vec<Receiver>> {
     let mut found: Vec<Receiver> = match std::env::var(RECEIVERS_ENV) {
         Ok(given) => of_a_test(&given),
@@ -66,7 +67,8 @@ pub fn receivers(wait: std::time::Duration) -> std::io::Result<Vec<Receiver>> {
             found
         }
     };
-    found.sort_by_key(|a| a.name.to_lowercase());
+    // (In the menus' order: `olo_protocol::airplay::paired`'s.)
+    found.sort_by_cached_key(|r| (r.name.to_lowercase(), !r.speaks.is_airplay(), r.device_id.clone()));
     Ok(found)
 }
 
@@ -85,13 +87,6 @@ fn of_a_test(given: &str) -> Vec<Receiver> {
         Some(Receiver::of(&Service { name: r.name, host: r.host, port: r.port, addrs: r.addrs, txt: txt.map(|(k, v)| (k.to_owned(), v)).into() }))
     };
     given.split(';').filter_map(|r| r.split_once('=')).filter_map(one).collect()
-}
-
-/// What a receiver says of itself or answers, for a person to read,
-/// without its control characters: whoever is on the network can call a
-/// receiver anything, and a terminal obeys an escape sequence in a name.
-pub fn legible(said: &str) -> String {
-    said.chars().filter(|c| !c.is_control()).collect()
 }
 
 /// What a receiver lists this computer as.

@@ -6339,7 +6339,6 @@ The open files hold from the next sign-in (for the panes you have open, after Di
 The package service reads what’s installed and what each repository has.
 The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
-The pairing with {} couldn't be forgotten: {}.
 The password couldn’t be kept in the keyring ({}).
 The password is typed into the field that has the keyboard on the screen, and goes through no agent’s terminal.
 The password of “{}” couldn’t be kept: {}
@@ -8291,6 +8290,7 @@ your own picture
 {} continued there
 {} copied: 1Password doesn’t let other apps read its archive.
 {} couldn't be added: {}.
+{} couldn't be forgotten: {}.
 {} couldn't be found: {}
 {} couldn’t all be put back: {}
 {} couldn’t all be started again: {}

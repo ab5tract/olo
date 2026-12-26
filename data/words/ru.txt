@@ -19288,9 +19288,6 @@ The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 Панель регистрирует щелчок при суммарном давлении {}/{}. Если на ней лежит ладонь, для щелчка нужно достичь этого давления одними пальцами.
 
-The pairing with {} couldn't be forgotten: {}.
-Не удалось удалить сопряжение с {}: {}.
-
 The password couldn’t be kept in the keyring ({}).
 Не удалось сохранить пароль в связке ключей ({}).
 
@@ -25665,6 +25662,9 @@ Armada удалён: {}
 
 {} couldn't be added: {}.
 Не удалось добавить {}: {}.
+
+{} couldn't be forgotten: {}.
+Не удалось удалить {}: {}.
 
 {} couldn't be found: {}
 Не удалось найти {}: {}

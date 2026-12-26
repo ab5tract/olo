@@ -215,7 +215,7 @@ fn reconnect(old: &Capture, display: Option<&str>, screen: Screen, wake: &Wake) 
         };
         match opened {
             Ok(mut c) => {
-                let _ = c.fit(screen.width, screen.height);
+                let _ = c.fit(screen.most().0, screen.most().1);
                 return Ok(c);
             }
             Err(e) => why = e,
@@ -334,8 +334,9 @@ fn shown(args: &[String]) -> Result<(), String> {
     let (screen, lead_ms, sounds) = (mirror.screen(), mirror.lead().as_millis() as u64, mirror.sounds().is_some());
     // Frames the receiver's size, made so by app_server as it draws them
     // (on the GPU), not shrunk here each frame (an older app_server: here).
-    match capture.fit(screen.width, screen.height) {
-        Ok(true) if trace => eprintln!("  frames fitted to {}×{} by app_server", screen.width, screen.height),
+    let (most_wide, most_high) = screen.most();
+    match capture.fit(most_wide, most_high) {
+        Ok(true) if trace => eprintln!("  frames fitted to {most_wide}×{most_high} by app_server"),
         Ok(_) => {}
         Err(e) => eprintln!("olo-airplay: frames made smaller here: {e}"),
     }
@@ -368,6 +369,7 @@ fn shown(args: &[String]) -> Result<(), String> {
             pid,
             receiver: name.clone(),
             speaks: found.speaks,
+            receiver_id: found.device_id.clone(),
             title: what.title.clone(),
             path: None,
             state: if paused { "paused" } else { "showing" }.into(),
@@ -494,8 +496,15 @@ fn shown(args: &[String]) -> Result<(), String> {
                 }
                 publish(paused);
                 say(if paused { "paused" } else { "showing" }, None);
-                // (The screen as it is now, at once.)
                 asked_at = None;
+                if !paused {
+                    // Begun again: the screen as it is now, at once. (The
+                    // next frame of the same capture comes only once
+                    // something changes, and one asked for before may be
+                    // of what the person paused to do.)
+                    lost = capture.anew().is_err();
+                    continue;
+                }
             }
             if paused {
                 wait(conn.as_raw_fd(), wake.read.as_raw_fd(), None);

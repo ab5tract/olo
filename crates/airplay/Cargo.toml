@@ -60,6 +60,9 @@ ctr = { version = "0.10", optional = true }
 opus-decoder = "0.1"
 openh264 = "0.9"
 tempfile = "3"
+# tests/desk: a display to capture a screen from.
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server", "staging"] }
 
 [[example]]
 name = "fake-receiver"

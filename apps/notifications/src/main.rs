@@ -3274,6 +3274,7 @@ mod tests {
                 pid: std::process::id(),
                 receiver: "Meeting Room".into(),
                 speaks: Default::default(),
+                receiver_id: String::new(),
                 title: if live { "Built-in Display" } else { "Holiday.mp4" }.into(),
                 path: None,
                 state: if live { "showing" } else { "playing" }.into(),

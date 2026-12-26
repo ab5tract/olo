@@ -19112,9 +19112,6 @@ No se pueden leer los paquetes
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 El pad hace clic a {}/{} (todos los contactos juntos); con una palma encima, Olo solo cuenta el clic si los dedos solos presionan así de fuerte.
 
-The pairing with {} couldn't be forgotten: {}.
-No se pudo olvidar el enlace con {}: {}.
-
 The password couldn’t be kept in the keyring ({}).
 No se pudo guardar la contraseña en el llavero ({}).
 
@@ -25138,6 +25135,9 @@ No se puede leer {}: permiso denegado.
 
 {} couldn't be added: {}.
 No se pudo añadir {}: {}.
+
+{} couldn't be forgotten: {}.
+No se pudo olvidar {}: {}.
 
 {} couldn't be found: {}
 No se encontró {}: {}

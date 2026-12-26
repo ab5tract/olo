@@ -19112,9 +19112,6 @@ Pakketten lezen is mislukt
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 Het touchpad klikt bij {}/{} voor alle contacten samen. Rust er een handpalm op, dan telt Olo een klik alleen als de vingers zelf hard genoeg drukken.
 
-The pairing with {} couldn't be forgotten: {}.
-Koppeling met {} vergeten mislukt: {}.
-
 The password couldn’t be kept in the keyring ({}).
 Wachtwoord in de sleutelbos bewaren is mislukt ({}).
 
@@ -25138,6 +25135,9 @@ maximaal {} cd/m², {} over het hele scherm
 
 {} couldn't be added: {}.
 {} kan niet worden toegevoegd: {}.
+
+{} couldn't be forgotten: {}.
+{} kan niet worden vergeten: {}.
 
 {} couldn't be found: {}
 {} niet gevonden: {}

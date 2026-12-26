@@ -69,7 +69,7 @@ use std::{
 };
 
 use olo_airplay::{
-    Kind, Pairing, Receiver, Speaks, cast, kept, our_name,
+    Kind, Pairing, Receiver, Speaks, cast, kept, legible, our_name,
     pairing::{Credentials, Error},
     play::{Now, Options, Play, State, Trace, What},
 };
@@ -119,7 +119,7 @@ fn main() -> ExitCode {
                 println!("No receiver is paired with.");
             }
             for k in all {
-                println!("{}  ({}{})", k.name, if k.speaks == Speaks::Cast { "Chromecast, " } else { "" }, k.device_id);
+                println!("{}  ({}{})", k.name, if k.speaks == Speaks::Cast { "Chromecast, " } else { "" }, legible(&k.device_id));
             }
             Ok(())
         }
@@ -144,16 +144,16 @@ fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 fn unpair(which: &str) -> Result<(), String> {
-    let named = kept::named(which);
+    let named = kept::among(kept::written().map_err(|e| format!("the pairings couldn't be read: {e}"))?, which);
     let one = match named.as_slice() {
         [] => return Err(format!("no pairing with {which}")),
         [one] => one,
         many => {
-            let ids: Vec<String> = many.iter().map(|k| airplay::key_of(k.speaks, &k.device_id, &k.name)).collect();
+            let ids: Vec<String> = many.iter().map(|k| legible(&airplay::key_of(k.speaks, &k.device_id, &k.name))).collect();
             return Err(format!("more than one receiver kept here is called {which}: say which by its id, {}", ids.join(" or ")));
         }
     };
-    kept::forget(one).map_err(|e| format!("the pairings couldn't be written: {e}"))?;
+    kept::forget(one.speaks, &one.device_id, &one.name).map_err(|e| format!("the pairings couldn't be written: {e}"))?;
     match one.speaks {
         Speaks::Cast => println!("Forgotten here."),
         Speaks::AirPlay => println!("Forgotten here. {} keeps its side until this computer is removed there.", one.name),
@@ -258,26 +258,32 @@ fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
             addrs = (host.trim_matches(['[', ']']), cast::PORT).to_socket_addrs().ok();
         }
         let addr = addrs.and_then(|mut a| a.next()).ok_or_else(|| format!("{at} isn't an address (HOST:PORT, or cast:HOST)"))?;
-        let id = kept::all().into_iter().find(|k| k.speaks == speaks && k.name.eq_ignore_ascii_case(name)).map(|k| k.device_id).unwrap_or_default();
+        let ids: Vec<String> = kept::named(name).into_iter().filter(|k| k.speaks == speaks).map(|k| k.device_id).collect();
+        // (Of two kept by one name, whose address this is isn't known.
+        // One added again takes the first one's place, not both.)
+        let id = if ids.len() == 1 || pairing { ids.into_iter().next().unwrap_or_default() } else { String::new() };
         return Ok(Found { at: addr, device_id: id, name: name.to_owned(), speaks, blind: false, features: 0, version: String::new(), older: false });
     }
     let (r, by) = answered(name)?;
     let kind = if r.speaks == Speaks::Cast { "a Chromecast" } else { "an AirPlay receiver" };
-    let same = if name.starts_with(airplay::CAST_NAME) { format!("{}{}", airplay::CAST_NAME, r.name) } else { r.name.clone() };
     // One that's kept here was named and didn't answer, and this is
     // another (a television's other half, a neighbour's): what's meant
-    // for the one doesn't go to the other. (To pair with it is to mean it.)
-    let named = match by {
-        By::Id => vec![],
-        By::Name => kept::named(&same),
-        By::Beginning => kept::begun(name),
+    // for the one doesn't go to the other. Nor to another that's kept,
+    // where a whole name was given: "Den" isn't "Den Upstairs". (To pair
+    // with it is to mean it.)
+    let whole = kept::named(name);
+    let (named, known) = match by {
+        By::Id => (vec![], true),
+        _ if !whole.is_empty() => (whole.clone(), kept::known(whole, r.speaks, &r.device_id, &r.name).is_some()),
+        By::Name => (vec![], true),
+        By::Beginning => (kept::begun(name), kept::of(r.speaks, &r.device_id, &r.name).is_some()),
     };
     if !pairing
-        && kept::of(r.speaks, &r.device_id, &r.name).is_none()
+        && !known
         && let Some(meant) = named.first()
     {
         let that = if meant.name == r.name { "of that name".to_owned() } else { format!("called {}", r.name) };
-        let id = if r.device_id.is_empty() { String::new() } else { format!(": its id, {}, names it", r.device_id) };
+        let id = if r.device_id.is_empty() { String::new() } else { format!(": its id, {}, names it", legible(&r.device_id)) };
         return Err(format!("{} didn't answer: is it on, and on this network? ({kind} {that} did{id})", meant.name));
     }
     let at = r.at().ok_or_else(|| format!("{} didn't say where it is", r.name))?;
@@ -328,7 +334,7 @@ fn answered(name: &str) -> Result<(Receiver, By), String> {
         ([], [one], _) | ([], [], [one]) => one.clone(),
         ([], [a, b], _) | ([], [], [a, b]) if a.speaks != b.speaks && a.name == b.name => {
             let (airplay, cast) = if a.speaks == Speaks::AirPlay { (a, b) } else { (b, a) };
-            return Err(format!("{} takes AirPlay and is a Chromecast too: say which by its id, {} or {}", a.name, airplay.device_id, cast.device_id));
+            return Err(format!("{} takes AirPlay and is a Chromecast too: say which by its id, {} or {}", a.name, legible(&airplay.device_id), legible(&cast.device_id)));
         }
         ([], [], []) => return Err(format!("{called} didn't answer: is it on, and on this network? (olo-airplay list says who is)")),
         _ => return Err(format!("more than one receiver is called {name}: say more of its name")),
@@ -450,7 +456,7 @@ fn tell(receiver: &str, title: &str, why: &str) {
 
 /// `--trace`: each step and what the receiver answered, on stderr.
 fn tracer() -> Trace {
-    Arc::new(|line| eprintln!("  {}", olo_airplay::legible(line)))
+    Arc::new(|line| eprintln!("  {}", legible(line)))
 }
 
 fn play(args: &[String]) -> Result<(), String> {
@@ -546,6 +552,7 @@ fn play_asked(args: &[String]) -> Result<(), String> {
             pid,
             receiver: name.clone(),
             speaks,
+            receiver_id: device_id.clone(),
             title: title.clone(),
             path: path.clone(),
             state: state.into(),
@@ -695,6 +702,7 @@ mod tests {
             pid: 1,
             receiver: "Front Room".into(),
             speaks: Speaks::AirPlay,
+            receiver_id: String::new(),
             title: "A film.mp4".into(),
             path: None,
             state: "paused".into(),

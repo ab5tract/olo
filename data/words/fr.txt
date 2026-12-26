@@ -19112,9 +19112,6 @@ Les paquets ne peuvent pas être lus
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 Le pavé clique à {}/{} (tous les contacts ensemble) ; avec une paume dessus, Olo ne compte le clic que si les doigts appuient aussi fort seuls.
 
-The pairing with {} couldn't be forgotten: {}.
-Le jumelage avec {} n’a pas pu être oublié : {}.
-
 The password couldn’t be kept in the keyring ({}).
 Le mot de passe n’a pas pu être gardé dans le trousseau ({}).
 
@@ -25138,6 +25135,9 @@ Impossible de lire {} : permission refusée.
 
 {} couldn't be added: {}.
 {} n’a pas pu être ajouté : {}.
+
+{} couldn't be forgotten: {}.
+{} n’a pas pu être oublié : {}.
 
 {} couldn't be found: {}
 {} est introuvable : {}

@@ -19024,9 +19024,6 @@ The packages can’t be read
 The pad clicks at {}/{} (all contacts together); with a palm on it, Olo counts the click only if the fingers press that hard alone.
 タッチパッドは接触点の合計圧力が{}/{}に達するとクリックします。手のひらを置いているときは、指だけでその圧力に達した場合に限りクリックします。
 
-The pairing with {} couldn't be forgotten: {}.
-{}とのペアリングを解除できませんでした：{}。
-
 The password couldn’t be kept in the keyring ({}).
 パスワードをキーリングに保存できませんでした（{}）。
 
@@ -24876,6 +24873,9 @@ other: {n} 作業中
 
 {} couldn't be added: {}.
 {}を追加できませんでした: {}。
+
+{} couldn't be forgotten: {}.
+{}の登録を解除できませんでした: {}。
 
 {} couldn't be found: {}
 {}が見つかりません：{}

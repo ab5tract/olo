@@ -7,7 +7,10 @@
 use std::{
     collections::VecDeque,
     net::SocketAddr,
-    sync::{Arc, Mutex, OnceLock, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -36,7 +39,7 @@ pub fn play(at: SocketAddr, what: &What, title: &str, options: &Options) -> Resu
         What::Address(a) if a.starts_with("http://") || a.starts_with("https://") => None,
         What::Address(a) => return Err(play::Error::Address(a.clone())),
     };
-    let film = Arc::new(Film { shared: Shared::new(options), app: OnceLock::new(), media: Mutex::default(), came: OnceLock::new() });
+    let film = Arc::new(Film { shared: Shared::new(options), app: OnceLock::new(), media: Mutex::default(), taken: AtomicBool::new(false), came: OnceLock::new() });
     let channel = {
         let film = film.clone();
         Channel::open(at, options.wait, options.trace.clone(), Box::new(move |said| film.heard(said)))?
@@ -122,6 +125,9 @@ struct Film {
     /// The app that plays it, once it runs.
     app: OnceLock<App>,
     media: Mutex<Media>,
+    /// Something else runs or plays there by now, whether this one was
+    /// over before that or not: the app isn't this play's to stop.
+    taken: AtomicBool,
     /// Whether it has come for the file, if it's served from here.
     came: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
 }
@@ -170,7 +176,10 @@ impl Film {
                     }
                 }
             }
-            "RECEIVER_STATUS" if !app.runs(&said["status"]) => left("the receiver went on to something else"),
+            "RECEIVER_STATUS" if !app.runs(&said["status"]) => {
+                self.taken.store(true, Relaxed);
+                left("the receiver went on to something else");
+            }
             "CLOSE" if from == app.name => left("it was stopped at the receiver"),
             _ => {}
         }
@@ -182,11 +191,14 @@ impl Film {
         let left = |why: &str| shared.over(State::Left, Some(why.into()));
         let Some(all) = said["status"].as_array() else { return };
         let its = |s: &Value| s["mediaSessionId"].as_i64();
+        // (They're numbered in turn: what's said of one before it is only
+        // late.)
+        let another = all.iter().any(|s| its(s) > Some(number));
+        self.taken.fetch_or(another, Relaxed);
         let Some(s) = all.iter().find(|s| its(s) == Some(number)) else {
-            // None of ours any more: one that came after it (they're
-            // numbered in turn, and what's said of one before it is only
-            // late), or, once it had begun, none at all.
-            if all.iter().any(|s| its(s) > Some(number)) {
+            // None of ours any more: one that came after it, or, once it
+            // had begun, none at all.
+            if another {
                 left("something else was played on the receiver");
             } else if all.is_empty() && shared.started.load(Relaxed) {
                 left("it was stopped at the receiver");
@@ -203,7 +215,10 @@ impl Film {
                     Some("FINISHED") => shared.over(State::Ended, None),
                     Some("ERROR") if self.came() == Some(false) => shared.over(State::Failed, Some(play::never_began(Some(false)).into())),
                     Some("ERROR") => shared.over(State::Failed, Some("the receiver couldn't play it (is it a film of a kind it plays?)".into())),
-                    Some("INTERRUPTED") => left("something else was played on the receiver"),
+                    Some("INTERRUPTED") => {
+                        self.taken.store(true, Relaxed);
+                        left("something else was played on the receiver");
+                    }
                     Some("CANCELLED") => left("it was stopped at the receiver"),
                     // (It's idle before it begins, too.)
                     _ if shared.started.load(Relaxed) => left("it was stopped at the receiver"),
@@ -255,9 +270,10 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // (Left for something else, the app may be playing that: another
-        // sender's film is in the same app, and isn't ours to stop.)
-        if self.ours && self.film.shared.state() != State::Left {
+        // (Left for something else, or over and something else begun
+        // since, the app may be playing that: another sender's film is in
+        // the same app, and isn't ours to stop.)
+        if self.ours && self.film.shared.state() != State::Left && !self.film.taken.load(Relaxed) {
             self.app.stop(&self.channel);
         }
         self.channel.close();
@@ -343,7 +359,7 @@ mod tests {
     /// last of it is kept.
     #[test]
     fn what_is_said_early_is_bounded() {
-        let film = Film { shared: Shared::new(&quick()), app: OnceLock::new(), media: Mutex::default(), came: OnceLock::new() };
+        let film = Film { shared: Shared::new(&quick()), app: OnceLock::new(), media: Mutex::default(), taken: AtomicBool::new(false), came: OnceLock::new() };
         let _ = film.app.set(App { session: "s".into(), name: "a".into(), joined: false });
         for n in 0..1000 {
             film.heard(Some(("a", &json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 1, "playerState": "PLAYING", "currentTime": n }] }))));
@@ -351,6 +367,21 @@ mod tests {
         assert_eq!(film.media.lock().unwrap().early.len(), EARLY);
         film.is(1);
         assert_eq!(film.shared.state(), State::Playing);
+    }
+
+    /// Another sender's film begins in the same app once this one is
+    /// over: it isn't stopped as this play ends.
+    #[test]
+    fn a_film_after_this_one_plays_on() {
+        let (dir, _) = film();
+        let after = vec![json!([{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "FINISHED" }]), json!([{ "mediaSessionId": 8, "playerState": "PLAYING" }])];
+        let tv = Arc::new(Mutex::new(Tv { ends: after, ..Tv::default() }));
+        let play = play(crate::cast::fake::serve(tv.clone()), &What::File(dir.path().join("Film.mp4")), "It", &quick()).unwrap();
+        assert_eq!(over(&play).state, State::Ended);
+        // (Answered after both were said: the other film has been heard of.)
+        play.pause(true).unwrap();
+        drop(play);
+        assert_eq!(asked(&tv), ["LAUNCH CC1AD845", "LOAD", "PAUSE 7", "CLOSE"]);
     }
 
     #[test]
@@ -382,7 +413,7 @@ mod tests {
             (json!([{ "mediaSessionId": 7, "playerState": "IDLE" }]), "it was stopped at the receiver"),
             (json!([{ "mediaSessionId": 8, "playerState": "PLAYING" }]), "something else was played on the receiver"),
         ] {
-            let (ended, asked) = try_on(Tv { ends: Some(status), ..Tv::default() }, quick());
+            let (ended, asked) = try_on(Tv { ends: vec![status], ..Tv::default() }, quick());
             assert_eq!(ended, Ok((State::Left, why.into())));
             assert_eq!(asked, ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
         }
@@ -390,7 +421,7 @@ mod tests {
         // film, or without ever coming for it.
         for (fetches, why) in [(true, "the receiver couldn't play it (is it a film of a kind it plays?)"), (false, play::never_began(Some(false)))] {
             let gone = json!([{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }]);
-            let (ended, _) = try_on(Tv { fetches, ends: Some(gone), ..Tv::default() }, quick());
+            let (ended, _) = try_on(Tv { fetches, ends: vec![gone], ..Tv::default() }, quick());
             assert_eq!(ended, Ok((State::Failed, why.into())));
         }
         // It takes the film, and never comes for it.

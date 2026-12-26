@@ -92,6 +92,7 @@ fn test_shared() -> Shared {
         pid: 1,
         receiver: front.name.clone(),
         speaks: front.speaks,
+        receiver_id: front.device_id.clone(),
         title: olo_kit::words::tr("The screen").into(),
         path: None,
         state: "showing".into(),
@@ -286,18 +287,31 @@ fn state_of(v: &mut PanelView) -> Option<&mut State> {
 #[derive(Clone)]
 struct Row {
     key: String,
+    /// Its id (empty: it has none).
+    id: String,
     name: String,
     speaks: Speaks,
     found: Option<Receiver>,
     /// Paired with (a Chromecast, added), as it's kept.
     kept: Option<Paired>,
+    /// Another row has its name and speaks the same.
+    twin: bool,
 }
 
 impl Row {
-    /// Whether this is where `p` plays (a television there both ways has
-    /// two rows of one name).
+    /// Whether this is where `p` plays: by its id, or by its name where
+    /// either says none and no other row it could be has that name.
     fn has(&self, p: &Playing) -> bool {
-        p.receiver == self.name && p.speaks == self.speaks
+        p.speaks == self.speaks && if self.id.is_empty() || p.receiver_id.is_empty() { p.receiver == self.name && !self.twin } else { p.receiver_id.eq_ignore_ascii_case(&self.id) }
+    }
+
+    /// What the list calls it: its name, and the end of its id where two
+    /// have it.
+    fn label(&self) -> String {
+        match ap::ending(&self.id).filter(|_| self.twin) {
+            Some(end) => format!("{} ({end})", self.name),
+            None => self.name.clone(),
+        }
     }
 
     /// The receiver, if it's one to pair with (a Chromecast, to add): it's
@@ -305,6 +319,26 @@ impl Row {
     fn to_pair(&self) -> Option<&Receiver> {
         self.found.as_ref().filter(|r| self.kept.is_none() && !r.older)
     }
+}
+
+/// Those that answered, then those paired with or added that didn't.
+fn rows(found: &[Receiver], paired: &[Paired]) -> Vec<Row> {
+    let mut rows: Vec<Row> = found
+        .iter()
+        .map(|r| {
+            let kept = paired.iter().find(|p| p.is(r.speaks, &r.device_id, &r.name)).cloned();
+            Row { key: key_of(r), id: r.device_id.clone(), name: r.name.clone(), speaks: r.speaks, kept, found: Some(r.clone()), twin: false }
+        })
+        .collect();
+    for p in paired {
+        if !rows.iter().any(|r| r.kept.as_ref() == Some(p)) {
+            rows.push(Row { key: p.key(), id: p.device_id.clone(), name: p.name.clone(), speaks: p.speaks, kept: Some(p.clone()), found: None, twin: false });
+        }
+    }
+    for i in 0..rows.len() {
+        rows[i].twin = rows.iter().enumerate().any(|(n, r)| n != i && r.name == rows[i].name && r.speaks == rows[i].speaks);
+    }
+    rows
 }
 
 pub fn ui(ui: &mut Ui, st: &mut State) {
@@ -321,20 +355,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
     };
     ui.add(StringView::new(olo_kit::tr!("This computer is “{}” to receivers.", olo_airplay::our_name())).dim(true));
 
-    // Those that answered, then those paired with or added that didn't.
-    let mut rows: Vec<Row> = found
-        .iter()
-        .flatten()
-        .map(|r| {
-            let kept = paired.iter().find(|p| p.is(r.speaks, &r.device_id, &r.name)).cloned();
-            Row { key: key_of(r), name: r.name.clone(), speaks: r.speaks, kept, found: Some(r.clone()) }
-        })
-        .collect();
-    for p in &paired {
-        if !rows.iter().any(|r| r.kept.as_ref() == Some(p)) {
-            rows.push(Row { key: p.key(), name: p.name.clone(), speaks: p.speaks, kept: Some(p.clone()), found: None });
-        }
-    }
+    let rows = rows(found.as_deref().unwrap_or_default(), &paired);
     if rows.is_empty() {
         let said = if found.is_none() || searching { "Looking for receivers…" } else { "No AirPlay receivers or Chromecasts answered on this network." };
         ui.add(div().flex_1().min_h(px(120.0)).flex().child(EmptyState::new(said).icon("airplay")));
@@ -385,7 +406,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         let list = ColumnListView::new(ui.cx, "airplay-receivers", &st.list, columns, rows.len(), move |_: &PanelView, cell, g| {
             let r = &cells[cell.row];
             match cell.column {
-                0 => cell.text(g, r.name.clone()),
+                0 => cell.text(g, r.label()),
                 1 => cell.text(g, r.found.as_ref().map_or(if r.speaks == Speaks::Cast { "Chromecast" } else { "" }, kind_said).to_owned()),
                 _ => {
                     let on: Vec<&Playing> = plays2.iter().filter(|p| r.has(p)).collect();
@@ -501,10 +522,8 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                 row = row.child(Button::new("Forget").enabled(!busy).on_click(move |_, _| {
                     let (kept, name) = (kept.clone(), name.clone());
                     act(link, key.clone(), "Forgetting…", move || {
-                        // (This one and no other: a television may be kept
-                        // both ways under one name.)
-                        let one = kept::all().into_iter().find(|k| (k.speaks, &k.device_id, &k.name) == (kept.speaks, &kept.device_id, &kept.name));
-                        one.map_or(Ok(false), |one| kept::forget(&one)).map_err(|e| olo_kit::tr!("The pairing with {} couldn't be forgotten: {}.", name, e))?;
+                        // (One that isn't kept any more is forgotten too.)
+                        kept::forget(kept.speaks, &kept.device_id, &kept.name).map_err(|e| olo_kit::tr!("{} couldn't be forgotten: {}.", name, e))?;
                         Ok(Some(match speaks {
                             Speaks::Cast => olo_kit::tr!("Forgot {}: add it again to use it.", name),
                             Speaks::AirPlay => olo_kit::tr!("Forgot {}: pair with it again to use it.", name),
@@ -537,10 +556,31 @@ mod tests {
     #[test]
     fn who_can_be_paired_with() {
         let tv = Receiver::of_a_test("Front Room", std::net::SocketAddr::from(([127, 0, 0, 1], 7000)));
-        let row = |found: Option<Receiver>, paired: bool| Row { key: "a".into(), name: "Front Room".into(), speaks: Speaks::AirPlay, found, kept: paired.then(Paired::default) };
-        assert!(row(Some(tv.clone()), false).to_pair().is_some());
-        assert!(row(Some(tv.clone()), true).to_pair().is_none());
-        assert!(row(None, false).to_pair().is_none());
-        assert!(row(Some(Receiver { older: true, ..tv }), false).to_pair().is_none());
+        let paired = Paired { device_id: tv.device_id.clone(), name: tv.name.clone(), speaks: tv.speaks };
+        let offered = |found: &[Receiver], paired: &[Paired]| rows(found, paired)[0].to_pair().is_some();
+        assert!(offered(std::slice::from_ref(&tv), &[]));
+        assert!(!offered(std::slice::from_ref(&tv), std::slice::from_ref(&paired)));
+        assert!(!offered(&[], &[paired]));
+        assert!(!offered(&[Receiver { older: true, ..tv }], &[]));
+    }
+
+    /// Two Chromecasts of one name: each has a name of its own in the
+    /// list, and what plays on one is said of that one, and stopped
+    /// there, not on the other. What doesn't say which it's on is said
+    /// of neither, but of one that's alone.
+    #[test]
+    fn what_plays_is_on_one_of_two_with_one_name() {
+        let cast = |id: &str, name: &str| Paired { device_id: id.into(), name: name.into(), speaks: Speaks::Cast };
+        let (one, other, den) = (cast("c4d1e07a9b3f3f2a", "Living Room"), cast("5e0c7b1281c0", "Living Room"), cast("0123abcd", "Den"));
+        let there = Receiver { device_id: one.device_id.clone(), ..Receiver::of_a_test_cast("Living Room", std::net::SocketAddr::from(([127, 0, 0, 1], 8009))) };
+        let rows = rows(&[there], &[den, other, one]);
+        assert_eq!(rows.iter().map(Row::label).collect::<Vec<_>>(), ["Living Room (3F2A)", "Den", "Living Room (81C0)"]);
+        let on = |receiver: &str, id: &str| {
+            let play = Playing { receiver: receiver.into(), receiver_id: id.into(), speaks: Speaks::Cast, ..test_shared().plays.remove(0) };
+            rows.iter().map(|r| r.has(&play)).collect::<Vec<_>>()
+        };
+        assert_eq!(on("Living Room", "5E0C7B1281C0"), [false, false, true]);
+        assert_eq!(on("Living Room", ""), [false; 3]);
+        assert_eq!(on("Den", ""), [false, true, false]);
     }
 }
