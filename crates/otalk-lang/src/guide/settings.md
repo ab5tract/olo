@@ -1,5 +1,23 @@
 # Rules, settings and private data
 
+Start `spec.md` with the app name and its purpose. Use the section
+headings `## What you see`, `## How it works`, `## How it plays`,
+`## Controls` and `## Sound` in that order. You can skip sections.
+
+Within a section, introduce a group with `###` and a name of up to
+40 characters. Use plain words. Subsequent bullets belong to that
+group until another group or section begins. For example, put
+`### Printing` under `## How it works`.
+
+```markdown
+# Hours
+Log time in fixed increments.
+
+## How it works
+### Adding time
+- Add [15](step) minutes with each click. {hours.step}
+```
+
 Each bullet in `spec.md` ends with a stable ID, such as `{hours.week.totals}`.
 Keep the ID when translating or rewriting the text. Attach a declaration with
 `for line hours.week.totals` or use `for lines a, b` to attach several.

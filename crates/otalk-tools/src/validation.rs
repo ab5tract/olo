@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
 use otalk_check::{Inputs, Options, Report, Runner};
-use otalk_lang::{Interface, Program};
+use otalk_lang::{Interface, Program, SourceIndex};
 use otalk_package::{Draft, Effective, LiveInputs, Proof, Receipt, Registry};
 use sha2::{Digest, Sha256};
 
@@ -112,6 +112,15 @@ pub fn prepare_preview(registry: &Registry, draft: &Draft, fixture: &mut otalk_c
     Ok((program, imports.programs))
 }
 
+/// A package trial can install this source into a new profile. Require
+/// the same spec as a regular installation before running any checks.
+pub fn prepare_trial(registry: &Registry, draft: &Draft, fixture: &mut otalk_check::Fixture) -> Result<(Arc<Program>, Vec<Arc<Program>>)> {
+    let effective = draft.effective()?;
+    let (program, imports) = compile_for_checks(registry, draft, &effective)?;
+    fixture.settings.extend(effective.settings);
+    Ok((program, imports.programs))
+}
+
 pub(crate) fn options(effective: &Effective, imports: &Imports, observed: Option<&LiveInputs>) -> Result<Options> {
     // Saved checks start with empty, synthetic records. Ordinary live edits
     // do not change their inputs. Grants and schema changes do.
@@ -127,10 +136,26 @@ pub(crate) fn options(effective: &Effective, imports: &Imports, observed: Option
     })
 }
 
-fn verified(registry: &Registry, draft: &Draft, effective: &Effective, observed: Option<&LiveInputs>, timing: Option<&mut Elapsed>) -> Result<Validation> {
-    let began = timing.as_ref().map(|_| Instant::now());
+// The runner can reuse a proof when only spec.md changed. Check the
+// composed rules first, using the same diagnostics as the editor.
+pub(crate) fn require_spec(index: &SourceIndex, spec: &str) -> Result<()> {
+    if let Some(error) = index.validate(spec).iter().find(|d| d.severity == "error") {
+        bail!("Check spec.md. {}", error.message);
+    }
+    Ok(())
+}
+
+fn compile_for_checks(registry: &Registry, draft: &Draft, effective: &Effective) -> Result<(Arc<Program>, Imports)> {
     let imports = Imports::resolve(registry, draft)?;
     let program = Arc::new(effective.compile(&imports.interfaces)?);
+    let locations = crate::inspect::map(&draft.base.manifest.id, &draft.id, &program.source, program.ends, effective);
+    require_spec(&SourceIndex::new(&program, &locations), &effective.spec)?;
+    Ok((program, imports))
+}
+
+fn verified(registry: &Registry, draft: &Draft, effective: &Effective, observed: Option<&LiveInputs>, timing: Option<&mut Elapsed>) -> Result<Validation> {
+    let began = timing.as_ref().map(|_| Instant::now());
+    let (program, imports) = compile_for_checks(registry, draft, effective)?;
     let compiled = began.map(|_| Instant::now());
     let mut opts = options(effective, &imports, observed)?;
     opts.rerun = draft.expected.is_none();

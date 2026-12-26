@@ -36,6 +36,29 @@ Use the returned `result.id` for `$app`. Each copy gets its own ID.
 {"version":1,"id":"source","op":"definition","app":"$app","definition":"increment"}
 ```
 
+## Write the rules
+
+Start `spec.md` with `# App name` and a sentence about the app's purpose.
+Choose the sections you need and keep them in this order.
+
+1. `## What you see`
+2. `## How it works`
+3. `## How it plays`
+4. `## Controls`
+5. `## Sound`
+
+For a topic of your own, put a group such as `### Printing` under a
+section such as `## How it works`. Each bullet ends with a unique ID.
+Keep that ID when rewording the rule. Use the same ID in `for line`
+and `check`. Run `otalk guide settings` for an example with an editable
+value.
+
+If an older app uses `## Printing`, you can still open it. Use `read`
+to get `spec.md` and replace that heading with `## How it works`
+followed by `### Printing` on the next line. If you already have that
+section, move the group and its bullets there. Include the correction
+in the same `batch` as your other changes.
+
 ## Add a layer
 
 Keep the most recent active `revision` as `$base`. Every write to an

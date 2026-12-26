@@ -360,6 +360,8 @@ impl Client {
                             Ok(json!({"recorded":rule}))
                         }
                         Operation::Check { rules } => {
+                            code = "rejected";
+                            validation::require_spec(&view.index, &view.effective.spec)?;
                             let mut opts = validation::options(&view.effective, &view.imports, self.registry.observe(app)?.as_ref())?;
                             opts.rules = rules.clone();
                             opts.rerun = true;
