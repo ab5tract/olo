@@ -210,6 +210,8 @@ pub struct SourceIndex {
     pub settings: BTreeMap<String, SettingInfo>,
     pub requests: Vec<Request>,
     #[serde(skip)]
+    lookup: crate::symbols::Lookup,
+    #[serde(skip)]
     schema: u64,
     #[serde(skip)]
     uncertain: bool,
@@ -474,16 +476,32 @@ impl SourceIndex {
             })
             .collect();
         let schema = fingerprint(definitions.iter().filter(|d| matches!(&*d.kind, "record" | "kind" | "lens" | "enum" | "extend" | "import")).map(|d| format!("{}:{}", d.id, d.fingerprint)));
-        Self { package: map.package.clone(), revision: map.revision.clone(), definitions, rules, checks, requests, settings, schema, uncertain }
+        Self { lookup: crate::symbols::Lookup::new(program, map), package: map.package.clone(), revision: map.revision.clone(), definitions, rules, checks, requests, settings, schema, uncertain }
     }
 
     pub fn definition(&self, id: &str) -> Option<&Definition> {
-        self.definitions.iter().find(|d| d.id == id).or_else(|| self.definitions.iter().find(|d| d.name == id))
+        self.definitions.iter().find(|d| d.id == id).or_else(|| self.definitions.iter().find(|d| d.name == id)).or_else(|| self.lookup.local(id))
     }
 
     pub fn definition_at(&self, file: &str, byte: usize) -> Option<&Definition> {
+        if let Some(local) = self.lookup.local_at(file, byte) {
+            return Some(local);
+        }
         let contains = |at: &Location| at.file == file && (at.start.byte..at.end.byte).contains(&byte);
         self.definitions.iter().find(|d| d.references.iter().any(contains)).or_else(|| self.definitions.iter().filter(|d| contains(&d.at)).min_by_key(|d| d.at.end.byte - d.at.start.byte))
+    }
+
+    /// The narrowest expression under a file-local UTF-8 byte offset.
+    pub fn type_at(&self, file: &str, byte: usize) -> Option<&str> {
+        self.lookup.type_at(file, byte).or_else(|| self.definition_at(file, byte).map(|d| d.ty.as_str()))
+    }
+
+    pub fn complete_at(&self, file: &str, byte: usize, prefix: &str) -> Vec<String> {
+        let mut names = self.complete(prefix);
+        names.extend(self.lookup.names(file, byte, prefix));
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn complete(&self, prefix: &str) -> Vec<String> {

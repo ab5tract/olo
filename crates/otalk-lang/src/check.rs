@@ -171,6 +171,7 @@ pub struct Checked {
     pub funcs: Vec<Func>,
     pub uses: Vec<Uses>,
     pub declarations: Vec<crate::index::Declaration>,
+    pub(crate) symbols: crate::symbols::Symbols,
     /// Spec line IDs implemented by each compiled function.
     pub lines: Vec<Vec<Arc<str>>>,
     pub ons: Vec<On>,
@@ -212,6 +213,8 @@ struct Sig {
 
 #[derive(Clone)]
 struct Var {
+    /// Captures keep their original source binding when copying a slot.
+    symbol: Option<usize>,
     /// Explicit function parameters belong to the call boundary.
     declared: Option<Span>,
     name: Arc<str>,
@@ -259,6 +262,10 @@ struct Checker<'a> {
     /// The defaults being expanded, identified by their declaration spans.
     defaults: Vec<Span>,
     expanded: usize,
+    /// Standard library defaults have no location in an app file.
+    synthetic: bool,
+    /// An event guard and its body can bind the same source parameter.
+    bindings: HashMap<Span, usize>,
     /// Check helper function IDs that contain at least one `expect`.
     expects: HashSet<u32>,
     /// Check helper function IDs that inspect screen or app state.
@@ -322,6 +329,8 @@ pub(crate) fn check_file(inputs: Inputs<'_>, source: &str, file: &File, problems
         sigs: Vec::new(),
         defaults: Vec::new(),
         expanded: 0,
+        synthetic: false,
+        bindings: HashMap::new(),
         expects: HashSet::new(),
         looks: HashSet::new(),
         checks_from: if inputs.checks.is_empty() { usize::MAX } else { inputs.app.len() },
@@ -727,7 +736,9 @@ impl<'a> Checker<'a> {
         for (n, ((r, f, e), id)) in todo.into_iter().zip(ids).enumerate() {
             let before = self.out.funcs.len();
             let ty = self.out.types.records[r as usize].fields[f as usize].ty.clone();
+            self.synthetic = n < lib.defaults.len();
             self.whole_in(id, Sort::Fn, e, Some(&ty), &[]);
+            self.synthetic = false;
             if n < lib.defaults.len() {
                 // A library default does not occupy space in the app's source.
                 for i in std::iter::once(id as usize).chain(before..self.out.funcs.len()) {
@@ -786,18 +797,67 @@ impl<'a> Checker<'a> {
     }
 
     fn local(&mut self, name: &ast::Name, ty: Type, var: bool) -> u16 {
-        self.local_named(name.text.clone(), ty, var, Some(name.at))
+        self.local_after(name, ty, var, name.at.end)
     }
 
-    fn local_named(&mut self, name: Arc<str>, ty: Type, var: bool, at: Option<Span>) -> u16 {
+    fn local_after(&mut self, name: &ast::Name, ty: Type, var: bool, start: u32) -> u16 {
+        self.local_named(name.text.clone(), ty, var, Some((name.at, start)))
+    }
+
+    fn symbol(&mut self, name: &Arc<str>, ty: &Type, kind: &'static str, at: Span, start: u32) -> Option<usize> {
+        if self.synthetic || name.is_empty() || &**name == "_" || name.as_ref() != self.src(at) {
+            return None;
+        }
+        if let Some(id) = self.bindings.get(&at) {
+            return Some(*id);
+        }
+        let symbols = &mut self.out.symbols.locals;
+        let id = symbols.len();
+        self.bindings.insert(at, id);
+        symbols.push(crate::symbols::Local { at, scope: Span { start, end: start }, name: name.clone(), ty: ty.clone(), kind, uses: Vec::new() });
+        Some(id)
+    }
+
+    fn reference(&mut self, v: &Var, at: Span) {
+        if !self.synthetic
+            && let Some(i) = v.symbol
+        {
+            self.out.symbols.locals[i].uses.push(at);
+        }
+        if let Some(declared) = v.declared {
+            self.cx().uses.locals.push((at, declared));
+        }
+    }
+
+    fn end_scope(&mut self, end: u32) {
+        for v in self.cx().scopes.pop().expect("open scope") {
+            if !v.copy
+                && let Some(i) = v.symbol
+            {
+                let scope = &mut self.out.symbols.locals[i].scope;
+                scope.end = scope.end.max(end);
+            }
+        }
+    }
+
+    fn local_named(&mut self, name: Arc<str>, ty: Type, var: bool, site: Option<(Span, u32)>) -> u16 {
         let slot = self.cx().locals.len() as u16;
         if slot == u16::MAX {
-            self.say(at.unwrap_or_default(), "This function has too many names in it. Split it up.");
+            self.say(site.map(|(at, _)| at).unwrap_or_default(), "This function has too many names in it. Split it up.");
             return 0;
         }
         self.cx().locals.push(Local { name: name.clone(), ty: ty.clone() });
-        let declared = if self.cx().scopes.len() == 1 { None } else { at };
-        let v = Var { declared, name, slot, ty, var, copy: false, own: None };
+        let param = self.cx().scopes.len() == 1;
+        let declared = if param { None } else { site.map(|(at, _)| at) };
+        let kind = if param {
+            "parameter"
+        } else if var {
+            "var"
+        } else {
+            "let"
+        };
+        let symbol = site.and_then(|(at, start)| self.symbol(&name, &ty, kind, at, start));
+        let v = Var { symbol, declared, name, slot, ty, var, copy: false, own: None };
         self.cx().scopes.last_mut().expect("a scope").push(v);
         slot
     }
@@ -832,6 +892,7 @@ impl<'a> Checker<'a> {
     }
 
     fn close(&mut self, id: u32, params: usize, body: E, back: Option<u16>, at: Span) -> Vec<(u16, u16)> {
+        self.end_scope(at.end);
         let cx = self.cx.pop().expect("inside a function");
         if cx.uses.looks {
             self.looks.insert(id);
@@ -1530,21 +1591,30 @@ impl<'a> Checker<'a> {
         if o.params.len() > params.len() {
             self.say(o.params[params.len()].at, format!("`on {}` receives only {} argument.", info.name, params.len()));
         }
-        // Bind the same event payload parameters for `when` guards as for the handler body.
-        let given: Vec<(&str, Type)> = params.iter().enumerate().map(|(i, t)| (o.params.get(i).map_or("", |n| &**n), t.clone())).collect();
-        let when = o.when.as_ref().map(|e| self.whole("when", Sort::Fn, e, Some(&Type::Bool), &given));
+        let bind = |c: &mut Self| {
+            for (i, t) in params.iter().enumerate() {
+                match o.params.get(i) {
+                    Some(n) => c.local(n, t.clone(), false),
+                    None => c.local_named("".into(), t.clone(), false, None),
+                };
+            }
+        };
+        let when = o.when.as_ref().map(|e| {
+            let id = self.reserve("when", Sort::Fn);
+            self.open(Sort::Fn, Type::Bool);
+            bind(self);
+            let guard = self.expr(e, Want::Is(&Type::Bool));
+            let guard = self.coerce(guard, &Type::Bool);
+            self.close(id, params.len(), guard, None, e.at);
+            id
+        });
         let id = self.reserve(&format!("on {}", info.name), Sort::Action);
         self.open(Sort::Action, Type::Nothing);
         // Subscribing to change events counts as read access on the event's kind.
         if let Some((access, at)) = reads {
             self.need(access, at, false);
         }
-        for (i, t) in params.iter().enumerate() {
-            match o.params.get(i) {
-                Some(n) => self.local(n, t.clone(), false),
-                None => self.local_named("".into(), t.clone(), false, None),
-            };
-        }
+        bind(self);
         let body = self.block(&o.body, Want::Ignore);
         self.close(id, params.len(), body, None, o.at);
         self.out.lines[id as usize] = names(&o.lines);

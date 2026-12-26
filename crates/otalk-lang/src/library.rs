@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::ast::{Expr, Sort, TypeExpr, TypeKind};
+use crate::bindings::{CheckOperation, Control};
 use crate::parse::{parse, parse_params, parse_type};
 use crate::types::{Enum, Field, Record, Type, Types};
 
@@ -19,6 +20,7 @@ pub struct Param {
 }
 
 pub struct Entry {
+    pub check: Option<CheckOperation>,
     /// Runtime dispatch key (such as `"List.map"` or `"check screen.has"`).
     pub key: String,
     /// Earliest host API that accepts this signature.
@@ -66,6 +68,8 @@ pub enum Children {
 }
 
 pub struct Element {
+    pub control: Control,
+    required: Vec<&'static str>,
     pub name: Arc<str>,
     /// Element-specific arguments first (in positional order), followed by common layout arguments.
     pub args: Vec<ElementArg>,
@@ -76,21 +80,10 @@ pub struct Element {
 }
 
 impl Element {
-    pub fn required(&self) -> &'static [&'static str] {
-        match &*self.name {
-            "Text" | "Span" => &["content"],
-            "Icon" => &["icon"],
-            "Title" => &["text"],
-            "Check" | "Switch" => &["on"],
-            "Choices" => &["options", "chosen", "change"],
-            "Field" | "Editor" => &["text"],
-            "Slider" => &["value"],
-            "Rows" => &["count", "height", "row"],
-            "Table" => &["rows", "columns", "cell"],
-            "Bar" => &["share"],
-            _ => &[],
-        }
+    pub fn required(&self) -> &[&'static str] {
+        &self.required
     }
+
     pub fn arg(&self, name: &str) -> Option<usize> {
         self.args.iter().position(|a| &*a.name == name)
     }
@@ -104,60 +97,8 @@ pub struct EventInfo {
     pub doc: &'static str,
 }
 
-/// A shared-kind query has the same parameters for every provider.
-/// Replace `Kind` with the declared kind name in the author guide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Query {
-    All,
-    Where,
-    Find,
-    Count,
-    Get,
-    Whole,
-    Between,
-}
-
-pub struct ProviderMethod {
-    pub name: &'static str,
-    pub query: Query,
-    pub doc: &'static str,
-}
-
-impl ProviderMethod {
-    pub fn available(&self, timed: bool) -> bool {
-        timed || !matches!(self.query, Query::Between | Query::Whole)
-    }
-    /// Each argument has a name, concrete type and optional flag.
-    pub fn arguments(&self, kind: u16) -> Vec<(&'static str, Type, bool)> {
-        let test = Type::Fn([Type::Record(kind)].into(), Arc::new(Type::Bool));
-        match self.query {
-            Query::All => vec![],
-            Query::Where | Query::Find => vec![("test", test, false)],
-            Query::Count => vec![("test", test, true)],
-            Query::Get | Query::Whole => vec![("id", Type::Id(kind), false)],
-            Query::Between => vec![("from", Type::Time, false), ("to", Type::Time, false), ("where", test, true)],
-        }
-    }
-    pub fn result(&self, kind: u16) -> Type {
-        match self.query {
-            Query::All | Query::Where | Query::Between => Type::list(Type::Record(kind)),
-            Query::Find | Query::Get | Query::Whole => Type::option(Type::Record(kind)),
-            Query::Count => Type::Int,
-        }
-    }
-}
-
-const QUERIES: &[ProviderMethod] = &[
-    ProviderMethod { name: "all", query: Query::All, doc: "Read all visible records." },
-    ProviderMethod { name: "where", query: Query::Where, doc: "Keep records that satisfy the predicate." },
-    ProviderMethod { name: "filter", query: Query::Where, doc: "Alias of `where`." },
-    ProviderMethod { name: "find", query: Query::Find, doc: "Read the first match, or `none`." },
-    ProviderMethod { name: "first", query: Query::Find, doc: "Alias of `find`." },
-    ProviderMethod { name: "count", query: Query::Count, doc: "Count visible records, optionally filtered." },
-    ProviderMethod { name: "get", query: Query::Get, doc: "Read a record by ID, or return `none`." },
-    ProviderMethod { name: "whole", query: Query::Whole, doc: "Read the original series for an occurrence. Requires a start time." },
-    ProviderMethod { name: "between", query: Query::Between, doc: "Read records overlapping the interval. Requires a start time." },
-];
+use crate::bindings::QUERIES;
+pub use crate::bindings::{ProviderMethod, Query};
 
 pub struct Library {
     pub queries: &'static [ProviderMethod],
@@ -484,26 +425,17 @@ fn build() -> Library {
             key = format!("{key} {}", params.first().map_or("", |p| &p.name));
         }
         assert!(!lib.entries.iter().any(|e| e.key == key), "{key} is in the library twice");
-        lib.entries.push(Entry {
-            permission: match key.as_str() {
-                "notify" => Some("notices"),
-                "copy" | "clipboard.put" => Some("clipboard"),
-                _ => None,
-            },
-            since: 1,
-            key,
-            sort,
-            changes,
-            on: receiver,
-            module,
-            name,
-            property,
-            params,
-            result,
-            topic: lib.topics.len() - 1,
-            signature,
-            doc,
-        });
+        let (permission, doc) = match doc.strip_prefix("needs ") {
+            Some(s) => {
+                let (grant, text) = split_doc(s);
+                assert!(crate::access::PLAIN.iter().any(|(name, _)| *name == grant), "Invalid permission {grant}");
+                (Some(grant), text)
+            }
+            None => (None, doc),
+        };
+        let check = CheckOperation::from_index(id as u16);
+        assert_eq!(check.map(CheckOperation::name), key.strip_prefix("check "));
+        lib.entries.push(Entry { check, permission, since: 1, key, sort, changes, on: receiver, module, name, property, params, result, topic: lib.topics.len() - 1, signature, doc });
     }
     let mut part = "";
     for line in ELEMENTS.lines().filter(|l| !l.is_empty()) {
@@ -548,7 +480,16 @@ fn build() -> Library {
         for (n, t, d) in &lib.every {
             put(n, t, d, false);
         }
-        lib.elements.push(Element { name: name.into(), args: list, own, children, signature, doc });
+        let (required, doc) = match doc.strip_prefix("requires ") {
+            Some(s) => {
+                let (names, text) = split_doc(s);
+                (names.split_whitespace().collect(), text)
+            }
+            None => (Vec::new(), doc),
+        };
+        let control = Control::from_index(lib.elements.len() as u16).expect("generated control");
+        assert_eq!(control.name(), name);
+        lib.elements.push(Element { control, required, name: name.into(), args: list, own, children, signature, doc });
     }
     for (name, params, doc) in EVENTS {
         let reads_kind = *params == "Thing";

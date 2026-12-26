@@ -46,6 +46,7 @@ pub struct Program {
     pub uses: Vec<crate::check::Uses>,
     /// Package-local IDs for declarations. Closures refer to their owner.
     pub declarations: Vec<crate::index::Declaration>,
+    pub(crate) symbols: crate::symbols::Symbols,
     /// Spec line IDs implemented by each function.
     pub lines: Vec<Vec<Arc<str>>>,
     /// Combined app and check source retained for error reporting and source locations.
@@ -178,6 +179,7 @@ pub(crate) fn assemble(c: Checked, source: String, ends: usize, facts: Facts, fu
         facts,
         uses: c.uses,
         declarations: c.declarations,
+        symbols: c.symbols,
         lines: c.lines,
         source: source.into(),
     }

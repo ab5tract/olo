@@ -52,4 +52,3 @@ lens Walk from Event {
 
 Replace `Kind` with the shared kind name. Omit an optional predicate to
 include every record visible under the current grant.
-

@@ -82,10 +82,10 @@ pub fn operations(prefix: &str) -> Vec<Operation> {
                 name,
                 arguments,
                 result,
-                allowed_in: crate::library::contexts(crate::ast::Sort::Fn).iter().map(|s| s.word()).collect(),
-                context: "fn",
-                since: 1,
-                permission: Some("Kind read"),
+                allowed_in: crate::library::contexts(method.sort).iter().map(|s| s.word()).collect(),
+                context: method.sort.word(),
+                since: method.since,
+                permission: Some(method.permission),
                 topic: "data",
                 description: method.doc,
             });
@@ -156,6 +156,7 @@ pub fn topic(name: &str) -> Option<String> {
             let _ = writeln!(out, "\n```otalk\n{}\n```", PRELUDE.trim());
         }
         if matches!(name, "views" | "checks" | "data") {
+            out.push('\n');
             for op in operations("").into_iter().filter(|op| op.topic == name) {
                 write_op(&mut out, &op);
             }

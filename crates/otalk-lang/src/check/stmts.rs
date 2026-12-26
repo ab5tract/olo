@@ -45,7 +45,7 @@ impl Checker<'_> {
                 None => continue,
             }
         }
-        self.cx().scopes.pop();
+        self.end_scope(b.at.end);
         let ty = match &last {
             Some(e) => e.ty.clone(),
             None if never => Type::Never,
@@ -107,7 +107,7 @@ impl Checker<'_> {
                     _ => {}
                 }
                 let ty = if matches!(ty, Type::Nothing | Type::View | Type::Missing) { Type::Unknown } else { ty };
-                let slot = self.local(name, ty, *var);
+                let slot = self.local_after(name, ty, *var, value.at.end);
                 Some(S::Let(slot, e))
             }
             StmtKind::State { name, ty, value } => {
@@ -136,7 +136,8 @@ impl Checker<'_> {
                     own: true,
                 });
                 let slot = self.local_named("".into(), Type::Int, false, None);
-                let v = Var { declared: Some(name.at), name: name.text.clone(), slot, ty, var: true, copy: false, own: Some(own) };
+                let symbol = self.symbol(&name.text, &ty, "state", name.at, value.at.end);
+                let v = Var { symbol, declared: Some(name.at), name: name.text.clone(), slot, ty, var: true, copy: false, own: Some(own) };
                 self.cx().scopes.last_mut().expect("a scope").push(v);
                 Some(S::Let(slot, E { ty: Type::Int, at, k: K::Begin(own, Box::new(e)) }))
             }
@@ -147,7 +148,7 @@ impl Checker<'_> {
                 if o.ty != Type::Never && !self.sort_shows() {
                     self.problem(Problem::new(other.at, "The `else` block must leave the function or loop.").help("End it with `return`, `break` or `continue`."));
                 }
-                let slot = self.local(name, inner.clone(), false);
+                let slot = self.local_after(name, inner.clone(), false, other.at.end);
                 let k = K::Binary(crate::ast::BinOp::Else, Box::new(v), Box::new(E { ty: Type::Never, ..o }));
                 Some(S::Let(slot, E { ty: inner, at, k }))
             }
@@ -234,12 +235,12 @@ impl Checker<'_> {
                     None
                 };
                 self.cx().scopes.push(Vec::new());
-                let index = (names.len() == 2).then(|| self.local(&names[0], key, false));
-                let item = self.local(names.last().expect("a name"), item, *var);
+                let index = (names.len() == 2).then(|| self.local_after(&names[0], key, false, body.at.start));
+                let item = self.local_after(names.last().expect("a name"), item, *var, body.at.start);
                 self.cx().loops += 1;
                 let body = self.stmts(body);
                 self.cx().loops -= 1;
-                self.cx().scopes.pop();
+                self.end_scope(at.end);
                 Some(S::For { item, index, over: list, back, body })
             }
             StmtKind::While(test, body) => {
@@ -248,7 +249,7 @@ impl Checker<'_> {
                 self.cx().loops += 1;
                 let body = self.stmts(body);
                 self.cx().loops -= 1;
-                self.cx().scopes.pop();
+                self.end_scope(at.end);
                 Some(S::While(t, body))
             }
             StmtKind::Return(e) => {

@@ -6,7 +6,7 @@ use super::exprs::{a, bare, capital_a, fits};
 use super::{Checker, Want, translate};
 use crate::access::Access;
 use crate::ast::{Arg, BinOp, Block, Expr, ExprKind, Name, Sort};
-use crate::hir::{Data, DataWhat, E, K};
+use crate::hir::{Data, E, K};
 use crate::problem::{Problem, Span, closest};
 use crate::types::Type;
 
@@ -660,7 +660,9 @@ impl Checker<'_> {
                 None => {
                     // Library defaults originate in the signature table. Attribute each
                     // generated instruction to the caller that omitted the argument.
+                    let outer = std::mem::replace(&mut self.synthetic, true);
                     let mut value = self.usual(p.default.as_ref().expect("checked"), &ty);
+                    self.synthetic = outer;
                     value.spans(&mut |v| *v = at);
                     value
                 }
@@ -1046,11 +1048,10 @@ impl Checker<'_> {
 
     fn data(&mut self, r: u16, n: &Name, args: &[Arg], at: Span) -> E {
         let kind = self.out.types.records[r as usize].clone();
-        use crate::library::Query;
+        use crate::bindings::ProviderMethod;
         let time = kind.field("start").is_some_and(|f| kind.fields[f as usize].ty == Type::Time);
-        let mut methods = self.lib.queries.iter().filter(|m| m.available(time));
-        let Some(method) = methods.clone().find(|m| m.name == &**n) else {
-            let all = methods.by_ref().map(|m| m.name).collect::<Vec<_>>();
+        let Some(method) = ProviderMethod::lookup(n).filter(|m| m.available(time)) else {
+            let all = self.lib.queries.iter().filter(|m| m.available(time)).map(|m| m.name).collect::<Vec<_>>();
             let mut p = Problem::new(n.at, format!("`{}` has nothing called `{}`.", kind.name, &**n));
             let meant = match &**n {
                 "query" | "select" | "matching" => Some("where"),
@@ -1079,18 +1080,8 @@ impl Checker<'_> {
                 self.coerce(e, ty)
             }));
         }
-        let mut values = values.into_iter();
-        let mut next = || values.next().flatten();
         let ty = method.result(r);
-        let (what, test) = match method.query {
-            Query::All => (DataWhat::List, None),
-            Query::Where => (DataWhat::List, next()),
-            Query::Find => (DataWhat::First, next()),
-            Query::Count => (DataWhat::Count, next()),
-            Query::Get => (DataWhat::Get(next().expect("given")), None),
-            Query::Whole => (DataWhat::Whole(next().expect("given")), None),
-            Query::Between => (DataWhat::Between(next().expect("given"), next().expect("given")), next()),
-        };
+        let (what, test) = method.lower(values);
         if test.as_ref().is_some_and(|t| t.ty.is_unknown()) {
             return self.bad(at);
         }

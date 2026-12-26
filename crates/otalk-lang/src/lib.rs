@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod ast;
+pub mod bindings;
 pub mod check;
 pub mod emit;
 pub mod facts;
@@ -25,6 +26,7 @@ pub mod problem;
 pub mod program;
 pub mod rules;
 pub mod source;
+mod symbols;
 pub mod types;
 pub use source::{Diagnostic, Location, Position, Replacement, SourceMap, format_source};
 

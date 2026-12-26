@@ -215,9 +215,9 @@ Json.exists -> Bool | True if this JSON node exists
 # waiting
 task wait(time: Duration) | Pause the task for `time`
 # telling you things
-action notify(text: Text, because: Text = "") | Post an Olo notification
-action copy(text: Text) | Copy plain text to the clipboard
-action clipboard.put(clip: Clip) | Copy a text clip to the clipboard. The host rejects other formats.
+action notify(text: Text, because: Text = "") | needs notices | Post an Olo notification
+action copy(text: Text) | needs clipboard | Copy plain text to the clipboard
+action clipboard.put(clip: Clip) | needs clipboard | Copy a text clip to the clipboard. The host rejects other formats.
 
 # checks
 check press(key: Text, times: Int = 1) | Press a key (`press("Space")`, `press("Ctrl+Z")`)

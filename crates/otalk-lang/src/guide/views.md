@@ -24,4 +24,3 @@ text to the clipboard. The host asks for a separate grant for notifications.
 In a check, `clipboard.fill` and `clipboard.now` use the check's own clipboard.
 
 ## Controls and handlers
-

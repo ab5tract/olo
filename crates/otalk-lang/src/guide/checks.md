@@ -13,4 +13,3 @@ check hours.week.totals "The four entries add up to 405 minutes" {
 Use `set_time` and `wait` to control the clock in an isolated check.
 
 ## Check operations
-

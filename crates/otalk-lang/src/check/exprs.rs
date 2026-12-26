@@ -11,6 +11,20 @@ use crate::types::Type;
 
 impl Checker<'_> {
     pub(super) fn expr(&mut self, e: &Expr, want: Want) -> E {
+        let value = self.expr_inner(e, want);
+        if !self.synthetic && !value.ty.is_unknown() {
+            let ty = match (&value.ty, want) {
+                (Type::Missing, Want::Is(t @ Type::Option(_))) => t,
+                (t, _) => t,
+            };
+            if !matches!(e.kind, ExprKind::Lambda(..)) {
+                self.out.symbols.expressions.push((e.at, ty.clone()));
+            }
+        }
+        value
+    }
+
+    fn expr_inner(&mut self, e: &Expr, want: Want) -> E {
         let at = e.at;
         let wanted = match want {
             Want::Is(t) => Some(t),
@@ -280,9 +294,7 @@ impl Checker<'_> {
 
     /// Builds the HIR expression for reading variable `v`.
     pub(super) fn var_value(&mut self, v: Var, at: Span) -> E {
-        if let Some(declared) = v.declared {
-            self.cx().uses.locals.push((at, declared));
-        }
+        self.reference(&v, at);
         let which = E { ty: Type::Int, at, k: K::Local(v.slot) };
         let Some(own) = v.own else { return E { ty: v.ty, ..which } };
         self.cx().uses.reads.insert(own);
@@ -791,7 +803,11 @@ impl Checker<'_> {
             self.out.funcs[id as usize].result = found.clone();
         }
         let outer = captured.into_iter().map(|(outer, _)| outer).collect();
-        E { ty: Type::Fn(params.into(), Arc::new(found)), at, k: K::Lambda(id, outer) }
+        let ty = Type::Fn(params.into(), Arc::new(found));
+        if !self.synthetic {
+            self.out.symbols.expressions.push((at, ty.clone()));
+        }
+        E { ty, at, k: K::Lambda(id, outer) }
     }
 
     // ---- conditionals ----
@@ -807,7 +823,7 @@ impl Checker<'_> {
                 let Cond::Let(name, e, var) = &all[0] else { unreachable!() };
                 let v = self.expr(e, Want::Any);
                 let inner = self.inside_option(&v);
-                let slot = self.local(name, inner, *var);
+                let slot = self.local_after(name, inner, *var, e.at.end);
                 let more = all.get(1).map(|m| {
                     let Cond::Is(m) = m else { unreachable!() };
                     let m = self.expr(m, Want::Is(&Type::Bool));
@@ -818,7 +834,7 @@ impl Checker<'_> {
             t => (self.test(t), None),
         };
         let mut then = self.block(&i.then, want);
-        self.cx().scopes.pop();
+        self.end_scope(i.then.at.end);
         let mut other = i.other.as_ref().map(|b| self.block(b, want));
         let ty = match (&other, value) {
             (Some(o), true) => match self.both(&then.ty, &o.ty) {
@@ -869,7 +885,7 @@ impl Checker<'_> {
                     let v = self.expr(e, Want::Any);
                     let inner = self.inside_option(&v);
                     let at = v.at;
-                    let slot = self.local(name, inner, *var);
+                    let slot = self.local_after(name, inner, *var, e.at.end);
                     E { ty: Type::Bool, at, k: K::Is(slot, Box::new(v)) }
                 }
             };
@@ -926,7 +942,8 @@ impl Checker<'_> {
                     Pattern::Any(n) => {
                         rest |= arm.when.is_none();
                         let ty = if missing { inner.clone() } else { ty.clone() };
-                        let v = Var { declared: Some(n.at), name: n.text.clone(), slot, ty, var: false, copy: false, own: None };
+                        let symbol = self.symbol(&n.text, &ty, "let", n.at, n.at.end);
+                        let v = Var { symbol, declared: Some(n.at), name: n.text.clone(), slot, ty, var: false, copy: false, own: None };
                         self.cx().scopes.last_mut().expect("a scope").push(v);
                         patterns.push(Pat::Else);
                     }
@@ -991,7 +1008,7 @@ impl Checker<'_> {
                 self.condition(w)
             });
             let body = self.block(&arm.body, want);
-            self.cx().scopes.pop();
+            self.end_scope(arm.at.end);
             result = Some(match result {
                 None => body.ty.clone(),
                 Some(t) => match self.both(&t, &body.ty) {
@@ -1044,9 +1061,7 @@ impl Checker<'_> {
         match &e.kind {
             ExprKind::Name(n) => {
                 if let Some(v) = self.find(n) {
-                    if let Some(declared) = v.declared {
-                        self.cx().uses.locals.push((n.at, declared));
-                    }
+                    self.reference(&v, n.at);
                     if let Some(own) = v.own {
                         self.must_change(n.at, &format!("change `{}`", &**n));
                         self.cx().uses.writes.insert(own);

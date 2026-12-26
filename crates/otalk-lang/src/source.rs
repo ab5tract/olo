@@ -263,3 +263,29 @@ pub fn format_source(source: &str) -> String {
     }
     out
 }
+
+/// File offsets for position queries after the source map has been dropped.
+/// The index needs only the ranges, never another copy of the source.
+#[derive(Clone, Debug)]
+pub(crate) struct Offsets(BTreeMap<String, Vec<(Range<usize>, Span)>>);
+
+impl SourceMap<'_> {
+    pub(crate) fn offsets(&self) -> Offsets {
+        let mut files = BTreeMap::<_, Vec<_>>::new();
+        for file in &self.files {
+            let p = &file.piece;
+            files.entry(p.name.to_string()).or_default().push((0..p.text.len(), Span::new(p.from, p.from + p.text.len())));
+        }
+        for mapping in self.editable.values() {
+            files.entry(format!("layers/{}.otalk", mapping.layer)).or_default().push((mapping.original.clone(), mapping.span));
+        }
+        Offsets(files)
+    }
+}
+
+impl Offsets {
+    pub fn byte(&self, file: &str, byte: usize) -> Option<u32> {
+        let (original, span) = self.0.get(file)?.iter().find(|(range, _)| range.contains(&byte))?;
+        if original.len() == (span.end - span.start) as usize { Some(span.start + (byte - original.start) as u32) } else { Some(span.start) }
+    }
+}
