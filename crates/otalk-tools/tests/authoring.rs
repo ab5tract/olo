@@ -1,0 +1,631 @@
+use otalk_tools::{Client, Response, guide};
+use serde_json::{Value, json};
+
+fn call(client: &Client, request: Value) -> Response {
+    let reply = client.json(&request.to_string());
+    let response: Response = serde_json::from_str(&reply).unwrap();
+    assert_eq!(response.id, request["id"]);
+    response
+}
+
+fn success(client: &Client, request: Value) -> Response {
+    let response = call(client, request);
+    assert!(response.ok, "{response:?}");
+    response
+}
+
+#[test]
+fn a_new_author_can_follow_the_installed_guide_offline() {
+    let profile = tempfile::tempdir().unwrap();
+    let guide = guide("start");
+    let layer = guide.split_once("```otalk\n").unwrap().1.split_once("```").unwrap().0;
+    let mut app = String::new();
+    let mut base = String::new();
+    let mut draft = String::new();
+    for block in guide.split("```jsonl\n").skip(1) {
+        for line in block.split_once("```").unwrap().0.lines() {
+            let request = line.replace("\"$layer\"", &json!(layer).to_string()).replace("$app", &app).replace("$base", &base).replace("$draft", &draft);
+            let request: Value = serde_json::from_str(&request).unwrap();
+            // Each command starts from disk, as a fresh CLI process would.
+            let client = Client::new(profile.path());
+            let response = success(&client, request.clone());
+            base = response.revision.clone().unwrap();
+            let result = &response.result;
+            match response.id.as_str() {
+                "make" => {
+                    app = result["id"].as_str().unwrap().to_owned();
+                }
+                "find" => assert!(result["rules"]["countUp"].is_object()),
+                "example" => assert!(result["example"].as_str().unwrap().contains("expect")),
+                "source" => assert!(result["shipped"].as_str().unwrap().contains("count += 1")),
+                "edit" => {
+                    assert_eq!(result["valid"], true, "{result:#}");
+                    draft = result["draft"].as_str().unwrap().into();
+                    assert_eq!(result["before"]["evidence"][2]["status"], "failed");
+                    assert_eq!(result["report"]["evidence"][2]["status"], "passed");
+                }
+                "try" => {
+                    assert!(!result["before"]["view"].to_string().contains("Each press adds one."));
+                    assert!(result["after"]["view"].to_string().contains("Each press adds one."));
+                }
+                "keep" => {
+                    assert_eq!(result["layers"], json!(["hint"]));
+                    let retried = success(&Client::new(profile.path()), request);
+                    assert_eq!(retried.result, *result);
+                }
+                _ => panic!("Unexpected guide request."),
+            }
+        }
+    }
+    let client = Client::new(profile.path());
+    let hint = success(&client, json!({"id":"hint","version":1,"app":app,"op":"rule","rule":"countHint"})).result;
+    let location = &hint["checks"][0]["at"];
+    assert_eq!(location["file"], "layers/hint.otalk");
+    assert_eq!(location["start"]["byte"], layer.replace("$app", &app).find("check countHint").unwrap());
+    let inserted = success(&client, json!({"id":"locate-hint","version":1,"app":app,"op":"locate","control":"counter-hint"})).result;
+    assert_eq!(inserted["at"]["file"], "layers/hint.otalk");
+    assert_eq!(inserted["at"]["start"]["line"], 3);
+    let undo = success(&client, json!({"id":"back","version":1,"app":app,"op":"undo","base":base}));
+    assert_eq!(undo.result["layers"], json!([]));
+    let redo = success(&client, json!({"id":"again","version":1,"app":app,"op":"redo","base":undo.revision}));
+    assert_eq!(redo.result["layers"], json!(["hint"]));
+    let info = success(&client, json!({"id":"follow","version":1,"app":app,"op":"rule","rule":"countHint"}));
+    assert_eq!(info.result["text"], "Show a hint below the button.");
+    assert_eq!(info.result["replay"], "passed");
+    success(
+        &client,
+        json!({"id":"feedback","version":1,"app":app,"op":"report","rule":"countHint","base":redo.revision,
+        "kind":"visual","note":"The hint overlaps the button in a narrow window."}),
+    );
+    success(&client, json!({"id":"recheck","version":1,"app":app,"op":"check","rules":["countHint"]}));
+    let after = success(&client, json!({"id":"reports","version":1,"app":app,"op":"rule","rule":"countHint"}));
+    assert_eq!(after.result["reports"][0]["kind"], "visual");
+    assert_eq!(after.result["replay"], "passed");
+}
+
+#[test]
+fn the_editor_preserves_incomplete_source_and_refuses_a_competing_edit() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let create = json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"});
+    let fresh = success(&client, create.clone());
+    let app = &fresh.result["id"];
+    let second = success(&client, json!({"id":"copy","version":1,"op":"create","name":"Tally","publisher":"local"}));
+    assert_ne!(app, &second.result["id"]);
+    let mut double = create;
+    double["name"] = json!("Other");
+    assert_eq!(call(&client, double).error.unwrap().code, "id_reused");
+    let base = &fresh.revision;
+    let draft = success(
+        &client,
+        json!({"id":"broken","version":1,"op":"batch","app":app,"base":base,
+            "edits":[{"edit":"replace","path":"app.otalk","old":"count += 1","new":"count += "}]
+        }),
+    )
+    .result;
+    assert_eq!(draft["valid"], false);
+    assert_eq!(draft["diagnostics"][0]["at"]["file"], "app.otalk", "{draft:#}");
+    let saved = success(&client, json!({"id":"reopen","version":1,"op":"read","app":app,"path":"app.otalk","draft":draft["draft"]}));
+    assert!(saved.result["text"].as_str().unwrap().contains("count +=  }"));
+    let refused = call(&client, json!({"id":"bad","version":1,"op":"apply","app":app,"draft":draft["draft"],"base":base}));
+    assert_eq!(refused.error.unwrap().code, "rejected");
+    let other = success(
+        &client,
+        json!({"id":"other","version":1,"op":"batch","app":app,"base":base,
+            "edits":[{"edit":"replace","path":"spec.md","old":"Count button presses.","new":"Record each press."}]
+        }),
+    )
+    .result;
+    assert_eq!(other["valid"], true, "{other:#}");
+    let events = client.subscribe();
+    let repaired = success(
+        &client,
+        json!({"id":"repair","version":1,"op":"repair","app":app,"base":base,"draft":draft["draft"],
+            "edits":[{"edit":"replace","path":"app.otalk","old":"count +=  }","new":"count += 5 }"},
+              {"edit":"check","rule":"countUp","name":"Add one","steps":"click(\"Add one\")\nexpect screen.number(\"total\") == 5"}],
+            "expect":[{"rule":"countUp","name":"Add one","assertion":"screen.number(\"total\") == 5"}]
+        }),
+    )
+    .result;
+    assert_eq!(repaired["valid"], true, "{repaired:#}");
+    assert!(events.try_iter().any(|e| e.rule.as_deref() == Some("countUp") && e.done == 2));
+    let kept = success(&client, json!({"id":"keep","version":1,"op":"apply","app":app,"draft":repaired["draft"],"base":base}));
+    let conflict = call(&client, json!({"id":"stale","version":1,"op":"apply","app":app,"draft":other["draft"],"base":base}));
+    assert_eq!(conflict.error.unwrap().code, "conflict");
+    assert_eq!(conflict.revision, kept.revision);
+    let definition = success(&client, json!({"id":"inspect","version":1,"op":"definition","app":app,"definition":"increment"})).result;
+    assert!(definition["shipped"].as_str().unwrap().contains("count += 1"));
+    assert!(definition["effective"].as_str().unwrap().contains("count += 5"));
+}
+
+#[test]
+fn an_agent_cannot_approve_new_access_or_read_a_private_window() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"}));
+    let app = &made.result["id"];
+    let base = &made.revision;
+    let draft = success(
+        &client,
+        json!({"id":"request","version":1,"op":"batch","app":app,"base":base,
+            "edits":[{"edit":"access","declaration":"Entry read"}]
+        }),
+    )
+    .result;
+    assert_eq!(draft["summary"]["new_access"], json!(["Entry read"]), "{draft:#}");
+    let apply = call(&client, json!({"id":"keep","op":"apply","version":1,"app":app,"draft":draft["draft"],"base":base}));
+    assert_eq!(apply.error.unwrap().code, "rejected");
+    let live = success(&client, json!({"id":"read","op":"read","version":1,"app":app,"path":"manifest.json"}));
+    assert!(!live.result["text"].as_str().unwrap().contains("Entry read"));
+    assert_eq!(&live.revision, base);
+    assert!(!call(&client, json!({"id":"grant","version":1,"app":app,"op":"grant"})).ok);
+    assert!(!call(&client, json!({"id":"private","version":1,"app":app,"window":"1","op":"locate","control":"secret"})).ok);
+    assert!(!call(&client, json!({"id":"escape","version":1,"app":app,"op":"read","path":"../other/app.otalk"})).ok);
+    let mismatch = call(&client, json!({"id":"later","version":2,"op":"newer_action"}));
+    assert_eq!(mismatch.error.unwrap().code, "unsupported_version");
+    success(&client, json!({"id":"discard","version":1,"app":app,"op":"discard","draft":draft["draft"],"base":base}));
+    assert!(!call(&client, json!({"id":"gone","version":1,"app":app,"op":"read","draft":draft["draft"],"path":"app.otalk"})).ok);
+}
+
+#[test]
+fn the_hours_conversation_proves_the_new_subtotals_on_the_same_week() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let receipt = otalk_tools::activate(&registry, &registry.propose(otalk_examples::hours_release(3)?)?, "install")?;
+    let layer = otalk_examples::layers().into_iter().find(|(id, _)| *id == "weekly-totals").unwrap().1;
+    let mut draft = String::new();
+    let client = Client::new(profile.path());
+    let skill = include_str!("../../../.claude/skills/otalk/SKILL.md");
+    let requests = skill.split_once("```jsonl\n").unwrap().1.split_once("```").unwrap().0;
+    for line in requests.lines() {
+        let response = success(&client, serde_json::from_str(line)?);
+        match response.id.as_str() {
+            "total" => assert_eq!(response.result["at"]["file"], "app.otalk"),
+            "week" => assert!(response.result["text"].as_str().unwrap().contains("Monday")),
+            "group" => assert_eq!(response.result["effective"], response.result["shipped"]),
+            _ => panic!("Unexpected request in the Armada skill."),
+        }
+        assert_eq!(response.revision.as_ref(), Some(&receipt.revision));
+    }
+    for line in include_str!("hours.jsonl").lines() {
+        let line = line.replace("$base", &receipt.revision).replace("$draft", &draft).replace("\"$layer\"", &json!(layer).to_string());
+        let request: Value = serde_json::from_str(&line)?;
+        let result = success(&client, request.clone()).result;
+        match request["op"].as_str().unwrap() {
+            "locate" => assert_eq!(result["at"]["file"], "app.otalk"),
+            "definition" => assert!(result["effective"].as_str().unwrap().contains("fn week")),
+            "batch" => {
+                assert_eq!(result["valid"], true, "{result:#}");
+                assert_eq!(result["summary"]["new_access"], json!([]));
+                let old = result["before"]["evidence"].as_array().unwrap().last().unwrap();
+                assert_eq!(old["status"], "failed");
+                assert_eq!(old["assertion"], request["expect"][0]["assertion"]);
+                draft = result["draft"].as_str().unwrap().into();
+            }
+            "preview" => {
+                assert_eq!(request["fixture"]["rows"], json!(otalk_examples::Profile::Atlas.rows()?));
+                let before = result["before"]["view"].to_string();
+                let after = result["after"]["view"].to_string();
+                assert!(!before.contains("Atlas total"));
+                assert!(after.contains("Atlas total") && after.contains("3 h 30"));
+                assert!(after.contains("Ferry total") && after.contains("3 h 15"));
+                assert!(before.contains("6 h 45") && after.contains("6 h 45"));
+            }
+            "apply" => assert_eq!(result["layers"], json!(["weekly-totals"])),
+            "check" => assert_eq!(result["passed"], true),
+            _ => {}
+        }
+    }
+    let active = success(&client, json!({"id":"active-week","version":1,"app":"hours","op":"definition","definition":"week"})).result;
+    let location = &active["definition"]["at"];
+    assert_eq!(location["file"], "layers/weekly-totals.otalk");
+    assert_eq!(location["start"]["byte"], layer.find("fn week(").unwrap());
+    assert!(active["effective"].as_str().unwrap().contains("return base(rows)"));
+    assert!(!active["shipped"].as_str().unwrap().contains("return base(rows)"));
+    Ok(())
+}
+
+#[test]
+fn losing_the_reply_after_a_commit_never_repeats_a_write() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let client = Client::new(profile.path());
+    let lose_reply = |request: &str| {
+        let id = hex::encode(Sha256::digest(request.as_bytes()));
+        std::fs::remove_file(profile.path().join(".authoring/requests").join(id).join("reply.json"))
+    };
+    let retry = |request: Value| -> anyhow::Result<Response> {
+        let result = success(&client, request.clone());
+        // Simulate an exit after the registry published the decision but
+        // before the client finished writing the response.
+        lose_reply(&result.id)?;
+        let replay = success(&Client::new(profile.path()), request);
+        assert_eq!(replay.result, result.result);
+        assert_eq!(registry.list()?.len(), 1);
+        Ok(result)
+    };
+    let create = json!({"id":"reserve","version":1,"op":"create","name":"Tally","publisher":"local"});
+    let first = retry(create.clone())?;
+    let app = &first.result["id"];
+    registry.rendered(app.as_str().unwrap(), first.revision.as_deref().unwrap(), true)?;
+    lose_reply("reserve")?;
+    let confirmed = success(&Client::new(profile.path()), create);
+    assert_eq!(confirmed.result["working"], first.revision.as_deref().unwrap());
+    let change = success(
+        &client,
+        json!({"version":1,"id":"edit","op":"batch","app":app,"base":first.revision,
+        "edits":[{"edit":"replace","path":"spec.md","old":"Count button presses.","new":"Count up."}]}),
+    );
+    let draft = &change.result["draft"];
+    assert_eq!(change.result["valid"], true);
+    let inspect = || otalk_tools::candidate(&registry, app.as_str().unwrap(), draft.as_str().unwrap(), first.revision.as_deref().unwrap());
+    assert_eq!(inspect()?.id, draft.as_str().unwrap());
+    let apply = json!({"version":1,"id":"commit","op":"apply","app":app,"draft":draft,"base":first.revision});
+    let kept = retry(apply.clone())?;
+    assert!(inspect().is_err());
+    let historical = registry.load(app.as_str().unwrap(), draft.as_str().unwrap())?;
+    assert_eq!(historical.expected, first.revision);
+    let old = call(&client, json!({"version":1,"id":"stale","op":"preview","app":app,"draft":draft,"base":kept.revision}));
+    assert_eq!(old.error.unwrap().code, "conflict");
+    let undo = retry(json!({"version":1,"id":"back","op":"undo","app":app,"base":kept.revision}))?;
+    let forward = json!({"version":1,"id":"forward","op":"redo","app":app,"base":undo.revision});
+    let redo = retry(forward.clone())?;
+    lose_reply("commit")?;
+    let replay = call(&Client::new(profile.path()), apply);
+    assert_eq!(replay.error.unwrap().code, "committed_conflict");
+    assert_eq!(replay.result["committed"], kept.revision.unwrap());
+    assert_eq!(replay.revision, redo.revision);
+    assert_eq!(redo.revision.as_ref(), Some(&registry.status(app.as_str().unwrap())?.revision));
+    registry.enable(app.as_str().unwrap(), false)?;
+    lose_reply("forward")?;
+    let suspended = call(&Client::new(profile.path()), forward);
+    assert_eq!(suspended.error.unwrap().code, "committed_conflict");
+    assert!(!registry.status(app.as_str().unwrap())?.enabled);
+    Ok(())
+}
+
+#[test]
+fn changing_an_offer_names_the_installed_caller_before_activation() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let hours = otalk_tools::activate(&registry, &registry.propose(otalk_examples::hours_release(3)?)?, "install")?;
+    let billing = otalk_examples::embedded()?.into_iter().find(|p| p.manifest.id == "billing").unwrap();
+    otalk_tools::activate(&registry, &registry.propose(billing)?, "install")?;
+    let client = Client::new(profile.path());
+    let draft = success(
+        &client,
+        json!({"version":1,"id":"rename","app":"hours","base":hours.revision,"op":"batch","edits":[
+            {"edit":"replace","path":"app.otalk","old":"offer action openEntry(","new":"offer action showEntry("},
+            {"edit":"replace","path":"checks.otalk","old":"openEntry","new":"showEntry"}
+        ]}),
+    )
+    .result;
+    assert_eq!(draft["summary"]["affected_apps"]["billing"], json!(["openEntry"]), "{draft:#}");
+    assert!(draft["summary"]["offer_changes"][0]["before"].is_string());
+    assert!(draft["summary"]["offer_changes"][0]["after"].is_null());
+    assert_eq!(draft["valid"], false);
+    let refused = call(&client, json!({"version":1,"id":"switch","app":"hours","base":hours.revision,"op":"apply","draft":draft["draft"]}));
+    assert_eq!(refused.error.unwrap().code, "rejected");
+    assert_eq!(registry.status("hours")?.revision, hours.revision);
+    Ok(())
+}
+
+#[test]
+fn a_mapping_proposal_accepts_one_lens_and_never_grants_access() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    otalk_tools::activate(&registry, &registry.propose(otalk_examples::hours_release(3)?)?, "install")?;
+    let mut jobs = otalk_package::Package::create("jobs", "Jobs", "local")?;
+    jobs.manifest.dependencies.insert("hours".into(), 1);
+    jobs.files.get_mut("app.otalk").unwrap().extend_from_slice(b"\nkind Job { label: Text }\n");
+    let first = otalk_tools::activate(&registry, &registry.propose(jobs)?, "install")?;
+    let schema = json!([{"version":1,"kind":"Job","fields":[{"name":"label","ty":"Text","about":"Display name.","writable":false}]}]);
+    let client = Client::new(profile.path()).with_provider_schemas(schema.clone())?;
+    let discovery = success(&client, json!({"version":1,"id":"fields","op":"discover","app":"jobs"})).result;
+    assert_eq!(discovery["provider_schemas"], schema);
+    assert_eq!(discovery["schema"]["kinds"]["Job"]["fields"]["label"], "Text");
+    assert_eq!(discovery["imported_schemas"]["Hours"]["kinds"]["Project"]["fields"]["name"], "Text");
+    let lens = "lens Job from Project { label = name }";
+    let guide = guide("start");
+    let example = guide.split_once("```json\n").unwrap().1.split_once("```").unwrap().0;
+    let request = example.replace("$base", first.revision.as_str());
+    let draft = success(&client, serde_json::from_str(&request)?).result;
+    assert_eq!(draft["valid"], true, "{draft:#}");
+    assert_eq!(draft["mapping"]["from"], "Project");
+    assert_eq!(draft["mapping"]["to"], "Job");
+    assert_eq!(draft["summary"]["requires_approval"], true);
+    assert!(draft["report"]["inputs"]["schemas"]["Job"].is_string());
+    let source = success(&client, json!({"version":1,"id":"only","op":"read","app":"jobs","draft":draft["draft"],"path":draft["mapping"]["path"]})).result;
+    assert_eq!(source["text"].as_str().unwrap().trim(), lens);
+    for (i, input) in [format!("{lens}\nfn extra() -> Int {{ 1 }}"), format!("{lens}\n{lens}"), "lens Job from Project {\n//// other.otalk\n label = name }".into()].into_iter().enumerate() {
+        let rejected = call(&client, json!({"version":1,"id":format!("bad-{i}"),"op":"propose_mapping","app":"jobs","base":first.revision,"lens":input}));
+        assert!(!rejected.ok);
+    }
+    let repair = call(&client, json!({"version":1,"id":"extend","op":"repair","app":"jobs","base":first.revision,"draft":draft["draft"],"edits":[{"edit":"access","declaration":"Project read"}]}));
+    assert!(!repair.ok);
+    let refused = call(&client, json!({"version":1,"id":"keep","op":"apply","app":"jobs","base":first.revision,"draft":draft["draft"]}));
+    assert_eq!(refused.error.unwrap().code, "rejected");
+    assert_eq!(registry.status("jobs")?.revision, first.revision);
+    assert!(registry.edit("jobs")?.base.manifest.access.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_layer_problem_points_into_the_editable_utf8_source() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"id":"make","version":1,"op":"create","name":"Meter","publisher":"local"}));
+    let app = &made.result["id"];
+    let header = json!({"id":"change-1","name":"Café","app":app,"origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let path = "layers/change-1.otalk";
+    for (i, (body, token)) in [("fn extra() -> Int {", "{"), ("fn extra() -> Int { missing }", "missing")].into_iter().enumerate() {
+        let text = format!("// @layer {header}\n\n// @add extra\n{body}\n");
+        let draft = success(
+            &client,
+            json!({"id":format!("broken-{i}"),"version":1,"op":"batch","app":app,"base":made.revision,
+            "edits":[{"edit":"write","path":path,"text":text}]}),
+        )
+        .result;
+        assert_eq!(draft["valid"], false);
+        let at = &draft["diagnostics"][0]["at"];
+        assert_eq!(at["file"], path, "{draft:#}");
+        assert_eq!(at["layer"], "change-1");
+        assert_eq!(at["start"]["line"], 4);
+        assert_eq!(at["start"]["byte"], text.rfind(token).unwrap());
+        assert_eq!(at["start"]["column"], 1 + body.find(token).unwrap());
+        assert_eq!(at["revision"], draft["draft"]);
+        if i == 0 {
+            let replacement = &draft["diagnostics"][0]["replacement"]["at"];
+            assert_eq!(replacement["file"], path);
+            assert_eq!(replacement["start"]["byte"], text.len());
+        }
+    }
+    Ok(())
+}
+
+/// Replay the requests sent by an agent using the installed guide.
+/// Only the assigned app, base revision and draft IDs vary by profile.
+#[test]
+fn mooring_reopens_each_request_and_repairs_an_incomplete_layer() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    otalk_tools::activate(&registry, &registry.propose(otalk_examples::hours_release(3)?)?, "install")?;
+    let (mut app, mut base, mut draft) = (String::new(), String::new(), String::new());
+    for line in include_str!("mooring.jsonl").lines() {
+        let query = line.replace("$app", &app).replace("$base", &base).replace("$draft", &draft);
+        let response = call(&Client::new(profile.path()), serde_json::from_str(&query)?);
+        let key = response.id.as_str();
+        if key == "old-preview" {
+            assert_eq!(response.error.unwrap().code, "conflict");
+            continue;
+        }
+        assert!(response.ok, "{response:?}");
+        let result = &response.result;
+        if let Some(id) = result["draft"].as_str() {
+            assert_eq!(result["valid"], key != "unfinished", "{response:?}");
+            draft = id.into();
+        }
+        if key == "moor" || key.starts_with("keep-") || matches!(key, "undo" | "redo") {
+            base = response.revision.unwrap();
+        }
+        match key {
+            "moor" => app = result["id"].as_str().unwrap().into(),
+            "initial" | "reopen" | "old-still-works" | "recheck-final" => assert_eq!(result["passed"], true),
+            "try-five" => assert_eq!(result["before"]["view"]["nodes"][0]["children"][0]["props"]["content"], "5"),
+            "find-hint" => assert_eq!(result["at"]["file"], "layers/labels.otalk"),
+            "unfinished" => assert_eq!(result["diagnostics"][0]["at"]["start"]["line"], 4),
+            "reopen-bad" => assert!(result["text"].as_str().unwrap().ends_with("fn limit() -> Int {\n")),
+            "undo" => assert_eq!(result["layers"], json!(["labels"])),
+            "redo" => assert_eq!(result["layers"], json!(["labels", "limits"])),
+            "lookup-repaired" => assert_eq!(result["effective"], "fn limit() -> Int { 20 }"),
+            "hours-schema" => assert_eq!(result["schema"]["kinds"]["Project"]["fields"]["name"], "Text"),
+            "map" => assert_eq!(result["summary"]["requires_approval"], true),
+            "reopen-final" => {
+                assert_eq!(result["dependencies"]["hours"], 1);
+                assert_eq!(result["schema"]["mappings"], json!([]));
+                assert_eq!(result["access"], json!([]));
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inspect_source_finds_the_local_type_and_references_in_an_editable_layer() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut draft = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    let source = r#"// @layer {"id":"estimate","name":"Café","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @add estimate
+fn estimate(n: Int) -> Int {
+    let rounded = n + 1
+    rounded * 2
+}
+"#;
+    draft.put(otalk_package::Layer::parse(source)?)?;
+    let receipt = otalk_tools::activate(&registry, &draft, "install")?;
+    let client = Client::new(profile.path());
+    let request = |id: &str, byte: usize| {
+        json!({"id":id,"version":1,"app":"meter","base":receipt.revision,
+        "op":"inspect_source","path":"layers/estimate.otalk","byte":byte,"prefix":"rou"})
+    };
+    let use_site = source.find("rounded *").unwrap();
+    let info = success(&client, request("local", use_site)).result;
+    assert_eq!(info["type"], "Int");
+    assert_eq!(info["definition"]["name"], "rounded");
+    assert_eq!(info["definition"]["at"]["start"]["byte"], source.find("rounded =").unwrap());
+    assert_eq!(info["definition"]["references"][0]["start"]["byte"], use_site);
+    assert!(info["completions"].as_array().unwrap().iter().any(|name| name == "rounded"));
+    assert_eq!(success(&client, request("expr", source.find('+').unwrap())).result["type"], "Int");
+    let broken = call(&client, request("middle", source.find('é').unwrap() + 1));
+    assert_eq!(broken.error.unwrap().code, "invalid_request");
+    Ok(())
+}
+
+#[test]
+fn layer_planning_reports_dependents_and_never_changes_a_revision() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut draft = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    for (id, requires) in [("caption", vec![]), ("explanation", vec!["caption"])] {
+        let info = json!({"id":id,"name":id,"app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1],"requires":requires});
+        draft.put(otalk_package::Layer::parse(&format!("// @layer {info}\n// @after buttons\nText(\"{id}\")\n"))?)?;
+    }
+    let initial = otalk_tools::activate(&registry, &draft, "install")?;
+    let client = Client::new(profile.path());
+    let plan = |id: &str, edit: Value| json!({"version":1,"id":id,"op":"plan_layer","edit":edit,"app":"meter","base":initial.revision});
+    let toggle = json!({"edit":"toggle","layer":"caption","enabled":false});
+    let blocked = success(&client, plan("toggle", toggle.clone())).result;
+    assert_eq!(blocked["dependents"], json!(["explanation"]));
+    assert!(!blocked["conflicts"].as_array().unwrap().is_empty());
+    let unsupported = call(&client, plan("write", json!({"edit":"write","path":"app.otalk","text":""})));
+    assert_eq!(unsupported.error.unwrap().code, "invalid_request");
+    let duplicate = json!({"edit":"duplicate","layer":"caption","id":"copy","name":"Copy"});
+    let copy = success(&client, plan("copy", duplicate.clone())).result;
+    assert_eq!(copy["disabled"], json!(["copy"]));
+    assert_eq!(copy["before"], copy["after"]);
+    assert!(copy.get("candidate").is_none());
+    assert_eq!(registry.status("meter")?, initial);
+    let change = success(&client, json!({"version":1,"id":"edit","app":"meter","base":initial.revision,"op":"batch","edits":[duplicate]})).result;
+    assert_eq!(change["valid"], true, "{change:#}");
+    assert_eq!(change["summary"]["layers_plan"]["new_order"], copy["new_order"]);
+    let kept = success(&client, json!({"version":1,"id":"keep","app":"meter","base":initial.revision,"op":"apply","draft":change["draft"]}));
+    assert_eq!(kept.result["disabled"], json!(["copy"]));
+    let stale = call(&client, plan("stale-plan", toggle));
+    assert_eq!(stale.error.unwrap().code, "conflict");
+    Ok(())
+}
+
+#[test]
+fn an_inline_layer_needs_approval_for_the_helpers_it_calls() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut package = otalk_package::Package::create("meter", "Meter", "local")?;
+    package.manifest.access.push("Entry read".into());
+    let source = std::str::from_utf8(&package.files["app.otalk"])?
+        .replace(
+            "    state count",
+            r#"    needs Entry read because "Show the entry count."
+    fn entryCount() -> Int { Entry.all().count }
+    fn label() -> Text { "{entryCount()}" }
+    fn caption(n: Int = entryCount()) -> Text { "{n}" }
+    fn tally(n: Int = Entry.all().count) -> Text { "{n}" }
+    state count"#,
+        )
+        .replace("// @anchor buttons", "Text(label())\n            // @anchor buttons");
+    package.files.insert("app.otalk".into(), format!("{source}\nkind Entry {{ minutes: Int }}\n").into_bytes());
+    let initial = otalk_tools::activate(&registry, &registry.propose(package)?, "install")?;
+    let client = Client::new(profile.path());
+    let header = json!({"id":"stats","name":"Stats","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    for (id, expr, needs_access) in [("helper", "label()", true), ("default", "caption()", true), ("direct", "tally()", true), ("explicit", "caption(3)", false), ("constant", "\"Hello\"", false)] {
+        let layer = format!("// @layer {header}\n// @after buttons\nText({expr})\n");
+        let change = success(
+            &client,
+            json!({"id":id,"version":1,"app":"meter","base":initial.revision,"op":"batch",
+            "edits":[{"edit":"write","path":"layers/stats.otalk","text":layer}]}),
+        )
+        .result;
+        assert_eq!(change["valid"], true, "{id}: {change:#}");
+        assert_eq!(change["summary"]["requires_approval"], needs_access, "{id}: {}", change["summary"]);
+        if needs_access {
+            assert_eq!(change["summary"]["new_access"], json!(["stats uses read Entry"]));
+            let refused = call(&client, json!({"id":format!("keep-{id}"),"version":1,"op":"apply","app":"meter","base":initial.revision,"draft":change["draft"]}));
+            assert_eq!(refused.error.unwrap().code, "rejected");
+        }
+    }
+    assert_eq!(registry.status("meter")?.revision, initial.revision);
+    Ok(())
+}
+
+#[test]
+fn inspection_uses_the_active_composed_module_after_a_utf8_insertion() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut draft = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    draft.base.files.get_mut("app.otalk").unwrap().extend_from_slice(b"\nfn estimate(n: Int) -> Int {\n    let rounded = n + 1\n    rounded * 2\n}\n");
+    let previous = otalk_tools::activate(&registry, &draft, "install")?;
+    let mut change = registry.edit("meter")?;
+    let source = r#"// @layer {"id":"caption","name":"Café","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @after buttons
+Text("Café")
+"#;
+    change.put(otalk_package::Layer::parse(source)?)?;
+    let current = otalk_tools::activate(&registry, &change, "add caption")?;
+    let client = Client::new(profile.path());
+    let read = |op: &str| success(&client, json!({"id":op,"op":op,"version":1,"app":"meter","base":current.revision,"path":"app.otalk"})).result["text"].as_str().unwrap().to_owned();
+    let raw = read("read");
+    let effective = read("read_effective");
+    assert!(!raw.contains("Café") && effective.contains("Café"));
+    let byte = effective.find("rounded *").unwrap();
+    assert!(byte > raw.find("rounded *").unwrap());
+    let request = |id: &str, base: Option<&str>| json!({"id":id,"op":"inspect_source","version":1,"app":"meter","base":base,"path":"app.otalk","byte":byte});
+    assert_eq!(call(&client, request("missing", None)).error.unwrap().code, "conflict");
+    assert_eq!(call(&client, request("stale", Some(&previous.revision))).error.unwrap().code, "conflict");
+    let info = success(&client, request("exact", Some(&current.revision))).result;
+    assert_eq!(info["type"], "Int");
+    assert_eq!(info["definition"]["name"], "rounded");
+    assert_eq!(info["definition"]["at"]["start"]["byte"], effective.find("rounded =").unwrap());
+    assert_eq!(info["definition"]["references"][0]["start"]["byte"], byte);
+    Ok(())
+}
+
+#[test]
+fn replay_expires_when_a_dependency_or_provider_schema_changes() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut supplier = otalk_package::Package::create("supplier", "Supplier", "local")?;
+    supplier.manifest.operations.push("amount".into());
+    let source = std::str::from_utf8(&supplier.files["app.otalk"])?.replace(
+        "state count = 0",
+        r#"state count = 0
+    offer fn amount() -> Int "Current count" { 1 }"#,
+    );
+    supplier.files.insert("app.otalk".into(), source.into_bytes());
+    otalk_tools::activate(&registry, &registry.propose(supplier)?, "install")?;
+    let mut meter = otalk_package::Package::create("meter", "Meter", "local")?;
+    meter.manifest.dependencies.insert("supplier".into(), 1);
+    meter.manifest.access.push("Supplier.amount".into());
+    let source = std::str::from_utf8(&meter.files["app.otalk"])?.replace(
+        "state count = 0",
+        r#"needs Supplier.amount because "Show the current count."
+    fn supplied() -> Bool { Supplier.amount() != none }
+    state count = 0"#,
+    );
+    meter.files.insert("app.otalk".into(), format!("{source}\nkind Job {{ label: Text }}\n").into_bytes());
+    let live = otalk_tools::activate(&registry, &registry.propose(meter)?, "install")?;
+    let client = Client::new(profile.path());
+    let rule = |client: &Client| success(client, json!({"id":"rule","version":1,"op":"rule","app":"meter","rule":"countUp"})).result;
+    let recheck = |client: &Client| success(client, json!({"id":"rerun","version":1,"op":"check","app":"meter","rules":["countUp"]})).result;
+    assert_eq!(rule(&client)["replay"], "passed");
+    success(&client, json!({"id":"note","version":1,"app":"meter","op":"report","rule":"countUp","base":live.revision,"kind":"visual","note":"The button is hard to read."}));
+    let mut update = registry.edit("supplier")?;
+    let source = std::str::from_utf8(&update.base.files["app.otalk"])?.replace(r#""Current count" { 1 }"#, r#""Current count" { 2 }"#);
+    update.base.files.insert("app.otalk".into(), source.into_bytes());
+    otalk_tools::activate(&registry, &update, "update")?;
+    assert_eq!(registry.status("meter")?.revision, live.revision);
+    let stale = rule(&client);
+    assert!(stale["replay"].is_null(), "{stale}");
+    assert_eq!(stale["reports"][0]["kind"], "visual");
+    let discover = success(&client, json!({"id":"discover","version":1,"app":"meter","op":"discover"}));
+    assert_eq!(discover.result["reviews"]["replay"], json!({}));
+    let providers =
+        |version: u16| Client::new(profile.path()).with_provider_schemas(json!([{"version":version,"kind":"Job","fields":[{"name":"label","ty":"Text","about":"Job name.","writable":false}]}]));
+    let version_one = providers(1)?;
+    assert_eq!(recheck(&version_one)["passed"], true);
+    assert_eq!(rule(&version_one)["replay"], "passed");
+    let version_two = providers(2)?;
+    assert!(rule(&version_two)["replay"].is_null());
+    assert_eq!(recheck(&version_two)["passed"], true);
+    assert_eq!(rule(&version_two)["replay"], "passed");
+    assert!(rule(&version_one)["replay"].is_null());
+    let path = registry.active_path("meter")?.with_file_name("reviews").join(format!("{}.json", live.revision));
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    legacy.as_object_mut().unwrap().remove("inputs");
+    std::fs::write(path, serde_json::to_vec(&legacy)?)?;
+    let legacy = rule(&version_two);
+    assert!(legacy["replay"].is_null());
+    assert_eq!(legacy["reports"][0]["kind"], "visual");
+    Ok(())
+}

@@ -1,0 +1,154 @@
+# Edit an otalk app
+
+The editing protocol and host API are both at version 1. Run
+`otalk --profile /absolute/path client` with an experimental profile you
+control. Send one JSON object per line. The reply includes the request
+`id`, `ok`, the active `revision` and either a `result` or an `error`.
+`otalk guide api` prints the request, response and progress event schemas.
+An unsupported version returns `unsupported_version` and the host's version.
+
+## Trace a feature
+
+Send `discover` without an app to list installed apps and their public
+kinds and offers. Give it an app ID to list source files, rules, checks,
+settings and layer history. Use `locate` with a control ID and optional
+numbered window to find its source. Without a window, the client looks
+in an empty preview. Use `rule` for the shortest example, `definition`
+for the published and effective source, and `complete` for an API prefix.
+Use `read` to get the file you can edit. A layer can shift later positions
+in an app module. For source positions, send `read_effective` with the
+current `base` and `at.file` as `path`. App modules include the enabled
+layers' edits. A path under `layers/` gives the original layer file.
+UTF-8 byte offsets start at zero. Line and column numbers start at one.
+Send `inspect_source` with the same `base` and `path`, and `at.start.byte`
+as `byte`. The reply gives the expression's `type`, its
+`definition` and any `definition.references`. Add a `prefix` to narrow
+`completions` to the names in scope. Local IDs last one revision.
+
+Start with a new counter in a disposable profile. The template includes
+a view, an action, two checks, a spec, English labels and an empty fixture.
+Use the returned `result.id` for `$app`. Each copy gets its own ID.
+
+```jsonl
+{"version":1,"id":"make","op":"create","name":"Tally","publisher":"local"}
+{"version":1,"id":"find","op":"discover","app":"$app"}
+{"version":1,"id":"example","op":"rule","app":"$app","rule":"countUp"}
+{"version":1,"id":"source","op":"definition","app":"$app","definition":"increment"}
+```
+
+## Add a layer
+
+Keep the most recent active `revision` as `$base`. Every write to an
+installed app needs that revision and a fresh request ID. If a reply
+gets lost, retry the same request with the same ID. The client returns
+the saved response or recovers the committed revision. A
+`committed_conflict` means the write succeeded and someone changed
+the app again. An `interrupted` reply means the client could not
+confirm the result. Check the current revision and history before
+sending a new write. After a `conflict`, read the new source before
+making another draft.
+
+This layer adds a hint at the counter's `buttons` anchor. Its new example
+must fail at the stated assertion on the old app and pass on the new
+one. Without `expect`, the same examples must pass on both versions.
+The layer includes the following text.
+
+```otalk
+// @layer {"id":"hint","name":"Hint","app":"$app","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @after buttons
+Text("Each press adds one.", id: "counter-hint") for line countHint
+// @spec
+- Show a hint below the button. {countHint}
+// @checks
+check countHint "Read the hint" {
+    expect screen.has("Each press adds one.")
+}
+```
+
+Encode the layer as a JSON string in place of `"$layer"`. Read
+`result.valid`, the diagnostics and the changes in `result.summary`
+before applying. A successful request with `valid: false` has saved
+the draft for repair. Use `result.draft` for `$draft`.
+
+```jsonl
+{"version":1,"id":"edit","op":"batch","app":"$app","base":"$base","edits":[{"edit":"write","path":"layers/hint.otalk","text":"$layer"}],"expect":[{"rule":"countHint","name":"Read the hint","assertion":"screen.has(\"Each press adds one.\")"}]}
+{"version":1,"id":"try","op":"preview","app":"$app","base":"$base","draft":"$draft","steps":[]}
+{"version":1,"id":"keep","op":"apply","app":"$app","base":"$base","draft":"$draft"}
+```
+
+The preview shows both view trees at the same size. Its `effects` list
+describes proposed writes on synthetic data. Code changes cannot grant
+access. If a change needs more access, the person who owns the profile
+must review it. A passing assertion says nothing about the appearance
+of the window. Review that separately on an isolated Olo screen.
+
+Include multiple edits in one batch. A `replace` needs one exact match.
+Use `setting` with a legal value or `null` for the default. To remove a
+change, use `undo` with the current revision or disable the layer with
+a `toggle` edit. `redo` follows an undo. Neither action rewinds records.
+
+Use `plan_layer` with the active `base` and one `edit` to preview a
+`toggle`, `remove`, `reorder`, `rename` or `duplicate`. For example,
+`"edit":{"edit":"toggle","layer":"hint","enabled":false}` asks what
+would happen if you disabled Hint. The reply lists dependent layers,
+conflicts, changes to access and the order before and after the edit.
+It creates no draft. To check the change, send the same edit in a
+`batch` and inspect `summary.layers_plan`. A duplicate starts disabled.
+
+## Create a kind or match one
+
+Run `otalk guide data` for checked examples of a kind, an offer and a
+lens. For a new kind, declare its fields and any `must` rules in source.
+Declare each operation with `needs` and a reason. Include an `access`
+edit for the manifest. To use another app's offer, add a `dependency`
+edit with its package ID and minimum version. Use the language name
+from the discovered schema in source, as in `needs Hours.openEntry`.
+
+Before mapping unfamiliar records, inspect their types and units.
+Billing reads `Entry` through a `Charge` lens. It maps `project` to
+`job`, derives minutes from the start and end, writes a duration change
+to the end time and hides the note. Try a synthetic record whose
+duration is known. Check the original end time after each edit.
+
+When you edit an offer, read `summary.offer_changes` and
+`summary.affected_apps` in the batch result. If another app relies on
+the old signature, publish a second offer or update the caller first.
+
+Use `discover` to compare `schema.kinds`, `imported_schemas` and
+`provider_schemas`. Each provider lists field types, their meaning
+and which fields it can change. This list includes no records.
+The host still checks grants for each read and write.
+
+For example, suppose Jobs declares `kind Job { label: Text }` and
+depends on Hours. It could display each Project's name as a job label.
+Supply one lens in `propose_mapping`.
+
+```json
+{"version":1,"id":"mapping","op":"propose_mapping","app":"jobs","base":"$base","lens":"lens Job from Project { label = name }"}
+```
+
+The reply gives the new module's path in `result.mapping.path`. Preview
+it with synthetic examples. The proposal cannot change permissions or
+other modules. The person who owns the profile can inspect and accept the proposal
+with `otalk --profile "$profile" review-mapping jobs "$draft"`.
+To revise a proposal, send another `propose_mapping` request. To keep
+the two kinds separate, discard the draft.
+
+## Repair a check
+
+Use `read` with the draft ID and a path such as `checks.otalk`. Read
+the failing expression and actual result in `report.evidence`.
+An inconclusive check can mean that a target control was missing
+during setup. Correct the fixture or target before changing the assertion.
+Send `repair` with the draft ID, active base and corrected edits.
+The reply names a new draft. Use `discard` to remove a saved draft.
+Use `check` with a list of `rules` to force a fresh run on the active app.
+Send `report` with a `rule`, a short `note`, the current `base` and a
+`kind` of `visual` or `observation` to record a problem. The rule reply
+keeps these reports separate from the last automated replay. If an
+imported app or provider schema changes, `replay` returns `null` until
+the rule runs again. Your reports stay with the original revision.
+
+Send `progress` or `cancel` with the same app and the running request's ID
+in `request`. Use a separate ID for the progress or cancellation request.
+Rust clients can subscribe to progress with `Client::subscribe()`.
