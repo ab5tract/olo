@@ -319,7 +319,7 @@ fn read_one(root: &Path, pid: i32, uid: u32, t: f64, hz: f64, owners: &std::sync
             Some((when, _)) if when == at => {}
             _ => {
                 let n = read_status(status_buf)?;
-                let mine = owner(std::str::from_utf8(&status_buf[..n]).ok()?) == Some(uid);
+                let mine = owner(&String::from_utf8_lossy(&status_buf[..n])) == Some(uid);
                 owners.lock().unwrap().by_pid.insert(pid, (at, mine));
                 if !mine {
                     return None;
@@ -329,7 +329,8 @@ fn read_one(root: &Path, pid: i32, uid: u32, t: f64, hz: f64, owners: &std::sync
     }
     *ours = true;
     let n = read_status(status_buf)?;
-    let status = std::str::from_utf8(&status_buf[..n]).ok()?;
+    let status = String::from_utf8_lossy(&status_buf[..n]);
+    let status = status.as_ref();
     // (Its folder its user's, but its real user may not be.)
     if owner(status) != Some(uid) {
         *ours = false;
@@ -377,7 +378,7 @@ fn owner(status: &str) -> Option<u32> {
 /// own count is only its first thread's): for one that may spin.
 pub fn all_switches(pid: i32) -> Option<u64> {
     let dir = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
-    Some(dir.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("status")).ok()).filter_map(|s| field(&s, "voluntary_ctxt_switches")?.parse::<u64>().ok()).sum())
+    Some(dir.flatten().filter_map(|e| std::fs::read(e.path().join("status")).ok()).filter_map(|s| field(&String::from_utf8_lossy(&s), "voluntary_ctxt_switches")?.parse::<u64>().ok()).sum())
 }
 
 /// Pages swapped out so far.
@@ -465,6 +466,21 @@ mod tests {
         assert!(all_switches(me).is_some());
         let s = system(0.0);
         assert!(s.total > 0 && s.available > 0 && s.available <= s.total);
+    }
+
+    #[test]
+    fn a_non_utf8_name_does_not_hide_the_owner_or_the_counters() {
+        // SAFETY: plain getuid.
+        let uid = unsafe { libc::getuid() };
+        let me = std::process::id() as i32;
+        let dir = a_proc_of(me, Some(("voluntary_ctxt_switches", "27")));
+        let path = dir.path().join(me.to_string()).join("status");
+        let mut text = std::fs::read(&path).unwrap();
+        let first = text.iter().position(|b| *b == b'\n').unwrap();
+        text.splice(..first, b"Name:\ttest\xff".iter().copied());
+        std::fs::write(path, text).unwrap();
+        let look = processes_in(dir.path(), uid, 1.0, &mut fixture(None).0);
+        assert_eq!(look.procs.iter().map(|p| (p.pid, p.sample.switches)).collect::<Vec<_>>(), [(me, 27)]);
     }
 
     /// One blocked status read used to stall the supervisor for minutes

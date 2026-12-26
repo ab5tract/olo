@@ -40,8 +40,14 @@ pub enum ToHelper {
         #[serde(flatten)]
         process: Id,
     },
-    Act { id: u64, action: Action },
+    Act {
+        id: u64,
+        action: Action,
+    },
 }
+
+/// A request the helper couldn't read, with no action ID to answer.
+pub const NO_ID: u64 = u64::MAX;
 
 #[derive(Serialize, Deserialize)]
 pub enum FromHelper {
@@ -53,7 +59,10 @@ pub enum FromHelper {
         process: Id,
         details: Result<Box<Details>, String>,
     },
-    Done { id: u64, result: Result<(), Refusal> },
+    Done {
+        id: u64,
+        result: Result<(), Refusal>,
+    },
 }
 
 /// How the helper is reached.
@@ -95,9 +104,19 @@ pub fn serve() -> ! {
     let control = Control::new(1000);
     let (s1, s2) = (say.clone(), say.clone());
     sample::start(control.clone(), move |sources| s1(&FromHelper::Sources(sources)), move |sample| s2(&FromHelper::Sample(Box::new(sample))));
-    for line in BufReader::new(std::io::stdin()).lines() {
+    serve_on(BufReader::new(std::io::stdin()), control, say);
+    std::process::exit(0)
+}
+
+fn serve_on(input: impl BufRead, control: Control, say: impl Fn(&FromHelper) + Clone + Send + 'static) {
+    for line in input.split(b'\n') {
         let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<ToHelper>(&line) else { continue };
+        let Ok(msg) = serde_json::from_slice::<ToHelper>(&line) else {
+            let id = serde_json::from_slice::<serde_json::Value>(&line).ok().and_then(|v| v["Act"]["id"].as_u64()).unwrap_or(NO_ID);
+            let refusal = Refusal { message: olo_kit::words::tr("the request failed").to_owned(), needs_access: false };
+            say(&FromHelper::Done { id, result: Err(refusal) });
+            continue;
+        };
         match msg {
             ToHelper::Wants(w) => control.set(w),
             ToHelper::Inspect { process } => {
@@ -111,7 +130,6 @@ pub fn serve() -> ! {
             ToHelper::Act { id, action } => say(&FromHelper::Done { id, result: action.run() }),
         }
     }
-    std::process::exit(0)
 }
 
 /// The app's end of a running helper.
@@ -179,6 +197,21 @@ impl Drop for Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_action_gets_an_error_and_the_next_request_is_answered() {
+        let (send, replies) = std::sync::mpsc::channel();
+        let input = b"{\n\xff\n{\"Act\":{\"id\":17,\"action\":{\"Unknown\":{}}}}\n{\"Inspect\":{\"pid\":2147483647,\"start\":1}}\n";
+        serve_on(&input[..], Control::new(1000), move |m| send.send(serde_json::to_value(m).unwrap()).unwrap());
+        let next = || replies.recv_timeout(olo_kit::lint::HANG_GUARD).unwrap();
+        for id in [NO_ID, NO_ID, 17] {
+            let reply = next();
+            assert_eq!(reply["Done"]["id"], id);
+            assert_eq!(reply["Done"]["result"]["Err"]["needs_access"], false);
+        }
+        assert_eq!(next()["Details"]["pid"], i32::MAX);
+        assert!(matches!(replies.recv_timeout(olo_kit::lint::HANG_GUARD), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)));
+    }
 
     #[test]
     fn messages_round_trip() {

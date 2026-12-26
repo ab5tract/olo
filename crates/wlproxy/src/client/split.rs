@@ -2269,6 +2269,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_seat_after_a_reload_uses_the_version_on_the_windows_screen() {
+        let mut rig = Rig::new(2);
+        rig.bind_shortcuts(18);
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1]);
+        rig.client.split(14, Some(PathBuf::from("/screen-b"))).unwrap();
+        let connect = |rig: &mut Rig, pid, version| {
+            let mut side = rig.connect_side(0, pid);
+            *side.globals.iter_mut().find(|g| g.1 == b"wl_seat").unwrap() = (42, b"wl_seat", version);
+            rig.finish_replay(&mut side);
+            side
+        };
+        let mut side = connect(&mut rig, 202, 9);
+        assert!(rig.client.lost());
+        rig.srv1 = Rig::connect(&mut rig.client, 303);
+        rig.srv1.globals.iter_mut().find(|g| g.1 == b"wl_seat").unwrap().2 = 9;
+        for _ in 0..6 {
+            flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut side]);
+        }
+        rig.kinds.insert(19, rig.kinds[&6]);
+        rig.down.send(Msg::new(2, request(rig.kinds[&2], "bind"), vec![Arg::Uint(4), Arg::Str(Some(b"wl_seat".to_vec())), Arg::Uint(9), Arg::NewId(19)]));
+        rig.inhibit_on(18, 20, 14, 19);
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut side]);
+        let bound = |server: &FakeServer, version| server.log.iter().find(|e| e.2 == "bind" && e.3.uint(0) == 42 && e.3.str(1) == b"wl_seat" && e.3.uint(2) == version).and_then(|e| e.3.new_id());
+        assert_eq!(bound(&side, 9), Some(side.shortcut_request().uint(2)));
+        assert!(rig.client.sides[0].lost());
+        let side = connect(&mut rig, 404, 9);
+        assert_eq!(bound(&side, 9), Some(side.shortcut_request().uint(2)));
+
+        // The original seat still works on v7. The new one can't be replayed there.
+        assert!(rig.client.sides[0].lost());
+        let mut side = connect(&mut rig, 505, 7);
+        assert_eq!(bound(&side, 9), None);
+        assert!(!side.log.iter().any(|e| e.2 == "inhibit_shortcuts"));
+        rig.destroy(20);
+        rig.inhibit(18, 21, 14);
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut side]);
+        assert_eq!(bound(&side, 7), Some(side.shortcut_request().uint(2)));
+    }
+
+    #[test]
     fn shortcut_inhibition_returns_after_a_screen_without_the_manager() {
         for bind_away in [false, true] {
             let mut rig = Rig::new(2);

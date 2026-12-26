@@ -215,7 +215,10 @@ struct Global {
     /// The name the program knows it by.
     name: u32,
     iface: &'static Interface,
+    /// Minimum version for a replacement. A side keeps the version from the split.
     version: u32,
+    /// Highest version we can bind on this app_server, including during replay.
+    up_version: u32,
     /// Its name on the app_server we're connected to.
     up: Option<u32>,
 }
@@ -659,7 +662,7 @@ impl Client {
                     o.global = Some(msg.uint(0));
                 }
                 let Some(g) = self.globals.iter().find(|g| g.name == msg.uint(0)) else { return false };
-                if g.iface.name.as_bytes() != msg.str(1) || msg.uint(2) > g.version {
+                if g.iface.name.as_bytes() != msg.str(1) || msg.uint(2) > g.up_version {
                     return false;
                 }
                 let Some(up) = g.up else { return self.side.is_some() && g.iface.name == SHORTCUT_MANAGER };
@@ -1233,7 +1236,7 @@ impl Client {
                     Some(g) => g.name,
                     None => {
                         let name = self.global_name(up);
-                        self.globals.push(Global { name, iface: known, version, up: Some(up) });
+                        self.globals.push(Global { name, iface: known, version, up_version: version, up: Some(up) });
                         name
                     }
                 };
@@ -1708,6 +1711,7 @@ impl Client {
                 Some(at) => {
                     let i = olds.remove(at);
                     self.globals[i].up = Some(up);
+                    self.globals[i].up_version = version;
                     if self.side.is_none() {
                         self.globals[i].version = version;
                     }
@@ -1731,7 +1735,7 @@ impl Client {
         }
         for (up, iface, version) in added {
             let name = self.global_name(up);
-            self.globals.push(Global { name, iface, version, up: Some(up) });
+            self.globals.push(Global { name, iface, version, up_version: version, up: Some(up) });
             for &r in &registries {
                 self.send_down(Msg::new(r, event(reg, "global"), vec![Arg::Uint(name), Arg::Str(Some(iface.name.as_bytes().to_vec())), Arg::Uint(version)]));
             }
@@ -2002,7 +2006,7 @@ impl Client {
         if let Some(iface) = iface {
             if iface.name == "wl_registry" {
                 let g = self.globals.iter().find(|g| g.name == m.uint(0))?;
-                if g.iface.name.as_bytes() != m.str(1) || m.uint(2) > g.version {
+                if g.iface.name.as_bytes() != m.str(1) || m.uint(2) > g.up_version {
                     return None;
                 }
                 m.args[0] = Arg::Uint(g.up?);

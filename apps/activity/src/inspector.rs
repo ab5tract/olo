@@ -92,7 +92,7 @@ pub struct Inspector {
     tab: usize,
     details: Option<Result<Details, String>>,
     /// Each thread's ticks at the last reading, and when.
-    before: Option<(Instant, HashMap<i32, u64>)>,
+    before: Option<(Instant, HashMap<Id, u64>)>,
     thread_cpu: HashMap<i32, f64>,
     /// Threads, open files, memory maps, environment, limits.
     lists: [ListModel; 5],
@@ -142,10 +142,10 @@ impl Inspector {
     fn take(&mut self, d: Result<Details, String>) {
         if let Ok(d) = &d {
             let now = Instant::now();
-            let ticks: HashMap<i32, u64> = d.threads.iter().map(|t| (t.tid, t.ticks)).collect();
+            let ticks: HashMap<Id, u64> = d.threads.iter().filter(|t| t.start != 0).map(|t| (Id::new(t.tid, t.start), t.ticks)).collect();
             if let Some((at, was)) = &self.before {
                 let secs = now.duration_since(*at).as_secs_f64().max(0.001);
-                self.thread_cpu = ticks.iter().map(|(tid, t)| (*tid, was.get(tid).map_or(0.0, |w| t.saturating_sub(*w) as f64 / self.hz / secs * 100.0))).collect();
+                self.thread_cpu = ticks.iter().map(|(id, t)| (id.pid, was.get(id).map_or(0.0, |w| t.saturating_sub(*w) as f64 / self.hz / secs * 100.0))).collect();
             }
             self.before = Some((now, ticks));
         }
@@ -191,7 +191,7 @@ impl Inspector {
         let mut parts = command.split(':');
         match (parts.next(), parts.next()) {
             (Some("quit-process" | "force-quit-process"), None) => true,
-            (Some("signal" | "nice" | "quit" | "force-quit" | "copy-command" | "show-program"), Some(ids)) => {
+            (Some("signal" | "nice" | "quit" | "force-quit" | "copy-command" | "show-program" | "select" | "inspect"), Some(ids)) => {
                 crate::id_list(ids).is_some_and(|ids| ids.into_iter().any(|id| self.own(id).unwrap_or(id) == self.process))
             }
             _ => false,
@@ -202,7 +202,7 @@ impl Inspector {
     /// inspected one is named by when it started too. The app would take its
     /// number alone for whichever process it lists by that, or has it now.
     fn for_app(&self, command: &str) -> String {
-        if let Some((what @ ("quit" | "force-quit" | "copy-pid" | "copy-command" | "show-program"), ids)) = command.split_once(':')
+        if let Some((what @ ("quit" | "force-quit" | "copy-pid" | "copy-command" | "show-program" | "select" | "inspect"), ids)) = command.split_once(':')
             && let Some(ids) = crate::id_list(ids)
         {
             let ids: Vec<Id> = ids.into_iter().map(|id| self.own(id).unwrap_or(id)).collect();
@@ -832,7 +832,11 @@ impl View for Inspector {
         } else {
             match &self.details {
                 None => div().size_full().child(EmptyState::new("Reading…")).into_any_element(),
-                Some(Err(e)) => div().size_full().child(EmptyState::new(e.clone())).into_any_element(),
+                Some(Err(e)) => {
+                    // An older helper could report a quit for an unreadable status file.
+                    let text = if proc.is_some() && e == tr("The process has quit.") { tr("Reading…").to_owned() } else { e.clone() };
+                    div().size_full().child(EmptyState::new(text)).into_any_element()
+                }
                 Some(Ok(d)) => {
                     let d = d.clone();
                     match self.tab {
@@ -881,8 +885,8 @@ impl View for Inspector {
                 menu::popup(cx, signal_menu(&[process]), b, Corner::BottomLeft, move |cmd, cx| Inspector::run(&to, cmd, cx));
             }))
             .child(div().flex_1())
-            .child(quit.on_click(move |_, cx| Inspector::run(&quit_me, &format!("quit:{process}"), cx)))
-            .child(force.on_click(move |_, cx| Inspector::run(&force_me, &format!("force-quit:{process}"), cx)));
+            .child(quit.on_click(move |_, cx| Inspector::run(&quit_me, "quit-process", cx)))
+            .child(force.on_click(move |_, cx| Inspector::run(&force_me, "force-quit-process", cx)));
         div().size_full().flex().flex_col().bg(c(p.panel_background)).child(bar).child(
             div()
                 .flex_1()
@@ -895,5 +899,99 @@ impl View for Inspector {
                 .child(div().flex_1().min_h_0().child(page))
                 .children((!short && width >= foot_width).then_some(foot)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olo_kit::{WindowOptions, lint};
+    use std::sync::mpsc;
+
+    fn inspector(cx: &mut Cx<Inspector>) -> Inspector {
+        let shared = Shared {
+            settings: Default::default(),
+            access: Access::Full,
+            sections: crate::sections_for(false, false),
+            background: Default::default(),
+            supervisor: Default::default(),
+            clock: Instant::now(),
+        };
+        let row = crate::background_tests::process(42, 1, "example", "/bin/example", &[]);
+        let id = row.id();
+        Inspector::new(id, row.name.clone(), 0, shared, Some(Seen::of(&[row], &System::default(), id)), cx)
+    }
+
+    #[test]
+    fn a_thread_number_used_again_starts_at_zero_cpu() {
+        let _lint = lint::Lint::new();
+        let window = olo_kit::open_window(WindowOptions::new("Example", 950.0, 620.0), inspector);
+        let (send, recv) = mpsc::channel();
+        window.update(move |v, cx| {
+            let rates = [(10, 100), (11, 115), (11, 130), (0, 145), (0, 160)].map(|(start, ticks)| {
+                let mut thread = crate::details::Thread { tid: 48, start, ticks, ..Default::default() };
+                if start == 0 {
+                    // A helper from before the upgrade didn't send the thread's start.
+                    let mut data = serde_json::to_value(thread).unwrap();
+                    data.as_object_mut().unwrap().remove("start");
+                    thread = serde_json::from_value(data).unwrap();
+                }
+                let details = Details { pid: 42, threads: vec![thread], ..Default::default() };
+                v.message(Msg::Details(Ok(Box::new(details))), cx);
+                v.thread_cpu.get(&48).copied().unwrap_or_default()
+            });
+            send.send(rates).unwrap();
+        });
+        let rates = recv.recv_timeout(lint::HANG_GUARD).unwrap();
+        window.close();
+        assert_eq!(rates[..2], [0.0, 0.0]);
+        assert!(rates[2] > 0.0);
+        assert_eq!(rates[3..], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn quit_stays_in_the_inspector_and_its_number_never_means_another_process() {
+        if lint::own_program("inspector::tests::quit_stays_in_the_inspector_and_its_number_never_means_another_process").is_some() {
+            return;
+        }
+        let (send, received) = mpsc::channel();
+        let (opened, window) = mpsc::channel();
+        let _ended = lint::program_that_ends(move |app| {
+            olo_kit::message_handler(app, move |msg, _| {
+                if let Ok(msg) = msg.downcast::<crate::Msg>() {
+                    let _ = send.send(*msg);
+                }
+            });
+            opened.send(olo_kit::open_window(WindowOptions::new("Example", 950.0, 620.0), inspector)).unwrap();
+        });
+        let window = window.recv_timeout(lint::HANG_GUARD).unwrap();
+        // An older helper can report an unreadable status as a quit.
+        window.update(|v, cx| v.message(Msg::Details(Err(tr("The process has quit.").into())), cx));
+        let nodes = lint::drawn(&window, |cx| agent::tree(cx).nodes);
+        let quit = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(tr("Quit"))).unwrap();
+        assert!(quit.enabled);
+        let at = olo_kit::point(px(quit.x + quit.width / 2.0), px(quit.y + quit.height / 2.0));
+        lint::drawn(&window, move |cx| cx.headless_click(at));
+        let next = || received.recv_timeout(lint::HANG_GUARD).unwrap();
+        let clicked = next();
+        window.update(|v, cx| {
+            v.command("select:42", cx);
+            v.command("inspect:42,40", cx);
+            v.message(Msg::Seen(Box::new(Seen { listed: true, ..Default::default() })), cx);
+            v.command("select:42", cx);
+            v.command("inspect:42,40", cx);
+            v.command("section:cpu", cx);
+        });
+        let mut commands = Vec::new();
+        while let crate::Msg::Command(cmd) = next() {
+            commands.push(cmd);
+            if commands.last().unwrap() == "section:cpu" {
+                break;
+            }
+        }
+        window.close();
+        assert_eq!(commands, ["select:42@7", "inspect:42@7,40", "section:cpu"]);
+        assert!(matches!(clicked, crate::Msg::Act(actions) if actions == [Action::Signal { process: Id::new(42, 7), signal: libc::SIGTERM }]));
+        assert!(!nodes.iter().any(|n| n.name.as_deref() == Some(tr("The process has quit."))));
     }
 }

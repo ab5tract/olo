@@ -419,7 +419,7 @@ struct Supervisor {
     /// (it may have room by then: Olo Doctor's fix gives it more).
     realtime: HashMap<(i32, u32), f64>,
     /// When each zombie was first seen.
-    zombies: HashMap<i32, f64>,
+    zombies: HashMap<(i32, u64), f64>,
     /// Findings by process and kind, and those already asked about.
     findings: HashMap<(i32, FindingKind), Finding>,
     asked: HashSet<(i32, Option<u64>, FindingKind)>,
@@ -1474,6 +1474,10 @@ impl Supervisor {
         }
         let t = self.clock.elapsed().as_secs_f64();
         let look = self.look(t);
+        self.take_look(&settings, &look, t);
+    }
+
+    fn take_look(&mut self, settings: &PerformanceSettings, look: &sample::Look, t: f64) {
         // (Said once each: a process it couldn't read in time is looked
         // past, and nothing waits on it.)
         for pid in &look.passed {
@@ -1518,7 +1522,8 @@ impl Supervisor {
 
         // Follow each one (a pid used again is another process).
         let read = Read(procs.iter().map(|p| (p.pid, p.start)).collect());
-        self.followed.retain(|pid, f| read.has(*pid, f.start));
+        // History belongs to the process in this sample. Only look again for a PID the sample missed.
+        self.followed.retain(|pid, f| by_pid.get(pid).map_or_else(|| now(*pid, f.start) != Now::Ended, |p| p.start == f.start));
         {
             let mut windows = self.windows.lock().unwrap();
             windows.had.retain(|pid, start| read.has(*pid, *start));
@@ -1661,10 +1666,10 @@ impl Supervisor {
 
         // Priorities: background work lowered, as it starts.
         let (background, back) = if settings.priorities {
-            self.priorities(&settings, &look, &read, &favoured, t)
+            self.priorities(settings, look, &read, &favoured, t)
         } else {
             self.put_all_back("Priorities off");
-            self.follow_limit(&settings);
+            self.follow_limit(settings);
             self.pay();
             Default::default()
         };
@@ -1706,16 +1711,13 @@ impl Supervisor {
                 }
             }
             // Zombies, by their parents.
-            let zombies: Vec<&sample::Proc> = procs.iter().filter(|p| p.state == 'Z').collect();
-            self.zombies.retain(|pid, _| zombies.iter().any(|z| z.pid == *pid));
-            for z in &zombies {
-                self.zombies.entry(z.pid).or_insert(t);
-            }
+            self.zombies.retain(|&(pid, start), _| by_pid.get(&pid).is_some_and(|p| p.start == start && p.state == 'Z'));
             let mut by_parent: HashMap<i32, (usize, f64)> = HashMap::new();
-            for z in &zombies {
+            for z in procs.iter().filter(|p| p.state == 'Z') {
+                let since = *self.zombies.entry((z.pid, z.start)).or_insert(t);
                 let e = by_parent.entry(z.ppid).or_insert((0, 0.0));
                 e.0 += 1;
-                e.1 = e.1.max(t - self.zombies.get(&z.pid).copied().unwrap_or(t));
+                e.1 = e.1.max(t - since);
             }
             for (parent, (count, oldest)) in by_parent {
                 let Some(p) = by_pid.get(&parent) else { continue };
@@ -2780,6 +2782,32 @@ mod look_tests {
         );
         sup.windows_now = Box::new(|| Some(Vec::new()));
         sup
+    }
+
+    #[test]
+    fn a_new_process_inherits_neither_history_nor_zombie_age() {
+        let dir = fixtures::scratch("olo-supervisor-reuse-");
+        // The supervisor opens its power budget under XDG_RUNTIME_DIR.
+        let setup = |child: &mut std::process::Command| {
+            child.env("XDG_RUNTIME_DIR", dir.path()).env_remove("OLO_REAL_SESSION");
+        };
+        if olo_kit::lint::own_program_with("look_tests::a_new_process_inherits_neither_history_nor_zombie_age", setup).is_some() {
+            return;
+        }
+        let mut sup = supervisor_under(12440, "", &dir.path().join("state.json"));
+        let mut settings = PerformanceSettings { watchdog: true, priorities: false, alerts: false, ..Default::default() };
+        settings.thresholds.zombie_minutes = 0.5;
+        settings.thresholds.zombie_least = 1;
+        let mut observed = Vec::new();
+        for (t, start) in [(0.0, 8), (61.0, 9), (122.0, 9)] {
+            let row = |pid, ppid, start, state, name: &str| sample::Proc { pid, ppid, start, state, name: name.into(), runs: Default::default(), sample: detect::Sample { t, ..Default::default() } };
+            let procs = vec![row(12440, 1, 5, 'S', "parent"), row(12441, 12440, start, 'Z', "gone"), row(12442, 12440, start, 'S', "live")];
+            // The sample tells us who has this number, even if we can't read it again.
+            fixtures::while_told(12442, None, || sup.take_look(&settings, &sample::Look { procs, ..Default::default() }, t));
+            let live = &sup.followed[&12442];
+            observed.push((live.start, live.fine.len(), live.coarse.len(), sup.findings.contains_key(&(12440, FindingKind::Zombies))));
+        }
+        assert_eq!(observed, [(8, 1, 1, false), (9, 1, 1, false), (9, 2, 2, true)]);
     }
 
     /// A program called `name`, this one again, that starts a thread each

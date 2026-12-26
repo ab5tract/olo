@@ -26,6 +26,9 @@ pub enum ToHelper {
     Run { id: u64, steps: Vec<Step> },
 }
 
+// Doctor numbers its requests from zero. Reserve this reply for a line with no readable ID.
+const NO_ID: u64 = u64::MAX;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromHelper {
     Ready,
@@ -150,7 +153,7 @@ fn run_through(way: Way, steps: &[Step], progress: &mut dyn FnMut(String)) -> Re
         return Err("this is set in the person's own session, where the administrator's password is asked.".into());
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut helper = Helper::start(way, move |m| _ = tx.send(m)).map_err(|e| format!("can't run as the administrator: {e}"))?;
+    let helper = Helper::start(way, move |m| _ = tx.send(m)).map_err(|e| format!("can't run as the administrator: {e}"))?;
     // Ready once the password is given.
     match rx.recv() {
         Ok(Some(FromHelper::Ready)) => {}
@@ -161,8 +164,8 @@ fn run_through(way: Way, steps: &[Step], progress: &mut dyn FnMut(String)) -> Re
     loop {
         match rx.recv() {
             Ok(Some(FromHelper::Done { id: 1, results, undo, kept })) => return Ok(Ran { results, undo, kept }),
-            Ok(Some(FromHelper::Progress { text, .. })) => progress(text),
-            Ok(Some(_)) => continue,
+            Ok(Some(FromHelper::Progress { id: 1, text })) => progress(text),
+            Ok(Some(_)) => return Err(olo_kit::en!("the request failed").to_owned()),
             _ => return Err("the administrator's helper stopped.".into()),
         }
     }
@@ -200,13 +203,17 @@ fn serve_on(input: impl BufRead, out: impl Write, closed: &dyn Fn() -> bool) {
     if !say(&FromHelper::Ready) {
         return;
     }
-    for line in input.lines() {
+    for line in input.split(b'\n') {
         let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<ToHelper>(&line) else { continue };
-        let answer = match msg {
-            ToHelper::Run { id, steps } => {
+        let answer = match serde_json::from_slice::<ToHelper>(&line) {
+            Ok(ToHelper::Run { id, steps }) => {
                 let ran = run_until_closed(&steps, &mut |text| _ = say(&FromHelper::Progress { id, text }), closed);
                 FromHelper::Done { id, results: ran.results, undo: ran.undo, kept: ran.kept }
+            }
+            Err(_) => {
+                // A newer Doctor may ask for a step this helper doesn't know.
+                let id = serde_json::from_slice::<serde_json::Value>(&line).ok().and_then(|v| v["Run"]["id"].as_u64()).unwrap_or(NO_ID);
+                FromHelper::Done { id, results: vec![Err(olo_kit::en!("the request failed").to_owned())], undo: vec![], kept: vec![] }
             }
         };
         // The app went: nothing to do but go too.
@@ -264,9 +271,12 @@ impl Helper {
         std::thread::Builder::new().name("doctor-helper".into()).spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if let Ok(m) = serde_json::from_str::<FromHelper>(&line) {
-                    heard(Some(m));
+                let Ok(m) = serde_json::from_str::<FromHelper>(&line) else { break };
+                // Without an ID we can't tell which caller to wake. Fail all pending requests.
+                if matches!(m, FromHelper::Done { id: NO_ID, .. }) {
+                    break;
                 }
+                heard(Some(m));
             }
             heard(None);
         })?;
@@ -278,9 +288,12 @@ impl Helper {
     /// (126). Anything else is no choice of the person's and is said as it
     /// is: a helper that couldn't start (pkexec's 127: not authorized, or
     /// an error) was taken for a cancelled password, and Preferences said
-    /// nothing. Waits for it, which its output's closing has begun.
-    fn why_gone(&mut self, way: Way) -> String {
-        let status = self.child.take().and_then(|mut c| c.wait().ok());
+    /// nothing.
+    fn why_gone(mut self, way: Way) -> String {
+        let child = self.child.take();
+        // A helper whose first reply we couldn't read may still be waiting for input.
+        drop(self);
+        let status = child.and_then(|mut c| c.wait().ok());
         match status {
             Some(s) if way == Way::Pkexec && s.code() == Some(126) => PASSWORD_NOT_GIVEN.into(),
             Some(s) => format!("the administrator's helper didn't start ({s})."),
@@ -416,13 +429,21 @@ mod tests {
             Step::WriteSysfs { path: dir.join("missing/b"), value: "x".into() },
             Step::RemoveFile { path: file.clone() },
         ];
-        let input = format!("not json\n{}\n", serde_json::to_string(&ToHelper::Run { id: 7, steps }).unwrap());
+        let unknown = r#"{"Run":{"id":6,"steps":[{"Unknown":{}}]}}"#;
+        let mut input = b"not json\n\xff\n".to_vec();
+        writeln!(input, "{unknown}").unwrap();
+        writeln!(input, "{}", serde_json::to_string(&ToHelper::Run { id: 7, steps }).unwrap()).unwrap();
         let mut out = Vec::new();
-        serve_on(input.as_bytes(), &mut out, &|| false);
+        serve_on(&input[..], &mut out, &|| false);
         let said: Vec<FromHelper> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert!(matches!(said[0], FromHelper::Ready));
+        for (reply, expected) in said[1..4].iter().zip([NO_ID, NO_ID, 6]) {
+            let FromHelper::Done { id, results, undo, kept } = reply else { panic!("{reply:?}") };
+            assert_eq!(*id, expected);
+            assert!(matches!(results.as_slice(), [Err(_)]) && undo.is_empty() && kept.is_empty());
+        }
         // Each step said as it begins, then the outcomes.
-        let begun: Vec<&str> = said[1..said.len() - 1]
+        let begun: Vec<&str> = said[4..said.len() - 1]
             .iter()
             .map(|m| match m {
                 FromHelper::Progress { id: 7, text } => text.as_str(),
