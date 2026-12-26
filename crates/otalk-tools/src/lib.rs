@@ -21,7 +21,7 @@ use otalk_package::{Draft, Package, Registry};
 
 pub use client::Client;
 pub use protocol::{Edit, Event, Operation, Problem, Request, Response, ReviewKind, VERSION, schema};
-pub use validation::{Measurements, Validation, activate, activate_measured, compile, compile_with_imports, dependencies, interfaces, prepare_preview, prepare_trial, validate};
+pub use validation::{Measurements, Validation, activate, activate_measured, activate_reviewed, compile, compile_with_imports, dependencies, interfaces, prepare_preview, prepare_trial, validate};
 
 /// The language name and the package ID are independent of the display name.
 pub fn create(name: &str, publisher: &str) -> Result<Package> {

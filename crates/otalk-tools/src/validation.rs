@@ -190,6 +190,12 @@ pub fn activate(registry: &Registry, draft: &Draft, actor: &str) -> Result<Recei
     activate_local(registry, draft, actor, None, &|_| Ok(()))
 }
 
+/// Check a local approval against the prepared candidate before publication.
+/// The registry checks the same live inputs again when it commits.
+pub fn activate_reviewed(registry: &Registry, draft: &Draft, actor: &str, review: impl Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
+    activate_local(registry, draft, actor, None, &review)
+}
+
 /// Use only for pilot measurements. Only this entry point measures the stages of the switch.
 pub fn activate_measured(registry: &Registry, draft: &Draft, actor: &str) -> Result<(Receipt, Measurements)> {
     let mut elapsed = Elapsed::default();

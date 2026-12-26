@@ -19,6 +19,8 @@ use crate::db::Store;
 
 use crate::lens::Glass;
 
+pub mod preflight;
+
 /// Versioned contents of an app that a change can modify.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Parts {
@@ -310,10 +312,11 @@ fn newest(c: &Connection, app: i64) -> Result<Option<Version>> {
     q.query_row([app], version_row).optional()?.map(whole).transpose()
 }
 
-/// Looks up the latest version of an app by code name, falling back to a removed app if needed.
-fn named(c: &Connection, name: &str) -> Result<Option<Version>> {
-    let mut q = c.prepare_cached(&format!("{VERSION} join apps a on a.version = v.id where a.name = ?1 order by a.removed is null desc, a.removed desc limit 1"))?;
-    q.query_row([name], version_row).optional()?.map(whole).transpose()
+/// Compiling an interface or a compatibility lens only needs its source.
+/// Keep saved settings, grants and private metadata out of package trials.
+fn named_source(c: &Connection, name: &str) -> Result<Option<String>> {
+    let mut q = c.prepare_cached("select v.code from versions v join apps a on a.version = v.id where a.name = ?1 order by a.removed is null desc, a.removed desc limit 1")?;
+    Ok(q.query_row([name], |r| r.get(0)).optional()?)
 }
 
 fn kind_row(c: &Connection, name: &str) -> Result<Option<(KindRow, String)>> {
@@ -347,7 +350,7 @@ fn build_to(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)], trying: b
     for name in uses_apps(&parts.code) {
         let code = match new.iter().find(|(n, _)| *n == name) {
             Some((_, p)) => Some(p.code.clone()),
-            None => named(c, &name)?.map(|v| v.parts.code.clone()),
+            None => named_source(c, &name)?,
         };
         others.extend(code.map(|c| interface_of(&c)));
     }
@@ -357,9 +360,13 @@ fn build_to(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)], trying: b
 /// Resolves how each shared kind in `p` maps to stored kinds, including migration lenses for older
 /// schemas.
 fn vias(c: &Connection, p: &Program, extra: &Map<String, J>, app: i64) -> Result<HashMap<Arc<str>, Via>> {
+    selected_vias(c, p, extra, app, None, |_| true)
+}
+
+fn selected_vias(c: &Connection, p: &Program, extra: &Map<String, J>, app: i64, origin: Option<&str>, include: impl Fn(&str) -> bool) -> Result<HashMap<Arc<str>, Via>> {
     let mut out = HashMap::new();
     let renamed = extra.get("kinds").and_then(J::as_object);
-    for r in p.types.records.iter().filter(|r| r.shared) {
+    for r in p.types.records.iter().filter(|r| r.shared && include(&r.name)) {
         let only = p.needs.iter().find(|n| n.access == Access::Read(r.name.clone())).and_then(|n| n.fields.clone());
         let mut lenses = Vec::new();
         let mut kind = r.name.clone();
@@ -373,7 +380,7 @@ fn vias(c: &Connection, p: &Program, extra: &Map<String, J>, app: i64) -> Result
             // Two packages may choose the same alias for a local extension.
             if lens.fields.iter().any(|(_, how)| matches!(how, otalk_lang::lens::How::Kept(_))) {
                 let identity = c.query_row("select origin from apps where id=?", [app], |r| r.get::<_, String>(0)).optional()?;
-                let owner = identity.as_deref().filter(|s| !s.is_empty()).unwrap_or(&p.name);
+                let owner = identity.as_deref().filter(|s| !s.is_empty()).or(origin).unwrap_or(&p.name);
                 lens.name = format!("@{owner}.{}", lens.name).into();
             }
             lenses.push(Arc::new(lens));
@@ -391,8 +398,8 @@ fn vias(c: &Connection, p: &Program, extra: &Map<String, J>, app: i64) -> Result
                 return Err(anyhow!("{} are stored in a format this app doesn't support.", many(&kind)));
             };
             for w in &row.was[from..] {
-                let v = version(c, w.version)?;
-                let theirs = build(c, &v.parts, &[])?;
+                let (code, checks) = c.prepare_cached("select code,checks from versions where id=?")?.query_row([w.version], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let theirs = build(c, &Parts { code, checks, ..Parts::default() }, &[])?;
                 let l = theirs.lenses.iter().find(|l| *l.name == *w.lens).context("the lens is gone")?;
                 lenses.push(Arc::new(l.clone()));
             }
@@ -470,6 +477,21 @@ impl Store {
         })
     }
 
+    /// Return the last binding of each earlier package, newest first.
+    /// A layer edit creates a binding but does not replace the package.
+    pub fn previous_bases(&self, current: &Version) -> Result<Vec<String>> {
+        let Some(base) = current.parts.extra.get("otalk_base").and_then(J::as_str) else { return Ok(Vec::new()) };
+        self.read(|c| {
+            let mut q = c.prepare_cached(
+                "select json_extract(extra,'$.otalk_revision') from versions
+                 where id in (select max(id) from versions where app=?1 and id<?2
+                 and json_extract(extra,'$.otalk_base') != ?3 and json_type(extra,'$.otalk_revision')='text'
+                 group by json_extract(extra,'$.otalk_base')) order by id desc",
+            )?;
+            Ok(q.query_map(params![current.app, current.id, base], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Compiles version `id` and resolves its data mappings.
     pub fn ready(&self, id: i64) -> Result<Ready> {
         self.read(|c| {
@@ -485,6 +507,12 @@ impl Store {
 
     /// Compiles uncommitted app `parts` against staged `others` and resolves its data mappings.
     pub fn ready_to_try(&self, app: i64, parts: &Parts, others: &[(Arc<str>, &Parts)]) -> Result<Ready> {
+        self.ready_for_review(app, None, parts, others)
+    }
+
+    /// The first permission review can precede a binding. Use the
+    /// installation ID for any private columns a lens would write.
+    pub fn ready_for_review(&self, app: i64, origin: Option<&str>, parts: &Parts, others: &[(Arc<str>, &Parts)]) -> Result<Ready> {
         self.read(|c| {
             let program = Arc::new(build(c, parts, others)?);
             let mut parts = parts.clone();
@@ -492,7 +520,7 @@ impl Store {
             if !names.is_empty() {
                 parts.extra.insert("kinds".into(), json!(names));
             }
-            let vias = vias(c, &program, &parts.extra, app)?;
+            let vias = selected_vias(c, &program, &parts.extra, app, origin, |_| true)?;
             let version = Version { id: 0, app, name: program.name.clone(), change: 0, at: 0, parts: Arc::new(parts) };
             Ok(Ready { app, version, program, vias, mapped_at: 0 })
         })

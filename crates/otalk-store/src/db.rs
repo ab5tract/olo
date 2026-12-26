@@ -106,6 +106,9 @@ begin update shared_revision set counter=counter+1; end;
 ",
 ];
 
+/// A new profile contains every migration in STEPS.
+pub const SCHEMA_VERSION: usize = STEPS.len();
+
 /// In-memory delta table holding writes made inside a snapshot copy.
 const MINE: &str = "
 create table mine(

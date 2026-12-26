@@ -215,6 +215,14 @@ fn load(c: &Connection, kind: &str) -> Result<Option<Schema>> {
     Ok(None)
 }
 
+pub(crate) fn local_fingerprint(c: &Connection, kind: &str) -> Result<Option<String>> {
+    load(c, kind)?.as_ref().map(crate::batch::digest).transpose()
+}
+
+pub(crate) fn declared_fingerprint(types: &Types, index: u16) -> Result<String> {
+    crate::batch::digest(&Schema::new(types, index, &BTreeMap::new())?)
+}
+
 pub(crate) fn register(c: &Connection, p: &Program, names: &BTreeMap<String, String>, app: i64, space: Space) -> Result<()> {
     for i in &p.brings {
         let r = &p.types.records[*i as usize];
@@ -400,14 +408,14 @@ impl crate::Door {
             None
         } else {
             let types = &ready.program.types;
-            let schema = Schema::new(types, types.record(&kind).context("Unknown kind.")?, &BTreeMap::new())?;
+            let target_schema = declared_fingerprint(types, types.record(&kind).context("Unknown kind.")?)?;
             let (origin, source) = self.store.read(|c| {
                 let origin = c.query_row("select origin from apps where id=?", [ready.app], |r| r.get::<_, String>(0))?;
-                let source = load(c, &via.kind)?.context("The source schema is missing.")?;
+                let source = local_fingerprint(c, &via.kind)?.context("The source schema is missing.")?;
                 Ok((origin, source))
             })?;
             let id = format!("{origin}/{kind}");
-            Some(Mapping { id, source_schema: crate::batch::digest(&source)?, target_schema: crate::batch::digest(&schema)? })
+            Some(Mapping { id, source_schema: source, target_schema })
         };
         ensure!(self.store.gate_count() == generation, "Access has changed. Open the record again.");
         Ok(Description { mapping, provider: "local".into(), collection: via.kind.to_string(), kind, version: ready.version.id, fields, insert, delete })
