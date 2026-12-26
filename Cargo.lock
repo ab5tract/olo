@@ -6114,6 +6114,7 @@ dependencies = [
  "defmt",
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -9494,6 +9495,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "olo-otalk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "jiff",
+ "libc",
+ "olo-crash",
+ "olo-kit",
+ "olo-protocol",
+ "olo-screen-pane",
+ "olo-xdg",
+ "otalk-check",
+ "otalk-data",
+ "otalk-examples",
+ "otalk-inspector",
+ "otalk-kit",
+ "otalk-lang",
+ "otalk-package",
+ "otalk-providers",
+ "otalk-runtime",
+ "otalk-sandbox",
+ "otalk-share",
+ "otalk-store",
+ "otalk-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "olo-pacman"
 version = "0.1.0"
 dependencies = [
@@ -11051,6 +11083,219 @@ name = "os_str_bytes"
 version = "6.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2355d85b9a3786f481747ced0e0ff2ba35213a1f9bd406ed906554d7af805a1"
+
+[[package]]
+name = "otalk-check"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "jiff",
+ "otalk-lang",
+ "otalk-runtime",
+ "otalk-sandbox",
+ "otalk-store",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "otalk-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "otalk-examples",
+ "otalk-lang",
+ "otalk-store",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "otalk-examples"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "otalk-check",
+ "otalk-lang",
+ "otalk-package",
+ "otalk-runtime",
+ "otalk-spec",
+ "otalk-store",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "otalk-inspector"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "olo-calendar",
+ "olo-kit",
+ "olo-todo",
+ "otalk-providers",
+ "otalk-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "otalk-kit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.3",
+ "olo-kit",
+ "otalk-check",
+ "otalk-data",
+ "otalk-lang",
+ "otalk-package",
+ "otalk-runtime",
+ "otalk-sandbox",
+ "otalk-tools",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "otalk-lang"
+version = "0.1.0"
+dependencies = [
+ "otalk-spec",
+ "serde",
+]
+
+[[package]]
+name = "otalk-package"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "olo-files",
+ "olo-watch",
+ "olo-xdg",
+ "otalk-lang",
+ "otalk-spec",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "otalk-providers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-io",
+ "jiff",
+ "olo-app",
+ "olo-calendar",
+ "olo-file-index",
+ "olo-mail",
+ "olo-todo",
+ "olo-watch",
+ "otalk-lang",
+ "otalk-runtime",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "otalk-runtime"
+version = "0.1.0"
+dependencies = [
+ "indexmap 2.14.2",
+ "jiff",
+ "otalk-lang",
+ "serde",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
+name = "otalk-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "libc",
+ "otalk-lang",
+ "otalk-runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "otalk-share"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "olo-files",
+ "olo-net",
+ "olo-pqc",
+ "otalk-package",
+ "rustix 1.1.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "otalk-spec"
+version = "0.1.0"
+
+[[package]]
+name = "otalk-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.3",
+ "jiff",
+ "otalk-lang",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
+name = "otalk-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.3",
+ "hex",
+ "olo-files",
+ "otalk-check",
+ "otalk-examples",
+ "otalk-lang",
+ "otalk-package",
+ "otalk-spec",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
 
 [[package]]
 name = "owned_ttf_parser"

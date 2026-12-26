@@ -164,6 +164,49 @@ fn write_packet(socket: &mut UnixStream, body: Value) -> Result<()> {
 }
 
 #[test]
+fn a_failed_vote_and_unwritable_receipt_cannot_report_success() -> Result<()> {
+    let home = Home::new()?;
+    home.success(&["init", "atlas"])?;
+    home.success(&["probe", "hours"])?;
+    home.success(&["samples", "apps"])?;
+    let original = home.success(&["status", "hours"])?;
+    let app = home.0.path().join("p/hours");
+    let key = blake3::hash(b"hours");
+    let listener = UnixListener::bind(home.run_dir()?.join(format!("normal-{}", &key.to_hex()[..24])))?;
+    let child = home.command(&["layer", "hours", "add", "apps/layers/weekly-totals.otalk"]).spawn()?;
+    let mut pending = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: poll writes one entry for the live listener.
+    assert_eq!(unsafe { libc::poll(&mut pending, 1, WAIT.as_millis() as i32) }, 1);
+    let (mut socket, _) = listener.accept()?;
+    let proposal = read_packet(&mut socket)?;
+    assert_eq!(proposal["id"], "hours");
+    for _ in 0..2 {
+        write_packet(&mut socket, json!({"Ok":null}))?;
+        assert_eq!(read_packet(&mut socket)?, json!({"Ok":null}));
+    }
+    let receipt = app.join("active.json");
+    let after: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    assert_eq!(after["revision"], proposal["revision"]);
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o500))?;
+    write_packet(&mut socket, json!({"Err":"The staged window failed."}))?;
+    let release = read_packet(&mut socket)?;
+    let result = child.wait_with_output()?;
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o700))?;
+    assert!(release["Err"].is_string());
+    let problem = failure(result)?;
+    let installed: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    if installed["revision"] == proposal["revision"] {
+        assert!(problem.contains("recover"), "{problem}");
+        assert_eq!(fs::read_to_string(app.join("voting"))?, proposal["revision"]);
+    }
+    drop((socket, listener));
+    home.success(&["probe", "hours"])?;
+    assert_eq!(home.success(&["status", "hours"])?["revision"], original["revision"]);
+    assert!(!app.join("voting").exists());
+    Ok(())
+}
+
+#[test]
 fn incompatible_clients_cannot_start_work_or_stop_the_owner() -> Result<()> {
     let home = Home::new()?;
     let run = home.run_dir()?;

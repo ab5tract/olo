@@ -1,0 +1,527 @@
+//! Package catalogs bind captions to their source. A file named “Save”
+//! keeps its name even when a button with that label is translated.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
+
+use anyhow::Result;
+use olo_kit::{
+    style,
+    widgets::month::{Day, MONTHS},
+    words::{self, Form},
+};
+use otalk_lang::{
+    Program, Span,
+    ast::{Block, Expr, ExprKind, Part, StmtKind},
+    emit::{Const, Op},
+    library::library,
+    parse::parse_expr,
+    types::Type,
+};
+use otalk_package::Registry;
+use otalk_runtime::{Node, View};
+use serde_json::Value;
+
+type Words = HashMap<String, String>;
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    english: Words,
+    language: Words,
+    composed: Option<String>,
+    layers: Vec<Span>,
+    bindings: HashMap<(u32, u32), Vec<Binding>>,
+}
+
+struct Binding {
+    property: String,
+    message: Message,
+}
+
+// A binding lives as long as its source. Keep the template here and
+// read each row's value from the fresh view, even for repeated IDs.
+enum Message {
+    Literal { source: String, target: String },
+    Number { before: String, after: String, integer: bool, target: String },
+    Count { one: String, other: String, forms: HashMap<Form, String> },
+    Date { iso: bool, target: String },
+    Weekday { short: bool, target: String },
+}
+
+fn literal(expr: &Expr) -> Option<&str> {
+    let ExprKind::Text(parts) = &expr.kind else { return None };
+    let [Part::Plain(text)] = parts.as_slice() else { return None };
+    Some(text)
+}
+
+fn caption(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty() && !text.contains(char::is_control)).then_some(text)
+}
+
+fn template(text: &str, slot: &str) -> Option<String> {
+    let text = caption(text)?;
+    let (before, after) = text.split_once(slot)?;
+    (!before.contains(['{', '}']) && !after.contains(['{', '}'])).then(|| text.to_owned())
+}
+
+impl Message {
+    fn bind(expr: &Expr, offset: u32, program: &Program, key: &str, english: &Words, language: &Words, layers: &[Span]) -> Option<Self> {
+        let span = |e: &Expr| Span { start: offset + e.at.start, end: offset + e.at.end };
+        // A helper can have the same name as a library function.
+        let builtin = |name: &str| {
+            let at = span(expr);
+            program.funcs.iter().any(|f| f.spans.iter().zip(&f.ops).any(|(s, op)| *s == at && matches!(op, Op::Lib(id, _) if library().entries[*id as usize].key == name)))
+        };
+        if let ExprKind::Call(f, args, _) = &expr.kind
+            && matches!(&f.kind, ExprKind::Name(n) if n.text.as_ref() == "plural")
+            && let [_, one, many] = args.as_slice()
+            && builtin("plural")
+        {
+            let one = literal(&one.value)?;
+            let other = literal(&many.value)?;
+            if other.is_empty() || english.get(&format!("{key}.one"))? != &format!("{{n}} {one}") || english.get(&format!("{key}.other"))? != &format!("{{n}} {other}") {
+                return None;
+            }
+            let mut forms = HashMap::new();
+            for (name, form) in [("one", Form::One), ("other", Form::Other), ("few", Form::Few), ("many", Form::Many)] {
+                if let Some(text) = language.get(&format!("{key}.{name}")) {
+                    forms.insert(form, template(text, "{n}")?);
+                }
+            }
+            forms.get(&Form::Other)?;
+            return Some(Self::Count { one: one.to_owned(), other: other.to_owned(), forms });
+        }
+        let source = english.get(key)?;
+        let target = caption(language.get(key)?)?;
+        if let Some(text) = literal(expr) {
+            return (text == source).then(|| Self::Literal { source: source.clone(), target: target.to_owned() });
+        }
+        if let ExprKind::Text(parts) = &expr.kind {
+            let (before, parts) = match parts.as_slice() {
+                [Part::Plain(text), rest @ ..] => (text.as_str(), rest),
+                rest => ("", rest),
+            };
+            let (code, after) = match parts {
+                [Part::Code(e)] => (e, ""),
+                [Part::Code(e), Part::Plain(text)] => (e, text.as_str()),
+                _ => return None,
+            };
+            let integer = match program.expression_type(span(code))? {
+                Type::Int => true,
+                Type::Num => false,
+                _ => return None,
+            };
+            if source != &format!("{before}{{n}}{after}") {
+                return None;
+            }
+            return Some(Self::Number { before: before.to_owned(), after: after.to_owned(), integer, target: template(target, "{n}")? });
+        }
+        if source == "{weekday}" {
+            let format = match &expr.kind {
+                ExprKind::Call(_, args, _) if builtin("Date.show") && args.len() == 1 => literal(&args[0].value)?,
+                ExprKind::Call(_, args, _) if args.len() == 1 => weekday_format(program, span(expr), layers)?,
+                _ => return None,
+            };
+            let short = match format {
+                "%a" => true,
+                "%A" => false,
+                _ => return None,
+            };
+            return Some(Self::Weekday { short, target: template(target, "{weekday}")? });
+        }
+        if source != "{date}" {
+            return None;
+        }
+        let iso = match &expr.kind {
+            ExprKind::Field(_, _) if builtin("Date.iso") => true,
+            ExprKind::Call(_, args, _) if builtin("Date.show") && matches!(args.as_slice(), [format] if date_format(&format.value)) => false,
+            _ => return None,
+        };
+        Some(Self::Date { iso, target: template(target, "{date}")? })
+    }
+
+    fn render(&self, value: &str) -> Option<String> {
+        match self {
+            Self::Literal { source, target } => (value == source).then(|| target.clone()),
+            Self::Number { before, after, integer, target } => {
+                let raw = value.strip_prefix(before)?.strip_suffix(after)?;
+                let n = if *integer {
+                    signed(raw.parse().ok()?)
+                } else {
+                    let places = raw.split_once('.').map_or(0, |(_, tail)| tail.len());
+                    let n: f64 = raw.parse().ok()?;
+                    if !n.is_finite() || places > 6 {
+                        return None;
+                    }
+                    style::fixed(n, places)
+                };
+                Some(target.replace("{n}", &n))
+            }
+            Self::Count { one, other, forms } => {
+                let (raw, noun) = value.split_once(' ')?;
+                let n: i64 = raw.parse().ok()?;
+                if noun != if n == 1 { one } else { other } {
+                    return None;
+                }
+                let form = words::current().counting.form(n.unsigned_abs());
+                let text = forms.get(&form).or_else(|| forms.get(&Form::Other))?;
+                Some(text.replace("{n}", &signed(n)))
+            }
+            Self::Date { iso, target } => {
+                let date = if *iso { Day::parse_date(value)?.written(true, true) } else { written_date(value)? };
+                Some(target.replace("{date}", &date))
+            }
+            Self::Weekday { short, target } => {
+                let day = olo_kit::clock::WEEKDAYS.iter().position(|name| value == if *short { &name[..3] } else { *name })?;
+                Some(target.replace("{weekday}", olo_kit::clock::weekday_name(day as u8, *short)))
+            }
+        }
+    }
+}
+
+/// A helper can supply a calendar caption only when it passes its
+/// argument directly to Date.show with a constant format. A replacement
+/// layer owns its wording even if it happens to return “Mon”.
+fn weekday_format<'a>(program: &'a Program, at: Span, layers: &[Span]) -> Option<&'a str> {
+    let called = program.funcs.iter().flat_map(|f| f.spans.iter().zip(&f.ops)).find_map(|(s, op)| match op {
+        Op::Call(id) if *s == at => program.funcs.get(*id as usize),
+        _ => None,
+    })?;
+    if layers.iter().any(|layer| layer.start < called.at.end && called.at.start < layer.end) {
+        return None;
+    }
+    let [Op::Load(0), Op::Const(text), Op::Lib(id, 2), Op::Return] = called.ops.as_slice() else { return None };
+    let Const::Text(format) = program.tables.consts.get(*text as usize)? else { return None };
+    (library().entries.get(*id as usize)?.key == "Date.show").then_some(format.as_ref())
+}
+
+fn signed(n: i64) -> String {
+    let digits = style::integer(n.unsigned_abs());
+    if n < 0 { format!("-{digits}") } else { digits }
+}
+
+// Hours leaves out the year on narrow windows. Both branches must
+// contain known formats, so a user-supplied string stays untouched.
+fn date_format(expr: &Expr) -> bool {
+    let known = |e: &Expr| matches!(literal(e), Some("%d %b" | "%d %b %Y"));
+    let branch = |block: &Block| matches!(block.body.as_slice(), [s] if matches!(&s.kind, StmtKind::Expr(e) if known(e)));
+    known(expr) || matches!(&expr.kind, ExprKind::If(i) if branch(&i.then) && i.other.as_ref().is_some_and(branch))
+}
+
+fn written_date(text: &str) -> Option<String> {
+    let mut fields = text.split(' ');
+    let day = fields.next()?.parse().ok()?;
+    let name = fields.next()?;
+    let month = MONTHS.iter().position(|m| &m[..3] == name)? + 1;
+    let year = fields.next();
+    // A date without a year can still be February 29.
+    let date = Day::new(year.unwrap_or("2000").parse().ok()?, month as u8, day);
+    (fields.next().is_none() && Day::from_number(date.number()) == date).then(|| date.written(true, year.is_some()))
+}
+
+impl Catalog {
+    pub(crate) fn load(profile: &Path, app: &str, revision: &str, language: &str) -> Result<Self> {
+        if language == "en" {
+            return Ok(Self::default());
+        }
+        let installed = Registry::new(profile).revision(app, revision)?;
+        let mut catalog = Self::read(&installed.base.files, language);
+        if !catalog.language.is_empty() && !installed.layers.is_empty() {
+            let effective = installed.effective()?;
+            catalog.layers = effective.origins().map(|(span, _)| span).collect();
+            catalog.composed = Some(effective.source);
+        }
+        Ok(catalog)
+    }
+
+    fn read(files: &BTreeMap<String, Vec<u8>>, language: &str) -> Self {
+        let words = |language: &str| files.get(&format!("catalogs/{language}.json")).and_then(|data| serde_json::from_slice::<Words>(data).ok()).unwrap_or_default();
+        Self { english: words("en"), language: words(language), ..Self::default() }
+    }
+
+    pub(crate) fn translate(&mut self, view: &mut View, program: &Program) {
+        // Each worker holds one program. Check the layer offsets once.
+        if let Some(source) = self.composed.take()
+            && program.source.get(..program.ends) != Some(&source)
+        {
+            self.language.clear();
+        }
+        if !self.language.is_empty() {
+            for node in &mut view.nodes {
+                self.visit(node, program);
+            }
+        }
+    }
+
+    fn visit(&mut self, node: &mut Node, program: &Program) {
+        if node.props.contains_key("id") && node.start < node.end {
+            let bindings = self.bindings.entry((node.start, node.end)).or_insert_with(|| {
+                let at = self.layers.partition_point(|s| s.end <= node.start);
+                if self.layers.get(at).is_some_and(|s| s.start <= node.start) {
+                    return Vec::new();
+                }
+                let Some(text) = program.source.get(node.start as usize..node.end as usize) else { return Vec::new() };
+                bind(text, node.start, program, &self.english, &self.language, &self.layers)
+            });
+            for b in bindings {
+                if let Some(Value::String(s)) = node.props.get_mut(&b.property)
+                    && let Some(localized) = b.message.render(s)
+                {
+                    *s = localized;
+                }
+            }
+        }
+        for child in &mut node.children {
+            self.visit(child, program);
+        }
+    }
+}
+
+fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &Words, layers: &[Span]) -> Vec<Binding> {
+    let Ok(expression) = parse_expr(text) else { return vec![] };
+    let ExprKind::Call(target, args, _) = expression.kind else { return vec![] };
+    let ExprKind::Name(element) = target.kind else { return vec![] };
+    let Some(definition) = library().elements.iter().find(|e| e.name == element.text) else { return vec![] };
+    let Some(id) = args.iter().find(|a| a.name.as_deref() == Some("id")) else { return vec![] };
+    let ExprKind::Text(parts) = &id.value.kind else { return vec![] };
+    let prefix = match parts.as_slice() {
+        [Part::Plain(key)] => key.as_str(),
+        [Part::Plain(start), Part::Code(_), ..] if start.ends_with('-') => start.trim_end_matches('-'),
+        _ => return vec![],
+    };
+    args.iter()
+        .enumerate()
+        .filter_map(|(i, arg)| {
+            let property = arg.name.as_deref().or_else(|| definition.args.get(i).map(|p| p.name.as_ref()))?;
+            if !matches!(property, "label" | "content" | "hint" | "name" | "tip") {
+                return None;
+            }
+            let key = format!("{prefix}.{property}");
+            let message = Message::bind(&arg.value, offset, program, &key, english, language, layers)?;
+            Some(Binding { property: property.to_owned(), message })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "../../../tools/dev/test_language.rs"]
+mod test_language;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otalk_lang::{Inputs, compile};
+    use otalk_runtime::Runtime;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn runtime(source: &str) -> Runtime {
+        let program = compile(Inputs { app: source, ..Inputs::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+        let mut vm = Runtime::new(Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm
+    }
+
+    fn catalog(language: &str, en: Value, translated: Value) -> Catalog {
+        let files = BTreeMap::from([("catalogs/en.json".to_owned(), en.to_string().into_bytes()), (format!("catalogs/{language}.json"), translated.to_string().into_bytes())]);
+        Catalog::read(&files, language)
+    }
+
+    #[test]
+    fn a_project_named_monday_is_never_a_calendar_caption() {
+        test_language::in_language("de", || {
+            let mut vm = runtime(
+                r#"app Days {
+                state project = "Monday"
+                state day = date(2026, 12, 21)
+                fn weekday(d: Date) -> Text { d.show("%a") }
+                view {
+                    Text(day.show("%A"), id: "name")
+                    Text(weekday(day), id: "short")
+                    Text(project, id: "project")
+                }
+            }"#,
+            );
+            let labels = json!({"name.content":"{weekday}","short.content":"{weekday}","project.content":"{weekday}"});
+            let mut words = catalog("de", labels.clone(), labels.clone());
+            let mut view = vm.render(400., 300.).unwrap();
+            words.translate(&mut view, vm.program());
+            let rows: Vec<_> = view.walk().map(Node::text).collect();
+            assert_eq!(rows, ["Montag", olo_kit::clock::weekday_name(0, true), "Monday"]);
+            let mut personal = catalog("de", labels.clone(), labels);
+            personal.layers.push(vm.program().funcs.iter().find(|f| f.name.as_ref() == "weekday").unwrap().at);
+            let mut view = vm.render(400., 300.).unwrap();
+            personal.translate(&mut view, vm.program());
+            assert_eq!(view.walk().nth(1).unwrap().text(), "Mon");
+        });
+    }
+
+    #[test]
+    fn repeated_rows_format_their_own_numbers_and_resize_the_date() {
+        test_language::in_language("de", || {
+            let mut vm = runtime(
+                r#"app Count {
+                state monday = date(2026, 12, 21)
+                view {
+                    for n in [1, 1234] {
+                        Text("{n} min", id: "minutes-{n}")
+                        Text(plural(n, "match", "matches"), id: "matches-{n}")
+                    }
+                    Text("Cost {-1234.5}", id: "cost")
+                    Text(monday.show(if window.width < 380 { "%d %b" } else { "%d %b %Y" }), id: "week")
+                    Text(monday.iso, id: "date")
+                }
+            }"#,
+            );
+            let mut words = catalog(
+                "de",
+                json!({
+                    "minutes.content":"{n} min", "matches.content.one":"{n} match", "matches.content.other":"{n} matches",
+                    "cost.content":"Cost {n}", "week.content":"{date}", "date.content":"{date}"
+                }),
+                json!({
+                    "minutes.content":"{n} Min.", "matches.content.one":"Eintrag {n}", "matches.content.other":"{n} Einträge",
+                    "cost.content":"{n} EUR", "week.content":"{date}", "date.content":"Am {date}"
+                }),
+            );
+            let monday = Day::new(2026, 12, 21);
+            for width in [500., 350., 500.] {
+                let mut view = vm.render(width, 400.).unwrap();
+                words.translate(&mut view, vm.program());
+                let rows: Vec<_> = view.walk().map(Node::text).collect();
+                assert_eq!(&rows[..5], ["1 Min.", "Eintrag 1", "1.234 Min.", "1.234 Einträge", "-1.234,5 EUR"]);
+                assert_eq!(rows[5], monday.written(true, width >= 380.));
+                assert_eq!(rows[6], format!("Am {}", monday.written(true, true)));
+            }
+            assert_eq!(words.bindings.len(), 5);
+        });
+    }
+
+    #[test]
+    fn counts_follow_the_catalog_languages_plural_rules() {
+        test_language::in_language("ru", || {
+            let mut vm = runtime(
+                r#"app ListView {
+                view {
+                    for n in [0, 1, 2, 5, 11, 21, 24] {
+                        Text(plural(n, "file", "files"), id: "count-{n}")
+                    }
+                }
+            }"#,
+            );
+            let mut words = catalog(
+                "ru",
+                json!({"count.content.one":"{n} file", "count.content.other":"{n} files"}),
+                json!({
+                    "count.content.one":"{n} файл", "count.content.few":"{n} файла", "count.content.many":"{n} файлов", "count.content.other":"{n} файлов"
+                }),
+            );
+            let mut view = vm.render(500., 400.).unwrap();
+            words.translate(&mut view, vm.program());
+            let rows: Vec<_> = view.walk().map(Node::text).collect();
+            assert_eq!(rows, ["0 файлов", "1 файл", "2 файла", "5 файлов", "11 файлов", "21 файл", "24 файла"]);
+        });
+    }
+
+    #[test]
+    fn private_text_malformed_slots_and_stale_sources_keep_the_original_caption() {
+        let mut vm = runtime(
+            r#"app People {
+            state name = "1234"
+            state title = "2026-12-21"
+            view {
+                Text("{name} min", id: "name")
+                Text(title, id: "title")
+                Text(date(2026, 12, 21).show(title), id: "day")
+                Text("{1234} min", id: "missing")
+                Text("{1234} min", id: "extra")
+                Text("{1234} min", id: "changed")
+                Text(plural(2, "file", "files"), id: "plural")
+            }
+        }"#,
+        );
+        let mut words = catalog(
+            "de",
+            json!({
+                "name.content":"{n} min", "title.content":"{date}", "day.content":"{date}",
+                "missing.content":"{n} min", "extra.content":"{n} min", "changed.content":"{n} hours",
+                "plural.content.one":"{n} file", "plural.content.other":"{n} entries"
+            }),
+            json!({
+                "name.content":"{n} Min.", "title.content":"Am {date}", "day.content":"Am {date}",
+                "missing.content":"Min.", "extra.content":"{n} {n} Min.", "changed.content":"{n} Std.",
+                "plural.content.one":"{n} Datei", "plural.content.other":"{n} Dateien"
+            }),
+        );
+        let mut view = vm.render(500., 400.).unwrap();
+        let original = view.clone();
+        words.translate(&mut view, vm.program());
+        assert_eq!(view, original);
+    }
+
+    #[test]
+    fn a_publisher_does_not_translate_a_layer_using_the_same_pattern() -> Result<()> {
+        use otalk_package::{Layer, Package, Proof};
+        let dir = tempfile::tempdir()?;
+        let registry = Registry::new(dir.path());
+        let mut base = Package::create("counter", "Counter", "workshop")?;
+        let app = str::from_utf8(&base.files["app.otalk"])?.replace("// @anchor buttons", "Text(\"{1} min\", id: \"time-{1}\")\n            // @anchor buttons");
+        base.files.insert("app.otalk".into(), app.into_bytes());
+        base.files.insert("catalogs/en.json".into(), br#"{"time.content":"{n} min"}"#.to_vec());
+        base.files.insert("catalogs/de.json".into(), br#"{"time.content":"{n} Min."}"#.to_vec());
+        let mut draft = registry.propose(base)?;
+        draft.put(Layer::parse(
+            r#"// @layer {"app":"counter","id":"extra","name":"Extra row","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @after buttons
+Text("{2} min", id: "time-{2}")
+"#,
+        )?)?;
+        let live = registry.activate(&draft, "person", |e| Ok(Proof::new(&e.compile(&[])?)))?;
+        let mut words = Catalog::load(dir.path(), "counter", &live.revision, "de")?;
+        let mut vm = Runtime::new(Arc::new(draft.effective()?.compile(&[])?)).unwrap();
+        vm.open().unwrap();
+        let mut view = vm.render(500., 400.).unwrap();
+        words.translate(&mut view, vm.program());
+        assert_eq!(view.walk().find(|n| n.key == "time-1").unwrap().text(), "1 Min.");
+        assert_eq!(view.walk().find(|n| n.key == "time-2").unwrap().text(), "2 min");
+        Ok(())
+    }
+
+    #[test]
+    fn translated_captions_never_change_record_text_or_handlers() {
+        let source = r#"app Caption {
+            state project = "Save"
+            view {
+                Button("Save", id: "save", press: () => project = "Closed")
+                Text(project, id: "dynamic")
+                Field(project, name: "Project", hint: "Add a name", id: "project-{1}", change: t => project = t)
+                Text("Notes", id: "notes")
+            }
+        }"#;
+        let mut vm = runtime(source);
+        let mut view = vm.render(500., 400.).unwrap();
+        let catalogs = BTreeMap::from([
+            ("catalogs/en.json".to_owned(), json!({"save.label":"Save","dynamic.content":"Save","project.name":"Project","project.hint":"Old name","notes.content":"Notes"}).to_string().into_bytes()),
+            (
+                "catalogs/de.json".to_owned(),
+                json!({"save.label":"Speichern","dynamic.content":"Speichern","project.name":"Projekt","project.hint":"Name","project.text":"Invalid"}).to_string().into_bytes(),
+            ),
+        ]);
+        let mut fallback = view.clone();
+        Catalog::read(&catalogs, "fr").translate(&mut fallback, vm.program());
+        assert_eq!(fallback, view);
+        Catalog::read(&catalogs, "de").translate(&mut view, vm.program());
+        assert_eq!(view.nodes[0].label(), "Speichern");
+        assert_eq!(view.nodes[1].text(), "Save");
+        assert_eq!(view.nodes[2].label(), "Projekt");
+        assert_eq!(view.nodes[2].props["hint"], "Add a name");
+        assert_eq!(view.nodes[2].text(), "Save");
+        assert_eq!(view.nodes[2].key, "project-1");
+        assert_eq!(view.nodes[3].text(), "Notes");
+        vm.invoke(view.nodes[0].callbacks["press"], &[]).unwrap();
+        assert_eq!(vm.state()["project"], "Closed");
+    }
+}

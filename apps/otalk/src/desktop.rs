@@ -1,0 +1,193 @@
+use std::sync::Arc;
+
+use anyhow::Result;
+use otalk_kit::Desktop;
+
+use crate::{
+    broker::{self, Broker},
+    host, offers,
+    profile::Profile,
+};
+
+fn register(profile: &Profile, id: &str, private: bool) -> Result<std::sync::mpsc::Receiver<otalk_kit::Barrier>> {
+    crate::activation::register(profile, id, private)?.ok_or_else(|| anyhow::anyhow!("{id} is already opening or running on another display. Retry on its original display."))
+}
+
+fn acknowledge(flags: &[&str]) -> Result<()> {
+    // The original caller closed its startup pipe before a re-exec.
+    if flags.contains(&"_requested") && !crate::restarting() {
+        crate::wire::write_packet(&mut std::io::stdout(), &true)?;
+    }
+    Ok(())
+}
+
+pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
+    let mut files = Vec::new();
+    let mut args = flags.iter();
+    while let Some(&flag) = args.next() {
+        let file = match flag {
+            "--file" => *args.next().ok_or_else(|| anyhow::anyhow!("Supply a file after --file."))?,
+            file if file.starts_with('/') => file,
+            _ => continue,
+        };
+        let path = std::path::Path::new(file);
+        anyhow::ensure!(path.is_absolute() && path.is_file(), "Choose an existing file by its absolute path.");
+        anyhow::ensure!(files.len() < 32, "Open at most 32 files together.");
+        files.push(path.to_owned());
+    }
+    let safe = flags.contains(&"--safe");
+    let private = flags.contains(&"--private");
+    let launching = crate::activation::launch_lock(&profile, id)?;
+    let instance = crate::launcher::instance(&profile, id, safe, private);
+    let lease = lease(&profile, id, safe)?;
+    let args: Vec<_> = files.iter().filter_map(|p| p.to_str().map(str::to_owned)).collect();
+    if olo_kit::instance::forward(&instance, &args) {
+        return acknowledge(flags);
+    }
+    let registry = profile.registry();
+    olo_kit::on_looper_exit(olo_kit::instance::close);
+    let participant = (!safe).then(|| register(&profile, id, private)).transpose()?;
+    let attempt = (participant.is_some() && !private).then(|| crate::startup::Attempt::start(&profile, id, false)).transpose()?;
+    if let Some(on_quit) = attempt.clone() {
+        let app = id.to_owned();
+        let root = profile.clone();
+        olo_kit::on_looper_exit(move || {
+            if let Err(error) = on_quit.cancel_idle(&root, &app) {
+                eprintln!("Could not check the startup marker for {app}. {error}");
+            }
+        });
+    }
+    let draft = broker::load(&profile, id, safe)?;
+    let program = otalk_tools::compile(&registry, &draft)?;
+    let owner = Arc::new(Broker::acquire(&profile)?);
+    let updates = offers::Updates::default();
+    let build = {
+        let updates = updates.clone();
+        let id = id.to_owned();
+        let owner = Arc::clone(&owner);
+        let profile = profile.clone();
+        move |cancel| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, (!private && !safe).then(|| updates.clone()), cancel)
+    };
+    let mut desktop = Desktop::cancellable(&instance, &draft.base.manifest.name, build.clone())
+        .size(program.about.width as f32, program.about.height as f32)
+        .subscribe(&owner.socket, id)
+        .open_files(files)
+        .private(private);
+    if profile.fixture()? {
+        desktop = desktop.clock(otalk_examples::CLOCK_MS);
+    }
+    let dir = profile.root.join(id);
+    if !private && flags.contains(&"--timings") {
+        desktop = desktop.timings(dir.join("timings"));
+    }
+    if !private {
+        desktop = desktop.drafts(dir.join(if safe { "safe-windows" } else { "window-drafts" }));
+    }
+    if safe || private {
+        let owner = owner.clone();
+        let id = id.to_owned();
+        desktop = desktop.access_check(move || owner.missing_read(&id));
+    }
+    if !safe {
+        if let Some(rx) = participant {
+            desktop = desktop.barriers(rx);
+        }
+        desktop = desktop.cancellable_revisions(registry.active_path(id)?, build);
+        if !private {
+            let app = id.to_owned();
+            let started = profile.clone();
+            let attempt = std::sync::Mutex::new(attempt);
+            desktop = desktop.authoring(&profile.root, id).rendered(move |revision, success| {
+                if success
+                    && let Some(attempt) = attempt.lock().unwrap().take_if(|a| {
+                        a.revision == revision
+                            || registry.status(&app).is_ok_and(|s| s.revision == revision && s.decision.phase == otalk_package::Phase::Reverted && s.decision.revision.as_ref() == Some(&a.revision))
+                    })
+                    && let Err(error) = attempt.presented(&started, &app)
+                {
+                    eprintln!("Could not clear the startup marker for {app}. {error}");
+                }
+                if let Err(e) = registry.rendered(&app, revision, success) {
+                    eprintln!("Could not record the first frame of {app} at {revision}. {e}");
+                }
+            });
+            desktop = desktop.trusted_host(crate::editor::Editor { owner: owner.clone(), profile: profile.clone(), app: id.to_owned() });
+            let first_profile = profile.clone();
+            let first_owner = owner.clone();
+            let first_app = id.to_owned();
+            desktop = desktop.import_window(move |window, vm| host::import_first(&first_profile, &first_owner, &first_app, window, vm));
+            let access_owner = owner.clone();
+            let review_owner = owner.clone();
+            let access_app = id.to_owned();
+            let review_app = id.to_owned();
+            let review_profile = profile.clone();
+            desktop = desktop.access(
+                move || access_owner.missing_read(&access_app),
+                move |request| {
+                    review_owner.review(crate::permission::Review::for_window(&review_profile, &review_app, &request.operation)?)?;
+                    Ok(())
+                },
+            );
+            desktop = desktop.inspection(dir.join("windows"));
+            if let Some(rx) = offers::listen(&profile, id, updates)? {
+                desktop = desktop.offers(rx);
+            }
+        }
+    }
+    drop(launching);
+    acknowledge(flags)?;
+    olo_kit::on_looper_exit(move || drop(lease));
+    drop(owner);
+    desktop.run_local();
+    Ok(())
+}
+
+/// These two programs can open only the synthetic projection in the binary.
+pub fn planner(id: &str) -> Result<()> {
+    use otalk_providers::{DEMO_CLOCK_MS, FREE_SOURCE, NativeHost, PLANNER_SOURCE};
+    let (source, name) = match id {
+        "planner" => (PLANNER_SOURCE, "Planner"),
+        "availability" => (FREE_SOURCE, "Availability"),
+        _ => anyhow::bail!("Choose planner or availability."),
+    };
+    let key = format!("olo.otalk.examples.{id}");
+    let id = id.to_owned();
+    Desktop::new(&key, name, move || {
+        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app: source, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+        let projection = otalk_providers::demo(&id, &program)?;
+        let host = NativeHost::new(&program, projection)?;
+        Ok(otalk_sandbox::Runtime::launch(program, vec![], Box::new(host), DEMO_CLOCK_MS, 1, "UTC")?)
+    })
+    .clock(DEMO_CLOCK_MS)
+    .size(360., if name == "Planner" { 224. } else { 176. })
+    .run();
+    Ok(())
+}
+
+pub fn lease(profile: &Profile, id: &str, safe: bool) -> Result<std::fs::File> {
+    profile.registry().active_path(id)?;
+    let guard = profile.lock(&format!("app-{id}"))?;
+    if safe {
+        guard.try_lock().map_err(|_| anyhow::anyhow!("Close {id} before opening it in safe mode."))?;
+    } else {
+        guard.try_lock_shared().map_err(|_| anyhow::anyhow!("Close the safe window before opening {id}."))?;
+    }
+    Ok(guard)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_handoff_cannot_start_an_unregistered_window() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let profile = Profile::new(Some(&tmp.path().join("two")))?;
+        for private in [false, true] {
+            let held = profile.lock(&format!("host-{}-hours", u8::from(private)))?;
+            held.lock()?;
+            assert!(register(&profile, "hours", private).is_err());
+        }
+        Ok(())
+    }
+}

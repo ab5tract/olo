@@ -134,7 +134,14 @@ def apps(home):
     """(name, argv, env, layers): every app with a window, and how to start
     it safely in a test session."""
     tg = os.path.join(home, ".telegram-demo")
-    out = [
+    out = [(f"otalk's {title}{suffix}", ["otalk", "--profile", os.path.join(home, f".otalk-{app}-{sample}"),
+                                        "demo", sample, app], {}, False)
+           for app, title in (("hours", "Hours"), ("billing", "Billing"), ("notebook", "Notebook"), ("inspector", "Data Inspector"))
+           for sample, suffix in (("atlas", ""), ("blank", " empty"))]
+    out += [
+        ("otalk's Planner", ["otalk", "provider-demo", "planner"], {}, False),
+        ("otalk's Availability", ["otalk", "provider-demo", "availability"], {}, False),
+        ("otalk's Packages", ["otalk", "--profile", os.path.join(home, ".otalk-packages"), "open-package"], {}, False),
         ("Activity", ["olo-activity"], {"OLO_ACTIVITY_HELPER": "off"}, False),
         ("DeskCalc", ["olo-deskcalc"], {}, False),
         ("Disk Usage", ["olo-disk-usage", home], {}, False),
@@ -449,6 +456,9 @@ def pids_of(exe, home):
         if p.isdigit():
             try:
                 if os.path.basename(os.readlink(f"/proc/{p}/exe")).removesuffix(" (deleted)") == exe and ours(int(p), home):
+                    # The otalk record service shares the app binary and has no windows.
+                    if exe == "otalk" and b"_owner" in open(f"/proc/{p}/cmdline", "rb").read().split(b"\0"):
+                        continue
                     out.append(int(p))
             except OSError:
                 pass

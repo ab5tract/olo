@@ -1,0 +1,1302 @@
+//! A window owns its controls for its whole life. Only a completed VM
+//! turn publishes a new description to the window looper.
+
+#[path = "gestures.rs"]
+pub(crate) mod gestures;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    sync::{Arc, atomic::Ordering, mpsc},
+    time::Duration,
+};
+
+use olo_kit::{
+    Cx, Element, ExternalPaths, InteractiveElement as _, KeyDownEvent, Menu, MenuBar, ParentElement as _, Proxy, Styled as _, View, agent,
+    app_kit::TimerId,
+    div, menu, metrics as m, px, style, theme,
+    widgets::{Button, StringView, Tone, alert_card},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    HubEvent, Offer, Options,
+    access::{AccessRequest, Denied, Panel},
+    controls::{Controls, Props as _},
+    files::Cancellation,
+    inputs::SavedInput,
+    timing::{Capture, Jobs, Staging, monotonic_us},
+    worker::{Completed, Notify, Opening, Picture, Request, Task, Worker},
+};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Snapshot {
+    pub(crate) version: u32,
+    pub(crate) app: String,
+    pub(crate) window: u64,
+    #[serde(default)]
+    pub(crate) revision: Option<String>,
+    pub(crate) size: (f32, f32),
+    pub(crate) state: Arc<Value>,
+    pub(crate) inputs: HashMap<String, SavedInput>,
+    pub(crate) scroll: HashMap<String, (f32, f32)>,
+}
+
+pub(crate) enum Message {
+    Done(Box<Completed>),
+    Access(u64, Result<Option<AccessRequest>, String>),
+    Revoked(u64, AccessRequest),
+    Refresh,
+    Released(u64),
+    Offer(Offer),
+    OpenFiles(Vec<std::path::PathBuf>),
+    Pause(u64),
+    Prepare(u64),
+    Restore(u64),
+    Prepared(u64, Result<Option<Box<Worker>>, String>),
+    Decision(u64, Result<(), String>),
+    Subscribed(u64, Subscription),
+    Offline(u64),
+    Changed(u64),
+    Closed(Result<(), String>),
+    Sight(u64, olo_kit::SightEvent),
+}
+
+// A field change reports the latest value. Keep a separate copy before
+// each intervening command, up to one maximum-size text file in total.
+// Beyond that, keep the newest value in its native field until dispatch.
+const QUEUED_TEXT: usize = 16 * 1024 * 1024;
+const RETRY_COMMAND: &str = "The app is still processing your edits. It skipped this command. Try it again when the edits finish.";
+
+const SKIPPED_FOCUS: &str = "The app was processing your edits. It skipped a focus change. Check your edits before continuing.";
+const PROTECTED_STOPPED: &str = "Close this protected window and reopen the app. Retrying here could repeat a change.";
+const PROTECTED_UPDATE: &str = "Close the protected window before updating.";
+
+struct Edits {
+    limit: usize,
+    bytes: usize,
+    deferred: usize,
+}
+
+impl Default for Edits {
+    fn default() -> Self {
+        Self { limit: QUEUED_TEXT, bytes: 0, deferred: 0 }
+    }
+}
+
+impl Edits {
+    fn remove(&mut self, task: &Task) {
+        match task {
+            Task::Edit { text: Some(text), .. } => self.bytes -= text.len(),
+            Task::Edit { text: None, .. } => self.deferred -= 1,
+            _ => (),
+        }
+    }
+}
+
+struct Queued {
+    serial: u64,
+    task: Task,
+    reply: Option<mpsc::Sender<bool>>,
+}
+
+struct Running {
+    serial: u64,
+    turn: Option<u64>,
+    reply: Option<mpsc::Sender<bool>>,
+    progress: TimerId,
+    checking: bool,
+}
+
+struct Staged {
+    worker: Box<Worker>,
+    picture: Picture,
+    serial: u64,
+    initial: Option<Arc<Snapshot>>,
+}
+
+struct Revision {
+    turn: u64,
+    stop: Cancellation,
+    pause: bool,
+    paused_at: Option<u64>,
+    restore: bool,
+    candidate: Option<Box<Worker>>,
+    staged: Option<Staged>,
+    denied: Option<Denied>,
+    voted: bool,
+    preparing: Option<TimerId>,
+    deferred: Option<TimerId>,
+    waiting: Option<&'static str>,
+    timing: Option<Staging>,
+}
+
+impl Revision {
+    fn new(turn: u64, pause: bool) -> Self {
+        Self {
+            turn,
+            stop: Cancellation::default(),
+            pause,
+            paused_at: None,
+            restore: false,
+            candidate: None,
+            staged: None,
+            denied: None,
+            voted: false,
+            preparing: None,
+            deferred: None,
+            waiting: None,
+            timing: None,
+        }
+    }
+
+    fn discard(self) {
+        self.stop.cancel();
+        if self.staged.is_some() || self.candidate.is_some() {
+            olo_kit::app_kit::pool::run(move || drop((self.staged, self.candidate))).detach();
+        }
+    }
+}
+
+pub(crate) struct Window {
+    id: u64,
+    options: Arc<Options>,
+    hub: Proxy,
+    controls: Controls,
+    gestures: gestures::Gestures,
+    access: Panel,
+    picture: Option<Picture>,
+    pending: Option<Arc<Snapshot>>,
+    worker: Option<Box<Worker>>,
+    queue: VecDeque<Queued>,
+    edits: Edits,
+    running: Option<Running>,
+    revision: Option<Revision>,
+    serial: u64,
+    stop: Cancellation,
+    viewport: (f32, f32),
+    theme: Arc<olo_kit::palette::Palette>,
+    error: Option<String>,
+    progress: bool,
+    status_at_top: bool,
+    wake: Option<TimerId>,
+    subscription: Option<Subscription>,
+    reconnect: bool,
+    generation: u64,
+    closing: bool,
+    capture: Option<Capture>,
+    jobs: Option<Jobs>,
+    notify: Notify,
+    first_open: bool,
+    sensitive: bool,
+}
+
+pub(crate) struct Subscription(otalk_data::Cancel);
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+impl Window {
+    pub(crate) fn new(id: u64, options: Arc<Options>, hub: Proxy, snapshot: Option<Snapshot>, cx: &mut Cx<Self>) -> Self {
+        agent::protect(cx, options.private);
+        let jobs = options.timings.as_ref().filter(|_| !options.private && !options.preview).and_then(|dir| Jobs::start(dir.clone(), id));
+        let to = cx.messenger();
+        let mut window = Self {
+            id,
+            options,
+            hub,
+            controls: Controls::default(),
+            gestures: gestures::Gestures::default(),
+            access: Panel::default(),
+            picture: None,
+            pending: snapshot.map(Arc::new),
+            worker: None,
+            queue: VecDeque::new(),
+            edits: Edits::default(),
+            running: None,
+            revision: None,
+            serial: 0,
+            stop: Cancellation::default(),
+            viewport: viewport(cx),
+            theme: theme::palette(),
+            error: None,
+            progress: false,
+            status_at_top: false,
+            wake: None,
+            subscription: None,
+            reconnect: false,
+            generation: 0,
+            closing: false,
+            capture: None,
+            jobs,
+            notify: Arc::new(move || {
+                to.send(Message::Refresh);
+            }),
+            first_open: true,
+            sensitive: false,
+        };
+        window.enqueue(Task::Open, None, cx);
+        window
+    }
+
+    pub(crate) fn check_access(&mut self, review: bool, cx: &mut Cx<Self>) {
+        self.access.check(self.options.access.as_ref(), review && !self.options.private, cx);
+    }
+
+    fn invalidated(&mut self, cx: &mut Cx<Self>) {
+        if self.access.shown() {
+            self.check_access(false, cx);
+        } else if self.options.access.is_some() {
+            self.enqueue(Task::CheckAccess, None, cx);
+        } else {
+            self.enqueue(Task::Refresh, None, cx);
+        }
+    }
+
+    fn revision_id(&self) -> Option<String> {
+        self.picture.as_ref().map(|p| p.revision.clone()).or_else(|| self.access.revision.clone())
+    }
+
+    fn deny(&mut self, denied: Denied, cx: &mut Cx<Self>) {
+        let changed = self.revision_id().as_ref() != Some(&denied.revision);
+        self.stop.cancel();
+        self.stop = Cancellation::default();
+        if let Some(timer) = self.wake.take() {
+            cx.cancel(timer);
+        }
+        if let Some(worker) = self.worker.take() {
+            olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+        }
+        // Only the trusted window holds a suspended draft. A fresh VM
+        // must pass restore_window's read check before seeing any field.
+        if let Some(saved) = self.recovery(cx) {
+            self.pending = Some(Arc::new(saved));
+        }
+        self.controls = Controls::default();
+        self.gestures = gestures::Gestures::default();
+        self.picture = None;
+        self.capture = None;
+        self.error = None;
+        cx.set_window_title(self.options.title.clone());
+        let mut again = false;
+        self.edits = Edits::default();
+        for queued in self.queue.drain(..) {
+            again |= matches!(queued.task, Task::CheckAccess);
+            if let Some(reply) = queued.reply {
+                let _ = reply.send(false);
+            }
+            if let Task::Offer(offer) = queued.task {
+                let _ = offer.reply.send(Err("The window needs access to its records.".into()));
+            }
+        }
+        if changed {
+            self.subscribe(cx);
+        }
+        self.access.deny(denied);
+        if again {
+            self.check_access(false, cx);
+        }
+        cx.invalidate();
+    }
+
+    fn retry(&mut self, cx: &mut Cx<Self>) {
+        self.error = None;
+        if self.running.is_some() || (self.picture.is_some() && self.worker.as_ref().is_some_and(|worker| !worker.stopped())) {
+            if self.subscription.is_none() {
+                self.subscribe(cx);
+            }
+            self.enqueue(Task::Refresh, None, cx);
+        } else if self.sensitive {
+            // A revoked grant discards both worker and picture. There
+            // is no protected snapshot to resume without running open.
+            self.error = Some(PROTECTED_STOPPED.into());
+        } else {
+            if let Some(saved) = self.recovery(cx) {
+                self.pending = Some(Arc::new(saved));
+            }
+            self.enqueue(Task::Open, None, cx);
+        }
+        cx.invalidate();
+    }
+
+    fn subscribe(&mut self, cx: &Cx<Self>) {
+        self.reconnect = false;
+        let Some((socket, app)) = self.options.subscription.clone() else { return };
+        let send = cx.messenger();
+        self.generation += 1;
+        let serial = self.generation;
+        self.subscription = None;
+        std::thread::spawn(move || {
+            let result = otalk_data::Client::connect(&socket, &app).and_then(|client| client.watch_window());
+            let Ok(mut watch) = result else {
+                send.send(Message::Offline(serial));
+                return;
+            };
+            if !send.send(Message::Subscribed(serial, Subscription(watch.cancel_handle()))) {
+                return;
+            }
+            // Reconcile the first batch too. Records may have changed
+            // between the first frame and the subscription.
+            while watch.next_batch().is_ok() {
+                if !send.send(Message::Changed(serial)) {
+                    return;
+                }
+            }
+            send.send(Message::Offline(serial));
+        });
+    }
+
+    fn enqueue(&mut self, task: Task, reply: Option<mpsc::Sender<bool>>, cx: &mut Cx<Self>) {
+        if self.closing {
+            return;
+        }
+        if self.access.shown() || (self.worker.is_none() && self.running.is_none() && !matches!(task, Task::Open)) {
+            if let Task::Offer(offer) = task {
+                let _ = offer.reply.send(Err("This window isn’t available.".into()));
+            }
+            return;
+        }
+        // A deferred draft still lives in the field. If focus changed
+        // twice before dispatch, reading it later from a blur callback
+        // could see a newer edit or leave the callback ahead of typing.
+        if self.edits.deferred != 0 && matches!(task, Task::Event("blur" | "focus", _)) {
+            self.error = Some(SKIPPED_FOCUS.into());
+            cx.invalidate();
+            return;
+        }
+        if self.edits.deferred != 0 && matches!(&task, Task::Action { .. } | Task::Files { .. } | Task::Event("key", _) | Task::Offer(_)) {
+            if let Some(reply) = reply {
+                let _ = reply.send(false);
+            }
+            if let Task::Offer(offer) = task {
+                let _ = offer.reply.send(Err(RETRY_COMMAND.into()));
+            } else {
+                self.command_blocked(cx);
+            }
+            return;
+        }
+        if let Some(last) = self.queue.back_mut()
+            && last.task.coalesces(&task)
+        {
+            last.task = task;
+            return;
+        }
+        self.serial += 1;
+        self.queue.push_back(Queued { serial: self.serial, task, reply });
+        self.next(cx);
+    }
+
+    fn next(&mut self, cx: &mut Cx<Self>) {
+        if self.running.is_some() || self.revision.as_ref().is_some_and(|r| r.voted) {
+            return;
+        }
+        if let Some(r) = &mut self.revision
+            && let Some(serial) = r.paused_at
+        {
+            // Reserve this serial before pausing. A later local edit must
+            // stay visible until its own callback has run on the new VM.
+            let Some(candidate) = r.candidate.take() else { return };
+            self.queue.push_front(Queued { serial, task: Task::Stage(r.turn, candidate), reply: None });
+        } else if self.queue.is_empty() {
+            if self.closing {
+                self.close(cx);
+                return;
+            }
+            self.stage(cx);
+        }
+        let Some(Queued { serial, mut task, reply }) = self.queue.pop_front() else { return };
+        self.edits.remove(&task);
+        if let Task::Edit { key, secret, text, .. } = &mut task
+            && text.is_none()
+        {
+            *text = self.controls.inputs.pending(key, serial, *secret, cx);
+        }
+        // Keep the scheduled wake until a successful picture replaces
+        // it. A failed input must not leave a sleeping task stranded.
+        self.stop.stop.store(false, Ordering::Relaxed);
+        let turn = task.turn();
+        let progress = cx.after_do(Duration::from_millis(250), move |w, cx| {
+            if w.running.as_ref().is_some_and(|r| r.serial == serial) {
+                w.status_at_top = status_at_top(cx);
+                w.progress = true;
+                cx.invalidate();
+            }
+        });
+        self.running = Some(Running { serial, turn, reply, progress, checking: matches!(task, Task::CheckAccess | Task::Disconnected | Task::Edit { deferred: true, .. }) });
+        let probe = self.jobs.as_mut().map(|jobs| jobs.dispatch(serial, task.kind()));
+        let work = Request {
+            worker: self.worker.take(),
+            task,
+            options: self.options.clone(),
+            id: self.id,
+            stop: self.stop.clone(),
+            size: self.viewport,
+            palette: self.theme.clone(),
+            probe,
+            notify: self.notify.clone(),
+            first_open: self.first_open,
+            sensitive: self.sensitive,
+            pending: self.pending.clone(),
+        };
+        cx.work(move || work.run(), |done| Message::Done(Box::new(done)));
+    }
+
+    fn stage(&mut self, cx: &mut Cx<Self>) {
+        let Some(revision) = &mut self.revision else { return };
+        if (!revision.pause && revision.candidate.is_none()) || revision.deferred.is_some() {
+            return;
+        }
+        if self.sensitive {
+            let turn = revision.turn;
+            self.vote(turn, Err(PROTECTED_UPDATE.into()));
+            return;
+        }
+        let waiting = if cx.presses_held() != 0 || self.gestures.pointing() || self.controls.selecting() {
+            Some("Release the pointer to update.")
+        } else if self.gestures.carrying() {
+            Some("Finish the move or press Escape.")
+        } else if self.controls.inputs.composing(cx) {
+            Some("Finish entering text to update.")
+        } else if !menu::open_menus(cx).is_empty() {
+            Some("Close the menu to update.")
+        } else {
+            None
+        };
+        if revision.waiting != waiting {
+            self.status_at_top = status_at_top(cx);
+            revision.waiting = waiting;
+            cx.invalidate();
+        }
+        if waiting.is_some() {
+            revision.deferred = Some(cx.after_do(Duration::from_millis(120), |w, cx| {
+                if let Some(revision) = &mut w.revision {
+                    revision.deferred = None;
+                }
+                w.next(cx);
+            }));
+            return;
+        }
+        if let Some(timing) = &mut revision.timing {
+            timing.safe_wait_us = monotonic_us().saturating_sub(timing.ready_us);
+        }
+        self.serial += 1;
+        if revision.pause {
+            revision.paused_at = Some(self.serial);
+            self.hub.send(HubEvent::Ready { window: self.id, turn: revision.turn });
+            cx.invalidate();
+            return;
+        }
+        self.queue.push_back(Queued { serial: self.serial, task: Task::Stage(revision.turn, revision.candidate.take().unwrap()), reply: None });
+    }
+
+    fn prepare(&mut self, turn: u64, cx: &mut Cx<Self>) {
+        let (options, id) = (self.options.clone(), self.id);
+        if self.revision.as_ref().is_none_or(|r| r.turn != turn)
+            && let Some(old) = self.revision.replace(Revision::new(turn, false))
+        {
+            old.discard();
+        }
+        let Some(revision) = self.revision.as_mut() else { return };
+        if let Some(timing) = &mut revision.timing {
+            timing.published_us = Some(monotonic_us());
+        }
+        revision.preparing = Some(cx.after_do(Duration::from_millis(250), move |w, cx| {
+            if let Some(revision) = w.revision.as_mut().filter(|r| r.turn == turn) {
+                revision.preparing = None;
+                revision.waiting = Some("Preparing this update…");
+                w.status_at_top = status_at_top(cx);
+                cx.invalidate();
+            }
+        }));
+        let opening = if revision.pause { Opening::Coordinated } else { Opening::Watch };
+        let restore = revision.restore;
+        let stop = revision.stop.clone();
+        let shown = self.revision_id();
+        let notify = self.notify.clone();
+        cx.work(
+            move || -> anyhow::Result<_> {
+                // Recording a successful first frame also rewrites the receipt.
+                let before = options.revision()?;
+                if !restore && shown.is_some() && before == shown {
+                    return Ok(None);
+                }
+                let worker = Worker::build(&options, id, opening, before, &stop, notify)?;
+                if restore && shown.is_some_and(|before| before != worker.revision()) {
+                    anyhow::bail!("The previous revision isn’t active. Reopen this window to try again.");
+                }
+                Ok(Some(worker))
+            },
+            move |result| Message::Prepared(turn, result.map_err(|e| format!("{e:#}"))),
+        );
+    }
+
+    fn vote(&mut self, turn: u64, result: Result<String, String>) {
+        if let Some(revision) = &mut self.revision
+            && revision.turn == turn
+        {
+            revision.voted = true;
+            if let Some(timing) = &mut revision.timing {
+                timing.voted_us = Some(monotonic_us());
+            }
+            // The publisher shares a failed vote with other windows.
+            // A VM error can include a field name or value from this one.
+            let result = if self.options.private { result.map_err(|_| "A private window couldn’t prepare this update.".to_owned()) } else { result };
+            self.hub.send(HubEvent::Staged { window: self.id, turn, revision: result });
+        }
+    }
+
+    fn decide(&mut self, turn: u64, result: Result<(), String>, cx: &mut Cx<Self>) {
+        if !self.revision.as_ref().is_some_and(|r| r.turn == turn) {
+            return;
+        }
+        let Some(revision) = self.revision.take() else { return };
+        for timer in [revision.deferred, revision.preparing].into_iter().flatten() {
+            cx.cancel(timer);
+        }
+        match result {
+            Ok(()) => {
+                if let Some(denied) = revision.denied {
+                    self.deny(denied, cx);
+                } else if let Some(Staged { worker, picture, serial, initial }) = revision.staged {
+                    self.stop.cancel();
+                    self.stop = revision.stop;
+                    if let Some(old) = self.worker.replace(worker) {
+                        // A restricted VM may have to wait for a child process.
+                        olo_kit::app_kit::pool::run(move || drop(old)).detach();
+                    }
+                    self.show(picture, initial.as_deref(), serial, revision.timing, cx);
+                    if revision.restore {
+                        self.subscribe(cx);
+                    }
+                    if self.options.inspection.is_some() {
+                        self.enqueue(Task::Refresh, None, cx);
+                    }
+                }
+            }
+            Err(why) => {
+                revision.discard();
+                self.error = Some(why);
+            }
+        }
+        if self.reconnect {
+            self.subscribe(cx);
+        }
+        cx.invalidate();
+        self.next(cx);
+    }
+
+    fn done(&mut self, done: Completed, cx: &mut Cx<Self>) {
+        let Some(running) = self.running.take() else { return };
+        cx.cancel(running.progress);
+        self.worker = done.worker;
+        if done.activate {
+            cx.activate_window();
+        }
+        if self.progress {
+            self.progress = false;
+            cx.invalidate();
+        }
+        if let Some(reply) = running.reply {
+            let _ = reply.send(done.result.is_ok());
+        }
+        if let Some(denied) = done.denied {
+            match running.turn {
+                Some(turn) => {
+                    if let Some(next) = self.revision.as_mut().filter(|r| r.turn == turn) {
+                        let revision = denied.revision.clone();
+                        next.denied = Some(denied);
+                        self.vote(turn, Ok(revision));
+                    }
+                }
+                None => self.deny(denied, cx),
+            }
+            self.next(cx);
+            return;
+        }
+        if let Some(snapshot) = &done.initial {
+            self.pending = Some(snapshot.clone());
+        }
+        match running.turn {
+            Some(turn) => {
+                if let Some(next) = &mut self.revision
+                    && turn == next.turn
+                {
+                    match (done.result, done.candidate) {
+                        (Ok(picture), Some(worker)) => {
+                            let revision = picture.revision.clone();
+                            next.staged = Some(Staged { worker, picture, serial: running.serial, initial: done.initial });
+                            self.vote(turn, Ok(revision));
+                        }
+                        (Err(why), candidate) => {
+                            if let Some(worker) = candidate {
+                                if !next.pause && !next.stop.stop.load(Ordering::Relaxed) {
+                                    self.rendered(worker.revision().to_owned(), false, cx);
+                                }
+                                olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+                            }
+                            self.vote(turn, Err(why));
+                        }
+                        _ => self.vote(turn, Err("The candidate window could not open.".into())),
+                    }
+                } else if let Some(candidate) = done.candidate {
+                    olo_kit::app_kit::pool::run(move || drop(candidate)).detach();
+                }
+            }
+            None => match done.result {
+                Ok(picture) => self.show(picture, done.initial.as_deref(), running.serial, None, cx),
+                Err(e) => {
+                    self.controls.inputs.failed(running.serial);
+                    self.error = Some(if self.picture.is_some() && self.worker.as_ref().is_none_or(|worker| worker.stopped()) {
+                        if self.sensitive { PROTECTED_STOPPED.into() } else { "The app worker stopped. Choose Retry to recover this window.".into() }
+                    } else {
+                        e
+                    });
+                    self.closing = false;
+                    if self.picture.is_none()
+                        && !self.stop.stop.load(Ordering::Relaxed)
+                        && let Some(worker) = &self.worker
+                    {
+                        self.rendered(worker.revision().to_owned(), false, cx);
+                    }
+                    // A rejected restoration must not render defaults on
+                    // the next theme change or receive queued launch files.
+                    if self.picture.is_none() || done.initial.is_some() {
+                        if let Some(worker) = self.worker.take() {
+                            olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+                        }
+                        self.edits = Edits::default();
+                        for queued in self.queue.drain(..) {
+                            if let Some(reply) = queued.reply {
+                                let _ = reply.send(false);
+                            }
+                            if let Task::Offer(offer) = queued.task {
+                                let _ = offer.reply.send(Err("This window couldn’t open.".into()));
+                            }
+                        }
+                        if let Some(revision) = self.pending.as_ref().and_then(|s| s.revision.as_deref()) {
+                            let revision = revision.chars().take(12).collect::<String>();
+                            self.error = Some(format!("{} The draft from {revision} is still available.", self.error.as_deref().unwrap_or_default()));
+                        }
+                    }
+                    cx.invalidate();
+                }
+            },
+        }
+        self.next(cx);
+    }
+
+    fn rendered(&self, revision: String, success: bool, cx: &mut Cx<Self>) {
+        let Some(done) = self.options.rendered.clone() else { return };
+        let report = move || {
+            olo_kit::app_kit::pool::run(move || done(&revision, success)).detach();
+        };
+        if success {
+            cx.after_flush(move |_| report());
+        } else {
+            report();
+        }
+    }
+
+    pub(crate) fn submitted(&mut self, serial: u64, at: u64) {
+        if let Some(capture) = &mut self.capture {
+            capture.submitted(serial, at);
+        }
+    }
+
+    fn show(&mut self, picture: Picture, saved: Option<&Snapshot>, serial: u64, timing: Option<Staging>, cx: &mut Cx<Self>) {
+        // An access panel can precede the first successful open. Only
+        // an app picture consumes startup recovery and reports success.
+        self.first_open = false;
+        self.pending = None;
+        // A callback can copy secret input into an ordinary state slot.
+        // Keep this window protected even after the field disappears.
+        if picture.sensitive && !self.sensitive {
+            self.sensitive = true;
+            agent::protect(cx, true);
+            cx.set_window_title(self.options.title.clone());
+            self.jobs = None;
+            self.capture = None;
+            let (options, id) = (self.options.clone(), self.id);
+            olo_kit::app_kit::pool::run(move || options.forget(id)).detach();
+        }
+        let changed = self.picture.as_ref().is_none_or(|old| old.revision != picture.revision);
+        if self.access.revision.is_some() {
+            self.access.clear();
+        }
+        if changed {
+            if let Some(dir) = &self.options.timings
+                && !self.options.private
+                && !self.sensitive
+            {
+                let build = self.worker.as_ref().and_then(|vm| vm.build_span);
+                self.capture = Some(Capture::mark(dir.join(format!("window-{}.json", self.id)), self.id, picture.revision.clone(), serial, timing, build, cx));
+            }
+            self.subscribe(cx);
+        }
+        self.controls.sync(&picture.view, saved, serial, cx);
+        self.gestures.sync(&picture.view);
+        // The compositor publishes window titles even when the agent
+        // tree is protected. A private window keeps its manifest title.
+        if !self.options.private && !self.sensitive {
+            let title = picture.view.nodes.iter().find(|n| n.kind == "Title").map_or(&*self.options.title, |n| n.string("text"));
+            if cx.window_title().as_ref() != title {
+                cx.set_window_title(title.to_owned());
+            }
+        }
+        if let Some(timer) = self.wake.take() {
+            cx.cancel(timer);
+        }
+        if let Some(at) = picture.next_wake {
+            let wait = at.saturating_sub(self.options.now()).max(0) as u64;
+            self.wake = Some(cx.after_do(Duration::from_millis(wait), |w, cx| {
+                w.wake = None;
+                w.enqueue(Task::Refresh, None, cx);
+            }));
+        }
+        if changed {
+            self.rendered(picture.revision.clone(), true, cx);
+        }
+        self.picture = Some(picture);
+        if !matches!(self.error.as_deref(), Some(RETRY_COMMAND | SKIPPED_FOCUS)) {
+            self.error = None;
+        }
+        cx.invalidate();
+    }
+
+    pub(crate) fn edited(&mut self, key: &str, cx: &mut Cx<Self>) {
+        if self.closing || self.access.shown() {
+            return;
+        }
+        let Some(n) = self.picture.as_ref().and_then(|p| p.view.walk().find(|n| n.key == key && n.callbacks.contains_key("change"))) else { return };
+        let secret = n.flag("secret");
+        let kind = n.kind.clone();
+        let serial = self.serial + 1;
+        let Some(bytes) = self.controls.inputs.changed(key, serial, cx) else { return };
+        self.serial = serial;
+        if self.worker.is_none() && self.running.is_none() {
+            self.controls.inputs.failed(serial);
+            return;
+        }
+        let reply = agent::defer_invocation(cx);
+        // An accepted command or an agent awaiting a reply is a boundary.
+        let same = |q: &Queued| q.reply.is_none() && matches!(&q.task, Task::Edit { key: old, .. } if old == key);
+        let replace = if self.queue.back().is_some_and(same) {
+            Some(self.queue.len() - 1)
+        } else if self.edits.deferred != 0 {
+            // No new command can cross a deferred change. Access checks
+            // and refreshes still run in their original order.
+            self.queue.iter().rposition(|q| same(q) && matches!(&q.task, Task::Edit { text: None, .. }))
+        } else {
+            None
+        };
+        if let Some(old) = replace.and_then(|i| self.queue.remove(i)) {
+            self.edits.remove(&old.task);
+        }
+        let text = if self.edits.deferred == 0 && bytes <= self.edits.limit - self.edits.bytes { self.controls.inputs.pending(key, serial, secret, cx) } else { None };
+        if let Some(text) = &text {
+            self.edits.bytes += text.len();
+        } else {
+            self.edits.deferred += 1;
+        }
+        let task = Task::Edit { key: key.to_owned(), kind, secret, deferred: text.is_none(), text };
+        self.queue.push_back(Queued { serial, task, reply });
+        self.next(cx);
+    }
+
+    fn command_blocked(&mut self, cx: &mut Cx<Self>) -> bool {
+        if self.edits.deferred == 0 {
+            return false;
+        }
+        self.error = Some(RETRY_COMMAND.to_owned());
+        cx.invalidate();
+        true
+    }
+
+    pub(crate) fn invoke(&mut self, key: &str, name: &'static str, args: Vec<Value>, cx: &mut Cx<Self>) {
+        if self.gestures.moved() && matches!(name, "press" | "double_press") {
+            return;
+        }
+        let Some(picture) = &self.picture else { return };
+        let target = picture.view.walk().find(|n| n.key == key && n.callbacks.contains_key(name));
+        if let Some(n) = target
+            && let Some(guard) = self.gestures.guard(n, name, &args)
+        {
+            let task = Task::Action { key: key.to_owned(), kind: n.kind.clone(), name, args, guard };
+            let reply = agent::defer_invocation(cx);
+            self.enqueue(task, reply, cx);
+        }
+    }
+
+    pub(crate) fn visible(&mut self, key: &str, rows: Range<usize>, columns: Range<usize>, cx: &mut Cx<Self>) {
+        if self.controls.set_visible(key, &rows, &columns) {
+            self.enqueue(Task::Visible { key: key.to_owned(), rows, columns }, None, cx);
+        }
+    }
+
+    fn handles(&self, name: &str) -> bool {
+        self.picture.as_ref().is_some_and(|p| p.events.contains(name))
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Cx<Self>) {
+        let key = &event.keystroke;
+        if key.composing {
+            return;
+        }
+        if key.key == "escape" && self.gestures.clear(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "escape" && (self.progress || self.revision.as_ref().is_some_and(|r| r.waiting.is_some())) {
+            self.cancel();
+            return;
+        }
+        if !self.handles("key") {
+            return;
+        }
+        let name = otalk_lang::library::KEYS.iter().find(|name| name.eq_ignore_ascii_case(&key.key)).map_or(key.key.as_str(), |s| *s);
+        let mods = key.modifiers;
+        let text = key.key_char.as_deref().filter(|_| !mods.control && !mods.platform).unwrap_or_default();
+        self.enqueue(Task::Event("key", vec![json!({"name":name,"ctrl":mods.control,"shift":mods.shift,"alt":mods.alt,"super":mods.platform,"again":event.is_held,"text":text})]), None, cx);
+    }
+
+    fn compact_move(&self) -> bool {
+        // Keep a short tile's drop targets in reach. The Move menu
+        // still offers Drop Here and Cancel Move.
+        self.gestures.carrying() && self.viewport.1 < 240.
+    }
+
+    fn menus(&self, cx: &mut Cx<Self>) -> Vec<Menu> {
+        let first = Menu::new("File").app_items(None).item("New Window", "new-window").close_quit();
+        let mut menus = vec![first];
+        if !self.access.shown() {
+            menus.push(self.controls.inputs.menu(cx));
+        }
+        if !self.access.shown()
+            && let Some(picture) = &self.picture
+        {
+            let mut actions = Menu::new(if self.compact_move() { "Move" } else { "Actions" });
+            let mut present = false;
+            for node in picture.view.walk().filter(|n| n.kind == "Button" && !n.flag("away") && (button_action(n).is_some() || !gestures::enabled(n))).take(64) {
+                actions = actions.item(node.label().to_owned(), format!("otalk:{}", node.key)).enabled(button_action(node).is_some()).checked(node.flag("selected"));
+                present = true;
+            }
+            for menu in picture.view.walk().filter_map(|node| self.gestures.menu(node, self.options.private || self.sensitive)).take(128) {
+                actions = actions.submenu(menu);
+                present = true;
+            }
+            if self.gestures.carrying() {
+                actions = actions.item("Cancel Move", "otalk-cancel-move");
+                present = true;
+            }
+            if present {
+                menus.push(actions);
+            }
+        }
+        if !self.options.private && self.options.authoring.is_some() {
+            let mut source = Menu::new("Source").item("Edit Source…", "otalk-source").item("Show Rules…", "otalk-rules").item("Manage Layers…", "otalk-layers");
+            if self.options.trusted.is_some() {
+                source = source.item("Review Access…", "otalk-access");
+            }
+            if !self.access.shown()
+                && let Some(p) = &self.picture
+            {
+                let mut choices = Menu::new("Rule for Control");
+                let mut seen = std::collections::HashSet::new();
+                for n in p.view.walk().filter(|n| !n.callbacks.is_empty() && !n.flag("secret")).take(128) {
+                    let name = if n.string("name").is_empty() { n.string("label") } else { n.string("name") };
+                    if name.is_empty() {
+                        continue;
+                    }
+                    for rule in &n.rules {
+                        if seen.insert((name, rule)) {
+                            choices = choices.item(format!("{name}  ·  {rule}"), format!("otalk-rule:{rule}"));
+                        }
+                    }
+                }
+                if !seen.is_empty() {
+                    source = source.submenu(choices);
+                }
+            }
+            menus.push(source);
+        }
+        menus
+    }
+
+    fn cancel(&mut self) {
+        if let Some(revision) = &self.revision {
+            if !revision.pause || revision.paused_at.is_none() {
+                revision.stop.cancel();
+            }
+            self.hub.send(HubEvent::Cancel(revision.turn));
+        } else {
+            self.stop.cancel();
+        }
+    }
+
+    fn snapshot(&self, cx: &mut Cx<Self>) -> Option<Snapshot> {
+        if self.options.preview
+            || self.options.private
+            || self.pending.is_some()
+            || self.running.as_ref().is_some_and(|running| running.checking)
+            || self.queue.iter().any(|queued| matches!(queued.task, Task::CheckAccess | Task::Disconnected))
+            || self.revision.as_ref().is_some_and(|r| r.denied.is_some())
+        {
+            return None;
+        }
+        self.recovery(cx)
+    }
+
+    // A replacement worker in this window can restore a private draft
+    // in memory. Only snapshot() can hand the state to another process.
+    fn recovery(&self, cx: &mut Cx<Self>) -> Option<Snapshot> {
+        if self.access.shown() || self.sensitive {
+            return None;
+        }
+        let picture = self.picture.as_ref()?;
+        let size = cx.viewport_size();
+        Some(Snapshot {
+            version: 1,
+            app: self.options.app_id.clone(),
+            window: self.id,
+            revision: Some(picture.revision.clone()),
+            size: (f32::from(size.width), f32::from(size.height)),
+            state: picture.state.clone(),
+            inputs: self.controls.inputs.save(cx),
+            scroll: self.controls.offsets(),
+        })
+    }
+
+    fn close(&mut self, cx: &mut Cx<Self>) {
+        let Some((path, saved)) = self.options.draft_path(self.id).zip(self.snapshot(cx)) else {
+            cx.close_window();
+            return;
+        };
+        let options = self.options.clone();
+        let id = self.id;
+        let revision = self.revision_id().unwrap_or_default();
+        cx.work(
+            move || -> anyhow::Result<()> {
+                if let Some(denial) = Denied::check(options.access.as_deref(), &revision) {
+                    anyhow::ensure!(denial.confirmed(), "Couldn’t check access. Reconnect before closing this window.");
+                    options.forget(id);
+                    return Ok(());
+                }
+                crate::drafts::replace(&path, &serde_json::to_vec(&saved)?)?;
+                Ok(())
+            },
+            |result| Message::Closed(result.map_err(|e| e.to_string())),
+        );
+    }
+}
+
+fn viewport(cx: &Cx<Window>) -> (f32, f32) {
+    let size = cx.viewport_size();
+    (f32::from(size.width), (f32::from(size.height) - menu::BAR_HEIGHT).max(1.0))
+}
+
+fn status_at_top(cx: &Cx<Window>) -> bool {
+    cx.presses_held() != 0 && cx.mouse_position().y > cx.viewport_size().height / 2.0
+}
+
+fn button_action(node: &otalk_runtime::Node) -> Option<&'static str> {
+    ["press", "double_press"].into_iter().find(|name| node.callbacks.contains_key(*name))
+}
+
+impl View for Window {
+    type Message = Message;
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        if let Some(capture) = &mut self.capture {
+            capture.body();
+        }
+        let room = viewport(cx);
+        let palette = theme::palette();
+        if room != self.viewport || !Arc::ptr_eq(&self.theme, &palette) {
+            self.viewport = room;
+            self.theme = palette;
+            if self.running.is_some() || self.worker.is_some() {
+                self.enqueue(Task::Refresh, None, cx);
+            }
+        }
+        let bar = MenuBar::of(self, cx, |w, cx| w.menus(cx));
+        let root = div().relative().size_full().flex().flex_col().child(bar);
+        if let Some(card) = self.access.card(!self.options.private && self.options.access.as_ref().is_some_and(|h| h.review.is_some()), cx) {
+            // An unavailable collection cannot be described as empty.
+            return root.child(card);
+        }
+        let mut root = self.gestures.watch(root, cx).on_window_key_down(cx.listener(|w: &mut Window, e: &KeyDownEvent, cx| w.key(e, cx)));
+        if !self.options.preview && (self.handles("drop") || self.handles("open_file")) {
+            root = root.on_drop(cx.listener(|w: &mut Window, files: &ExternalPaths, cx| {
+                w.enqueue(Task::Files { paths: files.paths().to_vec(), dropped: true }, None, cx);
+            }));
+        }
+        if let Some(error) = &self.error {
+            let title = if error == PROTECTED_STOPPED {
+                "This window can’t resume"
+            } else if self.picture.is_none() {
+                "Couldn’t open this revision"
+            } else {
+                "Couldn’t finish this change"
+            };
+            let mut buttons = div().flex().gap(px(m::TIGHT)).justify_end();
+            if self.picture.is_some() {
+                buttons = buttons.child(Button::new("Dismiss").on_click(cx.listener(|w: &mut Window, _, cx| {
+                    w.error = None;
+                    cx.invalidate();
+                })));
+            }
+            if matches!(error.as_str(), PROTECTED_STOPPED | PROTECTED_UPDATE) {
+                if self.picture.is_none() {
+                    buttons = buttons.child(Button::new("Close Window").on_click(cx.listener(|_: &mut Window, _, cx| cx.request_close())));
+                }
+            } else if !matches!(error.as_str(), RETRY_COMMAND | SKIPPED_FOCUS) {
+                buttons = buttons.child(Button::new("Retry").on_click(cx.listener(|w: &mut Window, _, cx| w.retry(cx))));
+            }
+            root = root.child(div().p(px(m::SPACING)).child(alert_card(Tone::Failure, title, error.clone(), buttons)));
+        }
+        if let Some(picture) = &self.picture {
+            root = root.child(self.controls.draw(&picture.view, &self.gestures, cx));
+        } else if self.error.is_none() && !self.progress {
+            root = root.child(div().p(px(m::WINDOW_INSET)).child(StringView::new("Opening…")));
+        }
+        if self.compact_move() {
+            return root;
+        }
+        let waiting = self.revision.as_ref().and_then(|r| r.waiting);
+        if self.gestures.carrying() {
+            let cancel = Button::new("Cancel Move").on_click(cx.listener(|w: &mut Window, _, cx| {
+                w.gestures.clear(cx);
+            }));
+            let label = StringView::new(waiting.unwrap_or("Choose a drop target.")).cut(true);
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(m::SPACING))
+                    .px(px(m::WINDOW_INSET))
+                    .pt(px(m::TIGHT))
+                    .pb(px(m::WINDOW_INSET))
+                    .flex_shrink_0()
+                    .child(div().flex_1().min_w_0().child(label))
+                    .child(cancel),
+            );
+        } else if self.progress || waiting.is_some() {
+            let label = waiting.unwrap_or(if self.revision.is_some() { "Updating this window…" } else { "Working…" });
+            // Never move a pressed control away from the pointer. Keep
+            // the status on the opposite edge until the user lets go.
+            let mut status = div()
+                .absolute()
+                .right(px(m::SPACING))
+                .flex()
+                .items_center()
+                .gap(px(m::SPACING))
+                .p(px(m::TIGHT))
+                .border(px(1.))
+                .border_color(style::c(self.theme.control_border))
+                .bg(style::c(self.theme.panel_background))
+                .child(StringView::new(label));
+            status = if self.status_at_top { status.top(px(menu::BAR_HEIGHT + m::SPACING)) } else { status.bottom(px(m::SPACING)) };
+            if self.revision.as_ref().is_none_or(|r| r.paused_at.is_none()) {
+                status = status.child(Button::new("Cancel").on_click(cx.listener(|w: &mut Window, _, _| w.cancel())));
+            }
+            root = root.child(status);
+        }
+        root
+    }
+
+    fn message(&mut self, message: Message, cx: &mut Cx<Self>) {
+        match message {
+            Message::Sight(serial, event) => {
+                if let Some(capture) = &mut self.capture {
+                    capture.sight(serial, event);
+                }
+            }
+            Message::Done(done) => self.done(*done, cx),
+            Message::Access(epoch, Ok(Some(request))) if !self.first_open && self.access.waiting(epoch) => {
+                // A disconnect left the prior draft intact. A later check
+                // can confirm revocation while the worker is still gone.
+                // Finish removing it before allowing a fresh review.
+                let (options, id) = (self.options.clone(), self.id);
+                cx.work(move || options.forget(id), move |()| Message::Revoked(epoch, request));
+            }
+            Message::Revoked(epoch, request) => {
+                self.access.completed(epoch, Ok(Some(request)), self.options.access.as_ref(), cx);
+            }
+            Message::Access(epoch, reply) => {
+                if self.access.completed(epoch, reply, self.options.access.as_ref(), cx) {
+                    self.retry(cx);
+                }
+            }
+            Message::Refresh => self.invalidated(cx),
+            Message::Released(serial) => self.gestures.release(serial, cx),
+            Message::OpenFiles(paths) if !self.options.preview => self.enqueue(Task::Files { paths, dropped: false }, None, cx),
+            Message::OpenFiles(_) => {}
+            Message::Offer(request) => self.enqueue(Task::Offer(request), None, cx),
+            Message::Pause(turn) => {
+                if let Some(old) = self.revision.take() {
+                    for timer in [old.deferred, old.preparing].into_iter().flatten() {
+                        cx.cancel(timer);
+                    }
+                    old.discard();
+                }
+                let mut revision = Revision::new(turn, true);
+                if self.options.timings.is_some() && !self.options.private && !self.sensitive {
+                    revision.timing = Some(Staging { ready_us: monotonic_us(), ..Staging::default() });
+                }
+                self.revision = Some(revision);
+                self.next(cx);
+            }
+            Message::Prepare(turn) => self.prepare(turn, cx),
+            Message::Restore(turn) => {
+                let mut revision = Revision::new(turn, true);
+                revision.paused_at = self.revision.as_ref().and_then(|r| r.paused_at);
+                revision.restore = true;
+                if let Some(old) = self.revision.replace(revision) {
+                    old.discard();
+                }
+                self.prepare(turn, cx);
+            }
+            Message::Prepared(turn, result) => {
+                if let Some(r) = &mut self.revision
+                    && r.turn == turn
+                {
+                    if let Some(timer) = r.preparing.take() {
+                        cx.cancel(timer);
+                    }
+                    if r.waiting.take().is_some() {
+                        cx.invalidate();
+                    }
+                    match result {
+                        Ok(None) => self.vote(turn, self.revision_id().ok_or_else(|| "The window changed during preparation.".to_owned())),
+                        Ok(Some(worker)) if !r.restore && self.picture.as_ref().is_some_and(|p| p.revision == worker.revision()) => {
+                            self.vote(turn, Ok(worker.revision().to_owned()));
+                            olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+                        }
+                        Ok(Some(worker)) => {
+                            if self.options.timings.is_some() && !self.options.private && !self.sensitive {
+                                let at = monotonic_us();
+                                let timing = r.timing.get_or_insert_with(|| Staging { ready_us: at, ..Staging::default() });
+                                timing.prepared_us = Some(at);
+                            }
+                            r.candidate = Some(worker);
+                            self.next(cx);
+                        }
+                        Err(why) => self.vote(turn, Err(why)),
+                    }
+                } else if let Ok(Some(worker)) = result {
+                    olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+                }
+            }
+            Message::Decision(turn, result) => self.decide(turn, result, cx),
+            Message::Subscribed(serial, s) if serial == self.generation => self.subscription = Some(s),
+            Message::Changed(serial) if serial == self.generation => self.invalidated(cx),
+            Message::Offline(serial) if serial == self.generation => {
+                self.subscription = None;
+                if self.revision.is_some() {
+                    // Publication retires the old subscription. Reconnect
+                    // after the decision, even if the revision rolls back.
+                    self.reconnect = true;
+                } else if self.options.access.is_some() {
+                    self.enqueue(Task::Disconnected, None, cx);
+                } else {
+                    self.error = Some("The data service disconnected. Your text is still in this window.".into());
+                    cx.invalidate();
+                }
+            }
+            Message::Subscribed(..) | Message::Changed(_) | Message::Offline(_) => {}
+            Message::Closed(Ok(())) => cx.close_window(),
+            Message::Closed(Err(e)) => {
+                self.error = Some(format!("Couldn’t save this window’s draft. {e}"));
+                self.closing = false;
+                cx.invalidate();
+            }
+        }
+    }
+
+    fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        match command {
+            "quit" => olo_kit::close_all_and_quit(),
+            "close" => cx.request_close(),
+            "new-window" => self.hub.send(HubEvent::New),
+            "otalk-source" | "otalk-rules" | "otalk-layers" | "otalk-access" if !self.options.private && self.options.authoring.is_some() => {
+                self.hub.send(HubEvent::Author(command.into()));
+            }
+            _ if self.access.shown() => return false,
+            _ if (command.starts_with("otalk:") || command.starts_with("otalk-item:")) && self.command_blocked(cx) => return false,
+            _ if command.starts_with("otalk-item:") || command == "otalk-cancel-move" => return self.item_command(command, cx),
+            _ => {
+                if command.starts_with("otalk-rule:") && !self.options.private && self.options.authoring.is_some() {
+                    self.hub.send(HubEvent::Author(command.into()));
+                } else if let Some(key) = command.strip_prefix("otalk:") {
+                    let action = self.picture.as_ref().and_then(|p| p.view.walk().find(|n| n.kind == "Button" && n.key == key).and_then(button_action));
+                    let Some(action) = action else { return false };
+                    self.invoke(key, action, vec![], cx);
+                } else {
+                    return self.controls.inputs.command(command, cx);
+                }
+            }
+        }
+        true
+    }
+
+    fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
+        if !active {
+            // Deactivation can take the release event to another window.
+            self.controls.end_selection();
+            if self.gestures.pointing() {
+                self.gestures.clear(cx);
+            }
+        }
+        let event = if active { "focus" } else { "blur" };
+        if self.handles(event) {
+            self.enqueue(Task::Event(event, vec![]), None, cx);
+        }
+    }
+
+    fn close_requested(&mut self, cx: &mut Cx<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        if self.worker.is_none() && self.running.is_none() && self.picture.is_none() {
+            return true;
+        }
+        if self.handles("close") {
+            self.enqueue(Task::Event("close", vec![]), None, cx);
+        }
+        self.closing = true;
+        if let Some(revision) = &self.revision {
+            self.hub.send(HubEvent::Cancel(revision.turn));
+        }
+        self.next(cx);
+        false
+    }
+
+    fn window_closing(&mut self, _: &mut Cx<Self>) {
+        self.stop.cancel();
+        if let Some(worker) = self.worker.take() {
+            olo_kit::app_kit::pool::run(move || drop(worker)).detach();
+        }
+        if let Some(revision) = self.revision.take() {
+            revision.discard();
+        }
+        self.subscription = None;
+        self.hub.send(HubEvent::Closed(self.id));
+        if let Some(path) = self.options.inspection_path(self.id) {
+            olo_kit::app_kit::pool::run(move || {
+                let _ = std::fs::remove_file(path);
+            })
+            .detach();
+        }
+    }
+
+    fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> {
+        serde_json::to_string(&self.snapshot(cx)?).ok()
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

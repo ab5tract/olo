@@ -5,19 +5,88 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use olo_files::file::{open_regular, read_bounded};
 use otalk_package::MAX_ARCHIVE;
+use rustix::fs::{AtFlags, Dir, Mode, OFlags, openat, unlinkat};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{Cancel, FORMAT, Offer, Station, channel::Connection, file_bytes, offer, private, write_new};
 
 const FRAME: usize = 256 * 1024;
 const CHUNK: usize = 64 * 1024;
+const STAGING: &str = ".otalk-incoming-v1-";
+const SUFFIX: usize = 12;
+const DIRECTORY: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
+
+// A receiver holds a shared lock from before creating its staging folder
+// through publication. Cleanup skips the inbox while any receiver writes.
+fn reclaim(path: &Path) -> Result<()> {
+    let inbox: File = rustix::fs::open(path, DIRECTORY, Mode::empty())?.into();
+    if inbox.try_lock().is_err() {
+        return Ok(());
+    }
+    for entry in Dir::read_from(&inbox)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().to_str()
+            && name.starts_with(STAGING)
+        {
+            let _ = discard(&inbox, name);
+        }
+    }
+    Ok(())
+}
+
+// Leave old unnamed temp directories and anything unrecognized alone.
+// Open the parent before inspecting its entries and never follow a link.
+fn discard(inbox: &File, name: &str) -> Result<()> {
+    let Some((digest, suffix)) = name.strip_prefix(STAGING).and_then(|id| id.split_once('-')) else { return Ok(()) };
+    if suffix.len() != SUFFIX || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) || digest_name(digest).is_err() {
+        return Ok(());
+    }
+    let dir: File = openat(inbox, name, DIRECTORY, Mode::empty())?.into();
+    let meta = dir.metadata()?;
+    let owner = rustix::process::geteuid().as_raw();
+    if meta.uid() != owner || meta.mode() & 0o077 != 0 {
+        return Ok(());
+    }
+    let archive = format!("{digest}.otpack");
+    let mut files = Vec::new();
+    for entry in Dir::read_from(&dir)? {
+        let entry = entry?;
+        let filename = entry.file_name().to_str()?;
+        if matches!(filename, "." | "..") {
+            continue;
+        }
+        if filename != archive && filename != "receipt.json" {
+            return Ok(());
+        }
+        let file: File = openat(&dir, filename, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?.into();
+        let info = file.metadata()?;
+        if !info.is_file() || info.nlink() != 1 || info.uid() != owner || info.mode() & 0o077 != 0 {
+            return Ok(());
+        }
+        files.push(filename.to_owned());
+    }
+    for file in files {
+        unlinkat(&dir, file.as_str(), AtFlags::empty())?;
+    }
+    unlinkat(inbox, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+// The whole folder is private until the rename. Writing directly to these
+// two known names lets a future receiver identify even a partial write.
+fn staged(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
+    let mut file: File = openat(dir, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::RUSR | Mode::WUSR)?.into();
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,6 +209,7 @@ pub struct Receiver {
 impl Station {
     /// Nothing listens until the recipient explicitly opens an address.
     pub fn listen(&self, bind: SocketAddr) -> Result<Receiver> {
+        reclaim(&self.root.join("inbox"))?;
         if !bind.ip().is_loopback() {
             olo_net::watch();
         }
@@ -212,28 +282,40 @@ impl Station {
         let mut receipt = delivery(offer, from, peer_id, false);
         let inbox = self.root.join("inbox");
         let folder = inbox.join(&receipt.sha256);
-        let staging = tempfile::tempdir_in(&inbox)?;
-        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))?;
-        write_new(&staging.path().join(&receipt.file), bytes)?;
-        write_new(&staging.path().join("receipt.json"), &serde_json::to_vec(&receipt)?)?;
-        cancel.check()?;
-        match olo_files::file::rename_new(staging.path(), &folder) {
-            Ok(()) => File::open(&inbox)?.sync_all()?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // The bytes are common to all senders. A receipt belongs to
-                // exactly one peer, even if two profiles use the same alias.
-                self.received(&receipt.sha256)?;
-                let lock = File::open(&folder)?;
-                lock.lock()?;
-                cancel.check()?;
-                let receipts = self.receipts(&receipt.sha256)?;
-                receipt.duplicate = receipts.iter().any(|r| r.peer_id == receipt.peer_id);
-                if !receipt.duplicate {
-                    let path = folder.join(format!("receipt-{}.json", receipt.peer_id));
-                    write_new(&path, &serde_json::to_vec(&receipt)?)?;
-                }
+        let gate: File = rustix::fs::open(&inbox, DIRECTORY, Mode::empty())?.into();
+        gate.lock_shared()?;
+        let prefix = format!("{STAGING}{}-", receipt.sha256);
+        let staging = tempfile::Builder::new().prefix(&prefix).rand_bytes(SUFFIX).permissions(fs::Permissions::from_mode(0o700)).tempdir_in(&inbox)?.keep();
+        let name = staging.file_name().and_then(|n| n.to_str()).context("Invalid delivery folder.")?;
+        let published = (|| -> Result<bool> {
+            let dir: File = openat(&gate, name, DIRECTORY, Mode::empty())?.into();
+            staged(&dir, &receipt.file, bytes)?;
+            staged(&dir, "receipt.json", &serde_json::to_vec(&receipt)?)?;
+            dir.sync_all()?;
+            cancel.check()?;
+            match olo_files::file::rename_new(&staging, &folder) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
+        })();
+        if matches!(published, Ok(true)) {
+            gate.sync_all()?;
+        } else {
+            let _ = discard(&gate, name);
+            published?;
+            // The bytes are common to all senders. A receipt belongs to
+            // exactly one peer, even if two profiles use the same alias.
+            self.received(&receipt.sha256)?;
+            let lock = File::open(&folder)?;
+            lock.lock()?;
+            cancel.check()?;
+            let receipts = self.receipts(&receipt.sha256)?;
+            receipt.duplicate = receipts.iter().any(|r| r.peer_id == receipt.peer_id);
+            if !receipt.duplicate {
+                let path = folder.join(format!("receipt-{}.json", receipt.peer_id));
+                write_new(&path, &serde_json::to_vec(&receipt)?)?;
+            }
         }
         Ok(receipt)
     }
@@ -262,6 +344,7 @@ impl Station {
     }
 
     pub fn inbox(&self) -> Result<Vec<Delivery>> {
+        reclaim(&self.root.join("inbox"))?;
         let mut result = Vec::new();
         for entry in fs::read_dir(self.root.join("inbox"))? {
             let name = entry?.file_name();
@@ -325,5 +408,80 @@ impl Receiver {
             Ok(delivery)
         })();
         sink.finish(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+
+    #[test]
+    fn simultaneous_receivers_publish_one_delivery() -> Result<()> {
+        let root = tempfile::tempdir_in("/var/tmp")?;
+        let station = Station::open(root.path())?;
+        let packed = root.path().join("weekly.otpack");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/otalk/layers/weekly-totals.otalk");
+        otalk_package::Layer::open(source)?.pack(&packed)?;
+        let bytes = fs::read(&packed)?;
+        let selection = offer(&bytes)?;
+        let start = std::sync::Barrier::new(3);
+        let receive = || {
+            start.wait();
+            station.save("source", "one".into(), &selection, &bytes, &Cancel::new()?)
+        };
+        std::thread::scope(|threads| -> Result<()> {
+            let a = threads.spawn(receive);
+            let b = threads.spawn(receive);
+            start.wait();
+            let _ = station.inbox()?;
+            assert_ne!(a.join().unwrap()?.duplicate, b.join().unwrap()?.duplicate);
+            Ok(())
+        })?;
+        assert_eq!(station.inbox()?.len(), 1);
+        assert_eq!(fs::read(station.received(&selection.inspection.sha256)?)?, bytes);
+        assert_eq!(fs::read_dir(station.root.join("inbox"))?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_receives_leave_no_bytes_and_never_remove_live_or_unknown_files() -> Result<()> {
+        let root = tempfile::tempdir_in("/var/tmp")?;
+        let station = Station::open(root.path())?;
+        let inbox = station.root.join("inbox");
+        let digest = "a".repeat(64);
+        let name = |n| format!(".otalk-incoming-v1-{digest}-{n:012}");
+        let stage = |n| -> Result<PathBuf> {
+            let dir = inbox.join(name(n));
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            write_new(&dir.join(format!("{digest}.otpack")), b"incomplete")?;
+            Ok(dir)
+        };
+        let active = File::open(&inbox)?;
+        active.lock_shared()?;
+        let pending = stage(1)?;
+        let ready = stage(2)?;
+        write_new(&ready.join("receipt.json"), b"receipt")?;
+        let unknown = stage(3)?;
+        write_new(&unknown.join("notes.txt"), b"mine")?;
+        let external = root.path().join("original");
+        write_new(&external, b"outside")?;
+        let linked = stage(4)?;
+        symlink(&external, linked.join("receipt.json"))?;
+        symlink(&unknown, inbox.join(name(5)))?;
+        let legacy = inbox.join(".tmpABC123");
+        fs::create_dir(&legacy)?;
+        write_new(&legacy.join("receipt.json"), b"other")?;
+        assert!(station.inbox()?.is_empty());
+        assert!(pending.exists() && ready.exists());
+        drop(active);
+        assert!(Station::open(root.path())?.inbox()?.is_empty());
+        assert!(!pending.exists() && !ready.exists());
+        assert_eq!(fs::read(unknown.join("notes.txt"))?, b"mine");
+        assert_eq!(fs::read(unknown.join(format!("{digest}.otpack")))?, b"incomplete");
+        assert_eq!(fs::read(linked.join("receipt.json"))?, b"outside");
+        assert!(inbox.join(name(5)).is_symlink());
+        assert_eq!(fs::read(legacy.join("receipt.json"))?, b"other");
+        Ok(())
     }
 }

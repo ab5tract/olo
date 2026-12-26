@@ -33,7 +33,8 @@ const ON_A_HOST: [&str; 3] = ["crates/rex-link/src/main.rs", "crates/pool/src/bi
 /// namespace), which forks before any thread, and which the report's
 /// handlers would open to an agent's `kill -ABRT 1` and its journal
 /// to the host's.
-const INIT_FIRST: [&str; 1] = ["apps/armadad/src/main.rs"];
+/// The otalk worker also starts without access to the host's crash logs.
+const INIT_FIRST: [&str; 2] = ["apps/armadad/src/main.rs", "apps/otalk/src/main.rs"];
 
 #[test]
 fn every_program_installs_it_first() {

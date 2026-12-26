@@ -255,6 +255,12 @@ impl TextField {
         self
     }
 
+    /// Let this field take Return even when the window has a default
+    /// button. Pass false to let the default button take it again.
+    pub fn set_keeps_enter(&mut self, on: bool) {
+        self.keeps_enter = on;
+    }
+
     /// On a multi-line field, let plain Up and Down propagate to ancestors
     /// when the field is empty (for a message bar's history recall); off by
     /// default so empty multi-line fields in other apps never trigger ancestor
@@ -406,6 +412,22 @@ impl TextField {
         self
     }
 
+    /// Change the face and point size without replacing the text,
+    /// selection or undo history. None restores the UI font.
+    pub fn set_font(&mut self, font: Option<olo_interface::Font>, size: f32, cx: &mut Cx<Self>) {
+        if self.font != font || self.font_size != size {
+            self.font = font;
+            self.font_size = size;
+            self.line.get_mut().take();
+            self.drawn.set(None);
+            self.paragraphs.get_mut().clear();
+            self.line_height.set(Self::line_height_for(cx.scale_factor(), size));
+            self.goal_x = None;
+            self.reveal.set(true);
+            cx.notify();
+        }
+    }
+
     /// Takes at most `n` characters.
     pub fn max_len(mut self, n: usize) -> Self {
         self.max_len = Some(n);
@@ -439,6 +461,15 @@ impl TextField {
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
         self.name = crate::words::of_name(name);
         self
+    }
+
+    /// Change the name that screen readers and agents use.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Cx<Self>) {
+        let name = crate::words::of_name(name);
+        if self.name != name {
+            self.name = name;
+            cx.notify();
+        }
     }
 
     /// Its text to begin with (the caret after it).
@@ -1792,6 +1823,42 @@ mod input_method_tests {
         });
         assert!(done.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the window draws"));
         rx.try_recv().expect("the window answers")
+    }
+
+    #[test]
+    fn changing_a_fields_font_and_label_keeps_its_composition() {
+        let wait = crate::lint::DRAWN_GUARD;
+        let deadline = Instant::now() + wait;
+        let _lint = crate::lint::Lint::new();
+        let window = crate::open_window(crate::WindowOptions::new("Field", 240., 80.), |cx| Form { field: text_field(cx, |f| f.name("First").with_text("A")), changes: 0 });
+        on(&window, deadline, |form, cx| form.field.focus(cx));
+        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Mark("木".into())));
+        on(&window, deadline, |form, cx| {
+            form.field.update(cx, |field, cx| {
+                assert!(field.is_composing());
+                field.set_name("Second", cx);
+                field.set_font(Some(crate::style::mono_font(olo_interface::FontWeight::NORMAL)), 16., cx);
+                field.set_keeps_enter(true);
+            });
+        });
+        on(&window, deadline, |form, cx| {
+            let field = form.field.read(cx);
+            assert!(field.is_composing() && field.keeps_enter);
+            assert_eq!(field.text(), "A木");
+            assert_eq!(field.name.as_ref(), "Second");
+            assert_eq!(field.face(), crate::style::mono_font(olo_interface::FontWeight::NORMAL));
+            assert_eq!(field.font_size, 16.);
+            assert!(field.drawn.get().is_some());
+        });
+        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("木曜".into())));
+        on(&window, deadline, |form, cx| {
+            form.field.update(cx, |field, cx| {
+                assert_eq!(field.text(), "A木曜");
+                field.undo_step(cx);
+                assert_eq!(field.text(), "A");
+            });
+        });
+        window.close();
     }
 
     #[test]

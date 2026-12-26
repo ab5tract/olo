@@ -28,7 +28,7 @@ use rustls::{
 };
 use serde::{Deserialize, Serialize};
 
-const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 1;
 const DNS: &str = "otalk.olo";
 const CARD_LIMIT: u64 = 64 * 1024;
 

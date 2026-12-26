@@ -1,0 +1,97 @@
+app Hours {
+    title "Hours"
+    icon "datetime"
+    width 660
+    height 648
+
+    needs Project read, add because "Choose a project or start one when you save an entry."
+    needs Entry read, add, change because "Log time, keep notes and restore deleted entries."
+
+    state monday = today()
+    state deleted = false
+    state choosing = false
+    state message = ""
+    state draft: Draft? = none
+    state selected: Id<Entry>? = none
+
+    on open for line hours.draft {
+        monday = weekOf(today())
+        if let d = draft {
+            selected = d.original?.id
+            if let start = localTime(d.start) { monday = weekOf(start.date) }
+        } else {
+            selected = entries().last?.id
+        }
+    }
+
+    offer action openEntry(id: Text) "Open an entry by ID in Hours" for line hours.open {
+        if draft != none { message = "Save or discard your draft to open another entry."; return }
+        let e = Entry.find(row => "{row.id}" == id && !row.deleted) else {
+            message = "This entry is unavailable."
+            return
+        }
+        deleted = false
+        monday = weekOf(e.start.date)
+        select(e.id)
+    }
+
+    on key(k) for line hours.keys {
+        if k.ctrl {
+            match k.name {
+                "n" => newEntry()
+                "s" => save()
+                "Left" => moveWeek(-7)
+                "Right" => moveWeek(7)
+                _ => {}
+            }
+        }
+    }
+
+    view for line hours.week {
+        Column(grow: 1, pad: 12, gap: 8) {
+            if compact() && !deleted && (draft != none || selected != none) {
+                form()
+            } else {
+                let rows = portions(entries())
+                Row(gap: 8, align: .center) {
+                    Button("Previous", id: "previous-week", width: 104, disabled: draft != none, press: () => moveWeek(-7))
+                    Button("Next", id: "next-week", disabled: draft != none, press: () => moveWeek(7))
+                    Text(monday.show(if window.width < 380 { "%d %b" } else { "%d %b %Y" }), grow: 1, weight: 650, id: "week-date", name: "Week of")
+                    Text(elapsed(rows.sum(of: r => r.minutes)), digits: true, weight: 650, id: "week-total", name: if deleted { "Deleted total" } else { "Week total" })
+                }
+                if window.width >= 820 {
+                    Row(grow: 1, gap: 20) {
+                        log(rows)
+                        form()
+                    }
+                } else {
+                    log(rows)
+                    form()
+                }
+            }
+            if message != "" {
+                Row(gap: 8, align: .center) {
+                    Text(message, grow: 1, lines: if window.width < 540 { 2 } else { 1 }, name: "Message")
+                    if shortWarning() {
+                        Button("Dismiss", id: "dismiss", press: () => message = "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+kind Project {
+    name: Text
+    must name.trim() != "" because "Enter a project name."
+    unique name because "A project already has that name."
+}
+
+kind Entry {
+    project: Id<Project>
+    start: Time
+    end: Time
+    note: Text = ""
+    deleted: Bool = false
+    must end > start because "The end must come after the start."
+}

@@ -1,0 +1,494 @@
+//! Run an experimental native app or manage source in a single profile.
+
+mod activation;
+mod broker;
+mod context;
+mod desktop;
+mod editor;
+mod exchange;
+mod host;
+mod launcher;
+mod offers;
+mod parcel;
+mod permission;
+mod preview;
+mod profile;
+mod sharing;
+mod startup;
+mod wire;
+
+use anyhow::{Context, Result, bail, ensure};
+use otalk_package::{Draft, Layer, Package};
+use profile::Profile;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+const HELP: &str = "\
+otalk [--profile /absolute/path] COMMAND
+
+  version                     Show host, language, storage and protocol versions
+  init atlas|rae|blank|large        Make a new sample profile (requires --profile)
+  demo SAMPLE APP             Prepare a new sample profile and open its window
+  provider-demo planner|availability   Use synthetic records
+  probe APP [--safe]          Render once without returning any record values
+  open APP [--safe] [--private] [--new-window] [--file /path] [--timings]
+  register APP | unregister APP       Add or remove a Deskbar launcher
+  list | status APP | history APP | diagnose APP | repair APP [ORIGINAL_PACKAGE]
+  acknowledge-start APP SERIAL    Clear a startup receipt after checking the result
+  compare-update PATH [CHOICES_JSON]  Compare before updating
+  create NAME PUBLISHER DIR   Write editable source and a check
+  samples DIR                 Copy the built-in source and example layers
+  open-package [FILE]         Inspect or save a copy using native file panels
+  send-preview FILE | try-package FILE SHA256
+  adopt-feature APP FILE SHA256 | apply-feature APP DRAFT BASE
+  inspect PATH | pack DIR FILE | install PATH | update PATH [CHOICES_JSON]
+  measure APP LAYER           Time the checked activation of a layer
+  watch APP [--apply]         Check editor saves, optionally activate passing drafts
+  check APP | check-source PATH | preview APP [LAYER_PATH]
+  compare APP DRAFT | effects SCREEN | stop-preview SCREEN
+  preview-selected APP DRAFT FILE    Review selected fields in a private preview
+  migration APP DRAFT        Try schema changes without publishing them
+  plan-layer APP ACTION_JSON  Inspect dependencies and conflicts
+  layer APP add PATH | enable ID | disable ID | remove ID | order ID...
+  layer APP rename ID NAME | duplicate ID NEW_ID NAME
+  layer APP adopt PATH CHOICES_JSON   Resolve an incoming revision
+  setting APP NAME JSON       Set a value, or use null for the default
+  rollback APP [REVISION] | enable APP | disable APP
+  plan-removal APP            List dependants, retained data and export commands
+  remove APP                  Remove registration and keep the profile’s data
+  export APP FILE | export-layer APP ID FILE | export-rule APP RULE FILE
+  inspect-layer PATH | pack-layer PATH FILE
+  access APP                  List requested permissions without granting any
+  review APP NUMBER PERIOD [LAYER|-] [CALLER]   Ask in a protected Olo window
+  review-mapping APP DRAFT    Inspect one proposed lens before applying it
+  inspector | records | backup FILE | restore FILE | undo-record SEQUENCE
+  card NAME FILE | pair ALIAS FILE FINGERPRINT | peers | forget ALIAS
+  offer FILE | send ALIAS ADDRESS FILE SHA256 | receive ALIAS ADDRESS SHA256
+  inbox | received SHA256
+  client                      Read versioned JSON requests, one per line
+  guide [TOPIC]               Start with guide api for agent requests
+
+Use a separate profile for tests. Removing an app preserves its data and personal source.
+";
+
+fn restarting() -> bool {
+    std::env::var_os("OLO_RESTARTED").is_some() || std::env::var_os("OLO_RESTORE").is_some()
+}
+
+fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("sandbox-init")) {
+        if otalk_sandbox::worker().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    olo_crash::install();
+    otalk_sandbox::enable();
+    if let Err(e) = run(std::env::args().skip(1).collect()) {
+        eprintln!("{}", json!({"ok":false,"error":format!("{e:#}")}));
+        std::process::exit(1);
+    }
+}
+
+fn output<T: Serialize>(value: &T) -> Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn run(args: Vec<String>) -> Result<()> {
+    let (path, args) = match args.as_slice() {
+        [flag, path, args @ ..] if flag == "--profile" => (Some(Path::new(path)), args),
+        rest => (None, rest),
+    };
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let args = args.as_slice();
+    match args {
+        [] | ["help" | "-h" | "--help"] => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        ["version" | "--version"] => {
+            return output(&json!({
+                "build": env!("CARGO_PKG_VERSION"),
+                "host": otalk_package::HOST,
+                "language": otalk_lang::COMPILER_VERSION,
+                "kit": otalk_lang::HOST_API,
+                "package": otalk_package::FORMAT,
+                "window": otalk_runtime::WINDOW_FORMAT,
+                "database": otalk_store::db::SCHEMA_VERSION,
+                "client": otalk_tools::VERSION,
+                "data": otalk_data::VERSION,
+                "worker": otalk_sandbox::VERSION,
+                "sharing": otalk_share::FORMAT
+            }));
+        }
+        ["_preview", folder, side] => return preview::window(Path::new(folder), side),
+        ["provider-demo", id] => return desktop::planner(id),
+        ["_permission"] => return permission::window(),
+        ["samples", dir] => {
+            let dir = Path::new(dir);
+            std::fs::create_dir(dir)?;
+            std::fs::create_dir(dir.join("apps"))?;
+            std::fs::create_dir(dir.join("layers"))?;
+            let mut manifest = vec![];
+            for p in otalk_examples::embedded()? {
+                p.write_dir(dir.join("apps").join(&p.manifest.id))?;
+                manifest.push(p.inspect()?);
+            }
+            for (id, source) in otalk_examples::layers() {
+                profile::export(&dir.join("layers").join(format!("{id}.otalk")), source.as_bytes())?;
+            }
+            return output(&manifest);
+        }
+        ["guide"] | ["guide", _] => {
+            println!("{}", otalk_tools::guide(args.get(1).copied().unwrap_or("start")));
+            return Ok(());
+        }
+        ["create", name, publisher, dir] => {
+            let package = otalk_tools::create(name, publisher)?;
+            package.write_dir(dir)?;
+            return output(&package.inspect()?);
+        }
+        ["inspect", path] => return output(&Package::open(path)?.preview()?),
+        ["inspect-layer", path] => return output(&Layer::open(path)?.preview()?),
+        ["pack", source, file] => return output(&Package::open(source)?.pack(file)?),
+        ["pack-layer", source, file] => return output(&Layer::open(source)?.pack(file)?),
+        ["demo", name, id] => {
+            let path = path.context("Choose a new profile with --profile for this demo.")?;
+            // The kit claims OLO_RESTORE when it starts. Leave it for the
+            // windows and reuse only the fixture the old process opened.
+            if restarting() {
+                ensure!(path.is_absolute() && profile::read(&path.join(".fixture"), 16)? == name.as_bytes(), "Reopen the original sample profile.");
+            } else {
+                broker::initialize(path, name)?;
+            }
+            if *id == "inspector" {
+                return broker::inspector(&Profile::new(Some(path))?);
+            }
+            otalk_package::observe_live_inputs(broker::live_inputs);
+            otalk_package::coordinate_activation(activation::coordinate);
+            return desktop::open(Profile::new(Some(path))?, id, &[]);
+        }
+        ["init", name] => {
+            let root = path.context("Supply --profile and a new absolute path for the sample apps.")?;
+            return output(&broker::initialize(root, name)?);
+        }
+        _ => (),
+    }
+    otalk_package::observe_live_inputs(broker::live_inputs);
+    otalk_package::coordinate_activation(activation::coordinate);
+    let profile = Profile::new(path)?;
+    let reg = profile.registry();
+    match args {
+        ["open-package"] | ["open-package", _] => parcel::open(profile, args.get(1).map(std::path::PathBuf::from)),
+        ["send-preview", path] => exchange::preview(path),
+        ["try-package", path, digest] => exchange::trial(&profile, path, digest),
+        ["adopt-feature", app, path, digest] => exchange::adopt(&profile, app, path, digest),
+        ["apply-feature", app, draft, base] => exchange::apply_feature(&profile, app, draft, base),
+        ["_owner"] => broker::serve(&profile),
+        ["_requested", id] => desktop::open(profile, id, &["_requested"]),
+        ["client"] => client(otalk_tools::Client::new(&profile.root).with_provider_schemas(otalk_providers::schemas())?),
+        ["open", id, flags @ ..] => {
+            let mut rest = flags.iter();
+            while let Some(&flag) = rest.next() {
+                match flag {
+                    "--file" => {
+                        rest.next().context("Supply the absolute path of a file to open.")?;
+                    }
+                    "--safe" | "--private" | "--new-window" | "--timings" => (),
+                    path if Path::new(path).is_absolute() => (),
+                    _ => bail!("Unknown option {flag}."),
+                }
+            }
+            desktop::open(profile, id, flags)
+        }
+        ["probe", id] | ["probe", id, "--safe"] => {
+            let _gate = activation::launch_lock(&profile, id)?;
+            let owner = broker::Broker::acquire(&profile)?;
+            let _lease = desktop::lease(&profile, id, args.len() == 3)?;
+            let attempt = (args.len() == 2).then(|| startup::Attempt::start(&profile, id, true)).transpose()?;
+            let mut runtime = host::build(&profile, &owner, id, args.len() == 3, host::Mode::Probe, None, Default::default())?;
+            runtime.open()?;
+            let view = runtime.render(720., 560.)?;
+            if let Some(attempt) = attempt {
+                attempt.presented(&profile, id)?;
+            }
+            output(&json!({"app":id,"controls":view.walk().count(),"safe":args.len()==3}))
+        }
+        ["measure", id, path] => {
+            let mut d = reg.edit(id)?;
+            d.put(Layer::open(path)?)?;
+            let (receipt, timings) = otalk_tools::activate_measured(&reg, &d, "local measurement")?;
+            output(&json!({"receipt":receipt,"times":timings}))
+        }
+        ["compare-update", path] | ["compare-update", path, _] => {
+            let choices = serde_json::from_str(args.get(2).copied().unwrap_or("{}"))?;
+            output(&reg.compare(Package::open(path)?, &choices)?)
+        }
+        ["compare", id, draft] => output(&preview::start(&profile, id, draft)?),
+        ["preview-selected", id, draft, path] => preview::selected(&profile, id, draft, Path::new(path)),
+        ["migration", id, draft] => output(&broker::Broker::acquire(&profile)?.migration(id, draft)?),
+        ["plan-layer", id, action] => output(&reg.edit(id)?.plan(&serde_json::from_str(action)?)?),
+        ["effects", name] => output(&preview::effects(&profile, name)?),
+        ["stop-preview", name] => output(&preview::stop(&profile, name)?),
+        ["list"] => output(&reg.list()?),
+        ["watch", id] | ["watch", id, "--apply"] => watch(&profile, id, args.len() == 3),
+        ["status", id] => output(&reg.status(id)?),
+        ["history", id] => output(&reg.history(id)?),
+        ["acknowledge-start", id, serial] => {
+            startup::acknowledge(&profile, id, serial.parse()?)?;
+            output(&json!({"app":id,"acknowledged":true}))
+        }
+        ["diagnose", id] => {
+            let status = reg.status(id)?;
+            let active = reg.edit(id).and_then(|draft| otalk_tools::compile(&reg, &draft));
+            let base = reg.base(id).and_then(|draft| otalk_tools::compile(&reg, &draft));
+            let attempts = startup::pending(&profile, id)?;
+            let report = reg.diagnose(id)?;
+            output(&json!({"version":1,"package":{"id":status.id,"revision":status.revision,"version":status.version,
+                "layers":status.layers,"disabled":status.disabled,"enabled":status.enabled,"installed":status.installed},
+                "report":report,"unfinished":attempts,"after_checking":attempts.as_ref().and_then(|a|a.acknowledgement(id)),"active_compiles":active.is_ok(),
+                "base_compiles":base.is_ok(),"safe_start":["open",id,"--safe"]}))
+        }
+        ["register" | "unregister", id] => output(&launcher::register(&profile, id, args[0] == "register")?),
+        ["enable", id] => output(&reg.enable(id, true)?),
+        ["plan-removal", id] => output(&launcher::removal(&profile, id)?),
+        ["disable" | "remove", id] => output(&launcher::deactivate(&profile, id, args[0] == "remove")?),
+        ["export", id, file] => output(&reg.base(id)?.base.pack(file)?),
+        ["export-layer", id, layer, target] => {
+            let draft = reg.edit(id)?;
+            let layer = draft.layers.iter().find(|l| l.info().id == *layer).context("No layer with that ID.")?;
+            output(&layer.pack(target)?)
+        }
+        ["export-rule", id, rule, target] => {
+            let draft = reg.edit(id)?;
+            let program = otalk_tools::compile(&reg, &draft)?;
+            output(&draft.rule(&program, rule)?.pack(target)?)
+        }
+        ["review", id, number, period, options @ ..] => {
+            let request = permission::Review::new(&profile, id, number, period, options)?;
+            output(&broker::Broker::acquire(&profile)?.review(request)?)
+        }
+        ["access", id] => {
+            let draft = reg.edit(id)?;
+            let p = otalk_tools::compile(&reg, &draft)?;
+            let needs = p.needs.iter().enumerate().map(|(i, n)| json!({"number":i+1,"operation":n.access.to_string(),"fields":n.fields})).collect::<Vec<_>>();
+            output(&json!({"id":id,"revision":draft.expected,"requests":needs,
+                "layers":draft.effective()?.layer_access}))
+        }
+        ["review-mapping", id, draft] => output(&permission::mapping(&profile, id, draft)?),
+        ["inspector"] => broker::inspector(&profile),
+        ["card" | "pair" | "peers" | "forget" | "inbox" | "received" | "send" | "receive" | "offer", ..] => sharing::run(&profile, args),
+        ["records"] | ["backup" | "restore" | "undo-record", _] => broker::records(&profile, args),
+        ["check", id] => check(&profile, &reg.edit(id)?),
+        ["check-source", path] => check(&profile, &reg.propose(Package::open(path)?)?),
+        ["preview", id] | ["preview", id, _] => {
+            let mut draft = reg.edit(id)?;
+            if let Some(layer) = args.get(2) {
+                draft.put(Layer::open(layer)?)?;
+            }
+            let v = otalk_tools::validate(&reg, &draft)?;
+            let mut fixture = fixture(&profile, id)?;
+            fixture.settings = draft.effective()?.settings;
+            let preview = otalk_check::preview_with(v.program, &fixture, &[], &v.dependencies, Default::default())?;
+            output(&json!({"preview":preview,"report":v.report}))
+        }
+        _ => {
+            let draft = match args {
+                ["install" | "update", source] | ["update", source, _] => {
+                    let package = Package::open(source)?;
+                    let installed = reg.list()?.iter().any(|r| r.id == package.manifest.id && r.installed);
+                    ensure!(installed == (args[0] == "update"), "Use install for a new app and update for an installed app.");
+                    let choices = serde_json::from_str(args.get(2).copied().unwrap_or("{}"))?;
+                    match reg.update(package, &choices)? {
+                        otalk_package::Proposal::Ready(draft) => *draft,
+                        otalk_package::Proposal::Conflicts(conflicts) => {
+                            output(&json!({"applied":false,"conflicts":conflicts}))?;
+                            bail!("Review the conflicts before updating.");
+                        }
+                    }
+                }
+                ["repair", id] => reg.repair(id)?,
+                ["repair", id, file] => {
+                    let package = Package::open(file)?;
+                    ensure!(package.manifest.id == *id, "Choose the original package for {id}.");
+                    reg.restore_base(&package)?
+                }
+                ["rollback", id] => reg.rollback(id)?,
+                ["rollback", id, rev] => reg.revision(id, rev)?,
+                ["layer", id, op, rest @ ..] => {
+                    let mut d = reg.edit(id)?;
+                    match (*op, rest) {
+                        ("adopt", [file, choices]) => {
+                            let decisions = serde_json::from_str(choices)?;
+                            let conflicts = d.adopt(Layer::open(file)?, &decisions)?;
+                            if !conflicts.is_empty() {
+                                output(&json!({"applied":false,"conflicts":conflicts}))?;
+                                bail!("Choose which edits to merge, take or skip.");
+                            }
+                        }
+                        ("add", [file]) => d.put(Layer::open(file)?)?,
+                        ("rename", [layer, name]) => d.rename_layer(layer, name)?,
+                        ("duplicate", [layer, copy, name]) => d.duplicate_layer(layer, copy, name)?,
+                        ("enable" | "disable", [id]) => d.toggle(id, *op == "enable")?,
+                        ("remove", [id]) => d.remove(id)?,
+                        ("order", ids) => d.reorder(&ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())?,
+                        _ => bail!("Check the layer command and arguments with otalk help."),
+                    }
+                    d
+                }
+                ["setting", id, name, raw] => {
+                    let mut d = reg.edit(id)?;
+                    let value: Value = serde_json::from_str(raw).context("Use JSON for the setting value.")?;
+                    if value.is_null() {
+                        d.settings.remove(*name);
+                    } else {
+                        d.settings.insert(name.to_string(), value);
+                    }
+                    d
+                }
+                _ => bail!("Unknown command or missing argument. See otalk help."),
+            };
+            output(&otalk_tools::activate(&reg, &draft, "command")?)
+        }
+    }
+}
+
+fn fixture(profile: &Profile, id: &str) -> Result<otalk_check::Fixture> {
+    let mut fixture = otalk_check::Fixture { ..Default::default() };
+    if profile.fixture()? && matches!(id, "hours" | "billing") {
+        fixture.clock = otalk_examples::CLOCK_MS;
+        fixture.seed = otalk_examples::SEED;
+        fixture.rows = match std::fs::read_to_string(profile.root.join(".fixture"))?.as_str() {
+            "atlas" | "large" => otalk_examples::Profile::Atlas,
+            "rae" => otalk_examples::Profile::Rae,
+            _ => otalk_examples::Profile::Blank,
+        }
+        .rows()?;
+    }
+    Ok(fixture)
+}
+
+fn check(profile: &Profile, draft: &Draft) -> Result<()> {
+    let validation = otalk_tools::validate(&profile.registry(), draft)?;
+    output(&validation.report)?;
+    ensure!(validation.report.passed(), "Review the failing checks above.");
+    Ok(())
+}
+
+/// Read a large line without letting a missing newline exhaust the host.
+fn next_request(reader: &mut impl BufRead) -> io::Result<Option<Result<String>>> {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut buf = Vec::new();
+    loop {
+        let chunk = reader.fill_buf()?;
+        let end = chunk.iter().position(|&b| b == b'\n');
+        let len = end.unwrap_or(chunk.len());
+        if len == 0 && chunk.is_empty() && buf.is_empty() {
+            return Ok(None);
+        }
+        if buf.len() + len > LIMIT {
+            reader.skip_until(b'\n')?;
+            return Ok(Some(Err(anyhow::anyhow!("Request exceeds 4 MiB."))));
+        }
+        buf.extend(&chunk[..len]);
+        let done = chunk.is_empty() || end.is_some();
+        reader.consume(len + usize::from(end.is_some()));
+        if done {
+            return Ok(Some(String::from_utf8(buf).context("Send each request as UTF-8.")));
+        }
+    }
+}
+
+fn client(api: otalk_tools::Client) -> Result<()> {
+    // Keep mutations ordered. A cancellation can interrupt the running request.
+    std::thread::scope(|scope| -> Result<()> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(8);
+        let worker = scope.spawn(|| -> Result<()> {
+            for line in rx {
+                writeln!(io::stdout().lock(), "{}", api.json(&line))?;
+            }
+            Ok(())
+        });
+        let mut input = io::stdin().lock();
+        while let Some(line) = next_request(&mut input)? {
+            match line {
+                Err(e) => output(&json!({"version":1,"ok":false,"error":{"code":"invalid_input","message":e.to_string()}}))?,
+                Ok(line) => {
+                    let msg = serde_json::from_str::<Value>(&line).ok();
+                    if matches!(msg.as_ref().and_then(|v| v["op"].as_str()), Some("cancel" | "progress")) {
+                        writeln!(io::stdout().lock(), "{}", api.json(&line))?;
+                    } else if tx.try_send(line).is_err() {
+                        output(&json!({"version":1,"ok":false,"id":msg.and_then(|v|v.get("id").cloned()),
+                            "error":{"code":"busy","message":"Wait for an earlier request to finish."}}))?;
+                    }
+                }
+            }
+        }
+        drop(tx);
+        worker.join().map_err(|_| anyhow::anyhow!("The editing worker stopped."))?
+    })
+}
+
+fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
+    let reg = profile.registry();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let _watch = reg.watch_layers(id, move || {
+        let _ = tx.try_send(());
+    })?;
+    let check = || -> Result<Value> {
+        let draft = reg.read_layers(id)?;
+        let live = reg.edit(id)?;
+        ensure!(live.expected == draft.expected, "Source changed during the save. Review the newer revision.");
+        if live.layers == draft.layers {
+            return Ok(json!({"active":live.expected,"changed":false}));
+        }
+        reg.save(&draft, "editor")?;
+        if apply {
+            let candidate = reg.prepare(&draft, "editor", |_| {
+                let checked = otalk_tools::validate(&reg, &draft)?;
+                ensure!(checked.report.passed(), "The draft failed its checks. Review it before applying.");
+                Ok(otalk_package::Proof::new(&checked.program))
+            })?;
+            let current = reg.read_layers(id)?;
+            if current.layers != draft.layers || current.expected != draft.expected {
+                reg.cancel(&candidate)?;
+                bail!("Another save replaced this draft.");
+            }
+            return Ok(serde_json::to_value(reg.commit(&candidate, candidate.inputs())?)?);
+        }
+        let checked = otalk_tools::validate(&reg, &draft)?;
+        Ok(json!({"draft":draft.id,"report":checked.report}))
+    };
+    loop {
+        match check() {
+            Ok(reply) => output(&reply)?,
+            Err(e) => output(&json!({"ok":false,"error":format!("{e:#}")}))?,
+        }
+        if rx.recv().is_err() {
+            return Ok(());
+        }
+        // A rename and its close notification belong to the same editor save.
+        while rx.recv_timeout(std::time::Duration::from_millis(15)).is_ok() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resumes_after_an_invalid_line() -> Result<()> {
+        let input = format!("{}\n{{}}\nlast", "x".repeat(4 * 1024 * 1024 + 1));
+        let mut lines = io::BufReader::with_capacity(317, input.as_bytes());
+        assert!(next_request(&mut lines)?.unwrap().is_err());
+        assert_eq!(next_request(&mut lines)?.unwrap()?, "{}");
+        assert_eq!(next_request(&mut lines)?.unwrap()?, "last");
+        assert!(next_request(&mut lines)?.is_none());
+        Ok(())
+    }
+}

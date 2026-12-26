@@ -1,0 +1,25 @@
+[package]
+name = "otalk-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+getrandom = "0.4"
+olo-kit.workspace = true
+otalk-check = { path = "../otalk-check" }
+otalk-data = { path = "../otalk-data" }
+otalk-lang = { path = "../otalk-lang" }
+otalk-package = { path = "../otalk-package" }
+otalk-runtime = { path = "../otalk-runtime" }
+otalk-sandbox = { path = "../otalk-sandbox" }
+otalk-tools = { path = "../otalk-tools" }
+rustix = { version = "1.1", features = ["time"] }
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+tempfile = "3"
+
+[dev-dependencies]
+olo-kit = { workspace = true, features = ["lint"] }

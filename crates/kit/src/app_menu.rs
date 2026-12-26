@@ -128,8 +128,21 @@ pub fn barless_settings() -> Option<String> {
     BARLESS_SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The app's name as people know it ("Activity Monitor"), from its id.
+static DISPLAY_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Set a display name before opening the first window when the instance
+/// ID includes a profile or another internal identifier.
+pub fn set_app_name(name: String) {
+    if !name.trim().is_empty() && !name.contains(char::is_control) {
+        let _ = DISPLAY_NAME.set(name);
+    }
+}
+
+/// The app's name as people know it ("Activity Monitor").
 pub fn app_name() -> String {
+    if let Some(name) = DISPLAY_NAME.get() {
+        return name.clone();
+    }
     let id = olo_kit_base::keys::app_id();
     let bin = id.replacen("olo.", "olo-", 1);
     match olo_xdg::apps::OUR_APPS.iter().find(|(b, ..)| *b == bin) {

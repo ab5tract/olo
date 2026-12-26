@@ -1,0 +1,537 @@
+//! The native elements for a checked view. The VM only supplies rows
+//! for the visible range. Olo handles pointer feedback and scrolling.
+
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+use olo_kit::{
+    ClickEvent, Cx, Element, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, ScrollHandle, Styled as _, canvas, div, icons, metrics as m, point, px, relative, style,
+    theme, tip,
+    widgets::{Button, CheckBox, ScrollView, Segment, SegmentedControl, Slider, StatusBar, StringView, separator},
+};
+use otalk_lang::bindings::Control;
+use otalk_runtime::{Node, View};
+use serde_json::Value;
+
+use crate::{
+    bridge::{Snapshot, Window, gestures},
+    inputs::Inputs,
+    table,
+};
+
+pub(crate) trait Props {
+    fn string(&self, name: &str) -> &str;
+    fn flag(&self, name: &str) -> bool;
+    fn number(&self, name: &str) -> Option<f32>;
+    fn usize(&self, name: &str) -> usize;
+    fn font_size(&self) -> f32;
+    fn color(&self, name: &str) -> Option<olo_kit::Hsla>;
+}
+
+impl Props for Node {
+    fn string(&self, name: &str) -> &str {
+        self.props.get(name).and_then(Value::as_str).unwrap_or_default()
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.props.get(name).and_then(Value::as_bool).unwrap_or(false)
+    }
+    fn number(&self, name: &str) -> Option<f32> {
+        self.props.get(name).and_then(Value::as_f64).map(|n| n.clamp(0.0, 1_000_000.0) as f32)
+    }
+    fn usize(&self, name: &str) -> usize {
+        self.props.get(name).and_then(Value::as_u64).unwrap_or_default() as usize
+    }
+    fn font_size(&self) -> f32 {
+        self.number("size").unwrap_or(style::PLAIN_SIZE).clamp(style::SMALL_SIZE, 96.0)
+    }
+    fn color(&self, name: &str) -> Option<olo_kit::Hsla> {
+        let hex = self.string(name).strip_prefix('#')?;
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        let rgba = match hex.len() {
+            6 => value << 8 | 255,
+            8 => value,
+            _ => return None,
+        };
+        Some(style::c(rgba.to_be_bytes()))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Controls {
+    pub(crate) inputs: Inputs,
+    scroll: HashMap<String, Scroller>,
+}
+
+struct Scroller {
+    handle: ScrollHandle,
+    selection: table::Selection,
+    bring: Option<usize>,
+    across: Option<usize>,
+    visible: Option<(Range<usize>, Range<usize>)>,
+}
+
+fn virtualized(node: &Node) -> bool {
+    matches!(node.kind.as_str(), "Rows" | "Table")
+}
+
+fn scrolls(node: &Node) -> bool {
+    virtualized(node) || node.flag("scroll") || node.flag("scroll_x")
+}
+
+impl Controls {
+    pub(crate) fn selecting(&self) -> bool {
+        self.scroll.values().any(|s| s.selection.dragging())
+    }
+
+    pub(crate) fn end_selection(&self) {
+        for scroller in self.scroll.values() {
+            scroller.selection.release();
+        }
+    }
+
+    pub(crate) fn sync(&mut self, view: &View, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
+        self.inputs.update(view, saved, serial, cx);
+        let present: HashSet<_> = view.walk().filter(|n| scrolls(n)).map(|n| n.key.as_str()).collect();
+        self.scroll.retain(|key, _| present.contains(key.as_str()));
+        for node in view.walk().filter(|n| scrolls(n)) {
+            let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller { handle: ScrollHandle::new(), selection: Default::default(), bring: None, across: None, visible: None });
+            if !node.callbacks.contains_key("pick") || node.usize("rows") == 0 || node.usize("columns") == 0 {
+                scroll.selection.release();
+            }
+            let index = |key: &str| node.props.get(key).and_then(Value::as_u64).map(|v| v as usize);
+            let bring = index("bring").or_else(|| index("bring_row"));
+            let across = index("bring_column");
+            if let Some(&(x, y)) = saved.and_then(|state| state.scroll.get(&node.key)) {
+                scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
+            } else {
+                table::reveal(node, &scroll.handle, bring.filter(|_| bring != scroll.bring), across.filter(|_| across != scroll.across), cx);
+            }
+            scroll.bring = bring;
+            scroll.across = across;
+        }
+    }
+
+    pub(crate) fn offsets(&self) -> HashMap<String, (f32, f32)> {
+        self.scroll
+            .iter()
+            .map(|(key, scroll)| {
+                let p = scroll.handle.offset();
+                (key.clone(), (f32::from(p.x), f32::from(p.y)))
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_visible(&mut self, key: &str, rows: &Range<usize>, cols: &Range<usize>) -> bool {
+        let Some(scroll) = self.scroll.get_mut(key) else { return false };
+        if scroll.visible.as_ref().is_some_and(|(r, c)| r == rows && c == cols) {
+            return false;
+        }
+        scroll.visible = Some((rows.clone(), cols.clone()));
+        true
+    }
+
+    pub(crate) fn draw(&self, view: &View, gestures: &gestures::Gestures, cx: &mut Cx<Window>) -> Element {
+        // A status row can appear before the app during an update. Keep
+        // the controls attached so a second press still hits the same
+        // native button under Olo's double-click guard.
+        let mut root = div().id("otalk-content").flex().flex_col().flex_1().min_h_0().min_w_0();
+        for node in &view.nodes {
+            if node.kind != "Title" {
+                root = root.child(self.element(node, false, false, gestures, cx));
+            }
+        }
+        root
+    }
+
+    fn element(&self, n: &Node, row: bool, selected: bool, gestures: &gestures::Gestures, cx: &mut Cx<Window>) -> Element {
+        let key = n.key.clone();
+        // Inputs retains hidden editors and their undo history. An editor
+        // drawn with zero width would paint its hint over the visible tab.
+        if n.flag("away") {
+            return div().id(key).hidden();
+        }
+        let changes = n.callbacks.contains_key("change");
+        let presses = n.callbacks.contains_key("press");
+        let twice = n.callbacks.contains_key("double_press");
+        let selected = selected || n.flag("selected");
+        let name = n.string("name");
+        let kind = n.kind.as_str();
+        let Some(control) = Control::lookup(kind) else {
+            return StringView::new(format!("Unknown control “{kind}”")).cut(true).into_element();
+        };
+        let mut element = match control {
+            Control::Row | Control::Column | Control::Rich => {
+                let children = n.children.iter().filter(|c| c.kind != "Title").map(|child| self.element(child, kind == "Row", selected, gestures, cx));
+                let stack = stack(n).children(children);
+                if scrolls(n) {
+                    let content = if n.number("pad").is_none() { stack.p(px(m::TIGHT)) } else { stack };
+                    ScrollView::new(&self.scroll[&key].handle)
+                        .horizontal(n.flag("scroll_x"))
+                        .vertical(n.flag("scroll"))
+                        .background(theme::palette().list_background)
+                        .child(content.flex_shrink_0())
+                        .into_element()
+                } else {
+                    stack
+                }
+            }
+            Control::Rows | Control::Table => {
+                let scroll = &self.scroll[&key];
+                table::list(n, &scroll.handle, &scroll.selection, cx, |cell, cx| self.element(cell, true, false, gestures, cx))
+            }
+            Control::Text | Control::Span => text(n, row, selected),
+            Control::Space => div().flex_1(),
+            Control::Line => separator().into_element(),
+            Control::Icon => {
+                let icon = n.string("icon");
+                let size = n.number("size").unwrap_or(16.0).clamp(12.0, 128.0);
+                // App source can name a native icon, never an arbitrary file.
+                if icon.contains('/') || icon.contains("..") {
+                    return div();
+                }
+                let icon = icon.to_owned();
+                let paint = style::key((&icon, size.to_bits()));
+                canvas(move |g, b| {
+                    icons::paint(g, b, &icon);
+                })
+                .paint_key(paint)
+                .size(px(size))
+                .flex_shrink_0()
+            }
+            Control::Button => {
+                let label = n.string("label");
+                let mut button =
+                    Button::new(if label.is_empty() { n.label() } else { label }.to_owned()).id(key.clone()).enabled(presses || twice || gestures::enabled(n)).default(n.string("kind") == "main");
+                if n.props.contains_key("selected") {
+                    button = button.pushed(n.flag("selected"));
+                }
+                if let Some(width) = n.number("max_width") {
+                    button = button.max_width(width);
+                }
+                if !n.string("tip").is_empty() {
+                    button = button.tip(n.string("tip").to_owned());
+                }
+                let target = key.clone();
+                if presses || twice {
+                    button = button.on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
+                        if !e.standard_click() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if twice && (e.click_count() == 2 || (!presses && e.is_keyboard())) {
+                            w.invoke(&target, "double_press", vec![], cx);
+                        } else if presses {
+                            w.invoke(&target, "press", vec![], cx);
+                        }
+                    }));
+                }
+                button.into_element()
+            }
+            Control::Check | Control::Switch => {
+                let target = key.clone();
+                CheckBox::new(n.string("label").to_owned(), n.flag("on"))
+                    .id(key.clone())
+                    .height(m::CONTROL_HEIGHT)
+                    .enabled(changes)
+                    .on_toggle(cx.listener(move |w: &mut Window, checked: &bool, cx| {
+                        cx.stop_propagation();
+                        w.invoke(&target, "change", vec![(*checked).into()], cx);
+                    }))
+                    .into_element()
+            }
+            Control::Choices => {
+                let target = key.clone();
+                let options = n.props.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|name| Segment::new(name.to_owned()));
+                SegmentedControl::new(key.clone(), options, n.usize("chosen"))
+                    .enabled(changes)
+                    .on_choose(cx.listener(move |w: &mut Window, index: &usize, cx| {
+                        cx.stop_propagation();
+                        w.invoke(&target, "change", vec![(*index).into()], cx);
+                    }))
+                    .into_element()
+            }
+            Control::Slider => {
+                let target = key.clone();
+                // These are signed values, independent of the layout
+                // limits. Leave room for Slider to subtract the endpoints.
+                let parameter = |key: &str| n.props.get(key)?.as_f64().map(|v| (v as f32).clamp(f32::MIN / 2., f32::MAX / 2.));
+                let from = parameter("from").unwrap_or(0.);
+                let to = parameter("to").unwrap_or(1.).max(from);
+                let mut slider = Slider::new(key.clone(), parameter("value").unwrap_or(from), from..=to).label(name.to_owned()).enabled(changes);
+                if let Some(step) = parameter("step").filter(|s| *s > 0.) {
+                    slider = slider.step(step);
+                }
+                slider.on_change(cx.listener(move |w: &mut Window, value: &f32, cx| w.invoke(&target, "change", vec![(*value).into()], cx))).into_element()
+            }
+            Control::Bar => StatusBar::new(n.number("share").unwrap_or_default().clamp(0.0, 1.0)).label(name.to_owned()).into_element(),
+            Control::Field | Control::Editor => self.inputs.draw(n, cx),
+            Control::Title => return div().hidden(),
+        };
+        element = dimensions(element, n).id(key.clone());
+        element = describe(element, n);
+        if kind != "Button" && !n.string("tip").is_empty() {
+            element = tip::on(element, key.clone(), n.string("tip").to_owned());
+        }
+        if kind != "Button" && (presses || twice) {
+            let target = key.clone();
+            let p = theme::palette();
+            let hover = n.color("hover").unwrap_or_else(|| style::c(p.shade(p.list_background, 1.08)));
+            let active = style::c(p.list_selected_background);
+            element = element
+                .tab_stop()
+                .agent(role(n, if kind == "Row" { "ListItem" } else { "Button" }), title(n))
+                .agent_selected(Some(selected))
+                .focus(|s| s.bg(hover))
+                .active(|s| s.bg(active))
+                .on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
+                    if !e.standard_click() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if twice && e.click_count() == 2 {
+                        w.invoke(&target, "double_press", vec![], cx);
+                    } else if presses {
+                        w.invoke(&target, "press", vec![], cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |w: &mut Window, e: &KeyDownEvent, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        let action = if twice && (e.keystroke.key == "enter" || !presses) { "double_press" } else { "press" };
+                        w.invoke(&key, action, vec![], cx);
+                    }
+                }));
+            if selected {
+                element = element.bg(active);
+            } else {
+                element = element.hover(|s| s.bg(hover));
+            }
+        }
+        gestures::bind(element, n, gestures, cx)
+    }
+}
+
+// Only map roles the native tree understands. A script cannot invent
+// a window, a password field or a menu over another app's controls.
+fn role(n: &Node, fallback: &'static str) -> &'static str {
+    match n.string("role") {
+        "button" => "Button",
+        "link" => "Link",
+        "tab" => "Tab",
+        "heading" => "Heading",
+        "image" | "icon" => "Image",
+        "label" => "Label",
+        "status" => "Status",
+        "list" => "List",
+        "listitem" | "list_item" => "ListItem",
+        "table" => "Table",
+        "row" => "Row",
+        "cell" => "Cell",
+        "column_header" => "ColumnHeader",
+        "row_header" => "RowHeader",
+        "group" => "Group",
+        _ => fallback,
+    }
+}
+
+pub(crate) fn title(n: &Node) -> String {
+    if !n.label().is_empty() {
+        return n.label().to_owned();
+    }
+    if let Some(child) = n.children.iter().find(|child| !child.flag("secret") && !child.flag("hidden") && !child.label().is_empty()) {
+        return child.label().to_owned();
+    }
+    if n.kind == "Icon" { n.string("icon").to_owned() } else { n.kind.clone() }
+}
+
+fn describe(mut e: Element, n: &Node) -> Element {
+    let interactive = gestures::enabled(n);
+    if n.flag("secret") || n.flag("hidden") && !interactive {
+        return e;
+    }
+    let named = !n.string("name").is_empty() || !n.string("role").is_empty() || n.props.contains_key("value");
+    let base = match n.kind.as_str() {
+        "Button" => "Button",
+        "Check" | "Switch" => {
+            if named {
+                e = e.agent("CheckBox", title(n)).agent_checked(Some(n.flag("on")));
+            }
+            return e;
+        }
+        "Rows" => "List",
+        "Table" => "Table",
+        _ if scrolls(n) => "List",
+        _ if interactive => "Button",
+        "Icon" if named => "Image",
+        "Row" | "Column" | "Rich" if named => "Group",
+        "Text" | "Span" if named => "Label",
+        _ => return e,
+    };
+    let kind = role(n, base);
+    e = e.agent(kind, title(n));
+    if let Some(value) = n.props.get("value").and_then(Value::as_str) {
+        e = e.agent_value(value.to_owned());
+    } else if matches!(n.kind.as_str(), "Text" | "Span") {
+        e = e.agent_value(n.string("content").to_owned());
+    }
+    if n.props.contains_key("selected") {
+        e = e.agent_selected(Some(n.flag("selected")));
+    }
+    if n.flag("disabled") {
+        e = e.disabled(true);
+    }
+    e
+}
+
+fn dimensions(mut e: Element, n: &Node) -> Element {
+    if let Some(grow) = n.number("grow").filter(|g| *g > 0.0) {
+        e = e.flex_1().min_h_0().min_w_0();
+        e.style().flex_grow = Some(grow);
+    }
+    if let Some(shrink) = n.number("shrink") {
+        e.style().flex_shrink = Some(shrink);
+    }
+    if let Some(w) = n.number("width") {
+        e = e.w(px(w));
+    }
+    if let Some(h) = n.number("height")
+        && n.kind != "Rows"
+    {
+        e = e.h(px(h));
+    }
+    if let Some(w) = n.number("min_width") {
+        e = e.min_w(px(w));
+    }
+    if let Some(h) = n.number("min_height") {
+        e = e.min_h(px(h));
+    }
+    if let Some(w) = n.number("max_width") {
+        e = e.max_w(px(w));
+    }
+    if let Some(h) = n.number("max_height") {
+        e = e.max_h(px(h));
+    }
+    if let Some(w) = n.number("fill_width") {
+        e = e.w(relative(w.min(1.0)));
+    }
+    if let Some(h) = n.number("fill_height") {
+        e = e.h(relative(h.min(1.0)));
+    }
+    if !matches!(n.kind.as_str(), "Column" | "Row" | "Rich") {
+        e = padding(e, n);
+    }
+    if let Some(pad) = n.number("margin") {
+        e = e.m(px(pad));
+    }
+    if let Some(x) = n.number("margin_x") {
+        e = e.mx(px(x));
+    }
+    if let Some(y) = n.number("margin_y") {
+        e = e.my(px(y));
+    }
+    if let Some(x) = n.number("margin_left") {
+        e = e.ml(px(x));
+    }
+    if let Some(x) = n.number("margin_right") {
+        e = e.mr(px(x));
+    }
+    if let Some(y) = n.number("margin_top") {
+        e = e.mt(px(y));
+    }
+    if let Some(y) = n.number("margin_bottom") {
+        e = e.mb(px(y));
+    }
+    if let Some(color) = n.color("fill") {
+        e = e.bg(color);
+    }
+    if let Some(color) = n.color("hover") {
+        e = e.hover(|s| s.bg(color));
+    }
+    if let Some(color) = n.color("border") {
+        e = e.border(px(n.number("border_width").unwrap_or(1.0))).border_color(color);
+    }
+    if n.flag("clip") {
+        e = e.overflow_hidden();
+    }
+    e
+}
+
+fn padding(mut e: Element, n: &Node) -> Element {
+    if let Some(pad) = n.number("pad") {
+        e = e.p(px(pad));
+    }
+    if let Some(x) = n.number("pad_x") {
+        e = e.px(px(x));
+    }
+    if let Some(y) = n.number("pad_y") {
+        e = e.py(px(y));
+    }
+    if let Some(x) = n.number("pad_left") {
+        e = e.pl(px(x));
+    }
+    if let Some(x) = n.number("pad_right") {
+        e = e.pr(px(x));
+    }
+    if let Some(y) = n.number("pad_top") {
+        e = e.pt(px(y));
+    }
+    if let Some(y) = n.number("pad_bottom") {
+        e = e.pb(px(y));
+    }
+    e
+}
+
+fn stack(n: &Node) -> Element {
+    let mut e = div().flex();
+    if !matches!(n.kind.as_str(), "Row" | "Rich") {
+        e = e.flex_col();
+    }
+    if n.flag("wrap") {
+        e = e.flex_wrap();
+    }
+    if let Some(gap) = n.number("gap") {
+        e = e.gap(px(gap));
+    }
+    e = padding(e, n);
+    e = match n.string("align") {
+        "start" => e.items_start(),
+        "center" => e.items_center(),
+        "end" => e.items_end(),
+        "baseline" => e.items_baseline(),
+        _ => e,
+    };
+    match n.string("justify") {
+        "center" => e.justify_center(),
+        "end" => e.justify_end(),
+        "between" => e.justify_between(),
+        _ => e,
+    }
+}
+
+fn text(n: &Node, row: bool, selected: bool) -> Element {
+    let content = n.string("content");
+    let cut = !row || n.number("grow").is_some() || n.number("width").is_some();
+    let mut label = StringView::new(content.to_owned())
+        .size(n.font_size())
+        .bold(n.number("weight").is_some_and(|w| w >= 600.0))
+        .mono(n.flag("mono") || n.flag("digits"))
+        .right(n.string("align") == "end")
+        .centred(n.string("align") == "center")
+        .cut(cut);
+    if n.usize("lines") > 1 {
+        label = label.lines(n.usize("lines"));
+    }
+    if selected {
+        label = label.color(style::c(theme::palette().list_selected_item_text));
+    } else if let Some(color) = n.color("color") {
+        label = label.color(color);
+    }
+    if n.flag("hidden") || !n.string("name").is_empty() || !n.string("role").is_empty() || n.props.contains_key("value") || gestures::enabled(n) || !n.callbacks.is_empty() {
+        label = label.unlabelled();
+    }
+    // The string view paints a canvas. Apply padding to its container
+    // so both the text and the focus background get their own bounds.
+    if n.props.keys().any(|name| name == "pad" || name.starts_with("pad_")) { div().flex().flex_col().justify_center().min_w_0().child(label) } else { label.into_element() }
+}

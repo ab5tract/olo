@@ -1,0 +1,616 @@
+//! VM turns run in order. A queued click names a control, never a
+//! callback slot that another render could already have replaced.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use crate::catalog::Catalog;
+use anyhow::{Context as _, Result, anyhow, ensure};
+use olo_kit::{palette, store};
+use otalk_lang::facts::fingerprint;
+use otalk_package::Registry;
+use otalk_runtime::View;
+use otalk_sandbox::Runtime;
+use serde_json::{Value, json};
+
+use crate::{
+    Offer, Options,
+    access::Denied,
+    bridge::{Snapshot, gestures},
+    files::{Cancellation, Choices},
+};
+
+pub(crate) enum Task {
+    Open,
+    Refresh,
+    CheckAccess,
+    Disconnected,
+    Action { key: String, kind: String, name: &'static str, args: Vec<Value>, guard: gestures::Guard },
+    Edit { key: String, kind: String, secret: bool, deferred: bool, text: Option<String> },
+    Event(&'static str, Vec<Value>),
+    Offer(Offer),
+    Files { paths: Vec<PathBuf>, dropped: bool },
+    Visible { key: String, rows: Range<usize>, columns: Range<usize> },
+    Stage(u64, Box<Worker>),
+}
+
+impl Task {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Refresh => "refresh",
+            Self::CheckAccess => "access",
+            Self::Disconnected => "disconnected",
+            Self::Action { .. } | Self::Edit { .. } => "action",
+            Self::Event(..) => "event",
+            Self::Offer(_) => "offer",
+            Self::Files { .. } => "files",
+            Self::Visible { .. } => "visible",
+            Self::Stage(..) => "stage",
+        }
+    }
+
+    pub(crate) fn turn(&self) -> Option<u64> {
+        match self {
+            Self::Stage(turn, _) => Some(*turn),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn coalesces(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Refresh, Self::Refresh) => true,
+            (Self::CheckAccess, Self::CheckAccess) => true,
+            (Self::Visible { key, .. }, Self::Visible { key: next, .. }) => key == next,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Picture {
+    pub(crate) view: Arc<View>,
+    pub(crate) state: Arc<Value>,
+    pub(crate) events: Arc<BTreeSet<String>>,
+    pub(crate) revision: String,
+    pub(crate) next_wake: Option<i64>,
+    pub(crate) sensitive: bool,
+}
+
+pub(crate) struct Worker {
+    vm: Runtime,
+    files: Option<Choices>,
+    revision: String,
+    events: Arc<BTreeSet<String>>,
+    shown: Arc<View>,
+    clock: i64,
+    inspector: Option<Inspector>,
+    catalog: Catalog,
+    pub(crate) build_span: Option<(u64, u64)>,
+    coordinated: bool,
+    sensitive: bool,
+}
+
+pub(crate) enum Opening {
+    Window,
+    Watch,
+    Coordinated,
+}
+
+pub(crate) struct Completed {
+    pub(crate) worker: Option<Box<Worker>>,
+    pub(crate) result: Result<Picture, String>,
+    pub(crate) candidate: Option<Box<Worker>>,
+    pub(crate) initial: Option<Arc<Snapshot>>,
+    pub(crate) activate: bool,
+    pub(crate) denied: Option<Denied>,
+}
+
+pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
+
+pub(crate) struct Request {
+    pub(crate) worker: Option<Box<Worker>>,
+    pub(crate) task: Task,
+    pub(crate) options: Arc<Options>,
+    pub(crate) id: u64,
+    pub(crate) stop: Cancellation,
+    pub(crate) size: (f32, f32),
+    pub(crate) palette: Arc<palette::Palette>,
+    pub(crate) probe: Option<crate::timing::Probe>,
+    pub(crate) notify: Notify,
+    pub(crate) first_open: bool,
+    pub(crate) sensitive: bool,
+    pub(crate) pending: Option<Arc<Snapshot>>,
+}
+
+impl Request {
+    pub(crate) fn run(mut self) -> Completed {
+        let mut probe = self.probe.take();
+        if let Some(p) = &mut probe {
+            p.start();
+        }
+        let mut initial = None;
+        let mut candidate = None;
+        let mut activate = false;
+        let mut denied = None;
+        let mut opening = false;
+        let disconnected = matches!(self.task, Task::Disconnected);
+        let mut check = |vm: &Worker| -> Result<()> {
+            denied = if disconnected { Some(Denied::disconnected(&vm.revision)) } else { Denied::check(self.options.access.as_deref(), &vm.revision) };
+            ensure!(denied.is_none(), "Access required.");
+            Ok(())
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Picture> {
+            let task = self.task;
+            let (w, h) = self.size;
+            let mut start = |vm: &mut Worker| -> Result<()> {
+                initial = match &self.pending {
+                    Some(s) => Some(s.clone()),
+                    None if self.first_open => self.options.read_draft(self.id)?.map(Arc::new),
+                    None => None,
+                };
+                // Restoring a snapshot does not run the opening action.
+                // A fresh open cannot commit before the other windows vote.
+                ensure!(!vm.coordinated || initial.is_some(), "Finish opening this window before updating it.");
+                if initial.is_none()
+                    && self.first_open
+                    && !self.options.private
+                    && !self.options.preview
+                    && self.options.access.as_ref().is_none_or(|hooks| hooks.review.is_some())
+                    && let Some(import) = &self.options.import
+                {
+                    import(self.id, &mut vm.vm)?;
+                }
+                opening = initial.is_none() && !self.options.preview;
+                vm.start(&self.palette, initial.as_deref(), opening)
+            };
+            let (vm, switching) = match task {
+                Task::Open => {
+                    ensure!(!self.sensitive, "This protected window can’t reopen.");
+                    // A first launch binds the app to its store in build().
+                    // Check that binding before reading a saved window.
+                    let before = self.options.revision()?;
+                    let vm = self.worker.insert(Worker::build(&self.options, self.id, Opening::Window, before, &self.stop, self.notify)?);
+                    check(vm)?;
+                    ensure!(!self.stop.stop.load(Ordering::Relaxed), "Opening the window was cancelled.");
+                    start(vm)?;
+                    (vm, false)
+                }
+                Task::Stage(_, next) => {
+                    ensure!(!self.sensitive, "Close the protected window before updating.");
+                    let vm = candidate.insert(next);
+                    check(vm)?;
+                    if let Some(old) = self.worker.as_ref().filter(|w| !w.shown.nodes.is_empty()) {
+                        ensure!(!old.sensitive, "Close the protected window before updating.");
+                        vm.vm.transfer_window(&old.vm)?;
+                        vm.clock = old.clock;
+                    } else {
+                        start(vm)?;
+                    }
+                    (vm, true)
+                }
+                Task::Offer(offer) => {
+                    let vm = self.worker.as_mut().context("The window worker stopped.")?;
+                    if let Err(error) = check(vm) {
+                        let _ = offer.reply.send(Err(error.to_string()));
+                        return Err(error);
+                    }
+                    let declared = vm.vm.program().offers.iter().any(|o| o.acts == offer.acts && o.name.as_ref() == offer.action && o.params.len() == offer.args.len());
+                    let answer = if vm.revision != offer.revision || !declared {
+                        Err("The recipient changed. Request the offer again.".into())
+                    } else {
+                        (offer.authorize)().and_then(|()| vm.vm.offer_from(&offer.caller, &offer.action, &offer.args).map_err(|e| e.to_string()))
+                    };
+                    activate = answer.is_ok() && offer.acts;
+                    let _ = offer.reply.send(answer);
+                    if !activate {
+                        if let Some(p) = &mut probe {
+                            p.operated();
+                        }
+                        return Ok(vm.picture());
+                    }
+                    (vm, false)
+                }
+                task => {
+                    let vm = self.worker.as_mut().context("The window worker stopped.")?;
+                    if matches!(task, Task::CheckAccess | Task::Disconnected) {
+                        check(vm)?;
+                    }
+                    advance(&mut vm.vm, &mut vm.clock, self.options.now(), probe.as_mut())?;
+                    if !matches!(task, Task::CheckAccess) {
+                        // The grant can expire behind another turn. Check
+                        // after advancing time and before sending this edit.
+                        if vm.sensitive || matches!(task, Task::Edit { deferred: true, .. } | Task::Edit { secret: true, .. }) {
+                            check(vm)?;
+                        }
+                        vm.apply(task)?;
+                    }
+                    (vm, false)
+                }
+            };
+            if let Some(p) = &mut probe {
+                p.operated();
+            }
+            vm.theme(&self.palette);
+            let mut view = vm.vm.render(f64::from(w), f64::from(h))?;
+            if let Some(p) = &mut probe {
+                p.rendered();
+            }
+            vm.catalog.translate(&mut view, vm.vm.program());
+            gestures::prepare(&mut view.nodes, true);
+            ensure!(view.nodes.iter().any(|node| node.kind != "Title" && node.props.get("away") != Some(&Value::Bool(true))), "This revision produced an empty window.");
+            if opening {
+                vm.vm.commit_window()?;
+            }
+            if !vm.sensitive && view.walk().any(|n| n.kind == "Field" && n.props.get("secret") == Some(&Value::Bool(true))) {
+                vm.sensitive = true;
+                vm.inspector = None;
+                if let Some(files) = &vm.files {
+                    vm.vm.set_files(Box::new(files.clone().private(true)));
+                }
+                probe = None;
+            }
+            vm.shown = Arc::new(view);
+            if !switching {
+                vm.inspect();
+            }
+            Ok(vm.picture())
+        }));
+        let result = match outcome {
+            Ok(Ok(picture)) => Ok(picture),
+            Ok(Err(e)) => Err(format!("{e:#}")),
+            Err(_) => {
+                if candidate.is_none() {
+                    self.worker = None;
+                }
+                Err("The window worker stopped. Your text is still in this window.".into())
+            }
+        };
+        if result.is_err()
+            && opening
+            && let Some(worker) = candidate.as_mut().or(self.worker.as_mut())
+        {
+            worker.vm.abort_window();
+        }
+        if result.is_err()
+            && denied.is_none()
+            && let Some(vm) = candidate.as_ref().or(self.worker.as_ref())
+        {
+            denied = Denied::check(self.options.access.as_deref(), &vm.revision);
+        }
+        if let Some(denial) = &denied {
+            // Before the first grant the draft is unopened. A declined
+            // request must leave it intact for a later launch.
+            if self.first_open || !denial.confirmed() {
+                forget_file(self.options.inspection_path(self.id));
+            } else {
+                self.options.forget(self.id);
+            }
+            // Destroy the child process on its worker. A staged candidate
+            // keeps the current window alive until the broker decides.
+            if candidate.take().is_none() {
+                self.worker = None;
+            }
+            initial = None;
+        }
+        if let Some(p) = probe {
+            p.finish(result.is_ok());
+        }
+        Completed { worker: self.worker, result, candidate, initial, activate, denied }
+    }
+}
+
+impl Worker {
+    pub(crate) fn build(options: &Options, id: u64, opening: Opening, before: Option<String>, stop: &Cancellation, notify: Notify) -> Result<Box<Self>> {
+        let build = if matches!(opening, Opening::Window) { &options.build } else { &options.revisions.as_ref().context("No revision source is configured.")?.1 };
+        let catalog =
+            if let (Some((profile, app)), Some(revision)) = (&options.authoring, &before) { Catalog::load(profile, app, revision, olo_kit::words::current().code)? } else { Catalog::default() };
+        let started = (options.timings.is_some() && !options.private && !options.preview).then(crate::timing::monotonic_us);
+        let mut vm = match build(stop.stop.clone()) {
+            Ok(vm) => vm,
+            Err(error) => {
+                if !matches!(opening, Opening::Coordinated)
+                    && !stop.stop.load(Ordering::Relaxed)
+                    && let (Some(revision), Some(done)) = (&before, &options.rendered)
+                    && before == options.revision()?
+                {
+                    done(revision, false);
+                }
+                return Err(error);
+            }
+        };
+        let build_span = started.map(|at| (at, crate::timing::monotonic_us()));
+        ensure!(!stop.stop.load(Ordering::Relaxed), "Opening the window was cancelled.");
+        ensure!(before == options.revision()?, "The active revision changed while the window was opening.");
+        let revision = before.unwrap_or_else(|| format!("{:016x}", fingerprint([vm.program().source.as_bytes()])));
+        let files = (!options.preview).then(|| {
+            let files = Choices::new(stop.clone()).private(options.private);
+            vm.set_files(Box::new(files.clone()));
+            files
+        });
+        vm.set_cancel(stop.stop.clone());
+        let cancelled = stop.stop.clone();
+        vm.on_refresh(Arc::new(move || {
+            if !cancelled.load(Ordering::Relaxed) {
+                notify();
+            }
+        }));
+        let events = Arc::new(vm.program().ons.iter().map(|on| on.event.to_string()).collect());
+        let inspector = options.inspection_path(id).map(|path| Inspector { path, app: options.app().to_owned(), id, previous: None, ids: Default::default() });
+        Ok(Box::new(Self {
+            vm,
+            revision,
+            files,
+            clock: options.now(),
+            events,
+            inspector,
+            catalog,
+            build_span,
+            coordinated: matches!(opening, Opening::Coordinated),
+            sensitive: false,
+            shown: Arc::default(),
+        }))
+    }
+
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.vm.stopped()
+    }
+
+    fn picture(&self) -> Picture {
+        let state = if self.sensitive { Value::Null } else { self.vm.state() };
+        Picture { view: self.shown.clone(), sensitive: self.sensitive, state: Arc::new(state), events: self.events.clone(), revision: self.revision.clone(), next_wake: self.vm.next_wake() }
+    }
+
+    fn start(&mut self, p: &palette::Palette, saved: Option<&Snapshot>, opening: bool) -> Result<()> {
+        self.theme(p);
+        self.vm.set_clock(self.clock);
+        if let Some(saved) = saved {
+            self.vm.restore_window(&saved.state).context("Couldn’t restore the previous window")?;
+        } else if opening {
+            self.vm.open_window()?;
+        } else {
+            self.vm.open()?;
+        }
+        Ok(())
+    }
+
+    fn theme(&mut self, p: &palette::Palette) {
+        let roles = [
+            ("text", p.panel_text),
+            ("text2", p.control_text),
+            ("text3", p.shadow),
+            ("accent", p.keyboard_navigation),
+            ("on_accent", p.list_selected_item_text),
+            ("pane", p.panel_background),
+            ("raised", p.control_background),
+            ("sunken", p.document_background),
+            ("side", p.list_background),
+            ("line", p.control_border),
+            ("hover", p.control_highlight),
+            ("chosen", p.list_selected_background),
+            ("good", p.success),
+            ("warn", p.warning),
+            ("bad", p.failure),
+        ];
+        let colors = roles.into_iter().map(|(role, rgba)| (role.to_owned(), u32::from_be_bytes(rgba))).collect::<BTreeMap<_, _>>();
+        self.vm.set_theme(p.mode == palette::ThemeMode::Dark, colors);
+    }
+
+    fn apply(&mut self, task: Task) -> Result<()> {
+        match task {
+            Task::Refresh => {}
+            Task::Event(event, args) => self.vm.event(event, &args)?,
+            Task::Edit { key, kind, secret, text, .. } => {
+                let text = text.context("The field changed before its draft could be sent. Check the draft before continuing.")?;
+                let current = self.shown.walk().find(|n| n.key == key && n.kind == kind && n.props.get("secret").and_then(Value::as_bool).unwrap_or(false) == secret);
+                let callback = current.and_then(|n| n.callbacks.get("change")).context("This field no longer accepts changes.")?;
+                self.vm.invoke(*callback, &[Value::String(text)])?;
+            }
+            Task::Action { key, kind, name, args, guard } => {
+                let target = self.shown.walk().find(|node| node.key == key && node.kind == kind && guard.current(node, &args, &self.shown));
+                let callback = target.and_then(|n| n.callbacks.get(name)).context("This control is no longer available.")?;
+                self.vm.invoke(*callback, &args)?;
+            }
+            Task::Visible { key, rows, columns } => self.vm.set_visible(&key, rows, columns),
+            Task::Files { paths, dropped } => {
+                let files = self.files.as_ref().context("This preview uses simulated files.")?;
+                ensure!(self.events.contains("open_file") || (dropped && self.events.contains("drop")), "This app doesn’t open files.");
+                let mut opened = Vec::with_capacity(paths.len());
+                for path in paths {
+                    opened.push(Value::String(files.opened(&path).map_err(|s| anyhow!(s))?));
+                }
+                if dropped && self.events.contains("drop") {
+                    self.vm.event("drop", &[Value::Array(opened)])?;
+                } else {
+                    for file in opened {
+                        self.vm.event("open_file", &[file])?;
+                    }
+                }
+            }
+            Task::Offer(_) | Task::Stage(..) | Task::Open | Task::CheckAccess | Task::Disconnected => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn inspect(&mut self) {
+        if let Some(inspector) = &mut self.inspector {
+            inspector.write(&self.shown, &self.vm.program().source, &self.revision);
+        }
+    }
+}
+
+// A delayed wake can cover a whole chain of short waits. Return to the
+// input queue at each deadline so a queued Stop can interrupt a search.
+fn advance(vm: &mut Runtime, clock: &mut i64, now: i64, probe: Option<&mut crate::timing::Probe>) -> Result<()> {
+    let mut times = None;
+    if now >= *clock {
+        let through = vm.next_wake().unwrap_or(now).clamp(*clock, now);
+        let elapsed = through.saturating_sub(*clock);
+        if probe.is_some() {
+            times = vm.advance_timed(elapsed)?;
+        } else {
+            vm.advance(elapsed)?;
+        }
+        *clock = through;
+    }
+    if let Some(p) = probe {
+        p.advanced(times);
+    }
+    Ok(())
+}
+
+fn forget_file(path: Option<PathBuf>) {
+    if let Some(path) = path
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("Couldn’t remove the revoked window snapshot. {error}");
+    }
+}
+
+impl Options {
+    pub(crate) fn app(&self) -> &str {
+        self.authoring.as_ref().map_or(&self.app_id, |(_, id)| id)
+    }
+
+    pub(crate) fn now(&self) -> i64 {
+        if let Some((millis, since)) = self.clock {
+            millis.saturating_add(since.elapsed().as_millis() as i64)
+        } else {
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+        }
+    }
+
+    pub(crate) fn revision(&self) -> Result<Option<String>> {
+        self.authoring.as_ref().map(|(profile, id)| Registry::new(profile).status(id).map(|r| r.revision)).transpose()
+    }
+
+    pub(crate) fn inspection_path(&self, id: u64) -> Option<PathBuf> {
+        self.inspection.as_ref().filter(|_| !self.private).map(|dir| dir.join(format!("window-{id}.json")))
+    }
+
+    pub(crate) fn draft_path(&self, id: u64) -> Option<PathBuf> {
+        self.drafts.as_ref().filter(|_| !self.private).map(|dir| dir.join(format!("window-{id}.json")))
+    }
+
+    pub(crate) fn forget(&self, id: u64) {
+        forget_file(self.draft_path(id));
+        forget_file(self.inspection_path(id));
+    }
+
+    fn read_draft(&self, id: u64) -> Result<Option<Snapshot>> {
+        let Some(path) = self.draft_path(id) else { return Ok(None) };
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let saved: Snapshot = serde_json::from_slice(&bytes).context("Couldn’t read the previous draft")?;
+        ensure!(saved.version == 1 && saved.app == self.app_id && saved.window == id, "The saved draft belongs to another window or version.");
+        Ok(Some(saved))
+    }
+}
+
+struct Inspector {
+    app: String,
+    id: u64,
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+    ids: BTreeMap<(u32, u32), String>,
+}
+
+impl Inspector {
+    // IDs computed from a record or a field could contain private text.
+    // Only IDs spelled out in the definition can enter the source map.
+    fn write(&mut self, view: &View, source: &str, revision: &str) {
+        let mut seen = BTreeSet::new();
+        let controls: Vec<_> = view
+            .walk()
+            .filter_map(|node| {
+                if node.props.get("secret") == Some(&Value::Bool(true)) || node.start >= node.end || !seen.insert((node.start, node.end)) {
+                    return None;
+                }
+                let id = self.ids.entry((node.start, node.end)).or_insert_with(|| {
+                    // Take the literal template, including the original names
+                    // of its variables. Never interpolate the current record.
+                    let expression = source.get(node.start as usize..node.end as usize).unwrap_or_default();
+                    source_id(expression).unwrap_or_else(|| format!("at-{}", node.start))
+                });
+                Some(json!({"id":id,"kind":node.kind,"start":node.start,"end":node.end,"rules":node.rules,"actions":node.callbacks.keys().collect::<Vec<_>>() }))
+            })
+            .collect();
+        let metadata = json!({"version":1,"app":self.app,"window":self.id.to_string(),"revision":revision,"controls":controls});
+        if let Ok(bytes) = serde_json::to_vec(&metadata)
+            && self.previous.as_ref() != Some(&bytes)
+            && store::write_private(&self.path, &bytes).is_ok()
+        {
+            self.previous = Some(bytes);
+        }
+    }
+}
+
+fn source_id(expression: &str) -> Option<String> {
+    use otalk_lang::lex::{Tok, lex};
+    let tokens = lex(expression).ok()?;
+    let mut depth = 0usize;
+    for fields in tokens.windows(3) {
+        match &fields[0].tok {
+            Tok::Sign("(") => depth += 1,
+            Tok::Sign(")") => depth = depth.saturating_sub(1),
+            Tok::Sign("{") if depth == 0 => break,
+            Tok::Name(name) if depth == 1 && &**name == "id" && fields[1].tok == Tok::Sign(":") && matches!(fields[2].tok, Tok::Text(_)) => {
+                let source = fields[2].at.of(expression);
+                return Some(source.trim_matches('"').into());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otalk_lang::{Inputs, compile};
+
+    #[test]
+    fn a_late_wake_returns_to_the_input_queue_before_the_next_wait() -> Result<()> {
+        let source = r#"app Search {
+            state stopped = false
+            state matches = 0
+            task scan() {
+                wait(80ms)
+                if stopped { return }
+                matches += 1
+                wait(1ms)
+                if stopped { return }
+                matches += 1
+            }
+            on open { start scan() }
+            view { Button("Stop", press: () => stopped = true) }
+        }"#;
+        let program = compile(Inputs { app: source, ..Default::default() }).map_err(|e| anyhow!(e.show()))?;
+        let mut runtime = Runtime::local(otalk_runtime::Runtime::new(Arc::new(program))?);
+        let mut clock = 0;
+        runtime.open()?;
+        advance(&mut runtime, &mut clock, 0, None)?;
+        assert_eq!(runtime.next_wake(), Some(80));
+        advance(&mut runtime, &mut clock, 300, None)?;
+        assert_eq!(runtime.state()["matches"], 1);
+        let view = runtime.render(480., 300.)?;
+        runtime.invoke(view.nodes[0].callbacks["press"], &[])?;
+        advance(&mut runtime, &mut clock, 300, None)?;
+        assert_eq!(runtime.state()["matches"], 1);
+        assert_eq!(runtime.next_wake(), None);
+        Ok(())
+    }
+}
