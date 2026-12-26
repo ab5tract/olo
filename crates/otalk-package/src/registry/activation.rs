@@ -1,0 +1,471 @@
+use super::*;
+use crate::{Choice, Proposal, upgrade};
+
+#[derive(Debug)]
+struct SyncFailed;
+
+impl std::fmt::Display for SyncFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The revision is active, but the directory could not be synced. Check the active revision again after a restart.")
+    }
+}
+
+fn published(result: &Result<Receipt>) -> bool {
+    result.is_ok() || result.as_ref().is_err_and(|error| error.is::<SyncFailed>())
+}
+
+impl Registry {
+    fn install_receipt(&self, receipt: &Receipt) -> Result<()> {
+        let app = &receipt.id;
+        if let Err(error) = write_json(&self.active_path(app)?, receipt) {
+            // The file may already have replaced its predecessor. Report
+            // that exact outcome to waiting windows and the draft history.
+            if self.status(app).as_ref().is_ok_and(|live| live == receipt) {
+                return Err(error.context(SyncFailed));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Keep the publisher's bytes even when an author edits a local module.
+    pub fn propose(&self, package: Package) -> Result<Draft> {
+        match self.update(package, &BTreeMap::new())? {
+            Proposal::Ready(draft) => Ok(*draft),
+            Proposal::Conflicts(conflicts) => bail!("Review the changes to these items before updating. {}", conflicts.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
+    pub fn update(&self, package: Package, choices: &BTreeMap<String, Choice>) -> Result<Proposal> {
+        let m = &package.manifest;
+        let bytes = package.bytes()?;
+        let _lock = self.lock(&m.id)?;
+        let published = self.store(&m.id, &bytes)?;
+        if let Some(current) = self.current(&m.id)? {
+            ensure!(current.publisher == m.publisher, "The publisher of {} changed. Install the new app under another ID.", m.id);
+            let mut draft = self.restore(&current, &current.revision, false)?;
+            ensure!(m.version >= current.version, "Use rollback to install an earlier version of {}.", m.id);
+            if current.version == m.version {
+                ensure!(draft.published == published, "The publisher changed version {} of {}. Give this release a new version.", m.version, m.id);
+                return Ok(Proposal::Ready(Box::new(draft)));
+            }
+            let old = self.published(&m.id, &draft.published)?;
+            draft.published = published;
+            draft.shipped = Arc::new(package.published_blocks()?);
+            drop(_lock);
+            return upgrade::merge(&old, draft, package, choices);
+        }
+        Ok(Proposal::Ready(Box::new(Draft {
+            id: Uuid::new_v4().to_string(),
+            expected: None,
+            shipped: Arc::new(package.published_blocks()?),
+            layer_origins: BTreeMap::new(),
+            observed: Observed::default(),
+            base: package,
+            layers: vec![],
+            disabled: BTreeSet::new(),
+            settings: BTreeMap::new(),
+            accepted: BTreeMap::new(),
+            skipped: BTreeMap::new(),
+            generation: 0,
+            published,
+            rollback: false,
+            safe: false,
+        })))
+    }
+
+    fn check_current(&self, app: &str, expected: Option<&str>, generation: u64) -> Result<Option<Receipt>> {
+        let live = self.current(app)?;
+        ensure!(
+            live.as_ref().map(|s| s.revision.as_str()) == expected && live.as_ref().map_or(0, |s| s.generation) == generation,
+            "The active revision of {app} changed. Review the saved draft against the latest revision."
+        );
+        Ok(live)
+    }
+
+    pub(super) fn dependencies(&self, base: &Package) -> Result<BTreeMap<String, (String, u64)>> {
+        let mut found = BTreeMap::new();
+        let mut todo = vec![(&base.manifest.id, base.manifest.dependencies.clone())];
+        while let Some((app, deps)) = todo.pop() {
+            for (id, version) in deps {
+                ensure!(id != *app, "The dependencies of {app} lead back to itself.");
+                let dep = self.status(&id).with_context(|| format!("Install {id} version {version} or later."))?;
+                ensure!(dep.enabled && dep.installed && dep.version >= version, "Enable {id} version {version} or later.");
+                if !found.contains_key(&id) {
+                    ensure!(found.len() < 128, "This app depends on more than 128 other apps.");
+                    found.insert(id, (dep.revision, dep.generation));
+                    todo.push((app, dep.dependencies));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn record(&self, app: &str, draft: &str, pending: &mut Pending, phase: Phase, revision: Option<String>) -> Result<()> {
+        let event = pending.events.last().context("The draft has no author.")?;
+        pending.events.push(Event { draft: draft.into(), actor: event.actor.clone(), at: now(), phase, revision });
+        write_json(&self.draft_path(app, draft)?, pending)
+    }
+
+    pub fn prepare(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective) -> Result<Proof>) -> Result<Candidate> {
+        self.save(draft, actor)?;
+        let app = &draft.base.manifest.id;
+        let mut pending = {
+            let _lock = self.lock(app)?;
+            let mut pending = self.pending(app, &draft.id)?;
+            ensure!(pending.events.last().is_some_and(|e| e.phase == Phase::Draft && e.actor == actor) && self.load(app, &draft.id)? == *draft, "The saved draft changed. Open it again.");
+            ensure!(pending.stamp == draft.observed.token(), "The saved draft changed. Open it again.");
+            pending.attempt = Uuid::new_v4().to_string();
+            self.record(app, &draft.id, &mut pending, Phase::Checking, None)?;
+            pending
+        };
+
+        // Checking, compilation and the host's preview run without a lock.
+        // The commit checks every observed revision again under the lock.
+        let result = self.checked(draft, actor, &pending, check);
+        let _lock = self.lock(app)?;
+        let current = self.pending(app, &draft.id)?;
+        ensure!(current.attempt == pending.attempt && current.events.last().is_some_and(|e| e.phase == Phase::Checking), "This check was cancelled or superseded.");
+        match result {
+            Ok(candidate) => {
+                self.record(app, &draft.id, &mut pending, Phase::Ready, Some(candidate.receipt.revision.clone()))?;
+                Ok(candidate)
+            }
+            Err(error) => {
+                self.record(app, &draft.id, &mut pending, Phase::Rejected, None)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn checked(&self, draft: &Draft, actor: &str, pending: &Pending, check: impl FnOnce(&Effective) -> Result<Proof>) -> Result<Candidate> {
+        let m = &draft.base.manifest;
+        let live = self.check_current(&m.id, draft.expected.as_deref(), draft.generation)?;
+        let publisher = self.published(&m.id, &draft.published)?;
+        ensure!(m.publisher == publisher.manifest.publisher && m.version == publisher.manifest.version, "Start an update to change the published version or origin.");
+        let dependencies = self.dependencies(&draft.base)?;
+        let effective = draft.effective()?;
+        let observed = self.observe(&m.id)?;
+        let mut proof = check(&effective)?;
+        // The host dispatches only operations that both the manifest and
+        // the program publish. An app can also advertise file actions.
+        proof.offers.retain(|name, _| m.operations.contains(name));
+        ensure!(effective.matches(&proof.source, proof.ends), "Run the checks against this exact draft.");
+        let revision = Revision {
+            format: REVISION_FORMAT,
+            parent: draft.expected.clone(),
+            draft: draft.id.clone(),
+            actor: actor.into(),
+            at: now(),
+            snapshot: pending.snapshot.clone(),
+            host: HOST,
+            compiled: proof.compiled,
+            source_name: proof.source_name,
+            offers: proof.offers,
+            imports: proof.imports,
+            inputs: observed.unwrap_or(proof.inputs),
+            dependencies,
+        };
+        let id = archive::digest(&serde_json::to_vec(&revision)?);
+        let mut versions = Vec::new();
+        let mut retired = BTreeSet::new();
+        let mut layer_origins = live.as_ref().map(|r| r.layer_origins.clone()).unwrap_or_default();
+        for layer in &draft.layers {
+            let info = layer.info();
+            ensure!(layer_origins.get(&info.id).is_none_or(|old| *old == info.origin), "The origin of {} changed. Use a new ID.", info.id);
+            layer_origins.insert(info.id.clone(), info.origin.clone());
+        }
+
+        if let Some(current) = &live {
+            ensure!(m.publisher == current.publisher, "This app has a different publisher.");
+            let prior = self.read_revision(&m.id, &current.revision)?;
+            if prior.snapshot == revision.snapshot
+                && current.installed
+                && prior.offers == revision.offers
+                && prior.imports == revision.imports
+                && prior.compiled == revision.compiled
+                && prior.dependencies == revision.dependencies
+                && prior.inputs == revision.inputs
+            {
+                return Ok(Candidate { app: m.id.clone(), attempt: pending.attempt.clone(), revision, receipt: current.clone() });
+            }
+            versions.clone_from(&current.versions);
+            retired.clone_from(&current.retired);
+            if !draft.rollback && prior.snapshot.published != draft.published {
+                let old = self.published(&m.id, &prior.snapshot.published)?.identities()?;
+                let new = publisher.identities()?;
+                if let Some(id) = retired.intersection(&new).next() {
+                    bail!("The publisher retired {id}. Give the new definition its own ID.");
+                }
+                retired.extend(old.difference(&new).cloned());
+            }
+        }
+        if !versions.contains(&m.version) {
+            versions.push(m.version);
+            versions.sort_unstable();
+        }
+        let receipt = Receipt {
+            format: REVISION_FORMAT,
+            id: m.id.clone(),
+            name: m.name.clone(),
+            version: m.version,
+            publisher: m.publisher.clone(),
+            revision: id.clone(),
+            previous: draft.expected.clone(),
+            working: live.as_ref().and_then(|s| s.working.clone()),
+            enabled: live.as_ref().is_none_or(|s| !s.installed || s.enabled),
+            installed: true,
+            layers: draft.layers.iter().map(|l| l.info.id.clone()).collect(),
+            disabled: draft.disabled.clone(),
+            versions,
+            base_sha256: effective.base_sha256,
+            layer_sha256: effective.layer_sha256,
+            dependencies: m.dependencies.clone(),
+            generation: draft.generation + 1,
+            source_name: revision.source_name.clone(),
+            offers: revision.offers.clone(),
+            imports: revision.operations(),
+            retired,
+            layer_origins,
+            trusted: false,
+            decision: Event { draft: draft.id.clone(), actor: actor.into(), at: now(), phase: Phase::Active, revision: Some(id.clone()) },
+        };
+        self.check_imports(&receipt, &revision)?;
+        if let Some(current) = &live {
+            self.check_consumers(current, &receipt)?;
+        }
+        Ok(Candidate { app: m.id.clone(), attempt: pending.attempt.clone(), revision, receipt })
+    }
+
+    fn ready(&self, candidate: &Candidate) -> Result<Pending> {
+        let pending = self.pending(&candidate.app, &candidate.revision.draft)?;
+        ensure!(
+            pending.attempt == candidate.attempt
+                && pending.events.last().is_some_and(|e| matches!(e.phase, Phase::Ready | Phase::Waiting) && e.revision.as_deref() == Some(&candidate.receipt.revision))
+                && pending.snapshot == candidate.revision.snapshot,
+            "The candidate changed or was already handled."
+        );
+        Ok(pending)
+    }
+
+    pub fn waiting(&self, candidate: &Candidate) -> Result<()> {
+        self.change_phase(candidate, Phase::Waiting)
+    }
+
+    pub fn cancel(&self, candidate: &Candidate) -> Result<()> {
+        self.change_phase(candidate, Phase::Cancelled)
+    }
+
+    fn change_phase(&self, candidate: &Candidate, phase: Phase) -> Result<()> {
+        let _lock = self.lock(&candidate.app)?;
+        let mut pending = self.ready(candidate)?;
+        if pending.events.last().is_some_and(|event| event.phase == phase) {
+            return Ok(());
+        }
+        self.record(&candidate.app, &candidate.revision.draft, &mut pending, phase, Some(candidate.receipt.revision.clone()))
+    }
+
+    pub fn commit(&self, candidate: &Candidate, current: &LiveInputs) -> Result<Receipt> {
+        let Some(coordinate) = COORDINATOR.get() else { return self.decide(candidate, current) };
+        self.waiting(candidate)?;
+        let finish = match coordinate(&self.root, candidate) {
+            Ok(finish) => finish,
+            Err(error) => {
+                // A simultaneous cancellation has already recorded its own outcome.
+                let _ = self.change_phase(candidate, Phase::Rejected);
+                return Err(error);
+            }
+        };
+        let result = self.decide(candidate, current);
+        finish(published(&result));
+        let published = result?;
+        // The first frame can fail while finish is running. An editor
+        // must never cache success for a revision that already went away.
+        let live = self.status(&published.id)?;
+        ensure!(
+            live.installed && live.enabled == published.enabled && live.generation == published.generation && live.revision == published.revision,
+            "{} changed or stopped while opening the new revision. Check its status before editing again.",
+            published.id
+        );
+        Ok(live)
+    }
+
+    fn decide(&self, candidate: &Candidate, current: &LiveInputs) -> Result<Receipt> {
+        let app = &candidate.app;
+        let observed = self.observe(app);
+        let _lock = self.lock(app)?;
+        let revision = &candidate.revision;
+        let mut pending = self.ready(candidate)?;
+        let result = observed.and_then(|snapshot| self.publish(candidate, &pending, snapshot.as_ref().unwrap_or(current)));
+        if published(&result) {
+            // A failure writing the history cannot reverse active.json.
+            let _ = self.record(app, &revision.draft, &mut pending, Phase::Active, Some(candidate.receipt.revision.clone()));
+        } else {
+            self.record(app, &revision.draft, &mut pending, Phase::Rejected, Some(candidate.receipt.revision.clone()))?;
+        }
+        result
+    }
+
+    fn publish(&self, candidate: &Candidate, pending: &Pending, current: &LiveInputs) -> Result<Receipt> {
+        let app = &candidate.app;
+        let revision = &candidate.revision;
+        ensure!(current == &revision.inputs, "The records, schema or grants changed. Run the preview again.");
+        let live = self.check_current(app, revision.parent.as_deref(), pending.generation)?;
+        for (id, (version, generation)) in &revision.dependencies {
+            let dep = self.status(id)?;
+            ensure!(dep.enabled && dep.installed && &dep.revision == version && dep.generation == *generation, "The installed version of {id} changed. Run the checks again.");
+        }
+        let mut receipt = candidate.receipt.clone();
+        if let Some(current) = &live
+            && current.revision == receipt.revision
+        {
+            return Ok(current.clone());
+        }
+        if let Some(current) = &live {
+            self.check_consumers(current, &receipt)?;
+        }
+        receipt.decision.at = now();
+        receipt.working = live.as_ref().and_then(|s| s.working.clone());
+        let path = self.revision_path(app, &receipt.revision)?;
+        write_json(&path, revision)?;
+        self.mirror(app, live.as_ref(), &revision.snapshot)?;
+        self.install_receipt(&receipt)?;
+        Ok(receipt)
+    }
+
+    pub fn activate(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective) -> Result<Proof>) -> Result<Receipt> {
+        let candidate = self.prepare(draft, actor, check)?;
+        self.commit(&candidate, candidate.inputs())
+    }
+
+    fn control(&self, id: &str, change: impl FnOnce(&mut Receipt) -> Result<()>) -> Result<Receipt> {
+        let _lock = self.lock(id)?;
+        let mut receipt = self.status(id)?;
+        change(&mut receipt)?;
+        receipt.generation += 1;
+        self.install_receipt(&receipt)?;
+        Ok(receipt)
+    }
+
+    pub fn enable(&self, id: &str, enabled: bool) -> Result<Receipt> {
+        self.control(id, |s| {
+            ensure!(s.installed, "Install {id} before enabling it.");
+            if enabled {
+                self.dependencies(&self.edit(id)?.base)?;
+            } else {
+                self.can_disable(id)?;
+            }
+            s.enabled = enabled;
+            Ok(())
+        })
+    }
+
+    pub fn trust(&self, id: &str, revision: &str, trusted: bool) -> Result<Receipt> {
+        self.control(id, |s| {
+            ensure!(s.installed && s.revision == revision, "Inspect this revision again before trusting it.");
+            s.trusted = trusted;
+            Ok(())
+        })
+    }
+
+    /// Remove the registration. Layers and snapshots stay available for
+    /// recovery. The registry never opens the records or grants database.
+    pub fn remove(&self, id: &str) -> Result<Receipt> {
+        self.control(id, |s| {
+            self.can_remove(id)?;
+            s.enabled = false;
+            s.installed = false;
+            s.trusted = false;
+            Ok(())
+        })
+    }
+
+    fn fallback(&self, live: &Receipt, id: &str) -> Result<Receipt> {
+        let prior = self.read_revision(&live.id, id)?;
+        let old = self.restore(live, id, false)?;
+        self.dependencies(&old.base)?;
+        let effective = old.effective()?;
+        let restored = Receipt {
+            name: old.base.manifest.name,
+            version: old.base.manifest.version,
+            dependencies: old.base.manifest.dependencies,
+            layers: old.layers.into_iter().map(|l| l.info.id).collect(),
+            disabled: old.disabled,
+            revision: id.to_owned(),
+            previous: prior.parent.clone(),
+            source_name: prior.source_name.clone(),
+            offers: prior.offers.clone(),
+            imports: prior.operations(),
+            base_sha256: effective.base_sha256,
+            layer_sha256: effective.layer_sha256,
+            ..live.clone()
+        };
+        self.check_imports(&restored, &prior)?;
+        self.check_consumers(live, &restored)?;
+        self.mirror(&live.id, Some(live), &prior.snapshot)?;
+        Ok(restored)
+    }
+
+    pub fn rendered(&self, app: &str, revision: &str, success: bool) -> Result<Receipt> {
+        let _lock = self.lock(app)?;
+        let mut receipt = self.status(app)?;
+        ensure!(receipt.revision == revision && receipt.installed && receipt.enabled, "This render belongs to a different revision.");
+        if receipt.working.as_deref() == Some(revision) {
+            return Ok(receipt);
+        }
+        let mut blocked = None;
+        if success {
+            receipt.working = Some(revision.into());
+        } else {
+            let failed = self.read_revision(app, revision)?;
+            if let Some(id) = receipt.working.as_ref().or(receipt.previous.as_ref()) {
+                match self.fallback(&receipt, id) {
+                    Ok(restored) => receipt = restored,
+                    Err(error) => {
+                        // A newer client may already use an offer that the
+                        // previous provider cannot supply. Suspend this app.
+                        receipt.enabled = false;
+                        blocked = Some(error);
+                    }
+                }
+            } else {
+                receipt.enabled = false;
+            }
+            receipt.trusted = false;
+            receipt.generation += 1;
+            receipt.decision = Event { draft: failed.draft, actor: failed.actor, at: now(), phase: if receipt.enabled { Phase::Reverted } else { Phase::Rejected }, revision: Some(revision.into()) };
+        }
+        self.install_receipt(&receipt)?;
+        if !success && let Ok(pending) = self.pending(app, &receipt.decision.draft) {
+            let _ = write_json(&self.draft_path(app, &receipt.decision.draft)?, &pending);
+        }
+        if let Some(error) = blocked {
+            return Err(error.context(format!("Disabled {app} after its first frame failed. The earlier revision cannot be restored.")));
+        }
+        Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_directory_sync_after_rename_does_not_report_a_rejection() -> Result<()> {
+        coordinate_activation(|root, _| {
+            let decision = root.join("window");
+            Ok(Box::new(move |success| fs::write(decision, success.to_string()).unwrap()))
+        });
+        let tmp = tempfile::tempdir()?;
+        let registry = Registry::new(tmp.path());
+        let draft = registry.propose(Package::create("test", "Test", "local")?)?;
+        let proposal = registry.prepare(&draft, "author", |source| Ok(Proof::new(&source.compile(&[])?)))?;
+        archive::FAIL_ACTIVE_SYNC.set(true);
+        let error = registry.commit(&proposal, proposal.inputs()).unwrap_err();
+        assert!(error.is::<SyncFailed>());
+        assert_eq!(fs::read_to_string(tmp.path().join("window"))?, "true");
+        assert_eq!(registry.status("test")?.revision, proposal.receipt().revision);
+        assert_eq!(registry.history("test")?.last().unwrap().phase, Phase::Active);
+        Ok(())
+    }
+}
