@@ -1,0 +1,620 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Instant;
+
+use otalk_lang::{Inputs, Program, Span, compile};
+use otalk_runtime::{Cause, Effect, Host, Limits, Runtime, View};
+use serde_json::{Value as J, json};
+
+fn app(source: &str, checks: &str) -> Arc<Program> {
+    Arc::new(compile(Inputs { app: source, checks, ..Inputs::default() }).unwrap_or_else(|e| panic!("{}", e.show())))
+}
+
+fn counter(step: i64) -> Arc<Program> {
+    app(
+        &format!(
+            r#"app Counter {{
+        state count = 0
+        view for line counter.step {{
+            Text("{{count}}", name: "Count")
+            Button("Add", id: "add", press: () => count += {step})
+        }}
+    }}"#
+        ),
+        "",
+    )
+}
+
+fn press(view: &View, key: &str) -> u64 {
+    view.walk().find(|n| n.key == key).unwrap().callbacks["press"]
+}
+
+#[test]
+fn two_windows_and_an_undo_keep_their_own_counts() {
+    fn send<T: Send>() {}
+    send::<Runtime>();
+    let first = counter(1);
+    let mut left = Runtime::new(first.clone()).unwrap();
+    let mut right = Runtime::new(first.clone()).unwrap();
+    left.open().unwrap();
+    right.open().unwrap();
+    let view = left.render(640.0, 480.0).unwrap();
+    let old = press(&view, "add");
+    assert_eq!(view.nodes[1].rules, ["counter.step"]);
+    assert!(right.invoke(old, &[]).is_err());
+    for _ in 0..2 {
+        left.invoke(old, &[]).unwrap();
+    }
+    assert_eq!(left.state()["count"], 2);
+    let view = left.replace(counter(5)).unwrap();
+    assert_eq!(view.nodes[0].text(), "2");
+    assert!(left.invoke(old, &[]).is_err());
+    left.invoke(press(&view, "add"), &[]).unwrap();
+    assert_eq!(left.state()["count"], 7);
+    let old = left.replace(first).unwrap();
+    left.invoke(press(&old, "add"), &[]).unwrap();
+    assert_eq!(left.state()["count"], 8);
+    assert_eq!(right.state()["count"], 0);
+}
+
+#[test]
+fn failed_activation_preserves_the_old_view_and_handlers() {
+    let mut r = Runtime::new(counter(1)).unwrap();
+    let view = r.render(500.0, 350.0).unwrap();
+    let add = press(&view, "add");
+    r.invoke(add, &[]).unwrap();
+    for bad in [
+        r#"app Counter { state count = "one"
+          view { Text(count) } }"#,
+        r#"app Counter { state count = 0
+          view { Text("{1 / (count - 1)}") } }"#,
+        r#"app Other { view { Text("Other") } }"#,
+    ] {
+        assert!(r.replace(app(bad, "")).is_err());
+        assert_eq!(r.last_view(), &view);
+        assert_eq!(r.state()["count"], 1);
+    }
+    r.invoke(add, &[]).unwrap();
+    assert_eq!(r.state()["count"], 2);
+}
+
+#[test]
+fn limits_are_local_to_one_turn() {
+    let source = r#"app Bounded {
+        state n = 0
+        action spin() { while true { n += 1 } }
+        fn recurse(depth: Int) -> Int { recurse(depth + 1) }
+        fn many(count: Int) -> List<Int> { filled(count, with: 7) }
+        fn repeat(count: Int) -> Text { "abc".repeated(count) }
+        view { Button("Step", id: "step", press: () => n += 1) }
+    }"#;
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    let id = press(&r.render(400.0, 300.0).unwrap(), "step");
+    r.set_limits(Limits { steps: 500, depth: 6, items: 4, bytes: 1024, ..Default::default() });
+    for (name, args) in [("spin", vec![]), ("recurse", vec![json!(0)]), ("many", vec![json!(10)]), ("repeat", vec![json!(400)])] {
+        let error = r.call(name, &args).unwrap_err();
+        assert!(error.limit, "{error}");
+        assert!(error.at.start > 0, "{error}");
+        assert_eq!(r.state()["n"], 0);
+    }
+    let cancel = Arc::new(AtomicBool::new(true));
+    r.set_cancel(cancel.clone());
+    assert!(r.invoke(id, &[]).unwrap_err().say.contains("cancelled"));
+    cancel.store(false, Ordering::Relaxed);
+    r.invoke(id, &[]).unwrap();
+    assert_eq!(r.state()["n"], 1);
+    r.set_deadline(Instant::now());
+    assert!(r.invoke(id, &[]).unwrap_err().limit);
+}
+
+#[derive(Default)]
+struct Ledger {
+    staged: Vec<String>,
+    committed: Vec<String>,
+    sources: Vec<Vec<Span>>,
+    callers: Vec<Option<String>>,
+    reject: bool,
+}
+struct Broker(Arc<Mutex<Ledger>>);
+impl Host for Broker {
+    fn source(&mut self, stack: &[Span]) -> Result<(), String> {
+        self.0.lock().unwrap().sources.push(stack.to_vec());
+        Ok(())
+    }
+    fn effect(&mut self, effect: Effect, _: &Cause) -> Result<(), String> {
+        let Effect::Notice(message) = effect else { return Err("Unexpected effect".into()) };
+        self.0.lock().unwrap().staged.push(message);
+        Ok(())
+    }
+    fn caller(&mut self, name: Option<&str>) {
+        self.0.lock().unwrap().callers.push(name.map(str::to_owned))
+    }
+    fn keep(&mut self, name: &str, shape: &str, value: J) -> Result<(), String> {
+        self.0.lock().unwrap().staged.push(format!("{name} {shape} {value}"));
+        Ok(())
+    }
+    fn commit(&mut self) -> Result<(), String> {
+        let mut state = self.0.lock().unwrap();
+        if state.reject {
+            return Err("The permission expired.".into());
+        }
+        let pending = std::mem::take(&mut state.staged);
+        state.committed.extend(pending);
+        Ok(())
+    }
+    fn rollback(&mut self) {
+        self.0.lock().unwrap().staged.clear();
+    }
+}
+
+#[test]
+fn writes_and_effects_commit_once_or_roll_back_together() {
+    let source = r#"app Changes {
+        needs notices because "Tell me when a change is saved."
+        keep total = 0 "Saved tally"
+        offer action update(amount: Int) "Add to the tally" {
+            total += 1
+            notify("Changed")
+            total += 8 / amount
+        }
+        view { Text("{total}") }
+    }"#;
+    let ledger = Arc::new(Mutex::new(Ledger::default()));
+    let mut runtime = Runtime::with_host(app(source, ""), Box::new(Broker(ledger.clone()))).unwrap();
+    let err = runtime.offer_from("billing", "update", &[json!(0)]).unwrap_err();
+    assert!(!err.expected);
+    assert!(err.say.contains("zero"));
+    assert_eq!(runtime.state()["total"], 0);
+    assert!(ledger.lock().unwrap().staged.is_empty());
+    ledger.lock().unwrap().reject = true;
+    assert!(runtime.offer_from("billing", "update", &[json!(2)]).is_err());
+    assert_eq!(runtime.state()["total"], 0);
+    ledger.lock().unwrap().reject = false;
+    runtime.offer_from("billing", "update", &[json!(2)]).unwrap();
+    assert_eq!(runtime.state()["total"], 5);
+    assert!(runtime.offer_from("billing", "update", &[json!("wrong")]).is_err());
+    assert!(runtime.offer("hidden", &[]).is_err());
+    let state = ledger.lock().unwrap();
+    assert_eq!(state.committed, ["Changed", "total Int 5"]);
+    assert!(state.sources.iter().all(|s| !s.is_empty()));
+    for caller in state.callers.chunks(2) {
+        assert_eq!(caller, &[Some("billing".into()), None]);
+    }
+}
+
+#[test]
+fn the_check_machine_uses_real_callbacks_and_reports_the_assertion_site() {
+    let source = r#"app Queries {
+        state text = ""
+        state total = 0
+        on key(k) { if k.ctrl && k.name == "s" { total += 1 } }
+        view {
+            Field(text, name: "Edit", change: v => text = v)
+            Button("Add", press: () => total += text.int ?? 0)
+            Text("{total}", name:"Total")
+        }
+    }"#;
+    let checks = r#"check totals "Add a number" {
+        fill("Edit", with: "4")
+        click("Add")
+        press("Ctrl+S")
+        expect screen.text("Total") == "5"
+    }
+    check totals "Wrong number" { expect screen.text("Total") == "secret literal" }
+    check totals "Wrong control" {
+        click("Missing")
+        expect screen.text("Total") == "5"
+    }"#;
+    let p = app(source, checks);
+    let mut r = Runtime::new(p.clone()).unwrap();
+    r.run_check(0).unwrap();
+    assert!(r.take_trace().iter().any(|s| s.starts_with("expect at bytes ")));
+    let mut r = Runtime::new(p.clone()).unwrap();
+    let e = r.run_check(1).unwrap_err();
+    assert!(e.expected);
+    assert_eq!(e.at.of(&p.source), r#"screen.text("Total") == "secret literal""#);
+    assert!(!e.say.contains("secret"));
+    assert!(!r.take_trace().join("").contains("secret"));
+    let mut r = Runtime::new(p).unwrap();
+    assert!(!r.run_check(2).unwrap_err().expected);
+}
+
+#[test]
+fn timers_and_tasks_use_the_simulated_clock_and_stop_after_replacement() {
+    let source = r#"app Counter {
+        state count = 0
+        task delayed() { wait(250ms)
+            count += 5
+        }
+        on open { start delayed() }
+        on every 100ms { count += 1 }
+        view { Text("{count}") }
+    }"#;
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    r.open().unwrap();
+    assert_eq!(r.next_wake(), Some(0));
+    r.advance(200).unwrap();
+    assert_eq!(r.state()["count"], 2);
+    r.advance(50).unwrap();
+    assert_eq!(r.state()["count"], 7);
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    r.open().unwrap();
+    r.advance(100).unwrap();
+    r.replace(counter(2)).unwrap();
+    r.advance(500).unwrap();
+    assert_eq!(r.next_wake(), None);
+    assert_eq!(r.state()["count"], 1);
+}
+
+#[test]
+fn settings_and_removals_survive_compatible_changes() {
+    let source = r#"app Counter {
+        setting size: Int in 1...5 = 1 {
+            for line size
+            effect "Add {size}"
+        }
+        state count = 0
+        view { Text("{count * size}") }
+    }"#;
+    let mut live = Runtime::new(app(source, "")).unwrap();
+    live.setting("size", json!(3)).unwrap();
+    assert_eq!(live.settings().unwrap()["size"]["effect"], "Add 3");
+    assert!(live.setting("size", json!(6)).is_err());
+    assert!(live.setting("size", json!(2.5)).is_err());
+    assert!(live.setting("count", json!(2)).is_err());
+    live.replace(counter(1)).unwrap();
+    live.replace(app(source, "")).unwrap();
+    assert_eq!(live.state()["size"], 3);
+    let mut candidate = Runtime::new(app(source, "")).unwrap();
+    candidate.setting("size", json!(4)).unwrap();
+    candidate.transfer_window(&live).unwrap();
+    assert_eq!(candidate.state()["size"], 4);
+}
+
+#[test]
+fn a_failed_render_keeps_focusable_controls_and_drops_suspended_callbacks() {
+    let mut r = Runtime::new(counter(1)).unwrap();
+    let before = r.render(300.0, 200.0).unwrap();
+    r.set_limits(Limits { nodes: 1, ..Default::default() });
+    assert!(r.render(300.0, 200.0).unwrap_err().limit);
+    let add = press(&before, "add");
+    r.invoke(add, &[]).unwrap();
+    r.set_limits(Limits::default());
+    let after = r.render(300.0, 200.0).unwrap();
+    assert_eq!(after.nodes[0].text(), "1");
+    assert!(r.invoke(add, &[]).is_err());
+}
+
+#[test]
+fn document_serialization_and_timezones_are_deterministic() {
+    let source = r#"app Document {
+        fn persist(text: Text) -> Text {
+            let data = to_text(Page(title: text))
+            let restored: Page? = from_text(data)
+            restored?.title ?? ""
+        }
+        fn morning() -> Int { date(2026, 3, 8).start.hour }
+        fn length() -> Num { (date(2026, 3, 9).start - date(2026, 3, 8).start).hours }
+        view { Text("ok") }
+    }
+    record Page { title: Text }"#;
+    let p = app(source, "");
+    let mut seattle = Runtime::new(p.clone()).unwrap();
+    let mut utc = Runtime::new(p).unwrap();
+    seattle.set_timezone("America/Los_Angeles").unwrap();
+    assert_eq!(seattle.call("morning", &[]).unwrap(), 0);
+    assert_eq!(utc.call("length", &[]).unwrap(), 24);
+    assert_eq!(seattle.call("length", &[]).unwrap(), 23);
+    assert_eq!(seattle.call("persist", &[json!("🌊 Tide")]).unwrap(), "🌊 Tide");
+}
+
+struct Layer(Span);
+impl Host for Layer {
+    fn origins(&self) -> Vec<(Span, String)> {
+        vec![(self.0, "weekly".into())]
+    }
+}
+
+fn layered(source: &str, fragment: &str) -> Result<Runtime, otalk_runtime::Stop> {
+    let at = source.find(fragment).expect("fragment");
+    Runtime::with_host(app(source, ""), Box::new(Layer(Span::new(at, at + fragment.len()))))
+}
+
+#[test]
+fn a_private_value_stays_private_in_a_helper_or_callback() {
+    for fragment in ["fn group() -> Text { draft }", "fn group() -> Text { title() }", "fn group() -> Text { [1].map(i => title()).first ?? \"\" }", "fn group() -> Text { note }"] {
+        let source = format!(
+            r#"app Hours {{
+            keep draft = "private" "A private note"
+            state note = "private too"
+            fn title() -> Text {{ draft }}
+            {fragment}
+            view {{ Text(group()) }}
+        }}"#
+        );
+        let err = match layered(&source, fragment) {
+            Ok(_) => panic!("accepted {fragment}"),
+            Err(e) => e,
+        };
+        assert!(err.say.contains("private"), "{err}");
+        assert!(!err.say.contains("private too"));
+    }
+    let fragment = "fn group(parts: List<Int>) -> Int { parts.map(v => v + 1).sum }";
+    let source = format!(
+        r#"app Hours {{
+        state portions=[119,74]
+        {fragment}
+        view {{ Text("{{group(portions)}}") }}
+    }}"#
+    );
+    let mut allowed = layered(&source, fragment).unwrap();
+    assert_eq!(allowed.render(300.0, 200.0).unwrap().nodes[0].text(), "195");
+}
+
+#[test]
+fn a_state_initializer_cannot_dispatch_effects_before_the_first_view() {
+    let source = r#"app Counter {
+        needs notices because "Confirm that the new counter is active."
+        action startCount() -> Int { notify("Started"); 0 }
+        state n = startCount()
+        view { Text("{1 / n}") }
+    }"#;
+    let program = app(source, "");
+    let ledger = Arc::new(Mutex::new(Ledger::default()));
+    let mut old = Runtime::with_host(counter(1), Box::new(Broker(ledger.clone()))).unwrap();
+    let previous = old.render(400.0, 300.0).unwrap();
+    assert!(old.replace(program.clone()).is_err());
+    assert!(ledger.lock().unwrap().committed.is_empty());
+    assert!(Runtime::with_host(program, Box::new(Broker(ledger.clone()))).is_err());
+    assert!(ledger.lock().unwrap().committed.is_empty());
+    assert!(ledger.lock().unwrap().staged.is_empty());
+    old.invoke(press(&previous, "add"), &[]).unwrap();
+    assert_eq!(old.state()["count"], 1);
+}
+
+#[test]
+fn dropped_file_handles_expire_without_losing_nested_drafts() {
+    let source = r#"app Documents {
+        state pending: List<File> = []
+        state folders: List<Folder> = []
+        on drop(items) {
+            pending = items
+            folders.add(Folder(files: items, file: items.first, draft: "unsaved"))
+        }
+        view { Text("{pending.count}") }
+    }
+    record Folder { files: List<File>, file: File?, draft: Text }"#;
+    let program = app(source, "");
+    let mut old = Runtime::new(program.clone()).unwrap();
+    old.event("drop", &[json!(["token/private.txt"])]).unwrap();
+    let snapshot = old.window_state();
+    assert!(!snapshot.to_string().contains("private.txt"));
+    let mut restored = Runtime::new(program).unwrap();
+    restored.restore_window(&snapshot).unwrap();
+    assert_eq!(restored.state()["pending"], json!([]));
+    assert_eq!(restored.state()["folders"], json!([{"files":[],"file":null,"draft":"unsaved"}]));
+    let mut invalid = snapshot;
+    invalid["pending"] = json!(["token/forged.txt"]);
+    assert!(restored.restore_window(&invalid).is_err());
+}
+
+#[test]
+fn a_candidate_cannot_publish_effects_during_its_first_render() {
+    let source = r#"app Counter {
+        needs notices because "Confirm that the new counter is active."
+        state count=0
+        on updated { notify("Updated") }
+        view { Text("{count}") }
+    }"#;
+    let ledger = Arc::new(Mutex::new(Ledger::default()));
+    let mut old = Runtime::with_host(counter(1), Box::new(Broker(ledger.clone()))).unwrap();
+    let view = old.render(400.0, 300.0).unwrap();
+    assert!(old.replace(app(source, "")).is_err());
+    assert!(ledger.lock().unwrap().committed.is_empty());
+    old.invoke(press(&view, "add"), &[]).unwrap();
+    assert_eq!(old.state()["count"], 1);
+}
+
+#[test]
+fn virtualized_lists_create_only_requested_rows() {
+    let source = r#"app RowsTest {
+        view { Rows(count:1000000,height:20,id:"rows",row:i => Text("Row {i}")) }
+    }"#;
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    r.set_visible("rows", 450..452, 0..1);
+    let rows = r.render(600.0, 400.0).unwrap().nodes.remove(0);
+    assert_eq!(rows.children.len(), 2);
+    assert_eq!(rows.children[0].children[0].text(), "Row 450");
+    assert_eq!(rows.children[1].children[0].text(), "Row 451");
+}
+
+#[test]
+fn table_headings_keep_their_columns_without_rows() {
+    let source = r#"app Ledger {
+        state count = 0
+        action add() { count += 1 }
+        view caption(i: Int) {
+            Text("Account {i}")
+            Text("Total")
+        }
+        view {
+            Table(id: "ledger", rows: count, columns: 1000000,
+                heading: i => caption(i), cell: (r, c) => Text("{r}, {c}"))
+        }
+    }"#;
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    r.set_visible("ledger", 0..1, 500..502);
+    let empty = r.render(600.0, 400.0).unwrap().nodes.remove(0);
+    assert_eq!(empty.children.len(), 2);
+    let header = &empty.children[1];
+    assert_eq!(header.kind, "Column");
+    assert_eq!(header.props["column"], 501);
+    assert_eq!(header.children.len(), 2);
+    assert_eq!(header.children[0].text(), "Account 501");
+    assert_eq!(header.children[1].text(), "Total");
+
+    r.call("add", &[]).unwrap();
+    r.set_visible("ledger", 0..1, 501..503);
+    let table = r.render(600.0, 400.0).unwrap().nodes.remove(0);
+    assert_eq!(table.children.len(), 3);
+    assert_eq!(table.children[0].key, header.key);
+    let cell = &table.children[2].children[0];
+    assert_eq!(cell.props["column"], header.props["column"]);
+    assert_eq!(cell.children[0].text(), "0, 501");
+}
+
+#[test]
+fn screen_queries_inside_a_predicate_see_the_latest_visible_controls() {
+    let source = r#"app Talk {
+        state showing = false
+        view {
+            Button("Show",press: () => showing = true)
+            Column(away: !showing) { Text("Visible") }
+        }
+    }"#;
+    let checks = r#"check see "Show hidden text" {
+        expect !screen.has("Visible")
+        click("Show")
+        expect ["Show","Visible"].all(name => screen.has(name))
+    }"#;
+    Runtime::new(app(source, checks)).unwrap().run_check(0).unwrap();
+}
+
+#[test]
+fn ownership_changes_cannot_restore_private_state() {
+    let source = r#"app Counter {
+        state word = "kept"
+        view { Text("Count") }
+    }"#;
+    let old = Runtime::new(app(source, "")).unwrap();
+    let state = old.window_state();
+    let fragment = "state word = \"kept\"";
+    let mut personal = layered(source, fragment).unwrap();
+    assert!(personal.restore_window(&state).is_err());
+    let mut future = state;
+    future["$otalk"]["version"] = json!(2);
+    assert!(personal.restore_window(&future).is_err());
+}
+
+#[test]
+fn suspended_locals_share_the_budget_with_other_waiting_tasks() {
+    let source = r#"app Jobs {
+        state n = 0
+        task later(letter: Text) {
+            let body = letter.repeated(7000)
+            wait(1s)
+            n += body.count
+        }
+        on open { start later("a"); start later("b"); start later("c"); start later("d") }
+        view { Text("{n}") }
+    }"#;
+    let mut vm = Runtime::new(app(source, "")).unwrap();
+    vm.set_limits(Limits { bytes: 25000, ..Default::default() });
+    vm.open().unwrap();
+    assert!(vm.advance(0).unwrap_err().limit);
+    assert_eq!(vm.next_wake(), Some(1000));
+    vm.advance(1000).unwrap();
+    assert_eq!(vm.state()["n"], 21000);
+}
+
+#[test]
+fn a_file_reply_must_fit_alongside_its_waiting_task_and_globals() {
+    struct Reader;
+    impl otalk_runtime::Files for Reader {
+        fn choose_files(&mut self) -> Result<Vec<String>, String> {
+            unreachable!()
+        }
+        fn choose_place(&mut self, _: &str) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn save_text(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn read_text(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("y".repeat(9000)))
+        }
+    }
+    let source = r#"app Reader {
+        state draft = "x".repeated(4000)
+        state n = 0
+        task load(file: File) {
+            let prefix = "a".repeated(3000)
+            let body = read_text(file) ?? ""
+            n = prefix.count + body.count
+        }
+        on open_file(file) { start load(file) }
+        view { Text("{n}") }
+    }"#;
+    let mut vm = Runtime::new(app(source, "")).unwrap();
+    vm.set_files(Box::new(Reader));
+    vm.set_limits(Limits { bytes: 14000, ..Default::default() });
+    vm.event("open_file", &[json!("docs/file.txt")]).unwrap();
+    assert!(vm.advance(0).unwrap_err().limit);
+    assert_eq!(vm.next_wake(), None);
+    assert_eq!(vm.state()["n"], 0);
+    assert_eq!(vm.state()["draft"].as_str().unwrap().len(), 4000);
+}
+
+#[test]
+fn delayed_jobs_drop_when_a_limit_or_cancellation_aborts_the_turn() {
+    let source = r#"app Idle {
+        state n=0
+        task work() { wait(1s)
+            n += 1
+        }
+        action go() { start work()
+            start work()
+        }
+        view { Text("{n}") }
+    }"#;
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    r.set_limits(Limits { jobs: 1, ..Default::default() });
+    assert!(r.call("go", &[]).unwrap_err().limit);
+    assert_eq!(r.next_wake(), None);
+    r.set_limits(Limits::default());
+    r.call("go", &[]).unwrap();
+    r.advance(500).unwrap();
+    assert_eq!(r.next_wake(), Some(1000));
+    r.cancel_tasks();
+    r.advance(1000).unwrap();
+    assert_eq!(r.state()["n"], 0);
+    assert_eq!(r.next_wake(), None);
+}
+
+#[test]
+fn only_a_declared_conversion_can_change_saved_values() {
+    let old = r#"app Notes {
+        keep entries: List<Text> = ["Blue"] "Your notes in order"
+        view { Text("{entries.count}") }
+    }"#;
+    let next = r#"app Notes {
+        keep entries: List<NoteEntry> "Notes and pinned items"
+        convert entries(old: List<Text>) { old.map(t => NoteEntry(text: t)) }
+        view { Text("{entries.count} notes") }
+    }
+    record NoteEntry { text: Text, pinned: Bool = false }"#;
+    let mut r = Runtime::new(app(old, "")).unwrap();
+    let mut saved = r.window_state();
+    r.replace(app(next, "")).unwrap();
+    assert_eq!(r.state()["entries"], json!([{"text":"Blue","pinned":false}]));
+    saved["entries"] = json!([1]);
+    assert!(r.restore_window(&saved).is_err());
+    assert_eq!(r.state()["entries"][0]["text"], "Blue");
+}
+
+#[test]
+fn offered_actions_cannot_launch_deferred_work_as_the_owner() {
+    let source = r#"app Queue {
+        state done=false
+        task delayed(){ wait(1s)
+            done=true
+        }
+        offer action send() "Schedule an update" {start delayed()}
+        view {Text("{done}")}
+    }"#;
+    let mut r = Runtime::new(app(source, "")).unwrap();
+    assert!(r.offer_from("caller", "send", &[]).is_err());
+    assert_eq!(r.next_wake(), None);
+}

@@ -1,0 +1,195 @@
+//! The worker can request typed host operations only through its socket.
+
+use anyhow::{Result, ensure};
+use otalk_lang::{Inputs, Span};
+use otalk_runtime::{Cause, Edit, Effect, Files, Host, Query, Runtime, Stop, Thing};
+use serde_json::Value as J;
+use std::{
+    fs::File,
+    os::fd::FromRawFd,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    restrict,
+    wire::{self, Answer, Command, Message, Operation, Output, Reply, Request, Response, Start},
+};
+
+#[derive(Clone)]
+struct Bridge {
+    socket: Arc<Mutex<File>>,
+    isolated: bool,
+    origins: Vec<(Span, String)>,
+}
+impl Bridge {
+    fn call(&self, request: Request) -> Reply {
+        let mut socket = self.socket.lock().expect("worker owns the socket");
+        wire::send(&mut *socket, &Message::Call(request)).map_err(|_| "Cannot send the request to Olo.".to_owned())?;
+        wire::receive(&mut *socket).map_err(|_| "Cannot read the reply from Olo.".to_owned())?
+    }
+    fn done(&self, request: Request) -> Result<(), String> {
+        match self.call(request)? {
+            Response::Ok => Ok(()),
+            _ => Err("Expected acknowledgement from Olo.".into()),
+        }
+    }
+    fn optional(&self, request: Request) -> Result<Option<String>, String> {
+        match self.call(request)? {
+            Response::Optional(s) => Ok(s),
+            _ => Err("Expected a file response from Olo.".into()),
+        }
+    }
+}
+
+impl Host for Bridge {
+    fn origins(&self) -> Vec<(Span, String)> {
+        self.origins.clone()
+    }
+    fn clock(&mut self, millis: i64) {
+        if self.isolated {
+            let _ = self.done(Request::Clock(millis));
+        }
+    }
+    fn isolated(&self) -> bool {
+        self.isolated
+    }
+    fn begin(&mut self, id: u64) -> Result<(), String> {
+        self.done(Request::Begin(id))
+    }
+    fn commit(&mut self) -> Result<(), String> {
+        self.done(Request::Commit)
+    }
+    fn rollback(&mut self) {
+        let _ = self.done(Request::Rollback);
+    }
+    fn source(&mut self, stack: &[Span]) -> Result<(), String> {
+        self.done(Request::Source(stack.to_vec()))
+    }
+    fn query(&mut self, q: &Query) -> Result<Vec<Thing>, String> {
+        match self.call(Request::Query(q.clone()))? {
+            Response::Records(rows) => Ok(rows),
+            _ => Err("Expected records from Olo.".into()),
+        }
+    }
+    fn edit(&mut self, e: Edit, by: &Cause) -> Result<String, String> {
+        match self.call(Request::Edit(e, by.clone()))? {
+            Response::Text(s) => Ok(s),
+            _ => Err("Expected a record ID from Olo.".into()),
+        }
+    }
+    fn effect(&mut self, e: Effect, by: &Cause) -> Result<(), String> {
+        self.done(Request::Effect(e, by.clone()))
+    }
+    fn ask(&mut self, app: &str, offer: &str, args: &[J]) -> Result<J, String> {
+        match self.call(Request::Ask(app.into(), offer.into(), args.to_vec()))? {
+            Response::Json(j) => Ok(j),
+            _ => Err("Expected a result from the other app.".into()),
+        }
+    }
+    fn offer(&mut self, app: &str, offer: &str, args: &[J], by: &Cause) -> Result<(), String> {
+        self.done(Request::Offer(app.into(), offer.into(), args.to_vec(), by.clone()))
+    }
+    fn give(&mut self, kind: &str, body: J) -> Result<(), String> {
+        self.done(Request::Give(kind.into(), body))
+    }
+    fn kept(&mut self, name: &str, shape: &str) -> Result<Option<J>, String> {
+        match self.call(Request::Kept(name.into(), shape.into()))? {
+            Response::Saved(v) => Ok(v),
+            _ => Err("Expected a saved value from Olo.".into()),
+        }
+    }
+    fn keep(&mut self, name: &str, shape: &str, value: J) -> Result<(), String> {
+        self.done(Request::Keep(name.into(), shape.into(), value))
+    }
+}
+
+impl Files for Bridge {
+    fn choose_files(&mut self) -> Result<Vec<String>, String> {
+        match self.call(Request::Select)? {
+            Response::Selection(files) => Ok(files),
+            _ => Err("Expected a file selection from Olo.".into()),
+        }
+    }
+    fn choose_place(&mut self, name: &str) -> Result<Option<String>, String> {
+        self.optional(Request::Choose(name.into()))
+    }
+    fn read_text(&mut self, file: &str) -> Result<Option<String>, String> {
+        self.optional(Request::Read(file.into()))
+    }
+    fn save_text(&mut self, text: &str, file: &str) -> Result<Option<String>, String> {
+        self.optional(Request::Save(text.into(), file.into()))
+    }
+}
+
+fn apply(vm: &mut Runtime, command: Command) -> Result<Output, Stop> {
+    let Command { op, options, budget_ms } = command;
+    vm.set_deadline(Instant::now() + Duration::from_millis(budget_ms.min(300_000)));
+    if let Some(clock) = options.clock {
+        vm.set_clock(clock)
+    }
+    if let Some(limits) = options.limits {
+        vm.set_limits(limits)
+    }
+    if let Some((dark, colors)) = options.theme {
+        vm.set_theme(dark, colors)
+    }
+    for (key, rows, cols) in options.visible {
+        vm.set_visible(&key, rows, cols)
+    }
+    match op {
+        Operation::Open => vm.open()?,
+        Operation::Invoke(id, args) => vm.invoke(id, &args)?,
+        Operation::Event(name, args) => vm.event(&name, &args)?,
+        Operation::Key(key, down) => vm.key(&key, down)?,
+        Operation::Advance(millis) => vm.advance(millis)?,
+        Operation::Setting(name, value) => vm.setting(&name, value)?,
+        Operation::Settings => return vm.settings().map(Output::Json),
+        Operation::Render(w, h) => return Ok(Output::Rendered { view: vm.render(w, h)?, state: vm.window_state() }),
+        Operation::Restore(state, window) => {
+            if window {
+                vm.restore_window(&state)?
+            } else {
+                vm.restore(&state)?
+            }
+        }
+        Operation::Offer(name, args) => return vm.offer_from("external", &name, &args).map(Output::Json),
+        Operation::Check(index) => vm.run_check(index)?,
+    }
+    Ok(Output::Done)
+}
+
+/// Enter from the host's sandbox-init argument before starting any threads.
+/// The parent supplies one full-duplex Unix socket as standard input.
+pub fn worker() -> Result<()> {
+    restrict::restrict()?;
+    // SAFETY: the child exclusively owns fd 0. No other part of the child
+    // reads stdin, and it exits immediately when this function returns.
+    let mut socket = unsafe { File::from_raw_fd(0) };
+    let config: Start = wire::receive(&mut socket)?;
+    ensure!(config.ends <= config.source.len() && config.source.is_char_boundary(config.ends), "Invalid source length.");
+    ensure!(config.imports.len() <= 128 && config.imports.iter().all(|i| i.validate().is_ok()), "Invalid dependency types.");
+    let (app, rest) = config.source.split_at(config.ends);
+    let checks = rest.strip_prefix('\n').unwrap_or(rest);
+    let program = otalk_lang::compile(Inputs { app, checks, others: &config.imports, trying: false }).map_err(|_| anyhow::anyhow!("The worker rejected the source."))?;
+    let bridge = Bridge { socket: Arc::new(Mutex::new(socket)), isolated: config.isolated, origins: config.origins };
+    let vm = Runtime::configured(Arc::new(program), Box::new(bridge.clone()), config.clock, config.seed, &config.zone);
+    let mut vm = match vm {
+        Ok(vm) => vm,
+        Err(e) => {
+            let mut socket = bridge.socket.lock().unwrap();
+            wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, trace: vec![] }))?;
+            return Ok(());
+        }
+    };
+    vm.set_files(Box::new(bridge.clone()));
+    let mut result = Ok(Output::Done);
+    loop {
+        let command = {
+            let mut socket = bridge.socket.lock().unwrap();
+            wire::send(&mut *socket, &Message::Answer(Answer { result, wake: vm.next_wake(), trace: vm.take_trace() }))?;
+            wire::receive(&mut *socket)?
+        };
+        result = apply(&mut vm, command);
+    }
+}

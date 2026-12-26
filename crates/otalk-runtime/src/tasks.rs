@@ -1,0 +1,169 @@
+//! Tasks yield at a wait or file operation. Only a committed turn can start an
+//! operation. The worker resumes each suspended machine at most once.
+
+use otalk_lang::library::library;
+use serde_json::Value as J;
+use std::sync::Arc;
+
+use crate::{
+    Runtime,
+    runtime::Task,
+    source::FILES,
+    value::Value,
+    vm::{Flow, LONGEST, Machine, Res, stop, too_much},
+};
+
+impl Runtime {
+    pub fn next_wake(&self) -> Option<i64> {
+        self.tasks.iter().map(|t| t.at).chain(self.timers.iter().map(|t| t.at)).chain(self.wake).chain(self.vm.choose_files.then_some(self.vm.now)).min()
+    }
+
+    pub fn cancel_tasks(&mut self) {
+        self.tasks.clear();
+        self.vm.choose_files = false;
+    }
+
+    /// Advance by elapsed milliseconds. The host sleeps until next_wake and
+    /// renders only after a wake or an incoming event.
+    pub fn advance(&mut self, millis: i64) -> Res<()> {
+        if millis < 0 {
+            return stop("A time interval cannot be negative.");
+        }
+        let end = self.vm.now.saturating_add(millis);
+        let mut remaining = self.vm.limits.jobs.saturating_mul(16).max(1);
+        loop {
+            self.vm.interrupt()?;
+            let Some(at) = self.next_wake().filter(|at| *at <= end) else { break };
+            if remaining == 0 {
+                return too_much("Too many tasks woke in one turn.");
+            }
+            remaining -= 1;
+            self.vm.now = self.vm.now.max(at);
+            self.vm.host.clock(self.vm.now);
+            if self.wake == Some(at) {
+                self.wake = None;
+            }
+            if std::mem::take(&mut self.vm.choose_files) {
+                let paths = if self.checking {
+                    std::mem::take(&mut self.sandbox.selected)
+                } else {
+                    let Some(files) = self.files.as_mut() else { return stop("File selection is unavailable.") };
+                    files.choose_files().or_else(stop)?
+                };
+                self.vm.items(paths.len())?;
+                if !paths.is_empty() {
+                    self.event("drop", &[J::from(paths)])?;
+                }
+                continue;
+            }
+            if let Some(i) = self.tasks.iter().position(|t| t.at == at) {
+                let task = self.tasks.remove(i);
+                if task.revision == self.revision {
+                    self.resume(task)?;
+                }
+                continue;
+            }
+            if let Some(i) = self.timers.iter().position(|t| t.at == at) {
+                let t = self.timers[i];
+                if let Some(at) = t.at.checked_add(t.every) {
+                    self.timers[i].at = at;
+                } else {
+                    self.timers.remove(i);
+                }
+                self.turn("every", |vm| {
+                    let on = vm.program.ons[t.index].clone();
+                    if let Some(f) = on.when
+                        && !vm.call_func(&mut Machine::default(), f, [])?.as_bool()
+                    {
+                        return Ok(());
+                    }
+                    vm.call_func(&mut Machine::default(), on.body, [])?;
+                    Ok(())
+                })?;
+            }
+        }
+        self.vm.now = end;
+        self.vm.host.clock(end);
+        Ok(())
+    }
+
+    fn resume(&mut self, mut task: Task) -> Res<()> {
+        let queued = self.tasks.len();
+        let (flow, mut weight) = self.counting("task", true, |vm, weight| {
+            vm.origin = task.origin.clone();
+            let flow = vm.run(&mut task.machine, 0)?;
+            if let Flow::Wait(_, _) = &flow {
+                if queued + vm.starts.len() + usize::from(vm.choose_files) >= vm.limits.jobs {
+                    return too_much("Too many tasks are waiting.");
+                }
+                vm.source(&task.machine)?;
+                for v in &task.machine.stack {
+                    vm.charge_value(v, 0)?;
+                }
+                task.machine.weigh(weight);
+            }
+            Ok(flow)
+        })?;
+        let Flow::Wait(id, args) = flow else { return Ok(()) };
+        let entry = &library().entries[id as usize];
+        let handle = |v: &Value| match v {
+            Value::File(_, s) if !s.is_empty() => Ok(s.as_str().to_owned()),
+            _ => stop("This file handle is no longer valid."),
+        };
+        let response = match entry.key.as_str() {
+            "wait" => {
+                task.at = self.vm.now.saturating_add(args[0].as_int().max(1));
+                None
+            }
+            "choose_place" => {
+                let selected = if self.checking {
+                    std::mem::take(&mut self.sandbox.selected).into_iter().next()
+                } else {
+                    let Some(files) = self.files.as_mut() else { return stop("File selection is unavailable.") };
+                    files.choose_place(args[0].as_str()).or_else(stop)?
+                };
+                if selected.as_ref().is_some_and(|s| s.len() > 4096) {
+                    return too_much("The file handle is too long.");
+                }
+                Some(selected.map_or(Value::None, |s| Value::File(self.vm.sources.named(FILES), Arc::new(s))))
+            }
+            "read_text" => {
+                let file = handle(&args[0])?;
+                let text = if self.checking {
+                    self.sandbox.files.get(&file).cloned()
+                } else {
+                    let Some(files) = self.files.as_mut() else { return stop("File reading is unavailable.") };
+                    files.read_text(&file).or_else(stop)?
+                };
+                if text.as_ref().is_some_and(|s| s.len() > LONGEST) {
+                    return too_much("The file is too large.");
+                }
+                Some(text.map_or(Value::None, |s| Value::Text(self.vm.sources.named(FILES), Arc::new(s))))
+            }
+            "save_text" => {
+                let file = handle(&args[1])?;
+                let answer = if self.checking {
+                    self.vm.charge(args[0].as_str().len())?;
+                    self.sandbox.files.insert(file, args[0].as_str().into());
+                    None
+                } else {
+                    let Some(files) = self.files.as_mut() else { return stop("File saving is unavailable.") };
+                    files.save_text(args[0].as_str(), &file).or_else(stop)?
+                };
+                Some(answer.map_or(Value::None, Value::text))
+            }
+            _ => return stop("The host does not support this task operation."),
+        };
+        self.vm.interrupt()?;
+        if let Some(value) = response {
+            self.vm.native_result(&value)?;
+            weight.add(&value);
+            if weight.bytes.saturating_add(size_of::<Value>()) > self.vm.limits.bytes {
+                return too_much("The file reply exceeds the remaining memory limit.");
+            }
+            task.machine.stack.push(value);
+        }
+        self.tasks.push(task);
+        Ok(())
+    }
+}
