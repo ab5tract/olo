@@ -1683,8 +1683,7 @@ The binary is named `otalk` so the normal Olo installer leaves it out.
 The desktop session and Armada both install the [otalk skill](../.claude/skills/otalk/SKILL.md).
 It covers creating an app, changing a running one and replying to an
 in-app request. A separately running agent uses the pilot's `client`
-command on the computer with the named profile. The [Rex mockup](otalk-rex.html)
-simulates the proposed agent picker and new tabs. It runs offline.
+command on the computer with the named profile.
 
 The command-line editor watcher uses `olo_watch::follow_saves` on
 the layer directory. It subscribes before reading. It reads again
