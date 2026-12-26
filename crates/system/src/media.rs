@@ -298,12 +298,6 @@ impl Link {
             for (player, answer) in self.ask(&ask) {
                 match answer {
                     Answer::Is(at, status) => said.push(Said { at, what: What::Answer(player, status) }),
-                    Answer::Fails => {
-                        tracing::info!(%player, "a media player doesn't say whether it plays");
-                        self.silent.remove(&player);
-                        self.now.remove(&player);
-                        answered.remove(&player);
-                    }
                     Answer::Silent => {
                         tracing::warn!(%player, "a media player didn't answer in time");
                         answered.remove(&player);
@@ -318,7 +312,7 @@ impl Link {
             said.sort_by_key(|s| s.at);
             let mut announced: Vec<String> = Vec::new();
             for Said { what, .. } in said.drain(..) {
-                let (player, status, answer) = match what {
+                match what {
                     What::Name { name, left, came } => {
                         if self.named(name, &left, &came) {
                             answered.remove(&left);
@@ -330,24 +324,36 @@ impl Link {
                         if !came.is_empty() && !announced.contains(&came) {
                             announced.push(came);
                         }
-                        continue;
                     }
-                    What::Answer(player, status) => (player, Some(status), true),
-                    What::Signal(player, status) => (player, status, false),
-                };
-                if !self.has_a_name(&player) {
-                    continue;
-                }
-                self.silent.remove(&player);
-                announced.retain(|p| *p != player);
-                let Some(status) = status else {
-                    announced.push(player);
-                    continue;
-                };
-                self.played.saw(&player, status);
-                self.now.insert(player.clone(), status);
-                if answer || answered.contains_key(&player) {
-                    answered.insert(player, status);
+                    What::Answer(player, _) | What::Signal(player, _) if !self.has_a_name(&player) => {}
+                    What::Answer(player, status) => {
+                        self.silent.remove(&player);
+                        announced.retain(|p| *p != player);
+                        if let Some(status) = status {
+                            self.says(&player, status);
+                            answered.insert(player, status);
+                        } else {
+                            tracing::info!(%player, "a media player doesn't say whether it plays");
+                            self.now.remove(&player);
+                            answered.remove(&player);
+                        }
+                    }
+                    What::Signal(player, Some(status)) => {
+                        self.silent.remove(&player);
+                        self.says(&player, status);
+                        // (One that has just come is asked all the same. A
+                        // key is for a player that answers.)
+                        if let Some(now) = answered.get_mut(&player) {
+                            *now = status;
+                            announced.retain(|p| *p != player);
+                        }
+                    }
+                    What::Signal(player, None) => {
+                        self.silent.remove(&player);
+                        if !announced.contains(&player) {
+                            announced.push(player);
+                        }
+                    }
                 }
             }
             silent.retain(|p| self.has_a_name(p));
@@ -377,6 +383,11 @@ impl Link {
         self.now.remove(left);
         self.silent.remove(left);
         true
+    }
+
+    fn says(&mut self, player: &str, status: Status) {
+        self.played.saw(player, status);
+        self.now.insert(player.to_owned(), status);
     }
 
     fn has_a_name(&self, connection: &str) -> bool {
@@ -487,11 +498,11 @@ impl Status {
 
 /// A player's answer when asked for its status.
 enum Answer {
-    Is(Sequence, Status),
-    /// It answers with an error or with something else: it has a player's
-    /// name on the bus, and nothing there that plays.
-    Fails,
-    /// It didn't answer in time.
+    /// What it answers, and where that came (`Said`). None is an error or
+    /// something else: it has a player's name on the bus, and nothing there
+    /// that plays.
+    Is(Sequence, Option<Status>),
+    /// It didn't answer in time, or the bus has gone.
     Silent,
 }
 
@@ -502,8 +513,8 @@ struct Said {
 }
 
 enum What {
-    /// A player's answer.
-    Answer(String, Status),
+    /// A player's answer (`Answer::Is`).
+    Answer(String, Option<Status>),
     /// A player's change of status, or None when it announced one without
     /// the value.
     Signal(String, Option<Status>),
@@ -540,9 +551,9 @@ fn timed_out(e: &zbus::Error) -> bool {
 async fn status(conn: &zbus::Connection, player: &str, silent: bool) -> Answer {
     let ask = async {
         match conn.call_method(Some(player), PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER, "PlaybackStatus")).await {
-            Ok(reply) => reply.body().deserialize::<OwnedValue>().ok().and_then(Status::of).map_or(Answer::Fails, |status| Answer::Is(reply.recv_position(), status)),
-            Err(e) if timed_out(&e) => Answer::Silent,
-            Err(_) => Answer::Fails,
+            Ok(reply) => Answer::Is(reply.recv_position(), reply.body().deserialize::<OwnedValue>().ok().and_then(Status::of)),
+            Err(zbus::Error::MethodError(_, _, reply)) => Answer::Is(reply.recv_position(), None),
+            Err(_) => Answer::Silent,
         }
     };
     if !silent {
@@ -613,12 +624,13 @@ mod tests {
         atomic::{AtomicBool, Ordering},
         mpsc,
     };
+    use std::time::Instant;
 
     use super::*;
 
     const HANG_GUARD: Duration = Duration::from_secs(75);
 
-    /// Who was asked, and what: a command, or "status".
+    /// Who was sent a command, and which.
     type Asked = (&'static str, &'static str);
 
     /// How a stand-in player answers.
@@ -643,8 +655,9 @@ mod tests {
     }
 
     impl Player {
-        fn serve(&self, name: &'static str, asked: mpsc::Sender<Asked>, read: mpsc::Sender<&'static str>) {
+        fn serve(&self, name: &'static str, stage: &Stage) {
             let (conn, state) = (self.conn.clone(), self.state.clone());
+            let (asked, question, read) = (stage.asked.clone(), stage.question.clone(), stage.read.clone());
             let calls = zbus::blocking::MessageIterator::from(&conn);
             std::thread::spawn(move || {
                 for call in calls.flatten().filter(|m| m.message_type() == zbus::message::Type::MethodCall) {
@@ -653,9 +666,10 @@ mod tests {
                         .map(Command::method)
                         .into_iter()
                         .find(|c| header.member().is_some_and(|m| m == *c));
-                    if let Some(command) = command {
-                        let _ = asked.send((name, command));
-                    }
+                    let _ = match command {
+                        Some(command) => asked.send((name, command)).is_ok(),
+                        None => question.send(name).is_ok(),
+                    };
                     let (status, does) = *state.lock().unwrap();
                     let _ = match (does, command) {
                         (Does::Hangs, _) => Ok(()),
@@ -710,6 +724,10 @@ mod tests {
         address: String,
         asked: mpsc::Sender<Asked>,
         heard: mpsc::Receiver<Asked>,
+        /// Who was asked for its status, before it answers.
+        question: mpsc::Sender<&'static str>,
+        questions: mpsc::Receiver<&'static str>,
+        /// Who has answered with its status.
         read: mpsc::Sender<&'static str>,
         reads: mpsc::Receiver<&'static str>,
     }
@@ -724,7 +742,7 @@ mod tests {
         fn player_as(&self, known: &'static str, name: &str, status: &'static str) -> Player {
             let conn = zbus::blocking::connection::Builder::address(self.address.as_str()).unwrap().build().unwrap();
             let player = Player { conn, state: Arc::new(Mutex::new((status, Does::Plays))) };
-            player.serve(known, self.asked.clone(), self.read.clone());
+            player.serve(known, self);
             player.takes(name);
             player
         }
@@ -772,8 +790,8 @@ mod tests {
                     });
                 });
                 ready.recv().expect("private bus startup");
-                let ((asked, heard), (read, reads)) = (mpsc::channel(), mpsc::channel());
-                test(&Stage { address: address.clone(), asked, heard, read, reads });
+                let ((asked, heard), (question, questions), (read, reads)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
+                test(&Stage { address: address.clone(), asked, heard, question, questions, read, reads });
                 // (The bus stops as `stop` goes, a failed assertion's
                 // unwinding too.)
                 drop(stop);
@@ -1178,9 +1196,12 @@ mod tests {
             let bluez = Bluez::start(&stage.address, "/org/bluez/hci0");
             remote.headphones(true);
             bluez.until("Playing");
+            assert_eq!(stage.answered(2), ["a", "b"]);
+            stage.questions.try_iter().count();
 
             let slow = a.state.lock().unwrap();
             a.changed(&HashMap::new(), &["PlaybackStatus"]);
+            assert_eq!(stage.questions.recv().unwrap(), "a", "asked, and it hasn't answered");
             a.leaves("a");
             drop(slow);
             assert_eq!(bluez.heard(), Heard::Says("Paused".into()), "what the player that is left says");
@@ -1191,23 +1212,55 @@ mod tests {
     }
 
     /// A player's name can change hands while a key waits for the answers.
-    /// The key is for the program that has the name now. It went to the one
-    /// that had given it up.
+    /// The key is for the program that has the name now, whether it plays
+    /// already or starts and says so. It went to the one that had given the
+    /// name up, or to another.
     #[test]
     fn a_key_goes_to_the_player_that_took_the_name() {
-        on_a_bus(|stage| {
-            let old = stage.player_as("old", "a", "Playing");
-            let _b = stage.player("b", "Paused");
-            let remote = stage.remote(HANG_GUARD);
-            assert_eq!(stage.answered(2), ["b", "old"]);
+        for starts in [false, true] {
+            on_a_bus(move |stage| {
+                let old = stage.player_as("old", "a", "Playing");
+                let _b = stage.player("b", "Paused");
+                let remote = stage.remote(HANG_GUARD);
+                assert_eq!(stage.answered(2), ["b", "old"]);
 
-            let slow = old.state.lock().unwrap();
+                let slow = old.state.lock().unwrap();
+                remote.send(Command::Next);
+                assert_eq!(stage.answered(1), ["b"], "the key's question");
+                old.leaves("a");
+                let new = stage.player_as("new", "a", if starts { "Stopped" } else { "Playing" });
+                if starts {
+                    new.plays("Playing");
+                }
+                drop(slow);
+                assert_eq!(stage.heard.recv().unwrap(), ("new", "Next"), "it said so itself: {starts}");
+            });
+        }
+    }
+
+    /// A player says that it plays, and then the object that plays is gone
+    /// and it answers with an error. The error came last, so it counts, for
+    /// the key and for the headphones. They were told that it played on.
+    #[test]
+    fn a_player_that_fails_after_it_said_it_plays_counts_no_more() {
+        on_a_bus(|stage| {
+            let a = stage.player("a", "Stopped");
+            let b = stage.player("b", "Paused");
+            let mut remote = stage.remote(HANG_GUARD);
+            let bluez = Bluez::start(&stage.address, "/org/bluez/hci0");
+            remote.headphones(true);
+            bluez.until("Paused");
+            assert_eq!(stage.answered(2), ["a", "b"]);
+
+            let mut slow = a.state.lock().unwrap();
             remote.send(Command::Next);
             assert_eq!(stage.answered(1), ["b"], "the key's question");
-            old.leaves("a");
-            let _new = stage.player_as("new", "a", "Playing");
+            a.changed(&HashMap::from([("PlaybackStatus", zvariant::Value::from("Playing"))]), &[]);
+            slow.1 = Does::Fails;
             drop(slow);
-            assert_eq!(stage.heard.recv().unwrap(), ("new", "Next"));
+            assert_eq!(stage.heard.recv().unwrap(), ("b", "Next"));
+            b.plays("Stopped");
+            assert_eq!(bluez.heard(), Heard::Says("Stopped".into()), "nothing said of the one that failed");
         });
     }
 
@@ -1260,7 +1313,10 @@ mod tests {
             let mut remote = Remote::on(Arc::new(move || players(HANG_GUARD)), Arc::new(bluez)).unwrap();
             let bluez = Bluez::start(&stage.address, "/org/bluez/hci0");
             *bluez.holds.lock().unwrap() = Some("GetManagedObjects");
+            // (The guard outside can't stop this thread.)
+            let guard = Instant::now() + HANG_GUARD;
             while bluez.held.lock().unwrap().is_none() {
+                assert!(Instant::now() < guard, "not tried again");
                 remote.headphones(true);
                 std::thread::yield_now();
             }
