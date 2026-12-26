@@ -1067,6 +1067,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
 
         let captured = self.keymap.captured();
+        let command = self.keymap.chord_now(0).cmd;
         // (A key that changes nothing by itself isn't followed to the
         // display: `felt`.)
         let mut alone = false;
@@ -1090,7 +1091,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // so that we can decide on a release if the key
                 // should be forwarded to the client or not.
                 if let KeyState::Pressed = state {
-                    let action = process_keyboard_shortcut(*modifiers, keysym, captured);
+                    let action = process_keyboard_shortcut(*modifiers, keysym, captured, command);
 
                     if action.is_some() {
                         suppressed_keys.push(keysym);
@@ -3358,13 +3359,22 @@ fn as_swapped(swap: &[String], name: impl FnOnce() -> String, key: u32) -> u32 {
     if !swap.is_empty() && matches!(key, 56 | 100 | 125 | 126) && swap.contains(&name()) { crate::keymap::swap_alt_super(key) } else { key }
 }
 
+/// The emergency exits: Ctrl+Alt+Backspace ends the session, and
+/// Ctrl+Alt+F1 to F12 switch to a text console.
+///
 /// `captured`: the window in front has captured the keyboard. It gets
 /// Ctrl+Alt+Backspace too, which many a guest system has a use for, and
 /// Olo keeps the switch to a text console.
-fn process_keyboard_shortcut(modifiers: ModifiersState, keysym: Keysym, captured: bool) -> Option<KeyAction> {
-    // The ⌘ chords live in `keymap`; Super never reaches here as a command
-    // key, so these are only the emergency exits.
-    if modifiers.ctrl && modifiers.alt && keysym == Keysym::BackSpace && !captured {
+///
+/// `command`: ⌘ (the Super key) is held on the keyboard, and neither is an
+/// exit then. `modifiers` alone can't tell: a Mac profile passes ⌘ on as
+/// Ctrl, so ⌥⌘⌫, a Mac's Delete Immediately, ended the session. Nor can
+/// `command`: a virtual keyboard says which modifiers there are with no key
+/// of theirs down.
+fn process_keyboard_shortcut(modifiers: ModifiersState, keysym: Keysym, captured: bool, command: bool) -> Option<KeyAction> {
+    if command || modifiers.logo {
+        None
+    } else if modifiers.ctrl && modifiers.alt && keysym == Keysym::BackSpace && !captured {
         Some(KeyAction::Quit)
     } else if (xkb::KEY_XF86Switch_VT_1..=xkb::KEY_XF86Switch_VT_12).contains(&keysym.raw()) {
         Some(KeyAction::VtSwitch((keysym.raw() - xkb::KEY_XF86Switch_VT_1 + 1) as i32))

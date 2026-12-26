@@ -158,6 +158,49 @@ fn every_key_but_olos_own_reaches_the_window_that_captured() {
     });
 }
 
+/// Ctrl+Alt+Backspace ends the session and Ctrl+Alt+F5 switches to a text
+/// console, and neither does with ⌘ held, by itself or as well. On a Mac
+/// profile, where ⌘ is passed on as Ctrl, ⌥⌘⌫ ended the session at once
+/// with work unsaved, and so did ⌃⌥⌘⌫ where no shortcut had it.
+#[test]
+fn an_emergency_exit_is_pressed_without_command() {
+    isolated("input_handler::keyboard_capture_tests::an_emergency_exit_is_pressed_without_command", || {
+        let mut rig = Rig::start();
+        let mut window = Window::framed(&mut rig, 0);
+        focus(&mut rig, 0);
+        let exits = |rig: &mut Rig, platform, keys: &str| {
+            let mut settings = rig.state.settings.clone();
+            settings.keyboard.profile = KeyboardProfile::builtin(platform);
+            settings.keyboard.profile.shortcuts.insert("swap-main".into(), vec![]);
+            rig.state.set_settings(settings);
+            let mut out = None;
+            for (key, pressed) in strokes(&keys.parse::<Chord>().unwrap().physical()) {
+                match rig.state.physical_key(key, pressed, super::InputTime::now()) {
+                    super::KeyAction::None => {}
+                    action => out = Some(action),
+                }
+            }
+            out
+        };
+        for platform in [Platform::Mac, Platform::Windows] {
+            for keys in ["Alt+Cmd+Backspace", "Ctrl+Alt+Cmd+Backspace", "Alt+Cmd+F5", "Ctrl+Alt+Cmd+F5"] {
+                assert!(exits(&mut rig, platform, keys).is_none(), "{platform:?}: {keys}");
+            }
+            assert!(matches!(exits(&mut rig, platform, "Ctrl+Alt+F5"), Some(super::KeyAction::VtSwitch(5))), "{platform:?}");
+        }
+        assert!(matches!(exits(&mut rig, Platform::Windows, "Ctrl+Alt+Backspace"), Some(super::KeyAction::Quit)));
+
+        // The same for a window that captured the keyboard, which gets the
+        // keys that are no exit.
+        let _inhibitor = window.inhibit_shortcuts(&mut rig);
+        allow(&mut rig);
+        window.take_strokes(&mut rig);
+        assert!(exits(&mut rig, Platform::Mac, "Ctrl+Alt+Cmd+F5").is_none());
+        assert_eq!(window.take_strokes(&mut rig), strokes(&"Ctrl+Alt+Cmd+F5".parse::<Chord>().unwrap().physical()));
+        assert!(matches!(exits(&mut rig, Platform::Mac, "Ctrl+Alt+F5"), Some(super::KeyAction::VtSwitch(5))));
+    });
+}
+
 /// Release gives the keyboard back at once, with every key up that the
 /// window saw go down: Ctrl held down in a virtual machine turns each
 /// letter typed there next into a command. The keyboard is Olo's until the

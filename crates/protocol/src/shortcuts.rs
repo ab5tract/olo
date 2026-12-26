@@ -1486,10 +1486,10 @@ fn kept_from_commands(id: &str) -> bool {
 /// Why a command shortcut can't have `keys` in `profile`, or `None` when
 /// it can. Kept are: the keys of [`KEPT_FROM_COMMANDS`] in this profile,
 /// Olo Rescue (Ctrl+Shift+Cmd+Delete or Backspace), the emergency quit
-/// (Ctrl+Alt+Backspace), switching to a text console (Ctrl+Alt+F1 to
-/// F12), Escape, a modifier alone, and keys that type: a first part needs
-/// Ctrl, Alt or Cmd unless it's a key meant for shortcuts (F1 to F24,
-/// Print, the spare launch keys). A second part is checked both as
+/// (Ctrl+Alt+Backspace) and switching to a text console (Ctrl+Alt+F1 to
+/// F12), both without Cmd, Escape, a modifier alone, and keys that type: a
+/// first part needs Ctrl, Alt or Cmd unless it's a key meant for shortcuts
+/// (F1 to F24, Print, the spare launch keys). A second part is checked both as
 /// written and as pressed with the first's modifiers still held. Keys are
 /// the same when they are pressed on the same keys of the keyboard's
 /// layout: ⇧⌘7 is Lock's on a German keyboard where that is on ⌘/. One of
@@ -1577,21 +1577,24 @@ const ESCAPE: u32 = 1;
 pub enum Reserved {
     /// Olo Rescue.
     Rescue,
-    /// The emergency quit (Ctrl+Alt+Backspace).
+    /// The emergency quit (Ctrl+Alt+Backspace, without Cmd).
     Quit,
-    /// A switch to a text console (Ctrl+Alt+F1 to F12).
+    /// A switch to a text console (Ctrl+Alt+F1 to F12, without Cmd).
     Console,
 }
 
 impl Reserved {
     fn of(chord: Chord) -> Option<Reserved> {
         let f1_to_f12 = (59..=68).contains(&chord.key) || chord.key == 87 || chord.key == 88;
+        // (With Cmd they are no exit: app_server's
+        // `process_keyboard_shortcut`.)
+        let exit = chord.ctrl && chord.alt && !chord.cmd;
         if crate::rescue::opens(chord) {
             Some(Reserved::Rescue)
-        } else if chord.ctrl && chord.alt && chord.key == crate::rescue::BACKSPACE {
+        } else if exit && chord.key == crate::rescue::BACKSPACE {
             Some(Reserved::Quit)
         } else {
-            (chord.ctrl && chord.alt && f1_to_f12).then_some(Reserved::Console)
+            (exit && f1_to_f12).then_some(Reserved::Console)
         }
     }
 }
@@ -2753,7 +2756,7 @@ mod tests {
         assert_eq!(refused("Ctrl+Alt+Cmd+Escape", &mac).unwrap(), "These keys are kept for releasing keyboard capture in this keyboard profile.");
         // A modifier alone (Alt, written by its code), with or without others.
         assert!(refused("Key56", &mac).is_some_and(|why| why.contains("modifier")) && refused("Ctrl+Key56", &mac).is_some());
-        for keys in ["Cmd+Q", "Ctrl+Alt+T", "F5", "Ctrl+Alt+Y U"] {
+        for keys in ["Cmd+Q", "Ctrl+Alt+T", "F5", "Ctrl+Alt+Y U", "Ctrl+Alt+Cmd+F5", "Ctrl+Alt+Cmd+Backspace"] {
             assert_eq!(refused(keys, &mac), None, "{keys}");
         }
         // A second part as pressed with the first's modifiers still held:
@@ -2867,7 +2870,7 @@ mod tests {
                 assert_eq!(refused(RELEASE, keys), Some(Refusal::Types), "{keys}");
                 assert_eq!(refused("app.copy", keys), None, "an app may have {keys} for a command of its own");
             }
-            for keys in ["Ctrl+Escape", "Shift+F5", "F5"] {
+            for keys in ["Ctrl+Escape", "Shift+F5", "F5", "Ctrl+Alt+Cmd+F5"] {
                 assert_eq!(refused("zoom", keys), None, "{keys}");
             }
             assert_eq!(refused(RELEASE, ""), Some(Refusal::Needed("Ctrl+Alt+Cmd+Escape".parse().unwrap())));

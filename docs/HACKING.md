@@ -9002,7 +9002,7 @@ Mesa's kmsro, so a primary GPU without modesetting is skipped rather
 than treated as fatal. Under GDM the session's output goes to the journal
 (`journalctl -b | grep olo`). If app_server can't start, the session
 gives up after 5 crashes a minute and the login screen comes back;
-Ctrl+Alt+Backspace quits the session.
+Ctrl+Alt+Backspace, without Command, quits the session.
 
 ### Renamed from Tabula
 
@@ -14898,9 +14898,11 @@ group preserves its keys.
 **Kept keys.** `shortcuts::refuse_keys` says why a shortcut of the
 desktop's or an app's can't have the keys typed for it, as a `Refusal`
 that Preferences puts into words under the list. It keeps the keys of
-Olo Rescue, the emergency quit (Ctrl+Alt+Backspace), a switch to a text
-console (Ctrl+Alt+F1 to F12), Release keyboard capture and, for the
-desktop's shortcuts, those that type a character alone or with Shift. A
+Olo Rescue, the emergency quit (Ctrl+Alt+Backspace) and a switch to a text
+console (Ctrl+Alt+F1 to F12), both without Command, Release keyboard capture
+and, for the desktop's shortcuts, those that type a character alone or with
+Shift. With Command held, the two are no exit (`process_keyboard_shortcut`):
+a shortcut can have the keys, and an app gets them where none does. A
 shortcut may still have any chord that comes with a desktop shortcut on
 the profile's platform, so every default can be recorded again: ⌃⌥⌫ is
 "Back to its own size" on a Mac profile. Release keyboard capture always
@@ -14943,9 +14945,10 @@ route (`PULSE_SERVER`), including mute.
 Monitor and Release keyboard capture in the current profile. A command
 that had Release's keys before Olo had that shortcut still works until
 a window captures the keyboard. It also protects Escape, modifiers
-alone, Rescue, emergency quit (Ctrl+Alt+Backspace) and text consoles
-(Ctrl+Alt+F1 to F12). Start with Ctrl, Alt or Cmd, or use F1 to F24,
-Print or a spare launch key. Right Alt stays available for typing.
+alone, Rescue, and, without Command, emergency quit (Ctrl+Alt+Backspace)
+and text consoles (Ctrl+Alt+F1 to F12). Start with Ctrl, Alt or Cmd, or
+use F1 to F24, Print or a spare launch key. Right Alt stays available
+for typing.
 The second key must leave protected shortcuts and their prefixes free,
 both with the first key's modifiers held and with them released. Lock,
 Palette or Activity Monitor reserves nothing once it has lost its keys to
@@ -38822,7 +38825,8 @@ window as well. Three things stay Olo's:
   keys are `shortcuts::HARDWARE_KEYS`, and Release can't be on one, since
   the media key would answer first); a key that opens a program goes to
   the window;
-- Ctrl+Alt+F1 to F12, the switch to a text console, on a seat;
+- Ctrl+Alt+F1 to F12 without Command, the switch to a text console, on
+  a seat;
 - anything of Olo's in front (the lock screen, Rescue, the overview,
   keyboard hints, a layer that takes keys, a menu), which pauses capture.
 
