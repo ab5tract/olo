@@ -243,10 +243,11 @@ checks() {
     fi
     echo "pre-push: release build, then the live layout lint…" >&2
     began=$SECONDS
-    # (Through Jato where it's there: it keeps the builds it has made.)
-    build=cargo
-    command -v jato > /dev/null 2>&1 && build=jato
-    env -u WAYLAND_DISPLAY -u OLO_SOCKET "$build" build --release --workspace >&2
+    build=(cargo)
+    if command -v jato >/dev/null 2>&1; then
+        build=(jato cargo)
+    fi
+    env -u WAYLAND_DISPLAY -u OLO_SOCKET "${build[@]}" build --release --workspace >&2
     if "$otalk"; then
         env -u WAYLAND_DISPLAY -u OLO_SOCKET /usr/bin/python3 tools/dev/otalk-pilot --binary "${CARGO_TARGET_DIR:-target}/release/otalk" >&2
     fi

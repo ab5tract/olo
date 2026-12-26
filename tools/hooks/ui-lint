@@ -19,9 +19,6 @@ CFG="$PWD/.cargo/config.toml"
 alias=$(sed -n 's/^ui-lint[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$CFG")
 if [ -z "$alias" ]; then
     # (A tree from before the alias was read here: as it was run then.)
-    if command -v jato >/dev/null 2>&1; then
-        exec jato cargo ui-lint "$@"
-    fi
     exec cargo ui-lint "$@"
 fi
 cargo_args=${alias%% -- *}
@@ -48,21 +45,25 @@ if [ "$split" = 0 ]; then
     # shellcheck disable=SC2086
     set -- "$@" -- $test_args
 fi
-runner=cargo
-if command -v jato >/dev/null 2>&1; then
-    runner=jato
-fi
+# The hooks need a fresh run with the project's own profile.
+run_lint() {
+    if command -v jato >/dev/null 2>&1; then
+        jato cargo "$@"
+    else
+        cargo "$@"
+    fi
+}
 # With the default language and no test filter, also draw every
 # Preferences panel in German. An explicit language runs the suite in
 # that language, which is how the catalogs are checked one at a time.
 if [ "${OLO_LANGUAGE:-en}" = en ] && [ "$split" = 0 ] && [ -z "${OLO_WORDS_SEEN:-}" ]; then
     result=0
     # shellcheck disable=SC2086
-    "$runner" $cargo_args "$@" || result=$?
-    OLO_LANGUAGE=de OLO_LINT_WORDS=1 "$runner" test -p olo-kit -p olo-preferences -p olo-weather --features olo-kit/lint --tests \
+    run_lint $cargo_args "$@" || result=$?
+    OLO_LANGUAGE=de OLO_LINT_WORDS=1 run_lint test -p olo-kit -p olo-preferences -p olo-weather --features olo-kit/lint --tests \
         -- --exact --include-ignored lint::ui_lint_every_panel lint::ui_lint_display_automatic_choices_are_localized \
         review::tests::ui_lint_words_checks_shown_copy_and_leaves_field_data_alone view::tests::ui_lint_narrow_forecast_shows_whole_titles_and_localized_days || result=$?
     exit "$result"
 fi
 # shellcheck disable=SC2086
-exec "$runner" $cargo_args "$@"
+run_lint $cargo_args "$@"

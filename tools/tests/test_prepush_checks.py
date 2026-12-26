@@ -171,6 +171,32 @@ class PrepushChecksTests(unittest.TestCase):
         path = f"{self.tree}///"
         self.assert_exclusive(path, path)
 
+    def test_release_build_uses_the_workspace_profile_with_or_without_jato(self):
+        catalog = self.repo / "data/words/de.txt"
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text("Test\n")
+        commit = self.commit("Change a catalog")
+        # Use a private PATH so the second case cannot find an installed Jato.
+        binary = self.root / "bin"
+        binary.mkdir()
+        for command in ("git", "sha256sum", "cut", "grep", "realpath", "flock", "mkdir", "dirname", "env", "cat"):
+            (binary / command).symlink_to(shutil.which(command))
+        self.env.update(PATH=str(binary), WAYLAND_DISPLAY="unused", OLO_SOCKET="unused")
+        for program in ("cargo", "jato"):
+            path = binary / program
+            path.write_text(
+                '#!/bin/sh\n[ -z "$WAYLAND_DISPLAY$OLO_SOCKET" ] || exit 22\n'
+                'echo "${0##*/} $*" > "$CHECK_CONTROL/build"\nexit 42\n'
+            )
+            path.chmod(0o755)
+        for prefix in ("jato cargo", "cargo"):
+            with self.subTest(prefix=prefix):
+                run = self.run_check(self.tree, commit)
+                self.assertEqual(run.returncode, 42, run.stderr)
+                self.assertEqual((self.control / "build").read_text().strip(), f"{prefix} build --release --workspace")
+                (self.control / "build").unlink()
+                (binary / "jato").unlink(missing_ok=True)
+
     def test_symlink_and_relative_paths_share_the_checkout_lock(self):
         alias = self.root / "alias"
         alias.symlink_to(self.tree, target_is_directory=True)

@@ -64,11 +64,9 @@ if [ "${OLO_SKIP_UI_LINT:-}" != 1 ] && git diff --cached --name-only | tools/hoo
         git diff --cached --binary | env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE git -C "$where" apply --whitespace=nowarn
     fi
     # Use the helper from the tree being linted so older linked worktrees
-    # predating tools/hooks/ui-lint still fall back cleanly via jato/cargo.
+    # predating tools/hooks/ui-lint can run their Cargo alias directly.
     if [ -x "$where/tools/hooks/ui-lint" ]; then
         lint=(sh tools/hooks/ui-lint)
-    elif command -v jato > /dev/null 2>&1; then
-        lint=(jato cargo ui-lint)
     else
         lint=(cargo ui-lint)
     fi
