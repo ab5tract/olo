@@ -716,10 +716,12 @@ def publication_writes(original, app):
     if journals:
         assert len(journals) == 1
         phases = [event["phase"] for event in json.loads(journals[0].read_bytes())["events"]]
-        # A direct check writes Draft and Checking in the same replacement.
-        assert len(phases) >= 2 and phases == DRAFT_PHASES[: len(phases)], phases
+        # Direct activation combines two pairs of events. A journal ending
+        # in Ready would leave an unexpected write outside this test.
+        assert len(phases) in (2, 4, 5) and phases == DRAFT_PHASES[: len(phases)], phases
         writes.append("draft-and-checking")
-        writes.extend(phase for phase in phases[2:] if phase != "active")
+        if "waiting" in phases:
+            writes.append("ready-and-waiting")
     if added("revisions", "*.json"):
         writes.append("immutable-revision")
     if (app / "layers/weekly-totals.otalk").is_file():
@@ -737,8 +739,7 @@ def publication(runner):
     for kind, directory, match in [
         ("source-object", "objects", lambda e: len(e) == 64),
         ("draft-and-checking", "drafts", None),
-        ("ready", "drafts", None),
-        ("waiting", "drafts", None),
+        ("ready-and-waiting", "drafts", None),
         ("immutable-revision", "revisions", lambda e: e.endswith(".json")),
         ("personal-source", "layers", lambda e: e == "weekly-totals.otalk"),
         ("active-receipt", "", lambda e: e == "active.json"),
@@ -752,7 +753,7 @@ def publication(runner):
         app = copy.profile / "hours"
         watch = app / directory
         if directory == "drafts":
-            phase = "checking" if kind == "draft-and-checking" else kind
+            phase = {"draft-and-checking": "checking", "ready-and-waiting": "waiting"}.get(kind, kind)
             stop_at = DRAFT_PHASES.index(phase)
 
             def match(name, watch=watch, stop_at=stop_at):

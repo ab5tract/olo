@@ -5,6 +5,7 @@ mod activation;
 mod offers;
 pub use offers::Consumer;
 mod repair;
+mod saves;
 mod storage;
 pub use repair::{Comparison, Diagnosis, Issue, SourcePreview};
 
@@ -301,6 +302,11 @@ fn now() -> u64 {
 }
 
 impl Draft {
+    /// Only a draft read directly from the editor files follows later saves.
+    pub fn is_editor_save(&self) -> bool {
+        self.from_editor
+    }
+
     /// An ordinary edit without imports has all its code in this draft.
     /// Installs, rollbacks and safe starts use the registry's normal order.
     pub fn can_check_during_save(&self) -> bool {
@@ -465,7 +471,7 @@ impl Registry {
         for entry in fs::read_dir(self.app(app)?.join("layers"))? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().is_some_and(|e| e == "otalk") && !entry.file_name().as_encoded_bytes().starts_with(b".") {
+            if saves::layer_name(&entry.file_name()) {
                 ensure!(entry.file_type()?.is_file(), "Use a regular file for {}.", path.display());
                 ensure!(files.len() < crate::MAX_FILES, "Too many layer files.");
                 files.push(path);

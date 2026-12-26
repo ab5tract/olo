@@ -1,9 +1,9 @@
 //! A window can wait for typing to finish after the editor has checked
 //! the source. Saves made during that wait belong to the editor.
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use otalk_package::{Layer, Package, Phase, Registry, coordinate_activation};
-use otalk_tools::{activate, activate_reviewed};
+use otalk_tools::{activate, activate_watched};
 use std::fs;
 
 const FIRST: &str = r#"// @layer {"id":"caption","app":"notes","name":"Caption","origin":"local","version":1,"host":[1,1],"base":[1,1]}
@@ -30,14 +30,7 @@ fn a_save_during_the_window_vote_cannot_be_overwritten() -> Result<()> {
         Ok(Box::new(move |ok| Ok(fs::write(outcome, ok.to_string())?)))
     });
 
-    let apply = || -> Result<_> {
-        let draft = reg.read_layers("notes")?;
-        activate_reviewed(&reg, &draft, "editor", |_| {
-            let current = reg.read_layers("notes")?;
-            ensure!(current.layers == draft.layers && current.expected == draft.expected, "Another save replaced this draft.");
-            Ok(())
-        })
-    };
+    let apply = || activate_watched(&reg, &reg.read_layers("notes")?);
     for saved in [FIRST.to_owned(), FIRST.replace("First", "Third"), "// @layer {".to_owned()] {
         fs::write(&path, FIRST.replace("First", "Second"))?;
         fs::write(root.path().join("next-save"), &saved)?;

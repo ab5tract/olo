@@ -102,9 +102,11 @@ impl Registry {
         Ok(found)
     }
 
-    fn record(&self, app: &str, draft: &str, pending: &mut Pending, phase: Phase, revision: Option<String>) -> Result<()> {
-        let event = pending.events.last().context("The draft has no author.")?;
-        pending.events.push(Event { draft: draft.into(), actor: event.actor.clone(), at: now(), phase, revision });
+    fn record(&self, app: &str, draft: &str, pending: &mut Pending, phases: &[Phase], revision: Option<&str>) -> Result<()> {
+        for &phase in phases {
+            let event = pending.events.last().context("The draft has no author.")?;
+            pending.events.push(Event { draft: draft.into(), actor: event.actor.clone(), at: now(), phase, revision: revision.map(str::to_owned) });
+        }
         write_json(&self.draft_path(app, draft)?, pending)
     }
 
@@ -116,22 +118,52 @@ impl Registry {
     /// a broker, the proof supplies the inputs. Commit checks them again
     /// even when the checker returns a cached proof.
     pub fn prepare_with_inputs(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
+        self.prepare_checked(draft, actor, false, check)
+    }
+
+    /// Use when commit follows immediately. A coordinated activation saves
+    /// Ready and Waiting together. Use prepare_with_inputs if a review or
+    /// reservation must see Ready before the windows can vote.
+    pub fn prepare_for_commit(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
+        self.prepare_checked(draft, actor, true, check)
+    }
+
+    fn prepare_checked(&self, draft: &Draft, actor: &str, immediate: bool, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
         let mut pending = self.save_pending(draft, actor, true)?;
         let app = &draft.base.manifest.id;
 
         // Checking, compilation and the host's preview run without a lock.
         // The commit checks every observed revision again under the lock.
         let result = self.checked(draft, actor, &pending, check);
+        // An editor save that arrived during checks cancels this attempt
+        // before Waiting becomes visible. Publication checks again after
+        // the windows vote.
+        let editor = if immediate && draft.from_editor && result.is_ok() {
+            self.read_layers(app).and_then(|current| {
+                ensure!(current.layers == draft.layers && current.expected == draft.expected, "Another save replaced this draft.");
+                Ok(())
+            })
+        } else {
+            Ok(())
+        };
         let _lock = self.lock(app)?;
         let current = self.pending(app, &draft.id)?;
         ensure!(current.attempt == pending.attempt && current.events.last().is_some_and(|e| e.phase == Phase::Checking), "This check was cancelled or superseded.");
         match result {
             Ok(candidate) => {
-                self.record(app, &draft.id, &mut pending, Phase::Ready, Some(candidate.receipt.revision.clone()))?;
+                let phases: &[Phase] = if editor.is_err() {
+                    &[Phase::Ready, Phase::Cancelled]
+                } else if immediate && COORDINATOR.get().is_some() {
+                    &[Phase::Ready, Phase::Waiting]
+                } else {
+                    &[Phase::Ready]
+                };
+                self.record(app, &draft.id, &mut pending, phases, Some(&candidate.receipt.revision))?;
+                editor?;
                 Ok(candidate)
             }
             Err(error) => {
-                self.record(app, &draft.id, &mut pending, Phase::Rejected, None)?;
+                self.record(app, &draft.id, &mut pending, &[Phase::Rejected], None)?;
                 Err(error)
             }
         }
@@ -274,7 +306,7 @@ impl Registry {
         if pending.events.last().is_some_and(|event| event.phase == phase) {
             return Ok(());
         }
-        self.record(&candidate.app, &candidate.revision.draft, &mut pending, phase, Some(candidate.receipt.revision.clone()))
+        self.record(&candidate.app, &candidate.revision.draft, &mut pending, &[phase], Some(&candidate.receipt.revision))
     }
 
     pub fn commit(&self, candidate: &Candidate, current: &LiveInputs) -> Result<Receipt> {
@@ -311,9 +343,9 @@ impl Registry {
         let result = observed.and_then(|snapshot| self.publish(candidate, &pending, snapshot.as_ref().unwrap_or(current)));
         if published(&result) {
             // A failure writing the history cannot reverse active.json.
-            let _ = self.record(app, &revision.draft, &mut pending, Phase::Active, Some(candidate.receipt.revision.clone()));
+            let _ = self.record(app, &revision.draft, &mut pending, &[Phase::Active], Some(&candidate.receipt.revision));
         } else {
-            self.record(app, &revision.draft, &mut pending, Phase::Rejected, Some(candidate.receipt.revision.clone()))?;
+            self.record(app, &revision.draft, &mut pending, &[Phase::Rejected], Some(&candidate.receipt.revision))?;
         }
         result
     }
@@ -357,7 +389,7 @@ impl Registry {
     }
 
     pub fn activate(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective) -> Result<Proof>) -> Result<Receipt> {
-        let candidate = self.prepare(draft, actor, check)?;
+        let candidate = self.prepare_for_commit(draft, actor, |source, _| check(source))?;
         self.commit(&candidate, candidate.inputs())
     }
 

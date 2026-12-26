@@ -435,20 +435,11 @@ fn client(api: otalk_tools::Client) -> Result<()> {
 }
 
 fn apply_watched(reg: &otalk_package::Registry, draft: &Draft) -> Result<Value> {
-    let receipt = otalk_tools::activate_reviewed(reg, draft, "editor", |_| {
-        let current = reg.read_layers(&draft.base.manifest.id)?;
-        ensure!(current.layers == draft.layers && current.expected == draft.expected, "Another save replaced this draft.");
-        Ok(())
-    })?;
-    Ok(serde_json::to_value(receipt)?)
+    Ok(serde_json::to_value(otalk_tools::activate_watched(reg, draft)?)?)
 }
 
 fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
     let reg = profile.registry();
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _watch = reg.watch_layers(id, move || {
-        let _ = tx.try_send(());
-    })?;
     let check = || -> Result<Value> {
         let draft = reg.read_layers(id)?;
         let live = reg.edit(id)?;
@@ -464,17 +455,10 @@ fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
         let checked = otalk_tools::validate(&reg, &draft)?;
         Ok(json!({"draft":draft.id,"report":checked.report}))
     };
-    loop {
-        match check() {
-            Ok(reply) => output(&reply)?,
-            Err(e) => output(&json!({"ok":false,"error":format!("{e:#}")}))?,
-        }
-        // The kit already gathers the events in an editor save. The
-        // channel holds one more wake if a new save arrived during checks.
-        if rx.recv().is_err() {
-            return Ok(());
-        }
-    }
+    reg.follow_layers(id, || match check() {
+        Ok(reply) => output(&reply),
+        Err(e) => output(&json!({"ok":false,"error":format!("{e:#}")})),
+    })
 }
 
 #[cfg(test)]

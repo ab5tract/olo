@@ -1680,6 +1680,15 @@ examples in `data/otalk/apps` have an app manifest, rules in `spec.md`,
 source, checks and catalogs. The Rust bridge is in `crates/otalk-kit`.
 The binary is named `otalk` so the normal Olo installer leaves it out.
 
+The command-line editor watcher uses `olo_watch::follow_saves` on
+the layer directory. It subscribes before reading. It reads again
+immediately if an editor renames a complete file into place. An
+in-place write to any selected file in the burst keeps the usual
+25 ms delay. The callback runs on the calling thread and can block,
+so use this API only on a worker or in a command-line program.
+Activation still checks the saved source before the windows vote
+and again before replacing their active revision.
+
 To exercise an edit without changing your own profile, run these in the
 checkout. The first command builds the host and headless session tools.
 Each test prints the directory containing its reports.

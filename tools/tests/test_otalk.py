@@ -20,6 +20,33 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_direct_activation_stops_after_both_ready_and_waiting(self):
+        previous = os.umask(0o077)
+        try:
+            faults = script("otalk-faults")
+        finally:
+            os.umask(previous)
+        with tempfile.TemporaryDirectory() as tmp:
+            original, app = Path(tmp) / "before", Path(tmp) / "after"
+            for folder in (original, app):
+                folder.mkdir()
+                (folder / "active.json").write_text("{}")
+            (app / "objects").mkdir()
+            (app / "objects" / ("a" * 64)).touch()
+            (app / "drafts").mkdir()
+            phases = ["draft", "checking", "ready", "waiting"]
+            journal = app / "drafts/edit.json"
+            def write(n):
+                journal.write_text(json.dumps({"events": [{"phase": p} for p in phases[:n]]}))
+            write(2)
+            first = ["source-object", "draft-and-checking"]
+            self.assertEqual(faults["publication_writes"](original, app), (first, phases[:2]))
+            write(3)
+            with self.assertRaises(AssertionError):
+                faults["publication_writes"](original, app)
+            write(4)
+            self.assertEqual(faults["publication_writes"](original, app), (first + ["ready-and-waiting"], phases))
+
     def test_session_ignores_caller_handoffs_and_cleans_up_partial_startup(self):
         session = script("otalk")["Session"]
         handoffs = ("WAYLAND_SOCKET", "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME")

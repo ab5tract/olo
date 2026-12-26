@@ -207,30 +207,39 @@ pub(crate) fn require_pass(report: &Report) -> Result<()> {
 
 /// For a trusted local host. Code activation does not change any grants.
 pub fn activate(registry: &Registry, draft: &Draft, actor: &str) -> Result<Receipt> {
-    activate_local(registry, draft, actor, None, &|_| Ok(()))
+    activate_local(registry, draft, actor, None, None)
+}
+
+/// Apply a draft from Registry::read_layers. The registry compares the
+/// editor files after checking the draft and again before publication.
+pub fn activate_watched(registry: &Registry, draft: &Draft) -> Result<Receipt> {
+    ensure!(draft.is_editor_save(), "Read the current layer files before applying an editor save.");
+    activate(registry, draft, "editor")
 }
 
 /// Check a local approval against the prepared candidate before publication.
 /// The registry checks the same live inputs again when it commits.
 pub fn activate_reviewed(registry: &Registry, draft: &Draft, actor: &str, review: impl Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
-    activate_local(registry, draft, actor, None, &review)
+    activate_local(registry, draft, actor, None, Some(&review))
 }
 
 /// Use only for pilot measurements. Only this entry point measures the stages of the switch.
 pub fn activate_measured(registry: &Registry, draft: &Draft, actor: &str) -> Result<(Receipt, Measurements)> {
     let mut elapsed = Elapsed::default();
     let start = Instant::now();
-    let receipt = activate_local(registry, draft, actor, Some(&mut elapsed), &|_| Ok(()))?;
+    let receipt = activate_local(registry, draft, actor, Some(&mut elapsed), None)?;
     let rest = start.elapsed().saturating_sub(elapsed.compile + elapsed.checks);
     let micros = |duration: Duration| duration.as_micros().try_into().unwrap_or(u64::MAX);
     Ok((receipt, Measurements { compile_us: micros(elapsed.compile), check_us: micros(elapsed.checks), activation_us: micros(rest), save_overlap_us: micros(elapsed.save_overlap) }))
 }
 
 pub(crate) fn activate_new(registry: &Registry, draft: &Draft, reserve: &dyn Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
-    activate_local(registry, draft, "authoring create", None, reserve)
+    activate_local(registry, draft, "authoring create", None, Some(reserve))
 }
 
-fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Option<&mut Elapsed>, reserve: &dyn Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
+type Reservation<'a> = &'a dyn Fn(&Receipt) -> Result<()>;
+
+fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Option<&mut Elapsed>, reserve: Option<Reservation<'_>>) -> Result<Receipt> {
     // These checks run on empty, isolated records. The immutable draft
     // supplies the code and spec. Only its save token changes during a save.
     // Keep failures until the registry can record them on the saved draft.
@@ -241,7 +250,7 @@ fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Optio
         Ok((checking, inputs))
     });
     let saving = (timing.is_some() && early.is_some()).then(Instant::now);
-    activate_checked(registry, draft, actor, reserve, |effective, observed| {
+    activate_verified(registry, draft, actor, reserve, |effective, observed| {
         // The registry read back the saved bytes, compared them to the
         // draft and checked its revision and dependencies before calling us.
         // Dropping an unused job cancels its children.
@@ -265,17 +274,33 @@ pub(crate) fn activate_checked(
     reserve: &dyn Fn(&Receipt) -> Result<()>,
     verify: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<(Arc<Program>, Inputs)>,
 ) -> Result<Receipt> {
+    activate_verified(registry, draft, actor, Some(reserve), verify)
+}
+
+fn activate_verified(
+    registry: &Registry,
+    draft: &Draft,
+    actor: &str,
+    reserve: Option<Reservation<'_>>,
+    verify: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<(Arc<Program>, Inputs)>,
+) -> Result<Receipt> {
     let mut verified = None;
-    let candidate = registry.prepare_with_inputs(draft, actor, |effective, observed| {
+    let check = |effective: &Effective, observed: Option<&LiveInputs>| {
         let (program, inputs) = verify(effective, observed)?;
         let proof = Proof::new(&program);
         verified = Some((program, inputs));
         Ok(proof)
-    })?;
-    if let Err(error) = reserve(candidate.receipt()) {
-        let _ = registry.cancel(&candidate);
-        return Err(error);
-    }
+    };
+    let candidate = if let Some(reserve) = reserve {
+        let candidate = registry.prepare_with_inputs(draft, actor, check)?;
+        if let Err(error) = reserve(candidate.receipt()) {
+            let _ = registry.cancel(&candidate);
+            return Err(error);
+        }
+        candidate
+    } else {
+        registry.prepare_for_commit(draft, actor, check)?
+    };
     let receipt = registry.commit(&candidate, candidate.inputs())?;
     if let Some((program, mut inputs)) = verified {
         inputs.revision.clone_from(&receipt.revision);
@@ -323,4 +348,21 @@ pub(crate) fn new_access(old: &Program, base: &Effective, new: &Program, candida
         }
     }
     added
+}
+
+#[test]
+fn the_watcher_refuses_reopened_drafts_and_ordinary_edits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Registry::new(root.path());
+    let install = registry.propose(otalk_package::Package::create("notes", "Notes", "local")?)?;
+    registry.activate(&install, "install", |source| Ok(Proof::new(&source.compile(&[])?)))?;
+    let watched = registry.read_layers("notes")?;
+    assert!(watched.is_editor_save());
+    registry.save(&watched, "editor")?;
+    let history = registry.history("notes")?;
+    for draft in [registry.edit("notes")?, registry.load("notes", &watched.id)?] {
+        assert!(activate_watched(&registry, &draft).unwrap_err().to_string().contains("current layer files"));
+        assert_eq!(registry.history("notes")?, history);
+    }
+    Ok(())
 }

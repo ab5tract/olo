@@ -10884,6 +10884,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "olo-sync",
+ "rustix 1.1.5",
  "tempfile",
  "tracing",
 ]

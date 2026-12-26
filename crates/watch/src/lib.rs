@@ -37,6 +37,9 @@
 //! ([`Watch::add`], [`Watch::remove`]); [`Watch::set`] looks only at what
 //! differs from what it followed.
 
+mod saves;
+pub use saves::follow_saves;
+
 use olo_sync::Mutex;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -1062,16 +1065,16 @@ mod tests {
         let _files = watch([file.clone()], told(tx)).unwrap();
 
         std::fs::write(&file, "second").unwrap();
-        assert_eq!(next(&files), [file.clone()]);
+        assert_eq!(next(&files), std::slice::from_ref(&file));
         assert!(entries.recv_timeout(Duration::from_millis(150)).is_err());
         std::fs::write(&rules, "ignored").unwrap();
-        assert_eq!(next(&entries), [dir.clone()]);
+        assert_eq!(next(&entries), std::slice::from_ref(&dir));
         std::fs::rename(&file, dir.join("renamed")).unwrap();
-        assert_eq!(next(&entries), [dir.clone()]);
+        assert_eq!(next(&entries), std::slice::from_ref(&dir));
         std::fs::remove_file(dir.join("renamed")).unwrap();
-        assert_eq!(next(&entries), [dir.clone()]);
+        assert_eq!(next(&entries), std::slice::from_ref(&dir));
         std::fs::write(&file, "new").unwrap();
-        assert_eq!(next(&entries), [dir.clone()]);
+        assert_eq!(next(&entries), std::slice::from_ref(&dir));
 
         drop((_files, _entries));
     }
@@ -1177,10 +1180,10 @@ mod tests {
         // Gone: watched for from its folder; back, heard, and itself again.
         while rx.recv_timeout(Duration::from_millis(100)).is_ok() {}
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(next(&rx), [file.clone()]);
+        assert_eq!(next(&rx), std::slice::from_ref(&file));
         assert!(watched(&dir) && !watched(&file));
         std::fs::write(&file, "4").unwrap();
-        assert_eq!(next(&rx), [file.clone()]);
+        assert_eq!(next(&rx), std::slice::from_ref(&file));
         assert!(watched(&file) && !watched(&dir));
         drop(w);
     }
