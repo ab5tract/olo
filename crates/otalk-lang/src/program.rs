@@ -56,6 +56,12 @@ pub struct Program {
 }
 
 impl Program {
+    /// Look up an exact expression in the compiled source. This lets a
+    /// host bind a format to a value without building an editor index.
+    pub fn expression_type(&self, at: Span) -> Option<&crate::types::Type> {
+        self.symbols.expressions.iter().find_map(|(span, ty)| (*span == at).then_some(ty))
+    }
+
     /// Formats a byte offset as "line 12" (or "line 12 of cells.otalk" in multi-file apps).
     pub fn place(&self, at: usize) -> String {
         let code = &self.source[..self.ends.min(self.source.len())];

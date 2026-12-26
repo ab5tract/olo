@@ -48,6 +48,23 @@ fn shadowed_bindings_and_captures_keep_separate_reference_lists() {
 }
 
 #[test]
+fn exact_types_distinguish_an_interpolated_number_from_its_caption() {
+    use otalk_lang::types::Type;
+    let mut compiler = Compiler::default();
+    for title in ["Résumé", "Montant total"] {
+        let app = TOTALS.replace("Résumé", title);
+        let program = compiler.compile(Inputs { app: &app, ..Default::default() }).unwrap();
+        let span = |s: &str| {
+            let start = app.find(s).unwrap();
+            Span::new(start, start + s.len())
+        };
+        assert_eq!(program.expression_type(span("tally(1, [2, 3])")), Some(&Type::Int));
+        assert_eq!(program.expression_type(span(&format!(r#""{title} {{tally(1, [2, 3])}}""#))), Some(&Type::Text));
+        assert_eq!(program.expression_type(span("tally(1,")), None);
+    }
+}
+
+#[test]
 fn type_lookup_uses_the_smallest_expression_in_each_file() {
     let i = index(TOTALS);
     let ty = |s: &str| i.type_at("app.otalk", TOTALS.find(s).unwrap());

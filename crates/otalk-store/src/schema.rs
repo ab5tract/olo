@@ -302,6 +302,21 @@ pub(crate) fn validate_group(c: &Connection, space: Space, kind: &str, id: &str,
 }
 
 impl Store {
+    /// Check one stored kind without listing other collections or counting
+    /// their records. A missing owner cannot authorize a selected preview.
+    pub fn owns_public_kind(&self, app: i64, kind: &str) -> Result<bool> {
+        if kind.starts_with("keep ") {
+            return Ok(false);
+        }
+        self.read(|c| {
+            Ok(c.prepare_cached(
+                "select 1 from fields f join apps a on a.id=f.app
+                 where a.id=? and f.kind=? and a.private=0 and a.removed is null and a.version>0",
+            )?
+            .exists(params![app, kind])?)
+        })
+    }
+
     /// Resolve a display type without counting all collections.
     pub fn fields_for(&self, kind: &str) -> Result<Vec<Field>> {
         self.read(|c| Ok(load(c, kind)?.unwrap_or_default().fields))
@@ -396,5 +411,36 @@ impl crate::Door {
         };
         ensure!(self.store.gate_count() == generation, "Access has changed. Open the record again.");
         Ok(Description { mapping, provider: "local".into(), collection: via.kind.to_string(), kind, version: ready.version.id, fields, insert, delete })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_records_require_a_known_active_public_owner() -> Result<()> {
+        let dir = tempfile::tempdir_in("/var/tmp")?;
+        let db = Store::open(dir.path())?;
+        let source = r#"app Hours {
+            needs Entry read because "Show logged entries"
+            view { for e in Entry.all() { Text(e.note) } }
+        }
+        kind Entry { note: Text }"#;
+        let ready = db.bind("hours", crate::Parts { title: "Hours".into(), code: source.into(), ..Default::default() }, 0)?;
+        let app = ready.app;
+        assert!(db.owns_public_kind(app, "Entry")?);
+        assert!(!db.owns_public_kind(app + 1, "Entry")?);
+        assert!(!db.owns_public_kind(app, "Unknown")?);
+        db.step(|c| {
+            c.execute("insert into fields(kind,schema,app) values(?, '{}', ?)", params![crate::keeps(app), app])?;
+            Ok(())
+        })?;
+        assert!(!db.owns_public_kind(app, &crate::keeps(app))?);
+        db.step(|c| Ok(c.execute("update apps set private=1 where id=?", [app])?))?;
+        assert!(!db.owns_public_kind(app, "Entry")?);
+        db.step(|c| Ok(c.execute("update apps set private=0, removed=1 where id=?", [app])?))?;
+        assert!(!db.owns_public_kind(app, "Entry")?);
+        Ok(())
     }
 }
