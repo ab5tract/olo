@@ -4,13 +4,13 @@
 use std::{
     fs::{self, File},
     io::Write,
-    os::fd::AsRawFd,
-    path::Path,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use olo_files::file::{open_regular, read_bounded};
-use rustix::fs::{Dir, Mode, OFlags, openat};
+use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, linkat, openat};
 use sha2::{Digest, Sha256};
 
 use crate::Files;
@@ -147,10 +147,65 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
 }
 
 #[cfg(test)]
-thread_local!(pub(crate) static FAIL_ACTIVE_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+thread_local! {
+    pub(crate) static FAIL_ACTIVE_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_ACTIVE_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Sync the receipt while the caller saves the revision and mirrors. Keep
+// the inode unnamed until both succeed. Filesystems without linkable
+// temporary files use the same serial write as other registry changes.
+pub(crate) fn atomic_after(path: &Path, bytes: &[u8], save: impl FnOnce() -> Result<()>) -> Result<()> {
+    #[cfg(test)]
+    let fail = FAIL_ACTIVE_STAGE.replace(false);
+    let staged = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().spawn_scoped(scope, || -> Result<Option<File>> {
+            #[cfg(test)]
+            if fail {
+                anyhow::bail!("Simulated receipt staging failure.");
+            }
+            let Ok(fd) = openat(CWD, parent(path), OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR) else {
+                return Ok(None);
+            };
+            let mut file = File::from(fd);
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(Some(file))
+        });
+        let saved = save();
+        let result = match worker {
+            Ok(worker) => worker.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The receipt writer stopped."))),
+            Err(_) => Ok(None),
+        };
+        saved?;
+        result
+    })?;
+    let Some(file) = staged else { return atomic(path, bytes) };
+    let pinned = format!("/proc/self/fd/{}", file.as_raw_fd());
+    let name = parent(path).join(format!(".tmp{}", uuid::Uuid::new_v4().simple()));
+    if linkat(CWD, pinned.as_str(), CWD, &name, AtFlags::SYMLINK_FOLLOW).is_err() {
+        drop(file);
+        return atomic(path, bytes);
+    }
+    publish_link(path, bytes, file, name)
+}
+
+fn publish_link(path: &Path, bytes: &[u8], file: File, name: PathBuf) -> Result<()> {
+    let contents = file.try_clone().and_then(|fd| read_bounded(fd, bytes.len() as u64));
+    let expected = file.metadata()?;
+    let actual = name.symlink_metadata()?;
+    ensure!((actual.dev(), actual.ino()) == (expected.dev(), expected.ino()), "The staged receipt was replaced.");
+    let staged = tempfile::NamedTempFile::from_parts(file, tempfile::TempPath::try_from_path(name)?);
+    ensure!(contents? == bytes, "The staged receipt changed.");
+    publish(path, staged)
+}
 
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    stage(path, bytes)?.persist(path)?;
+    publish(path, stage(path, bytes)?)
+}
+
+fn publish(path: &Path, staged: tempfile::NamedTempFile) -> Result<()> {
+    staged.persist(path)?;
     #[cfg(test)]
     if path.ends_with("active.json") && FAIL_ACTIVE_SYNC.replace(false) {
         anyhow::bail!("Simulated directory sync failure.");
@@ -177,4 +232,27 @@ pub(crate) fn write_dir(path: &Path, files: &Files) -> Result<()> {
     olo_files::file::rename_new(stage.path(), path)?;
     File::open(folder)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_save_or_replaced_stage_keeps_the_old_receipt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let active = dir.path().join("active.json");
+        fs::write(&active, b"old")?;
+        let error = atomic_after(&active, b"new", || anyhow::bail!("Mirror failed.")).unwrap_err();
+        assert_eq!(error.to_string(), "Mirror failed.");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        let (file, name) = stage(&active, b"bad")?.keep()?;
+        assert!(publish_link(&active, b"new", file, name).is_err());
+        let (file, name) = stage(&active, b"new")?.keep()?;
+        stage(&active, b"new")?.persist(&name)?;
+        assert!(publish_link(&active, b"new", file, name.clone()).is_err());
+        assert_eq!(fs::read(name)?, b"new");
+        assert_eq!(fs::read(active)?, b"old");
+        Ok(())
+    }
 }

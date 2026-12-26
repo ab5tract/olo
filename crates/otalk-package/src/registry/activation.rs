@@ -15,9 +15,9 @@ fn published(result: &Result<Receipt>) -> bool {
 }
 
 impl Registry {
-    fn install_receipt(&self, receipt: &Receipt) -> Result<()> {
+    fn install_receipt(&self, receipt: &Receipt, write: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<()> {
         let app = &receipt.id;
-        if let Err(error) = write_json(&self.active_path(app)?, receipt) {
+        if let Err(error) = write(&self.active_path(app)?, &encode_json(receipt)?) {
             // The file may already have replaced its predecessor. Report
             // that exact outcome to waiting windows and the draft history.
             if self.status(app).as_ref().is_ok_and(|live| live == receipt) {
@@ -337,9 +337,12 @@ impl Registry {
         receipt.decision.at = now();
         receipt.working = live.as_ref().and_then(|s| s.working.clone());
         let path = self.revision_path(app, &receipt.revision)?;
-        write_json(&path, revision)?;
-        self.mirror(app, live.as_ref(), &revision.snapshot)?;
-        self.install_receipt(&receipt)?;
+        self.install_receipt(&receipt, |target, bytes| {
+            archive::atomic_after(target, bytes, || {
+                write_json(&path, revision)?;
+                self.mirror(app, live.as_ref(), &revision.snapshot)
+            })
+        })?;
         Ok(receipt)
     }
 
@@ -353,7 +356,7 @@ impl Registry {
         let mut receipt = self.status(id)?;
         change(&mut receipt)?;
         receipt.generation += 1;
-        self.install_receipt(&receipt)?;
+        self.install_receipt(&receipt, archive::atomic)?;
         Ok(receipt)
     }
 
@@ -445,7 +448,7 @@ impl Registry {
             receipt.generation += 1;
             receipt.decision = Event { draft: failed.draft, actor: failed.actor, at: now(), phase: if receipt.enabled { Phase::Reverted } else { Phase::Rejected }, revision: Some(revision.into()) };
         }
-        self.install_receipt(&receipt)?;
+        self.install_receipt(&receipt, archive::atomic)?;
         if !success && let Ok(pending) = self.pending(app, &receipt.decision.draft) {
             let _ = write_json(&self.draft_path(app, &receipt.decision.draft)?, &pending);
         }
@@ -461,7 +464,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failed_directory_sync_after_rename_does_not_report_a_rejection() -> Result<()> {
+    fn receipt_failures_before_and_after_rename_report_the_visible_revision() -> Result<()> {
         coordinate_activation(|root, _| {
             let decision = root.join("window");
             Ok(Box::new(move |success| Ok(fs::write(decision, success.to_string())?)))
@@ -469,13 +472,34 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let registry = Registry::new(tmp.path());
         let draft = registry.propose(Package::create("test", "Test", "local")?)?;
-        let proposal = registry.prepare(&draft, "author", |source| Ok(Proof::new(&source.compile(&[])?)))?;
+        let check = |source: &Effective| Ok(Proof::new(&source.compile(&[])?));
+        let installed = registry.activate(&draft, "author", check)?;
+        let mut edit = registry.edit("test")?;
+        edit.put(Layer::parse(
+            r#"// @layer {"app":"test","id":"hint","name":"Hint","version":1,"origin":"local","host":[1,1],"base":[1,2]}
+// @before buttons
+Text("Click to count")
+"#,
+        )?)?;
+        let proposal = registry.prepare(&edit, "author", check)?;
+        archive::FAIL_ACTIVE_STAGE.set(true);
+        let error = registry.commit(&proposal, proposal.inputs()).unwrap_err();
+        assert_eq!(error.to_string(), "Simulated receipt staging failure.");
+        assert_eq!(fs::read_to_string(tmp.path().join("window"))?, "false");
+        assert_eq!(registry.status("test")?, installed);
+        assert_eq!(registry.pending("test", &edit.id)?.events.last().unwrap().phase, Phase::Rejected);
+        assert_eq!(fs::read_to_string(registry.layer_path("test", "hint")?)?, edit.layers[0].source());
+
+        let proposal = registry.prepare(&edit, "author", check)?;
+        registry.rendered("test", &installed.revision, true)?;
         archive::FAIL_ACTIVE_SYNC.set(true);
         let error = registry.commit(&proposal, proposal.inputs()).unwrap_err();
         assert!(error.is::<SyncFailed>());
         assert_eq!(fs::read_to_string(tmp.path().join("window"))?, "true");
-        assert_eq!(registry.status("test")?.revision, proposal.receipt().revision);
-        assert_eq!(registry.history("test")?.last().unwrap().phase, Phase::Active);
+        let active = registry.status("test")?;
+        assert_eq!(active.revision, proposal.receipt().revision);
+        assert_eq!(active.working, Some(installed.revision));
+        assert_eq!(registry.pending("test", &edit.id)?.events.last().unwrap().phase, Phase::Active);
         Ok(())
     }
 }

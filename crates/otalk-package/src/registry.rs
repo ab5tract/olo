@@ -549,10 +549,14 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&archive::read(path, MAX_METADATA)?)?)
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+fn encode_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let body = serde_json::to_vec(value)?;
     ensure!(body.len() <= MAX_METADATA, "This revision exceeds the metadata limit.");
-    archive::atomic(path, &body)
+    Ok(body)
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    archive::atomic(path, &encode_json(value)?)
 }
 
 fn check_digest(hash: &str) -> Result<()> {
