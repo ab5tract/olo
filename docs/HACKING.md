@@ -57483,7 +57483,7 @@ in it is a fixture, a demo or a painted stand-in):
   |---|---|---|
   | systemd: logind, then each manager once for its units, and the agents' manager once for `DefaultLimitNOFILE` | 5 s each (`SYSTEMD_LIMIT`), the system's again as root where who signed in can't ask | the look ends: "the host’s systemctl didn’t answer in 5 s" |
   | for the agents' own account, whether Rex runs under who signed in's manager | 5 s | Confirm doesn't name Olo Rex |
-  | `oa status --json` | 15 s (`STATUS_LIMIT`) | the look ends the same way |
+  | `oa status --json`, as the agents' account: by `runuser` where who signed in is root, else by `sudo -n` | 15 s (`STATUS_LIMIT`) | the look ends the same way |
   | `elevationd sweep` | 5 s | left for the next look |
   | the 3 newest helpers' releases, only where this app's own isn't there, with `OLO_HOST_DESKTOP` at a folder that isn't | 2 s each (`HELPER_LIMIT`) | that copy has no release |
   | `find` in `~/tmp`, only where its days aren't chosen | 2 s (`TEMP_LIMIT`) | "over N files" and no oldest, as for any end of it but 0 |
@@ -57491,9 +57491,8 @@ in it is a fixture, a demo or a painted stand-in):
   | `oa provider inspect-programs` | 10 s (`PROGRAMS_LIMIT`) | the programs named by then |
 
   With every part at its limit they add up to less than `PROBE_WAIT`
-  (90 s), the app's wait for a host over SSH. The shell's own work has no
-  limit, and Set Up on this computer has the parts' limits alone. A limit
-  goes inside `sudo` (`sudo -n timeout 5 …`): outside, it can't end what sudo
+  (90 s), the app's wait for the look. The shell's own work has no limit
+  of its own. A limit goes inside `sudo` (`sudo -n timeout 5 …`): outside, it can't end what sudo
   runs. A part the plan rests on fails the look when it gives no answer,
   since "no answer" read as "no service" had Set Up offer to install one
   that ran. The look's last line is `PROBE_END=1`; without it, and for
@@ -57508,6 +57507,68 @@ in it is a fixture, a demo or a painted stand-in):
   (`a_probe_asks_little_and_each_asking_has_a_limit_within_its_wait`,
   `a_part_that_gives_no_answer_ends_the_look_only_where_the_plan_rests_on_it`,
   `old_helpers_are_removed_from_the_agents_account_alone_and_none_in_use`.)
+  **Where the look can't ask the daemon, it says "unseen".** Where who
+  signed in isn't root and their sudo asks for a password, the look
+  can't ask the agents' daemon anything, and says `DAEMON_HEALTHY=unseen`
+  (`HostProbe::daemon_unseen`). Set Up then doesn't install a service again
+  that systemd says is active, and plans no step for `~/tmp`, whose days a
+  person may have chosen. The step for `~/tmp` asks the daemon again
+  before it changes anything: days already chosen stay (0 too, which keeps
+  everything), and where the daemon doesn't answer the step fails. (Set Up
+  changed a saved 0 to 30 on a host whose daemon was stopped, and on one
+  signed in to as root where sudo does nothing for root: the look read no
+  days, and took that for "not chosen".)
+  Deprovision's look reads who lingers from `/var/lib/systemd/linger`, as
+  Set Up's does, and asks the system's manager again as root where
+  `is-active` ends with 1 (it couldn't ask; 3 and 4 are answers).
+  (`a_daemon_the_look_cant_ask_is_neither_broken_nor_without_its_days`,
+  `days_a_person_chose_for_tmp_are_never_changed_by_set_up`.)
+
+  **Every command of Set Up's and Deprovision's has a limit, on a host and
+  on this computer** (`Runner::exec`). A command here runs in a process
+  group of its own, and at the limit the group is ended, whatever held it:
+  a command that didn't end, one that didn't read its input, or something
+  it left holding its output. What sudo runs as root goes on, as it does on
+  a host whose connection was dropped, and so does what `timeout` runs, till
+  its own limit: `timeout` makes a group of its own. A command here whose
+  sudo asks for a password has 60 s more (`SUDO_ASKS_FIRST`), since sudo may
+  wait for a fingerprint first. Each step's limit (`step_limit`,
+  `deprovision_limit`) is longer than the waits written in its script, so
+  that the script ends first and says why
+  (`every_steps_limit_is_longer_than_the_waits_in_its_script`):
+
+  | Step | Limit | For |
+  |---|---|---|
+  | the agents' account, lingering | 150 s | logind waited for (`LOGIND_WAIT_SECS`, 90 s), then `loginctl`'s own 25 s |
+  | the daemon's binary uploaded, Olo's helper | 150 s | root's copy of the upload, 120 s |
+  | the daemon's service, its switch to a new build, its check | 180 s (`DAEMON_STEP_HANG_GUARD`) | the daemon waited for |
+  | the limits on open files | 180 s | a sign-in tried before the file is written and again after, 30 s each. A step ended at 30 s left the file in place, untried |
+  | Token Manager | 450 s | root's copy, 120 s; the new program asked twice whether it takes the account's files, 10 s each; the running one asked, 30 s; its hand-over, 130 s; the new one waited for, 75 s; then systemd |
+  | Deprovision: a service stopped | 120 s | systemd's 90 s for a service to stop |
+  | Deprovision: the state folder, or the account with its home, removed | 900 s | as long as the files take |
+
+  Token Manager has 75 s to answer once started (`START_WITHIN` in
+  `apps/pool/src/remote.rs`), by the host's `/proc/uptime`, and each asking
+  ends with them. Before that, one that doesn't say in 30 s whether it runs
+  (`RUNS_WITHIN`) is taken for running: the step ends with exit 7, the link
+  names the program it did, and nothing is restarted. Only a person can
+  restart a Token Manager that is stuck for good. `service_script` ends the shell it runs in and sets
+  variables there, so Set Up's step runs it in a subshell, once its own
+  clean-up trap is off. (The trap removes `$t`, which the script had made
+  the host's uptime: a file named `1000` in the home went.) Once the new one
+  runs, `remove_old_builds` removes the builds from before, by a build's own
+  name and right in the pool's folder: whatever else is there stays.
+  `host::ask_here` takes 120 s at most for the connection, the asking and
+  the answer together, but for an asking larger than the socket's buffer
+  that is read a little at a time. Linux makes a `connect` to a Unix socket
+  whose queue is full wait for good, unless the socket was given a time for
+  writing (`SO_SNDTIMEO`) first.
+  (`a_command_here_that_never_ends_is_given_up_with_what_it_started`,
+  `a_pool_is_waited_for_a_minute_and_no_longer_whether_it_answers`,
+  `a_running_pool_is_never_stopped_or_restarted_when_upgrade_handover_fails`,
+  `token_managers_step_removes_its_own_old_builds_and_nothing_else`,
+  `a_service_that_is_stuck_is_given_up_at_the_connection_and_the_asking`.)
+
   **A terminal's SSH keys are its typist's** (Ben, 2026-12-06: "when
   ssh needs a key, ask the Olo Passwords or 1Password of the Armada
   person using that terminal"). Every terminal is the one account's,
@@ -58300,8 +58361,10 @@ in it is a fixture, a demo or a painted stand-in):
   files are there and how old the oldest is (one `find` of 2 s at most;
   where it was cut, or couldn't read a folder, "over N" and no oldest),
   on a new host (the agents' account not made yet: nothing of a person's
-  there) and on an update, where nobody has chosen yet; where the probe can't enter the account's home without
-  sudo, no step, and the Confirm page says so). The
+  there) and on an update, where nobody has chosen yet; where the probe
+  can't enter the account's home without sudo, no step, and the Confirm
+  page says so, unless a daemon runs there that can't be asked either:
+  its days may be chosen). The
   walk never follows a link (a link itself goes), never enters a mount
   (as prune doesn't), leaves sockets, pipes and devices, a running
   agent's folder, and a folder a program holds a `flock` on with all in

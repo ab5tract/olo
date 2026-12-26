@@ -18,7 +18,6 @@
 //! Never modifies Olo Rex (`rex.service`, `rex-login-server.service`,
 //! `olo-pool.service`, `olo-rex-link`, `~/.local/state/olo`, `~/.local/bin/olo`).
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -242,10 +241,12 @@ pub struct HostProbe {
     /// The files of its `~/.ssh` past the first [`SSH_FILES_MOST`], which the probe didn't
     /// look in: counted, as its keys are, and said with them.
     pub account_ssh_unlooked: usize,
-    /// The account's `~/tmp`, as found (none where its home can't be read).
+    /// The account's `~/tmp`, as found (none where its days are chosen, or may be: a daemon
+    /// runs there that who signed in can't ask, [`Self::daemon_unseen`]).
     pub account_temp: Option<AccountTempProbe>,
     /// The days the running daemon removes what is unused in the rest of `~/tmp` after, as a
-    /// person chose them (none: nobody has, or a daemon from before, which cleans nothing).
+    /// person chose them (none: nobody has, a daemon from before, which cleans nothing, or one
+    /// that didn't say: the step asks again before it chooses any).
     pub temp_clean_days: Option<u32>,
     /// What an Agent Screen draws with is on the host: Mesa's EGL and its software renderer,
     /// and the system libraries Olo's session is linked against (a server has none of them).
@@ -278,6 +279,10 @@ pub struct HostProbe {
     /// a program the host can't run).
     pub service_start_limited: bool,
     pub daemon_healthy: bool,
+    /// Who signed in can't ask the agents' account's daemon anything (their sudo asks for a
+    /// password): whether it answers, and what it says, isn't known. No reason to install its
+    /// service again.
+    pub daemon_unseen: bool,
     pub rex_detected: bool,
     pub installed_clis: Vec<String>,
     pub program_account: String,
@@ -2088,7 +2093,7 @@ fi"#
 fn service_step_needed(probe: &HostProbe) -> bool {
     !probe.service_active
         || !probe.service_enabled
-        || !probe.daemon_healthy
+        || !(probe.daemon_healthy || probe.daemon_unseen)
         || !probe.service_unbounded
         || !probe.service_start_limited
         || probe.limits.unit.is_some_and(|(soft, hard)| soft != probe.limits.files() || hard < probe.limits.daemon_most())
@@ -2316,7 +2321,7 @@ impl Runner {
 
     fn exec(&self, cmd: &str, stdin_bytes: Option<&[u8]>, timeout: Duration, mut on_line: impl FnMut(&str)) -> Result<ExecOutput, String> {
         match self {
-            Runner::Local { system, path } => exec_local(&crate::transport::one_argument("This step", system_first(system, cmd))?, path.as_deref(), stdin_bytes, on_line),
+            Runner::Local { system, path } => exec_local(&crate::transport::one_argument("This step", system_first(system, cmd))?, path.as_deref(), stdin_bytes, timeout, on_line),
             Runner::Remote { rt, ssh } => rt.block_on(ssh_exec_to_end(ssh, "This step", cmd, LinePath::SystemFirst, stdin_bytes, timeout, &mut on_line)),
             #[cfg(test)]
             Runner::Recorded { given, answer } => {
@@ -2324,6 +2329,12 @@ impl Runner {
                 Ok(ExecOutput { exit_code: 0, stdout: answer(cmd), stderr: String::new() })
             }
         }
+    }
+
+    /// `timeout` for a command whose sudo asks for a password: longer on this computer, by
+    /// [`SUDO_ASKS_FIRST`].
+    fn with_sudo_asking(&self, timeout: Duration) -> Duration {
+        if matches!(self, Runner::Local { .. }) { timeout + SUDO_ASKS_FIRST } else { timeout }
     }
 
     fn verify_sudo_password(&self, probe: &HostProbe, sudo_password: Option<&str>) -> Result<(), SetupFailure> {
@@ -2342,7 +2353,7 @@ impl Runner {
             });
         };
         let stdin = Zeroizing::new(format!("{pw}\n"));
-        let out = self.exec("sudo -k -S -p '' -v", Some(stdin.as_bytes()), Duration::from_secs(15), |_| {}).map_err(|e| SetupFailure {
+        let out = self.exec("sudo -k -S -p '' -v", Some(stdin.as_bytes()), self.with_sudo_asking(Duration::from_secs(15)), |_| {}).map_err(|e| SetupFailure {
             title: olo_kit::words::tr("Couldn’t Verify Sudo Password").into(),
             detail: olo_kit::words::tr("Failed to run sudo validation on the host. Nothing was changed.").into(),
             output: olo_kit::words::of_said(&e),
@@ -2380,7 +2391,7 @@ impl Runner {
             Err(olo_kit::words::tr("This step\u{2019}s input would be sudo\u{2019}s, which asks for a password here.").into())
         } else if let Some(pw) = sudo_password {
             let stdin = Zeroizing::new(format!("{pw}\n"));
-            let out = self.exec(&format!("sudo -S -p '' {wrapped}"), Some(stdin.as_bytes()), timeout, on_line)?;
+            let out = self.exec(&format!("sudo -S -p '' {wrapped}"), Some(stdin.as_bytes()), self.with_sudo_asking(timeout), on_line)?;
             if out.exit_code != 0 && (out.stderr.contains("Sorry, try again") || out.stderr.contains("incorrect password") || out.stderr.contains("authentication failure")) {
                 return Err(olo_kit::words::tr("sudo rejected the password. Check your sudo password and try again.").into());
             }
@@ -2391,57 +2402,92 @@ impl Runner {
     }
 }
 
-/// `cmd` by `/bin/sh` here, its PATH to start with `path` where given (a test's).
-fn exec_local(cmd: &str, path: Option<&str>, stdin_bytes: Option<&[u8]>, mut on_line: impl FnMut(&str)) -> Result<ExecOutput, String> {
-    let mut sh = Command::new("/bin/sh");
-    if let Some(path) = path {
-        sh.env("PATH", path);
-    }
-    let mut child = sh
-        .arg("-c")
-        .arg(cmd)
-        .stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn /bin/sh: {e}"))?;
+/// What sudo may take on this computer before it reads the password it is given: it may wait
+/// for a fingerprint first (30 s, `pam_fprintd`'s own default; it asks nobody signed in over
+/// SSH).
+const SUDO_ASKS_FIRST: Duration = Duration::from_secs(60);
 
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(bytes).map_err(|e| format!("write stdin: {e}"))?;
-    }
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(err) = stderr_pipe {
-            let _ = std::io::Read::read_to_string(&mut BufReader::new(err), &mut buf);
+/// `cmd` by `/bin/sh` here, its PATH to start with `path` where given (a test's). It is given
+/// up at `timeout`, as a host's is, whatever holds it: input it doesn't read, output something
+/// it started keeps open, a command that doesn't end. What it started is then ended, but for
+/// what sudo runs as root, which this account can't end.
+fn exec_local(cmd: &str, path: Option<&str>, stdin_bytes: Option<&[u8]>, timeout: Duration, on_line: impl FnMut(&str)) -> Result<ExecOutput, String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("spawn /bin/sh: {e}"))?;
+    rt.block_on(async {
+        let mut sh = tokio::process::Command::new("/bin/sh");
+        if let Some(path) = path {
+            sh.env("PATH", path);
         }
-        buf
-    });
-
-    let mut stdout = String::new();
-    if let Some(out) = stdout_pipe {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            let t = line.trim();
-            if !t.is_empty() {
-                on_line(t);
+        let mut child = sh
+            .arg("-c")
+            .arg(cmd)
+            .stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // (A group of its own, to be ended whole.)
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("spawn /bin/sh: {e}"))?;
+        match tokio::time::timeout(timeout, ran_local(&mut child, stdin_bytes, on_line)).await {
+            Ok(ran) => ran,
+            Err(_) => {
+                if let Some(group) = child.id().and_then(|id| i32::try_from(id).ok()) {
+                    // SAFETY: a signal to the group of a child not waited for yet, so its number
+                    // is still its own.
+                    unsafe { libc::kill(-group, libc::SIGKILL) };
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                Err(olo_kit::en!("the command didn’t end in {} s", timeout.as_secs()))
             }
-            stdout.push_str(&line);
-            stdout.push('\n');
         }
-    }
+    })
+}
 
-    let status = child.wait().map_err(|e| format!("wait /bin/sh: {e}"))?;
-    let stderr = stderr_handle.join().unwrap_or_default();
-    for line in stderr.lines() {
-        let t = line.trim();
-        if !t.is_empty() {
-            on_line(t);
+/// `child` given `stdin_bytes` and read to its end, each line it writes to either output
+/// handed to `on_line` as it comes.
+async fn ran_local(child: &mut tokio::process::Child, stdin_bytes: Option<&[u8]>, mut on_line: impl FnMut(&str)) -> Result<ExecOutput, String> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let give = async move {
+        match (stdin_bytes, stdin) {
+            // (A command that reads none of it, or not all, has closed its end: no failure here.)
+            (Some(bytes), Some(mut stdin)) => match stdin.write_all(bytes).await {
+                Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("write stdin: {e}")),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
         }
-    }
+    };
+    let read = async {
+        let (Some(out), Some(err)) = (out, err) else { return Default::default() };
+        let (mut out, mut err) = (BufReader::new(out).split(b'\n'), BufReader::new(err).split(b'\n'));
+        let (mut stdout, mut stderr) = (String::new(), String::new());
+        let mut take = |line: &[u8], all: &mut String| {
+            let line = String::from_utf8_lossy(line);
+            if !line.trim().is_empty() {
+                on_line(line.trim());
+            }
+            all.push_str(line.strip_suffix('\r').unwrap_or(&line));
+            all.push('\n');
+        };
+        let (mut out_open, mut err_open) = (true, true);
+        while out_open || err_open {
+            tokio::select! {
+                line = out.next_segment(), if out_open => match line {
+                    Ok(Some(line)) => take(&line, &mut stdout),
+                    _ => out_open = false,
+                },
+                line = err.next_segment(), if err_open => match line {
+                    Ok(Some(line)) => take(&line, &mut stderr),
+                    _ => err_open = false,
+                },
+            }
+        }
+        (stdout, stderr)
+    };
+    let (given, (stdout, stderr)) = tokio::join!(give, read);
+    given?;
+    let status = child.wait().await.map_err(|e| format!("wait /bin/sh: {e}"))?;
     Ok(ExecOutput { exit_code: status.code().unwrap_or(1) as u32, stdout, stderr })
 }
 
@@ -2716,10 +2762,16 @@ echo "BRUSH=$([ -x "{BRUSH}" ] && echo 1 || echo 0)"
 echo "DEDICATED_SHELL=$(getent passwd {DEFAULT_HOST_USER} 2>/dev/null | cut -d: -f7)"
 echo "OA_INSTALLED=$([ -x "{INSTALL_CLI_PATH}" ] && echo 1 || echo 0)"
 echo "DEDICATED_EXISTS=$(id -u {DEFAULT_HOST_USER} >/dev/null 2>&1 && echo 1 || echo 0)"
+# (As root where who signed in can't ask: a host with no system bus, a minimal install,
+# answers systemctl to root alone, and its service was "not there" on every look. A program
+# sudo runs as another account isn't who signed in's to end, so each limit is inside sudo.)
+sysd() {{ timeout {SYSTEMD_LIMIT} systemctl "$@" 2>/dev/null; r=$?; if [ "$r" = 0 ] || [ "$r" = 124 ]; then return "$r"; fi; sudo -n timeout {SYSTEMD_LIMIT} systemctl "$@" 2>/dev/null; }}
+# (Where nobody here can ask, there is a logind: the files below say who lingers, and the step
+# that turns lingering on asks again, as root. "None" would say everyone does.)
 logind=0
 if [ -d '{booted}' ] && command -v loginctl >/dev/null 2>&1; then
-  LOADED=$(timeout {SYSTEMD_LIMIT} systemctl show -p LoadState --value systemd-logind.service 2>/dev/null); unanswered "$?" systemctl
-  if [ "$LOADED" = loaded ]; then logind=1; fi
+  LOADED=$(sysd show -p LoadState --value systemd-logind.service); r=$?; unanswered "$r" systemctl
+  if [ "$r" != 0 ] || [ "$LOADED" = loaded ]; then logind=1; fi
 fi
 if [ "$logind" = 1 ]; then
   echo "DEDICATED_LINGER=$([ -e {LINGER_DIR}/{DEFAULT_HOST_USER} ] && echo 1 || echo 0)"
@@ -2748,18 +2800,17 @@ unit_nofile() {{ awk -v n="$1" 'BEGIN {{ RS = ""; FS = "\n" }} NR == n {{ for (i
 # (Active as `systemctl is-active` counts it, enabled as is-enabled does.)
 up() {{ case "$1" in active|reloading|refreshing) echo 1 ;; *) echo 0 ;; esac; }}
 on() {{ case "$1" in enabled|enabled-runtime|static|alias|indirect|generated) echo 1 ;; *) echo 0 ;; esac; }}
-# (As root where who signed in can't ask: a host with no system bus, a minimal install,
-# answers systemctl to root alone, and its service was "not there" on every look. A program
-# sudo runs as another account isn't who signed in's to end, so each limit is inside sudo.)
-sysd() {{ timeout {SYSTEMD_LIMIT} systemctl "$@" 2>/dev/null; r=$?; if [ "$r" = 0 ] || [ "$r" = 124 ]; then return "$r"; fi; sudo -n timeout {SYSTEMD_LIMIT} systemctl "$@" 2>/dev/null; }}
 usrd() {{ XDG_RUNTIME_DIR="${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}" timeout {SYSTEMD_LIMIT} systemctl --user "$@" 2>/dev/null; }}
+# (A command as the agents' account: by runuser where who signed in is root, whose host may
+# have no sudo at all, else where sudo asks nothing.)
+as_dedicated() {{ if [ "$(id -u)" = 0 ]; then runuser -u {DEFAULT_HOST_USER} -- "$@"; else sudo -n -u {DEFAULT_HOST_USER} -H "$@"; fi 2>/dev/null; }}
 MUID=$(id -u "$CU" 2>/dev/null || true)
 if [ "{mode_tag}" = "dedicated" ]; then
   SYS_UNITS=$(sysd show olo-armadad.service rex-login-server.service ${{MUID:+"user@$MUID.service"}} {UNIT_PROPS}); unanswered "$?" systemctl
   MGR_NOFILE=$(sysd show -p DefaultLimitNOFILE --value); unanswered "$?" systemctl
   USR_UNITS=$(usrd show rex.service olo-pool.service -p ActiveState)
   OUR_UNIT=$SYS_UNITS; REX=2; UMGR=3; REX_1=1; REX_2=2
-  STATUS=$(sudo -n -u {DEFAULT_HOST_USER} -H timeout {STATUS_LIMIT} "{INSTALL_CLI_PATH}" status --json 2>/dev/null)
+  STATUS=$(as_dedicated timeout {STATUS_LIMIT} "{INSTALL_CLI_PATH}" status --json)
 else
   USR_UNITS=$(usrd show olo-armadad.service rex.service olo-pool.service {UNIT_PROPS}); unanswered "$?" systemctl
   MGR_NOFILE=$(usrd show -p DefaultLimitNOFILE --value); unanswered "$?" systemctl
@@ -2768,7 +2819,8 @@ else
   STATUS=$(XDG_RUNTIME_DIR="${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}" timeout {STATUS_LIMIT} "{INSTALL_CLI_PATH}" status --json 2>/dev/null)
 fi
 r=$?; unanswered "$r" "oa status"
-if [ "$r" = 0 ]; then HEALTH=1; else HEALTH=0; fi
+# ("unseen": nobody here can run anything as that account, so nothing was asked.)
+if [ "$r" = 0 ]; then HEALTH=1; elif [ "{mode_tag}" = "dedicated" ] && ! as_dedicated true; then HEALTH=unseen; else HEALTH=0; fi
 # (The days a person chose for ~/tmp, as the running daemon says them: none from a daemon
 # from before, or where nobody has chosen.)
 TEMP_DAYS=$(printf '%s' "$STATUS" | grep -o '"temp_clean_days": *[0-9]*' | head -n 1 | tr -dc 0-9)
@@ -2942,7 +2994,7 @@ echo "CLIS=$CLIS"
 # not named shows its box, and Set Up's step for it asks again.)
 if [ "$HEALTH" = 1 ]; then
   if [ "{mode_tag}" = "dedicated" ]; then
-    programs=$(sudo -n -u {DEFAULT_HOST_USER} -H timeout {PROGRAMS_LIMIT} "{INSTALL_CLI_PATH}" provider inspect-programs 2>/dev/null)
+    programs=$(as_dedicated timeout {PROGRAMS_LIMIT} "{INSTALL_CLI_PATH}" provider inspect-programs)
   else
     programs=$(timeout {PROGRAMS_LIMIT} "{INSTALL_CLI_PATH}" provider inspect-programs 2>/dev/null)
   fi
@@ -3139,6 +3191,7 @@ pub fn parse_probe_output(stdout: &str, is_local: bool, authenticated_pubkey: Op
     let installed_clis = get("CLIS").split_whitespace().map(str::to_owned).collect();
     let some = |k: &str| Some(get(k)).filter(|v| !v.is_empty());
     let temp_clean_days = some("TEMP_CLEAN_DAYS").and_then(|d| d.parse().ok());
+    let daemon_unseen = get("DAEMON_HEALTHY") == "unseen";
     let local_binary_path = find_local_armadad_binary(&arch);
     // (A record there and unread is none to Set Up: [`RecordsUnread`].)
     let (existing_receipt, _) = records_found(&get);
@@ -3167,8 +3220,9 @@ pub fn parse_probe_output(stdout: &str, is_local: bool, authenticated_pubkey: Op
         account_secrets,
         account_keys_unnamed,
         account_ssh_unlooked: account.get("SSH_UNLOOKED").parse().unwrap_or(0),
-        // (Said only where the days are still to choose: the probe doesn't look otherwise.)
-        account_temp: if temp_clean_days.is_some() {
+        // (Said only where the days are still to choose: the probe doesn't look otherwise. A
+        // daemon that runs and can't be asked may have them.)
+        account_temp: if temp_clean_days.is_some() || (daemon_unseen && flag("SVC_ACTIVE")) {
             None
         } else {
             AccountTempProbe::parse(account.get("ACCOUNT_TEMP"), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
@@ -3190,6 +3244,7 @@ pub fn parse_probe_output(stdout: &str, is_local: bool, authenticated_pubkey: Op
         service_unbounded: flag("SVC_UNBOUNDED"),
         service_start_limited: flag("SVC_START_LIMITED"),
         daemon_healthy: flag("DAEMON_HEALTHY"),
+        daemon_unseen,
         rex_detected: flag("REX"),
         installed_clis,
         program_account: get("PROGRAM_ACCOUNT").to_owned(),
@@ -3243,7 +3298,7 @@ pub fn parse_probe_output(stdout: &str, is_local: bool, authenticated_pubkey: Op
 /// "Couldn’t Inspect" and the connection's "remote command timed out". The parts that ask
 /// another program have limits of their own ([`SYSTEMD_LIMIT`] and those after it), which add
 /// up to less. The rest of the probe (the shell's own work, files read) has none, so a host
-/// slow enough can still take longer. A probe of this computer has the parts' limits alone.
+/// slow enough can still take longer.
 const PROBE_WAIT: Duration = Duration::from_secs(90);
 
 /// A probe's whole word: `script` run, and why it can't be planned from where it was cut off
@@ -4272,8 +4327,19 @@ exit 1"#,
             }
         }
         StepAction::CleanTempByAge { target_user, as_dedicated, days } => {
-            let oa = format!("'{INSTALL_CLI_PATH}' temp clean --days {days}");
-            if *as_dedicated { format!("runuser -u '{}' -- {oa}", sh_escape(target_user)) } else { oa }
+            let temp = if *as_dedicated { format!("runuser -u '{}' -- '{INSTALL_CLI_PATH}' temp", sh_escape(target_user)) } else { format!("'{INSTALL_CLI_PATH}' temp") };
+            let clean = format!("{temp} clean --days {days}");
+            if preview {
+                clean
+            } else {
+                // (Asked again, now that the daemon answers: the look may have found it stopped,
+                // and a person may have chosen since. Days chosen, 0 too, stay as they are, and
+                // the daemon says them.)
+                format!(
+                    "if ! said=$({status}); then\n  printf '%s\\n' \"$said\"\n  exit 1\nfi\ncase \"$said\" in\n  *'\"temp_clean_days\":'*) {temp} ;;\n  *) {clean} ;;\nesac",
+                    status = daemon_status_cmd(target_user, *as_dedicated)
+                )
+            }
         }
         StepAction::UpdateHelper { target_user, as_dedicated, arch } => {
             let helper_name = format!("olo-rex-link-{}-{}", sh_escape(olo_rex_link_carried::ID), sh_escape(arch));
@@ -4342,6 +4408,9 @@ if [ -d \"/run/user/$uid\" ]; then export XDG_RUNTIME_DIR=\"/run/user/$uid\"; fi
             };
             let check = olo_pool_ui::remote::check_account_program(r#""$t""#, olo_token_pool::replacement::ACCOUNT_HOST);
             let handover = olo_pool_ui::remote::service_script(&prog);
+            let remove_old = olo_pool_ui::remote::remove_old_builds(&prog);
+            // (The script in a shell of its own: it ends the one it runs in, and what is after it
+            // still runs. Not `( … ) || exit`: a shell ignores `set -e` in what `||` follows.)
             let account_body = format!(
                 "{check_links}\n\
 {clean_env}\
@@ -4354,8 +4423,9 @@ chmod 0755 \"$t\"\n\
 if ! \"$t\" --version >/dev/null 2>&1; then echo 'Token Manager binary does not run on this host' >&2; exit 4; fi\n\
 {check}\n\
 mv -f \"$t\" \".local/share/olo/pool/{prog_q}\"\n\
-{handover}\n\
-find .local/share/olo/pool -type f -name 'olo-pool-host-*' ! -name '{prog_q}' -mmin +10 -exec rm -f {{}} + 2>/dev/null || true"
+trap - EXIT\n\
+(\n{handover}\n)\n\
+{remove_old}"
             );
             if *as_dedicated {
                 let mut cmds = Vec::new();
@@ -4562,24 +4632,7 @@ fn run_step(runner: &Runner, probe: &HostProbe, action: &StepAction, sudo_pw: Op
     }
 
     let needs_root = step_runs_as_root(action);
-    let timeout = match action {
-        // (Mesa and its renderer: some 150 MB, over whatever link the host has.)
-        StepAction::InstallScreenLibraries { .. } => Duration::from_secs(900),
-        // (Olo's release archive without wallpapers: some 600 MB to download and unpack.)
-        StepAction::UpdateAgentScreens { .. } => Duration::from_secs(900),
-        // (podman and what it needs: some 100 MB on a host with none.)
-        StepAction::LetRunContainers { .. } => Duration::from_secs(600),
-        StepAction::InstallBinaryFromRelease { .. } | StepAction::InstallShell { .. } => Duration::from_secs(180),
-        // (Token Manager's hand-over: up to 30 s for a claim under way, 65 s to save its
-        // accounts, and the new one asked for some 60 s, more where an asking is slow.)
-        StepAction::UpdateTokenPool { .. } => Duration::from_secs(180),
-        StepAction::UpdateHelper { .. } => Duration::from_secs(60),
-        StepAction::InstallDedicatedService { .. } | StepAction::InstallLoginUserService { .. } | StepAction::VerifyDaemon { .. } => DAEMON_STEP_HANG_GUARD,
-        // (The daemon cleans for up to a minute before it answers.)
-        StepAction::AgentProgram { .. } => Duration::from_secs(460),
-        StepAction::CleanTempByAge { .. } => Duration::from_secs(90),
-        _ => Duration::from_secs(30),
-    };
+    let timeout = step_limit(action);
     // (The key's line, where it goes on the step's input: StepAction::CreateDedicatedUser.)
     let input = match action {
         StepAction::CreateDedicatedUser { key: Some(key), key_on_input: true, .. } => Some(format!("{}\n", key.line())),
@@ -4601,6 +4654,38 @@ fn step_ended(action: &StepAction, out: ExecOutput) -> Result<Ended, (String, St
         return Ok(Ended::Deferred);
     }
     check_ok(out).map(|()| Ended::Done)
+}
+
+/// How long a step of Set Up's may take, on a host and on this computer: more than its script's
+/// own waits, which are to end first and say why
+/// (`tests::every_steps_limit_is_longer_than_the_waits_in_its_script`).
+fn step_limit(action: &StepAction) -> Duration {
+    match action {
+        // (Mesa and its renderer: some 150 MB, over whatever link the host has.)
+        StepAction::InstallScreenLibraries { .. } => Duration::from_secs(900),
+        // (Olo's release archive without wallpapers: some 600 MB to download and unpack.)
+        StepAction::UpdateAgentScreens { .. } => Duration::from_secs(900),
+        // (podman and what it needs: some 100 MB on a host with none.)
+        StepAction::LetRunContainers { .. } => Duration::from_secs(600),
+        StepAction::InstallBinaryFromRelease { .. } | StepAction::InstallShell { .. } => Duration::from_secs(180),
+        // (Root's copy of what was uploaded has two minutes of its own.)
+        StepAction::InstallBinaryFromLocal { .. } | StepAction::UpdateHelper { .. } => Duration::from_secs(150),
+        // (logind waited for, and a last try's own 25 s.)
+        StepAction::CreateDedicatedUser { .. } | StepAction::EnableUserLinger { .. } => Duration::from_secs(LOGIND_WAIT_SECS as u64 + 60),
+        // (Its script's waits: root's copy 120 s, the new program asked twice whether it takes
+        // the account's files 10 s each, the running one asked 30 s, its hand-over 130 s, the
+        // new one's start 75 s; and systemd's.)
+        StepAction::UpdateTokenPool { .. } => Duration::from_secs(450),
+        // (A sign-in tried before the file is written and again after, 30 s each: the step
+        // ended between them would leave the file in place, untried.)
+        StepAction::RaiseLimits { .. } => Duration::from_secs(180),
+        // (The new daemon asked for up to 60 times, each as long as a busy host takes.)
+        StepAction::InstallDedicatedService { .. } | StepAction::InstallLoginUserService { .. } | StepAction::ReloadDaemon { .. } | StepAction::VerifyDaemon { .. } => DAEMON_STEP_HANG_GUARD,
+        // (The daemon cleans for up to a minute before it answers.)
+        StepAction::AgentProgram { .. } => Duration::from_secs(460),
+        StepAction::CleanTempByAge { .. } => Duration::from_secs(90),
+        _ => Duration::from_secs(30),
+    }
 }
 
 /// Whether root runs `action`'s script (by sudo, or as who signed in where that is root).
@@ -4852,6 +4937,7 @@ impl DeprovisionProbe {
             service_unbounded: false,
             service_start_limited: false,
             daemon_healthy: false,
+            daemon_unseen: false,
             rex_detected: self.rex_detected,
             program_account: String::new(),
             verified_programs: Vec::new(),
@@ -5266,7 +5352,14 @@ fn deprovision_probe_script() -> String {
     format!(
         r#"
 {UNANSWERED_SH}
-active() {{ timeout {SYSTEMD_LIMIT} systemctl "$@" >/dev/null 2>&1; r=$?; unanswered "$r" systemctl; if [ "$r" = 0 ]; then A=1; else A=0; fi; }}
+# (The system's asked again as root where who signed in can't ask, as Set Up's look does.
+# is-active ends with 3 or 4 for a service that isn't active or isn't there, 1 where it
+# couldn't ask.)
+active() {{
+  timeout {SYSTEMD_LIMIT} systemctl "$@" >/dev/null 2>&1; r=$?
+  if [ "$1:$r" = is-active:1 ]; then sudo -n timeout {SYSTEMD_LIMIT} systemctl "$@" >/dev/null 2>&1; r=$?; fi
+  unanswered "$r" systemctl; if [ "$r" = 0 ]; then A=1; else A=0; fi
+}}
 echo "OS=$(uname -s 2>/dev/null || true)"
 echo "ARCH=$(uname -m 2>/dev/null || true)"
 if [ -r /etc/os-release ]; then
@@ -5302,8 +5395,9 @@ done
 echo "DED_USER=$(id -u {DEFAULT_HOST_USER} >/dev/null 2>&1 && echo 1 || echo 0)"
 {sudoers}
 echo "SYS_RECEIPT_DIR=$([ -d /etc/olo-agent-armada ] && echo 1 || echo 0)"
-LINGER=$(timeout {SYSTEMD_LIMIT} loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null); unanswered "$?" loginctl
-echo "LINGER=$([ "$LINGER" = "yes" ] && echo 1 || echo 0)"
+# (Its file, which every account may see, as Set Up's look reads it: logind answers root alone
+# on some hosts, and a lingering Set Up turned on was then left on and its record removed.)
+echo "LINGER=$([ -e "{LINGER_DIR}/$(id -un)" ] && echo 1 || echo 0)"
 active --user is-active rex.service olo-pool.service; REX_U=$A
 active is-active rex-login-server.service; REX_S=$A
 echo "REX=$([ "$REX_U" = "1" ] || [ "$REX_S" = "1" ] && echo 1 || echo 0)"
@@ -5697,10 +5791,22 @@ fn deprovision_runs_as_root(action: &DeprovisionAction) -> bool {
     }
 }
 
+/// [`step_limit`], for a step of Deprovision's.
+fn deprovision_limit(action: &DeprovisionAction) -> Duration {
+    match action {
+        // (systemd gives a service 90 s to stop, unless its unit says otherwise.)
+        DeprovisionAction::RemoveSystemService | DeprovisionAction::RemoveUserService { .. } | DeprovisionAction::DisablePodmanSocket { .. } => Duration::from_secs(120),
+        // (As long as the files take: a home may hold many gigabytes of builds.)
+        DeprovisionAction::RemoveUserStateDir { .. } | DeprovisionAction::RemoveDedicatedUser { .. } => Duration::from_secs(900),
+        _ => Duration::from_secs(30),
+    }
+}
+
 fn run_deprovision_step(runner: &Runner, probe: &HostProbe, action: &DeprovisionAction, sudo_pw: Option<&str>, mut emit: impl FnMut(&str)) -> Result<(), (String, String)> {
     let script = render_deprovision_script(action, false);
     let needs_root = deprovision_runs_as_root(action);
-    let out = if needs_root { runner.exec_as_root(probe, &script, sudo_pw, None, Duration::from_secs(30), &mut emit) } else { runner.exec(&script, None, Duration::from_secs(30), &mut emit) }
+    let timeout = deprovision_limit(action);
+    let out = if needs_root { runner.exec_as_root(probe, &script, sudo_pw, None, timeout, &mut emit) } else { runner.exec(&script, None, timeout, &mut emit) }
         .map_err(|e| (olo_kit::words::tr("Command execution failed.").into(), olo_kit::words::of_said(&e)))?;
     check_ok(out)
 }
@@ -5851,6 +5957,8 @@ mod test_container;
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use super::*;
 
     const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -5921,6 +6029,7 @@ mod tests {
             service_unbounded: false,
             service_start_limited: false,
             daemon_healthy: false,
+            daemon_unseen: false,
             rex_detected: true,
             program_account: String::new(),
             verified_programs: Vec::new(),
@@ -6281,7 +6390,8 @@ mod tests {
 
     /// A host of the test's own, for a whole probe or a step's account part: the commands they
     /// ask are stand-ins that write down each asking, its files are under one folder, and who
-    /// signed in is sam, whose sudo asks nothing. Nothing of this computer's is asked.
+    /// signed in is sam, whose sudo asks nothing (`no-sudo`: it does nothing without a password;
+    /// `who`: another who signed in). Nothing of this computer's is asked.
     struct FakeHost {
         dir: crate::test_dir::TestDir,
         bin: PathBuf,
@@ -6301,14 +6411,19 @@ mod tests {
                 std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
             }
             let at = host.dir.display().to_string();
-            host.program("bin/id", &format!("case \"$1:$2\" in -un:) echo \"${{AS:-sam}}\" ;; -u:{DEFAULT_HOST_USER}) echo 1001 ;; -u:*) echo 1000 ;; -Gn:*) echo sam ;; esac"));
-            host.program("bin/stat", "echo \"${AS:-sam}\"");
+            host.file("who", "sam");
+            host.program("bin/id", &format!("who=${{AS:-$(cat '{at}/who')}}\ncase \"$1:$2\" in -un:) echo \"$who\" ;; -u:{DEFAULT_HOST_USER}) echo 1001 ;; -u:) if [ \"$who\" = root ]; then echo 0; else echo 1000; fi ;; -u:*) echo 1000 ;; -Gn:*) echo sam ;; esac"));
+            host.program("bin/stat", &format!("echo \"${{AS:-$(cat '{at}/who')}}\""));
             host.program("bin/uname", "case \"$1\" in -m) echo x86_64 ;; *) echo Linux ;; esac");
             host.program("bin/getent", &format!("printf '%s:x:1000:1000::%s:/bin/sh\\n' \"$2\" \"{at}/home/$2\""));
             host.program("bin/ldconfig", "");
             // (Each takes a limit off or on for what it starts: a limit outside sudo can't end
             // what sudo runs, and here it isn't counted as one.)
-            host.program("bin/sudo", "while :; do case \"$1\" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nunset LIMITED; BY_SUDO=1; export BY_SUDO\nexec \"$@\"");
+            host.program(
+                "bin/sudo",
+                &(format!("if [ -e '{at}/no-sudo' ]; then exit 1; fi\n")
+                    + "while :; do case \"$1\" in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nunset LIMITED; BY_SUDO=1; export BY_SUDO\nexec \"$@\""),
+            );
             host.program("bin/runuser", "AS=$2; export AS; shift 3\nexec \"$@\"");
             host.program(
                 "bin/timeout",
@@ -6401,8 +6516,8 @@ done"#
             at
         }
 
-        /// `script` run here as sam, by the road Set Up's go, its absolute places in the folder.
-        fn run(&self, script: &str) -> Result<String, String> {
+        /// `script` as it is run here: by the road Set Up's go, its absolute places in the folder.
+        fn given(&self, script: &str) -> (Runner, String) {
             let at = self.dir.display();
             let mut script = script.to_owned();
             for place in ["/usr/local/", "/etc/", "/run/systemd/", "/var/lib/systemd/"] {
@@ -6411,7 +6526,19 @@ done"#
             let _ = std::fs::remove_file(self.dir.join("asked"));
             let path = self.bin.display().to_string();
             let runner = Runner::Local { system: path.clone(), path: Some(path) };
-            probed(&runner, &format!("HOME='{at}/home/sam'; export HOME; unset XDG_RUNTIME_DIR SSH_CONNECTION OLO_HOST_DESKTOP LIMITED BY_SUDO AS\n{script}"))
+            (runner, format!("HOME='{at}/home/sam'; export HOME; unset XDG_RUNTIME_DIR SSH_CONNECTION OLO_HOST_DESKTOP LIMITED BY_SUDO AS\n{script}"))
+        }
+
+        /// A look, run here as who signed in.
+        fn run(&self, script: &str) -> Result<String, String> {
+            let (runner, script) = self.given(script);
+            probed(&runner, &script)
+        }
+
+        /// A step's script, run here.
+        fn step(&self, action: &StepAction) -> ExecOutput {
+            let (runner, script) = self.given(&render_step_script(action, true, false));
+            runner.exec(&script, None, HANG_GUARD, |_| {}).unwrap()
         }
 
         fn probe(&self, mode: SetupMode) -> Result<HostProbe, String> {
@@ -6437,6 +6564,7 @@ done"#
     #[test]
     fn a_probe_asks_little_and_each_asking_has_a_limit_within_its_wait() {
         let host = FakeHost::new("probe-asks", 17);
+        host.file("var/lib/systemd/linger/sam", "");
         let limits = |asked: &[String]| asked.iter().map(|l| l.split(' ').nth(1).unwrap().parse::<u64>().unwrap()).sum::<u64>();
         for mode in [SetupMode::DedicatedUser, SetupMode::LoginUser] {
             let _ = std::fs::remove_file(host.dir.join("root-alone-asks"));
@@ -6454,17 +6582,120 @@ done"#
             std::fs::write(host.dir.join("root-alone-asks"), "").unwrap();
             let by_root = host.probe(mode).unwrap();
             assert!(by_root.limits.default.is_some() || mode == SetupMode::LoginUser, "{mode:?}: root wasn't asked");
+            assert_eq!([(found.linger_enabled, found.dedicated_linger), (by_root.linger_enabled, by_root.dedicated_linger)], [(true, false); 2], "{mode:?}: who lingers, and as root alone may ask");
             let asked = host.asked("limit ");
             assert!(limits(&asked) < PROBE_WAIT.as_secs(), "{mode:?}: {} s in all: {asked:#?}", limits(&asked));
             assert_eq!(host.asked("unlimited"), Vec::<String>::new(), "{mode:?}: asked with no limit that could end it");
         }
-        // (Deprovision's look, which waits as long.)
+        // (Deprovision's look, which waits as long. Where root alone may ask, it said the
+        // agents' daemon didn't run and nobody lingered.)
+        let found = host.run(&deprovision_probe_script()).unwrap();
+        assert!(found.contains("SYS_ACTIVE=1\n") && found.contains("LINGER=1\n"), "as root alone may ask: {found}");
+        assert!(limits(&host.asked("limit ")) < PROBE_WAIT.as_secs());
         let _ = std::fs::remove_file(host.dir.join("root-alone-asks"));
         let found = host.run(&deprovision_probe_script()).unwrap();
         assert!(found.contains("SYS_ACTIVE=1\n") && found.contains("USR_ACTIVE=1\n") && found.contains("LINGER=1\n") && found.contains("REX=1\n"), "{found}");
         let asked = host.asked("limit ");
         assert!(limits(&asked) < PROBE_WAIT.as_secs() && !asked.is_empty(), "{asked:#?}");
         assert_eq!(host.asked("unlimited"), Vec::<String>::new());
+        // (One that isn't running, or isn't there, is an answer: not asked again.)
+        host.file("units/system/olo-armadad.service", "ActiveState=inactive\n");
+        assert!(host.run(&deprovision_probe_script()).unwrap().contains("SYS_ACTIVE=0\n"));
+        assert_eq!(host.asked("limited systemctl is-active olo-armadad.service").len(), 1);
+    }
+
+    /// A host signed in to as root may have no sudo, and a person's sudo may ask for a password:
+    /// the look then couldn't ask the agents' daemon anything, and took that for a daemon that
+    /// was broken and whose days for `~/tmp` nobody had chosen. Set Up offered to install the
+    /// service that runs and to set the days to 30, over a person's own "keep everything" (0).
+    #[test]
+    fn a_daemon_the_look_cant_ask_is_neither_broken_nor_without_its_days() {
+        let host = FakeHost::new("probe-unseen", 1);
+        host.file("status", r#"{"release_tag": "v2026.12.20", "temp_clean_days": 0}"#);
+        host.file("no-sudo", "");
+        let planned = |probe: &HostProbe| {
+            let req = sample_req(SetupTarget::Remote { address: "sam@203.0.113.7".into(), auth: SshAuth::Auto }, SetupMode::DedicatedUser);
+            plan_setup(probe, &req).unwrap().iter().map(|s| s.id).filter(|id| ["systemd-system", "verify-daemon", "temp-clean"].contains(id)).collect::<Vec<_>>()
+        };
+        host.file("who", "root");
+        let as_root = host.probe(SetupMode::DedicatedUser).unwrap();
+        assert_eq!((as_root.daemon_healthy, as_root.daemon_unseen, as_root.temp_clean_days, as_root.verified_programs.len()), (true, false, Some(0), 2), "{as_root:#?}");
+        assert_eq!(planned(&as_root), ["verify-daemon"]);
+
+        host.file("who", "sam");
+        let unseen = host.probe(SetupMode::DedicatedUser).unwrap();
+        assert_eq!((unseen.daemon_healthy, unseen.daemon_unseen, unseen.temp_clean_days, &unseen.account_temp), (false, true, None, &None), "{unseen:#?}");
+        assert_eq!(planned(&unseen), ["verify-daemon"]);
+        // (Its service stopped is seen by anyone, and started.)
+        host.file("units/system/olo-armadad.service", "UnitFileState=enabled\nActiveState=inactive\n");
+        assert!(planned(&host.probe(SetupMode::DedicatedUser).unwrap()).starts_with(&["systemd-system", "verify-daemon"]));
+    }
+
+    /// The step that has files unused for 30 days removed from `~/tmp` is planned where the look
+    /// found no days chosen, which it also finds of a daemon that was stopped. It changes no days
+    /// a person chose (0: keep everything), nor any where the daemon doesn't say.
+    #[test]
+    fn days_a_person_chose_for_tmp_are_never_changed_by_set_up() {
+        let host = FakeHost::new("temp-days", 1);
+        let at = host.dir.display().to_string();
+        host.asked_program(
+            "usr/local/bin/oa",
+            "oa",
+            &format!(
+                "case \"$*\" in\n'status --json') if [ -e '{at}/down' ]; then echo '{{\"error\":\"no answer\"}}'; exit 1; fi; d=$(cat '{at}/days'); echo \"{{\\\"release_tag\\\": \\\"v2026.12.20\\\"${{d:+, \\\"temp_clean_days\\\": $d}}}}\" ;;\ntemp) echo kept ;;\n'temp clean --days '*) echo \"$4\" > '{at}/days' ;;\nesac"
+            ),
+        );
+        for as_dedicated in [true, false] {
+            let step = StepAction::CleanTempByAge { target_user: DEFAULT_HOST_USER.into(), as_dedicated, days: TEMP_DAYS };
+            let after = |chosen: &str| {
+                host.file("days", chosen);
+                let out = host.step(&step);
+                (out.exit_code, std::fs::read_to_string(host.dir.join("days")).unwrap().trim().to_owned())
+            };
+            assert_eq!([after("0"), after("7"), after("")], [(0, "0".into()), (0, "7".into()), (0, TEMP_DAYS.to_string())], "as the agents' account: {as_dedicated}");
+            host.file("down", "");
+            assert_eq!([after("0"), after("")], [(1, "0".into()), (1, String::new())], "as the agents' account: {as_dedicated}");
+            std::fs::remove_file(host.dir.join("down")).unwrap();
+        }
+    }
+
+    /// A command of Set Up's on this computer is given up at its limit, as one on a host is,
+    /// and what it started is ended: one that doesn't end, one that doesn't read what it is
+    /// given, and one that ended and left something holding its output. Each held Set Up for
+    /// good, its Cancel waiting for the step. A command given more than a pipe holds has it all.
+    #[test]
+    fn a_command_here_that_never_ends_is_given_up_with_what_it_started() {
+        let (much, limit) = (vec![b'x'; 1 << 20], |s: u64| format!("the command didn\u{2019}t end in {s} s"));
+        let held = [("echo $$; sleep 100; echo", None), ("echo $$; sleep 100; echo", Some(much.clone())), ("sleep 100 & echo $!", None)];
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (script, input) in held {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                // (Longer where a busy computer hadn't started it by then.)
+                let (mut started, mut ended) = (String::new(), None);
+                for secs in [1, 5, 25] {
+                    ended = Some((secs, Runner::local().exec(script, input.as_deref(), Duration::from_secs(secs), |line| started = line.to_owned())));
+                    if !started.is_empty() {
+                        break;
+                    }
+                }
+                let _ = tx.send((script, started, ended.unwrap()));
+            });
+        }
+        for _ in 0..3 {
+            let (script, started, (secs, ended)) = rx.recv_timeout(HANG_GUARD).expect("a command held Set Up past its limit");
+            assert_eq!(ended.map(|out| out.exit_code), Err(limit(secs)), "{script}");
+            let until = std::time::Instant::now() + HANG_GUARD;
+            // (Ended, and waited for or not.)
+            while std::fs::read_to_string(format!("/proc/{started}/stat")).is_ok_and(|stat| !stat.contains(") Z ")) {
+                assert!(std::time::Instant::now() < until, "{script}: what it started still runs");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let count = Runner::local().exec("wc -c", Some(&much), HANG_GUARD, |_| {}).unwrap();
+        assert_eq!((count.exit_code, count.stdout.trim()), (0, "1048576"));
+        let refused = Runner::local().exec("echo no >&2; exit 3", Some(&much), HANG_GUARD, |_| {}).unwrap();
+        assert_eq!((refused.exit_code, refused.stderr.as_str()), (3, "no\n"));
     }
 
     /// What isn't needed isn't asked: with the days for `~/tmp` chosen, nothing in it is counted
@@ -7406,6 +7637,7 @@ if [ "$n" -lt 20 ]; then echo activating; else echo active; fi"#,
             StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: None, target_repo: None },
             StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()), target_repo: Some("dana/olo".into()) },
             StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), target_tag: None, target_repo: None },
+            StepAction::AgentProgram { cli: olo_armada_proto::CliKind::Claude, target_user: u.into(), as_dedicated: true },
             StepAction::RaiseLimits { user: u.into(), as_dedicated: true, kernel: true, daemon: Some(2_000_000), manager: Some(1_048_576), signins: Some(1_048_576), files: 1_048_576 },
         ];
         // (Each kind of step once: a kind added fails to build here till it has its place, and
@@ -7424,14 +7656,14 @@ if [ "$n" -lt 20 ]; then echo activating; else echo active; fi"#,
             StepAction::EnableUserLinger { .. } => 10,
             StepAction::InstallLoginUserService { .. } => 11,
             StepAction::VerifyDaemon { .. } => 12,
-            StepAction::AgentProgram { .. } => 16,
+            StepAction::AgentProgram { .. } => 18,
             StepAction::CleanTempByAge { .. } => 13,
             StepAction::RaiseLimits { .. } => 14,
             StepAction::UpdateHelper { .. } => 15,
             StepAction::UpdateTokenPool { .. } => 16,
             StepAction::UpdateAgentScreens { .. } => 17,
         };
-        let mut seen = [false; 18];
+        let mut seen = [false; 19];
         setup.iter().for_each(|a| seen[kind(a)] = true);
         assert!(seen.iter().all(|s| *s), "a kind of Set Up's step has none in the list: {seen:?}");
         let deprovision = vec![
@@ -7470,6 +7702,199 @@ if [ "$n" -lt 20 ]; then echo activating; else echo active; fi"#,
         assert!(seen.iter().all(|s| *s), "a kind of Deprovision's step has none in the list: {seen:?}");
 
         (setup, deprovision)
+    }
+
+    /// The words of a shell script as [`waits_in`] reads them: a `;` where a command ends or
+    /// begins, a `()` of a function's name by itself, comments left out, and quoted text as a `_`
+    /// but for one word in double quotes.
+    fn shell_words(script: &str) -> Vec<String> {
+        let (mut words, mut word, mut chars) = (Vec::new(), String::new(), script.chars().peekable());
+        while let Some(c) = chars.next() {
+            let ends = match c {
+                '\'' => {
+                    chars.by_ref().find(|c| *c == '\'');
+                    word.push('_');
+                    continue;
+                }
+                '"' => {
+                    let mut quoted = String::new();
+                    while let Some(c) = chars.next().filter(|c| *c != '"') {
+                        if c == '\\' {
+                            chars.next();
+                        }
+                        quoted.push(c);
+                    }
+                    let one = quoted.chars().all(|c| c.is_ascii_alphanumeric() || "$._".contains(c));
+                    word.push_str(if one { &quoted } else { "_" });
+                    continue;
+                }
+                '\\' => {
+                    chars.next();
+                    continue;
+                }
+                '$' if chars.peek() == Some(&'(') => continue,
+                '#' if word.is_empty() => {
+                    chars.by_ref().find(|c| *c == '\n');
+                    ";"
+                }
+                '(' if chars.next_if_eq(&')').is_some() => "()",
+                ' ' | '\t' => "",
+                '\n' | ';' | '&' | '|' | '(' | ')' => ";",
+                c => {
+                    word.push(c);
+                    continue;
+                }
+            };
+            words.extend([std::mem::take(&mut word), ends.to_owned()].into_iter().filter(|w| !w.is_empty()));
+        }
+        words.push(word);
+        words
+    }
+
+    /// The longest a script waits by its own text, in seconds: each `timeout N`, each deadline
+    /// it sets by the clock, each `sleep` as often as its loop turns, and Token Manager's `ctl`
+    /// for as long as it waits by itself where no `timeout` holds it. Of an `if`'s branches the
+    /// longest counts, and what a function waits counts where it is called. A wait it can't read
+    /// fails the test.
+    fn waits_in(script: &str) -> f64 {
+        enum Block {
+            Plain,
+            Function(String),
+            Loop { times: Option<f64>, from: usize },
+            If { asked: f64, longest: f64 },
+        }
+        let words = shell_words(script);
+        let word = |i: usize| words.get(i).map_or("", String::as_str);
+        let (mut open, mut functions) = (vec![(Block::Plain, 0.0)], std::collections::HashMap::new());
+        for i in 0..words.len() {
+            let before = if i == 0 { ";" } else { word(i - 1) };
+            let command = matches!(before, ";" | "then" | "do" | "else" | "{" | "!" | "if" | "elif" | "while" | "until");
+            let next = word(i + 1).parse::<f64>();
+            let (block, waits) = open.last_mut().unwrap();
+            match word(i) {
+                // (What is left till a deadline, which counts where it is set.)
+                "timeout" if word(i + 1) == "$left" => {}
+                wait @ ("timeout" | "sleep") => *waits += next.unwrap_or_else(|_| panic!("{wait} {}: how long?\n{script}", word(i + 1))),
+                "ctl" if !words[..i].iter().rev().take_while(|w| *w != ";").any(|w| w == "timeout") => *waits += olo_token_pool::host::ASKED_WITHIN.as_secs_f64(),
+                "+" if words[..i].iter().rfind(|w| *w != ";").is_some_and(|w| ["uptime", "now", "+%s"].contains(&w.as_str())) => *waits += next.unwrap(),
+                "then" if command => {
+                    if let Block::If { asked, .. } = block {
+                        *asked += std::mem::take(waits);
+                    }
+                }
+                "else" | "elif" if command => {
+                    if let Block::If { longest, .. } = block {
+                        *longest = longest.max(std::mem::take(waits));
+                    }
+                }
+                "if" if command => open.push((Block::If { asked: 0.0, longest: 0.0 }, 0.0)),
+                turns @ ("for" | "while" | "until") if command => {
+                    let head: Vec<&str> = words[i + 1..].iter().map(String::as_str).take_while(|w| *w != "do").filter(|w| *w != ";").collect();
+                    let times = match (turns, head.get(2)) {
+                        ("for", Some(&"seq")) => head.last().unwrap().parse().ok(),
+                        ("for", _) => Some(head.len() as f64 - 2.0),
+                        _ => head.iter().skip_while(|w| **w != "-lt").nth(1).and_then(|n| n.parse().ok()),
+                    };
+                    open.push((Block::Loop { times, from: i }, 0.0));
+                }
+                "{" => open.push((if before == "()" { Block::Function(word(i - 2).to_owned()) } else { Block::Plain }, 0.0)),
+                end @ ("fi" | "done" | "}") if command => {
+                    let (block, waits) = open.pop().unwrap();
+                    let (closes, waits) = match block {
+                        Block::If { asked, longest } => ("fi", asked + longest.max(waits)),
+                        Block::Loop { times: Some(times), .. } => ("done", times * waits),
+                        // (One that ends by the clock: its deadline counts where it is set.)
+                        Block::Loop { from, .. } => {
+                            assert!(waits == 0.0 || words[from..i].iter().any(|w| w == "$left" || w == "$end"), "a loop of how many turns?\n{script}");
+                            ("done", 0.0)
+                        }
+                        Block::Plain => ("}", waits),
+                        Block::Function(name) => {
+                            functions.insert(name, waits);
+                            ("}", 0.0)
+                        }
+                    };
+                    assert_eq!(end, closes, "read wrong at word {i}:\n{script}");
+                    open.last_mut().unwrap_or_else(|| panic!("read wrong at word {i}:\n{script}")).1 += waits;
+                }
+                name if command => *waits += functions.get(name).copied().unwrap_or(0.0),
+                _ => {}
+            }
+        }
+        assert_eq!(open.len(), 1, "read wrong:\n{script}");
+        open[0].1
+    }
+
+    /// Every step's limit is longer than its script may wait by its own text, so that the script
+    /// ends first and says why. Raising the limits was ended at 30 s, between the two sign-ins it
+    /// tries for up to 30 s each, and left a file nobody had tried; Token Manager's step at 180 s,
+    /// where its waits come to more than six minutes.
+    #[test]
+    fn every_steps_limit_is_longer_than_the_waits_in_its_script() {
+        let (setup, deprovision) = a_step_of_every_kind();
+        let steps = setup.iter().map(|a| (format!("{a:?}"), render_step_script(a, false, false), step_limit(a)));
+        let steps = steps.chain(deprovision.iter().map(|a| (format!("{a:?}"), render_deprovision_script(a, false), deprovision_limit(a))));
+        let read: Vec<(String, f64, f64)> = steps.map(|(name, script, limit)| (name, waits_in(&script), limit.as_secs_f64())).collect();
+        let short: Vec<_> = read.iter().filter(|(_, waits, limit)| waits >= limit).collect();
+        assert!(short.is_empty(), "ended by its limit before its own waits are over (step, waits, limit): {short:#?}");
+        let waits = |kind: &str| read.iter().filter(|(name, ..)| name.starts_with(kind)).map(|(_, waits, _)| *waits).fold(0.0, f64::max);
+        assert_eq!((waits("RaiseLimits"), waits("UpdateTokenPool")), (60.0, 375.0), "docs/HACKING.md has these");
+    }
+
+    /// Token Manager's step run whole, in both kinds of account, where the new one answers and
+    /// where it never does: nothing of the person's in the home is touched. (The step's clean-up
+    /// removes `$t`, which the script inside it had made the host's uptime: a file named
+    /// `1000` went.) A build from before goes once the new one runs, and stays where it doesn't;
+    /// a log, a backup or a program made not to run stays, whatever its name starts with.
+    #[test]
+    fn token_managers_step_removes_its_own_old_builds_and_nothing_else() {
+        let ran = [(true, true), (true, false), (false, true), (false, false)].map(|(as_dedicated, answers)| {
+            let dir = crate::test_dir::TestDir::new("pool-step");
+            let (home, bin, upload) = (dir.join("home"), dir.join("bin"), dir.join(format!("{POOL_UPLOAD_FOLDER}.AbCdEf")));
+            let pool = home.join(".local/share/olo/pool");
+            for folder in [&pool.join("backups"), &bin, &upload] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let kept = |name: &str, mode: u32| {
+                use std::os::unix::fs::PermissionsExt as _;
+                let file = std::fs::File::create(pool.join(name)).unwrap();
+                file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH).unwrap();
+                pool.join(name)
+            };
+            let old = kept("olo-pool-host-0123456789abcdef", 0o755);
+            let others = [("olo-pool-host-debug.log", 0o755), ("olo-pool-host-fedcba9876543210", 0o644), ("backups/olo-pool-host-0123456789abcdef", 0o755)].map(|(name, mode)| kept(name, mode));
+            // (The clock is the test's, and a sleep moves it by 5 s: 1000 at the first reading,
+            // 1075 at the last where nothing answers.)
+            let clock = dir.join("uptime");
+            std::fs::write(&clock, "1000.00 0.00\n").unwrap();
+            let theirs = ["1000", "1075"].map(|name| home.join(name));
+            theirs.iter().for_each(|file| std::fs::write(file, "").unwrap());
+            for quiet in ["systemctl", "loginctl"] {
+                daemon_status_tool(&bin, quiet, "exit 0");
+            }
+            daemon_status_tool(&bin, "runuser", "shift 3\nexec \"$@\"");
+            daemon_status_tool(&bin, "sleep", &format!("IFS=. read -r t _ < '{0}'\necho \"$((t + 5)).00 0.00\" > '{0}'", clock.display()));
+            let program = format!("#!/bin/sh\n[ \"$1\" != ctl ] || exit {}\n", if answers { 0 } else { 3 });
+            std::fs::write(upload.join("olo-pool-host"), &program).unwrap();
+
+            let step = StepAction::UpdateTokenPool { target_user: DEFAULT_HOST_USER.into(), as_dedicated, arch: "x86_64".into() };
+            let sha: String = Sha256::digest(&program).iter().map(|b| format!("{b:02x}")).collect();
+            let script = update_pool_from_upload(&upload.display().to_string(), &sha, program.len() as u64, &render_step_script(&step, false, false)).unwrap();
+            let script = script.replace("/proc/uptime", &clock.display().to_string()).replace("/var/tmp/", &format!("{}/", dir.display()));
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            print!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            (out.status.code(), theirs.map(|file| file.exists()), others.map(|file| file.exists()), old.exists())
+        });
+        let (answered, never) = ((Some(0), [true; 2], [true; 3], false), (Some(5), [true; 2], [true; 3], true));
+        assert_eq!(ran, [answered, never, answered, never], "(exit, the home's files are there, the pool folder's others are, the old build is)");
     }
 
     #[test]
@@ -9026,6 +9451,25 @@ PROBE"#);
         host.assert_nothing_is_left_to_do(&tree_daemon());
         host.set_up().unwrap_or_else(|f| panic!("setting the host up a second time failed:\n{}", said(&f)));
         assert_eq!(host.daemon_pid(), Some(pid), "setting up a host that is set up restarted its daemon");
+
+        // The days a person chose for ~/tmp stay where Set Up finds the daemon stopped (it changed
+        // "keep everything" to 30 days), and root reads them where sudo does nothing for root.
+        let (chosen, out) = host.oa("temp clean --days 0");
+        assert!(chosen, "{out}");
+        let (stopped, out) = host.sh("systemctl stop olo-armadad.service");
+        assert!(stopped, "{out}");
+        host.set_up().unwrap_or_else(|f| panic!("setting the host up with its daemon stopped failed:\n{}", said(&f)));
+        let mut as_root = host.request();
+        if let SetupTarget::Remote { address, .. } = &mut as_root.target {
+            *address = format!("root@127.0.0.1:{}", host.port);
+        }
+        let (ready, out) = host.sh(&format!(
+            "install -d -m 700 /root/.ssh && cat /home/{}/.ssh/authorized_keys > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && {{ restorecon -R /root/.ssh 2>/dev/null || :; }} && sed -i 's/^root/#&/' /etc/sudoers && ! sudo -n -u {DEFAULT_HOST_USER} true",
+            host.login
+        ));
+        assert!(ready, "{out}");
+        let (seen, _) = inspect_host(&as_root, None).unwrap_or_else(|f| panic!("the host could not be looked at as root:\n{}", said(&f)));
+        assert_eq!((seen.is_root, seen.daemon_healthy, seen.temp_clean_days), (true, true, Some(0)), "{seen:#?}");
 
         // What an Agent Screen draws with is there (the image is a server's: no Mesa, none of
         // the libraries Olo's session links; a screen could not be started on a host set up).
