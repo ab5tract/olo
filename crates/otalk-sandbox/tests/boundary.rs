@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
 use anyhow::{Result, ensure};
 use otalk_lang::{Inputs, Span};
 use otalk_runtime::{Cause, Effect, Host, Limits};
-use otalk_sandbox::{Runtime, WindowBinding};
+use otalk_sandbox::{PendingWindow, Runtime, WindowBinding};
 use serde_json::json;
 use std::sync::{
     Arc, Mutex,
@@ -77,7 +77,7 @@ fn prepared_windows() -> Result<()> {
     }
     let bind = || WindowBinding { host: Box::new(Live(reads.clone(), slot)), clock: 3_600_000, seed: 123, zone: "America/Los_Angeles".into() };
     let changed = otalk_lang::interface_of(r#"app Hours { offer fn minutes() -> Text "Time logged" { "45" } view {} }"#);
-    ensure!(Runtime::launch_window(program.clone(), vec![changed], Arc::default(), |_| panic!("A stale interface reached the owner.")).is_err());
+    ensure!(Runtime::launch_window(program.clone(), vec![changed.clone()], Arc::default(), |_| panic!("A stale interface reached the owner.")).is_err());
     // This test runs first in a standalone process. Each failed preparation
     // must reap its child before returning, including a failed compilation.
     let no_children = || -> Result<()> {
@@ -86,6 +86,20 @@ fn prepared_windows() -> Result<()> {
         }
         Ok(())
     };
+    let start = || PendingWindow::start(&AtomicBool::new(false));
+    ensure!(PendingWindow::start(&AtomicBool::new(true)).is_err());
+    let pending = start()?;
+    ensure!(no_children().is_err());
+    drop(pending);
+    no_children()?;
+    let cancelled = Arc::new(AtomicBool::new(true));
+    ensure!(Runtime::launch_prepared_window(start()?, program.clone(), imports.clone(), cancelled, |_| panic!("Cancelled before binding.")).is_err());
+    no_children()?;
+    ensure!(Runtime::launch_prepared_window(start()?, program.clone(), vec![changed], Arc::default(), |_| panic!("A stale interface reached the owner.")).is_err());
+    no_children()?;
+    let error = Runtime::launch_prepared_window(start()?, program.clone(), imports.clone(), Arc::default(), |_| anyhow::bail!("Binding failed.")).err().unwrap();
+    ensure!(error.to_string().contains("Binding failed"));
+    no_children()?;
     let error = Runtime::launch_window(program.clone(), imports.clone(), Arc::default(), |_| anyhow::bail!("Owner refused the revision.")).err().unwrap();
     ensure!(error.to_string().contains("Owner refused"));
     no_children()?;
@@ -109,9 +123,14 @@ fn prepared_windows() -> Result<()> {
         Ok(bind())
     })?;
     ensure!(reads.lock().unwrap().len() == 2);
+    let mut early = Runtime::launch_prepared_window(start()?, program.clone(), imports.clone(), Arc::default(), |checked| {
+        ensure!(checked == imports && reads.lock().unwrap().len() == 2);
+        Ok(bind())
+    })?;
+    ensure!(reads.lock().unwrap().len() == 4);
     let WindowBinding { host, clock, seed, zone } = bind();
     let mut ordinary = Runtime::launch(program, imports, host, clock, seed, &zone)?;
-    for vm in [&mut ordinary, &mut prepared] {
+    for vm in [&mut ordinary, &mut prepared, &mut early] {
         vm.setting("size", json!(4))?;
         vm.open_window()?;
         vm.render(320., 180.)?;
@@ -120,7 +139,7 @@ fn prepared_windows() -> Result<()> {
         ensure!(state["title"] == "Saved" && state["$otalk"]["slots"]["title"]["owner"] == "personal");
         ensure!(state["minutes"] == 45 && state["local"] == 17 && state["size"] == 4 && state["roll"] != 0, "{state}");
     }
-    ensure!(ordinary.state() == prepared.state());
+    ensure!(ordinary.state() == prepared.state() && ordinary.state() == early.state());
     Ok(())
 }
 

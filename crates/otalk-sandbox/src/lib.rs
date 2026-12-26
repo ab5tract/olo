@@ -51,6 +51,7 @@ use serde_json::Value as J;
 use wire::{Operation, Output};
 
 pub use child::worker;
+pub use process::PendingWindow;
 pub use wire::VERSION;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -121,7 +122,19 @@ impl Runtime {
     /// `bind` verifies the data connection and the direct imports. Only
     /// a successful binding lets the worker initialize the app.
     pub fn launch_window(program: Arc<Program>, imports: Vec<Interface>, cancel: Arc<AtomicBool>, bind: impl FnOnce(&[Interface]) -> anyhow::Result<WindowBinding>) -> anyhow::Result<Self> {
-        Ok(Self::new(Engine::Child(Box::new(Process::window(program, imports, cancel, bind)?))))
+        Ok(Self::new(Engine::Child(Box::new(Process::window(None, program, imports, cancel, bind)?))))
+    }
+
+    /// Consume a fresh child after publication. The same checks as
+    /// [`Self::launch_window`] precede compilation and initialization.
+    pub fn launch_prepared_window(
+        pending: PendingWindow,
+        program: Arc<Program>,
+        imports: Vec<Interface>,
+        cancel: Arc<AtomicBool>,
+        bind: impl FnOnce(&[Interface]) -> anyhow::Result<WindowBinding>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self::new(Engine::Child(Box::new(Process::window(Some(pending), program, imports, cancel, bind)?))))
     }
 
     /// Libraries embedded in tests have no worker entry point. The command

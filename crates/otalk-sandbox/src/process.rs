@@ -83,24 +83,53 @@ struct Compiler {
     peer: wire::Capabilities,
 }
 
-impl Compiler {
-    fn start(cancel: &AtomicBool, prepare: Option<(&WindowSource, &AtomicBool)>, defer_empty_checks: bool) -> Result<Self, Stop> {
-        let (socket, child) = Self::spawn().map_err(|e| startup_error(&e, cancel))?;
-        let pending = Pending { socket: &socket, cancel, binding_failed: prepare.map(|(_, failed)| failed), end: Instant::now() + TIMEOUT };
-        let peer = Self::negotiate(pending, prepare.map(|(source, _)| source), defer_empty_checks)?;
-        Ok(Self { socket, child, peer })
+/// A fresh restricted child waiting for its first packet. No program,
+/// settings, binding or window state has crossed the socket.
+///
+/// Start, consume and drop this handle on a worker thread. Dropping an
+/// unused handle kills and reaps the child before returning.
+pub struct PendingWindow(Compiler);
+
+impl PendingWindow {
+    pub fn start(cancel: &AtomicBool) -> Result<Self, Stop> {
+        Self::start_until(cancel, None, Instant::now() + TIMEOUT)
     }
 
-    fn negotiate(mut pending: Pending<'_>, prepare: Option<&WindowSource>, defer_empty_checks: bool) -> Result<wire::Capabilities, Stop> {
-        let cancel = pending.cancel;
-        let mut peer = wire::announce(&mut pending, prepare.is_some(), defer_empty_checks).and_then(|()| wire::agree(&mut pending)).map_err(|e| startup_error(&e, cancel))?;
-        peer.prepare_window &= prepare.is_some();
-        peer.defer_empty_checks &= defer_empty_checks;
-        if let Some(source) = prepare.filter(|_| peer.prepare_window) {
+    fn start_until(cancel: &AtomicBool, failed: Option<&AtomicBool>, end: Instant) -> Result<Self, Stop> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(error("The action was cancelled."));
+        }
+        let compiler = Compiler::start(cancel, failed, end, true, false)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(error("The action was cancelled."));
+        }
+        Ok(Self(compiler))
+    }
+
+    fn compile(self, source: &WindowSource, cancel: &AtomicBool, failed: &AtomicBool, end: Instant) -> Result<Compiler, Stop> {
+        if self.0.peer.prepare_window {
+            let mut pending = Pending { socket: &self.0.socket, cancel, binding_failed: Some(failed), end };
             wire::encode(source).map_err(crate::encoding_error)?.send(&mut pending).map_err(|e| startup_error(&e, cancel))?;
             let Preparation::Compiled =
                 wire::receive(&mut pending).map_err(|_| if cancel.load(Ordering::Acquire) { error("The action was cancelled.") } else { error("The worker could not compile this window.") })?;
         }
+        Ok(self.0)
+    }
+}
+
+impl Compiler {
+    fn start(cancel: &AtomicBool, binding_failed: Option<&AtomicBool>, end: Instant, prepare_window: bool, defer_empty_checks: bool) -> Result<Self, Stop> {
+        let (socket, child) = Self::spawn().map_err(|e| startup_error(&e, cancel))?;
+        let pending = Pending { socket: &socket, cancel, binding_failed, end };
+        let peer = Self::negotiate(pending, prepare_window, defer_empty_checks)?;
+        Ok(Self { socket, child, peer })
+    }
+
+    fn negotiate(mut pending: Pending<'_>, prepare_window: bool, defer_empty_checks: bool) -> Result<wire::Capabilities, Stop> {
+        let cancel = pending.cancel;
+        let mut peer = wire::announce(&mut pending, prepare_window, defer_empty_checks).and_then(|()| wire::agree(&mut pending)).map_err(|e| startup_error(&e, cancel))?;
+        peer.prepare_window &= prepare_window;
+        peer.defer_empty_checks &= defer_empty_checks;
         Ok(peer)
     }
 
@@ -189,7 +218,8 @@ impl Process {
         host.validate(&program).map_err(error)?;
         let code = Self::source(&program, imports)?;
         let defer = host.defer_empty_checks() && host.isolated();
-        Compiler::start(&cancel, None, defer)?.initialize(program, code, WindowBinding { host, clock, seed, zone: zone.into() }, cancel)
+        let compiler = Compiler::start(&cancel, None, Instant::now() + TIMEOUT, false, defer)?;
+        compiler.initialize(program, code, WindowBinding { host, clock, seed, zone: zone.into() }, cancel)
     }
 
     fn source(program: &Program, imports: Vec<Interface>) -> Result<WindowSource, Stop> {
@@ -199,7 +229,7 @@ impl Process {
         Ok(WindowSource { source: program.source.to_string(), ends: program.ends, imports })
     }
 
-    pub fn window(program: Arc<Program>, imports: Vec<Interface>, cancel: Arc<AtomicBool>, bind: impl FnOnce(&[Interface]) -> Result<WindowBinding>) -> Result<Self> {
+    pub fn window(pending: Option<PendingWindow>, program: Arc<Program>, imports: Vec<Interface>, cancel: Arc<AtomicBool>, bind: impl FnOnce(&[Interface]) -> Result<WindowBinding>) -> Result<Self> {
         ensure!(!cancel.load(Ordering::Acquire), "The action was cancelled.");
         let code = Self::source(&program, imports)?;
         ensure!(program.dependencies.iter().eq(code.imports.iter().map(|i| &i.app)), "The window imports changed. Recompile this revision.");
@@ -212,7 +242,14 @@ impl Process {
         }
         let failed = AtomicBool::new(false);
         let (mut binding, compiler) = std::thread::scope(|scope| -> Result<_> {
-            let worker = std::thread::Builder::new().name("otalk compiler".into()).spawn_scoped(scope, || Compiler::start(&cancel, Some((&code, &failed)), false))?;
+            let worker = std::thread::Builder::new().name("otalk compiler".into()).spawn_scoped(scope, || {
+                let end = Instant::now() + TIMEOUT;
+                let window = match pending {
+                    Some(window) => window,
+                    None => PendingWindow::start_until(&cancel, Some(&failed), end)?,
+                };
+                window.compile(&code, &cancel, &failed, end)
+            })?;
             let ready = bind(&code.imports);
             if ready.is_err() {
                 failed.store(true, Ordering::Release);
@@ -523,6 +560,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_window_exchanges_only_the_greeting() {
+        let cancel = AtomicBool::new(false);
+        let (socket, mut worker) = UnixStream::pair().unwrap();
+        let pending = Pending { socket: &socket, end: Instant::now() + TIMEOUT, cancel: &cancel, binding_failed: None };
+        wire::announce(&mut worker, true, true).unwrap();
+        let peer = Compiler::negotiate(pending, true, false).unwrap();
+        assert!(peer.prepare_window && !peer.defer_empty_checks);
+        let request = wire::agree(&mut worker).unwrap();
+        assert!(request.prepare_window && !request.defer_empty_checks);
+        let window = PendingWindow(Compiler { socket, child: Starting(None), peer });
+        worker.set_nonblocking(true).unwrap();
+        assert_eq!(worker.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let code = WindowSource { source: "app Example {}".into(), ends: 14, imports: vec![] };
+        wire::send(&mut worker, &Preparation::Compiled).unwrap();
+        let compiler = window.compile(&code, &cancel, &AtomicBool::new(false), Instant::now() + TIMEOUT).unwrap();
+        assert_eq!(wire::receive::<WindowSource>(&mut worker).unwrap().source, code.source);
+        assert_eq!(worker.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(compiler);
+    }
+
+    #[test]
     fn an_older_window_worker_waits_for_the_original_start() {
         struct Live;
         impl Host for Live {}
@@ -533,14 +591,16 @@ mod tests {
         let (socket, mut worker) = UnixStream::pair().unwrap();
         let pending = Pending { socket: &socket, end: Instant::now() + TIMEOUT, cancel: &cancel, binding_failed: None };
         wire::announce(&mut worker, false, false).unwrap();
-        let peer = Compiler::negotiate(pending, Some(&code), false).unwrap();
+        let peer = Compiler::negotiate(pending, true, false).unwrap();
         assert!(!peer.prepare_window && wire::agree(&mut worker).unwrap().prepare_window);
+        let window = PendingWindow(Compiler { socket, child: Starting(None), peer });
+        let compiler = window.compile(&code, &cancel, &AtomicBool::new(false), Instant::now() + TIMEOUT).unwrap();
         worker.set_nonblocking(true).unwrap();
         assert_eq!(worker.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         worker.set_nonblocking(false).unwrap();
         let binding = WindowBinding { host: Box::new(Live), clock: 25, seed: 91, zone: "UTC".into() };
         wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, trace: vec![] })).unwrap();
-        let vm = Compiler { socket, child: Starting(None), peer }.initialize(program, code, binding, cancel).unwrap();
+        let vm = compiler.initialize(program, code, binding, cancel).unwrap();
         let start: Start = wire::receive(&mut worker).unwrap();
         assert_eq!(start.source, app);
         assert_eq!((start.clock, start.seed, start.isolated), (25, 91, false));
