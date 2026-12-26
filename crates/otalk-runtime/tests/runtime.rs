@@ -375,6 +375,26 @@ fn a_state_initializer_cannot_dispatch_effects_before_the_first_view() {
 }
 
 #[test]
+fn cancelling_the_picker_delivers_one_empty_selection_in_checks() {
+    let source = r#"app Files {
+        state calls = 0
+        state count = 5
+        on drop(files) { calls += 1; count = files.count }
+        view {
+            Button("Choose", press: () => choose_files())
+            Text("Calls {calls}, files {count}")
+        }
+    }"#;
+    let check = r#"check picker "Dismiss the picker" {
+        choose_next([])
+        click("Choose")
+        wait(10ms)
+        expect screen.has("Calls 1, files 0")
+    }"#;
+    Runtime::new(app(source, check)).unwrap().run_check(0).unwrap();
+}
+
+#[test]
 fn dropped_file_handles_expire_without_losing_nested_drafts() {
     let source = r#"app Documents {
         state pending: List<File> = []
@@ -480,6 +500,107 @@ fn screen_queries_inside_a_predicate_see_the_latest_visible_controls() {
         expect ["Show","Visible"].all(name => screen.has(name))
     }"#;
     Runtime::new(app(source, checks)).unwrap().run_check(0).unwrap();
+}
+
+#[test]
+fn window_transfer_keeps_the_data_owners_value_and_recovers_local_edits() {
+    struct Saved;
+    impl Host for Saved {
+        fn kept(&mut self, name: &str, shape: &str) -> Result<Option<J>, String> {
+            assert_eq!(shape, "Int");
+            Ok((name == "total").then_some(json!(42)))
+        }
+    }
+    let source = r#"app Counter {
+        keep total = 0 "The number of completed edits"
+        keep missing = 0 "Recover this count from the window"
+        state draft = ""
+        action edit() { total = 1; missing = 2; draft = "unsaved" }
+        view { Text(draft) }
+    }"#;
+    let program = app(source, "");
+    let mut old = Runtime::new(program.clone()).unwrap();
+    old.call("edit", &[]).unwrap();
+    let mut current = Runtime::with_host(program.clone(), Box::new(Saved)).unwrap();
+    current.transfer_window(&old).unwrap();
+    let expected = json!({"total":42, "missing":2, "draft":"unsaved"});
+    assert_eq!(current.state(), expected);
+    let mut restored = Runtime::with_host(program, Box::new(Saved)).unwrap();
+    restored.restore_window(&old.window_state()).unwrap();
+    assert_eq!(restored.state(), expected);
+    restored.restore_window(&old.state()).unwrap();
+    assert_eq!(restored.state(), expected);
+}
+
+#[test]
+fn only_window_restore_can_move_a_matching_keep_to_local_state_and_back() {
+    struct Saved;
+    impl Host for Saved {
+        fn kept(&mut self, _: &str, _: &str) -> Result<Option<J>, String> {
+            Ok(Some(json!("old")))
+        }
+    }
+    let kept = app(r#"app Notes { keep title = "old" "The draft title" view { Text(title) } }"#, "");
+    let local = app(r#"app Notes { state title = "new" state cursor = 7 view { Text(title) } }"#, "");
+    let old = Runtime::new(kept.clone()).unwrap();
+    let mut next = Runtime::new(local).unwrap();
+    assert!(next.restore(&old.window_state()).is_err());
+    assert!(next.transfer(&old).is_err());
+    next.transfer_window(&old).unwrap();
+    assert_eq!(next.state(), json!({"title":"old","cursor":7}));
+    let mut prior = Runtime::with_host(kept.clone(), Box::new(Saved)).unwrap();
+    prior.transfer_window(&next).unwrap();
+    let mut input = old.window_state();
+    input["title"] = json!("recovered");
+    next.restore_window(&input).unwrap();
+    assert_eq!(next.state(), json!({"title":"recovered","cursor":7}));
+    let conflict = prior.transfer_window(&next).unwrap_err();
+    assert!(conflict.say.contains("title") && !conflict.say.contains("recovered"));
+    assert_eq!(prior.state()["title"], "old");
+    assert_eq!(next.state()["title"], "recovered");
+    let mut reverted = Runtime::new(kept).unwrap();
+    reverted.transfer_window(&next).unwrap();
+    assert_eq!(reverted.state()["title"], "recovered");
+
+    for (field, changed) in [("owner", "weekly"), ("storage", "let"), ("shape", "Int")] {
+        let mut invalid = old.window_state();
+        invalid["$otalk"]["slots"]["title"][field] = json!(changed);
+        assert!(next.restore_window(&invalid).is_err());
+        assert_eq!(next.state()["title"], "recovered");
+    }
+}
+
+#[test]
+fn importing_former_keeps_preserves_the_first_open_handler() {
+    let prior = app(r#"app Notes { keep title = "Saved" "The draft title" view {} }"#, "");
+    let snapshot = Runtime::new(prior).unwrap().window_state();
+    let source = r#"app Notes {
+        state title = "New"
+        state cursor = 5
+        on open { title += " opened" }
+        on updated { title += " updated" }
+        view { Text(title) }
+    }"#;
+    let program = app(source, "");
+    let mut fresh = Runtime::new(program.clone()).unwrap();
+    let mut invalid = snapshot.clone();
+    invalid["$otalk"]["slots"]["title"]["owner"] = json!("weekly");
+    assert!(fresh.import_window(&invalid).is_err());
+    assert!(fresh.import_window(&json!({"title":"No metadata"})).is_err());
+    assert_eq!(fresh.state()["title"], "New");
+    fresh.import_window(&snapshot).unwrap();
+    assert!(fresh.import_window(&snapshot).is_err());
+    fresh.open().unwrap();
+    fresh.open().unwrap();
+    assert_eq!(fresh.render(320.0, 180.0).unwrap().nodes[0].text(), "Saved opened");
+    assert_eq!(fresh.state()["cursor"], 5);
+    let mut restored = Runtime::new(program).unwrap();
+    restored.restore_window(&snapshot).unwrap();
+    restored.open().unwrap();
+    assert_eq!(restored.render(320.0, 180.0).unwrap().nodes[0].text(), "Saved updated");
+    assert!(restored.import_window(&snapshot).is_err());
+    let mut layer = layered(source, r#"state title = "New""#).unwrap();
+    assert!(layer.import_window(&snapshot).is_err());
 }
 
 #[test]

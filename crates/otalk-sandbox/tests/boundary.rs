@@ -6,6 +6,8 @@ fn main() -> anyhow::Result<()> {
     host_observers()?;
     cancel_initial_offer()?;
     process_boundary()?;
+    import_window()?;
+    fresh_checks()?;
     large_frame_and_failed_task()?;
     scrolled_window()?;
     selected_files()
@@ -185,6 +187,105 @@ fn incompatible_hosts() -> Result<()> {
     Ok(())
 }
 
+fn import_window() -> Result<()> {
+    let app = r#"app Notes {
+        state text = "new"
+        on open { text += " opened" }
+        on updated { text += " updated" }
+        view { Text(text) }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let launch = || Runtime::launch(program.clone(), vec![], Box::new(Authority(Default::default())), 0, 1, "UTC");
+    let saved = json!({"text":"old","$otalk":{"version":1,"app":"Notes","slots":{"text":{"owner":null,"storage":"keep","shape":"Text"}}}});
+    let mut fresh = launch()?;
+    fresh.import_window(&saved)?;
+    fresh.open()?;
+    ensure!(fresh.render(320.0, 180.0)?.nodes[0].text() == "old opened");
+    ensure!(fresh.import_window(&saved).is_err());
+    let mut restored = launch()?;
+    restored.restore_window(&saved)?;
+    restored.open()?;
+    ensure!(restored.render(320.0, 180.0)?.nodes[0].text() == "old updated");
+    Ok(())
+}
+
+fn fresh_checks() -> Result<()> {
+    let app = r#"app Sequence {
+        needs notices because "Report the roll."
+        state count = 0
+        state hour = now().hour
+        action roll() {
+            count += 1
+            let n = random.int(1,1000000)
+            notify("{hour} {n}")
+        }
+        view { Button("Roll", press: () => roll()); Text("{count}", name: "Total") }
+    }"#;
+    let checks = r#"check rolls "Start with an empty table" {
+        expect !files.has("previous")
+        expect notices.count() == 0
+        expect screen.text("Total") == "0"
+        put_file("previous", text: "one")
+        click("Roll")
+        expect screen.text("Total") == "1"
+        expect notices.count() == 1
+    }
+    check rolls "Fail on purpose" { expect screen.has("An absent label") }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let launch = |ledger| Runtime::launch(program.clone(), vec![], Box::new(Authority(ledger)), 0, 1, "UTC");
+    let host = || Box::new(Authority(Default::default()));
+    for local in [true, false] {
+        let first = Arc::new(Mutex::new(Ledger::default()));
+        let mut worker = if local { Runtime::configured_with_cancel(program.clone(), vec![], Box::new(Authority(first.clone())), 0, 1, "UTC", Arc::default())? } else { launch(first.clone())? };
+        ensure!(!worker.can_reset_check());
+        worker.run_check(0)?;
+        ensure!(!worker.take_trace().is_empty() && worker.can_reset_check());
+        let notice = first.lock().unwrap().notices[0].clone();
+        let second = Arc::new(Mutex::new(Ledger::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut worker = worker.reset_check(Box::new(Authority(second.clone())), 0, 1, "UTC", cancel.clone())?;
+        ensure!(Arc::ptr_eq(worker.program(), &program));
+        ensure!(worker.take_trace().is_empty() && !worker.can_reset_check());
+        ensure!(Arc::strong_count(&first) == 1);
+        worker.run_check(0)?;
+        ensure!(first.lock().unwrap().notices.as_slice() == std::slice::from_ref(&notice));
+        ensure!(second.lock().unwrap().notices == [notice]);
+        ensure!(Arc::ptr_eq(second.lock().unwrap().cancel.as_ref().unwrap(), &cancel));
+        let third = Arc::new(Mutex::new(Ledger::default()));
+        let mut worker = worker.reset_check(Box::new(Authority(third.clone())), 3_600_000, 2, "UTC", Arc::default())?;
+        worker.run_check(0)?;
+        ensure!(third.lock().unwrap().notices[0].starts_with("1 "));
+        let mut limited = worker.reset_check(host(), 0, 1, "UTC", Arc::default())?;
+        limited.set_limits(Limits { steps: 1, ..Default::default() });
+        ensure!(limited.run_check(0).unwrap_err().limit && !limited.can_reset_check());
+        ensure!(limited.reset_check(host(), 0, 1, "UTC", Arc::default()).is_err());
+    }
+
+    struct Live;
+    impl Host for Live {}
+    struct DifferentOwner;
+    impl Host for DifferentOwner {
+        fn isolated(&self) -> bool {
+            true
+        }
+        fn origins(&self) -> Vec<(Span, String)> {
+            vec![(Span::new(0, 1), "other".into())]
+        }
+    }
+    let passed = || -> Result<Runtime> {
+        let mut worker = launch(Default::default())?;
+        worker.run_check(0)?;
+        Ok(worker)
+    };
+    ensure!(passed()?.reset_check(Box::new(Live), 0, 1, "UTC", Arc::default()).is_err());
+    ensure!(passed()?.reset_check(Box::new(DifferentOwner), 0, 1, "UTC", Arc::default()).is_err());
+    ensure!(passed()?.reset_check(host(), 0, 1, "UTC", Arc::new(AtomicBool::new(true))).is_err());
+    let mut failed = passed()?.reset_check(host(), 0, 1, "UTC", Arc::default())?;
+    ensure!(failed.run_check(1).unwrap_err().expected && !failed.can_reset_check());
+    ensure!(failed.reset_check(host(), 0, 1, "UTC", Arc::default()).is_err());
+    Ok(())
+}
+
 fn process_boundary() -> Result<()> {
     let app = r#"app Child {
         needs notices because "Tell me when the counter changes."
@@ -310,7 +411,7 @@ struct Documents(Arc<Mutex<Vec<String>>>);
 
 impl otalk_runtime::Files for Documents {
     fn choose_files(&mut self) -> Result<Vec<String>, String> {
-        Ok(vec!["token/facts.txt".into()])
+        if self.0.lock().unwrap().is_empty() { Ok(vec!["token/facts.txt".into()]) } else { Ok(vec![]) }
     }
     fn choose_place(&mut self, name: &str) -> Result<Option<String>, String> {
         Ok(Some(format!("write/{name}")))
@@ -333,9 +434,10 @@ impl otalk_runtime::Files for Documents {
 fn selected_files() -> Result<()> {
     let app = r#"app Documents {
         state body = ""
+        state cancelled = 0
         state opened: File? = none
         on drop(files) {
-            if let file = files.first { start load(file) }
+            if let file = files.first { start load(file) } else { cancelled += 1 }
         }
         task load(file: File) {
             body = read_text(file) ?? ""
@@ -367,5 +469,11 @@ fn selected_files() -> Result<()> {
     r.invoke(view.nodes[1].callbacks["press"], &[])?;
     r.advance(0)?;
     ensure!(*written.lock().unwrap() == ["Three eiders"]);
+    ensure!(r.state()["cancelled"] == 0);
+    r.invoke(view.nodes[0].callbacks["press"], &[])?;
+    r.advance(10)?;
+    r.render(550.0, 360.0)?;
+    ensure!(r.state()["cancelled"] == 1, "The panel did not send exactly one cancellation.");
+    ensure!(r.state()["body"] == "Three eiders");
     Ok(())
 }

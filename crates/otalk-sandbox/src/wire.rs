@@ -21,20 +21,27 @@ const MAGIC: [u8; 4] = *b"OTWK";
 const SCOPED_CALLS: u32 = 1;
 const WINDOW_STATE: u32 = 2;
 const ISOLATED_CHECKS: u32 = 4;
+const CHECK_RESET: u32 = 8;
+const WINDOW_IMPORT: u32 = 16;
 const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
 
 pub fn announce(w: &mut impl Write) -> Result<()> {
-    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat())?;
+    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | CHECK_RESET | WINDOW_IMPORT).to_be_bytes()].concat())?;
     Ok(())
 }
 
-pub fn agree(r: &mut impl Read) -> Result<()> {
+pub struct Capabilities {
+    pub check_reset: bool,
+    pub window_import: bool,
+}
+
+pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
     let mut bytes = [0; 16];
     r.read_exact(&mut bytes)?;
     let word = |n| u32::from_be_bytes(bytes[n..n + 4].try_into().unwrap());
     ensure!(bytes[..4] == MAGIC && (word(4)..=word(8)).contains(&VERSION), "Incompatible worker protocol.");
     ensure!(word(12) & REQUIRED == REQUIRED, "The worker lacks required capabilities.");
-    Ok(())
+    Ok(Capabilities { check_reset: word(12) & CHECK_RESET != 0, window_import: word(12) & WINDOW_IMPORT != 0 })
 }
 
 #[derive(Debug)]
@@ -140,7 +147,9 @@ pub enum Operation {
     Offer(String, Vec<J>),
     Render(f64, f64),
     Restore(J, bool),
+    ImportWindow(J),
     Check(usize),
+    ResetCheck { clock: i64, seed: u64, zone: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,7 +218,11 @@ mod tests {
     fn both_endpoints_require_a_common_version_and_the_full_capability_set() {
         let mut greeting = Vec::new();
         announce(&mut greeting).unwrap();
-        agree(&mut greeting.as_slice()).unwrap();
+        let current = agree(&mut greeting.as_slice()).unwrap();
+        assert!(current.check_reset && current.window_import);
+        let original = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat();
+        let prior = agree(&mut original.as_slice()).unwrap();
+        assert!(!prior.check_reset && !prior.window_import);
         let peer = |lo: u32, hi: u32, mask: u32| {
             let bytes = [MAGIC, lo.to_be_bytes(), hi.to_be_bytes(), mask.to_be_bytes()].concat();
             agree(&mut bytes.as_slice()).is_ok()

@@ -161,7 +161,7 @@ Color.bright -> Num | Lightness (`0` black to `1` white)
 Color.hex -> Text | Hex string (`"#ff8800"`)
 fn read_color(text: Text) -> Color? | Parse a hex color string (`"#ff8800"`)
 # files
-action choose_files() | Open the file picker. The app receives read access to the selected files in `on drop(files)`.
+action choose_files() | Open the file picker. The app receives read access to the selected files in `on drop(files)`. Cancel delivers an empty list.
 File.name -> Text | File name without parent path
 task read_text(file: File) -> Text? | Read file contents as UTF-8 text, or `none` if binary or unreadable
 task choose_place(name: Text) -> File? | Suggest `name` in the Save dialog. Returns a writable file or `none` if cancelled.

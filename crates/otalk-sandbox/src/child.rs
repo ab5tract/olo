@@ -150,6 +150,7 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
         Operation::Advance(millis) => vm.advance(millis)?,
         Operation::Setting(name, value) => vm.setting(&name, value)?,
         Operation::Settings => output = Output::Json(vm.settings()?),
+        Operation::ImportWindow(snapshot) => vm.import_window(&snapshot)?,
         Operation::Render(w, h) => {
             return vm.render_with(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![]));
         }
@@ -162,6 +163,7 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
         }
         Operation::Offer(name, args) => output = Output::Json(vm.offer_from("external", &name, &args)?),
         Operation::Check(index) => vm.run_check(index)?,
+        Operation::ResetCheck { .. } => return Err(crate::error("Start the next check in a fresh runtime.")),
     }
     answer(Ok(output), vm.next_wake(), vm.take_trace())
 }
@@ -174,34 +176,49 @@ pub fn worker() -> Result<()> {
     // reads stdin, and it exits immediately when this function returns.
     let mut socket = unsafe { File::from_raw_fd(0) };
     wire::announce(&mut socket)?;
-    wire::agree(&mut socket)?;
+    let capabilities = wire::agree(&mut socket)?;
     let config: Start = wire::receive(&mut socket)?;
     ensure!(config.ends <= config.source.len() && config.source.is_char_boundary(config.ends), "Invalid source length.");
     ensure!(config.imports.len() <= 128 && config.imports.iter().all(|i| i.validate().is_ok()), "Invalid dependency types.");
     let (app, rest) = config.source.split_at(config.ends);
     let checks = rest.strip_prefix('\n').unwrap_or(rest);
-    let program = otalk_lang::compile(Inputs { app, checks, others: &config.imports, trying: false }).map_err(|_| anyhow::anyhow!("The worker rejected the source."))?;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, others: &config.imports, trying: false }).map_err(|_| anyhow::anyhow!("The worker rejected the source."))?);
     let bridge = Bridge { socket: Arc::new(Mutex::new(socket)), isolated: config.isolated, origins: config.origins };
-    let vm = Runtime::configured(Arc::new(program), Box::new(bridge.clone()), config.clock, config.seed, &config.zone);
-    let mut vm = match vm {
-        Ok(vm) => vm,
-        Err(e) => {
-            let mut socket = bridge.socket.lock().unwrap();
-            wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, trace: vec![] }))?;
-            return Ok(());
-        }
-    };
-    vm.set_files(Box::new(bridge.clone()));
-    let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![])?;
+    let (mut clock, mut seed, mut zone) = (config.clock, config.seed, config.zone);
+    drop((config.source, config.imports));
     loop {
-        let command = {
-            let mut socket = bridge.socket.lock().unwrap();
-            packet.send(&mut *socket)?;
-            wire::receive(&mut *socket)?
+        // The previous VM has dropped before we initialize another one.
+        // Only the compiled program, socket and source ownership survive.
+        let mut vm = match Runtime::configured(program.clone(), Box::new(bridge.clone()), clock, seed, &zone) {
+            Ok(vm) => vm,
+            Err(e) => {
+                let mut socket = bridge.socket.lock().unwrap();
+                wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, trace: vec![] }))?;
+                return Ok(());
+            }
         };
-        packet = match apply(&mut vm, command) {
-            Ok(packet) => packet,
-            Err(e) => answer(Err(e), vm.next_wake(), vm.take_trace()).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![]))?,
-        };
+        vm.set_files(Box::new(bridge.clone()));
+        let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![])?;
+        let mut passed = false;
+        loop {
+            let command: Command = {
+                let mut socket = bridge.socket.lock().unwrap();
+                packet.send(&mut *socket)?;
+                wire::receive(&mut *socket)?
+            };
+            if let Operation::ResetCheck { clock: time, seed: random, zone: region } = command.op {
+                ensure!(capabilities.check_reset && bridge.isolated && passed, "The worker cannot start another check.");
+                (clock, seed, zone) = (time, random, region);
+                break;
+            }
+            ensure!(capabilities.window_import || !matches!(command.op, Operation::ImportWindow(_)), "Window imports were not negotiated.");
+            let check = matches!(command.op, Operation::Check(_));
+            let outcome = apply(&mut vm, command);
+            passed = check && outcome.is_ok();
+            packet = match outcome {
+                Ok(packet) => packet,
+                Err(e) => answer(Err(e), vm.next_wake(), vm.take_trace()).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![]))?,
+            };
+        }
     }
 }

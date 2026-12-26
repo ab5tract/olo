@@ -39,6 +39,7 @@ pub struct Runtime {
     pub(crate) timers: Vec<Timer>,
     pub(crate) wake: Option<i64>,
     callbacks: HashMap<u64, Callback>,
+    imported: bool,
     updated: bool,
     removed: BTreeMap<String, (J, J)>,
     retained: Vec<usize>,
@@ -427,8 +428,45 @@ impl Runtime {
     pub fn restore(&mut self, state: &J) -> Res<()> {
         self.restore_values(state, true)
     }
-    /// Keep settings from the target revision and restore the rest of the
-    /// window. The next render dispatches updated before building the view.
+
+    /// Seed a fresh window with former keeps selected by the trusted
+    /// upgrade path. The open handler still runs when the window opens.
+    pub fn import_window(&mut self, state: &J) -> Res<()> {
+        if self.opened || self.imported || self.updated || self.vm.screen.revision != 0 || !self.tasks.is_empty() {
+            return stop("Import the saved values before opening the window.");
+        }
+        self.transact("import", false, |vm| {
+            let p = vm.program.clone();
+            vm.charge_json(state)?;
+            let Some(fields) = state.as_object() else { return stop("Missing saved window values.") };
+            let meta = &state["$otalk"];
+            let Some(slots) = meta["slots"].as_object() else { return stop("Missing saved window types.") };
+            if meta["version"] != 1 || meta["app"].as_str() != Some(p.name.as_ref()) || slots.len() + 1 != fields.len() {
+                return stop("These saved values belong to a different app or state version.");
+            }
+            let mut matched = 0;
+            for (i, g) in p.globals.iter().enumerate() {
+                let Some(value) = fields.get(g.name.as_ref()) else { continue };
+                let mut before = slot(vm, g);
+                before["storage"] = json!("keep");
+                if g.kind != GlobalKind::State || g.own || !before["owner"].is_null() || slots.get(g.name.as_ref()) != Some(&before) {
+                    return stop(format!("The saved value of {} does not match this window.", g.name));
+                }
+                assign(vm, i, value)?;
+                matched += 1;
+            }
+            if matched != slots.len() {
+                return stop("This window has no matching field for a saved value.");
+            }
+            Ok(())
+        })?;
+        self.imported = true;
+        Ok(())
+    }
+
+    /// Use the target revision's settings and the data owner's current
+    /// keeps. A window snapshot can supply a keep the owner doesn't have.
+    /// The next render dispatches updated before building the view.
     pub fn restore_window(&mut self, state: &J) -> Res<()> {
         self.restore_values(state, false)
     }
@@ -470,20 +508,35 @@ impl Runtime {
                 if g.kind == GlobalKind::Let || (!settings && g.kind == GlobalKind::Setting) {
                     continue;
                 }
+                let from_owner = !settings && vm.loaded_keeps.contains(&i);
                 if let Some((info, value)) = saved.remove(g.name.as_ref()) {
                     let expected = slot(vm, g);
-                    if info == expected {
-                        assign(vm, i, &value)?;
-                    } else if info["owner"] == expected["owner"]
+                    let same_owner = info.get("owner") == expected.get("owner");
+                    // Moving a keep into a window and undoing that change
+                    // both require the same declaration and structural type.
+                    let moved = !settings
+                        && same_owner
+                        && info["shape"] == expected["shape"]
+                        && matches!((info["storage"].as_str(), g.kind), (Some("keep"), GlobalKind::State) | (Some("state"), GlobalKind::Keep));
+                    if info == expected || moved {
+                        if moved && from_owner && vm.decode_saved(&value, &g.ty, 0)? != vm.globals[i] {
+                            return stop(format!("The saved value of {} differs from this window. Keep the window open and save a copy of your edits.", g.name));
+                        } else if !from_owner {
+                            assign(vm, i, &value)?;
+                        }
+                    } else if same_owner
                         && info["storage"] == expected["storage"]
                         && let Some((from, f)) = conversion(&p, i)
                         && info["shape"] == p.types.shape(from)
                     {
-                        vm.globals[i] = convert(vm, &value, from, f, &g.name)?;
+                        if !from_owner {
+                            vm.globals[i] = convert(vm, &value, from, f, &g.name)?;
+                        }
                     } else {
                         return stop(format!("The owner or type of {} changed. Convert the saved value first.", g.name));
                     }
                 } else if schema.is_none()
+                    && !from_owner
                     && vm.layers.owner(g.at).is_none()
                     && let Some(value) = fields.get(g.name.as_ref())
                 {
@@ -571,6 +624,7 @@ impl Runtime {
             timers: vec![],
             wake: None,
             callbacks: HashMap::new(),
+            imported: false,
             updated: false,
             removed: BTreeMap::new(),
             offered: false,
@@ -644,6 +698,7 @@ pub(crate) fn init(vm: &mut Vm, restart: bool) -> Res<()> {
                     vm.host.source(&[g.at]).or_else(stop)?;
                     let Some(prior) = vm.host.kept(&g.name, &p.types.shape(from)).or_else(stop)? else { return stop(issue) };
                     vm.globals[i] = convert(vm, &prior, from, f, &g.name)?;
+                    vm.loaded_keeps.insert(i);
                     continue;
                 }
             };
@@ -654,6 +709,7 @@ pub(crate) fn init(vm: &mut Vm, restart: bool) -> Res<()> {
                     e.say = format!("Cannot load {}. {}", g.name, e.say);
                     e
                 })?;
+                vm.loaded_keeps.insert(i);
                 continue;
             }
         }

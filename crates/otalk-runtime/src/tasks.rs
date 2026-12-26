@@ -51,9 +51,8 @@ impl Runtime {
                     files.choose_files().or_else(stop)?
                 };
                 self.vm.items(paths.len())?;
-                if !paths.is_empty() {
-                    self.event("drop", &[J::from(paths)])?;
-                }
+                // A cancelled panel still completes the app's request.
+                self.event("drop", &[J::from(paths)])?;
                 continue;
             }
             if let Some(i) = self.tasks.iter().position(|t| t.at == at) {

@@ -12,7 +12,9 @@
 //! sends source. It contains OTWK followed by three big-endian u32 values,
 //! the minimum and maximum supported versions and a capability mask. Bits
 //! zero through two require scoped calls, window state and isolated checks.
-//! Both endpoints must support [`VERSION`] and all three features.
+//! Both endpoints must support [`VERSION`] and all three features. Bit
+//! three lets an isolated process start a fresh VM after a passing check.
+//! Bit four supports importing former keeps into a new window before open.
 //! Each subsequent message has
 //! a big-endian u32 version and u32 length, then up to 16 MiB of UTF-8 JSON.
 //! A command may request host operations before returning its single answer.
@@ -66,7 +68,10 @@ enum Engine {
     Child(Box<Process>),
 }
 
-pub struct Runtime(Engine);
+pub struct Runtime {
+    engine: Engine,
+    passed: bool,
+}
 impl From<Local> for Runtime {
     fn from(vm: Local) -> Self {
         Self::local(vm)
@@ -74,8 +79,17 @@ impl From<Local> for Runtime {
 }
 
 impl Runtime {
+    fn new(engine: Engine) -> Self {
+        Self { engine, passed: false }
+    }
+
+    fn command(&mut self) -> &mut Engine {
+        self.passed = false;
+        &mut self.engine
+    }
+
     pub fn local(vm: Local) -> Self {
-        Self(Engine::Local(Box::new(vm)))
+        Self::new(Engine::Local(Box::new(vm)))
     }
 
     pub fn launch(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str) -> Res<Self> {
@@ -85,23 +99,31 @@ impl Runtime {
     /// Install the window's cancellation flag before the worker requests
     /// host services for any state initializers.
     pub fn launch_with_cancel(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
-        Ok(Self(Engine::Child(Box::new(Process::launch(program, imports, host, clock, seed, zone, cancel)?))))
+        Ok(Self::new(Engine::Child(Box::new(Process::launch(program, imports, host, clock, seed, zone, cancel)?))))
     }
 
     /// Libraries embedded in tests have no worker entry point. The command
     /// host opts into process isolation before constructing any check runner.
     pub fn configured(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str) -> Res<Self> {
-        if ENABLED.load(Ordering::Acquire) { Self::launch(program, imports, host, clock, seed, zone) } else { Local::configured(program, host, clock, seed, zone).map(Self::local) }
+        Self::configured_with_cancel(program, imports, host, clock, seed, zone, Arc::default())
+    }
+
+    pub fn configured_with_cancel(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
+        if ENABLED.load(Ordering::Acquire) {
+            Self::launch_with_cancel(program, imports, host, clock, seed, zone, cancel)
+        } else {
+            Local::configured_with_cancel(program, host, clock, seed, zone, cancel).map(Self::local)
+        }
     }
 
     pub fn program(&self) -> &Arc<Program> {
-        match &self.0 {
+        match &self.engine {
             Engine::Local(vm) => vm.program(),
             Engine::Child(p) => &p.broker.program,
         }
     }
     pub fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_cancel(cancel),
             Engine::Child(p) => {
                 p.broker.host.set_cancel(cancel.clone());
@@ -110,43 +132,43 @@ impl Runtime {
         }
     }
     pub fn on_refresh(&mut self, notify: Arc<dyn Fn() + Send + Sync>) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.on_refresh(notify),
             Engine::Child(p) => p.broker.host.on_refresh(notify),
         }
     }
     pub fn set_limits(&mut self, limits: Limits) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_limits(limits),
             Engine::Child(p) => p.options.limits = Some(limits),
         }
     }
     pub fn set_clock(&mut self, clock: i64) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_clock(clock),
             Engine::Child(p) => p.options.clock = Some(clock),
         }
     }
     pub fn set_deadline(&mut self, end: Instant) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_deadline(end),
             Engine::Child(p) => p.deadline = Some(end),
         }
     }
     pub fn set_files(&mut self, files: Box<dyn Files>) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_files(files),
             Engine::Child(p) => p.broker.files = Some(files),
         }
     }
     pub fn set_theme(&mut self, dark: bool, colors: BTreeMap<String, u32>) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_theme(dark, colors),
             Engine::Child(p) => p.options.theme = Some((dark, colors)),
         }
     }
     pub fn set_visible(&mut self, key: &str, rows: Range<usize>, cols: Range<usize>) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.set_visible(key, rows, cols),
             Engine::Child(p) => {
                 p.visible.insert(key.to_owned(), (rows.clone(), cols.clone()));
@@ -155,31 +177,31 @@ impl Runtime {
         }
     }
     pub fn next_wake(&self) -> Option<i64> {
-        match &self.0 {
+        match &self.engine {
             Engine::Local(vm) => vm.next_wake(),
             Engine::Child(p) => p.wake,
         }
     }
     pub fn take_trace(&mut self) -> Vec<String> {
-        match &mut self.0 {
+        match &mut self.engine {
             Engine::Local(vm) => vm.take_trace(),
             Engine::Child(p) => std::mem::take(&mut p.trace),
         }
     }
     pub fn open(&mut self) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.open(),
             Engine::Child(p) => done(p, Operation::Open),
         }
     }
     pub fn event(&mut self, name: &str, args: &[J]) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.event(name, args),
             Engine::Child(p) => done(p, Operation::Event(name.into(), args.to_vec())),
         }
     }
     pub fn invoke(&mut self, id: u64, args: &[J]) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.invoke(id, args),
             Engine::Child(p) => {
                 let id = p.callback(id)?;
@@ -188,37 +210,69 @@ impl Runtime {
         }
     }
     pub fn advance(&mut self, millis: i64) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.advance(millis),
             Engine::Child(p) => done(p, Operation::Advance(millis)),
         }
     }
     pub fn key(&mut self, key: &str, down: bool) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.key(key, down),
             Engine::Child(p) => done(p, Operation::Key(key.into(), down)),
         }
     }
     pub fn setting(&mut self, name: &str, value: J) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.setting(name, value),
             Engine::Child(p) => done(p, Operation::Setting(name.into(), value)),
         }
     }
     pub fn settings(&mut self) -> Res<J> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.settings(),
             Engine::Child(p) => value(p, Operation::Settings),
         }
     }
     pub fn run_check(&mut self, index: usize) -> Res<()> {
-        match &mut self.0 {
+        let outcome = match self.command() {
             Engine::Local(vm) => vm.run_check(index),
             Engine::Child(p) => done(p, Operation::Check(index)),
+        };
+        self.passed = outcome.is_ok();
+        outcome
+    }
+
+    /// Only a passing check on a disposable host can precede another
+    /// case. Reading its trace does not affect eligibility.
+    pub fn can_reset_check(&self) -> bool {
+        self.passed
+            && match &self.engine {
+                Engine::Local(_) => true,
+                Engine::Child(p) => p.can_reset_check(),
+            }
+    }
+
+    /// Keep the program fixed and start a new isolated case. The caller
+    /// supplies a fresh host and must install the case's files, limits,
+    /// deadline and settings again. An error retires the process.
+    pub fn reset_check(self, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(error("The action was cancelled."));
+        }
+        if !self.can_reset_check() || !host.isolated() {
+            return Err(error("A new check requires a passing case and a fresh isolated host."));
+        }
+        match self.engine {
+            Engine::Child(p) => p.reset_check(host, clock, seed, zone, cancel).map(|p| Self::new(Engine::Child(Box::new(p)))),
+            Engine::Local(vm) => {
+                let program = vm.program().clone();
+                drop(vm);
+                Local::configured_with_cancel(program, host, clock, seed, zone, cancel).map(Self::local)
+            }
         }
     }
     pub fn offer_from(&mut self, caller: &str, name: &str, args: &[J]) -> Res<J> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.offer_from(caller, name, args),
             Engine::Child(p) => {
                 p.broker.host.caller(Some(caller));
@@ -229,7 +283,7 @@ impl Runtime {
         }
     }
     pub fn render(&mut self, w: f64, h: f64) -> Res<View> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.render(w, h),
             Engine::Child(p) => {
                 p.broker.host.rendering(true);
@@ -249,26 +303,34 @@ impl Runtime {
 
     /// The state paired with the most recent successful render.
     pub fn state(&self) -> J {
-        match &self.0 {
+        match &self.engine {
             Engine::Local(vm) => vm.window_state(),
             Engine::Child(p) => p.state.clone(),
         }
     }
     pub fn restore_window(&mut self, state: &J) -> Res<()> {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.restore_window(state),
             Engine::Child(p) => done(p, Operation::Restore(state.clone(), true)),
         }
     }
+    /// Seed only authorized former keeps in a fresh window. Its open
+    /// handler runs normally, including any startup timers.
+    pub fn import_window(&mut self, state: &J) -> Res<()> {
+        match self.command() {
+            Engine::Local(vm) => vm.import_window(state),
+            Engine::Child(p) => done(p, Operation::ImportWindow(state.clone())),
+        }
+    }
     pub fn transfer_window(&mut self, old: &Self) -> Res<()> {
-        if let (Engine::Local(vm), Engine::Local(before)) = (&mut self.0, &old.0) {
+        if let (Engine::Local(vm), Engine::Local(before)) = (self.command(), &old.engine) {
             return vm.transfer_window(before);
         }
         let (p, before) = (self.program(), old.program());
         if p.name != before.name {
             return Err(error("These revisions belong to different apps."));
         }
-        let (clock, visible) = match &old.0 {
+        let (clock, visible) = match &old.engine {
             Engine::Local(vm) => (vm.clock(), vm.visible_ranges()),
             Engine::Child(process) => (process.clock, &process.visible),
         };
@@ -285,11 +347,11 @@ impl Runtime {
     /// True after the worker has stopped or the host has detected a lost
     /// connection. Retrying requires a fresh worker and the last snapshot.
     pub fn stopped(&self) -> bool {
-        matches!(&self.0, Engine::Child(worker) if worker.stopped())
+        matches!(&self.engine, Engine::Child(worker) if worker.stopped())
     }
 
     pub fn stop(&mut self) {
-        match &mut self.0 {
+        match self.command() {
             Engine::Local(vm) => vm.cancel_tasks(),
             Engine::Child(p) => p.stop(),
         }

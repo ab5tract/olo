@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use otalk_lang::{Interface, Program};
+use otalk_lang::{Interface, Program, Span};
 use otalk_runtime::{Host, Node, Stop, View};
 use serde_json::Value as J;
 
@@ -82,6 +82,8 @@ pub struct Process {
     pub state: J,
     callbacks: HashMap<u64, u64>,
     revision: u64,
+    check_origins: Option<Vec<(Span, String)>>,
+    window_import: bool,
 }
 
 impl Process {
@@ -99,10 +101,14 @@ impl Process {
         let mut process = Self::spawn(Broker::new(host, program), clock).map_err(|_| error("Olo could not start the app worker."))?;
         process.cancel = cancel;
         let mut pending = process.pending();
-        wire::announce(&mut pending)
+        let capabilities = wire::announce(&mut pending)
             .and_then(|()| wire::agree(&mut pending))
             .map_err(|_| error(format!("The app worker did not confirm protocol {}. Reopen the app with a compatible host.", wire::VERSION)))?;
         wire::encode(&start).map_err(crate::encoding_error)?.send(&mut pending).map_err(|_| error("Olo could not send the app to its worker."))?;
+        if start.isolated && capabilities.check_reset {
+            process.check_origins = Some(start.origins);
+        }
+        process.window_import = capabilities.window_import;
         match process.collect()? {
             Output::Done => Ok(process),
             _ => Err(error("The app worker did not finish starting.")),
@@ -122,6 +128,8 @@ impl Process {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             callbacks: HashMap::new(),
+            check_origins: None,
+            window_import: false,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             broker,
             child,
@@ -134,6 +142,32 @@ impl Process {
             trace: Vec::new(),
             wake: None,
             state: J::Null,
+        }
+    }
+
+    pub fn can_reset_check(&self) -> bool {
+        self.check_origins.is_some() && self.broker.idle() && !self.stopped() && !self.cancel.load(Ordering::Acquire)
+    }
+
+    pub fn reset_check(mut self, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Result<Self, Stop> {
+        let Some(origins) = self.check_origins.take() else { return Err(error("This worker cannot start another check.")) };
+        host.set_cancel(cancel.clone());
+        host.validate(&self.broker.program).map_err(error)?;
+        if host.origins() != origins {
+            return Err(error("The source owners changed. Start a fresh check worker."));
+        }
+        // Give the next case a new broker and command buffers. In particular
+        // no file permission, pending write, callback or trace crosses over.
+        let broker = Broker::new(host, self.broker.program.clone());
+        let socket = self.socket.try_clone().map_err(|_| error("Olo could not reconnect to the check worker."))?;
+        let mut next = Self::connected(broker, clock, socket, self.child.take());
+        next.window_import = self.window_import;
+        drop(self);
+        next.cancel = cancel;
+        next.check_origins = Some(origins);
+        match next.command(Operation::ResetCheck { clock, seed, zone: zone.to_owned() })? {
+            Output::Done => Ok(next),
+            _ => Err(error("The worker did not finish starting the next check.")),
         }
     }
 
@@ -235,6 +269,9 @@ impl Process {
         answer.result
     }
     pub fn command(&mut self, op: Operation) -> Result<Output, Stop> {
+        if matches!(op, Operation::ImportWindow(_)) && !self.window_import {
+            return Err(error("Reopen the app with a worker that can import saved window values."));
+        }
         if self.child.is_none() {
             return Err(error("The app worker stopped. Reopen the app."));
         }
