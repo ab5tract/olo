@@ -298,8 +298,8 @@ class Upgrade(Session):
             self.packages = {v: self.scratch / f"hours-v{v}" for v in (1, 2, 3)}
             for version, path in self.packages.items():
                 draft_fixture(self.full, path, version)
-        self.kit("start", "2560x1600", "--session", "--owner", os.getpid())
         try:
+            self.kit("start", "2560x1600", "--session", "--owner", os.getpid())
             self.appearance("light")
             self.kit("scale", 2)
             if case in ("direct", "recent"):

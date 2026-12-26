@@ -421,6 +421,14 @@ def start(name, args):
     if os.environ.get("OLO_UPGRADE_FROM"):
         exe = ["env", "OLO_UPGRADE_FROM=" + os.environ["OLO_UPGRADE_FROM"]] + exe
     p = subprocess.Popen(as_owner(exe, child_env=env), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    # A driver can stop during startup, before env.json or the owner
+    # watcher exists. Record the detached leader with its inherited log.
+    try:
+        with open(os.path.join(d, f"app_server.{p.pid}.pid"), "w") as record:
+            record.write(str(p.pid))
+    except OSError:
+        end({**pid_files(d), p.pid: log.name}, env[DESKTOP_ID])
+        raise
     guard = time.monotonic() + START_HANG_GUARD
     while True:
         time.sleep(0.1)

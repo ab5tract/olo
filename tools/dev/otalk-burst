@@ -161,8 +161,8 @@ def layers(session, count, args):
     status = session.cli("status", "hours")
     expected = [f"band-{h}" for h in hours]
     check(status["layers"] == expected and not status["disabled"], "The requested layers are not all enabled.")
-    session.kit("start", "2560x1600", "--owner", os.getpid())
     try:
+        session.kit("start", "2560x1600", "--owner", os.getpid())
         rates = cost["refresh"](session, 120)
         session.pid = int(session.kit("run", "otalk", "--profile", session.profile, "open",
                                       "hours", "--timings").split()[-1])

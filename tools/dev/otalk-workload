@@ -319,8 +319,8 @@ class Probe(Session):
             extra = ["--file", doc]
         else:
             self.results["entries"] = 40004 if args.sample == "large" else 4
-        self.kit("start", "2560x1600", "--owner", os.getpid())
         try:
+            self.kit("start", "2560x1600", "--owner", os.getpid())
             self.results["refresh"] = refresh(self, 120)
             start = clock()
             self.pid = int(self.kit("run", "otalk", "--profile", self.profile, "open", self.app, "--timings", *extra).split()[-1])

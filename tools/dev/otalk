@@ -51,7 +51,8 @@ class Session:
         self.out = out
         self.profile = scratch / "profile"
         self.env = {k: v for k, v in os.environ.items()
-                    if k not in {"WAYLAND_DISPLAY", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION"}}
+                    if k not in {"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION",
+                                 "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME"}}
         for key, child in (("HOME", "home"), ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"),
                            ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run")):
             (scratch / child).mkdir(mode=0o700)
@@ -61,7 +62,9 @@ class Session:
                         OLO_REX_AGENTS_DIR=str(scratch / "agents"), REX_SERVER_SOCKET="unix://" + str(scratch / "no-rex"))
 
     def run(self, *args, data=None):
-        process = subprocess.run(args, cwd=ROOT, env=self.env, capture_output=True, text=True, input=data, timeout=120)
+        # tsession can wait 75 seconds each for the bus and the desktop.
+        timeout = 240 if args[:3] == (PYTHON, TSESSION, "start") else 120
+        process = subprocess.run(args, cwd=ROOT, env=self.env, capture_output=True, text=True, input=data, timeout=timeout)
         if process.returncode:
             raise RuntimeError(f"{args[0]} failed. {process.stdout[-1000:]} {process.stderr[-1000:]}")
         return process.stdout
@@ -385,8 +388,8 @@ class Session:
     def exercise(self, args):
         self.failures = []
         self.cli("init", args.sample)
-        self.kit("start", args.screen, "--session", "--owner", os.getpid())
         try:
+            self.kit("start", args.screen, "--session", "--owner", os.getpid())
             start = self.kit("run", "otalk", "--profile", self.profile, "open", args.app)
             self.pid = int(start.split()[-1])
             self.wait(lambda nodes: len(nodes) > 4)
@@ -410,10 +413,12 @@ class Session:
             if self.failures:
                 raise RuntimeError(f"Review these reports in {self.out}: {', '.join(self.failures)}")
         finally:
-            log = self.scratch / "desks" / self.name / "otalk.log"
-            if log.exists():
-                shutil.copyfile(log, self.out / "otalk.log")
-            self.kit("stop")
+            try:
+                log = self.scratch / "desks" / self.name / "otalk.log"
+                if log.exists():
+                    shutil.copyfile(log, self.out / "otalk.log")
+            finally:
+                self.kit("stop")
 
 
 def main():

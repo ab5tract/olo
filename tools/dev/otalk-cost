@@ -225,8 +225,8 @@ def sample_processes(pid):
 
 def record(session, args):
     session.cli("init", "atlas")
-    session.kit("start", "2560x1600", "--owner", os.getpid())
     try:
+        session.kit("start", "2560x1600", "--owner", os.getpid())
         rates = refresh(session, 120)
         launch = clock()
         session.pid = int(session.kit("run", "otalk", "--profile", session.profile, "open",
