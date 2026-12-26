@@ -5409,6 +5409,18 @@ impl KeyboardSettings {
         }
     }
 
+    /// Whether [`Self::reset_profile`] would change anything.
+    pub fn profile_resets(&self) -> bool {
+        self.profile != self.profile.as_it_comes()
+    }
+
+    /// The profile in use as its platform's comes, but for its shortcuts:
+    /// All Default Keys has those. Every other saved profile stays as it is.
+    pub fn reset_profile(&mut self) {
+        self.profile = self.profile.as_it_comes();
+        self.profile_changed();
+    }
+
     /// Save the profile in use as `name`, over the one that has the name if
     /// any, and use that.
     pub fn save_profile_as(&mut self, name: &str) {

@@ -75,6 +75,14 @@ pub const SETTING_GAP: f32 = 14.0;
 /// ≥20 pt gutters in two-column tiling layouts").
 pub const COLUMN_GAP: f32 = 20.0;
 
+/// A section's Reset where it isn't its probes' to say
+/// ([`Ui::settings_section_with_reset`]).
+#[derive(Clone, Copy)]
+struct OwnReset {
+    shows: bool,
+    back: fn(&mut Settings),
+}
+
 pub struct Ui<'a, 'b, 'c> {
     pub cx: &'a mut Cx<'b, 'c, PanelView>,
     /// The settings as they are now.
@@ -290,14 +298,31 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
 
     /// A ruled heading with the same Undo and Reset behavior as a box.
     pub fn settings_section(&mut self, title: &'static str, build: impl FnOnce(&mut Self)) {
+        self.section(title, None, build);
+    }
+
+    /// [`Ui::settings_section`] with a Reset of its own, there while
+    /// `resets`: for settings whose defaults aren't Olo's, or that change
+    /// others as they are set, which a box's probes would take for its own.
+    pub fn settings_section_with_reset(&mut self, title: &'static str, resets: bool, back: fn(&mut Settings), build: impl FnOnce(&mut Self)) {
+        self.section(title, Some(OwnReset { shows: resets, back }), build);
+    }
+
+    fn section(&mut self, title: &'static str, own: Option<OwnReset>, build: impl FnOnce(&mut Self)) {
         use olo_kit::widgets::{TextButton, heading, separator};
 
         let (items, probes) = self.group_items(title, build);
+        let resets = own.map_or_else(|| changed(&probes), |own| own.shows);
         let title_text = olo_kit::words::of(title);
         let mut row = div().flex().flex_row().items_center().gap(px(m::STACK)).child(heading(title_text.clone())).child(div().flex_1().min_w_0().child(separator()));
-        if self.enabled && (changed(&probes) || every_reset() && !probes.is_empty()) {
+        if self.enabled && (resets || every_reset()) && !probes.is_empty() {
             let name = olo_kit::tr!("Reset of “{}”", title_text);
-            row = row.child(TextButton::new("Reset").id(format!("reset-{title}")).on_click(move |_, _| prefs().edit_as("", &name, |s| reset(s, &probes))));
+            row = row.child(TextButton::new("Reset").id(format!("reset-{title}")).on_click(move |_, _| {
+                prefs().edit_as("", &name, |s| match own {
+                    Some(own) => (own.back)(s),
+                    None => reset(s, &probes),
+                })
+            }));
         }
         self.add(div().relative().flex().flex_col().gap(px(m::STACK)).child(crate::security::section_group(title)).child(row).children(items));
     }

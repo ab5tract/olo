@@ -399,7 +399,10 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
         }
     }
 
-    ui.settings_section("Keyboard Profile", |ui| keyboard::profile(ui, st.saving.as_ref()));
+    // (A profile's defaults are its platform's, and a change to one saves
+    // it: a box's own Reset emptied the list of saved profiles.)
+    let resets = ui.s.keyboard.profile_resets();
+    ui.settings_section_with_reset("Keyboard Profile", resets, |s| s.keyboard.reset_profile(), |ui| keyboard::profile(ui, st.saving.as_ref()));
     let s = ui.s.clone();
     let layout = letters::generation();
     if st.shadowed_for.as_ref().is_none_or(|(profile, on, starting)| *profile != s.keyboard.profile || *on != layout || *starting != s.keyboard.command_keys) {

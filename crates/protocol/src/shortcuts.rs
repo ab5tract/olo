@@ -1037,6 +1037,11 @@ impl KeyboardProfile {
         KeyboardProfile { name: self.platform.name().into(), ..self.clone() } == KeyboardProfile::builtin(self.platform)
     }
 
+    /// As its platform's comes, but for its name and its shortcuts.
+    pub(crate) fn as_it_comes(&self) -> KeyboardProfile {
+        KeyboardProfile { name: self.name.clone(), shortcuts: self.shortcuts.clone(), ..KeyboardProfile::builtin(self.platform) }
+    }
+
     /// The name a platform's profile has once changed: "Mac (Customized)".
     pub fn customized_name(platform: Platform) -> String {
         format!("{} (Customized)", platform.name())

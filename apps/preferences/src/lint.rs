@@ -465,6 +465,76 @@ fn removing_a_filtered_widget_and_undoing_it_keeps_the_other_widgets() {
     assert_eq!(prefs.settings.as_ref().unwrap().deskbar.widgets, settings.deskbar.widgets);
 }
 
+/// Keyboard Profile's Reset puts back what its box shows, to what the
+/// profile's own platform comes with. It emptied the list of saved profiles,
+/// and it made an untouched Windows profile a Mac's.
+#[test]
+fn a_keyboard_profiles_reset_keeps_the_saved_profiles_and_the_platform() {
+    use olo_protocol::shortcuts::{CommandKey, KeyboardProfile, Platform};
+
+    let _lint = Lint::new();
+    // Preferences with the profile `named`, as `change` leaves it, in use.
+    let open = |named: &str, change: fn(&mut KeyboardProfile)| {
+        let mut settings = Settings::default();
+        let k = &mut settings.keyboard;
+        for own in ["Mine", "Travel"] {
+            k.profile.shortcuts.insert("lock".into(), vec!["Ctrl+Cmd+L".into()]);
+            k.save_profile_as(own);
+            k.profile = KeyboardProfile::builtin(Platform::Mac);
+        }
+        assert!(k.pick_profile(named));
+        change(&mut k.profile);
+        k.profile_changed();
+        let k = k.clone();
+        crate::set_for_tests(Prefs { settings: Some(settings.clone()), ..fresh_prefs() });
+        let panel = Panel::Keyboard;
+        let (w, h) = panel.design();
+        let window = olo_kit::open_window(WindowOptions::new(panel.window_title(), w, h).fits_content(), move |cx| PanelView::new(panel, settings, cx));
+        click(&window, "Tab", "Shortcuts");
+        olo_kit::lint::settle(&window);
+        let nodes = olo_kit::lint::nodes(&window);
+        (window, nodes, k)
+    };
+    let keys = |p: &mut KeyboardProfile| (p.command_key, p.caps_lock_control, p.palette_on_tap) = (CommandKey::Alt, !p.caps_lock_control, !p.palette_on_tap);
+    for (named, change, then) in [
+        // As the Mac's comes again. What was saved of the change stays.
+        ("Mac", keys as fn(&mut KeyboardProfile), "Mac"),
+        // Its own shortcuts stay, and so does its name.
+        (
+            "Mac",
+            |p: &mut KeyboardProfile| {
+                p.palette_on_tap = true;
+                p.shortcuts.insert("lock".into(), vec!["Ctrl+Cmd+K".into()]);
+            },
+            "Mac (Customized)",
+        ),
+        ("Mine", keys, "Mine"),
+        ("Windows", keys, "Windows"),
+        ("BeOS", keys, "BeOS"),
+    ] {
+        let (window, _, before) = open(named, change);
+        click(&window, "Button", "Reset");
+        window.close();
+        let mut prefs = crate::prefs();
+        let k = prefs.settings.as_ref().unwrap().keyboard.clone();
+        let platform = before.profile.platform;
+        assert_eq!(k.profile, KeyboardProfile { name: then.into(), shortcuts: before.profile.shortcuts.clone(), ..KeyboardProfile::builtin(platform) }, "{named}");
+        // The profile in use is saved as it is now, under a name of its
+        // own. No other changed, and none is gone.
+        let saved: Vec<_> = before.profiles.iter().map(|p| if p.name == then { k.profile.clone() } else { p.clone() }).collect();
+        assert_eq!(k.profiles, saved, "{named}");
+        prefs.undo_redo(false);
+        assert_eq!(prefs.settings.as_ref().unwrap().keyboard, before, "{named}: undone");
+    }
+    // Nothing to put back: no Reset. A changed shortcut is All Default Keys'.
+    for (named, change) in [("Windows", (|_| ()) as fn(&mut KeyboardProfile)), ("BeOS", |_| ()), ("Mine", |_| ())] {
+        let (window, nodes, _) = open(named, change);
+        window.close();
+        assert!(nodes.iter().any(|n| n.role == "ComboBox" && n.name.as_deref() == Some("Command key")), "{named}: {nodes:?}");
+        assert!(!nodes.iter().any(|n| n.name.as_deref() == Some("Reset")), "{named}");
+    }
+}
+
 /// Opening Modules must show the selection, even for a saved module
 /// near the end of the list. The clock belongs to all modules.
 #[test]

@@ -12066,6 +12066,14 @@ lint at a time).
   probed (an action, or a choice the defaults can't name: keyboard
   profiles). `cargo ui-lint` draws every resettable panel again with
   every box's Reset showing.
+  Probes can't do this for Keyboard Profile. Its defaults are its own
+  platform's, and each of its controls also saves a copy of the profile
+  (`profile_changed`), so a Reset made of probes cleared the whole saved
+  list. It is built with `Ui::settings_section_with_reset`, which is told
+  whether to show Reset and what Reset does.
+  `KeyboardSettings::reset_profile` puts the box's settings back to
+  `KeyboardProfile::builtin` of the profile's platform. It leaves the
+  platform, the shortcuts and the other saved profiles alone.
 * Every panel's window follows what it shows (`fits_content`, "Windows
   fit what they show"): as tall as its rows, its `size` at least, and
   every panel with tabs has `TabView::grows()`. The lint draws them on
