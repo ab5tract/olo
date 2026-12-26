@@ -4,11 +4,20 @@ This is a draft for a separate Linux x86_64 pilot. It makes no change
 to Olo releases, startup, default handlers or existing applications.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
-## Fourth pilot build (r4)
+## Fifth pilot build (r5)
 
 Stop the old watcher, close all pilot windows and copy the entire
-profile directory before upgrading. Use r4 for the windows and the
+profile directory before upgrading. Use r5 for the windows and the
 watcher.
+
+This build reduces work during checks. When a worker runs another
+check on the same program, it keeps the table that matches instructions
+to source locations. Each case still starts with a fresh app, records,
+permissions and files. Simulated clicks that leave the clock unchanged
+no longer send the same time to the host. Timers and tasks still run
+when due.
+
+## Fourth pilot build (r4)
 
 A private Hours window used to keep the old grouping and ask you to
 reconnect when only a setting changed. It now follows the installed

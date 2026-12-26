@@ -70,10 +70,10 @@ You can edit `$profile/hours/layers/weekly-totals.otalk` directly.
 results after editor saves. Add `--apply` to request activation after
 passing checks. Incomplete source stays on disk.
 
-Use the fourth pilot build (r4) for direct editing. If you've used an
+Use the fifth pilot build (r5) for direct editing. If you've used an
 earlier pilot, stop the old watcher and close all pilot windows first.
 Back up the whole profile directory. The `backup` command only exports
-shared records. Reopen the windows and start the watcher with r4.
+shared records. Reopen the windows and start the watcher with r5.
 
 After the rollback, keep Hours open. In another terminal, set
 `profile` to the same directory and run
