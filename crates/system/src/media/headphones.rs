@@ -13,13 +13,19 @@
 //! when this connection closes, and it is registered again when BlueZ
 //! starts again or an adapter comes.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use futures_lite::StreamExt as _;
 use zbus::blocking::Connection;
 use zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-use super::{Command, Status};
+use super::{Command, Connect, Status};
 use crate::{Result, bluetooth, bus};
 
 const BLUEZ: &str = "org.bluez";
@@ -28,15 +34,63 @@ const OBJECTS: &str = "org.freedesktop.DBus.ObjectManager";
 /// The player's object on this connection.
 pub(super) const PATH: &str = "/com/olodesktop/bluez/player";
 
+/// The headphones' thread, as `Remote` holds it. Dropped, nothing that
+/// headphones send reaches a player from that moment. The thread may be
+/// waiting for BlueZ's answer then. It ends after that, and its connection
+/// with it, which BlueZ takes as the player gone.
+pub(super) struct Worker {
+    statuses: async_channel::Sender<Status>,
+    active: Arc<AtomicBool>,
+}
+
+impl Worker {
+    /// Registers a player that says `now` first. None when the system gives
+    /// it no thread.
+    pub(super) fn start(connect: Connect, commands: async_channel::Sender<Command>, now: Status) -> Option<Worker> {
+        let (to, statuses) = async_channel::unbounded();
+        let active = Arc::new(AtomicBool::new(true));
+        let given = Given { status: Mutex::new(now), commands, active: active.clone() };
+        let thread = std::thread::Builder::new().name("headphones".into()).spawn(move || serve(&*connect, given, &statuses));
+        thread.map_err(|e| tracing::warn!("headphones: no thread ({e})")).ok()?;
+        Some(Worker { statuses: to, active })
+    }
+
+    /// Never waits.
+    pub(super) fn say(&self, status: Status) {
+        let _ = self.statuses.try_send(status);
+    }
+
+    /// Whether its thread is still there. It ends by itself when it can't
+    /// reach the system bus, or the bus goes.
+    pub(super) fn running(&self) -> bool {
+        !self.statuses.is_closed()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The player BlueZ is given. What it is asked to do goes to the players'
 /// thread; it never waits.
 struct Given {
     status: Mutex<Status>,
     commands: async_channel::Sender<Command>,
+    /// Its `Worker` is still held.
+    active: Arc<AtomicBool>,
 }
 
 impl Given {
+    fn active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
     fn asked(&self, command: Command) {
+        if !self.active() {
+            return tracing::info!("headphones: {command:?} dropped: turned off");
+        }
         tracing::info!("headphones: {command:?}");
         if let Err(e) = self.commands.try_send(command) {
             tracing::info!("headphones: {command:?} dropped: {e}");
@@ -110,11 +164,9 @@ enum Next {
     Bluez(Option<zbus::Result<zbus::Message>>),
 }
 
-/// Registers the player while `statuses` is open, saying each status it
-/// gives, `now` first.
-pub(super) fn serve(connect: &dyn Fn() -> Result<Connection>, commands: &async_channel::Sender<Command>, statuses: &async_channel::Receiver<Status>, now: Status) {
+/// Registers `given` while `statuses` is open, saying each status it gives.
+fn serve(connect: &dyn Fn() -> Result<Connection>, given: Given, statuses: &async_channel::Receiver<Status>) {
     let open = || -> Result<(Connection, futures_lite::stream::Or<zbus::MessageStream, zbus::MessageStream>)> {
-        let given = Given { status: Mutex::new(now), commands: commands.clone() };
         let conn = connect()?;
         conn.object_server().at(PATH, given)?;
         // Subscribed before the adapters are asked for, so that one that
@@ -184,29 +236,38 @@ fn register_all(conn: &Connection) {
 /// With each of `adapters`, as stopped, and then its status is said if it
 /// is another. BlueZ tells headphones that are connected already of a
 /// change, and not of the status a player is registered with, so with
-/// music on they would take it for stopped until the next pause.
+/// music on they would take it for stopped until the next pause. BlueZ may
+/// have stopped since it named them, and isn't started for this either.
 fn register(conn: &Connection, adapters: &[OwnedObjectPath]) {
+    let Ok(given) = conn.object_server().interface::<_, Given>(PATH) else { return };
     for adapter in adapters {
+        // (Each answer may take a while.)
+        if !given.get().active() {
+            return;
+        }
         let yes = || Value::from(true);
         let properties =
             HashMap::from([("PlaybackStatus", Value::from(Status::Stopped.name())), ("CanControl", yes()), ("CanPlay", yes()), ("CanPause", yes()), ("CanGoNext", yes()), ("CanGoPrevious", yes())]);
-        match bus::call::<_, ()>(conn, BLUEZ, adapter.as_str(), MEDIA, "RegisterPlayer", &(ObjectPath::from_static_str_unchecked(PATH), properties)) {
-            Ok(()) => tracing::info!("headphones: registered with {adapter}"),
+        match bus::call_if_running::<_, ()>(conn, BLUEZ, adapter.as_str(), MEDIA, "RegisterPlayer", &(ObjectPath::from_static_str_unchecked(PATH), properties)) {
+            Ok(Some(())) => tracing::info!("headphones: registered with {adapter}"),
+            Ok(None) => return,
             Err(zbus::Error::MethodError(name, ..)) if name.as_str() == "org.bluez.Error.AlreadyExists" => {}
             Err(e) => tracing::warn!("headphones: registering with {adapter}: {e}"),
         }
     }
-    let Ok(given) = conn.object_server().interface::<_, Given>(PATH) else { return };
     let status = *given.get().status.lock().unwrap();
     if status != Status::Stopped {
         say(conn, status);
     }
 }
 
-/// Says `status`: BlueZ follows the player's `PropertiesChanged`, and
-/// tells the headphones.
+/// Says `status`, unless turned off: BlueZ follows the player's
+/// `PropertiesChanged`, and tells the headphones.
 fn say(conn: &Connection, status: Status) {
     let Ok(given) = conn.object_server().interface::<_, Given>(PATH) else { return };
+    if !given.get().active() {
+        return;
+    }
     *given.get().status.lock().unwrap() = status;
     if let Err(e) = zbus::block_on(given.get().playback_status_changed(given.signal_emitter())) {
         tracing::warn!("headphones: saying {}: {e}", status.name());

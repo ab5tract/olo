@@ -126,19 +126,7 @@ pub fn status_if_running() -> Result<Option<Status>> {
 
 /// BlueZ's objects, asked for as [`status_if_running`] does.
 pub(crate) fn objects_if_running(conn: &Connection) -> Result<Option<Objects>> {
-    use zbus::proxy::{CacheProperties, MethodFlags};
-    let bluez = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(conn)
-        .destination(DEST)?
-        .path("/")?
-        .interface("org.freedesktop.DBus.ObjectManager")?
-        .cache_properties(CacheProperties::No)
-        .build()?;
-    match bluez.call_with_flags("GetManagedObjects", MethodFlags::NoAutoStart.into(), &()) {
-        Ok(objects) => Ok(objects),
-        // (Nobody has its name, as the different buses say it.)
-        Err(zbus::Error::MethodError(name, ..)) if ["ServiceUnknown", "NameHasNoOwner"].iter().any(|n| name.as_str() == format!("org.freedesktop.DBus.Error.{n}")) => Ok(None),
-        Err(e) => Err(e),
-    }
+    bus::call_if_running(conn, DEST, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", &())
 }
 
 fn status_of(objects: Objects) -> Status {

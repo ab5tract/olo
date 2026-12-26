@@ -17653,18 +17653,29 @@ of the status a player is registered with (`avrcp_register_player`,
 5.88). So the thread registers the player as Stopped each time, and says
 after that what plays. It registers the player again when BlueZ starts
 again (`NameOwnerChanged` for `org.bluez`, as after Olo Doctor restarts
-it) or an adapter comes (`InterfacesAdded` with `Media1`). It asks for
-the adapters without starting a BlueZ that is stopped
-(`bluetooth::objects_if_running`). Turned off, the thread ends and its
-connection closes, and BlueZ forgets the player.
+it) or an adapter comes (`InterfacesAdded` with `Media1`). Neither
+asking for the adapters nor registering starts a BlueZ that is stopped
+(`bus::call_if_running`). BlueZ has 2 s for each answer, as a player
+has.
 
-The players' thread follows `NameOwnerChanged` for the MPRIS names too.
-A player that leaves the bus while it plays says nothing more, so it is
-forgotten at once. Before, it was forgotten only at the next key, and
-headphones still told that the closed player played would have played
-another player when put back on. A player that comes is asked for its
-status, because it may play already and never say so. Firefox says
-"Playing" before it is on the bus, and nobody hears it.
+Turned off, headphones reach no player from that moment
+(`headphones::Worker`), though the thread may still be waiting for one
+of those answers. It ends after that, its connection closes, and BlueZ
+forgets the player. Turned on again meanwhile, a new thread registers a
+player of its own. A thread that can't reach the system bus ends, as it
+does when the bus goes, and the next change of the settings or return to
+the seat starts another.
+
+The players' thread follows `NameOwnerChanged` for the MPRIS names too,
+and knows which connection has each (`Link::owners`). A program may have
+several, and is a player while it has one. A player that leaves the bus
+while it plays says nothing more, so it is forgotten as its last name
+goes, and nothing it says or answers after that counts. Before, it was
+forgotten only at the next key, and headphones still told that the
+closed player played would have played another player when put back on.
+A player that comes is asked for its status, because it may play already
+and never say so. Firefox says "Playing" before it is on the bus, and
+nobody hears it.
 
 Only the person's session registers a player (`Power::media`): a test
 desktop or an agent screen leaves the system's Bluetooth alone, and so
@@ -17681,10 +17692,13 @@ controls, the headphones' pause and play reaching the player that plays,
 its status followed, the player registered again when BlueZ starts again
 or an adapter comes, Stopped once the player playing has left, Playing
 for one that comes playing, and the player gone when the setting is
-turned off. `input_handler::playback_key_tests` has the session that
-loses the seat and gets it back. To see what headphones send, read their
-`NAME (AVRCP)` input device with `evtest` (the `input` group may) while
-no player is registered, and BlueZ's signals with `gdbus monitor
+turned off. Others beside it have a program that gives up one name of
+two or its last, a name that changes hands while a key waits, the
+setting turned off while BlueZ holds its answer, and a system bus that
+couldn't be reached. `input_handler::playback_key_tests` has the session
+that loses the seat and gets it back. To see what headphones send, read
+their `NAME (AVRCP)` input device with `evtest` (the `input` group may)
+while no player is registered, and BlueZ's signals with `gdbus monitor
 --system --dest org.bluez`. `btmon` needs root.
 
 **An ASUS laptop's keys** (`asus_keys.rs`; a ProArt PX13, 2026-12-11).
