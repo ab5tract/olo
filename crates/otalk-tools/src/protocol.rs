@@ -31,6 +31,12 @@ pub struct Request {
 #[serde(rename_all = "snake_case", tag = "op", deny_unknown_fields)]
 pub enum Operation {
     Discover,
+    Requests,
+    /// Save a checked draft as a local reply for review. The active app stays open.
+    Reply {
+        request: String,
+        draft: String,
+    },
     Guide {
         topic: String,
     },
@@ -121,7 +127,16 @@ impl Operation {
     pub(crate) fn writes(&self) -> bool {
         matches!(
             self,
-            Self::Create { .. } | Self::Batch { .. } | Self::ProposeMapping { .. } | Self::Repair { .. } | Self::Apply { .. } | Self::Discard { .. } | Self::Report { .. } | Self::Undo | Self::Redo
+            Self::Create { .. }
+                | Self::Reply { .. }
+                | Self::Batch { .. }
+                | Self::ProposeMapping { .. }
+                | Self::Repair { .. }
+                | Self::Apply { .. }
+                | Self::Discard { .. }
+                | Self::Report { .. }
+                | Self::Undo
+                | Self::Redo
         )
     }
 }

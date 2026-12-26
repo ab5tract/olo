@@ -231,6 +231,19 @@ impl Registry {
         Ok(draft)
     }
 
+    /// Publish an answer only if the saved copy that passed its checks
+    /// is still current. The callback holds the registry lock and may
+    /// write its answer, but must not start another registry operation.
+    pub fn with_saved<T>(&self, draft: &Draft, publish: impl FnOnce() -> Result<T>) -> Result<T> {
+        let app = &draft.base.manifest.id;
+        let _lock = self.lock(app)?;
+        let current = self.load(app, &draft.id)?;
+        ensure!(current.saved_stamp() == draft.saved_stamp() && current == *draft, "The saved draft changed. Review it again before replying.");
+        let live = self.check_current(app, current.expected.as_deref(), current.generation)?;
+        ensure!(live.is_some_and(|receipt| receipt.enabled && receipt.installed), "Enable the app before publishing a reply.");
+        publish()
+    }
+
     pub fn discard(&self, app: &str, id: &str) -> Result<()> {
         let _lock = self.lock(app)?;
         let pending = self.pending(app, id)?;

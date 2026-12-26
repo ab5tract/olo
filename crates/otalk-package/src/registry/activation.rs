@@ -74,7 +74,7 @@ impl Registry {
         })))
     }
 
-    fn check_current(&self, app: &str, expected: Option<&str>, generation: u64) -> Result<Option<Receipt>> {
+    pub(super) fn check_current(&self, app: &str, expected: Option<&str>, generation: u64) -> Result<Option<Receipt>> {
         let live = self.current(app)?;
         ensure!(
             live.as_ref().map(|s| s.revision.as_str()) == expected && live.as_ref().map_or(0, |s| s.generation) == generation,

@@ -219,27 +219,30 @@ impl Host for CheckHost {
 /// VM budgets while the window can stay open for inspection.
 pub fn interactive(program: Arc<Program>, fixture: &Fixture, dependencies: &[Arc<Program>]) -> Result<(Runtime, Recorder)> {
     crate::preview::validate(fixture, &[])?;
-    build(program, fixture, dependencies, StopFlag::default(), None)
+    build(program, fixture, dependencies, StopFlag::default(), None, None)
 }
 
 pub(crate) fn isolated(program: Arc<Program>, fixture: &Fixture, others: &[Arc<Program>], cancel: StopFlag, deadline: Instant) -> Result<(Runtime, Recorder)> {
-    build(program, fixture, others, cancel, Some(deadline))
+    build(program, fixture, others, cancel, Some(deadline), None)
 }
 
-fn build(program: Arc<Program>, fixture: &Fixture, others: &[Arc<Program>], cancel: StopFlag, deadline: Option<Instant>) -> Result<(Runtime, Recorder)> {
-    let data = Store::for_checks_with(program.clone(), fixture.seed, others)?;
-    data.store.set_zone(jiff::tz::TimeZone::get(&fixture.timezone)?);
-    let mut door = Door::new(&data.store, data.ready);
+pub(crate) fn build(program: Arc<Program>, fixture: &Fixture, others: &[Arc<Program>], cancel: StopFlag, deadline: Option<Instant>, previous: Option<Runtime>) -> Result<(Runtime, Recorder)> {
+    let mut door = Store::for_checks_with(program.clone(), fixture.seed, others)?;
+    door.store.set_zone(jiff::tz::TimeZone::get(&fixture.timezone)?);
+    door.refresh_zone();
     door.seed(&fixture.rows, fixture.clock)?;
     if cancel.load(std::sync::atomic::Ordering::Relaxed) || deadline.is_some_and(|end| Instant::now() >= end) {
         bail!("The preview stopped while loading its fixture.");
     }
     let recording = Recorder::default();
     let host = CheckHost { door, recording: recording.clone(), staged: vec![], action: 0, now: fixture.clock, answers: fixture.answers.clone(), bytes: 0 };
-    let imports = direct_interfaces(&program, others)?;
-    let mut app = Runtime::configured(program, imports, Box::new(host), fixture.clock, fixture.seed, &fixture.timezone)?;
+    let mut app = if let Some(previous) = previous.filter(|app| Arc::ptr_eq(app.program(), &program) && app.can_reset_check()) {
+        previous.reset_check(Box::new(host), fixture.clock, fixture.seed, &fixture.timezone, cancel)?
+    } else {
+        let imports = direct_interfaces(&program, others)?;
+        Runtime::configured_with_cancel(program, imports, Box::new(host), fixture.clock, fixture.seed, &fixture.timezone, cancel)?
+    };
     app.set_files(Box::new(FilePanel { files: fixture.files.clone(), recording: recording.clone(), writes: 0 }));
-    app.set_cancel(cancel);
     if let Some(end) = deadline {
         app.set_deadline(end);
     }

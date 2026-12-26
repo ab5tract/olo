@@ -1,16 +1,49 @@
-//! Run each suite in source order. Independent suites share a bounded queue.
+//! Workers take independent cases from a shared suite. Each case gets a
+//! fresh VM and store. Evidence returns in source order regardless of which
+//! worker finished first.
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock, atomic::Ordering, mpsc};
 use std::thread;
 use std::time::Instant;
 
 use otalk_lang::Program;
+use otalk_sandbox::Runtime;
 use serde::Serialize;
 
-use crate::{Evidence, Fixture, Inputs, Options, Report, Status, StopFlag, host::isolated};
+use crate::{Evidence, Fixture, Inputs, Options, Report, Status, StopFlag, host};
 
 const MAX_CHECKS: usize = 4096;
+const MAX_BYTES: usize = 8 << 20;
+
+// Cache only complete, successful runs inside the process that checked them.
+// A draft and its baseline can both survive until the person chooses Apply.
+#[derive(Default)]
+struct Cache(VecDeque<(usize, Arc<Report>)>);
+
+impl Cache {
+    fn find(&mut self, inputs: &Inputs, force: bool) -> Option<Arc<Report>> {
+        let i = self.0.iter().position(|(_, r)| &r.inputs == inputs)?;
+        let (size, saved) = self.0.remove(i)?;
+        if force {
+            return None;
+        }
+        self.0.push_front((size, saved.clone()));
+        Some(saved)
+    }
+
+    fn remember(&mut self, report: &Report, bytes: usize) {
+        if bytes > MAX_BYTES {
+            return;
+        }
+        self.0.retain(|(_, r)| r.inputs != report.inputs);
+        while self.0.len() >= 4 || self.0.iter().map(|(n, _)| n).sum::<usize>() + bytes > MAX_BYTES {
+            self.0.pop_back();
+        }
+        self.0.push_front((bytes, Arc::new(report.clone())));
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Progress {
@@ -47,12 +80,25 @@ impl Drop for Job {
     }
 }
 
+struct Suite {
+    report: Report,
+    selected: Vec<usize>,
+    proofs: Vec<Option<Evidence>>,
+    next: usize,
+    done: usize,
+    bytes: usize,
+    stopped: bool,
+}
+
 struct Work {
     program: Arc<Program>,
     options: Options,
     deadline: Instant,
     progress: mpsc::SyncSender<Progress>,
     result: mpsc::SyncSender<Report>,
+    cache: Arc<Mutex<Cache>>,
+    fixture: OnceLock<Fixture>,
+    suite: Mutex<Option<Suite>>,
 }
 
 impl Work {
@@ -70,7 +116,7 @@ impl Work {
         }
     }
 
-    fn check(&self, index: usize, fixture: &Fixture) -> Evidence {
+    fn check(&self, index: usize, child: &mut Option<Runtime>) -> Evidence {
         let p = &self.program;
         let c = &p.checks[index];
         let mut proof = Evidence {
@@ -90,7 +136,8 @@ impl Work {
             return proof;
         }
         let options = &self.options;
-        match isolated(p.clone(), fixture, &options.dependencies, options.cancel.clone(), self.deadline) {
+        let fixture = self.fixture.get_or_init(|| Fixture { clock: options.clock, seed: options.seed, timezone: options.timezone.clone(), settings: options.settings.clone(), ..Default::default() });
+        match host::build(p.clone(), fixture, &options.dependencies, options.cancel.clone(), Some(self.deadline), child.take()) {
             Err(error) => proof.actual = Some(error.to_string()),
             Ok((mut app, recording)) => {
                 match app.run_check(index) {
@@ -110,6 +157,9 @@ impl Work {
                     proof.actual = Some("No assertion ran.".into());
                 }
                 proof.effects = recording.take();
+                if proof.status == Status::Passed && app.can_reset_check() {
+                    *child = Some(app);
+                }
             }
         }
         if let Some(status) = self.status() {
@@ -118,62 +168,100 @@ impl Work {
         proof
     }
 
-    fn perform(&self, cache: &Mutex<Option<Report>>) -> Report {
+    fn prepare(&self) -> Suite {
         let mut report = self.report(None);
         let p = &self.program;
-        let options = &self.options;
-        let rules = &options.rules;
+        let rules = &self.options.rules;
+        let mut selected = Vec::new();
         if p.checks.len() > MAX_CHECKS {
             report.issue = Some(format!("A suite can run at most {MAX_CHECKS} checks."));
-            return report;
-        }
-        if let Some(rule) = rules.iter().find(|s| !p.checks.iter().any(|c| c.line.as_ref() == s.as_str())) {
+        } else if let Some(rule) = rules.iter().find(|s| !p.checks.iter().any(|c| c.line.as_ref() == s.as_str())) {
             report.issue = Some(format!("No check covers “{rule}”."));
-            return report;
-        }
-        let selected: Vec<_> = p.checks.iter().enumerate().filter(|(_, c)| rules.is_empty() || rules.iter().any(|s| s == c.line.as_ref())).map(|(i, _)| i).collect();
-        if selected.is_empty() {
+        } else if p.checks.is_empty() {
             report.issue = Some("This app has no checks.".into());
-            return report;
-        }
-        if rules.is_empty()
-            && !options.rerun
-            && self.status().is_none()
-            && let Some(last) = cache.lock().unwrap().as_ref().filter(|r| r.inputs == report.inputs)
-        {
-            report = last.clone();
-            report.cached = true;
-            return report;
-        }
-        let fixture = Fixture { clock: options.clock, seed: options.seed, timezone: options.timezone.clone(), settings: options.settings.clone(), ..Default::default() };
-        let mut bytes = 0usize;
-        for (done, &index) in selected.iter().enumerate() {
-            let c = &p.checks[index];
-            let progress = Progress { rule: c.line.to_string(), name: c.how.to_string(), done, total: selected.len(), status: None };
-            let _ = self.progress.try_send(progress.clone());
-            let proof = self.check(index, &fixture);
-            let _ = self.progress.try_send(Progress { done: done + 1, status: Some(proof.status), ..progress });
-            bytes += serde_json::to_vec(&proof).map_or(usize::MAX / 2, |bytes| bytes.len());
-            if bytes > 8_388_608 {
-                report.issue = Some("The suite produced over 8 MiB of evidence.".into());
-                break;
+        } else {
+            if self.status().is_none() && (rules.is_empty() || self.options.rerun) {
+                let cached = self.cache.lock().unwrap().find(&report.inputs, self.options.rerun);
+                if rules.is_empty()
+                    && let Some(last) = cached
+                {
+                    report = (*last).clone();
+                    report.cached = true;
+                }
             }
-            let stopped = matches!(proof.status, Status::TimedOut | Status::Cancelled);
-            report.evidence.push(proof);
-            if stopped {
-                break;
+            if !report.cached {
+                selected = p.checks.iter().enumerate().filter(|(_, c)| rules.is_empty() || rules.iter().any(|s| s == c.line.as_ref())).map(|(i, _)| i).collect();
             }
         }
-        if rules.is_empty() && report.passed() {
-            *cache.lock().unwrap() = Some(report.clone());
+        let bytes = serde_json::to_vec(&report.inputs).map_or(MAX_BYTES, |b| b.len());
+        Suite { report, proofs: vec![None; selected.len()], selected, next: 0, done: 0, bytes, stopped: false }
+    }
+
+    fn next(&self) -> Option<(usize, usize, Progress)> {
+        let mut suite = self.suite.lock().unwrap();
+        let state = suite.get_or_insert_with(|| self.prepare());
+        if state.stopped {
+            return None;
         }
-        report
+        let slot = state.next;
+        let index = *state.selected.get(slot)?;
+        state.next += 1;
+        let c = &self.program.checks[index];
+        let progress = Progress { rule: c.line.to_string(), name: c.how.to_string(), done: state.done, total: state.selected.len(), status: None };
+        let _ = self.progress.try_send(progress.clone());
+        Some((slot, index, progress))
+    }
+
+    fn work(&self) {
+        let mut child = None;
+        while let Some((slot, index, progress)) = self.next() {
+            let proof = self.check(index, &mut child);
+            let size = serde_json::to_vec(&proof).map_or(MAX_BYTES + 1, |b| b.len());
+            let mut suite = self.suite.lock().unwrap();
+            let state = suite.as_mut().expect("a case needs its suite");
+            state.done += 1;
+            let _ = self.progress.try_send(Progress { done: state.done, status: Some(proof.status), ..progress });
+            state.bytes = state.bytes.saturating_add(size);
+            if state.bytes > MAX_BYTES {
+                state.report.issue = Some("The suite produced over 8 MiB of evidence.".into());
+                state.stopped = true;
+                return;
+            }
+            state.stopped |= matches!(proof.status, Status::TimedOut | Status::Cancelled);
+            state.proofs[slot] = Some(proof);
+        }
+    }
+
+    fn fail(&self, message: &str) {
+        let mut suite = self.suite.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(state) = suite.as_mut() {
+            state.report.issue = Some(message.into());
+            state.stopped = true;
+        } else {
+            *suite = Some(Suite { report: self.report(Some(message.into())), selected: vec![], proofs: vec![], next: 0, done: 0, bytes: 0, stopped: true });
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        // All workers have dropped their isolated processes by this point.
+        let Some(mut state) = self.suite.get_mut().unwrap_or_else(|err| err.into_inner()).take() else { return };
+        if !state.report.cached {
+            state.report.evidence = state.proofs.into_iter().flatten().collect();
+            if self.options.rules.is_empty() && state.done == state.selected.len() && state.report.passed() && self.status().is_none() {
+                self.cache.lock().unwrap_or_else(|err| err.into_inner()).remember(&state.report, state.bytes);
+            }
+        }
+        let _ = self.result.send(state.report);
     }
 }
 
 #[derive(Clone)]
 pub struct Runner {
-    queue: mpsc::SyncSender<Work>,
+    queue: mpsc::SyncSender<Arc<Work>>,
+    cache: Arc<Mutex<Cache>>,
+    workers: usize,
 }
 
 impl Default for Runner {
@@ -186,27 +274,29 @@ impl Default for Runner {
 impl Runner {
     /// The workers sleep on the channel. Closing the last sender retires them.
     pub fn new(workers: usize) -> Self {
-        let (queue, receiver) = mpsc::sync_channel::<Work>(32);
+        let (queue, receiver) = mpsc::sync_channel::<Arc<Work>>(32);
         let receiver = Arc::new(Mutex::new(receiver));
-        let cache = Arc::new(Mutex::new(None));
+        let mut count = 0;
         for i in 0..workers.clamp(1, 8) {
-            let (receiver, cache) = (receiver.clone(), cache.clone());
+            let receiver = receiver.clone();
             let worker = thread::Builder::new().name(format!("otalk check {i}")).stack_size(8 << 20);
             if worker
                 .spawn(move || {
                     loop {
                         let work = receiver.lock().unwrap().recv();
                         let Ok(work) = work else { break };
-                        let report = catch_unwind(AssertUnwindSafe(|| work.perform(&cache))).unwrap_or_else(|_| work.report(Some("The check worker stopped unexpectedly.".into())));
-                        let _ = work.result.send(report);
+                        if catch_unwind(AssertUnwindSafe(|| work.work())).is_err() {
+                            work.fail("The check worker stopped unexpectedly.");
+                        }
                     }
                 })
                 .is_err()
             {
                 break;
             }
+            count += 1;
         }
-        Self { queue }
+        Self { queue, cache: Arc::default(), workers: count.max(1) }
     }
 
     /// A full queue yields an explicit failure without blocking the caller.
@@ -216,9 +306,16 @@ impl Runner {
         let cancel = options.cancel.clone();
         let now = Instant::now();
         let deadline = now.checked_add(options.timeout).unwrap_or(now);
-        let work = Work { program, options, deadline, progress: updates, result: tx };
-        if let Err(mpsc::TrySendError::Full(work) | mpsc::TrySendError::Disconnected(work)) = self.queue.try_send(work) {
-            let _ = work.result.send(work.report(Some("No check worker is available. Try again.".into())));
+        let workers = self.workers.min(program.checks.len().max(1));
+        let work = Arc::new(Work { program, options, deadline, progress: updates, result: tx, cache: self.cache.clone(), fixture: OnceLock::new(), suite: Mutex::new(None) });
+        for i in 0..workers {
+            if self.queue.try_send(work.clone()).is_err() {
+                // Any accepted worker can finish the entire suite.
+                if i == 0 {
+                    work.fail("No check worker is available. Try again.");
+                }
+                break;
+            }
         }
         Job { progress, cancel, result, finished: false }
     }

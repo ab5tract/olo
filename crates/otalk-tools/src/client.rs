@@ -114,6 +114,34 @@ impl Client {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    fn saved(&self, live: &Draft, id: &str, changes: &Changes) -> Result<Draft> {
+        let mut proposed = changes.apply(live.clone())?;
+        proposed.id = id.into();
+        let saved = self.registry.load(&live.base.manifest.id, id)?;
+        ensure!(proposed == saved, "The saved draft changed. Review a new draft before applying it.");
+        Ok(saved)
+    }
+
+    /// Recheck a saved answer on a worker without writing a new draft.
+    pub fn describe_draft(&self, app: &str, draft: &str, base: &str) -> Result<Value> {
+        let live = self.registry.edit(app)?;
+        ensure!(live.expected.as_deref() == Some(base), "The app changed. Read its current revision.");
+        let trial = Trial { id: draft, registry: &self.registry, cancel: StopFlag::default(), notify: &|_| {}, catalog: &self.catalog };
+        let (_, checked) = self.inspect_saved(&live, draft, &trial)?;
+        let mut result = checked.result;
+        ensure!(self.registry.status(app)?.revision == base, "The app changed during the check. Read its current revision.");
+        result["draft"] = json!(draft);
+        Ok(result)
+    }
+
+    fn inspect_saved(&self, live: &Draft, draft: &str, trial: &Trial<'_>) -> Result<(Draft, crate::trial::ResultSet)> {
+        let app = &live.base.manifest.id;
+        let changes = self.changes(app, draft)?;
+        let candidate = self.saved(live, draft, &changes)?;
+        let checked = trial.evaluate(live, &candidate, &candidate.effective()?, &changes.expect, self.registry.observe(app)?.as_ref())?;
+        Ok((candidate, checked))
+    }
+
     /// The returned string is one complete JSON object, even for a malformed request.
     pub fn json(&self, line: &str) -> String {
         let response = if line.len() > MAX_REQUEST {
@@ -209,6 +237,15 @@ impl Client {
                 bail!("Send the current revision in base. Read it again if the app has changed.");
             }
             match &req.operation {
+                Operation::Requests => crate::requests::pending(&self.registry, app),
+                Operation::Reply { request, draft } => {
+                    let base = req.base.as_deref().context("Send the active revision in base.")?;
+                    code = "rejected";
+                    let (candidate, checked) = self.inspect_saved(&live, draft, &trial)?;
+                    ensure!(checked.verified.is_some(), "This draft did not pass the requested checks. Repair it before replying.");
+                    trial.running()?;
+                    crate::requests::reply_checked(&self.registry, app, base, request, &candidate, &trial.cancel)
+                }
                 Operation::Read { path, draft } => {
                     let text = if let Some(id) = draft {
                         let changes = self.changes(app, id)?;
@@ -276,10 +313,11 @@ impl Client {
                         code = "conflict";
                         bail!("This draft belongs to an older revision.");
                     }
-                    let mut candidate = changes.apply(live.clone())?;
-                    candidate.id = draft.clone();
                     code = "rejected";
-                    let receipt = validation::activate_checked(&self.registry, &candidate, "authoring apply", reserve, |effective| trial.approved(&live, &candidate, effective, &changes.expect))?;
+                    let candidate = self.saved(&live, draft, &changes)?;
+                    let receipt = validation::activate_checked(&self.registry, &candidate, "authoring apply", reserve, |effective, observed| {
+                        trial.approved(&live, &candidate, effective, &changes.expect, observed)
+                    })?;
                     receipt_json(&mut response, receipt)
                 }
                 Operation::Undo | Operation::Redo => {
@@ -292,14 +330,14 @@ impl Client {
                     let actor = if redo { "authoring redo" } else { "authoring undo" };
                     let old = Inspection::new(&self.registry, app, &live)?;
                     code = "rejected";
-                    let receipt = validation::activate_checked(&self.registry, &draft, actor, reserve, |effective| {
+                    let receipt = validation::activate_checked(&self.registry, &draft, actor, reserve, |effective, observed| {
                         let imports = Imports::resolve(&self.registry, &draft)?;
                         let program = Arc::new(effective.compile(&imports.interfaces)?);
                         ensure!(
                             validation::new_access(&old.program, &old.effective, &program, effective).is_empty(),
                             "This revision needs additional access. Ask the person who owns the profile to review it."
                         );
-                        let report = trial.checks(program.clone(), validation::options(effective, &imports), "checking");
+                        let report = trial.checks(program.clone(), validation::options(effective, &imports, observed)?, "checking");
                         validation::require_pass(&report)?;
                         trial.running()?;
                         Ok((program, report.inputs))
@@ -322,7 +360,7 @@ impl Client {
                             Ok(json!({"recorded":rule}))
                         }
                         Operation::Check { rules } => {
-                            let mut opts = validation::options(&view.effective, &view.imports);
+                            let mut opts = validation::options(&view.effective, &view.imports, self.registry.observe(app)?.as_ref())?;
                             opts.rules = rules.clone();
                             opts.rerun = true;
                             opts.revision = live.expected.clone().unwrap_or_default();
@@ -372,7 +410,7 @@ impl Client {
         let evaluated = (|| -> Result<Value> {
             let draft = changes.apply(live.clone())?;
             self.registry.save(&draft, "authoring")?;
-            let checked = draft.effective().and_then(|effective| trial.evaluate(live, &draft, &effective, &changes.expect));
+            let checked = draft.effective().and_then(|effective| trial.evaluate(live, &draft, &effective, &changes.expect, self.registry.observe(&live.base.manifest.id)?.as_ref()));
             let mut result = checked.map(|trial| trial.result).unwrap_or_else(diagnostic);
             if result.get("summary").is_none() {
                 result["summary"]["layers_plan"] = json!(live.layer_summary(&draft));

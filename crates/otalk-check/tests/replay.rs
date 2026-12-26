@@ -161,3 +161,79 @@ fn an_interactive_preview_opens_once_and_notifies_its_observer_until_close() {
     assert_eq!(recorder.take().len(), 2);
     assert!(recorder.snapshot().is_empty());
 }
+
+#[test]
+fn parallel_checks_isolate_every_case_and_return_evidence_in_source_order() {
+    let app = r#"app ListApp {
+    needs Item read, add because "Add a test item."
+    state count = 0
+    view {
+        Column {
+            Text("{Item.all().count}", name: "items")
+            Text("{count}", name: "count")
+            Button("Add", press: () => { add Item(name: "tea"); count += 1 })
+        }
+    }
+}
+kind Item { name: Text }"#;
+    let checks = (0..24)
+        .map(|i| {
+            format!(
+                r#"check fresh "Case {i}" {{
+        expect screen.number("items") == 0
+        expect screen.number("count") == 0
+        click("Add")
+        expect screen.number("items") == 1
+        expect screen.number("count") == 1
+    }}
+"#
+            )
+        })
+        .collect::<String>();
+    let compiled = program(app, &checks);
+    let one = Runner::new(1).run(compiled.clone(), &Options::default());
+    assert!(one.passed(), "{one:?}");
+    let job = Runner::new(4).submit(compiled, Options::default());
+    let updates: Vec<_> = job.progress.iter().collect();
+    assert_eq!(updates.len(), 48);
+    assert!(updates.windows(2).all(|pair| pair[0].done <= pair[1].done));
+    assert_eq!(updates.last().unwrap().done, 24);
+    let many = job.wait();
+    assert_eq!(many, one);
+    for (i, case) in many.evidence.iter().enumerate() {
+        assert_eq!(case.name, format!("Case {i}"));
+        assert_eq!(case.effects.len(), 1);
+    }
+}
+
+#[test]
+fn a_draft_and_its_baseline_can_be_reused_only_with_exact_inputs() {
+    let runner = Runner::new(2);
+    let before = counter(1, r#"check tally "Open" { expect screen.number("total") == 0 }"#);
+    let after = counter(5, FIVE);
+    let mut opts = Options::default();
+    assert!(runner.run(before.clone(), &opts).passed());
+    assert!(runner.run(after.clone(), &opts).passed());
+    assert!(runner.run(before, &opts).cached);
+    assert!(runner.run(after.clone(), &opts).cached);
+    opts.access = "new grant".into();
+    assert!(!runner.run(after.clone(), &opts).cached);
+    opts.dependency_revisions.insert("calendar".into(), "v2".into());
+    assert!(!runner.run(after.clone(), &opts).cached);
+    opts.clock += 100;
+    assert!(!runner.run(after.clone(), &opts).cached);
+    opts.timezone = "UTC".into();
+    assert!(!runner.run(after.clone(), &opts).cached);
+    opts.rerun = true;
+    assert!(!runner.run(after.clone(), &opts).cached);
+    opts.rules = vec!["tally".into()];
+    assert!(!runner.run(after.clone(), &opts).cached);
+    opts.rules.clear();
+    opts.rerun = false;
+    assert!(!runner.run(after, &opts).cached);
+    let failed = counter(1, FIVE);
+    for _ in 0..2 {
+        let result = runner.run(failed.clone(), &opts);
+        assert!(!result.passed() && !result.cached);
+    }
+}

@@ -629,3 +629,94 @@ fn replay_expires_when_a_dependency_or_provider_schema_changes() -> anyhow::Resu
     assert_eq!(legacy["reports"][0]["kind"], "visual");
     Ok(())
 }
+
+#[test]
+fn a_checked_local_reply_waits_for_review_and_applies_the_saved_draft() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let first = otalk_tools::activate(&registry, &registry.propose(otalk_package::Package::create("counter", "Counter", "local")?)?, "install")?;
+    let client = Client::new(profile.path());
+    let ask = || otalk_tools::requests::ask(&registry, "counter", "change-label", &first.revision, Some("countUp"), "Give the displayed count a stable control ID.");
+    assert_eq!(ask()?, None);
+    let pending = json!({"version":1,"op":"requests","app":"counter","id":"list"});
+    let open = success(&client, pending.clone()).result;
+    assert_eq!(open["more"], false);
+    assert_eq!(open["requests"][0]["id"], "change-label");
+    assert_eq!(open["requests"][0]["rule"], "countUp");
+    let batch = success(
+        &client,
+        json!({"version":1,"op":"batch","id":"new-label","app":"counter","base":first.revision,
+        "edits":[{"edit":"replace","path":"app.otalk","old":"Add one","new":"Count"},
+            {"edit":"replace","path":"checks.otalk","old":"click(\"Add one\")","new":"click(\"Count\")"}],
+        "expect":[{"rule":"countUp","name":"Add one","assertion":"screen.number(\"total\") == 1"}]}),
+    )
+    .result;
+    assert_eq!(batch["valid"], false);
+    let rejected = call(&client, json!({"version":1,"op":"reply","id":"rejected","request":"change-label","app":"counter","base":first.revision,"draft":batch["draft"]}));
+    assert!(!rejected.ok);
+    let accepted = success(
+        &client,
+        json!({"version":1,"op":"batch","id":"label","app":"counter","base":first.revision,
+        "edits":[{"edit":"replace","path":"app.otalk","old":"name: \"total\"","new":"name: \"total\", id: \"number\""}]}),
+    )
+    .result;
+    assert_eq!(accepted["valid"], true, "{accepted:#}");
+    let draft = accepted["draft"].as_str().unwrap();
+    let mut reply = json!({"version":1,"op":"reply","id":"needs-base","request":"change-label","app":"counter","draft":draft});
+    assert_eq!(call(&client, reply.clone()).error.unwrap().code, "conflict");
+    reply["id"] = json!("ready");
+    reply["base"] = json!(first.revision);
+    let saved = success(&client, reply.clone());
+    assert_eq!(saved.result["applied"], false);
+    assert_eq!(success(&Client::new(profile.path()), reply).result, saved.result);
+    assert_eq!(registry.status("counter")?, first);
+    assert_eq!(ask()?.as_deref(), Some(draft));
+    assert_eq!(success(&client, pending).result["requests"], json!([]));
+    let history = registry.history("counter")?.len();
+    let description = client.describe_draft("counter", draft, &first.revision)?;
+    assert_eq!(description["draft"], draft);
+    assert_eq!(description["valid"], true);
+    assert_eq!(description["summary"]["modified"], accepted["summary"]["modified"]);
+    assert_eq!(registry.history("counter")?.len(), history);
+    let kept = success(&client, json!({"version":1,"op":"apply","id":"use","app":"counter","base":first.revision,"draft":draft}));
+    assert_ne!(kept.revision.as_ref(), Some(&first.revision));
+    assert!(client.describe_draft("counter", draft, &first.revision).is_err());
+    Ok(())
+}
+
+#[test]
+fn changing_only_a_disabled_layer_invalidates_a_checked_reply() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let first = otalk_tools::activate(&registry, &registry.propose(otalk_package::Package::create("office", "Office", "local")?)?, "install")?;
+    let client = Client::new(profile.path());
+    let ask = || otalk_tools::requests::ask(&registry, "office", "add-help", &first.revision, None, "Prepare an optional hint and leave it disabled.");
+    assert_eq!(ask()?, None);
+    let source = r#"// @layer {"id":"hint","name":"Hint","app":"office","version":1,"origin":"local","host":[1,1],"base":[1,1]}
+// @after buttons
+Text("Each press adds one.")
+"#;
+    let answer = success(
+        &client,
+        json!({"version":1,"op":"batch","app":"office","id":"hint","base":first.revision,"edits":[
+        {"edit":"write","path":"layers/hint.otalk","text":source},
+        {"edit":"toggle","layer":"hint","enabled":false}]}),
+    )
+    .result;
+    assert_eq!(answer["valid"], true, "{answer:#}");
+    let id = answer["draft"].as_str().unwrap();
+    success(&client, json!({"version":1,"op":"reply","app":"office","id":"answer","base":first.revision,"request":"add-help","draft":id}));
+    assert_eq!(ask()?.as_deref(), Some(id));
+    let mut changed = registry.load("office", id)?;
+    let before = changed.effective()?.source;
+    changed.put(otalk_package::Layer::parse(&source.replace("adds one.", "increments the count."))?)?;
+    assert!(changed.disabled.contains("hint"));
+    assert_eq!(before, changed.effective()?.source);
+    registry.save(&changed, "local editor")?;
+    assert!(ask().is_err());
+    assert!(client.describe_draft("office", id, &first.revision).is_err());
+    let refused = call(&client, json!({"version":1,"op":"apply","app":"office","id":"apply","base":first.revision,"draft":id}));
+    assert_eq!(refused.error.unwrap().code, "rejected");
+    assert_eq!(registry.status("office")?, first);
+    Ok(())
+}

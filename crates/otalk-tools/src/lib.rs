@@ -11,6 +11,7 @@ mod inspect;
 mod journal;
 mod mapping;
 mod protocol;
+pub mod requests;
 mod reviews;
 mod trial;
 mod validation;

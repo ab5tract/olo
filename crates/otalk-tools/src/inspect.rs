@@ -120,6 +120,8 @@ pub(crate) fn list(registry: &Registry) -> Result<Value> {
 fn capabilities() -> Value {
     json!([
         "discover",
+        "requests",
+        "reply",
         "guide",
         "create",
         "read",
@@ -164,7 +166,7 @@ impl<'a> Inspection<'a> {
     }
 
     fn reviews(&self, registry: &Registry, catalog: &Catalog) -> Result<Reviews> {
-        let mut input = options(&self.effective, &self.imports);
+        let mut input = options(&self.effective, &self.imports, registry.observe(self.app)?.as_ref())?;
         input.revision = self.draft.expected.clone().context("The app is not installed.")?;
         input.schemas = catalog.hashes(&self.program);
         Reviews::current(registry, self.app, &otalk_check::Inputs::new(&self.program, &input))

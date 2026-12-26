@@ -95,6 +95,14 @@ conflicts, changes to access and the order before and after the edit.
 It creates no draft. To check the change, send the same edit in a
 `batch` and inspect `summary.layers_plan`. A duplicate starts disabled.
 
+## Answer a local request
+
+Send `requests` with the app ID to read pending changes someone requested
+in the editor. Prepare a draft with `batch` and check the result. Send
+`reply` with the app ID, current `base`, request ID in `request` and the
+checked draft ID in `draft`. The reply stays in this profile. The person
+who requested the change can review and apply that exact draft later.
+
 ## Create a kind or match one
 
 Run `otalk guide data` for checked examples of a kind, an offer and a

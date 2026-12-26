@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail, ensure};
 use otalk_check::{Inputs, Options, Report, Runner};
 use otalk_lang::{Interface, Program};
-use otalk_package::{Draft, Effective, Proof, Receipt, Registry};
+use otalk_package::{Draft, Effective, LiveInputs, Proof, Receipt, Registry};
+use sha2::{Digest, Sha256};
 
 /// Elapsed wall time in microseconds. Compilation includes dependency
 /// resolution. Activation includes staging, verification of the revision
@@ -34,13 +35,14 @@ pub struct Validation {
 pub(crate) struct Imports {
     pub programs: Vec<Arc<Program>>,
     pub interfaces: Vec<Interface>,
+    revisions: BTreeMap<String, String>,
 }
 
 impl Imports {
     pub fn resolve(registry: &Registry, draft: &Draft) -> Result<Self> {
-        let mut resolver = Resolver { registry, visiting: BTreeSet::new(), resolved: BTreeMap::new(), programs: vec![] };
+        let mut resolver = Resolver { registry, visiting: BTreeSet::new(), resolved: BTreeMap::new(), revisions: BTreeMap::new(), programs: vec![] };
         let interfaces = resolver.direct(draft)?;
-        Ok(Self { programs: resolver.programs, interfaces })
+        Ok(Self { programs: resolver.programs, interfaces, revisions: resolver.revisions })
     }
 }
 
@@ -48,6 +50,7 @@ struct Resolver<'a> {
     registry: &'a Registry,
     visiting: BTreeSet<String>,
     resolved: BTreeMap<String, (u32, Arc<Program>)>,
+    revisions: BTreeMap<String, String>,
     programs: Vec<Arc<Program>>,
 }
 
@@ -68,6 +71,7 @@ impl Resolver<'_> {
                 ensure!(self.programs.len() < 128, "This app needs more than 128 other apps.");
                 ensure!(!self.programs.iter().any(|p| p.name == program.name), "Two dependencies publish the name {}.", program.name);
                 self.programs.push(program.clone());
+                self.revisions.insert(id.clone(), receipt.revision);
                 self.resolved.insert(id.clone(), (receipt.version, program));
             }
             let (version, program) = &self.resolved[id];
@@ -108,16 +112,29 @@ pub fn prepare_preview(registry: &Registry, draft: &Draft, fixture: &mut otalk_c
     Ok((program, imports.programs))
 }
 
-pub(crate) fn options(effective: &Effective, imports: &Imports) -> Options {
-    Options { settings: effective.settings.clone(), dependencies: imports.programs.clone(), kit_api: otalk_package::HOST, ..Default::default() }
+pub(crate) fn options(effective: &Effective, imports: &Imports, observed: Option<&LiveInputs>) -> Result<Options> {
+    // Saved checks start with empty, synthetic records. Ordinary live edits
+    // do not change their inputs. Grants and schema changes do.
+    let access = (&effective.access, &effective.layer_access, observed.map(|o| (&o.schema, &o.grants)));
+    let access = hex::encode(Sha256::digest(serde_json::to_vec(&access)?));
+    Ok(Options {
+        access,
+        dependency_revisions: imports.revisions.clone(),
+        settings: effective.settings.clone(),
+        dependencies: imports.programs.clone(),
+        kit_api: otalk_package::HOST,
+        ..Default::default()
+    })
 }
 
-fn verified(registry: &Registry, draft: &Draft, effective: &Effective, timing: Option<&mut Elapsed>) -> Result<Validation> {
+fn verified(registry: &Registry, draft: &Draft, effective: &Effective, observed: Option<&LiveInputs>, timing: Option<&mut Elapsed>) -> Result<Validation> {
     let began = timing.as_ref().map(|_| Instant::now());
     let imports = Imports::resolve(registry, draft)?;
     let program = Arc::new(effective.compile(&imports.interfaces)?);
     let compiled = began.map(|_| Instant::now());
-    let report = Runner::default().run(program.clone(), &options(effective, &imports));
+    let mut opts = options(effective, &imports, observed)?;
+    opts.rerun = draft.expected.is_none();
+    let report = Runner::default().run(program.clone(), &opts);
     if let (Some(began), Some(compiled), Some(elapsed)) = (began, compiled, timing) {
         elapsed.compile = compiled.duration_since(began);
         elapsed.checks = compiled.elapsed();
@@ -126,7 +143,9 @@ fn verified(registry: &Registry, draft: &Draft, effective: &Effective, timing: O
 }
 
 pub fn validate(registry: &Registry, draft: &Draft) -> Result<Validation> {
-    verified(registry, draft, &draft.effective()?, None)
+    // An unpacked source check has no installation to observe.
+    let observed = if draft.expected.is_some() { registry.observe(&draft.base.manifest.id)? } else { None };
+    verified(registry, draft, &draft.effective()?, observed.as_ref(), None)
 }
 
 pub(crate) fn require_pass(report: &Report) -> Result<()> {
@@ -161,8 +180,8 @@ pub(crate) fn activate_new(registry: &Registry, draft: &Draft, reserve: &dyn Fn(
 }
 
 fn activate_local(registry: &Registry, draft: &Draft, actor: &str, timing: Option<&mut Elapsed>, reserve: &dyn Fn(&Receipt) -> Result<()>) -> Result<Receipt> {
-    activate_checked(registry, draft, actor, reserve, |effective| {
-        let validation = verified(registry, draft, effective, timing)?;
+    activate_checked(registry, draft, actor, reserve, |effective, observed| {
+        let validation = verified(registry, draft, effective, observed, timing)?;
         require_pass(&validation.report)?;
         Ok((validation.program, validation.report.inputs))
     })
@@ -173,11 +192,11 @@ pub(crate) fn activate_checked(
     draft: &Draft,
     actor: &str,
     reserve: &dyn Fn(&Receipt) -> Result<()>,
-    verify: impl FnOnce(&Effective) -> Result<(Arc<Program>, Inputs)>,
+    verify: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<(Arc<Program>, Inputs)>,
 ) -> Result<Receipt> {
     let mut verified = None;
-    let candidate = registry.prepare(draft, actor, |effective| {
-        let (program, inputs) = verify(effective)?;
+    let candidate = registry.prepare_with_inputs(draft, actor, |effective, observed| {
+        let (program, inputs) = verify(effective, observed)?;
         let proof = Proof::new(&program);
         verified = Some((program, inputs));
         Ok(proof)

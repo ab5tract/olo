@@ -8,7 +8,7 @@ use std::sync::{Arc, atomic::Ordering};
 use anyhow::{Result, bail, ensure};
 use otalk_check::{Expectation, Options, Report, Runner, StopFlag, affected, compare_reports};
 use otalk_lang::{Inputs, Program, SourceIndex};
-use otalk_package::{Draft, Effective, Registry};
+use otalk_package::{Draft, Effective, LiveInputs, Registry};
 use serde_json::{Value, json};
 
 use crate::{
@@ -59,7 +59,7 @@ impl Trial<'_> {
         job.wait()
     }
 
-    pub fn evaluate(&self, live: &Draft, draft: &Draft, effective: &Effective, expect: &[Expectation]) -> Result<ResultSet> {
+    pub fn evaluate(&self, live: &Draft, draft: &Draft, effective: &Effective, expect: &[Expectation], observed: Option<&LiveInputs>) -> Result<ResultSet> {
         self.running()?;
         let app = &draft.base.manifest.id;
         let imports = Imports::resolve(self.registry, draft)?;
@@ -99,10 +99,10 @@ impl Trial<'_> {
                 }
             }
         }
-        let mut old_opts = options(&previous.effective, &previous.imports);
+        let mut old_opts = options(&previous.effective, &previous.imports, observed)?;
         old_opts.revision = live.expected.clone().unwrap_or_default();
         old_opts.schemas = self.catalog.hashes(old);
-        let mut new_opts = options(effective, &imports);
+        let mut new_opts = options(effective, &imports, observed)?;
         new_opts.revision = draft.id.clone();
         new_opts.schemas = self.catalog.hashes(&program);
         let changes = affected(old, &old_opts, &program, &new_opts);
@@ -141,8 +141,8 @@ impl Trial<'_> {
         Ok(ResultSet { result, verified: valid.then_some((program, comparison.after.inputs)), access })
     }
 
-    pub fn approved(&self, live: &Draft, draft: &Draft, effective: &Effective, expect: &[Expectation]) -> Result<(Arc<Program>, otalk_check::Inputs)> {
-        let trial = self.evaluate(live, draft, effective, expect)?;
+    pub fn approved(&self, live: &Draft, draft: &Draft, effective: &Effective, expect: &[Expectation], observed: Option<&LiveInputs>) -> Result<(Arc<Program>, otalk_check::Inputs)> {
+        let trial = self.evaluate(live, draft, effective, expect, observed)?;
         self.running()?;
         if !trial.access.is_empty() {
             bail!("The request adds access. Review it with the person who owns this profile.");

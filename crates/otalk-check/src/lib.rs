@@ -36,6 +36,9 @@ pub struct Options {
     pub dependencies: Vec<Arc<Program>>,
     pub kit_api: u32,
     pub schemas: BTreeMap<String, String>,
+    /// Digest of the access the host will check for this revision.
+    pub access: String,
+    pub dependency_revisions: BTreeMap<String, String>,
     pub rules: Vec<String>,
     pub timeout: Duration,
     pub rerun: bool,
@@ -54,6 +57,8 @@ impl Default for Options {
             dependencies: Vec::new(),
             kit_api: 1,
             schemas: BTreeMap::new(),
+            access: String::new(),
+            dependency_revisions: BTreeMap::new(),
             rules: Vec::new(),
             timeout: Duration::from_secs(30),
             rerun: false,
@@ -67,6 +72,9 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Inputs {
     pub source: String,
+    pub checks_from: usize,
+    pub access: String,
+    pub dependency_revisions: BTreeMap<String, String>,
     pub revision: String,
     pub seed: u64,
     pub clock: i64,
@@ -89,6 +97,9 @@ impl Inputs {
         let revision = if options.revision.is_empty() { source.clone() } else { options.revision.clone() };
         Self {
             source,
+            checks_from: p.ends,
+            access: options.access.clone(),
+            dependency_revisions: options.dependency_revisions.clone(),
             revision,
             seed: options.seed,
             clock: options.clock,
@@ -115,8 +126,16 @@ pub fn affected(before: &Program, old: &Options, after: &Program, new: &Options)
     let left = Inputs::new(before, old);
     let right = Inputs::new(after, new);
     let all = |reason: &str| Affected { rules: after.checks.iter().map(|c| c.line.to_string()).collect(), reason: reason.into(), all: true };
-    if left.dependencies != right.dependencies || left.imports != right.imports || left.kit_api != right.kit_api || left.schemas != right.schemas {
+    if left.dependency_revisions != right.dependency_revisions
+        || left.dependencies != right.dependencies
+        || left.imports != right.imports
+        || left.kit_api != right.kit_api
+        || left.schemas != right.schemas
+    {
         return all("An imported app, the kit API or a provider schema changed.");
+    }
+    if left.access != right.access {
+        return all("The requested or granted access changed.");
     }
     if left.settings != right.settings || left.seed != right.seed || left.clock != right.clock || left.timezone != right.timezone {
         return all("The settings or the fixture changed.");
