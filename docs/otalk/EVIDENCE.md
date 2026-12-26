@@ -5,8 +5,8 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The latest run used the [r4 archive](#fourth-pilot-archive). The
-[build record](#fourth-pilot-build) identifies the source, executable
+The latest run used the [r5 archive](#fifth-pilot-archive). The
+[build record](#fifth-pilot-build) identifies the source, executable
 and tests. The earlier results below keep their original build numbers.
 
 ## A and B. Scope and independent build
@@ -393,12 +393,34 @@ publication, personal account access or conversion of an existing app.
 
 ## Packaged pilot
 
+### Fifth pilot archive
+
+Use `otalk-pilot-2026-12-26-r5-x86_64.tar.gz` for both the windows
+and the watcher. Follow the [upgrade instructions](PILOT.md#change-grouping-while-a-window-stays-open)
+to back up the profile before changing builds. Only the executable,
+pilot guide and release notes changed among the 42 files in the manifest.
+
+| Item | SHA-256 |
+| --- | --- |
+| Archive | `fc54ed806ef9374a7b58f7ccf23d4ea51c94047795fe590dc53c59f01400933b` |
+| Executable | `d2b737d95e27ea9c6cc9eaf98f7be34e5ccb61314b8818f4dc1f105ffe9b4b62` |
+| Manifest for 42 files | `74c3965cb8359161e266d1f88614802d50c97e53879b885db6b13374f30e31b1` |
+| Independent QA report | `855f8092d5e4d2cc9d1a626bc012305c4cfa65aaef2c98db77fd2de38a01077c` |
+
+An independent agent verified the installed files before and after
+16 scenarios. Both runs, one with networking disabled, produced
+identical reports. Each ran 211 commands on r5 and nine on each of
+the five earlier builds. All 14 expected refusals occurred. Each
+direct upgrade kept all six sample records. In a separate test,
+the extracted archive ran without the source checkout, developer home
+or network. All three apps opened and six restored records survived
+removal and reinstallation.
+
 ### Fourth pilot archive
 
-Use `otalk-pilot-2026-12-26-r4-x86_64.tar.gz` and the
-[pilot guide](PILOT.md#change-grouping-while-a-window-stays-open).
-The guide includes the private window test. The host has no new
-profile format or permissions.
+The r4 archive was `otalk-pilot-2026-12-26-r4-x86_64.tar.gz`. Its
+guide added the private window test. The profile format and
+permissions stayed the same.
 
 | Item | SHA-256 |
 | --- | --- |
@@ -708,6 +730,47 @@ each, the final save survived every round.
 The 70 desktop reviews and 19 upgrade reviews reported no findings.
 Compared with r3, 77 screenshots matched byte for byte. The other 12
 differed only at the blinking caret in Hours and Research Notebook.
+
+### Fifth pilot build
+
+The two code changes after `cd3f44fd5` end at
+`a643a71869955d1399a1b36f7f243627021eb5dc`. Their binary Git diff has
+SHA-256 `0d23d6524ea21d40aeb2e3283fa03ad4227f49e7242f1bf5d25dbbb135eb90c4`.
+The dev and release builds used the same 284 inputs. The sorted list
+of file digests has SHA-256
+`9b1c820dfe273a831fe0a864218bf3e2a8dfa2dd36c47bb020bf469b84c4bfd2`.
+Commit `025ac853a` contains the packaged guide and notes.
+
+The [broker](../../crates/otalk-sandbox/src/broker.rs) used to rebuild
+the map of source locations to instructions for every check. When
+the same worker runs the next check on the same program, its new
+broker takes ownership of the map. The regression test verifies
+that it keeps the original instructions and drops the previous
+case's permissions and file requests. The separate process test
+passed ten more runs after the full suite.
+
+The [simulated clock](../../crates/otalk-runtime/src/tasks.rs)
+used to notify the host even if the time stayed the same. In the
+[regression test](../../crates/otalk-runtime/tests/runtime.rs)
+the host received 14 notifications for four times. It now receives
+one at each of 0, 100, 200 and 250 ms. Both the timer and the waiting
+task still run at 200 ms. The live window clock works as before.
+The [measurements](MEASUREMENTS.md#fifth-pilot-build) separate
+the cost of these operations from the time to see an edit.
+
+Jato ran the 15 pilot packages and shared file watcher with the test
+cache off. All 550 default tests, six loopback provider tests and the
+release test with 30,001 folders passed. The dev build, all-target
+checks, Clippy with warnings denied for these packages, formatting
+and 26 Python tests passed.
+
+The r5 host passed 25 interruption cases, eight session replacements
+and five upgrade checks. The final editor save survived all six undo
+rounds with ten atomic renames each. The 70 desktop reviews covered
+light, dark and night modes at five scales and included a session
+reload for each exercise. Those and the 19 upgrade reviews reported
+no findings. Compared with r4, 78 screenshots matched byte for byte.
+The other 11 differed only at the blinking caret in Hours and Notebook.
 
 ## Where to check each deliverable
 

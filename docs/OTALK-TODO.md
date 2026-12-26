@@ -2,20 +2,20 @@
 
 [Vision and architecture deck](otalk.html) · [Verification record](otalk/EVIDENCE.md) · [Run the pilot](otalk/PILOT.md)
 
-**December 26, 2026.** The [fourth x86_64 pilot](otalk/EVIDENCE.md#fourth-pilot-archive)
+**December 26, 2026.** The [r5 x86_64 pilot](otalk/EVIDENCE.md#fifth-pilot-archive)
 has 297 of 310 steps verified across 53 complete deliverables out of 60.
-Use r4 for live editing. It [updates private windows](otalk/EVIDENCE.md#fourth-pilot-build)
-when only a setting changes and [checks callers](otalk/MEASUREMENTS.md#finding-callers) before loading their metadata.
+Use r5 for live editing. It [reuses the instruction table](otalk/EVIDENCE.md#fifth-pilot-build)
+between checks on the same program and skips duplicate clock updates during simulated input.
 See the [evidence for each deliverable](otalk/EVIDENCE.md#where-to-check-each-deliverable),
-[timings](otalk/MEASUREMENTS.md#fourth-pilot-build) and [pilot decision](otalk/DECISION.md).
+[timings](otalk/MEASUREMENTS.md#fifth-pilot-build) and [pilot decision](otalk/DECISION.md).
 
 - E2 and K2 still need a decision on private pictures and an independent
   design review. Olo’s screen captures include visible private windows.
 - K3 and T1 need a human author and opt-in participants doing real work.
   Two agent runs used synthetic records.
-- R4 measured live edits during typing. Editor saves took 104.2 ms
-  at p95 with one window. With two windows, the first showed the change
-  in 145.2 ms and both in 159.1 ms at p95. The target is under 100 ms.
+- R4 timed 50 warm editor saves each with one and two windows while typing.
+  At p95 one window took 134.8 ms. With two windows, the first showed
+  the change in 125.8 ms and both in 134.4 ms. The target is under 100 ms.
 - S3 has a local review package. The publication step is conditional.
   T2 remains deferred until someone authorizes a named successor.
 

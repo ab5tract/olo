@@ -1,10 +1,10 @@
 # Measuring otalk on Olo
 
-The [third pilot build](#third-pilot-build) is the current result.
-In paired runs during typing, the 95th percentile for an editor save
-fell from 334 to 184 ms in one window and from 209 to 166 ms until
-both windows showed the edit. The two runs used different profiles
-at different times. Neither met the proposed 100 ms target.
+In [r5](#fifth-pilot-build), the first frame after a warm editor save
+took 134.8 ms at p95 in one window and 125.8 ms in the first of two
+windows. The proposed target is under 100 ms. The worker sent fewer
+messages during checks, but the time to see an edit still varied
+between runs on this shared computer.
 
 ## Live edits on December 26, 2026
 
@@ -877,3 +877,110 @@ The earlier write shortened the median vote interval in three pairs.
 The last-window p95 rose in three pairs. We kept the existing decision
 protocol. The 208 experimental changes and the r3 diagnostic runs are
 separate from the 204 changes measured on r4.
+
+## Fifth pilot build
+
+**The 100 ms target remains open.** The first window presented 73 of
+308 changes in under 100 ms on [r5](EVIDENCE.md#fifth-pilot-archive).
+All 462 presentations showed the expected project order and totals.
+Every edit overlapped a keystroke and the note kept every character.
+Every r5 window used its waiting worker. The tracked processes recorded
+no CPU ticks or context switches in 58 idle observations over 90 seconds.
+
+### Editing Hours on r4 and r5
+
+The [driver](../../tools/dev/otalk-cost) timed two runs per build,
+input method and window count on the same 120 Hz headless desktop
+programs. Each run added weekly totals, then changed the rule 25 times
+while typing in the note. Editor saves went through a running watcher.
+Each command started a process. We reversed the order of the builds
+in the second round and kept every observation.
+
+Each cell gives p50 / p95 in milliseconds over the 50 changes after
+the initial layer. We took nearest ranks from the individual edits.
+“First” measures the time until one window showed the change.
+“Last” measures the time until both windows showed it, or the same
+interval as “First” for a single window.
+
+| Path | Windows | r4 first | r4 last | r5 first | r5 last |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Editor | 1 | 100.6 / 134.1 | 100.6 / 134.1 | 96.5 / 134.8 | 96.5 / 134.8 |
+| Editor | 2 | 98.6 / 122.3 | 108.1 / 132.4 | 95.9 / 125.8 | 105.7 / 134.4 |
+| Command | 1 | 135.2 / 553.7 | 135.2 / 553.7 | 115.5 / 154.5 | 115.5 / 154.5 |
+| Command | 2 | 132.0 / 186.4 | 140.4 / 194.7 | 131.1 / 186.3 | 143.2 / 196.5 |
+
+The editor median fell slightly in both configurations. The first
+frame at p95 took slightly longer on r5 in all four editor pairs.
+The first r4 command run with one window had a p95 of 562.3 ms,
+compared with 155.0 ms in the repeat. Builds and other work ran on
+the same computer. These runs give no consistent evidence that
+reducing work in the checks made an edit appear sooner.
+
+For the last window to show each warm editor save on r5, the median
+time to readiness was 38.7 ms with either window count. Publication
+then took 13.3 ms with one window and 13.4 ms with two. Building
+the window took 19.6 and 18.3 ms, and submission to presentation
+took 15.3 and 23.8 ms. Each median describes a separate interval.
+
+### Individual runs
+
+Load gives the one-minute load average at the beginning and end.
+Add gives the time until all windows showed the first layer. The
+remaining columns give p50 / p95 for the 25 later changes. Times
+are in milliseconds. In round 1 r4 ran first with one window and
+r5 ran first with two.
+
+| Build | Path | Windows | Round | Load | Add | First | Last |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| r4 | Editor | 1 | 1 | 30.99 to 31.02 | 134.5 | 102.3 / 134.1 | 102.3 / 134.1 |
+| r4 | Editor | 1 | 2 | 33.65 to 34.02 | 112.1 | 98.8 / 112.5 | 98.8 / 112.5 |
+| r5 | Editor | 1 | 1 | 31.02 to 30.55 | 142.4 | 102.4 / 136.4 | 102.4 / 136.4 |
+| r5 | Editor | 1 | 2 | 36.39 to 33.65 | 117.5 | 92.4 / 113.1 | 92.4 / 113.1 |
+| r4 | Editor | 2 | 1 | 32.33 to 33.52 | 144.2 | 97.1 / 108.2 | 107.0 / 117.5 |
+| r4 | Editor | 2 | 2 | 34.02 to 34.69 | 145.7 | 99.4 / 125.9 | 110.5 / 134.7 |
+| r5 | Editor | 2 | 1 | 30.55 to 32.33 | 135.8 | 95.3 / 111.8 | 104.8 / 128.5 |
+| r5 | Editor | 2 | 2 | 34.69 to 34.88 | 160.6 | 97.1 / 126.1 | 107.2 / 136.3 |
+| r4 | Command | 1 | 1 | 35.93 to 36.83 | 147.9 | 136.6 / 562.3 | 136.6 / 562.3 |
+| r4 | Command | 1 | 2 | 35.39 to 38.15 | 121.9 | 135.0 / 155.0 | 135.0 / 155.0 |
+| r5 | Command | 1 | 1 | 36.83 to 34.31 | 110.6 | 118.2 / 165.2 | 118.2 / 165.2 |
+| r5 | Command | 1 | 2 | 33.52 to 35.39 | 137.2 | 110.1 / 152.7 | 110.1 / 152.7 |
+| r4 | Command | 2 | 1 | 32.63 to 30.99 | 173.9 | 126.8 / 154.0 | 135.3 / 163.4 |
+| r4 | Command | 2 | 2 | 38.15 to 37.08 | 170.2 | 137.1 / 191.2 | 145.4 / 207.8 |
+| r5 | Command | 2 | 1 | 34.31 to 32.63 | 153.1 | 126.5 / 188.2 | 134.9 / 203.0 |
+| r5 | Command | 2 | 2 | 37.08 to 36.39 | 171.5 | 135.9 / 164.9 | 147.8 / 181.5 |
+
+### First edits in 50 fresh profiles
+
+Each row covers 25 new r5 desktops, profiles and watchers. With a
+note in progress we added the layer and revised it once. The OS
+could still cache files. Times are p50 / p95 in milliseconds.
+
+| Windows | Load | Add, first | Add, last | Revise, first | Revise, last |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 34.88 to 26.50 | 146.0 / 163.0 | 146.0 / 163.0 | 117.4 / 160.7 | 117.4 / 160.7 |
+| 2 | 26.50 to 39.50 | 151.5 / 196.2 | 170.2 / 229.5 | 137.4 / 172.3 | 148.7 / 189.0 |
+
+### Work between checks
+
+In a separate release test, the compiled Hours program with weekly
+totals had ten checks and 1,269 instruction table entries. We timed
+creating a new broker and dropping the old one on one thread. After
+one warmup per method we alternated which method went first in 200
+pairs. The p50 / p95 fell from 172.798 / 749.812 **microseconds** for
+rebuilding the table to 0.584 / 1.530 microseconds for moving it.
+This excludes starting a worker, preparing sample records and
+running the checks.
+
+In a separate run we traced writes to the check worker socket on
+the two packaged executables. We ran each suite without a cached
+result against the same Atlas profile with weekly totals installed.
+The reports matched byte for byte. Across 29 checks the workers
+made 315 fewer writes, a reduction of 17.3%. The live edit runs
+above used no tracing.
+
+| App | Checks | r4 writes | r5 writes |
+| --- | ---: | ---: | ---: |
+| Hours | 10 | 1,006 | 884 |
+| Billing | 8 | 488 | 442 |
+| Notebook | 11 | 322 | 175 |
+| Total | 29 | 1,816 | 1,501 |
