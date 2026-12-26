@@ -23,6 +23,13 @@ const BAR_H: f32 = 6.0;
 
 type OnChange = Rc<dyn Fn(&f32, &mut WindowCx)>;
 
+fn release(cx: &mut WindowCx) {
+    if std::mem::take(cx.node_state::<bool>()) {
+        super::control::end_tracking(cx);
+        cx.repaint();
+    }
+}
+
 pub struct Slider {
     id: SharedString,
     value: f32,
@@ -219,6 +226,12 @@ impl IntoElement for Slider {
             Some(w) => el.w(px(w)),
             None => el.w_full(),
         };
+        // The slider can become disabled while its thumb is down.
+        el = el.on_window_mouse_up(|e, cx| {
+            if e.button == MouseButton::Left {
+                release(cx);
+            }
+        });
         if !enabled {
             return el;
         }
@@ -227,6 +240,7 @@ impl IntoElement for Slider {
             .tab_stop()
             .on_mouse_down(MouseButton::Left, move |e, cx| {
                 *cx.node_state::<bool>() = true;
+                super::control::track_pointer(cx, release);
                 cx.repaint();
                 let v = to_value(cx.listener_bounds(), e.position.x);
                 if let Some(f) = &pressed
@@ -244,11 +258,6 @@ impl IntoElement for Slider {
                     && v != value
                 {
                     f(&v, cx);
-                }
-            })
-            .on_window_mouse_up(|e, cx| {
-                if e.button == MouseButton::Left && std::mem::take(cx.node_state::<bool>()) {
-                    cx.repaint();
                 }
             })
             .on_key_down(move |e: &KeyDownEvent, cx| {

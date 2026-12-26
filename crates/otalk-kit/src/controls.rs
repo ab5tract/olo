@@ -269,7 +269,9 @@ impl Controls {
             Control::Field | Control::Editor => self.inputs.draw(n, cx),
             Control::Title => return div().hidden(),
         };
-        element = dimensions(element, n).id(key.clone());
+        // A callback can replace a slider with an icon under the same
+        // source key before mouse-up. Retire the slider's held state.
+        element = dimensions(element, n).id(olo_kit::ElementId::named_usize(key.clone(), control as usize));
         element = describe(element, n);
         if kind != "Button" && !n.string("tip").is_empty() {
             element = tip::on(element, key.clone(), n.string("tip").to_owned());

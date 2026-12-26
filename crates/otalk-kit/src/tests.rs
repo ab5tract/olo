@@ -3,6 +3,8 @@
 
 #[path = "tests/ime.rs"]
 mod ime;
+#[path = "tests/pointer.rs"]
+mod pointer;
 
 use super::*;
 use crate::{Desktop, Hub};

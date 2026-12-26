@@ -12,9 +12,9 @@ use std::{
 };
 
 use olo_kit::{
-    Cx, Element, ExternalPaths, InteractiveElement as _, KeyDownEvent, Menu, MenuBar, ParentElement as _, Proxy, Styled as _, View, agent,
+    Cx, Element, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, Menu, MenuBar, ParentElement as _, Proxy, Styled as _, View, agent,
     app_kit::TimerId,
-    div, menu, metrics as m, px, style, theme,
+    canvas, div, menu, metrics as m, px, style, theme,
     widgets::{Button, StringView, Tone, alert_card},
 };
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,6 @@ pub(crate) struct Window {
     theme: Arc<olo_kit::palette::Palette>,
     error: Option<String>,
     progress: bool,
-    status_at_top: bool,
     wake: Option<TimerId>,
     subscription: Option<Subscription>,
     reconnect: bool,
@@ -224,7 +223,6 @@ impl Window {
             theme: theme::palette(),
             error: None,
             progress: false,
-            status_at_top: false,
             wake: None,
             subscription: None,
             reconnect: false,
@@ -420,7 +418,6 @@ impl Window {
         let turn = task.turn();
         let progress = cx.after_do(Duration::from_millis(250), move |w, cx| {
             if w.running.as_ref().is_some_and(|r| r.serial == serial) {
-                w.status_at_top = status_at_top(cx);
                 w.progress = true;
                 cx.invalidate();
             }
@@ -454,7 +451,7 @@ impl Window {
             self.vote(turn, Err(PROTECTED_UPDATE.into()));
             return;
         }
-        let waiting = if cx.presses_held() != 0 || self.gestures.pointing() || self.controls.selecting() {
+        let waiting = if olo_kit::widgets::control::pointer_held(cx) || self.gestures.pointing() || self.controls.selecting() || self.controls.inputs.dragging(cx) {
             Some("Release the pointer to update.")
         } else if self.gestures.carrying() {
             Some("Finish the move or press Escape.")
@@ -466,7 +463,6 @@ impl Window {
             None
         };
         if revision.waiting != waiting {
-            self.status_at_top = status_at_top(cx);
             revision.waiting = waiting;
             cx.invalidate();
         }
@@ -507,7 +503,6 @@ impl Window {
             if let Some(revision) = w.revision.as_mut().filter(|r| r.turn == turn) {
                 revision.preparing = None;
                 revision.waiting = Some("Preparing this update…");
-                w.status_at_top = status_at_top(cx);
                 cx.invalidate();
             }
         }));
@@ -925,6 +920,42 @@ impl Window {
         menus
     }
 
+    fn menu_row(&mut self, cx: &mut Cx<Self>) -> Element {
+        let bar = MenuBar::of(self, cx, |w, cx| w.menus(cx));
+        let waiting = self.revision.as_ref().and_then(|r| r.waiting);
+        if (!self.progress && waiting.is_none()) || self.gestures.carrying() || self.access.shown() {
+            return bar.into_element();
+        }
+        // Leave the controls under the pointer in place. The menu bar
+        // folds its last titles into » when the message needs their room.
+        let label = waiting.unwrap_or(if self.revision.is_some() { "Updating this window…" } else { "Working…" });
+        let cancel =
+            self.revision.as_ref().is_none_or(|r| r.paused_at.is_none()).then(|| Button::new("Cancel").small().beside(style::SMALL_SIZE).on_click(cx.listener(|w: &mut Window, _, _| w.cancel())));
+        let button = cancel.as_ref().map_or(0., |b| b.natural_width() + m::SPACING);
+        let room = (self.viewport.0 - m::BUTTON_MIN_WIDTH - 2. * m::SPACING - button).max(0.);
+        let width = f32::from(style::text_width(olo_kit::words::of(label), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))).ceil().min(room);
+        let status = StringView::new(label).small(true).height(m::SMALL_BUTTON_HEIGHT).right(true).cut(true).color(style::c(self.theme.menu_item_text));
+        let bevel = canvas(|g, b| {
+            let p = theme::palette();
+            style::fill_rect(g, b, style::c(p.menu_background));
+            style::hline(g, b.left(), b.right(), b.top(), style::c(p.shine));
+            style::hline_above(g, b.left(), b.right(), b.bottom(), style::tint(p.menu_background, 1.4));
+        })
+        .absolute()
+        .inset_0();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(menu::BAR_HEIGHT))
+            .pr(px(m::SPACING))
+            .gap(px(m::SPACING))
+            .child(bevel)
+            .child(div().flex_1().min_w_0().child(bar))
+            .child(div().w(px(width)).child(status))
+            .children(cancel)
+    }
+
     fn cancel(&mut self) {
         if let Some(revision) = &self.revision {
             if !revision.pause || revision.paused_at.is_none() {
@@ -997,10 +1028,6 @@ fn viewport(cx: &Cx<Window>) -> (f32, f32) {
     (f32::from(size.width), (f32::from(size.height) - menu::BAR_HEIGHT).max(1.0))
 }
 
-fn status_at_top(cx: &Cx<Window>) -> bool {
-    cx.presses_held() != 0 && cx.mouse_position().y > cx.viewport_size().height / 2.0
-}
-
 fn button_action(node: &otalk_runtime::Node) -> Option<&'static str> {
     ["press", "double_press"].into_iter().find(|name| node.callbacks.contains_key(*name))
 }
@@ -1021,7 +1048,7 @@ impl View for Window {
                 self.enqueue(Task::Refresh, None, cx);
             }
         }
-        let bar = MenuBar::of(self, cx, |w, cx| w.menus(cx));
+        let bar = self.menu_row(cx);
         let root = div().relative().size_full().flex().flex_col().child(bar);
         if let Some(card) = self.access.card(!self.options.private && self.options.access.as_ref().is_some_and(|h| h.review.is_some()), cx) {
             // An unavailable collection cannot be described as empty.
@@ -1083,26 +1110,6 @@ impl View for Window {
                     .child(div().flex_1().min_w_0().child(label))
                     .child(cancel),
             );
-        } else if self.progress || waiting.is_some() {
-            let label = waiting.unwrap_or(if self.revision.is_some() { "Updating this window…" } else { "Working…" });
-            // Never move a pressed control away from the pointer. Keep
-            // the status on the opposite edge until the user lets go.
-            let mut status = div()
-                .absolute()
-                .right(px(m::SPACING))
-                .flex()
-                .items_center()
-                .gap(px(m::SPACING))
-                .p(px(m::TIGHT))
-                .border(px(1.))
-                .border_color(style::c(self.theme.control_border))
-                .bg(style::c(self.theme.panel_background))
-                .child(StringView::new(label));
-            status = if self.status_at_top { status.top(px(menu::BAR_HEIGHT + m::SPACING)) } else { status.bottom(px(m::SPACING)) };
-            if self.revision.as_ref().is_none_or(|r| r.paused_at.is_none()) {
-                status = status.child(Button::new("Cancel").on_click(cx.listener(|w: &mut Window, _, _| w.cancel())));
-            }
-            root = root.child(status);
         }
         root
     }
@@ -1245,6 +1252,8 @@ impl View for Window {
     fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
         if !active {
             // Deactivation can take the release event to another window.
+            olo_kit::widgets::control::cancel_pointer(cx);
+            self.controls.inputs.cancel_drags(cx);
             self.controls.end_selection();
             if self.gestures.pointing() {
                 self.gestures.clear(cx);

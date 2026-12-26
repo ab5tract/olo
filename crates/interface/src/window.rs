@@ -2822,9 +2822,9 @@ impl<'a> WindowCx<'a> {
         over
     }
 
-    /// Whatever is pressed let go of, unclicked (each drawn as no longer
-    /// pressed): a release that will never come.
-    fn release_presses(&mut self) {
+    /// Cancel the window's pending clicks without activating any control.
+    /// Use this when a drag or another window takes the release.
+    pub fn release_presses(&mut self) {
         for (id, _) in std::mem::take(&mut self.core.pressed) {
             if let Some(node) = self.core.nodes.get_mut(id)
                 && node.pressed

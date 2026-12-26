@@ -225,6 +225,7 @@ impl Bar {
         }
         let now = std::time::Instant::now();
         cx.node_state::<BarState>().held = Some(Held { part, at: self.along(e.position), offset, since: now, last: now });
+        super::control::track_pointer(cx, Self::mouse_up);
         if part == Part::Knob {
             if let Some(held) = cx.child_state::<bool>(0) {
                 *held = true;
@@ -271,15 +272,16 @@ impl Bar {
         }
     }
 
-    fn mouse_up(&self, cx: &mut WindowCx) {
-        match cx.node_state::<BarState>().held.take().map(|h| h.part) {
-            Some(Part::Knob) => {
+    fn mouse_up(cx: &mut WindowCx) {
+        let Some(held) = cx.node_state::<BarState>().held.take() else { return };
+        super::control::end_tracking(cx);
+        match held.part {
+            Part::Knob => {
                 if let Some(held) = cx.child_state::<bool>(0) {
                     *held = false;
                 }
             }
-            Some(_) => cx.repaint(),
-            None => {}
+            _ => cx.repaint(),
         }
     }
 }
@@ -287,7 +289,7 @@ impl Bar {
 impl IntoElement for ScrollBar {
     fn into_element(self) -> Element {
         let bar = Bar { handle: self.handle.clone(), vertical: self.vertical };
-        let (ground, knob, pressed, moved, released) = (bar.clone(), bar.clone(), bar.clone(), bar.clone(), bar);
+        let (ground, knob, pressed, moved) = (bar.clone(), bar.clone(), bar.clone(), bar);
         // The track and arrows under, the knob over them: only the knob
         // is drawn again as its scroller moves (and neither for the view
         // that holds the bar saying what it shows again).
@@ -307,9 +309,9 @@ impl IntoElement for ScrollBar {
         .watch_scroll_ends(&self.handle)
         .on_mouse_down(MouseButton::Left, move |e, cx| pressed.mouse_down(e, cx))
         .on_drag_move(move |e, cx| moved.mouse_move(e, cx))
-        .on_window_mouse_up(move |e, cx| {
+        .on_window_mouse_up(|e, cx| {
             if e.button == MouseButton::Left {
-                released.mouse_up(cx)
+                Bar::mouse_up(cx)
             }
         })
         .child(

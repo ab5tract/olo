@@ -212,6 +212,15 @@ impl Page {
         self.editor.selection()
     }
 
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.editor.is_dragging()
+    }
+
+    pub(crate) fn cancel_drag(&mut self, cx: &mut Cx<Self>) {
+        self.editor.cancel_drag();
+        cx.invalidate();
+    }
+
     pub(crate) fn position(&self) -> (usize, f32) {
         self.editor.view()
     }

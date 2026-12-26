@@ -4176,6 +4176,15 @@ commits or cancels the composition.
 Use `Editor::set_name` to label an editor in the agent tree. Choose a
 label that stays the same as the document changes.
 
+Before replacing a view, check `widgets::control::pointer_held(cx)`,
+`Editor::is_dragging()` and `TextField::is_dragging()`. A text move
+to another window can still change the document until the display
+reports the outcome. If another window takes the release, call
+`widgets::control::cancel_pointer(cx)` to cancel pending clicks and stop
+sliders and scroll bars. Call `cancel_drag()` on the text controls. Redraw the
+editor to clear any insertion mark. The selection stays in place.
+The display still decides any move already sent to another window.
+
 When a permission belongs to the person at the keyboard, use
 `widgets::alert::open_protected_alert`. The kit keeps that alert off the
 agent command socket and maps Return and Escape to its last button. Put

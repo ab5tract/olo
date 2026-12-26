@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Hours keeps the week total in view
+
+*04:46* — The update message and Cancel share the menu row. The week still shows 6 h 45. Thursday stays selected and its unsaved note still reads “Review the tide chart, pier”.
+
+![Hours keeps the week total in view](2026-12-26/044615-hours-keeps-the-week-total-in-view.png)
+
+### Hours before the update message moved
+
+*04:46* — An edit is waiting while the pointer is down. The message covers the week total at the top right.
+
+![Hours before the update message moved](2026-12-26/044615-hours-before-the-update-message-moved.png)
+
 ### Inspect an otalk package before trying it
 
 *02:09* — The viewer lists the access declared in Hours and the access listed by its publisher. Try Copy checks the program in a separate profile.

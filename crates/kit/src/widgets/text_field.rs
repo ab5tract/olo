@@ -540,6 +540,16 @@ impl TextField {
         self.marked.is_some()
     }
 
+    /// The pointer is extending the selection in this field.
+    pub fn is_dragging(&self) -> bool {
+        self.selecting
+    }
+
+    /// A release went to another window. Keep the current selection.
+    pub fn cancel_drag(&mut self) {
+        self.selecting = false;
+    }
+
     /// The selection (bytes; empty: the caret).
     pub fn selection(&self) -> Range<usize> {
         self.selected.clone()

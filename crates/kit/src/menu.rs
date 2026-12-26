@@ -2342,10 +2342,11 @@ pub fn diamond(g: &mut Painter, r: Bounds<Pixels>, color: Hsla) {
 pub const BAR_HEIGHT: f32 = crate::metrics::MENU_BAR_HEIGHT;
 const BAR_PAD: f32 = 8.0;
 
-/// What a bar's drawing and the bar's state share: which menu is open.
+/// The open title and the room the window gave its menu bar.
 #[derive(Default)]
 struct BarShared {
     open: Cell<Option<usize>>,
+    bounds: Cell<Option<Bounds<Pixels>>>,
 }
 
 /// A window's menu bar, as the kit keeps it with the window: its menus
@@ -2978,6 +2979,12 @@ enum BarKey<'a> {
     Choice(&'a str),
 }
 
+// A window can put a status and a button beside the bar. Use the same
+// title positions and overflow menu for clicks, keys and agent requests.
+fn bar_bounds(cx: &mut WindowCx) -> Bounds<Pixels> {
+    cx.window_state::<Bar>().shared.bounds.get().unwrap_or_else(|| Bounds { origin: point(px(0.), px(0.)), size: size(cx.viewport_size().width, px(BAR_HEIGHT)) })
+}
+
 fn open_from_key(cx: &mut WindowCx, key: BarKey<'_>) -> bool {
     menus_now(cx);
     let menus = &cx.window_state::<Bar>().menus;
@@ -2988,8 +2995,7 @@ fn open_from_key(cx: &mut WindowCx, key: BarKey<'_>) -> bool {
         _ => Some(0),
     };
     let Some(owner) = owner else { return false };
-    let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(cx.viewport_size().width, px(BAR_HEIGHT)) };
-    let (rects, more) = title_rects(&titles, bounds);
+    let (rects, more) = title_rects(&titles, bar_bounds(cx));
     if rects.is_empty() {
         return false;
     }
@@ -3025,8 +3031,7 @@ fn open_from_key(cx: &mut WindowCx, key: BarKey<'_>) -> bool {
 pub fn open_bar_menu_titled(cx: &mut WindowCx, title: &str) -> bool {
     menus_now(cx);
     let titles = bar_titles(&cx.window_state::<Bar>().menus);
-    let bar = Bounds { origin: point(px(0.0), px(0.0)), size: size(cx.viewport_size().width, px(BAR_HEIGHT)) };
-    let (rects, more) = title_rects(&titles, bar);
+    let (rects, more) = title_rects(&titles, bar_bounds(cx));
     let shown = more.unwrap_or(rects.len());
     let Some(i) = titles.iter().position(|(t, _)| t.as_ref() == title).filter(|&i| i < shown && i < rects.len()) else { return false };
     open_bar_menu(cx, i, rects[i], false, more);
@@ -3086,6 +3091,7 @@ impl IntoElement for MenuBar {
         canvas(move |g, b| {
             // (Held while it's shown: the window's bar is its view's.)
             let _ = &made;
+            shared.bounds.set(Some(b));
             // Its titles sit where their own widths put them, not on a
             // column of what lies below the bar (as Toolbar and TabStrip
             // mark their own grid); titles inside the bar still share it.

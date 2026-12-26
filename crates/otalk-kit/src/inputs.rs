@@ -150,6 +150,22 @@ impl Inputs {
         self.0.values().any(|i| i.child.composing(cx))
     }
 
+    pub(crate) fn dragging(&self, cx: &WindowCx) -> bool {
+        self.0.values().any(|i| i.child.dragging(cx))
+    }
+
+    pub(crate) fn cancel_drags(&self, cx: &mut WindowCx) {
+        for input in self.0.values() {
+            if !input.child.dragging(cx) {
+                continue;
+            }
+            match &input.child {
+                ChildInput::Line(line) => line.update(cx, |field, _| field.cancel_drag()),
+                ChildInput::Document(doc) => doc.update(cx, Page::cancel_drag),
+            }
+        }
+    }
+
     pub(crate) fn save(&self, cx: &WindowCx) -> HashMap<String, SavedInput> {
         self.0
             .iter()
@@ -269,6 +285,13 @@ impl Input {
 }
 
 impl ChildInput {
+    fn dragging(&self, cx: &WindowCx) -> bool {
+        match self {
+            Self::Line(field) => field.read(cx).is_dragging(),
+            Self::Document(doc) => doc.read(cx).is_dragging(),
+        }
+    }
+
     fn text<'a>(&self, cx: &'a WindowCx) -> &'a str {
         match self {
             Self::Line(line) => line.read(cx).text(),
