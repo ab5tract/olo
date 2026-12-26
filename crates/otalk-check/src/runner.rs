@@ -2,13 +2,14 @@
 //! fresh VM and store. Evidence returns in source order regardless of which
 //! worker finished first.
 
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock, atomic::Ordering, mpsc};
 use std::thread;
 use std::time::Instant;
 
-use otalk_lang::Program;
+use otalk_lang::{Program, emit::Op};
 use otalk_sandbox::Runtime;
 use serde::Serialize;
 
@@ -82,12 +83,24 @@ impl Drop for Job {
 
 struct Suite {
     report: Report,
-    selected: Vec<usize>,
+    // (evidence slot in source order, program check index) in dispatch order.
+    selected: Vec<(usize, usize)>,
     proofs: Vec<Option<Evidence>>,
     next: usize,
     done: usize,
     bytes: usize,
     stopped: bool,
+}
+
+// Count each direct helper call, including repeated setup actions. Bound
+// the scan of each check and never follow calls inside a helper.
+fn cost(program: &Program, index: usize) -> usize {
+    let code = |body: u32| program.funcs.get(body as usize).map_or(&[][..], |f| f.ops.as_slice());
+    let ops = code(program.checks[index].body);
+    ops.iter().take(1024).fold(ops.len(), |cost, op| match op {
+        Op::Call(body) => cost.saturating_add(code(*body).len()),
+        _ => cost,
+    })
 }
 
 struct Work {
@@ -190,7 +203,10 @@ impl Work {
                 }
             }
             if !report.cached {
-                selected = p.checks.iter().enumerate().filter(|(_, c)| rules.is_empty() || rules.iter().any(|s| s == c.line.as_ref())).map(|(i, _)| i).collect();
+                selected = p.checks.iter().enumerate().filter(|(_, c)| rules.is_empty() || rules.iter().any(|s| s == c.line.as_ref())).map(|(i, _)| i).enumerate().collect();
+                if self.status().is_none() {
+                    selected.sort_by_cached_key(|&(_, index)| Reverse(cost(p, index)));
+                }
             }
         }
         let bytes = serde_json::to_vec(&report.inputs).map_or(MAX_BYTES, |b| b.len());
@@ -203,8 +219,7 @@ impl Work {
         if state.stopped {
             return None;
         }
-        let slot = state.next;
-        let index = *state.selected.get(slot)?;
+        let &(slot, index) = state.selected.get(state.next)?;
         state.next += 1;
         let c = &self.program.checks[index];
         let progress = Progress { rule: c.line.to_string(), name: c.how.to_string(), done: state.done, total: state.selected.len(), status: None };
@@ -327,4 +342,38 @@ impl Runner {
 
 pub fn run(program: Arc<Program>) -> Report {
     Runner::default().run(program, &Options::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_helpers_start_first_but_filtered_evidence_keeps_source_order() {
+        let app = r#"app Tally {
+            state n = 0
+            view {
+                Text("{n}", name: "total")
+                Button("Add", press: () => n += 1)
+            }
+        }"#;
+        let checks = r#"fn twice() { click("Add"); click("Add") }
+            check tally "First" { expect screen.number("total") == 0 }
+            check other "Excluded" { twice(); twice(); twice(); expect screen.number("total") == 7 }
+            check tally "Direct" { click("Add"); click("Add"); expect screen.number("total") == 3 }
+            check tally "Helpers" { twice(); twice(); expect screen.number("total") == 4 }
+            check tally "Last" { expect screen.number("total") == 0 }
+        "#;
+        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, checks, ..Default::default() }).unwrap());
+        let options = Options { rules: vec!["tally".into()], ..Default::default() };
+        for workers in [1, 3] {
+            let job = Runner::new(workers).submit(program.clone(), options.clone());
+            let starts: Vec<_> = job.progress.iter().filter(|p| p.status.is_none()).map(|p| p.name).collect();
+            assert_eq!(starts, ["Helpers", "Direct", "First", "Last"]);
+            let report = job.wait();
+            let evidence: Vec<_> = report.evidence.iter().map(|e| (e.name.as_str(), e.status)).collect();
+            assert_eq!(evidence, [("First", Status::Passed), ("Direct", Status::Failed), ("Helpers", Status::Passed), ("Last", Status::Passed)]);
+            assert!(!report.passed() && !report.cached);
+        }
+    }
 }

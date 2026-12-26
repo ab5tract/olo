@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as J;
 
 pub const VERSION: u32 = 2;
+const HEADER: usize = 8;
 const MAX: usize = 16 << 20;
 
 // Both endpoints announce a version range and the capabilities they can
@@ -59,7 +60,7 @@ impl std::error::Error for TooLarge {}
 pub struct Packet(Vec<u8>);
 impl Write for Packet {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX - self.0.len() {
+        if bytes.len() > HEADER + MAX - self.0.len() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, TooLarge));
         }
         self.0.extend_from_slice(bytes);
@@ -71,7 +72,10 @@ impl Write for Packet {
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Result<Packet> {
-    let mut packet = Packet(Vec::new());
+    // Keep the header and JSON together. The first allocation has room
+    // for a short reply as well as the two header words.
+    let mut packet = Packet(Vec::with_capacity(128));
+    packet.0.resize(HEADER, 0);
     if let Err(e) = serde_json::to_writer(&mut packet, message) {
         if e.io_error_kind() == Some(io::ErrorKind::InvalidData) {
             return Err(TooLarge.into());
@@ -82,9 +86,10 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Packet> {
 }
 
 impl Packet {
-    pub fn send(self, w: &mut impl Write) -> Result<()> {
-        w.write_all(&VERSION.to_be_bytes())?;
-        w.write_all(&(self.0.len() as u32).to_be_bytes())?;
+    pub fn send(mut self, w: &mut impl Write) -> Result<()> {
+        let size = (self.0.len() - HEADER) as u32;
+        self.0[..4].copy_from_slice(&VERSION.to_be_bytes());
+        self.0[4..HEADER].copy_from_slice(&size.to_be_bytes());
         w.write_all(&self.0)?;
         Ok(())
     }
@@ -95,6 +100,7 @@ pub fn send<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
 }
 
 pub fn receive<T: DeserializeOwned>(r: &mut impl Read) -> Result<T> {
+    // Reject an incompatible peer before waiting for its length word.
     let mut u = [0u8; 4];
     r.read_exact(&mut u)?;
     ensure!(u32::from_be_bytes(u) == VERSION, "The worker protocol changed.");
@@ -242,7 +248,9 @@ mod tests {
 
     #[test]
     fn check_version_and_length_before_reading_body() {
-        for (v, n) in [(VERSION + 1, 1u32), (VERSION, u32::MAX), (VERSION, 0)] {
+        let wrong = (VERSION + 1).to_be_bytes();
+        assert!(receive::<J>(&mut wrong.as_slice()).unwrap_err().to_string().contains("protocol"));
+        for (v, n) in [(VERSION + 1, 1u32), (VERSION, MAX as u32 + 1), (VERSION, u32::MAX), (VERSION, 0)] {
             let data = [v.to_be_bytes(), n.to_be_bytes()].concat();
             let e = receive::<J>(&mut data.as_slice()).unwrap_err();
             assert!(e.to_string().contains(if n == 1 { "protocol" } else { "size" }));
@@ -250,5 +258,61 @@ mod tests {
         let mut data = Vec::new();
         send(&mut data, &J::from("Hello")).unwrap();
         assert_eq!(receive::<J>(&mut data.as_slice()).unwrap(), "Hello");
+    }
+
+    #[test]
+    fn the_limit_counts_only_encoded_payload_bytes() {
+        let mut text = "x".repeat(MAX - 2); // The JSON quotes take two bytes.
+        let mut frame = Vec::new();
+        send(&mut frame, &text).unwrap();
+        assert_eq!(frame.len(), HEADER + MAX);
+        assert_eq!(frame[4..HEADER], (MAX as u32).to_be_bytes());
+        assert_eq!(receive::<String>(&mut frame.as_slice()).unwrap(), text);
+        text.push('x');
+        frame.clear();
+        assert!(send(&mut frame, &text).unwrap_err().is::<TooLarge>());
+        assert!(frame.is_empty());
+    }
+
+    #[test]
+    fn one_write_when_possible_and_exact_framing_on_short_io() {
+        struct Writer {
+            bytes: Vec<u8>,
+            calls: usize,
+            chunk: usize,
+            cancel: bool,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.cancel && self.calls > 0 {
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+                self.calls += 1;
+                let n = self.chunk.min(bytes.len());
+                self.bytes.extend_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let expected = b"\0\0\0\x02\0\0\0\x05\"\xe6\x9c\xa8\"";
+        for chunk in [expected.len(), 3, 1] {
+            let mut writer = Writer { bytes: vec![], calls: 0, chunk, cancel: false };
+            send(&mut writer, &"木").unwrap();
+            assert_eq!(writer.calls, expected.len().div_ceil(chunk));
+            assert_eq!(writer.bytes, expected);
+        }
+        let first = &expected[..2];
+        let mut short = first.chain(&expected[2..6]).chain(&expected[6..10]).chain(&expected[10..]);
+        assert_eq!(receive::<String>(&mut short).unwrap(), "木");
+        for n in 0..expected.len() {
+            let err = receive::<String>(&mut &expected[..n]).unwrap_err();
+            assert_eq!(err.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::UnexpectedEof);
+        }
+        let mut writer = Writer { bytes: vec![], calls: 0, chunk: 6, cancel: true };
+        let err = send(&mut writer, &"木").unwrap_err();
+        assert_eq!(err.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(writer.bytes, expected[..6]);
     }
 }

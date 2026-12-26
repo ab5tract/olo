@@ -106,7 +106,7 @@ fn bound_parts(profile: &Profile, draft: &Draft, source: Effective) -> Result<Pa
     if source.order.is_empty() {
         return Ok(parts(draft, source));
     }
-    let program = otalk_tools::compile(&profile.registry(), draft)?;
+    let program = source.compile(&otalk_tools::interfaces(&profile.registry(), draft)?)?;
     let mut reads = std::collections::BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut offers = std::collections::BTreeMap::<&str, BTreeSet<(String, String)>>::new();
     reads.entry("").or_default();

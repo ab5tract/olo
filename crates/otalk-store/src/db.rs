@@ -179,12 +179,33 @@ impl Store {
     pub fn sandbox(seed: u64) -> Result<Store> {
         let mut c = Connection::open_in_memory()?;
         prepare(&c)?;
-        Self::migrate(&mut c)?;
-        c.execute_batch(MINE)?;
+        Self::copy_empty_schema(&mut c)?;
         let store = Self::around(":memory:".into(), Space::EMPTY, c, crate::gate::Gate::open(None)?);
         store.0.next.store(seed, std::sync::atomic::Ordering::Relaxed);
         store.set_zone(TimeZone::UTC);
         Ok(store)
+    }
+
+    // Build the empty tables once. Only this private connection can be
+    // the source. Each worker gets new pages before adding its own data.
+    fn copy_empty_schema(target: &mut Connection) -> Result<()> {
+        use rusqlite::backup::{Backup, StepResult};
+        static EMPTY: Mutex<Option<Connection>> = Mutex::new(None);
+        let mut schema = EMPTY.lock().unwrap_or_else(|e| e.into_inner());
+        let source = match schema.as_ref() {
+            Some(c) => c,
+            None => {
+                let mut c = Connection::open_in_memory()?;
+                prepare(&c)?;
+                Self::migrate(&mut c)?;
+                c.execute_batch(MINE)?;
+                c.execute_batch("pragma query_only = on;")?;
+                schema.insert(c)
+            }
+        };
+        let copy = Backup::new(source, target)?;
+        anyhow::ensure!(matches!(copy.step(-1)?, StepResult::Done), "Cannot copy the empty database for this check.");
+        Ok(())
     }
 
     fn migrate(c: &mut Connection) -> Result<()> {
@@ -546,6 +567,27 @@ mod tests {
     use super::*;
     use crate::{Edit, Who};
     use serde_json::json;
+
+    #[test]
+    fn checks_start_with_an_empty_schema_and_have_independent_pages() -> Result<()> {
+        let first = Store::sandbox(5)?;
+        first.set_note("test", "first")?;
+        first.writer().execute_batch("drop table mine; pragma user_version = 0;")?;
+        let second = Store::sandbox(6)?;
+        assert_eq!(second.note("test")?, None);
+        {
+            let c = second.writer();
+            assert_eq!(c.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?, SCHEMA_VERSION as i64);
+            assert_eq!(c.query_row("select count(*) from mine", [], |r| r.get::<_, i64>(0))?, 0);
+            assert!(c.query_row("pragma foreign_keys", [], |r| r.get::<_, bool>(0))?);
+        }
+        second.set_note("test", "second")?;
+        assert_eq!(first.note("test")?.as_deref(), Some("first"));
+        assert_eq!(second.note("test")?.as_deref(), Some("second"));
+        drop((first, second));
+        assert_eq!(Store::sandbox(5)?.note("test")?, None);
+        Ok(())
+    }
 
     #[test]
     fn a_database_writer_holds_the_publication_guard_until_commit() -> Result<()> {

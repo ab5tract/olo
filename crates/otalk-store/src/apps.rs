@@ -354,6 +354,8 @@ fn build_to(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)], trying: b
         };
         others.extend(code.map(|c| interface_of(&c)));
     }
+    #[cfg(test)]
+    tests::COMPILES.set(tests::COMPILES.get() + 1);
     compile(Inputs { app: &parts.code, checks: &parts.checks, others: &others, trying }).map_err(|e| Stop::Broken { name: parts.title.as_str().into(), problems: e.show() }.into())
 }
 
@@ -586,11 +588,19 @@ impl Store {
         let zone = self.zone();
         let done = self.step(|t| stage(t, change, &zone));
         match done {
-            Ok((s, touched)) => {
-                self.0.bindings.lock().unwrap().clear();
+            Ok(Staged { switched, touched, binding }) => {
+                // Only a committed transaction can populate the cache.
+                // bound() still reads the current version and schema epoch.
+                {
+                    let mut cache = self.0.bindings.lock().unwrap();
+                    cache.clear();
+                    if let Some(ready) = binding {
+                        cache.insert(ready.version.id, Arc::new(ready));
+                    }
+                }
                 self.changed(touched.into_iter());
                 self.invalidate();
-                Ok(s)
+                Ok(switched)
             }
             Err(e) => Err(match e.downcast::<Stop>() {
                 Ok(s) => s,
@@ -673,7 +683,13 @@ fn schema_shapes(c: &Connection) -> Result<BTreeMap<(String, String), String>> {
     Ok(out)
 }
 
-fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<(Switched, BTreeSet<Arc<str>>)> {
+struct Staged {
+    switched: Switched,
+    touched: BTreeSet<Arc<str>>,
+    binding: Option<Ready>,
+}
+
+fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<Staged> {
     t.execute("insert into changes(at, who, sort, title, body, apps) values(?1, ?2, ?3, ?4, ?5, '[]')", params![change.at, change.who, change.sort, change.title, change.body.to_string()])?;
     let id = t.last_insert_rowid();
     let mut steps: Vec<Step> = Vec::new();
@@ -687,8 +703,14 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<(
             To::Remove { .. } => None,
         })
         .collect();
+    let mut binding = None;
     for to in &change.apps {
-        let step = switch_one(t, change, id, to, &new, zone, &mut touched)?;
+        let (step, ready) = switch_one(t, change, id, to, &new, zone, &mut touched)?;
+        // Another step can still migrate these kinds. A rename can also
+        // change which source an imported app name resolves to.
+        if change.apps.len() == 1 && !change.restore {
+            binding = ready.filter(|r| r.program.dependencies.is_empty());
+        }
         steps.push(step);
     }
     // Ensure no dependent app breaks because of removed or changed exports.
@@ -709,16 +731,16 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone) -> Result<(
         }
     }
     t.execute("update changes set apps = ?2 where id = ?1", params![id, serde_json::to_string(&steps)?])?;
-    Ok((Switched { change: id, apps: steps }, touched))
+    Ok(Staged { switched: Switched { change: id, apps: steps }, touched, binding })
 }
 
-fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str>, &Parts)], zone: &jiff::tz::TimeZone, touched: &mut BTreeSet<Arc<str>>) -> Result<Step> {
+fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str>, &Parts)], zone: &jiff::tz::TimeZone, touched: &mut BTreeSet<Arc<str>>) -> Result<(Step, Option<Ready>)> {
     let (app, from, parts) = match to {
         To::Remove { app } => {
             let v = newest(t, *app)?.ok_or_else(|| Stop::Other("That app isn't here any more.".into()))?;
             t.execute("update apps set removed = ?2 where id = ?1", params![app, change.at])?;
 
-            return Ok(Step { app: *app, name: v.name, from: Some(v.id), to: None });
+            return Ok((Step { app: *app, name: v.name, from: Some(v.id), to: None }, None));
         }
         To::New { origin, auto, parts } => {
             let name = interface_of(&parts.code).app;
@@ -785,7 +807,7 @@ fn switch_one(t: &Connection, change: &Change, id: i64, to: &To, new: &[(Arc<str
         crate::fit::try_all(t, Space::LIVE, zone, &ready, true)?;
     }
     let old = from.filter(|(_, there)| *there).map(|(v, _)| v);
-    Ok(Step { app, name: ready.version.name.clone(), from: old, to: Some(v) })
+    Ok((Step { app, name: ready.version.name.clone(), from: old, to: Some(v) }, Some(ready)))
 }
 
 /// Registers kinds and extra fields introduced by an app, migrating stored records through a lens
@@ -1026,5 +1048,86 @@ impl Ready {
             names = output.into_iter().collect();
         }
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        pub(super) static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn parts(code: &str) -> Parts {
+        Parts { code: code.into(), ..Parts::default() }
+    }
+
+    fn update(old: &Ready, parts: Parts) -> To {
+        To::Parts { app: old.app, from: old.version.id, parts }
+    }
+
+    #[test]
+    fn bind_compiles_once_and_rechecks_the_schema_epoch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let code = r#"app Log {
+            needs Project(name) read because "Show project names"
+            view { for p in Project.all() { Text(p.name) } }
+        }
+        kind Project { name: Text }"#;
+        COMPILES.set(0);
+        let first = store.bind("log", parts(code), 1)?;
+        let next = store.bind("log", parts(&code.replace("Show project names", "Choose a project")), 2)?;
+        assert!(!store.active(&first)?);
+        assert!(Arc::ptr_eq(&next, &store.bound("log")?));
+        assert_eq!(COMPILES.get(), 2);
+        let fresh = store.ready(next.version.id)?;
+        assert_eq!(next.version, fresh.version);
+        assert_eq!(next.vias, fresh.vias);
+        assert_eq!(next.mapped_at, fresh.mapped_at);
+        assert_eq!(next.program.source, fresh.program.source);
+
+        store.preview_change(&Change { apps: vec![update(&next, parts(code))], ..Change::default() })?;
+        assert!(Arc::ptr_eq(&next, &store.bound("log")?));
+        assert_eq!(store.0.bindings.lock().unwrap().len(), 1);
+
+        // Another commit can finish between our commit and cache insertion.
+        let other = store.bind("other", parts("app Other { view {} }"), 3)?;
+        store.0.bindings.lock().unwrap().insert(next.version.id, next.clone());
+        let remapped = store.bound("log")?;
+        assert!(!Arc::ptr_eq(&remapped, &next));
+        assert_eq!(remapped.mapped_at, other.version.change);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rejected_change_keeps_the_cache_and_joint_switches_and_restores_clear_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let sounds = r#"app Sounds {
+            keep names: List<Text> = [] "The names of your sounds"
+            offer fn sounds() -> List<Text> "Available sounds" { names }
+            view { Text("{names.count}") }
+        }"#;
+        let game = r#"app Game {
+            needs Sounds.sounds because "Choose a sound for the game"
+            view { for s in Sounds.sounds() ?? [] { Text(s) } }
+        }"#;
+        store.bind("sounds", parts(sounds), 1).expect("bind the provider");
+        let game = store.bind("game", parts(game), 2).expect("bind the consumer");
+        let old = store.bound("sounds")?;
+        let mut change = Change { apps: vec![update(&old, parts("app Sounds { view {} }"))], ..Change::default() };
+        assert!(matches!(store.switch_in(&change), Err(Stop::Needed { .. })));
+        assert!(Arc::ptr_eq(&old, &store.bound("sounds")?));
+        assert!(Arc::ptr_eq(&game, &store.bound("game")?));
+
+        change.apps.push(update(&game, parts("app Game { view {} }")));
+        store.switch_in(&change).expect("remove both sides of the offer");
+        assert!(store.0.bindings.lock().unwrap().is_empty());
+        let silent = store.bound("sounds")?;
+        store.switch_in(&Change { apps: vec![update(&silent, parts(sounds))], restore: true, ..Change::default() }).expect("restore the provider");
+        assert!(store.0.bindings.lock().unwrap().is_empty());
+        Ok(())
     }
 }
