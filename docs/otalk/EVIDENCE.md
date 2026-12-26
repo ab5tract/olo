@@ -613,6 +613,19 @@ and 2×. The night cases used vertical thirds. All 30 reviews of the
 waiting windows, 70 installed window reviews including reloads and
 19 upgrade reviews reported no findings.
 
+The dev layout run passed 55 cases on five screens. We checked
+330 tile pictures. Its 21 visual comparisons matched r2, including
+the coordinates. The Billing date and empty icon sit in different
+areas. The Hours duration is inside the scrolling list and the
+Choose button belongs to the form below it. Neither pair overlaps.
+The crash registration test and the test selection self-test passed.
+
+For a private [test session](../../tools/dev/tsession), use a short
+absolute `TSESSION_DIR`. Our first path left too little room for
+[local socket names](../../apps/otalk/src/profile.rs). Hours refused
+to start. The complete run used a 36-byte runtime directory and
+the same executable. Independent design review remains open.
+
 The packaged host passed 25 interruption cases, eight session
 replacements and five upgrade checks. A direct update now writes
 the ready and waiting events together. The test interrupts that
