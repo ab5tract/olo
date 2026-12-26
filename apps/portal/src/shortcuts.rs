@@ -673,12 +673,13 @@ impl View for Dialog {
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         // Each shortcut: what it does, and its keys at the right (as
         // menus show them; or why it has none).
+        let profile = olo_kit_base::keys::profile();
         let rows: Vec<(String, String, bool)> = self
             .rows
             .iter()
             .map(|(w, free)| {
                 let keys = match (&w.keys, free) {
-                    (Some(k), true) => k.parse::<Chord>().map(|c| c.symbols()).unwrap_or_default(),
+                    (Some(k), true) => k.parse::<Chord>().map(|c| c.label_in(&profile)).unwrap_or_default(),
                     (Some(_), false) => "Keys in use".to_owned(),
                     (None, _) => "No keys".to_owned(),
                 };

@@ -70,12 +70,20 @@ pub struct Hyper {
 }
 ```
 
-Every built-in profile has the Hyper key off. In the settings file it
-is written only when it is on (`"hyper": {"key": "caps_lock", "shift":
-false, "tap": "escape"}`), so settings that never had one don't change.
-An older Olo reading newer settings ignores the field and drops it the
-next time it saves, as it does any field it doesn't know. No migration
-is needed.
+Every built-in profile has the Hyper key off. In the settings it is
+always written, off too (`"hyper": {"key": "caps_lock", "shift": false,
+"tap": "escape"}`). That way app_server can tell a program that turns the
+Hyper key off from one of an older release, which doesn't know of it and
+leaves it out. For the older one it keeps the Hyper key of the profile
+with the same name, the one in use and the saved ones alike. An older
+app_server reading newer settings ignores the field and drops it the next
+time it saves, as it does any field it doesn't know. No migration is
+needed.
+
+Choosing None keeps `shift` and `tap`, so choosing a key again brings
+back what the person had. Reset and Defaults clear both. A platform's
+profile that keeps one of them is still "Mac (Customized)", and its box
+still shows Reset.
 
 The keys are named by the role they play in Olo, after
 `swap_alt_super` has swapped a PC keyboard's Alt and Windows keys:
@@ -111,13 +119,15 @@ Tapped alone:   [Escape                                       ▾]
 
 - **Tapped alone:** a menu field under it with "Does nothing",
   "Escape", and "Caps Lock" (or "Menu key" when that is the Hyper key).
-  It is dimmed while the Hyper key is None or a modifier key: a
-  modifier keeps no tap of its own. It starts at "Does nothing", which
-  is what a tap of Caps Lock does today when Caps Lock is a Control
-  key.
+  It is dimmed and says "Does nothing" while the Hyper key is None or a
+  modifier key: a modifier keeps no tap of its own. The choice made
+  before stays in the settings for the next key that can have one. It
+  starts at "Does nothing", which is what a tap of Caps Lock does today
+  when Caps Lock is a Control key.
 - **The Hyper key (✦) includes ⇧ Shift:** a check box (Windows and
   BeOS: "The Hyper key (✦) includes Shift"), dimmed while the Hyper key
-  is None. Its words also say what ✦ means wherever it appears.
+  is None, ticked or not as it was left. Its words also say what ✦ means
+  wherever it appears.
 - **Caps Lock is another Control key** is dimmed and unticked while
   Caps Lock is the Hyper key, because then it isn't. Its own value is
   kept, so choosing another Hyper key brings it back as it was.
@@ -154,6 +164,10 @@ keys shown on screen.
 | ⌃⌥⇧⌘H | ⌃⌥⇧⌘H | ✦⇧H | ✦H |
 | ⌃⌥H | ⌃⌥H | ⌃⌥H | ⌃⌥H |
 
+The key is named as the keyboard's layout has it, and Shift counts where
+the layout needs it: ⌃⌥⌘/ on a German keyboard is ✦⇧7, or ✦7 with Shift
+in.
+
 Windows and BeOS keep their own way of writing keys: "✦+H",
 "✦+Shift+H". Only a chord with every one of the Hyper key's modifiers
 gets ✦; ⌃⌥H stays as it is. ✦ is in Noto Sans Symbols 2, Olo's font for
@@ -163,6 +177,10 @@ Settings keep shortcuts as the keys themselves ("Ctrl+Alt+Cmd+H"), and
 a shortcut recorded by pressing the Hyper key is stored the same way.
 Turning the Hyper key off loses nothing: the labels go back to ⌃⌥⌘H and
 the four keys still work.
+
+Nobody types ✦. The searches in Preferences and in the shortcuts sheet
+find such a shortcut by its modifiers too, the front app's menu commands
+among them.
 
 ## How app_server does it
 
@@ -179,9 +197,11 @@ hints, the overview, keys shown on screen, and `PressKeys`.
   when Alt is tapped alone, and Olo opens the palette when Super is,
   if the profile says so.
 - **Tapped:** pressed and let go within 350 ms (`keymap::TAP`, the
-  Super key's tap) with no other key between, the Hyper key types its
-  tap action: Escape, or the key's own code (Caps Lock then toggles
+  Super key's tap) with nothing else pressed between, the Hyper key types
+  its tap action: Escape, or the key's own code (Caps Lock then toggles
   Caps Lock). Held longer, a press that changed its mind types nothing.
+  Another key pressed between ends the tap, a modifier such as Shift
+  too, and so do a mouse button and a change of the Hyper key's setting.
 - **With the real modifiers:** a modifier the person holds as well is
   counted with Hyper's own, so it goes down once and comes up when both
   have let go of it. Hyper with ⇧ held is ⌃⌥⇧⌘.
@@ -194,10 +214,33 @@ hints, the overview, keys shown on screen, and `PressKeys`.
 - **Rescue:** Olo Rescue's chord is Ctrl+Shift+Super and Delete or
   Backspace, Alt or not. With Shift in, Hyper and ⌫ is that chord. With
   Shift out, Hyper and ⌫ is ⌃⌥⌘⌫, "Swap with the previous main window".
+- **The emergency exits:** ⌃⌥⌫ quits Olo at once and ⌃⌥F1 to ⌃⌥F12
+  switch to a text console. Neither works with ⌘ held, so Hyper and ⌫
+  never quits, not even when "Swap with the previous main window" has
+  lost its keys, and ✦F1 to ✦F12 can be given to shortcuts.
+- **Keyboard capture:** the Hyper key is still its modifiers for a window
+  that captured the keyboard, as Caps Lock is still Control there.
+  Release comes as ⌃⌥⌘Esc, so ✦ and Esc release the keyboard and the
+  notice says so. With Shift part of the Hyper key, ✦ and Esc are
+  ⌃⌥⇧⌘Esc, which goes to the window. ⌃⌥⌘Esc pressed by hand releases the
+  keyboard then, and the notice names those keys. If the person had given
+  Release a chord with the key that is now the Hyper key, such as Ctrl
+  and Menu, nobody could press it. Release has ⌃⌥⌘Esc then, and the
+  person's keys again when the Hyper key is another one or off.
+- **The palette's tap:** with "Tap ⌘ on its own" ticked, the Hyper key's
+  Super going up is no tap, whatever key was pressed. Volume Up and the
+  other keys Olo takes for itself count as well, with the Hyper key or
+  with Super held by hand. The Hyper key counts too when it is pressed
+  with Super held.
 - **Caps Lock:** while Caps Lock is the Hyper key, it is not a Control
   key, whatever that check box says.
 - **The pointer:** Hyper held over a click or a drag adds nothing,
-  since no modifier has gone down yet.
+  since no modifier has gone down yet. It is no tap, wherever the click
+  goes: a window, the Overview or the accents of a held letter. The same
+  goes for a finger, a pen or its button, a scroll, a swipe and a pinch,
+  also when the two fingers were down before the Hyper key. A drag begun
+  before it, with the mouse or one finger working the pointer, leaves it
+  a tap.
 - **Changing it while held:** the hold ends with the key that began
   it, even when the setting has changed meanwhile, so nothing is left
   down.
@@ -227,15 +270,27 @@ stands for.
 - `hyper.rs`: a held Hyper key and a letter give the modifiers, then
   the letter, and the modifiers come up with the Hyper key; a tap gives
   the tap and no modifier; a modifier held as well comes up only when
-  both let go; a hold begun before the setting changed still ends.
+  both let go; a hold begun before the setting changed still ends; a
+  modifier or a click between makes it no tap.
   Through the keymap: Hyper and H runs "Focus the window to the left",
   and with Shift (pressed, or part of the Hyper key) "Swap with the
   window to the left"; with the Mac profile an unbound Hyper and a
   letter reaches the window with Ctrl, Alt and the command key's Ctrl,
   and a tap opens no palette.
-- `olo-protocol`: the labels above; a profile with a Hyper key reads
-  back as written; one without writes no `hyper`, and one from before
-  the Hyper key reads with none.
+- `olo-protocol`: the labels above, and the same labels with ✦ written
+  out; a profile with a Hyper key reads back as written; one without says
+  so, and one from before the Hyper key reads with none; Release leaves
+  the key that is the Hyper key and gets it back.
+- app_server's settings: an older program's save keeps the Hyper key of
+  every profile, and a newer one's turns it off.
+- `held_key_tests.rs`: Super, Control and the Hyper key held for Volume
+  Up, Do Not Disturb, a click (in the Overview too), a finger, a pen, a
+  scroll, a swipe or a pinch are no tap. Nor is the Hyper key when its
+  setting changes, or changes and changes back, or Super and Control when
+  the Hyper key is pressed. Each alone still is, and Super is with the
+  Hyper key held and pressed again.
+- `tests/accents.rs`: a click on a held letter's accents with the Hyper
+  key held types no Escape into the field.
 - Preferences, live in a test desktop: the three rows in light and dark
   at 1×, 1.5× and 2×; Caps Lock's check box dimmed and unticked while
   Caps Lock is the Hyper key; the list's labels ("✦H", "✦⇧−");

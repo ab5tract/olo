@@ -10,8 +10,9 @@
 //! Hyper key. So a Hyper key pressed alone shows apps nothing: Firefox
 //! and Electron apps show their menu bar when Alt is tapped alone, and
 //! Olo opens the palette when Super is, if the profile says so. Pressed
-//! and let go within [`TAP`] with nothing between, it types its tap
-//! (Escape, or Caps Lock for Caps Lock).
+//! and let go within [`TAP`] with nothing done between (a key, a click, a
+//! scroll, a change of its setting), it types its tap (Escape, or Caps
+//! Lock for Caps Lock).
 //!
 //! A modifier the person holds as well is counted with the Hyper key's
 //! own: it goes down once, and up once both have let go of it. The hold
@@ -45,10 +46,10 @@ pub struct Hyper {
 struct Hold {
     key: u32,
     since: Instant,
-    /// What a tap types, as the setting was when it went down.
-    tap: Option<u32>,
-    /// Its modifiers, as the setting was when it went down.
-    modifiers: &'static [u32],
+    /// The setting as it was when it went down.
+    setting: Setting,
+    /// Something was done while it was held: letting it go is no tap.
+    used: bool,
     /// Its modifiers are down: another key went down while it was held.
     pressed: bool,
 }
@@ -62,11 +63,12 @@ impl Hyper {
             // (Pressed again while down: a second keyboard's. Ignored.)
             if !pressed && let Some(hold) = self.held.take() {
                 if hold.pressed {
-                    for &m in hold.modifiers.iter().rev() {
+                    for &m in hold.setting.modifiers().iter().rev() {
                         self.let_go(m, false, &mut out);
                     }
-                } else if now.duration_since(hold.since) < TAP
-                    && let Some(tap) = hold.tap
+                } else if !hold.used
+                    && now.duration_since(hold.since) < TAP
+                    && let Some(tap) = setting.tap_code()
                 {
                     out.extend([(tap, true), (tap, false)]);
                 }
@@ -74,8 +76,11 @@ impl Hyper {
             return out;
         }
         if pressed && self.held.is_none() && setting.key.code() == Some(key) {
-            self.held = Some(Hold { key, since: now, tap: setting.tap_code(), modifiers: setting.modifiers(), pressed: false });
+            self.held = Some(Hold { key, since: now, setting: *setting, used: false, pressed: false });
             return out;
+        }
+        if pressed {
+            self.used();
         }
         if MODIFIERS.contains(&key) {
             if pressed {
@@ -91,12 +96,26 @@ impl Hyper {
             && !hold.pressed
         {
             hold.pressed = true;
-            for &m in hold.modifiers {
+            for &m in hold.setting.modifiers() {
                 self.hold_down(m, false, &mut out);
             }
         }
         out.push((key, pressed));
         out
+    }
+
+    /// Whether a key is held as the Hyper key.
+    pub fn held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Something was done with it held that no key here says (a click, a
+    /// key taken before this, a change of its setting): letting it go is no
+    /// tap.
+    pub fn used(&mut self) {
+        if let Some(hold) = &mut self.held {
+            hold.used = true;
+        }
     }
 
     /// Forget everything (`release_every_key`): the keymap and the seat
@@ -173,7 +192,7 @@ mod tests {
         }
 
         fn caps(shift: bool, tap: HyperTap) -> Rig {
-            Rig::new(Setting { key: HyperKey::CapsLock, shift, tap })
+            Rig::new(Setting { key: HyperKey::CapsLock, shift, tap, ..Default::default() })
         }
 
         /// The keys the Hyper key makes of `key`.
@@ -222,9 +241,29 @@ mod tests {
         r.t += TAP;
         assert_eq!(r.keys(CAPS, false), []);
         // A modifier key's tap is its own no more, and types nothing.
-        let mut r = Rig::new(Setting { key: HyperKey::RightSuper, shift: false, tap: HyperTap::Escape });
+        let mut r = Rig::new(Setting { key: HyperKey::RightSuper, tap: HyperTap::Escape, ..Default::default() });
         r.keys(126, true);
         assert_eq!(r.keys(126, false), []);
+    }
+
+    /// Quick enough for a tap, but something else was done meanwhile. The
+    /// Escape it typed closed the dialog in front.
+    #[test]
+    fn a_modifier_or_a_click_between_is_no_tap() {
+        const RIGHT_SHIFT: u32 = 54;
+        for shift in [SHIFT, RIGHT_SHIFT] {
+            let mut r = Rig::caps(false, HyperTap::Escape);
+            r.keys(CAPS, true);
+            assert_eq!([r.keys(shift, true), r.keys(shift, false)], [[(shift, true)], [(shift, false)]]);
+            assert_eq!(r.keys(CAPS, false), []);
+        }
+        let mut r = Rig::caps(false, HyperTap::Escape);
+        r.keys(CAPS, true);
+        r.hyper.used();
+        assert_eq!(r.keys(CAPS, false), []);
+        // The next tap is one again.
+        r.keys(CAPS, true);
+        assert_eq!(r.keys(CAPS, false), [(ESC, true), (ESC, false)]);
     }
 
     #[test]

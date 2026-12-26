@@ -406,7 +406,7 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// The keys that release the keyboard, as the profile writes them.
     fn release_label(&self) -> String {
         let profile = &self.settings.keyboard.profile;
-        shortcuts::release_keys(profile).first().map(|k| k.label(profile.platform)).unwrap_or_default()
+        shortcuts::release_keys(profile).first().map(|k| k.label_in(profile)).unwrap_or_default()
     }
 
     fn keyboard_capture_notice(&mut self, w: &WindowElement, notice: Indicator) {

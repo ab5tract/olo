@@ -470,7 +470,7 @@ fn removing_a_filtered_widget_and_undoing_it_keeps_the_other_widgets() {
 /// and it made an untouched Windows profile a Mac's.
 #[test]
 fn a_keyboard_profiles_reset_keeps_the_saved_profiles_and_the_platform() {
-    use olo_protocol::shortcuts::{CommandKey, KeyboardProfile, Platform};
+    use olo_protocol::shortcuts::{CommandKey, Hyper, HyperKey, HyperTap, KeyboardProfile, Platform};
 
     let _lint = Lint::new();
     // Preferences with the profile `named`, as `change` leaves it, in use.
@@ -495,7 +495,10 @@ fn a_keyboard_profiles_reset_keeps_the_saved_profiles_and_the_platform() {
         let nodes = olo_kit::lint::nodes(&window);
         (window, nodes, k)
     };
-    let keys = |p: &mut KeyboardProfile| (p.command_key, p.caps_lock_control, p.palette_on_tap) = (CommandKey::Alt, !p.caps_lock_control, !p.palette_on_tap);
+    let keys = |p: &mut KeyboardProfile| {
+        (p.command_key, p.caps_lock_control, p.palette_on_tap) = (CommandKey::Alt, !p.caps_lock_control, !p.palette_on_tap);
+        p.hyper = Hyper { key: HyperKey::CapsLock, shift: true, tap: HyperTap::Escape, ..Default::default() };
+    };
     for (named, change, then) in [
         // As the Mac's comes again. What was saved of the change stays.
         ("Mac", keys as fn(&mut KeyboardProfile), "Mac"),

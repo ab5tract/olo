@@ -5409,6 +5409,19 @@ impl KeyboardSettings {
         }
     }
 
+    /// The Hyper key of each profile whose settings said nothing of one,
+    /// as they came from a client older than it: that of the profile of its
+    /// name in `current`. Such a client's change of anything else in the
+    /// settings turned the Hyper key off.
+    pub fn keep_omitted_hyper(&mut self, current: &KeyboardSettings) {
+        for p in std::iter::once(&mut self.profile).chain(&mut self.profiles) {
+            if p.hyper.omitted.0 {
+                p.hyper = current.all_profiles().find(|c| c.name == p.name).map_or_else(Default::default, |c| c.hyper);
+                p.hyper.omitted.0 = false;
+            }
+        }
+    }
+
     /// Whether [`Self::reset_profile`] would change anything.
     pub fn profile_resets(&self) -> bool {
         self.profile != self.profile.as_it_comes()

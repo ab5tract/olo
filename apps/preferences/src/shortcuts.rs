@@ -221,13 +221,16 @@ fn rows() -> Vec<Row> {
 }
 
 /// Returns the rows that agree with `text` (indices into `rows`). The
-/// keys are written as the profile in `s` writes them. If `text` has no
-/// words, the function returns all the rows.
+/// keys are written as the profile in `s` writes them, and also as it
+/// would without a Hyper key: nobody types ✦. If `text` has no words, the
+/// function returns all the rows.
 fn found(rows: &[Row], text: &str, s: &Settings) -> Vec<usize> {
     let query = Query::parse(text, &[]);
     if query.is_empty() {
         return (0..rows.len()).collect();
     }
+    let profile = &s.keyboard.profile;
+    let spelled = |label: &str| shortcuts::spelled_out(label, profile).unwrap_or_default();
     let mut out = Vec::new();
     let mut i = 0;
     while i < rows.len() {
@@ -239,9 +242,15 @@ fn found(rows: &[Row], text: &str, s: &Settings) -> Vec<usize> {
         let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Group(_))).map_or(rows.len(), |n| i + 1 + n);
         let hits: Vec<usize> = (i + 1..end)
             .filter(|&j| match &rows[j] {
-                Row::Shortcut(e) => query.words_in(&[olo_kit::words::tr(e.title), e.title, group, name, &keys_text(e, s)]),
-                Row::Fixed(f) => query.words_in(&[olo_kit::words::tr(f.title), f.title, group, name, &(f.keys)(s.keyboard.profile.platform).label(s.keyboard.profile.platform)]),
-                Row::Command(_, title, keys) => query.words_in(&[title, group, name, &Keys::labels_in(keys, &s.keyboard.profile)]),
+                Row::Shortcut(e) => {
+                    let keys = keys_text(e, s);
+                    query.words_in(&[olo_kit::words::tr(e.title), e.title, group, name, &keys, &spelled(&keys)])
+                }
+                Row::Fixed(f) => query.words_in(&[olo_kit::words::tr(f.title), f.title, group, name, &(f.keys)(profile.platform).label(profile.platform)]),
+                Row::Command(_, title, keys) => {
+                    let keys = Keys::labels_in(keys, profile);
+                    query.words_in(&[title, group, name, &keys, &spelled(&keys)])
+                }
                 Row::Group(_) => false,
             })
             .collect();
@@ -330,16 +339,16 @@ fn idle(whose: Whose, keys: &Keys, shadowed: &[Shadowed], commands: &[CommandSho
 const FIXED_KEYS: &str = "These keys can’t be changed. They open Olo Rescue whatever your settings are.";
 
 /// Why a shortcut wasn't given the keys typed for it.
-fn refused(why: Refusal, platform: Platform) -> String {
+fn refused(why: Refusal, profile: &KeyboardProfile) -> String {
     match why {
-        Refusal::Needed(keys) => olo_kit::tr!("“Release keyboard capture” always needs keys. It still has {}.", keys.label(platform)),
-        Refusal::Release(chord) => olo_kit::tr!("{} is kept for “Release keyboard capture”. Choose other keys.", chord.label(platform)),
-        Refusal::Reserved(Reserved::Quit, chord) => olo_kit::tr!("{} is kept for quitting Olo in an emergency. Choose other keys.", chord.label(platform)),
-        Refusal::Reserved(Reserved::Console, chord) => olo_kit::tr!("{} is kept for switching to a text console. Choose other keys.", chord.label(platform)),
-        Refusal::Reserved(Reserved::Rescue, chord) => olo_kit::tr!("{} is kept for Olo Rescue. Choose other keys.", chord.label(platform)),
+        Refusal::Needed(keys) => olo_kit::tr!("“Release keyboard capture” always needs keys. It still has {}.", keys.label_in(profile)),
+        Refusal::Release(chord) => olo_kit::tr!("{} is kept for “Release keyboard capture”. Choose other keys.", chord.label_in(profile)),
+        Refusal::Reserved(Reserved::Quit, chord) => olo_kit::tr!("{} is kept for quitting Olo in an emergency. Choose other keys.", chord.label_in(profile)),
+        Refusal::Reserved(Reserved::Console, chord) => olo_kit::tr!("{} is kept for switching to a text console. Choose other keys.", chord.label_in(profile)),
+        Refusal::Reserved(Reserved::Rescue, chord) => olo_kit::tr!("{} is kept for Olo Rescue. Choose other keys.", chord.label_in(profile)),
         Refusal::Hardware => olo_kit::words::tr("Olo keeps these keys for typing or desktop shortcuts. Choose other keys.").to_owned(),
         Refusal::Types => {
-            let [a, b, c] = match platform {
+            let [a, b, c] = match profile.platform {
                 Platform::Mac => ["⌃", "⌥", "⌘"],
                 Platform::Windows => ["Ctrl", "Alt", "Win"],
                 Platform::Beos => ["Ctrl", "Alt", "Opt"],
@@ -376,11 +385,10 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
         };
         (st.last, st.note) = (None, None);
         let profile = &ui.s.keyboard.profile;
-        let platform = profile.platform;
         let command = |key: Keys| st.commands.rows.iter().find(|c| c.keys.iter().filter_map(|k| k.parse::<Keys>().ok()).any(|k| k.clashes(&key)));
         if let Some(keys) = given {
             if let Some(why) = shortcuts::refuse_keys(id, keys, profile) {
-                st.refuse(refused(why, platform), profile);
+                st.refuse(refused(why, profile), profile);
             } else if let Some(row) = keys.and_then(command) {
                 st.refuse(olo_kit::tr!("“{}” already uses these keys. Choose other keys.", row.name), profile);
             } else {
@@ -392,7 +400,7 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
                 st.last = keys.and_then(|k| k.single()).filter(|_| id != RELEASE).map(|c| (id, c));
                 let taken: Vec<&str> = taken.into_iter().map(olo_kit::words::tr).collect();
                 if !taken.is_empty() {
-                    let text = olo_kit::tr!("{} was taken from “{}”.", keys.map(|c| c.label(platform)).unwrap_or_default(), taken.join("”, “"));
+                    let text = olo_kit::tr!("{} was taken from “{}”.", keys.map(|c| c.label_in(&then)).unwrap_or_default(), taken.join("”, “"));
                     st.note = Some(Note { text, then, seen: false, row: None });
                 }
             }
@@ -1080,6 +1088,10 @@ mod tests {
         let label = Keys::labels(std::slice::from_ref(&keys), s.keyboard.profile.platform);
         assert!(found(&rows, &label, &s).is_empty());
         shortcuts::assign(&mut s.keyboard.profile, "tile-left", Some(keys));
+        assert_eq!(names(&rows, &found(&rows, &label, &s)), [shortcuts::HALVES, "tile-left"]);
+        // Written with ✦, it is found by its modifiers all the same.
+        s.keyboard.profile.hyper.key = shortcuts::HyperKey::CapsLock;
+        assert_eq!(Keys::labels_in(&[keys], &s.keyboard.profile), "✦⇧Q");
         assert_eq!(names(&rows, &found(&rows, &label, &s)), [shortcuts::HALVES, "tile-left"]);
         // Nothing, and everything.
         assert!(found(&rows, "zzzz", &s).is_empty());

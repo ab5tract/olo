@@ -479,16 +479,16 @@ fn power_button(ui: &mut Ui) {
     ui.note("Restart and Shut Down end every program and stop the system in order, as Deskbar's menu does; Immediately doesn't wait for that. Held long, most computers' own firmware cuts the power whatever is set here (often after 4 to 10 seconds).");
 }
 
+/// The profile box's title row is as tall as its Reset link, 4 points
+/// shorter than a row of controls, so its first row would sit 2 points
+/// nearer to it than the rows below are to each other. With the Hyper
+/// key's rows the box has four rows on one pitch, and the layout review
+/// asks for even spacing.
+const FIRST_ROW_DROP: f32 = 2.0;
+
 /// The profile, at the top of Shortcuts: which (Save As… keeps it under
 /// a name of its own), its command key and its keys' ways. `saving` is
 /// the name being typed for Save As, while it is.
-/// The box's title row is as tall as its Reset link, 4 points shorter
-/// than a row of controls, so its first row would sit 2 points nearer to
-/// it than the rows below are to each other. With the Hyper key's rows
-/// the box has four rows on one pitch, and the layout review asks for
-/// even spacing.
-const FIRST_ROW_DROP: f32 = 2.0;
-
 pub fn profile(ui: &mut Ui, saving: Option<&Child<TextField>>) {
     let k = ui.s.keyboard.clone();
     // (Its fields on one edge after the longest label as shown: a fixed

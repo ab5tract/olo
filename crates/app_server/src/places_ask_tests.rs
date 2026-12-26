@@ -126,7 +126,7 @@ fn tablets() -> [Dev; 2] {
 }
 
 /// The pen of `tablet`, its tip down or lifted.
-fn pen(tablet: &Dev, down: bool) -> Ev<Tablet> {
+pub(super) fn pen(tablet: &Dev, down: bool) -> Ev<Tablet> {
     let at = Abs { x: 0.5, y: 0.5, fx: 0.5, fy: 0.5 };
     let tool = TabletToolDescriptor { tool_type: TabletToolType::Pen, hardware_serial: 0, hardware_id_wacom: 0, capabilities: TabletToolCapabilities::empty() };
     let tip = Tablet { tool, at, dx: 0.0, dy: 0.0, axes: [(0.0, false); 6], wheel: (0.0, 0, false), near: true, down, button: (0, 0, false) };

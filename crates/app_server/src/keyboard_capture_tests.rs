@@ -264,6 +264,47 @@ fn release_lasts_until_the_person_comes_back_to_the_window() {
     });
 }
 
+/// With a Hyper key, the notice says the keys that release the keyboard as
+/// they are pressed, and they release it. The window hears the modifiers
+/// the Hyper key stands for, and nothing of the key itself: left with one
+/// down, or with Caps Lock on, a virtual machine takes what is typed there
+/// next for something else.
+#[test]
+fn the_hyper_key_releases_the_keyboard() {
+    isolated("input_handler::keyboard_capture_tests::the_hyper_key_releases_the_keyboard", || {
+        const CAPS: u32 = 58;
+        let mut rig = Rig::start();
+        let mut settings = rig.state.settings.clone();
+        settings.keyboard.profile.hyper = shortcuts::Hyper { key: shortcuts::HyperKey::CapsLock, ..Default::default() };
+        rig.state.set_settings(settings);
+        let mut guest = Window::framed(&mut rig, 0);
+        focus(&mut rig, 0);
+        let _inhibitor = guest.inhibit_shortcuts(&mut rig);
+        notices();
+        allow(&mut rig);
+        rig.until("it isn't captured", |rig| states(rig) == [State::Captured]);
+        assert_eq!(notices(), [Indicator::KeyboardCaptured { keys: "✦ Esc".into() }]);
+        guest.take_strokes(&mut rig);
+
+        rig.state.press_physical(&[CAPS]);
+        assert_eq!(guest.take_strokes(&mut rig), [], "the Hyper key alone");
+        rig.state.press_physical(&[CAPS, A]);
+        assert_eq!(guest.take_strokes(&mut rig), [(CTRL, true), (ALT, true), (SUPER, true), (A, true), (A, false), (SUPER, false), (ALT, false), (CTRL, false)]);
+        rig.state.press_physical(&[CAPS, ESC]);
+        assert_eq!(states(&mut rig), [State::Released]);
+        let mut down = std::collections::BTreeSet::new();
+        for (key, pressed) in guest.take_strokes(&mut rig) {
+            assert!(![CAPS, ESC].contains(&key));
+            if pressed {
+                down.insert(key);
+            } else {
+                down.remove(&key);
+            }
+        }
+        assert!(down.is_empty(), "left down: {down:?}");
+    });
+}
+
 /// SDL gives up its request as its window loses the keyboard and makes
 /// another as it has it back, and the dialog takes the keyboard. The
 /// person is asked once all the same, and what they said holds.

@@ -14805,27 +14805,57 @@ the Super key for the palette (`palette_on_tap`), and the Hyper key
 
 **The Hyper key** (`shortcuts::Hyper`, the profile's `hyper`; design in
 `docs/designs/hyper-key.md`) is one key that, held, is ⌃⌥⌘ pressed
-together, or ⌃⌥⇧⌘ with `shift`, as Raycast's and Karabiner's are:
-Caps Lock, the right Super key (⌘ on a Mac keyboard, the Windows key on
-a PC's), the right Alt, the right Ctrl or the Menu key
-(`HyperKey`, named after `swap_alt_super` has swapped a keyboard's
-keys). Olo's tiling shortcuts come in pairs, ⌃⌥⌘ and the same key with
-⇧ (focus a window and swap with it), so Shift is left out to begin with:
-✦H focuses and ✦⇧H swaps. A tap of Caps Lock or the Menu key alone can
-type Escape or the key itself (`HyperTap`). app_server's `hyper.rs` comes
-first in `physical_key`, before Rescue's chord and the keymap, so what it
-makes goes where a keyboard's keys go, `PressKeys` too: the Hyper key
-itself goes nowhere, and its modifiers (the left Control, Alt, Super
-and Shift) go down only when another key does, just before it, and up
-with the Hyper key, so an app never sees a Hyper key pressed alone
+together, or ⌃⌥⇧⌘ with `shift`, as Raycast's and Karabiner's are: Caps
+Lock, the right Super key (⌘ on a Mac keyboard, the Windows key on a
+PC's), the right Alt, the right Ctrl or the Menu key (`HyperKey`, named
+after `swap_alt_super` has swapped a keyboard's keys). Olo's tiling
+shortcuts come in pairs, ⌃⌥⌘ and the same key with ⇧ (focus a window and
+swap with it), so Shift is left out to begin with: ✦H focuses and ✦⇧H
+swaps. A tap of Caps Lock or the Menu key alone can type Escape or the
+key itself (`HyperTap`). It is no tap if another key, a mouse button or a
+pen's button was pressed meanwhile, a finger or a pen touched the screen
+or tablet, something scrolled, fingers swiped or pinched, or the setting
+changed (`held_keys_used`, which says the same of Super's tap and
+Control's). Two fingers that were down before the key count once they
+have moved far enough to be a scroll or a pinch. In a window that takes
+touches itself, every motion event counts. A drag begun
+before it with the mouse, or with one finger working the pointer, leaves
+it a tap. The Hyper key pressed with Super or Control held is no tap of
+theirs either. app_server's `hyper.rs`
+comes first in `physical_key`, before Rescue's chord and the keymap, so
+what it makes goes where a keyboard's keys go, `PressKeys` too: the
+Hyper key itself goes nowhere, and its modifiers (the left Control, Alt,
+Super and Shift) go down only when another key does, just before it, and
+up with the Hyper key, so an app never sees a Hyper key pressed alone
 (Firefox shows its menu bar for a lone Alt). A modifier held by hand as
-well is counted with the Hyper key's. While Caps Lock is the Hyper key it
-is not a Control key (`caps_lock_is_control`). Shortcuts are kept as the
-keys themselves, and every label of keys (`Chord::label_in`,
-`Keys::label_in`, given the profile) writes the Hyper key's modifiers
-as ✦ (U+2726, in Noto Sans Symbols 2 with ⌘ and ⌥): "✦H", "✦⇧H",
-"✦+Shift+H" with Windows' keys. Settings without a Hyper key write no
-`hyper` at all.
+well is counted with the Hyper key's. While Caps Lock is the Hyper key
+it is not a Control key (`caps_lock_is_control`). Shortcuts are kept as
+the keys themselves, and every label of keys (`Chord::label_in`,
+`Keys::label_in`, given the profile) writes the Hyper key's modifiers as
+✦ (U+2726, in Noto Sans Symbols 2 with ⌘ and ⌥): "✦H", "✦⇧H",
+"✦+Shift+H" with Windows' keys. The key is the layout's, and so is the
+Shift that decides: ⌃⌥⌘/ on a German keyboard is "✦⇧7", or "✦7" where
+the Hyper key has Shift. Nobody types ✦, so the searches in Preferences
+and the shortcuts sheet find such a row by its modifiers too. The
+GlobalShortcuts portal's dialog writes ✦; the text it gives the app for
+its own window doesn't, since the app isn't told when the Hyper key
+changes.
+
+With None chosen, the tap and the Shift choice stay in the settings.
+Preferences dims both, and its Tapped alone menu says "Does nothing". The
+next key chosen has them again. A platform's profile with one of them
+left in it isn't as the platform's comes, so it is still "Mac
+(Customized)" and its box shows Reset, which clears them.
+
+Every profile is written with its `hyper`, None too. A client that leaves
+it out is from before the Hyper key: `SetSettings` then keeps the one the
+profile of that name has (`KeyboardSettings::keep_omitted_hyper`). Before
+that rule, any change such a client saved turned the Hyper key off.
+
+The Hyper key and Backspace or F1 to F12 are no emergency exit, since ⌘ is
+among its keys ("Kept keys", below), so ✦F1 to ✦F12 can be given to a
+shortcut. For a window that captured the keyboard the Hyper key is still
+its modifiers, as Caps Lock is still Control.
 
 A platform's profile changed by hand becomes "Mac (Customized)"
 (`KeyboardProfile::changed`, back to "Mac" when it's as it comes again)
@@ -14939,7 +14969,10 @@ the settings leave it none, a group of two or keys that would be missed
 while the keyboard is captured. A key written by its place counts as the
 key it is (`Key4211` is volume up). Preferences refuses to put Release on
 one of `HARDWARE_KEYS`. Play/Pause can be recorded there while Olo
-follows no player.
+follows no player. Keys with the Hyper key itself in them, as Ctrl and
+Menu while Menu is the Hyper key, would never be pressed. Release has the
+platform's until another key is the Hyper key, and then the person's
+again.
 
 `shortcuts::FIXED` lists the keys that no setting changes, today Olo
 Rescue's (`rescue::chord`), under the group they are read with. The
@@ -19833,9 +19866,10 @@ Entering (`remote_enter`), in this order:
    What is held down at the computer is let go (`remote_take_console`):
    its keys, by the seat and by the keymap (`release_every_key`, or the
    device's first press of one was taken for a repeat and dropped, and a
-   ⌘ held at the computer made the device's keys chords), its mouse
-   buttons (the window under them gets the release) and the power
-   button's hold, whose releases would otherwise never come.
+   ⌘ held at the computer made the device's keys chords), with what the
+   Hyper key and Olo Rescue's chord had of them, its mouse buttons (the
+   window under them gets the release) and the power button's hold,
+   whose releases would otherwise never come.
 3. `REMOTE-1` is added at the device's size and scale
    (`Size::fitted`: at least 1280 × 800 points, at most 3840 × 2160
    pixels, the scale in quarters from 1 to 2; the shape is first kept
@@ -38844,9 +38878,9 @@ the person is asked again.
 
 **While a window has the keyboard** (`State::Captured`), `keymap` passes
 each key on as it is pressed, without the profile's changes: ⌘C arrives
-as Super and C, and Caps Lock that is another Control stays one. Only
-Release and Rescue are taken. Super with a mouse button goes to the
-window as well. Three things stay Olo's:
+as Super and C, but Caps Lock that is another Control stays one, and the
+Hyper key is still its modifiers. Only Release and Rescue are taken. Super
+with a mouse button goes to the window as well. Three things stay Olo's:
 
 - the computer's own keys for volume, brightness, muting, playback,
   airplane mode, the camera and Do Not Disturb (`power::media_key`; the

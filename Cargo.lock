@@ -9697,6 +9697,7 @@ dependencies = [
  "olo-crash",
  "olo-images",
  "olo-kit",
+ "olo-kit-base",
  "olo-print",
  "olo-protocol",
  "olo-sync",

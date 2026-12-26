@@ -41,13 +41,27 @@ pub struct Group {
 pub struct Row {
     title: String,
     keys: String,
+    /// Its keys without the Hyper key's ✦, which nobody types, for the
+    /// search. Empty where `keys` has none.
+    spelled: String,
     /// Nobody can change its keys (Olo Rescue's).
     fixed: bool,
 }
 
 impl Row {
     fn new(title: impl Into<String>, keys: impl Into<String>) -> Row {
-        Row { title: title.into(), keys: keys.into(), fixed: false }
+        Row { title: title.into(), keys: keys.into(), spelled: String::new(), fixed: false }
+    }
+
+    /// `keys` as `profile` writes them.
+    fn of(title: impl Into<String>, keys: &[olo_protocol::Keys], profile: &KeyboardProfile) -> Row {
+        Row::written(title, olo_protocol::Keys::labels_in(keys, profile), profile)
+    }
+
+    /// `keys` already written as `profile` has them, as an app's menus are.
+    fn written(title: impl Into<String>, keys: impl Into<String>, profile: &KeyboardProfile) -> Row {
+        let row = Row::new(title, keys);
+        Row { spelled: shortcuts::spelled_out(&row.keys, profile).unwrap_or_default(), ..row }
     }
 }
 
@@ -117,7 +131,7 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
     let active: Vec<_> = active.iter().filter_map(|(title, key)| Some((title, key.parse::<olo_protocol::Keys>().ok()?))).collect();
     let free = |k: &olo_protocol::Keys| !active.iter().any(|(_, key)| key.clashes(k));
     if !active.is_empty() {
-        let rows = active.iter().map(|(title, keys)| Row::new((*title).clone(), keys.label_in(profile))).collect();
+        let rows = active.iter().map(|(title, keys)| Row::of((*title).clone(), std::slice::from_ref(keys), profile)).collect();
         out.push(Group { title: tr("Commands").to_owned(), rows });
     }
     if menus.is_none() && front.is_some_and(|a| olo_protocol::app_keys::CHROMIUM_APPS.contains(&a)) {
@@ -128,7 +142,7 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
                     let e = shortcuts::entry(id)?;
                     let mut keys = shortcuts::working_keys(id, profile);
                     keys.retain(free);
-                    (!keys.is_empty()).then(|| Row::new(tr(e.title), olo_protocol::Keys::labels_in(&keys, profile)))
+                    (!keys.is_empty()).then(|| Row::of(tr(e.title), &keys, profile))
                 })
                 .collect();
             if !rows.is_empty() {
@@ -143,7 +157,7 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
         for e in menus.entries.iter().filter(|e| e.keys.is_some()) {
             // (The colon as the language sets it: "環境設定：編集".)
             let title = olo_kit::tr!("{}: {}", app, e.path.first().map_or("", String::as_str));
-            let row = Row::new(e.label.trim_end_matches('…'), e.keys.clone().unwrap_or_default());
+            let row = Row::written(e.label.trim_end_matches('…'), e.keys.clone().unwrap_or_default(), profile);
             match out.iter_mut().find(|g: &&mut Group| g.title == title) {
                 Some(g) if !g.rows.contains(&row) => g.rows.push(row),
                 Some(_) => {}
@@ -161,7 +175,7 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
                 let mut keys = shortcuts::working_keys(i.id, profile);
                 // (Release's work whatever command has them.)
                 keys.retain(|k| i.id == shortcuts::RELEASE || free(k));
-                (!keys.is_empty()).then(|| Row::new(tr(i.title), olo_protocol::Keys::labels_in(&keys, profile)))
+                (!keys.is_empty()).then(|| Row::of(tr(i.title), &keys, profile))
             })
             .chain(fixed)
             .collect();
@@ -225,7 +239,7 @@ fn found(groups: &[Group], text: &str) -> Option<Vec<Group>> {
     let cards = groups
         .iter()
         .filter_map(|g| {
-            let rows: Vec<Row> = g.rows.iter().filter(|r| query.words_in(&[&r.title, &r.keys, &g.title])).cloned().collect();
+            let rows: Vec<Row> = g.rows.iter().filter(|r| query.words_in(&[&r.title, &r.keys, &r.spelled, &g.title])).cloned().collect();
             (!rows.is_empty()).then(|| Group { title: g.title.clone(), rows })
         })
         .collect();
@@ -329,7 +343,7 @@ impl Sheet {
             let heading = Bounds { origin: r.origin, size: size(r.size.width, px(HEADING)) };
             style::label_fit(g, r.left(), r.top() + px(HEADING / 2.0), style::Align::Left, group.title.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), fg, r.size.width);
             agent::record(g, agent::Node { role: "Heading", name: Some(group.title.clone().into()), bounds: heading, enabled: true, ..Default::default() });
-            for (i, Row { title, keys, fixed }) in group.rows.iter().enumerate() {
+            for (i, Row { title, keys, fixed, .. }) in group.rows.iter().enumerate() {
                 let y = r.top() + px(HEADING + i as f32 * ROW + ROW / 2.0);
                 let keys_w = style::key_combo_column_width(keys);
                 style::key_combo_column(g, point(r.right(), y), keys, fg);
@@ -473,6 +487,22 @@ mod tests {
             assert_eq!(hits[0].rows, std::slice::from_ref(&right), "{text}");
         }
         assert_eq!(found(&g, "quarters").unwrap(), g);
+        // Keys written with the Hyper key's ✦ are found by their modifiers.
+        let mut windows = KeyboardProfile::builtin(Platform::Windows);
+        windows.hyper.key = shortcuts::HyperKey::CapsLock;
+        let g = groups(&windows, None, None, &[]);
+        let hits = found(&g, "win+ctrl+alt+h").unwrap();
+        assert_eq!(hits.iter().flat_map(|g| &g.rows).map(|r| r.keys.as_str()).collect::<Vec<_>>(), ["✦+H"]);
+        // The front app's too, whose menus say ✦ themselves.
+        let mut mac = KeyboardProfile::default();
+        mac.hyper.key = shortcuts::HyperKey::CapsLock;
+        let entry = |label: &str, keys: &str| commands::Entry { path: vec!["View".into()], label: label.into(), command: label.to_lowercase(), keys: Some(keys.into()), enabled: true, checked: false };
+        let menus = commands::Menus { app_id: "olo.tracker".into(), entries: vec![entry("Sidebar", "✦I"), entry("Icons", "⌘I")] };
+        let g = groups(&mac, Some(&menus), Some("olo.tracker"), &[]);
+        for text in ["⌃⌥⌘I", "✦I"] {
+            let hits = found(&g, text).unwrap();
+            assert_eq!((hits[0].title.as_str(), hits[0].rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>()), ("Tracker: View", vec!["Sidebar"]), "{text}");
+        }
         assert!(found(&g, "zzzz").unwrap().is_empty());
         assert!(found(&g, "  ").is_none());
     }

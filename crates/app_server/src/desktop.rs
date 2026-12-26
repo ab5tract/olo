@@ -1861,6 +1861,7 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     if settings.keyboard.accents.is_none() {
         settings.keyboard.accents = current.keyboard.accents;
     }
+    settings.keyboard.keep_omitted_hyper(&current.keyboard);
     // The pointer's theme, from a client built before it could be chosen.
     let pointer = settings.appearance.pointer.as_deref().unwrap_or_else(|| current.appearance.pointer());
     settings.appearance.pointer = Some(pointer_theme_id(pointer).to_owned());
@@ -5237,6 +5238,10 @@ impl<B: Backend + 'static> AnvilState<B> {
         let before = self.passwords_policy();
         // A share of a workspace past the end follows the last one.
         self.sight_changed |= settings.workspace_count != self.settings.workspace_count;
+        // (Held as it changes: no tap, even if it is changed back.)
+        if settings.keyboard.profile.hyper != self.settings.keyboard.profile.hyper {
+            self.hyper.used();
+        }
         self.settings = settings;
         let after = self.passwords_policy();
         if before != after {
@@ -5746,6 +5751,47 @@ mod settings_tests {
         let mut off = serde_json::to_value(&current).unwrap();
         off["keyboard"]["drag_windows"] = serde_json::json!("off");
         assert_eq!(set(off), olo_protocol::DragKey::Off);
+    }
+
+    /// A program still running from an older release (Deskbar, as it folds)
+    /// sends all the settings it knows. That turned the Hyper key off in
+    /// the profile in use and in every saved one.
+    #[test]
+    fn hyper_keys_survive_a_client_that_predates_them() {
+        use olo_protocol::shortcuts::{Hyper, HyperKey, HyperTap, KeyboardProfile, Platform};
+        let mut current = Settings::default();
+        let k = &mut current.keyboard;
+        k.profile.hyper = Hyper { key: HyperKey::CapsLock, tap: HyperTap::Escape, ..Default::default() };
+        k.save_profile_as("Mine");
+        k.profile.hyper = Hyper { key: HyperKey::Menu, shift: true, ..Default::default() };
+        k.save_profile_as("Work");
+        let set = |wire: serde_json::Value| {
+            let olo_protocol::Request::SetSettings { settings: mut s } = serde_json::from_value(serde_json::json!({ "type": "set_settings", "settings": wire })).unwrap() else {
+                panic!("expected SetSettings");
+            };
+            keep_omitted_rex_settings(&mut s, &current);
+            s.keyboard
+        };
+        let mut old = serde_json::to_value(&current).unwrap();
+        let k = &mut old["keyboard"];
+        k["repeat_delay_ms"] = serde_json::json!(250);
+        k["profile"].as_object_mut().unwrap().remove("hyper").unwrap();
+        for p in k["profiles"].as_array_mut().unwrap() {
+            p.as_object_mut().unwrap().remove("hyper").unwrap();
+        }
+        assert_eq!(set(old.clone()), KeyboardSettings { repeat_delay_ms: 250, ..current.keyboard.clone() });
+        // Windows picked there: it comes with none.
+        old["keyboard"]["profile"] = serde_json::to_value(KeyboardProfile::builtin(Platform::Windows)).unwrap();
+        old["keyboard"]["profile"].as_object_mut().unwrap().remove("hyper").unwrap();
+        let windows = set(old);
+        assert_eq!((windows.profile, windows.profiles), (KeyboardProfile::builtin(Platform::Windows), current.keyboard.profiles.clone()));
+        // A client that knows of it turns it off, as Defaults does.
+        let mut off = current.clone();
+        off.keyboard.profile.hyper.key = HyperKey::Off;
+        off.keyboard.profile_changed();
+        for off in [off, Settings::default()] {
+            assert_eq!(set(serde_json::to_value(&off).unwrap()), off.keyboard);
+        }
     }
 
     #[test]

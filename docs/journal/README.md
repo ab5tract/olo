@@ -18,6 +18,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Bluetooth: pause music when headphones come off](2026-12-26/144553-bluetooth-pause-music-when-headphones-come-off.png)
 
+### Keyboard: a Hyper key
+
+*13:33* — Preferences ▸ Keyboard ▸ Shortcuts can make one key the Hyper key: Caps Lock, the right Command, Option or Control key, or the Menu key. Held, it is ⌃⌥⌘ pressed together, or ⌃⌥⇧⌘ with its Shift box ticked. A shortcut that uses all of its modifiers is written with ✦, so “Focus the window to the left” reads ✦H. The same mark is in menus, on the shortcuts sheet, and in the notice that a window has captured the keyboard. A tap of Caps Lock or the Menu key alone can type Escape or the key itself. No key is the Hyper key until someone chooses one.
+
+![Keyboard: a Hyper key](2026-12-26/133332-keyboard-a-hyper-key.png)
+
 ### The lock screen asks for a code too
 
 *11:52* — On a computer whose login also asks for a verification code, the lock screen took the password alone and couldn’t be unlocked. It now asks each question in the same field, with the question under it. Escape goes back to the password. The lock and login screens also keep a password typed while the last one is checked.
@@ -69,11 +75,6 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *19:03* — Bluetooth has an icon in Deskbar's tray, dim while it's off, with a dot at each side while a device is connected. Its menu turns Bluetooth on or off and connects or disconnects the paired devices, and shows the charge of each connected one, AirPods included. A device says “Connecting…” there until it has connected. If it can't, a notification names it. The icon shows only on the person's own desktop, because an agent's screen has the same Bluetooth adapter.
 
 ![Deskbar: Bluetooth in the tray](2026-12-24/190329-deskbar-bluetooth-in-the-tray.png)
-### Keyboard: a Hyper key
-
-*16:09* — Preferences ▸ Keyboard ▸ Shortcuts can make one key the Hyper key. Held, it is ⌃⌥⌘ pressed together, or ⌃⌥⇧⌘ with its Shift box ticked. Shortcuts that use all of its modifiers are written with ✦, so “Focus the window to the left” reads ✦H. While Caps Lock is the Hyper key it is no Control key, and that box is dimmed.
-
-![Keyboard: a Hyper key](2026-12-24/160959-keyboard-a-hyper-key.png)
 
 ### Browser: HTML files from this computer
 
