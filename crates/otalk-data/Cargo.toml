@@ -1,0 +1,17 @@
+[package]
+name = "otalk-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+otalk-store = { path = "../otalk-store" }
+otalk-lang = { path = "../otalk-lang" }
+serde.workspace = true
+serde_json.workspace = true
+rustix = { version = "1", features = ["event", "net", "process", "time", "fs"] }
+
+[dev-dependencies]
+tempfile = "3"

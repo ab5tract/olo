@@ -12,6 +12,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Agent Screens: Stop says which screens keep running](2026-12-26/005419-agent-screens-stop-says-which-screens-keep-runni.png)
 
+### How Billing reads an Hours entry
+
+*00:53* — The otalk Data Inspector shows which fields Billing can read. Changing the 120 minutes moves the end time. The project stays read only and the note stays private.
+
+![How Billing reads an Hours entry](2026-12-26/005348-how-billing-reads-an-hours-entry.png)
+
 ## 2026-12-24
 
 ### Deskbar: Bluetooth in the tray

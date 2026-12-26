@@ -1,0 +1,287 @@
+//! Recurrence expansion and single-occurrence overrides.
+//!
+//! Applies to any kind with `start`, `end`, and `repeat` fields.
+
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
+use serde_json::{Value as J, json};
+
+/// Internal JSON key storing per-date moved times and field overrides, hidden from apps.
+pub const MOVED: &str = "@moved";
+/// Maximum number of recurrence dates expanded in a single query.
+const MOST: usize = 5000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Once {
+    /// Original rule date identifying this occurrence (even if moved to another day).
+    pub day: Date,
+    pub start: i64,
+    pub end: i64,
+}
+
+pub fn local(at: i64, zone: &TimeZone) -> (Date, Time) {
+    let z = Timestamp::from_millisecond(at).unwrap_or(Timestamp::UNIX_EPOCH).to_zoned(zone.clone());
+    (z.date(), z.time())
+}
+
+pub fn moment(day: Date, time: Time, zone: &TimeZone) -> i64 {
+    day.to_datetime(time).to_zoned(zone.clone()).map_or(0, |z| z.timestamp().as_millisecond())
+}
+
+pub fn read_day(j: &J) -> Option<Date> {
+    j.as_str()?.parse().ok()
+}
+
+pub fn repeats(body: &J) -> bool {
+    body.get("repeat").is_some_and(|r| r.is_object())
+}
+
+/// Expands all occurrences overlapping `[from, to)`, sorted chronologically.
+pub fn times(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Once> {
+    let (Some(start), Some(end)) = (body["start"].as_i64(), body["end"].as_i64()) else { return Vec::new() };
+    let length = end.saturating_sub(start).max(0);
+    let moved = body.get(MOVED).and_then(J::as_object);
+    let touches = |s: i64, e: i64| s < to && (e > from || (s == e && s >= from));
+    let mut out = Vec::new();
+    for day in days(body, from.saturating_sub(length), to, zone) {
+        if moved.is_some_and(|m| m.contains_key(&day.to_string())) {
+            continue;
+        }
+        let s = moment(day, local(start, zone).1, zone);
+        if touches(s, s.saturating_add(length)) {
+            out.push(Once { day, start: s, end: s.saturating_add(length) });
+        }
+    }
+    // Scan `@moved` entries separately because a moved occurrence can land outside the rule's date
+    // range.
+    for (day, at) in moved.into_iter().flatten() {
+        let (Ok(day), Some(s), Some(e)) = (day.parse::<Date>(), at[0].as_i64(), at[1].as_i64()) else { continue };
+        if touches(s, e) && !excepted(body, day) {
+            out.push(Once { day, start: s, end: e });
+        }
+    }
+    out.sort_by_key(|o| (o.start, o.day));
+    out
+}
+
+fn excepted(body: &J, day: Date) -> bool {
+    body["repeat"]["except"].as_array().is_some_and(|l| l.iter().any(|d| read_day(d) == Some(day)))
+}
+
+/// Computes unmoved occurrence dates from the recurrence rule that could overlap `[from, to)`.
+fn days(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Date> {
+    let r = &body["repeat"];
+    let first = local(body["start"].as_i64().unwrap_or(0), zone).0;
+    let (low, high) = (local(from, zone).0, local(to, zone).0);
+    let until = read_day(&r["until"]).unwrap_or(Date::MAX).min(high);
+    let low = low.max(first);
+    let every = r["interval"].as_i64().unwrap_or(1).clamp(1, 1000);
+    let mut out = Vec::new();
+    let mut add = |d: Date| {
+        if d >= low && d <= until && !excepted(body, d) {
+            out.push(d);
+        }
+        d <= until && out.len() < MOST
+    };
+    let plus = |d: Date, s: Span| d.checked_add(s).unwrap_or(Date::MAX);
+    let between = |a: Date, b: Date| a.until(b).map_or(0, |s| s.get_days() as i64);
+    match r["every"].as_str().unwrap_or("") {
+        "day" => {
+            let skip = (between(first, low) / every).max(0) * every;
+            let mut d = plus(first, Span::new().days(skip));
+            while add(d) && d < Date::MAX {
+                d = plus(d, Span::new().days(every));
+            }
+        }
+        "week" => {
+            let mut on: Vec<i64> = r["days"].as_array().into_iter().flatten().filter_map(J::as_i64).filter(|d| (1..=7).contains(d)).collect();
+            if on.is_empty() {
+                on.push(first.weekday().to_monday_one_offset() as i64);
+            }
+            on.sort_unstable();
+            on.dedup();
+            let monday = plus(first, Span::new().days(1 - first.weekday().to_monday_one_offset() as i64));
+            let skip = (between(monday, low) / (7 * every)).max(0) * 7 * every;
+            let mut week = plus(monday, Span::new().days(skip));
+            'weeks: while week < Date::MAX {
+                for d in &on {
+                    let d = plus(week, Span::new().days(d - 1));
+                    if d >= first && !add(d) {
+                        break 'weeks;
+                    }
+                }
+                week = plus(week, Span::new().days(7 * every));
+            }
+        }
+        sort @ ("month" | "year") => {
+            let step = if sort == "year" { every * 12 } else { every };
+            let months = |a: Date, b: Date| (b.year() as i64 - a.year() as i64) * 12 + b.month() as i64 - a.month() as i64;
+            let mut n = (months(first, low) / step - 1).max(0) * step;
+            loop {
+                let month = plus(first.first_of_month(), Span::new().months(n));
+                if month > until || month == Date::MAX {
+                    break;
+                }
+                // Skip months that do not have `first.day()` (for example, April for the 31st).
+                if first.day() <= month.days_in_month()
+                    && let Ok(d) = month.with().day(first.day()).build()
+                    && !add(d)
+                {
+                    break;
+                }
+                n += step;
+            }
+        }
+        _ => {
+            add(first);
+        }
+    }
+    out
+}
+
+/// Splits an occurrence ID like `abc@2026-12-21` into `(base_id, Some(date))`.
+pub fn split_id(id: &str) -> (&str, Option<Date>) {
+    match id.split_once('@').and_then(|(a, d)| Some((a, d.parse::<Date>().ok()?))) {
+        Some((a, d)) => (a, Some(d)),
+        None => (id, None),
+    }
+}
+
+/// Materializes a single occurrence `o` by applying its `@moved` overrides and setting
+/// `start`/`end`.
+pub fn as_once(body: &J, o: &Once) -> J {
+    let mut b = body.clone();
+    if let Some(m) = b.as_object_mut() {
+        // Extract per-occurrence field overrides stored at index 2 of the `@moved` tuple.
+        let own = m.remove(MOVED).and_then(|all| all.get(o.day.to_string())?.get(2)?.as_object().cloned());
+        m.extend(own.into_iter().flatten());
+        m.insert("start".into(), json!(o.start));
+        m.insert("end".into(), json!(o.end));
+    }
+    b
+}
+
+/// Returns the occurrence identified by `day` (including if it was moved), or `None` if excluded.
+pub fn on_day(body: &J, day: Date, zone: &TimeZone) -> Option<Once> {
+    let (start, end) = (body["start"].as_i64()?, body["end"].as_i64()?);
+    if excepted(body, day) {
+        return None;
+    }
+    if let Some(at) = body.get(MOVED).and_then(|m| m.get(day.to_string())) {
+        return Some(Once { day, start: at[0].as_i64()?, end: at[1].as_i64()? });
+    }
+    let s = moment(day, local(start, zone).1, zone);
+    days(body, s, s, zone).contains(&day).then_some(Once { day, start: s, end: s + end.saturating_sub(start).max(0) })
+}
+
+/// Records a single-occurrence time or field override for `day` without altering the recurrence
+/// rule or other occurrences.
+pub fn change_one(body: &mut J, day: Date, start: i64, end: i64, fields: serde_json::Map<String, J>) {
+    let Some(m) = body.as_object_mut() else { return };
+    // Drop per-day overrides that match the base record's value.
+    let same = |f: &String, v: &J| m.get(f).unwrap_or(&J::Null) == v;
+    let (usual, own): (Vec<_>, Vec<_>) = fields.into_iter().partition(|(f, v)| same(f, v));
+    let moved = m.entry(MOVED).or_insert_with(|| json!({}));
+    let was = moved.get(day.to_string()).and_then(|a| a.get(2)).and_then(J::as_object).cloned();
+    let mut all = was.unwrap_or_default();
+    usual.iter().for_each(|(f, _)| drop(all.remove(f)));
+    all.extend(own);
+    moved[day.to_string()] = if all.is_empty() { json!([start, end]) } else { json!([start, end, all]) };
+}
+
+/// Adds `day` to `repeat.except` and removes any `@moved` override for it.
+pub fn leave_out(body: &mut J, day: Date) {
+    if let Some(m) = body.get_mut(MOVED).and_then(J::as_object_mut) {
+        m.remove(&day.to_string());
+    }
+    let list = &mut body["repeat"]["except"];
+    if !list.is_array() {
+        *list = json!([]);
+    }
+    list.as_array_mut().expect("a list").push(json!(day.to_string()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn oslo() -> TimeZone {
+        TimeZone::get("Europe/Oslo").expect("a zone")
+    }
+
+    fn at(day: &str, hour: i8) -> i64 {
+        moment(day.parse().expect("a day"), Time::constant(hour, 0, 0, 0), &oslo())
+    }
+
+    fn weekly(rule: J) -> J {
+        json!({ "title": "Yoga", "start": at("2026-12-01", 18), "end": at("2026-12-01", 19), "repeat": rule })
+    }
+
+    fn list(body: &J, from: &str, to: &str) -> Vec<String> {
+        times(body, at(from, 0), at(to, 0), &oslo()).iter().map(|o| o.day.to_string()).collect()
+    }
+
+    #[test]
+    fn rules_give_the_right_days() {
+        let b = weekly(json!({ "every": "week" }));
+        assert_eq!(list(&b, "2026-12-01", "2026-12-20"), ["2026-12-01", "2026-12-08", "2026-12-15"]);
+        let b = weekly(json!({ "every": "week", "interval": 2, "days": [2, 5] }));
+        assert_eq!(list(&b, "2026-12-01", "2027-01-01"), ["2026-12-01", "2026-12-04", "2026-12-15", "2026-12-18", "2026-12-29"]);
+        let b = weekly(json!({ "every": "day", "interval": 3, "until": "2026-12-08" }));
+        assert_eq!(list(&b, "2026-11-01", "2027-01-01"), ["2026-12-01", "2026-12-04", "2026-12-07"]);
+        let b = weekly(json!({ "every": "year" }));
+        assert_eq!(list(&b, "2030-01-01", "2032-01-01"), ["2030-12-01", "2031-12-01"]);
+        let last = json!({ "start": at("2027-01-31", 9), "end": at("2027-01-31", 10), "repeat": { "every": "month" } });
+        assert_eq!(list(&last, "2027-01-01", "2027-06-01"), ["2027-01-31", "2027-03-31", "2027-05-31"]);
+        // Distant future dates jump directly to the window instead of iterating from the start.
+        assert_eq!(list(&weekly(json!({ "every": "day" })), "2060-05-05", "2060-05-06"), ["2060-05-05"]);
+    }
+
+    #[test]
+    fn the_hour_stays_when_the_clocks_change() {
+        let b = weekly(json!({ "every": "week" }));
+        for o in times(&b, at("2027-03-20", 0), at("2027-04-10", 0), &oslo()) {
+            assert_eq!(local(o.start, &oslo()).1.hour(), 18, "{}", o.day);
+        }
+    }
+
+    #[test]
+    fn one_can_be_moved_or_left_out() {
+        let mut b = weekly(json!({ "every": "week" }));
+        let day: Date = "2026-12-08".parse().expect("a day");
+        change_one(&mut b, day, at("2026-12-10", 12), at("2026-12-10", 13), Default::default());
+        assert_eq!(on_day(&b, day, &oslo()).map(|o| o.start), Some(at("2026-12-10", 12)));
+        let all = times(&b, at("2026-12-07", 0), at("2026-12-16", 0), &oslo());
+        assert_eq!(all.iter().map(|o| o.start).collect::<Vec<_>>(), [at("2026-12-10", 12), at("2026-12-15", 18)]);
+        leave_out(&mut b, day);
+        assert_eq!(on_day(&b, day, &oslo()), None);
+        assert_eq!(list(&b, "2026-12-07", "2026-12-16"), ["2026-12-15"]);
+        assert_eq!(on_day(&b, "2026-12-09".parse().expect("a day"), &oslo()), None);
+    }
+
+    /// Verifies that single-occurrence overrides preserve arbitrary fields in addition to start and
+    /// end times.
+    #[test]
+    fn one_day_can_differ_in_everything() {
+        let mut b = weekly(json!({ "every": "week" }));
+        let day: Date = "2026-12-08".parse().expect("a day");
+        let once = |b: &J, d: &str| on_day(b, d.parse().expect("a day"), &oslo()).map(|o| as_once(b, &o)).expect("there");
+        let o = on_day(&b, day, &oslo()).expect("there");
+        let own = json!({ "title": "Yoga outside", "place": "Park" }).as_object().cloned().expect("fields");
+        change_one(&mut b, day, o.start, o.end, own);
+        assert_eq!((&once(&b, "2026-12-08")["title"], &once(&b, "2026-12-08")["place"]), (&json!("Yoga outside"), &json!("Park")));
+        assert_eq!((&once(&b, "2026-12-15")["title"], &once(&b, "2026-12-15")["place"]), (&json!("Yoga"), &J::Null));
+        // Moving the occurrence retains its `place` override while clearing `title` once reset to
+        // the base value.
+        let own = json!({ "title": "Yoga" }).as_object().cloned().expect("fields");
+        change_one(&mut b, day, at("2026-12-09", 7), at("2026-12-09", 8), own);
+        let one = once(&b, "2026-12-08");
+        assert_eq!((&one["title"], &one["place"], one["start"].as_i64()), (&json!("Yoga"), &json!("Park"), Some(at("2026-12-09", 7))));
+        b["title"] = json!("Pilates");
+        assert_eq!(once(&b, "2026-12-08")["title"], "Pilates");
+        assert!(once(&b, "2026-12-08").get(MOVED).is_none());
+        leave_out(&mut b, day);
+        assert_eq!(on_day(&b, day, &oslo()), None);
+    }
+}
