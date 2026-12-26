@@ -281,6 +281,15 @@ struct Model {
     link_by: Option<olo_interface::NodeRef>,
 }
 
+impl Model {
+    fn cancel_row_press(&mut self) {
+        self.link_pressed = None;
+        if matches!(self.drag, Some(Drag::Press { .. })) {
+            self.drag = None;
+        }
+    }
+}
+
 /// A cell that is a link, as its row last drew it: its column, where its
 /// words are across the row and its underline down it (from the row's
 /// corner), and its tip.
@@ -486,8 +495,9 @@ impl ListModel {
     /// ([`ListModel::selected_rows`]). Where the order changes, what is
     /// selected, the ⇧ range's anchor and the row the keyboard is on
     /// stay on the same rows of the app's, and where the sort changed,
-    /// the keyboard's row is scrolled into view. Said in the view's
-    /// `body`, before the list.
+    /// the keyboard's row is scrolled into view. If the pressed row
+    /// moves or disappears, the list cancels the press. Call this in
+    /// the view's `body`, before the list.
     pub fn sort_rows(&self, cx: &mut WindowCx, rows: usize, key: impl Fn(usize, usize) -> SortKey) -> Rc<[usize]> {
         use std::cmp::Ordering;
         let sort = self.0.borrow().state.sort;
@@ -539,6 +549,13 @@ impl ListModel {
             state.selected = state.selected.iter().filter_map(|&s| follow(s)).collect();
             state.anchor = state.anchor.and_then(follow);
             state.cursor = state.cursor.and_then(follow);
+            if let Some(Drag::Press { row, base: selection, .. }) = &mut m.drag {
+                if row.is_some_and(|r| follow(r) != Some(r)) {
+                    m.cancel_row_press();
+                } else {
+                    selection.base = selection.base.iter().filter_map(|&s| follow(s)).collect();
+                }
+            }
         }
         let cursor = m.state.cursor();
         m.sorted = Some(Sorted { order: order.clone(), by: sort });
@@ -600,13 +617,22 @@ impl ListModel {
         Bounds { origin: point(body.left(), body.top() + m.scroll.offset().y + px(row as f32 * m.row_height)), size: size(body.size.width, px(m.row_height)) }
     }
 
+    /// Cancels a press on a row or link, or a selection band. Use this
+    /// when replacing rows while the user may still be dragging a column
+    /// title or divider. [`Self::let_go`] ends those drags too.
+    pub fn cancel_row_press(&self) {
+        self.0.borrow_mut().cancel_row_press();
+    }
+
     /// Forgets what a held button is doing to the list (a press on a row
     /// waiting for its release, a band, a column's title or divider
     /// held), so its moves and its release do nothing: for a list whose
     /// rows or columns are replaced under it (another file shown in the
     /// same list).
     pub fn let_go(&self) {
-        self.0.borrow_mut().drag = None;
+        let mut m = self.0.borrow_mut();
+        m.drag = None;
+        m.link_pressed = None;
     }
 
     /// Put away the held interaction and invalidate input handlers built
@@ -2343,6 +2369,134 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
 /// Where the divider at `x` in a header `b` takes the pointer.
 fn divider_at(x: Pixels, b: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds { origin: point(x - px(3.0), b.top()), size: size(px(6.0), b.size.height) }
+}
+
+#[cfg(all(test, feature = "lint"))]
+mod live_tests {
+    use super::*;
+    use crate::lint::{DRAWN_GUARD, Lint, drawn};
+
+    struct LiveRows {
+        list: ListModel,
+        ranks: [u32; 3],
+    }
+
+    impl View for LiveRows {
+        type Message = ();
+
+        fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+            self.list.sort_rows(cx, self.ranks.len(), |row, _| SortKey::Rank(self.ranks[row]));
+            let columns = [Column::new("Name", 120.0), Column::new("Rank", 80.0)];
+            let list = ColumnListView::new(cx, "live-rows", &self.list, columns, self.ranks.len(), |v: &Self, cell, g| {
+                let row = v.list.app_row(cell.row);
+                if cell.column == 0 {
+                    let name = ["Kim", "Sam", "Zoe"][row];
+                    cell.link(g, name, name, name);
+                } else {
+                    cell.text(g, v.ranks[row].to_string());
+                }
+            })
+            .on_open(|row, cx| cx.window_state::<Vec<usize>>().push(*row))
+            .on_link(|(row, _), cx| cx.window_state::<Vec<usize>>().push(*row));
+            div().size_full().child(list)
+        }
+    }
+
+    fn live_rows() -> crate::WindowHandle<LiveRows> {
+        crate::open_window(crate::WindowOptions::new("Names", 320.0, 160.0), |_| {
+            let list = ListModel::new(true);
+            list.state_mut().sort = Some((1, true));
+            list.select_row(0);
+            LiveRows { list, ranks: [1, 2, 3] }
+        })
+    }
+
+    #[test]
+    fn a_held_press_never_selects_or_opens_the_replacement_row() {
+        let _lint = Lint::new();
+        let window = live_rows();
+        // Hold the button on Kim while the ranks change. With no
+        // change in rank, cancel the press explicitly.
+        let press = |clicks, link, swap: Option<(usize, usize)>| {
+            let at = drawn(&window, move |cx| {
+                cx.update_main_view(|v: &mut LiveRows, _| {
+                    let row = v.list.shown_row(0).unwrap();
+                    let mut at = v.list.row_bounds(row).center();
+                    if link {
+                        at.x = v.list.first_link(row).unwrap().1.x + px(2.0);
+                    }
+                    at
+                })
+                .unwrap()
+            });
+            let button = |down| drawn(&window, move |cx| cx.headless_clicks(at, MouseButton::Left, down, Default::default(), clicks)).recv_timeout(DRAWN_GUARD).unwrap();
+            button(true);
+            window.update(move |v, cx| {
+                if let Some((a, b)) = swap {
+                    v.ranks.swap(a, b);
+                } else {
+                    v.list.cancel_row_press();
+                }
+                cx.invalidate();
+            });
+            button(false);
+            drawn(&window, |cx| {
+                let selected = cx.update_main_view(|v: &mut LiveRows, _| v.list.selected_row()).unwrap();
+                (selected, std::mem::take(cx.window_state::<Vec<usize>>()))
+            })
+        };
+        for (clicks, link) in [(1, false), (2, false), (1, true)] {
+            assert_eq!(press(clicks, link, Some((0, 1))), (Some(0), vec![]));
+        }
+        // Kim stays in the middle while Sam and Zoe trade places.
+        assert_eq!(press(2, false, Some((1, 2))), (Some(0), vec![1]));
+        assert_eq!(press(1, true, Some((1, 2))), (Some(0), vec![1]));
+        assert_eq!(press(1, true, None), (Some(0), vec![]));
+        window.close();
+    }
+
+    #[test]
+    fn a_selection_band_keeps_the_same_rows_when_they_move() {
+        let _lint = Lint::new();
+        let window = live_rows();
+        let at = drawn(&window, |cx| cx.update_main_view(|v: &mut LiveRows, _| v.list.row_bounds(1).center()).unwrap());
+        let moved = point(at.x + px(15.0), at.y);
+        let shift = crate::Modifiers { shift: true, ..Default::default() };
+        drawn(&window, move |cx| cx.headless_button_with(at, MouseButton::Left, true, shift)).recv_timeout(DRAWN_GUARD).unwrap();
+        window.update(|v, cx| {
+            v.ranks.swap(0, 2);
+            cx.invalidate();
+        });
+        drawn(&window, move |cx| cx.headless_move(moved, Some(MouseButton::Left), shift)).recv_timeout(DRAWN_GUARD).unwrap();
+        drawn(&window, move |cx| cx.headless_button(moved, MouseButton::Left, false)).recv_timeout(DRAWN_GUARD).unwrap();
+        let selected = drawn(&window, |cx| cx.update_main_view(|v: &mut LiveRows, _| v.list.selected_rows()).unwrap());
+        window.close();
+        assert_eq!(selected, [1, 0]);
+    }
+
+    #[test]
+    fn a_column_divider_keeps_dragging_when_the_rows_change() {
+        let _lint = Lint::new();
+        let window = live_rows();
+        let heading = || drawn(&window, |cx| crate::agent::tree(cx).nodes.into_iter().find(|n| n.role == "ColumnHeader").unwrap());
+        let name = heading();
+        let at = point(px(name.x + name.width), px(name.y + name.height / 2.0));
+        let drag = |from, to| {
+            drawn(&window, move |cx| cx.headless_button(from, MouseButton::Left, true)).recv_timeout(DRAWN_GUARD).unwrap();
+            window.update(|v, cx| {
+                v.list.cancel_row_press();
+                v.ranks.swap(0, 1);
+                cx.invalidate();
+            });
+            drawn(&window, move |cx| cx.headless_move(to, Some(MouseButton::Left), Default::default())).recv_timeout(DRAWN_GUARD).unwrap();
+            drawn(&window, move |cx| cx.headless_button(to, MouseButton::Left, false)).recv_timeout(DRAWN_GUARD).unwrap();
+        };
+        drag(at, point(at.x + px(30.0), at.y));
+        assert_eq!(heading().width, name.width + 30.0);
+        drag(point(px(name.x + 20.0), at.y), point(px(name.x + 280.0), at.y));
+        assert_eq!(heading().name.as_deref(), Some(crate::words::tr("Rank")));
+        window.close();
+    }
 }
 
 #[cfg(test)]

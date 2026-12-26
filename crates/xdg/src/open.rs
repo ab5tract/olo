@@ -1136,15 +1136,25 @@ fn offer_apart_from_others(config: &Path, apps: &Path, offer: &Path) -> io::Resu
     none_a_link_to_nothing(theirs.iter().map(|t| t.path.as_path()), &[offer], "a list other programs read")
 }
 
+/// The file a list names, through links, if it exists.
+fn list_id(list: &Path) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = match std::fs::metadata(list) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // Near the 40-link limit, stat can report ELOOP on an unchanged
+        // chain. Resolve it once as we do when reading the list. Keep
+        // the error if we can't identify the file that way either.
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => list.canonicalize().and_then(std::fs::metadata).map_err(|_| e)?,
+        Err(e) => return Err(e),
+    };
+    Ok(Some((m.dev(), m.ino())))
+}
+
 /// Checks that `list` is not one file with any of `theirs`: by its file
 /// through links, or by its name in the real folder it is in.
 fn apart_from_theirs(list: &Path, theirs: &[Theirs]) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt as _;
-    let id = match std::fs::metadata(list) {
-        Ok(m) => Some((m.dev(), m.ino())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let id = list_id(list)?;
     let place = crate::entry_place(list)?;
     if theirs.iter().any(|t| (id.is_some() && t.id == id) || t.place.as_ref() == Some(&place)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "one of the person's lists is one file with a list other programs read"));
@@ -1175,7 +1185,6 @@ struct Theirs {
 /// holds nothing anyone else running as the person can read, and counts
 /// as none.
 fn others_lists_in(config: &Path, apps: Option<&Path>, own: &[&Path]) -> io::Result<Vec<Theirs>> {
-    use std::os::unix::fs::MetadataExt as _;
     let mut paths = search_path(config, apps);
     paths.extend(apps.map(|apps| apps.join("olo-mimeapps.list")));
     for (folder, ours) in [(Some(config), Some("olo-mimeapps.list")), (apps, None)] {
@@ -1214,7 +1223,7 @@ fn others_lists_in(config: &Path, apps: Option<&Path>, own: &[&Path]) -> io::Res
         if place.as_ref().is_some_and(|place| own_places.contains(place)) || theirs.iter().any(|t| t.path == path) {
             continue;
         }
-        let id = found(std::fs::metadata(&path))?.map(|m| (m.dev(), m.ino()));
+        let id = found(list_id(&path))?.flatten();
         theirs.push(Theirs { path, id, place });
     }
     Ok(theirs)
@@ -1266,7 +1275,7 @@ fn found<T>(looked: io::Result<T>) -> io::Result<Option<T>> {
 
 /// Whether the lists `a` and `b` are one file ([`files_apart`]).
 fn one_file(a: &Path, b: &Path) -> io::Result<bool> {
-    Ok(crate::same_file(a, b)? || crate::entry_place(a)? == crate::entry_place(b)?)
+    Ok(matches!((list_id(a)?, list_id(b)?), (Some(x), Some(y)) if x == y) || crate::entry_place(a)? == crate::entry_place(b)?)
 }
 
 /// Checks, when a list in `writing` is to be made (nothing is there yet),
@@ -1291,8 +1300,8 @@ fn none_a_link_to_nothing<'a>(lists: impl IntoIterator<Item = &'a Path>, writing
         }
         // (A link into a folder the person can't look in, or through a
         // file, names nothing they could make.)
-        match std::fs::metadata(list) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        match list_id(list) {
+            Ok(None) => {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a list would be made while {which} is a link to nothing")));
             }
             Err(e) if !matches!(e.kind(), io::ErrorKind::NotADirectory | io::ErrorKind::PermissionDenied) => return Err(e),
@@ -2729,13 +2738,19 @@ mod tests {
                 std::os::unix::fs::symlink(&named, &link).unwrap();
                 named = link;
             }
-            std::os::unix::fs::symlink(&named, mirror_file()).unwrap();
+            let mirror = mirror_file();
+            symlink(&named, &mirror).unwrap();
             let mut edit = Choices::read().unwrap();
             edit.set_default("x-test/a", Some(&Handler::Ours("olo-viewer")));
             let saved = edit.save().map(|_| ()).map_err(|e| e.to_string());
             let linked = fs::symlink_metadata(mirror_file()).is_ok_and(|m| m.file_type().is_symlink());
             let text = fs::read_to_string(&kept).unwrap_or_default();
             assert!(saved.is_ok() && linked && text.contains("\nx-test/a=olo.viewer.desktop;\n"), "{case}: saved {saved:?}, still a link {linked}, the file it names {text:?}");
+
+            assert_eq!(files_apart(&[&mirror, &kept], &[]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            let extra = dotfiles.join("extra.list");
+            symlink(&mirror, &extra).unwrap();
+            assert_eq!(files_apart(&[&extra, &kept], &[]).unwrap_err().raw_os_error(), Some(libc::ELOOP));
         });
     }
 

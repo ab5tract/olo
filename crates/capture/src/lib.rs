@@ -89,6 +89,18 @@ struct State {
     session: Option<wayland_client::backend::ObjectId>,
 }
 
+impl State {
+    fn window(&self, id: u64, app_id: &str, title: &str) -> Option<&Toplevel> {
+        let wanted = format!("olo-{id}");
+        self.toplevels.iter().find(|t| t.identifier == wanted).or_else(|| {
+            if app_id.is_empty() && title.is_empty() {
+                return None;
+            }
+            self.toplevels.iter().find(|t| t.app_id == app_id && t.title == title)
+        })
+    }
+}
+
 /// The cursor session's (`Capture::follow_cursor`): where the pointer is
 /// on the screen, its hotspot, and its picture's session.
 #[derive(Default)]
@@ -248,10 +260,10 @@ pub struct Capture {
 pub enum Source {
     /// The output with this name (the first one if None).
     Output(Option<String>),
-    /// A window, by its id in Olo (its handle's identifier in the
-    /// foreign-toplevel list is `olo-ID`); if it is gone, one with the
-    /// same app id and title (after an app_server reload, as windows are
-    /// put back with new ids).
+    /// A window by its Olo id (`olo-ID` in the foreign-toplevel list).
+    /// After a reload the id may change, so a missing id falls back to
+    /// matching the app id and title together. Leave both empty to
+    /// require the exact id.
     Window { id: u64, app_id: String, title: String },
     /// Another display's app_server's first screen, by its Wayland
     /// display (an agent screen's `wayland-9`): shared into a call from
@@ -333,13 +345,7 @@ impl Capture {
                 // The windows come at once, each finished by `done`.
                 queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
                 queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
-                let wanted = format!("olo-{id}");
-                let found = state
-                    .toplevels
-                    .iter()
-                    .find(|t| t.identifier == wanted)
-                    .or_else(|| state.toplevels.iter().find(|t| t.app_id == *app_id && t.title == *title))
-                    .ok_or_else(|| format!("no window {id}"))?;
+                let found = state.window(*id, app_id, title).ok_or_else(|| format!("no window {id}"))?;
                 let made = sources.create_source(&found.handle, &qh, ());
                 let (name, chosen) = (found.identifier.clone(), found.handle.clone());
                 list.stop();
@@ -1182,6 +1188,26 @@ mod tests {
     use std::{io::ErrorKind, os::unix::net::UnixListener, path::Path, process::Command};
 
     use super::test_dir;
+
+    #[test]
+    fn a_missing_window_id_never_captures_an_unnamed_window() {
+        use super::{Connection, State, Toplevel};
+        use std::os::unix::net::UnixStream;
+
+        let (client, _server) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let window =
+            |id, app_id: &str, title: &str| Toplevel { handle: wayland_client::Proxy::inert(conn.backend().downgrade()), identifier: format!("olo-{id}"), app_id: app_id.into(), title: title.into() };
+        let state = State { toplevels: vec![window(1, "", ""), window(2, "notes", "Draft"), window(3, "clock", ""), window(4, "", "Inbox")], ..Default::default() };
+        let found = |id, app_id: &str, title: &str| state.window(id, app_id, title).map(|t| t.identifier.as_str());
+        assert_eq!(found(5, "", ""), None);
+        assert_eq!(found(1, "", ""), Some("olo-1"));
+        assert_eq!(found(1, "notes", "Draft"), Some("olo-1"));
+        assert_eq!(found(0, "notes", "Draft"), Some("olo-2"));
+        assert_eq!(found(0, "clock", ""), Some("olo-3"));
+        assert_eq!(found(0, "", "Inbox"), Some("olo-4"));
+        assert_eq!(found(0, "notes", ""), None);
+    }
 
     /// The display [`asks_for_a_display`] asks for.
     const ASKED: &str = "OLO_CAPTURE_TEST_DISPLAY";

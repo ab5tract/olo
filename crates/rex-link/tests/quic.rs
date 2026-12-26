@@ -617,16 +617,23 @@ async fn review2_w1_quic_bounded_token_and_stdin_discard() {
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(5), BufReader::new(good.stdout.take().unwrap()).read_line(&mut line)).await.unwrap().unwrap();
     assert!(announced(&line).is_some(), "expected QUIC announcement, got {line:?}");
-    let rss_before = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 4096;
+    // sysconf takes no pointers and _SC_PAGESIZE is a valid query.
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    assert!(page_size > 0, "could not read the system page size");
+    let statm = format!("/proc/{pid}/statm");
+    let resident_pages = || {
+        let sample = std::fs::read_to_string(&statm).expect("read the helper's memory usage");
+        sample.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok()).filter(|&pages| pages > 0).expect("expected a positive resident page count in statm")
+    };
+    let before = resident_pages();
     let chunk = vec![0x42u8; 64 * 1024];
     for _ in 0..512 {
         good_in.write_all(&chunk).await.unwrap();
     }
     good_in.flush().await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let rss_after = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 4096;
-    let rss_growth = rss_after.saturating_sub(rss_before);
-    assert!(rss_growth < 16 * 1024 * 1024, "Finding 24: streaming 32 MiB to quic stdin grew RSS by {rss_growth} bytes (unbounded read_to_end retention!)");
+    let rss_growth = resident_pages().saturating_sub(before) * page_size as u64;
+    assert!(rss_growth < 16 * 1024 * 1024, "streaming 32 MiB to the QUIC helper grew its RSS by {rss_growth} bytes");
     drop(good_in);
     let status = tokio::time::timeout(Duration::from_secs(5), good.wait()).await.unwrap().unwrap();
     assert!(status.success(), "quic helper should exit cleanly after discarding stdin: {status}");
