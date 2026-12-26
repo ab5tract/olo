@@ -66,9 +66,10 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         let id = id.to_owned();
         let owner = Arc::clone(&owner);
         let profile = profile.clone();
-        move |cancel| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, (!private && !safe).then(|| updates.clone()), cancel)
+        move |start| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, (!private && !safe).then(|| updates.clone()), start)
     };
-    let mut desktop = Desktop::cancellable(&instance, &draft.base.manifest.name, build.clone())
+    let open = build.clone();
+    let mut desktop = Desktop::cancellable(&instance, &draft.base.manifest.name, move |cancel| open(otalk_kit::WindowStart { cancel, pending: None }))
         .size(program.about.width as f32, program.about.height as f32)
         .subscribe(&owner.socket, id)
         .open_files(files)
@@ -92,7 +93,7 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         if let Some(rx) = participant {
             desktop = desktop.barriers(rx);
         }
-        desktop = desktop.cancellable_revisions(registry.active_path(id)?, build);
+        desktop = desktop.sandboxed_revisions(registry.active_path(id)?, build);
         if !private {
             let app = id.to_owned();
             let started = profile.clone();

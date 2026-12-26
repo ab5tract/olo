@@ -45,7 +45,8 @@ fn matches_binding(parts: &otalk_store::Parts, title: &str, revision: &str, sour
         && source.settings.iter().all(|(name, value)| parts.settings.get(name) == Some(value))
 }
 
-pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mode, updates: Option<offers::Updates>, cancel: Arc<std::sync::atomic::AtomicBool>) -> Result<Runtime> {
+pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mode, updates: Option<offers::Updates>, start: otalk_kit::WindowStart) -> Result<Runtime> {
+    let otalk_kit::WindowStart { cancel, pending } = start;
     let draft = broker::load(profile, id, safe)?;
     let source = draft.effective()?;
     let imports = otalk_tools::interfaces(&profile.registry(), &draft)?;
@@ -102,6 +103,8 @@ pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mod
     let mut runtime = if mode == Mode::Probe {
         let WindowBinding { host, clock, seed, zone } = bind(&imports)?;
         Runtime::launch_with_cancel(program, imports, host, clock, seed, &zone, cancel)?
+    } else if let Some(child) = pending {
+        Runtime::launch_prepared_window(child, program.clone(), imports, cancel, bind)?
     } else {
         Runtime::launch_window(program.clone(), imports, cancel, bind)?
     };

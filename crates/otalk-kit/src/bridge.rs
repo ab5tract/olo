@@ -27,7 +27,7 @@ use crate::{
     files::Cancellation,
     inputs::SavedInput,
     timing::{Capture, Jobs, Staging, monotonic_us},
-    worker::{Completed, Notify, Opening, Picture, Request, Task, Worker},
+    worker::{Completed, Notify, Opening, Picture, Request, Starting, Task, Worker},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -122,6 +122,7 @@ struct Revision {
     pause: bool,
     paused_at: Option<u64>,
     restore: bool,
+    starting: Option<Starting<otalk_sandbox::PendingWindow>>,
     candidate: Option<Box<Worker>>,
     staged: Option<Staged>,
     denied: Option<Denied>,
@@ -140,6 +141,7 @@ impl Revision {
             pause,
             paused_at: None,
             restore: false,
+            starting: None,
             candidate: None,
             staged: None,
             denied: None,
@@ -481,6 +483,10 @@ impl Window {
         self.serial += 1;
         if revision.pause {
             revision.paused_at = Some(self.serial);
+            if self.options.start_during_vote && !self.options.private && !self.options.preview {
+                let cancelled = revision.stop.stop.clone();
+                revision.starting = Some(Starting::launch(move || otalk_sandbox::PendingWindow::start(&cancelled).ok()));
+            }
             self.hub.send(HubEvent::Ready { window: self.id, turn: revision.turn });
             cx.invalidate();
             return;
@@ -506,7 +512,7 @@ impl Window {
                 cx.invalidate();
             }
         }));
-        let opening = if revision.pause { Opening::Coordinated } else { Opening::Watch };
+        let opening = if revision.pause { Opening::Coordinated(revision.starting.take()) } else { Opening::Watch };
         let restore = revision.restore;
         let stop = revision.stop.clone();
         let shown = self.revision_id();
@@ -1187,6 +1193,7 @@ impl View for Window {
                                 let at = monotonic_us();
                                 let timing = r.timing.get_or_insert_with(|| Staging { ready_us: at, ..Staging::default() });
                                 timing.prepared_us = Some(at);
+                                timing.used_pending = worker.used_pending;
                             }
                             r.candidate = Some(worker);
                             self.next(cx);

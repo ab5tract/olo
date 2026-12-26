@@ -22,6 +22,7 @@ pub(crate) struct Staging {
     pub(crate) build_started_us: Option<u64>,
     pub(crate) build_done_us: Option<u64>,
     pub(crate) prepared_us: Option<u64>,
+    pub(crate) used_pending: bool,
     pub(crate) voted_us: Option<u64>,
 }
 

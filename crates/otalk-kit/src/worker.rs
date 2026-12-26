@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, atomic::Ordering, mpsc},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,11 +15,11 @@ use olo_kit::{palette, store};
 use otalk_lang::facts::fingerprint;
 use otalk_package::Registry;
 use otalk_runtime::View;
-use otalk_sandbox::Runtime;
+use otalk_sandbox::{PendingWindow, Runtime};
 use serde_json::{Value, json};
 
 use crate::{
-    Offer, Options,
+    Offer, Options, WindowStart,
     access::Denied,
     bridge::{Snapshot, gestures},
     files::{Cancellation, Choices},
@@ -92,6 +92,7 @@ pub(crate) struct Worker {
     inspector: Option<Inspector>,
     catalog: Catalog,
     pub(crate) build_span: Option<(u64, u64)>,
+    pub(crate) used_pending: bool,
     coordinated: bool,
     sensitive: bool,
 }
@@ -99,7 +100,38 @@ pub(crate) struct Worker {
 pub(crate) enum Opening {
     Window,
     Watch,
-    Coordinated,
+    Coordinated(Option<Starting<PendingWindow>>),
+}
+
+/// Each participant can start one empty child while its queue is paused.
+/// If the child is late or startup failed, the build takes its normal path.
+pub(crate) struct Starting<T: Send + 'static>(Option<mpsc::Receiver<T>>);
+
+impl<T: Send + 'static> Starting<T> {
+    pub(crate) fn launch(start: impl FnOnce() -> Option<T> + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel();
+        olo_kit::app_kit::pool::run(move || {
+            if let Some(value) = start() {
+                let _ = tx.send(value);
+            }
+        })
+        .detach();
+        Self(Some(rx))
+    }
+
+    fn take(mut self) -> Option<T> {
+        self.0.take()?.try_recv().ok()
+    }
+}
+
+impl<T: Send + 'static> Drop for Starting<T> {
+    fn drop(&mut self) {
+        if let Some(rx) = self.0.take() {
+            // The looper may abandon the vote before publication. Reaping
+            // a child already waiting in the channel belongs on a worker.
+            olo_kit::app_kit::pool::run(move || drop(rx)).detach();
+        }
+    }
 }
 
 pub(crate) struct Completed {
@@ -311,10 +343,16 @@ impl Worker {
         let catalog =
             if let (Some((profile, app)), Some(revision)) = (&options.authoring, &before) { Catalog::load(profile, app, revision, olo_kit::words::current().code)? } else { Catalog::default() };
         let started = (options.timings.is_some() && !options.private && !options.preview).then(crate::timing::monotonic_us);
-        let mut vm = match build(stop.stop.clone()) {
+        let coordinated = matches!(opening, Opening::Coordinated(_));
+        let pending = match opening {
+            Opening::Coordinated(Some(start)) => start.take(),
+            _ => None,
+        };
+        let used_pending = pending.is_some();
+        let mut vm = match build(WindowStart { cancel: stop.stop.clone(), pending }) {
             Ok(vm) => vm,
             Err(error) => {
-                if !matches!(opening, Opening::Coordinated)
+                if !coordinated
                     && !stop.stop.load(Ordering::Relaxed)
                     && let (Some(revision), Some(done)) = (&before, &options.rendered)
                     && before == options.revision()?
@@ -342,19 +380,7 @@ impl Worker {
         }));
         let events = Arc::new(vm.program().ons.iter().map(|on| on.event.to_string()).collect());
         let inspector = options.inspection_path(id).map(|path| Inspector { path, app: options.app().to_owned(), id, previous: None, ids: Default::default() });
-        Ok(Box::new(Self {
-            vm,
-            revision,
-            files,
-            clock: options.now(),
-            events,
-            inspector,
-            catalog,
-            build_span,
-            coordinated: matches!(opening, Opening::Coordinated),
-            sensitive: false,
-            shown: Arc::default(),
-        }))
+        Ok(Box::new(Self { vm, revision, files, clock: options.now(), events, inspector, catalog, build_span, coordinated, used_pending, sensitive: false, shown: Arc::default() }))
     }
 
     pub(crate) fn revision(&self) -> &str {
@@ -581,6 +607,32 @@ fn source_id(expression: &str) -> Option<String> {
 mod tests {
     use super::*;
     use otalk_lang::{Inputs, compile};
+
+    #[test]
+    fn an_abandoned_vote_reaps_the_waiting_child_off_the_looper() -> Result<()> {
+        struct Report(mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Report {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let (done, reaped) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Report(done)).unwrap();
+        drop(Starting(Some(rx)));
+        assert_ne!(reaped.recv_timeout(std::time::Duration::from_secs(5))?, std::thread::current().id());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_ready_worker_is_claimed_for_the_revision() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(42).unwrap();
+        assert_eq!(Starting(Some(rx)).take(), Some(42));
+        let (tx, rx) = mpsc::channel();
+        assert_eq!(Starting(Some(rx)).take(), None);
+        assert_eq!(tx.send(1).unwrap_err().0, 1);
+    }
 
     #[test]
     fn a_late_wake_returns_to_the_input_queue_before_the_next_wait() -> Result<()> {

@@ -26,10 +26,18 @@ use std::{
 pub use access::AccessRequest;
 use bridge::{Message, Snapshot, Window};
 use olo_kit::{Proxy, WindowHandle, WindowOptions, instance};
-use otalk_sandbox::Runtime;
+use otalk_sandbox::{PendingWindow, Runtime};
 use serde_json::Value;
 
-type Build = Arc<dyn Fn(Arc<AtomicBool>) -> anyhow::Result<Runtime> + Send + Sync>;
+/// The host can use an empty worker that started while the publisher
+/// saved the decision. This value is consumed on a build thread.
+#[derive(Default)]
+pub struct WindowStart {
+    pub cancel: Arc<AtomicBool>,
+    pub pending: Option<PendingWindow>,
+}
+
+type Build = Arc<dyn Fn(WindowStart) -> anyhow::Result<Runtime> + Send + Sync>;
 type Import = Arc<dyn Fn(u64, &mut Runtime) -> anyhow::Result<()> + Send + Sync>;
 type Rendered = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
@@ -104,6 +112,7 @@ struct Options {
     clock: Option<(i64, std::time::Instant)>,
     drafts: Option<PathBuf>,
     revisions: Option<(PathBuf, Build)>,
+    start_during_vote: bool,
     refresh: Option<PathBuf>,
     subscription: Option<(PathBuf, String)>,
     inspection: Option<PathBuf>,
@@ -132,10 +141,11 @@ impl Desktop {
                 app_id: app_id.into(),
                 title: title.into(),
                 size: (700.0, 520.0),
-                build: Arc::new(move |cancel| build(cancel).map(Into::into)),
+                build: Arc::new(move |start| build(start.cancel).map(Into::into)),
                 clock: None,
                 drafts: None,
                 revisions: None,
+                start_during_vote: false,
                 refresh: None,
                 subscription: None,
                 inspection: None,
@@ -181,7 +191,16 @@ impl Desktop {
     /// A candidate can prepare while the current window is still editing.
     /// Cancelling its build leaves that window's VM running.
     pub fn cancellable_revisions<R: Into<Runtime>>(mut self, path: impl Into<PathBuf>, build: impl Fn(Arc<AtomicBool>) -> anyhow::Result<R> + Send + Sync + 'static) -> Self {
-        self.options.revisions = Some((path.into(), Arc::new(move |cancel| build(cancel).map(Into::into))));
+        self.options.revisions = Some((path.into(), Arc::new(move |start| build(start.cancel).map(Into::into))));
+        self.options.start_during_vote = false;
+        self
+    }
+
+    /// An ordinary window can start its next restricted process once
+    /// input settles. The build callback still waits for publication.
+    pub fn sandboxed_revisions(mut self, path: impl Into<PathBuf>, build: impl Fn(WindowStart) -> anyhow::Result<Runtime> + Send + Sync + 'static) -> Self {
+        self.options.revisions = Some((path.into(), Arc::new(build)));
+        self.options.start_during_vote = true;
         self
     }
 
@@ -280,6 +299,7 @@ impl Desktop {
         let options = &mut self.options;
         options.drafts = None;
         options.revisions = None;
+        options.start_during_vote = false;
         options.refresh = None;
         options.subscription = None;
         options.authoring = None;
