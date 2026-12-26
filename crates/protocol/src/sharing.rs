@@ -3,7 +3,11 @@
 //! shared, which Deskbar's tray shows with Stop (`olo-portal --stop
 //! SESSION`).
 
+use std::{io::Read as _, os::unix::fs::OpenOptionsExt as _, path::Path};
+
 use serde::{Deserialize, Serialize};
+
+const MAX_STATE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,8 +45,12 @@ impl SharingState {
 
     /// What is shared now (nothing, if the portal that wrote it is gone).
     pub fn load() -> SharingState {
-        let state: SharingState = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        if state.pid != 0 && !std::path::Path::new(&format!("/proc/{}", state.pid)).exists() {
+        Self::load_from(&Self::path())
+    }
+
+    fn load_from(path: &Path) -> SharingState {
+        let state = read_state(path).unwrap_or_default();
+        if state.pid != 0 && !Path::new(&format!("/proc/{}", state.pid)).exists() {
             return SharingState::default();
         }
         state
@@ -81,6 +89,22 @@ impl SharingState {
     }
 }
 
+// Notifications reads this file for every incoming note. A FIFO must
+// never make it wait for a writer. Limit the read even if the file grows.
+fn read_state(path: &Path) -> Option<SharingState> {
+    let file = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_STATE_BYTES {
+        return None;
+    }
+    let mut json = String::with_capacity(meta.len() as usize);
+    file.take(MAX_STATE_BYTES + 1).read_to_string(&mut json).ok()?;
+    if json.len() as u64 > MAX_STATE_BYTES {
+        return None;
+    }
+    serde_json::from_str(&json).ok()
+}
+
 impl SharingState {
     /// What a share is, as a sentence for Deskbar ("Sharing Studio Display
     /// with Google Chrome", "Deskflow is controlling your keyboard and
@@ -111,6 +135,50 @@ pub fn and_list(items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fifo_cannot_hold_up_notifications() {
+        use std::{ffi::CString, sync::mpsc, time::Duration};
+
+        const HANG_GUARD: Duration = Duration::from_secs(10);
+        let dir = crate::test_dir::new("sharing-");
+        let path = dir.path().join("sharing.json");
+        let name = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: The name is NUL-terminated and points inside this test's directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (send, result) = mpsc::channel();
+        let fifo = path.clone();
+        let reader = std::thread::spawn(move || {
+            let _ = send.send(SharingState::load_from(&fifo));
+        });
+        let state = result.recv_timeout(HANG_GUARD).unwrap_or_else(|e| {
+            // Let a blocked reader finish before the test removes the FIFO.
+            let _writer = std::fs::File::options().read(true).write(true).open(&path);
+            panic!("waiting for a writer on the sharing FIFO: {e}");
+        });
+        reader.join().unwrap();
+        assert_eq!(state, SharingState::default());
+    }
+
+    #[test]
+    fn only_a_regular_file_from_a_live_portal_reports_shares() {
+        let dir = crate::test_dir::new("sharing-");
+        let path = dir.path().join("sharing.json");
+        let state = SharingState { pid: std::process::id(), shares: vec![Share { app: "Studio".into(), ..Share::default() }] };
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(SharingState::load_from(&path), state);
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(SharingState::load_from(&link), SharingState::default());
+        // The extra space makes a valid JSON document too large for a state file.
+        let mut padded = serde_json::to_vec(&state).unwrap();
+        padded.resize(MAX_STATE_BYTES as usize + 1, b' ');
+        std::fs::write(&path, padded).unwrap();
+        assert_eq!(SharingState::load_from(&path), SharingState::default());
+        std::fs::write(&path, serde_json::to_vec(&SharingState { pid: u32::MAX, ..state }).unwrap()).unwrap();
+        assert_eq!(SharingState::load_from(&path), SharingState::default());
+    }
 
     #[test]
     fn a_share_said() {

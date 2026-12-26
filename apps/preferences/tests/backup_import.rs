@@ -28,16 +28,25 @@ fn run(base: &Path, args: &[&str]) -> (i32, String, String) {
 /// `dir` read-only while `f` runs. None where it can still be written (a
 /// runner allowed to write anywhere): what the test checks can't happen.
 fn read_only<T>(dir: &Path, f: impl FnOnce() -> T) -> Option<T> {
+    // TempDir needs write access to remove the files even if the command panics.
+    struct Restore<'a>(&'a Path, std::fs::Permissions);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let result = std::fs::set_permissions(self.0, self.1.clone());
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+    let _restore = Restore(dir, dir.metadata().unwrap().permissions());
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let probe = dir.join("probe");
-    let r = if std::fs::File::create(&probe).is_ok() {
+    if std::fs::File::create(&probe).is_ok() {
         let _ = std::fs::remove_file(&probe);
         None
     } else {
         Some(f())
-    };
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    r
+    }
 }
 
 #[test]
