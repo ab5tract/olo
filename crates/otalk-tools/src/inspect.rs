@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use otalk_check::Fixture;
-use otalk_lang::{Location, Program, SourceIndex, SourceMap, Span, files};
+use otalk_lang::{Location, Position, Program, SourceIndex, SourceMap, Span, files};
 use otalk_package::{Draft, Effective, Layer, Registry};
 use otalk_spec::Spec;
 use serde::Deserialize;
@@ -42,6 +42,190 @@ pub(crate) fn map<'a>(app: &str, revision: &str, source: &'a str, ends: usize, e
 
 fn index(app: &str, draft: &Draft, p: &Program, e: &Effective) -> SourceIndex {
     SourceIndex::new(p, &map(app, draft.expected.as_deref().unwrap_or(""), &p.source, p.ends, e))
+}
+
+// The composed spec has no file markers. Locate explicit rule IDs in
+// the editable bullet, including continuation lines and layer offsets.
+fn specifications(draft: &Draft, revision: &str) -> BTreeMap<String, Location> {
+    let mut locations = BTreeMap::new();
+    let mut collect = |source: &str, layer: Option<&str>| {
+        let mut in_spec = layer.is_none();
+        let mut start = None;
+        let mut offset = 0;
+        for (n, raw) in source.split_inclusive('\n').enumerate() {
+            let line = raw.trim_end();
+            let text = line.trim_start();
+            let byte = offset;
+            offset += raw.len();
+            if layer.is_some() && text.starts_with("// @") && !text.starts_with("// @anchor ") {
+                in_spec = text == "// @spec";
+                start = None;
+            } else if in_spec {
+                if text.starts_with('#') {
+                    start = None;
+                } else if text.starts_with("- ") || text.starts_with("* ") {
+                    start = Some(Position { byte, line: n + 1, column: 1 });
+                }
+                if let Some(from) = &start
+                    && text.ends_with('}')
+                {
+                    let id = otalk_spec::Line::read(text).id;
+                    if !id.is_empty() {
+                        locations.insert(
+                            id,
+                            Location {
+                                package: draft.base.manifest.id.clone(),
+                                revision: revision.into(),
+                                layer: layer.map(str::to_owned),
+                                file: layer.map_or_else(|| "spec.md".into(), |id| format!("layers/{id}.otalk")),
+                                start: from.clone(),
+                                end: Position { byte: byte + line.len(), line: n + 1, column: 1 + line.chars().count() },
+                            },
+                        );
+                        start = None;
+                    }
+                }
+            }
+        }
+    };
+    if let Some(Ok(text)) = draft.base.files.get("spec.md").map(|b| std::str::from_utf8(b)) {
+        collect(text, None);
+    }
+    for layer in &draft.layers {
+        if !draft.disabled.contains(&layer.info().id) {
+            collect(layer.source(), Some(&layer.info().id));
+        }
+    }
+    locations
+}
+
+// A rule's dependency list also contains helpers used by other rules.
+// Source navigation starts at the declarations tagged by the author.
+fn implementations(program: &Program, index: &SourceIndex, draft: &Draft, effective: &Effective) -> BTreeMap<String, Vec<Location>> {
+    use otalk_lang::index::Target;
+    let mut result = BTreeMap::<String, Vec<Location>>::new();
+    let mut skipped = BTreeSet::new();
+    for (decl, def) in program.declarations.iter().zip(&index.definitions) {
+        let rules = match decl.target {
+            Target::Function(i) => &program.lines[i as usize],
+            Target::Global(i) => &program.globals[i as usize].lines,
+            _ => continue,
+        };
+        if rules.is_empty() {
+            continue;
+        }
+        if !effective.order.is_empty() {
+            skipped.insert(decl.at.start);
+        }
+        let mut at = def.at.clone();
+        if let Some(layer) = &at.layer {
+            if at.file != format!("layers/{layer}.otalk") {
+                continue;
+            }
+        } else if !effective.order.is_empty() {
+            // An insertion in an earlier declaration can move this definition
+            // in the compiled file. Keep only an exact unambiguous match.
+            let Some(raw) = draft.base.files.get(&at.file).and_then(|bytes| std::str::from_utf8(bytes).ok()) else { continue };
+            let Some(code) = snippet(effective, &at).filter(|text| !text.is_empty()) else { continue };
+            if raw.get(at.start.byte..at.end.byte) != Some(code) {
+                let mut hits = raw.match_indices(code);
+                let Some((byte, _)) = hits.next() else { continue };
+                if hits.next().is_some() {
+                    continue;
+                }
+                let position = |byte| {
+                    let prefix = &raw[..byte];
+                    Position { byte, line: 1 + prefix.matches('\n').count(), column: 1 + prefix.rsplit('\n').next().unwrap_or("").chars().count() }
+                };
+                at.start = position(byte);
+                at.end = position(byte + code.len());
+            }
+        }
+        skipped.remove(&decl.at.start);
+        for rule in rules {
+            result.entry(rule.to_string()).or_default().push(at.clone());
+        }
+    }
+    // One rule can appear on both a function and a view. A direct link
+    // for one declaration must not hide a missing link for the other.
+    if !skipped.is_empty() {
+        let (ast, _) = otalk_lang::parse::parse(&effective.source);
+        let locations = map(&draft.base.manifest.id, draft.expected.as_deref().unwrap_or(""), &program.source, program.ends, effective);
+        let mut base = None;
+        for (key, group) in tags(&ast, &locations) {
+            if !group.iter().any(|tag| skipped.contains(&tag.declaration)) {
+                continue;
+            }
+            let targets = if key.0.starts_with("layers/") {
+                &group
+            } else {
+                let original = base.get_or_insert_with(|| original_tags(draft));
+                let Some(raw) = original.get(&key) else { continue };
+                // An extension can rename another function with the same rule.
+                // Match tag order only within this declaration.
+                if raw.len() != group.len() {
+                    continue;
+                }
+                raw
+            };
+            for (current, target) in group.iter().zip(targets) {
+                if skipped.contains(&current.declaration) && snippet(effective, &current.at) == Some(key.1.as_str()) {
+                    result.entry(key.1.clone()).or_default().push(target.at.clone());
+                }
+            }
+        }
+    }
+    result
+}
+
+struct Tag {
+    declaration: u32,
+    at: Location,
+}
+
+type Tags = BTreeMap<(String, String, Option<Arc<str>>), Vec<Tag>>;
+
+fn tags(ast: &otalk_lang::ast::File, map: &SourceMap<'_>) -> Tags {
+    let mut result = Tags::new();
+    let mut add = |start: u32, owner: Option<Arc<str>>, lines: &[otalk_lang::ast::Name]| {
+        for tag in lines {
+            let at = map.locate(tag.at);
+            if at.layer.is_some() && !at.file.starts_with("layers/") {
+                continue;
+            }
+            result.entry((at.file.clone(), tag.text.to_string(), owner.clone())).or_default().push(Tag { declaration: start, at });
+        }
+    };
+    if let Some((view, lines)) = ast.app.as_ref().and_then(|a| a.view.as_ref()) {
+        add(view.at.start, None, lines);
+    }
+    for f in &ast.fns {
+        add(f.at.start, Some(f.name.text.clone()), &f.lines);
+    }
+    for group in result.values_mut() {
+        group.sort_by_key(|tag| tag.at.start.byte);
+    }
+    result
+}
+
+fn original_tags(draft: &Draft) -> Tags {
+    // A companion module may declare the root view. It needs the app
+    // declaration from the main file to parse. Exclude checks and assets.
+    let Some(main) = draft.base.files.get(files::APP).and_then(|bytes| str::from_utf8(bytes).ok()) else { return Tags::new() };
+    let mut modules = vec![(files::APP, main)];
+    for (name, bytes) in &draft.base.files {
+        if files::is_name(name) && !files::is_checks(name) {
+            let Ok(source) = str::from_utf8(bytes) else { return Tags::new() };
+            modules.push((name, source));
+        }
+    }
+    let raw = files::join(&modules);
+    let (ast, errors) = otalk_lang::parse::parse(&raw);
+    if !errors.is_empty() {
+        return Tags::new();
+    }
+    let map = SourceMap::new(&draft.base.manifest.id, draft.expected.as_deref().unwrap_or(""), &raw, raw.len());
+    tags(&ast, &map)
 }
 
 pub(crate) fn schema_of(program: &Program) -> Value {
@@ -176,6 +360,9 @@ impl<'a> Inspection<'a> {
         let draft = self.draft;
         let effective = &self.effective;
         let reviews = self.reviews(registry, catalog)?;
+        let history = registry.history(self.app)?;
+        let revision = draft.expected.as_deref().context("The app is not installed.")?;
+        let last_verified = reviews.last_verified(registry, self.app, revision, self.index.rules.keys().map(String::as_str), Some(&history))?;
         let layers: Vec<_> = draft.layers.iter().map(Layer::info).collect();
         let fixture = Fixture { settings: effective.settings.clone(), ..Default::default() };
         let settings = otalk_check::settings(self.program.clone(), &fixture, &self.imports.programs)?;
@@ -191,10 +378,11 @@ impl<'a> Inspection<'a> {
         let dependencies: BTreeMap<_, _> = self.imports.programs.iter().map(|program| (program.name.as_ref(), schema_of(program))).collect();
         Ok(json!({
             "version":crate::VERSION,"capabilities":capabilities(),"manifest":draft.base.manifest,
-            "rules":self.index.rules,"text":rules,"definitions":self.index.definitions,
+            "rules":self.index.rules,"text":rules,"specifications":specifications(draft,revision),"implementations":implementations(&self.program,&self.index,draft,effective),
+            "definitions":self.index.definitions,
             "checks":self.index.checks,"settings":settings,"layers":layers,"disabled":draft.disabled,
             "dependencies":draft.base.manifest.dependencies,"files":files,"access":access,
-            "history":registry.history(self.app)?,"reviews":{"replay":reviews.replay,"reports":reviews.reports},"schema":schema_of(&self.program),"imported_schemas":dependencies,
+            "history":history,"reviews":{"replay":reviews.replay,"last_verified":last_verified,"reports":reviews.reports},"schema":schema_of(&self.program),"imported_schemas":dependencies,
             "diagnostics":self.index.validate(&effective.spec),
         }))
     }
@@ -203,11 +391,14 @@ impl<'a> Inspection<'a> {
         let reviews = self.reviews(registry, catalog)?;
         let reports: Vec<_> = reviews.reports.iter().filter(|r| r.rule == id).collect();
         let rule = self.index.rules.get(id).context("There is no rule with that ID.")?;
+        let revision = self.draft.expected.as_deref().context("The app is not installed.")?;
+        let last_verified = reviews.last_verified(registry, self.app, revision, std::iter::once(id), None)?;
         let spec = Spec::read(&self.effective.spec);
         let text = spec.line(id).map(|line| line.words());
         let checks: Vec<_> = rule.checks.iter().map(|&i| &self.index.checks[i]).collect();
         let example = rule.checks.iter().map(|&i| self.program.checks[i].at.of(&self.program.source)).min_by_key(|c| c.len());
-        Ok(json!({"rule":id,"text":text,"definitions":rule.definitions,"checks":checks,"accesses":rule.accesses,"example":example,"replay":reviews.replay.get(id),"reports":reports}))
+        Ok(json!({"rule":id,"text":text,"specification":specifications(self.draft,revision).get(id),"definitions":rule.definitions,"checks":checks,"accesses":rule.accesses,"example":example,
+            "replay":reviews.replay.get(id),"last_verified":last_verified.get(id),"reports":reports}))
     }
 
     pub fn definition(&self, registry: &Registry, id: &str) -> Result<Value> {

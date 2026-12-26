@@ -1,14 +1,14 @@
 //! Keep local observations apart from executable results. The package and
 //! layer exporters never see these files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 use otalk_check::{Inputs, Report, Status};
 use otalk_lang::Program;
-use otalk_package::Registry;
+use otalk_package::{Event, Phase, Registry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -22,6 +22,10 @@ pub(crate) struct Reviews {
     #[serde(default)]
     inputs: Option<String>,
     pub replay: BTreeMap<String, Status>,
+    // A changed dependency invalidates the current verdict. Keep the
+    // historical fact that this revision passed the rule's checks.
+    #[serde(default)]
+    verified: BTreeSet<String>,
     pub reports: Vec<Review>,
 }
 
@@ -44,7 +48,52 @@ fn path(registry: &Registry, app: &str, revision: &str) -> Result<PathBuf> {
 impl Reviews {
     fn load(registry: &Registry, app: &str, revision: &str) -> Result<Self> {
         let path = path(registry, app, revision)?;
-        if path.try_exists()? { Ok(serde_json::from_slice(&read(&path)?)?) } else { Ok(Self::default()) }
+        let mut reviews: Self = if path.try_exists()? { serde_json::from_slice(&read(&path)?)? } else { Self::default() };
+        // Older reports only recorded the latest replay.
+        reviews.remember_passes();
+        Ok(reviews)
+    }
+
+    fn remember_passes(&mut self) {
+        self.verified.extend(self.replay.iter().filter(|(_, status)| **status == Status::Passed).map(|(id, _)| id.clone()));
+    }
+
+    pub fn last_verified<'a>(&self, registry: &Registry, app: &str, revision: &str, rules: impl Iterator<Item = &'a str>, history: Option<&[Event]>) -> Result<BTreeMap<String, String>> {
+        let mut found = BTreeMap::new();
+        let mut missing = BTreeSet::new();
+        for id in rules {
+            if self.verified.contains(id) {
+                found.insert(id.into(), revision.into());
+            } else {
+                missing.insert(id);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(found);
+        }
+        let earlier;
+        let events = match history {
+            Some(events) => events,
+            None => {
+                earlier = registry.history(app)?;
+                &earlier
+            }
+        };
+        // A draft can be checked without ever being published. Only look
+        // for older passes in revisions that became active.
+        for event in events.iter().rev().filter(|e| e.phase == Phase::Active) {
+            let Some(id) = event.revision.as_deref().filter(|id| *id != revision) else { continue };
+            let Ok(older) = Self::load(registry, app, id) else { continue };
+            for rule in &older.verified {
+                if missing.remove(rule.as_str()) {
+                    found.insert(rule.clone(), id.into());
+                }
+            }
+            if missing.is_empty() {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     // The revision covers this app's source. Imported implementations and
@@ -72,6 +121,7 @@ impl Reviews {
         lock.lock()?;
         let mut reviews = Self::load(registry, app, revision)?;
         change(&mut reviews)?;
+        reviews.remember_passes();
         save(&path, &serde_json::to_vec(&reviews)?)
     }
 

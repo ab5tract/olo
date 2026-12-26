@@ -71,6 +71,23 @@ fn a_new_author_can_follow_the_installed_guide_offline() {
     assert_eq!(redo.result["layers"], json!(["hint"]));
     let info = success(&client, json!({"id":"follow","version":1,"app":app,"op":"rule","rule":"countHint"}));
     assert_eq!(info.result["text"], "Show a hint below the button.");
+    let discovered = success(&client, json!({"id":"locations","version":1,"app":app,"op":"discover"})).result;
+    assert_eq!(discovered["specifications"]["countUp"]["file"], "spec.md");
+    let spec = &discovered["specifications"]["countHint"];
+    assert_eq!(&info.result["specification"], spec);
+    let implementation = &discovered["implementations"]["countHint"][0];
+    let base_view = success(&client, json!({"id":"base-view","version":1,"app":app,"op":"read","path":"app.otalk"})).result;
+    let raw = base_view["text"].as_str().unwrap();
+    let links = discovered["implementations"]["countUp"].as_array().unwrap();
+    for (byte, _) in raw.match_indices("countUp") {
+        assert!(links.iter().any(|at| at["file"] == "app.otalk" && at["start"]["byte"].as_u64().unwrap() as usize <= byte && byte < at["end"]["byte"].as_u64().unwrap() as usize), "{links:?}");
+    }
+    let original = layer.replace("$app", &app);
+    for at in [spec, implementation] {
+        assert_eq!(at["file"], "layers/hint.otalk");
+        let bytes = at["start"]["byte"].as_u64().unwrap() as usize..at["end"]["byte"].as_u64().unwrap() as usize;
+        assert!(original[bytes].contains("countHint"));
+    }
     assert_eq!(info.result["replay"], "passed");
     success(
         &client,
@@ -572,6 +589,101 @@ Text("Café")
 }
 
 #[test]
+fn inserting_a_tagged_control_preserves_the_original_view_rule() -> anyhow::Result<()> {
+    check_tag_locations("app.otalk")?;
+    check_tag_locations("screen.otalk")
+}
+
+fn check_tag_locations(file: &str) -> anyhow::Result<()> {
+    use otalk_package::{Layer, Package, Registry};
+
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let mut base = Package::create("counter", "Counter", "local")?;
+    let source = str::from_utf8(&base.files["app.otalk"])?
+        .replace("action increment() for line countUp", "action increment()")
+        .replace("    view {", "    view for line countUp {")
+        .replace("Column(gap: 8) for line countUp", "Column(gap: 8)")
+        .replace("    view for", "    // @anchor before-view\n    view for");
+    assert_eq!(source.matches("for line countUp").count(), 1);
+    let source = if file == "app.otalk" {
+        source
+    } else {
+        let (main, view) = source.split_at(source.find("    // @anchor before-view").unwrap());
+        base.files.insert("app.otalk".into(), format!("{main}}}\n").into_bytes());
+        view.trim_end().strip_suffix('}').unwrap().to_owned()
+    };
+    base.files.insert(file.into(), source.as_bytes().to_vec());
+    let mut draft = registry.propose(base)?;
+    let guide = guide("start");
+    let hint = guide.split_once("```otalk\n").unwrap().1.split_once("```").unwrap().0.replace("$app", "counter");
+    let hint = hint.replace("// @after buttons", "// @after before-view\n// Café 木曜日\n// @after buttons");
+    draft.put(Layer::parse(&hint)?)?;
+    otalk_tools::activate(&registry, &draft, "install")?;
+    let client = Client::new(profile.path());
+    let info = success(&client, json!({"id":"links","version":1,"op":"discover","app":"counter"})).result;
+    for (id, path, body) in [("countUp", file, source), ("countHint", "layers/hint.otalk", hint)] {
+        let at = &info["implementations"][id][0];
+        assert_eq!(at["file"], path, "{at}");
+        let bytes = at["start"]["byte"].as_u64().unwrap() as usize..at["end"]["byte"].as_u64().unwrap() as usize;
+        assert_eq!(&body[bytes], id);
+    }
+    Ok(())
+}
+
+#[test]
+fn extending_notebook_results_preserves_both_search_action_links() -> anyhow::Result<()> {
+    use otalk_package::{Layer, Registry};
+
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let notebook = otalk_examples::embedded()?.into_iter().find(|p| p.manifest.id == "notebook").unwrap();
+    let mut draft = registry.propose(notebook)?;
+    let counts = otalk_examples::layers().into_iter().find(|(id, _)| *id == "section-counts").unwrap().1;
+    draft.put(Layer::parse(counts)?)?;
+    otalk_tools::activate(&registry, &draft, "install")?;
+
+    let client = Client::new(profile.path());
+    let info = success(&client, json!({"id":"links","version":1,"op":"discover","app":"notebook"})).result;
+    let rule = "notebook.search";
+    let links = info["implementations"][rule].as_array().unwrap();
+    let raw = str::from_utf8(&draft.base.files["search.otalk"])?;
+    for action in ["resetDetails", "indexLine"] {
+        let start = raw.find(&format!("action {action}(")).unwrap();
+        let byte = start + raw[start..].find(rule).unwrap();
+        assert!(links.iter().any(|at| at["file"] == "search.otalk" && at["start"]["byte"] == byte && at["end"]["byte"] == byte + rule.len()), "{action} has no tag at {byte}. {links:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_last_verified_revision_changes_only_after_a_passing_check() -> anyhow::Result<()> {
+    use otalk_package::{Package, Proof, Registry};
+
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let first = otalk_tools::activate(&registry, &registry.propose(Package::create("counter", "Counter", "local")?)?, "install")?;
+    let client = Client::new(profile.path());
+    let info = || success(&client, json!({"id":"info","version":1,"op":"discover","app":"counter"})).result;
+    let rule = || success(&client, json!({"id":"one","version":1,"op":"rule","app":"counter","rule":"countUp"})).result;
+    assert_eq!(rule()["last_verified"], first.revision);
+
+    // Simulate a host that installed a revision without recording the optional check index.
+    let mut draft = registry.edit("counter")?;
+    draft.base.files.get_mut("app.otalk").unwrap().extend_from_slice(b"\n// Local edition\n");
+    let next = registry.activate(&draft, "upgrade", |source| Ok(Proof::new(&source.compile(&[])?)))?;
+    assert_ne!(first.revision, next.revision);
+    assert!(rule()["replay"].is_null());
+    assert_eq!(rule()["last_verified"], first.revision);
+    assert_eq!(info()["reviews"]["last_verified"]["countUp"], first.revision);
+    let checked = success(&client, json!({"id":"check","version":1,"op":"check","app":"counter","rules":["countUp"]}));
+    assert_eq!(checked.result["passed"], true);
+    assert_eq!(rule()["last_verified"], next.revision);
+    assert_eq!(info()["reviews"]["last_verified"]["countUp"], next.revision);
+    Ok(())
+}
+
+#[test]
 fn replay_expires_when_a_dependency_or_provider_schema_changes() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let registry = otalk_package::Registry::new(profile.path());
@@ -607,6 +719,7 @@ fn replay_expires_when_a_dependency_or_provider_schema_changes() -> anyhow::Resu
     assert_eq!(registry.status("meter")?.revision, live.revision);
     let stale = rule(&client);
     assert!(stale["replay"].is_null(), "{stale}");
+    assert_eq!(stale["last_verified"], live.revision);
     assert_eq!(stale["reports"][0]["kind"], "visual");
     let discover = success(&client, json!({"id":"discover","version":1,"app":"meter","op":"discover"}));
     assert_eq!(discover.result["reviews"]["replay"], json!({}));
@@ -623,9 +736,11 @@ fn replay_expires_when_a_dependency_or_provider_schema_changes() -> anyhow::Resu
     let path = registry.active_path("meter")?.with_file_name("reviews").join(format!("{}.json", live.revision));
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
     legacy.as_object_mut().unwrap().remove("inputs");
+    legacy.as_object_mut().unwrap().remove("verified");
     std::fs::write(path, serde_json::to_vec(&legacy)?)?;
     let legacy = rule(&version_two);
     assert!(legacy["replay"].is_null());
+    assert_eq!(legacy["last_verified"], live.revision);
     assert_eq!(legacy["reports"][0]["kind"], "visual");
     Ok(())
 }
