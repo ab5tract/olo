@@ -2,13 +2,14 @@
 
 Olo took a one-time snapshot of selected source at Ply3 commit
 `44f113d2d5f41a76bd4e0f88e95b8c889780f796`. The snapshot came from Git
-objects, with no files from the working directory. It lives outside this
-repository during the import. Olo builds, tests and maintains its own
-copies. There is no tracking branch, synchronization step, external checkout
-or runtime dependency on Ply3.
+objects, with no files from the working directory. We removed the temporary
+extraction after copying the selected modules. Olo builds, tests and
+maintains its own copies. There is no tracking branch, synchronization
+step, external checkout or runtime dependency on Ply3.
 
 The [MIT notice](../../data/otalk/LICENSE-Ply3) accompanies the code and
-must accompany packages containing it.
+must accompany packages containing it. The pilot archive includes a copy
+at its root as `LICENSE-Ply3`.
 
 | Original path | Olo destination | What we keep |
 | --- | --- | --- |
@@ -20,9 +21,7 @@ The local manifests depend on Olo packages and ordinary Rust libraries.
 The source suffix is `.otalk`. Where a test needs a program, keep the
 fixture beside the test, with artificial records. The original desktop,
 renderer, agent connector, user profiles, session recordings, downloaded
-engines, typefaces, binaries and applications stay out of the import.
-Record additional copied units here as they land. Review destinations
-and their tests together.
+engines, typefaces, binaries and applications stayed out of the import.
 
 ## Module decisions
 

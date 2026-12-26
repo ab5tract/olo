@@ -1673,6 +1673,31 @@ clean-up then took the 301 GB of its store those files had held.
 swept when it has cargo's `CACHEDIR.TAG`. Scratch target directories
 elsewhere (`/var/tmp/...`) are the person who made them's to remove.
 
+## Trying an otalk app
+
+The [otalk pilot](otalk/PILOT.md) is an opt-in host for new apps. The
+examples in `data/otalk/apps` have an app manifest, rules in `spec.md`,
+source, checks and catalogs. The Rust bridge is in `crates/otalk-kit`.
+The binary is named `otalk` so the normal Olo installer leaves it out.
+
+To exercise an edit without changing your own profile, run these in the
+checkout. The first command builds the host and headless session tools.
+Each test prints the directory containing its reports.
+
+```sh
+/usr/bin/python3 -IB tools/dev/otalk --build --story --reload
+/usr/bin/python3 -IB tools/dev/otalk --controls --reload
+/usr/bin/python3 -IB tools/dev/otalk-upgrade
+/usr/bin/python3 -IB tools/dev/otalk-faults
+```
+
+For a Rust change use `jato check -p olo-otalk --all-targets` and
+`jato test -p olo-otalk` with the affected crates. On a machine without
+Jato substitute `cargo` for `jato`, or `cargo fmt` for `jato cargo fmt`.
+The [developer guide](otalk/README.md#developer-commands) lists the
+catalog, package, control and layout checks. Run the
+[release measurements](otalk/MEASUREMENTS.md) for performance work.
+
 ## Writing an app
 
 Apps are written on the kit (`crates/kit`, `olo-kit`: the Interface
@@ -4507,6 +4532,19 @@ a quotation or a bulleted, numbered or task list, by their marks.
    short UI text.
 
 ## The kit (crates/kit, `olo-kit`)
+
+An app whose instance ID includes a profile can call
+`olo_kit::app_menu::set_app_name(name)` once before opening a window.
+The About item then shows the app name while another launch can still
+find the right profile by ID.
+
+When a view keeps an existing `TextField` through a change, update its
+accessible name with `set_name`, face and size with `set_font`, and
+Return policy with `set_keeps_enter`. Reuse the child so its selection,
+composition and undo stack survive. For a read-only `TextView`, save
+`reading_position()` with the document identity and call
+`restore_reading_position` only for that same text. It takes a byte
+selection and a scroll offset in points.
 
 Every Olo app is built on olo-kit: the Interface Kit
 (`crates/interface`, re-exported whole) with Olo's look, its controls

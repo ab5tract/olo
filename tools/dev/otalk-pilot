@@ -81,8 +81,28 @@ def archive(stage, destination, env):
     check(not destination.exists(), f"Choose a new output path. {destination} already exists.")
     data = stage / "share/olo/otalk"
     data.parent.mkdir(parents=True)
-    subprocess.run([stage / "bin/otalk", "samples", data], check=True, cwd=stage.parent, env=env,
-                   stdout=subprocess.DEVNULL, timeout=120)
+    def capture(*args):
+        return subprocess.check_output([stage / "bin/otalk", *args], cwd=stage.parent, env=env, timeout=120)
+
+    packages = json.loads(capture("samples", data))
+    check(isinstance(packages, list) and packages, "Missing built-in packages.")
+    (data / "packages.json").write_text(json.dumps(packages, indent=2) + "\n")
+    formats = json.loads(capture("version"))
+    check(all(isinstance(formats.get(k), int) and formats[k] > 0
+              for k in ("host", "language", "kit", "package", "database", "window", "client", "worker", "data", "sharing")),
+          "The host did not report its supported formats.")
+    (data / "formats.json").write_text(json.dumps(formats, indent=2) + "\n")
+    api = json.loads(capture("guide", "api"))
+    check(api["version"] == formats["client"] and api.get("request") and api.get("response"),
+          "The client schema does not match this host.")
+    (data / "client.json").write_text(json.dumps(api, indent=2) + "\n")
+    (data / "language.md").write_bytes(capture("guide", "language"))
+    icons = stage / "share/olo/icons/svg"
+    icons.mkdir(parents=True)
+    for manifest in (data / "apps").glob("*/manifest.json"):
+        icon = json.loads(manifest.read_text())["icon"]
+        check(re.fullmatch("[a-z0-9_-]+", icon), f"Unknown built-in icon {icon!r}.")
+        shutil.copy2(ROOT / "data/icons/svg" / f"{icon}.svg", icons)
     skill = ROOT / ".claude/skills/otalk"
     for rel in ("SKILL.md", "agents/openai.yaml"):
         dest = stage / "skills/otalk" / rel
@@ -90,7 +110,7 @@ def archive(stage, destination, env):
         shutil.copy2(skill / rel, dest)
     shutil.copy2(SOURCE / "LICENSE-Ply3", stage)
     shutil.copy2(ROOT / "LICENSE", stage)
-    for name in ("README.md", "ORIGIN.md", "PILOT.md"):
+    for name in ("README.md", "ORIGIN.md", "PILOT.md", "RELEASE-NOTES.md"):
         shutil.copy2(ROOT / "docs/otalk" / name, stage)
     files = [p for p in sorted(stage.rglob("*")) if p.is_file()]
     entries = {}

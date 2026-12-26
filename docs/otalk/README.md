@@ -1,6 +1,12 @@
 # The otalk experiment
 
-[Implementation checklist](../OTALK-TODO.md) · [Slides](../otalk.html) · [Source and license](ORIGIN.md)
+[Pilot guide](PILOT.md) · [Source and license](ORIGIN.md)
+
+In an Olo checkout, see the [checklist](../OTALK-TODO.md),
+[slides](../otalk.html), [verification runs](EVIDENCE.md),
+[measurements](MEASUREMENTS.md) and [pilot decision](DECISION.md).
+The standalone archive includes the pilot guide and origin notes.
+Links to source files and developer tools refer to the checkout.
 
 ## First acceptance run
 
@@ -76,3 +82,26 @@ the code that initiated it never repeats that action.
 
 The experiment runs separately from existing Olo applications. It must
 leave normal startup, default handlers and the person’s data alone.
+
+## Developer commands
+
+[Run the pilot](PILOT.md) for examples of the command line and editing API.
+
+- `/usr/bin/python3 tools/dev/otalk --build --story --reload` starts a private headless desktop, exercises the Hours change, collects window trees, reviews and pictures and ends that desktop. The command prints the directory containing the evidence.
+- `/usr/bin/python3 -IB tools/dev/otalk --controls --reload` reads the saved correction check, repeats it through native fields and compares the data service's records before and after a fresh suite.
+- `/usr/bin/python3 -IB tools/dev/otalk-upgrade` checks cold, running and skipped versions, including a pending preview.
+- `/usr/bin/python3 -IB tools/dev/otalk-faults` runs disposable interruption tests. It needs Linux user and mount namespaces and local loopback. An overshoot of the intended write is inconclusive and stops the run.
+- `/usr/bin/python3 tools/dev/otalk billing` and `/usr/bin/python3 tools/dev/otalk notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
+- `/usr/bin/python3 tools/dev/ui-lint --dev --tiles --all-themes otalk` checks the pilot windows at the standard tile sizes.
+- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to open all three programs in an empty home. The pre-push hook runs this check on the release binary from the commit it tests.
+- `/usr/bin/python3 tools/dev/otalk-pilot --archive /var/tmp/otalk-pilot.tar.gz` tests a release binary and writes a separate archive. Its source comes from the executable. This command neither installs nor publishes anything.
+
+Build the host with `jato build -p olo-otalk` and run
+`jato test -p olo-otalk -p otalk-kit -p otalk-examples` for the examples
+and their controls. Use `jato cargo fmt -p olo-otalk -- --check`,
+`jato check -p olo-otalk --all-targets` and
+`jato clippy -p olo-otalk --all-targets --no-deps -- -D warnings`.
+Add each affected package with `-p`. On a machine without Jato, use
+`cargo build`, `cargo test`, `cargo fmt`, `cargo check` and `cargo clippy`.
+Run `/usr/bin/python3 -IB tools/tests/test_otalk.py` for the Python
+scripts and package selection.

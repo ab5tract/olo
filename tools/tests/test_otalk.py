@@ -20,6 +20,19 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_session_ignores_caller_handoffs_and_cleans_up_partial_startup(self):
+        session = script("otalk")["Session"]
+        handoffs = ("WAYLAND_SOCKET", "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict.fromkeys(handoffs, "inherited")):
+            root = Path(tmp)
+            runner = session(root, root)
+            self.assertFalse(set(handoffs) & runner.env.keys())
+            runner.cli = Mock()
+            runner.kit = Mock(side_effect=[RuntimeError("startup failed"), None])
+            with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                runner.exercise(Mock())
+            self.assertEqual([c.args[0] for c in runner.kit.call_args_list], ["start", "stop"])
+
     def test_ordinary_olo_release_excludes_the_pilot(self):
         audit = script("otalk-pilot")["audit"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -72,6 +85,14 @@ if sys.argv[1] == "samples":
     dest = Path(sys.argv[2])
     dest.mkdir()
     (dest / "source").write_text("tested")
+    app = dest / "apps/test"
+    app.mkdir(parents=True)
+    (app / "manifest.json").write_text(json.dumps(dict(icon="calculator")))
+    print(json.dumps([dict(id="test", version=2)]))
+elif sys.argv[1] == "version":
+    print(json.dumps(dict.fromkeys("host language kit package database window client worker data sharing".split(), 1)))
+elif sys.argv[1] == "guide":
+    print(json.dumps(dict(version=1, request="in", response="out")) if sys.argv[2] == "api" else "Test language")
 else:
     assert Path(os.environ["HOME"]) == Path.cwd()
     assert os.environ["OLO_POOL_PORT"] == "0"
@@ -91,7 +112,11 @@ else:
                 self.assertEqual(files.extractfile("otalk/bin/otalk").read(), tested)
                 self.assertEqual(files.extractfile("otalk/share/olo/otalk/source").read(), b"tested")
                 digest = json.load(files.extractfile("otalk/contents.json"))["sha256"]
+                self.assertIn("RELEASE-NOTES.md", digest)
                 self.assertIn("skills/otalk/SKILL.md", digest)
+                self.assertIn("share/olo/icons/svg/calculator.svg", digest)
+                for path in ("packages.json", "formats.json", "client.json", "language.md"):
+                    self.assertIn("share/olo/otalk/" + path, digest)
                 for name, expected in digest.items():
                     data = files.extractfile("otalk/" + name).read()
                     self.assertEqual(hashlib.sha256(data).hexdigest(), expected, name)
@@ -228,16 +253,57 @@ else:
     def test_two_grouped_windows_are_separated_before_measuring(self):
         cost = script("otalk-cost")
         session = Mock()
+        tabs = [{"id": 42, "app_id": "hours", "group": 9}, {"id": 43, "app_id": "hours", "group": 9}]
+        visible = [{"id": 42, "app_id": "hours", "content": {"x": 20, "width": 50}},
+                   {"id": 43, "app_id": "hours", "content": {"x": 80, "width": 50}}]
+        # An IPC reply can arrive before the group and new frames appear in list_windows.
         session.windows.side_effect = [
-            [{"id": 42, "group": 9}, {"id": 43, "group": 9}],
-            [{"id": 42, "settling": True}, {"id": 43}],
-            [{"id": 42, "content": {"x": 20, "width": 50}}, {"id": 43, "content": {"x": 80, "width": 50}}],
+            tabs, tabs, [dict(visible[0], settling=True), visible[1]], visible,
+            [dict(visible[0], covered=True), visible[1]], visible,
         ]
+        def ipc(op, **kwargs):
+            if op == "arrange" and session.windows.call_count < 4:
+                raise RuntimeError("windows 42 and 43 are tabs of one group")
+        session.ipc.side_effect = ipc
         with patch("time.sleep"):
             cost["side_by_side"](session)
         ops = session.ipc.call_args_list
-        self.assertEqual([op.args[0] for op in ops], ["ungroup_window", "arrange"])
+        self.assertEqual([op.args[0] for op in ops], ["group_app", "arrange"])
+        self.assertEqual(ops[0].kwargs, {"app_id": "hours", "grouped": False})
+        self.assertEqual(session.windows.call_count, 6)
         self.assertEqual([w["x"] for w in ops[-1].kwargs["windows"]], [0, 0.5])
+
+    def test_two_windows_can_be_listed_before_automatic_grouping(self):
+        cost = script("otalk-cost")
+        session = Mock()
+        pair = [{"id": i, "app_id": "hours", "content": {"x": i * 50, "width": 50}} for i in (1, 2)]
+        session.windows.side_effect = [pair, [dict(w, group=77) for w in pair], pair, pair]
+        with patch("time.sleep"):
+            cost["side_by_side"](session)
+        self.assertEqual([op.args[0] for op in session.ipc.call_args_list], ["group_app", "arrange"])
+        self.assertEqual(session.windows.call_count, 4)
+
+    def test_novel_edits_change_a_visible_threshold_and_returns_are_labelled(self):
+        cost = script("otalk-cost")
+        raw = (DEV.parents[1] / "data/otalk/layers/weekly-totals.otalk").read_text()
+        novel = list(cost["changes"](raw, "novel", 25))
+        self.assertEqual(novel[0], ("first", raw))
+        self.assertEqual(len({text for _, text in novel}), 26)
+        self.assertEqual({kind for kind, _ in novel[1:]}, {"novel"})
+        self.assertIn("r.minutes > 5", novel[1][1])
+        self.assertIn("over 125 min", novel[-1][1])
+        self.assertIn(".reversed()", novel[1][1])
+        self.assertNotIn(".reversed()", novel[2][1])
+        alternating = list(cost["changes"](raw, "alternating", 5))
+        self.assertEqual([kind for kind, _ in alternating], ["first", "novel"] + ["returning"] * 4)
+        self.assertEqual(alternating[2][1], raw)
+        self.assertEqual(alternating[1][1], alternating[3][1])
+        edits = [{"index": i, "change": kind, "status": "measured", "earliest_us": i * 10, "latest_us": i * 20}
+                 for i, (kind, _) in enumerate(alternating)]
+        grouped = cost["latencies"](edits, [])["by_change"]
+        self.assertEqual(grouped["novel"]["earliest"]["samples"], 1)
+        self.assertEqual(grouped["returning"]["latest"]["samples"], 4)
+        self.assertEqual(grouped["returning"]["latest"]["p95_us"], 100)
 
     def test_story_undoes_and_redoes_the_note_without_losing_focus(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -331,6 +397,21 @@ print('{"receipt":{"revision":"new"}}')
             self.assertGreaterEqual(keys[0], start)
             self.assertEqual(field["value"], "pi" + "a" * len(keys) + "er")
             self.assertFalse(session.wait.call_args.args[0]([dict(field, value="pier")]))
+
+    def test_incomplete_frame_samples_and_stationary_scroll_are_rejected(self):
+        measured = script("otalk-workload")["measured_frames"]
+        first = {"scrolls": [[0, 0, 0, 220]]}
+        with self.assertRaisesRegex(RuntimeError, "1200 of 1201"):
+            measured("search", [{"frames": 1201, "marks": [first] * 1200}])
+        with self.assertRaisesRegex(RuntimeError, "position"):
+            measured("scroll", [{"frames": 2, "marks": [first, first]}])
+        moved = {"scrolls": [[0, 15, 0, 220]]}
+        pair = {"scrolls": first["scrolls"] + moved["scrolls"]}
+        with self.assertRaisesRegex(RuntimeError, "position"):
+            measured("scroll", [{"frames": 2, "marks": [pair, pair]}])
+        with self.assertRaisesRegex(RuntimeError, "position"):
+            measured("scroll", [{"frames": 1, "marks": [first]}, {"frames": 1, "marks": [moved]}])
+        self.assertEqual(measured("scroll", [{"frames": 2, "marks": [first, moved]}]), [first, moved])
 
     def test_process_counts_include_worker_thread_switches(self):
         sample = script("otalk-cost")["sample_processes"]

@@ -1329,6 +1329,40 @@ if args.first().is_some_and(|a| a == "--glance") {
 }
 ```
 
+## Live changes in an experimental app
+
+The optional [otalk host](otalk/PILOT.md) opens new app packages on
+the same Olo kit. The [Hours example](../data/otalk/apps/hours) puts
+the week calculation in `week.otalk`. The editable description in
+`spec.md` refers to it by rule ID. A [personal layer](../data/otalk/layers/weekly-totals.otalk)
+extends that calculation and ships a check for each grouping. It can
+call the original function. An update can rename the function while
+keeping its definition ID.
+
+A window receives a tree of controls and stable keys from a worker.
+The looper keeps a compatible child when its key survives a change.
+In Hours, grouping can rearrange the list while the same Note editor
+keeps its selection and undo history. Use the record ID in a row key
+so that sorting never puts one entry's draft into the next entry.
+
+The source editor and the JSON client both prepare drafts against an
+installed revision. The host checks the draft and its declared access,
+asks each window to reach an input boundary, then stages the new view.
+An incompatible state transfer rejects the change. A rollback selects
+an earlier source revision. A record edit has its own history.
+Sending a message or changing an external account requires a separate
+decision even if the code that requested it later goes away.
+
+Billing [reads a projection](../data/otalk/apps/billing) of an Hours
+entry. Its duration has an inverse that changes the end time while
+preserving unrelated fields. The data service checks the underlying
+fields on reads and writes. Use a read-only projection when a proposed
+edit could mean two different changes to the original.
+
+To follow one change from a visible control through its rule, checks,
+window vote and backup, see the [pilot guide](otalk/PILOT.md) and
+[verification runs](otalk/EVIDENCE.md).
+
 ## Best practices
 
 Each of these is here because breaking it cost a bug or a slow frame.

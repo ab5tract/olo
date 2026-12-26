@@ -55,6 +55,11 @@ if grep -qE '^(README\.md$|docs/readme/|tools/readme-changelog\.py$)' <<< "$chan
 fi
 ui_code=false
 german_catalog=false
+otalk=false
+if grep -qE '^(apps/otalk/|crates/otalk-|data/otalk/|tools/dev/otalk(-pilot)?$)' <<< "$changed"; then
+    otalk=true
+    ui_code=true
+fi
 if grep -qE '^(apps/|crates/(kit|interface|kit-base|theme|preview|screen-pane)/|vendor/)' <<< "$changed"; then
     ui_code=true
 fi
@@ -70,6 +75,9 @@ fi
 # else those touched.
 picked=()
 if "$ui_code" && ! grep -qE '^(crates/(kit|interface|kit-base|theme|preview)/|vendor/)' <<< "$changed"; then
+    if "$otalk" && ! grep -q '^apps/otalk/' <<< "$changed"; then
+        picked+=("otalk")
+    fi
     for app in $(echo "$changed" | sed -nE 's#^apps/([^/]+)/.*#\1#p' | sort -u); do
         # (ui-lint takes apps/' directory names: "disk-usage" is Disk Usage.)
         case $app in
@@ -239,6 +247,9 @@ checks() {
     build=cargo
     command -v jato > /dev/null 2>&1 && build=jato
     env -u WAYLAND_DISPLAY -u OLO_SOCKET "$build" build --release --workspace >&2
+    if "$otalk"; then
+        env -u WAYLAND_DISPLAY -u OLO_SOCKET /usr/bin/python3 tools/dev/otalk-pilot --binary "${CARGO_TARGET_DIR:-target}/release/otalk" >&2
+    fi
     echo "pre-push: the release build took $((SECONDS - began)) s" >&2
     began=$SECONDS
     if "$ui_code"; then
