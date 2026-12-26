@@ -21557,8 +21557,8 @@ Screens' Export Video uses too).
   (`media::mp4_later_entries`; the mp4 crate reads only the first
   entry), GIF export gives the decoder a later entry's sets at its first
   sample, and Trim copies every entry and switches at the same samples
-  (`trim::video_entries`, which reads `moov` alone rather than the
-  whole file). With no other encoder, or the file refusing (a full
+  (`trim::Movie::open` finds the track by ID in `moov` and `entries_for`
+  reads its sample table). With no other encoder, or the file refusing (a full
   disk), the recording stops there and what was recorded is kept: the
   file finished, `stopped_early` saying why, the recorder stopped.
   `OLO_RECORDING_FAIL_AT=N` makes picture N fail (`N!`: the encoder

@@ -197,12 +197,15 @@ in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
   `src/track.rs` uses the packet duration from `trun`, then the
   fragment default from `tfhd`, then the track default. Sample reads
   and Trim use the same duration runs and count ticks in 64 bits.
+  Preview builds its seek table from these runs. `sync_samples` uses
+  the same fragment flags as `read_sample` to locate key frames.
   The reader checks each packet's address against its `mdat`, including
   the signed run offset and the sizes of earlier packets. It reads sync
   flags and composition offsets from the fragment. It requires explicit
   packet sizes in `trun` and rejects ambiguous base addresses and tracks
-  with both initial samples and fragments. In `src/mp4box/traf.rs` it
-  rejects a second `trun` in a `traf` to avoid losing the first run.
+  with both initial samples and fragments. `src/mp4box/traf.rs` checks
+  that each child fits and flags a second `trun` in a `traf`. Only
+  reads of that track fail, so Trim can still copy the other tracks.
 - **taffy 0.9.0** (MIT): layout for a tree kept from one layout to the
   next went wrong when part of it was laid out again (a tree built anew
   for every frame never meets it; olo-interface keeps its tree). Two

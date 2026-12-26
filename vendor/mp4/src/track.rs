@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::mp4box::traf::TrafBox;
 use crate::mp4box::trak::TrakBox;
+use crate::mp4box::trun::TrunBox;
 use crate::mp4box::{
     avc1::Avc1Box, co64::Co64Box, ctts::CttsBox, ctts::CttsEntry, hev1::Hev1Box, mp4a::Mp4aBox,
     smhd::SmhdBox, stco::StcoBox, stsc::StscEntry, stss::StssBox, stts::SttsEntry, tx3g::Tx3gBox,
@@ -348,7 +349,9 @@ impl Mp4Track {
         {
             self.fragments = Err("initial samples and fragments in the same track");
         }
-        if let Some(run) = &traf.trun {
+        if traf.multiple_runs {
+            self.fragments = Err("multiple runs in one track fragment");
+        } else if let Some(run) = &traf.trun {
             self.fragment_count = self
                 .fragment_count
                 .checked_add(run.sample_count)
@@ -376,6 +379,35 @@ impl Mp4Track {
         } else {
             Ok(&self.fragment_index()?.durations)
         }
+    }
+
+    /// Olo: one-based key frames for seeking. Without a sync table,
+    /// every sample in an unfragmented track is a key frame.
+    pub fn sync_samples(&self) -> Result<Option<Vec<u32>>> {
+        if self.trafs.is_empty() {
+            return Ok(self
+                .trak
+                .mdia
+                .minf
+                .stbl
+                .stss
+                .as_ref()
+                .map(|s| s.entries.clone()));
+        }
+        let fragments = self.fragment_index()?;
+        let mut syncs = Vec::new();
+        for (&start, traf) in fragments.first.iter().zip(&self.trafs) {
+            let run = traf
+                .trun
+                .as_ref()
+                .ok_or(Error::BoxNotFound(BoxType::TrunBox))?;
+            for i in 0..run.sample_count as usize {
+                if self.fragment_sync(traf, run, i) {
+                    syncs.push((start + i + 1) as u32);
+                }
+            }
+        }
+        Ok(Some(syncs))
     }
 
     pub fn video_profile(&self) -> Result<AvcProfile> {
@@ -595,6 +627,19 @@ impl Mp4Track {
         }
     }
 
+    // Olo: seeking and reading a packet must agree on its sync flag.
+    fn fragment_sync(&self, traf: &TrafBox, run: &TrunBox, i: usize) -> bool {
+        let flags = run
+            .sample_flags
+            .get(i)
+            .copied()
+            .or(if i == 0 { run.first_sample_flags } else { None })
+            .or(traf.tfhd.default_sample_flags)
+            .unwrap_or(self.default_sample_flags);
+        let depends_on = (flags >> 24) & 3;
+        flags & 0x0001_0000 == 0 && matches!(depends_on, 0 | 2)
+    }
+
     // Olo: resolve all fragment fields from the same run and local packet.
     fn fragment_sample(&self, index: usize) -> Result<(u64, u32, i32, bool)> {
         let fragments = self.fragment_index()?;
@@ -610,15 +655,7 @@ impl Mp4Track {
             .trun
             .as_ref()
             .ok_or(Error::BoxNotFound(BoxType::TrunBox))?;
-        let flags = run
-            .sample_flags
-            .get(i)
-            .copied()
-            .or(if i == 0 { run.first_sample_flags } else { None })
-            .or(traf.tfhd.default_sample_flags)
-            .unwrap_or(self.default_sample_flags);
-        let depends_on = (flags >> 24) & 3;
-        let sync = flags & 0x0001_0000 == 0 && matches!(depends_on, 0 | 2);
+        let sync = self.fragment_sync(traf, run, i);
         let cts = run.sample_cts.get(i).copied().unwrap_or(0);
         let rendering_offset = match run.version {
             0 => i32::try_from(cts)

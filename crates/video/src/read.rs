@@ -20,6 +20,9 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     timescale: u32,
+    /// Media ticks before the edit list's first visible picture.
+    pub(crate) lead: u32,
+    audio: Option<crate::trim::AudioTrack>,
     samples: u32,
     duration: u64,
     /// What its decoder starts from.
@@ -38,17 +41,10 @@ fn entry_sets(entry: &[u8]) -> Option<Vec<u8>> {
         b"avc1" | b"avc3" => {
             let c = crate::trim::find(boxes, b"avcC")?;
             let mut out = Vec::new();
-            let mut at = 5;
-            for mask in [0x1f, 0xff] {
-                let n = (*c.get(at)? & mask) as usize;
-                at += 1;
-                for _ in 0..n {
-                    let l = u16::from_be_bytes([*c.get(at)?, *c.get(at + 1)?]) as usize;
-                    out.extend_from_slice(&[0, 0, 0, 1]);
-                    out.extend_from_slice(c.get(at + 2..at + 2 + l)?);
-                    at += 2 + l;
-                }
-            }
+            crate::trim::avc_sets(c, |set| {
+                out.extend_from_slice(&[0, 0, 0, 1]);
+                out.extend_from_slice(set);
+            })?;
             Some(out)
         }
         b"av01" => crate::trim::find(boxes, b"av1C").and_then(|c| c.get(4..)).map(<[u8]>::to_vec),
@@ -68,9 +64,14 @@ enum Start {
 
 impl Video {
     pub fn open(path: &Path) -> Result<Video, String> {
-        let crate::trim::Movie { reader, track, entries, .. } = crate::trim::Movie::open(path)?;
+        let crate::trim::Movie { reader, track, start: lead, audio, entries, .. } = crate::trim::Movie::open(path)?;
         let t = &reader.tracks()[&track];
-        let later = entries.iter().skip(1).filter_map(|(from, e)| Some((*from, entry_sets(e)?))).collect();
+        let mut later = Vec::new();
+        for (from, e) in entries.iter().skip(1) {
+            if !matches!(&e[4..8], b"hvc1" | b"hev1") {
+                later.push((*from, entry_sets(e).ok_or("invalid video sample configuration")?));
+            }
+        }
         let entry = entries.into_iter().next().map(|(_, e)| e).ok_or("no video entry")?;
         // (A visual sample entry: 8 bytes of header and 78 of fields, then
         // its boxes.)
@@ -85,7 +86,12 @@ impl Video {
             return Err("a movie or track clock is missing".into());
         }
         let (timescale, samples, duration) = (t.timescale(), t.sample_count(), t.duration().as_millis() as u64);
-        Ok(Video { reader: Mutex::new(reader), track, width, height, timescale, samples, duration, start, later })
+        Ok(Video { reader: Mutex::new(reader), track, width, height, timescale, lead: lead.unwrap_or(0), audio, samples, duration, start, later })
+    }
+
+    /// Export reads the sound from the same file after the last picture.
+    pub(crate) fn into_audio(self) -> Option<(crate::trim::Reader, crate::trim::AudioTrack)> {
+        Some((self.reader.into_inner().unwrap_or_else(|e| e.into_inner()), self.audio?))
     }
 
     /// Whether sample `i` starts a stream (the first, or a later sample

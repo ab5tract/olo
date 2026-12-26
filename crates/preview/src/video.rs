@@ -1451,9 +1451,13 @@ impl Mp4 {
                 nal_len = avcc.length_size_minus_one as usize % 4 + 1;
             }
         }
+        // A fragmented track can have empty stts and stss tables. Use
+        // the same duration runs and key frames as the packet reader.
+        let durations = t.sample_durations().map_err(|e| e.to_string())?;
+        let syncs = t.sync_samples().map_err(|e| e.to_string())?;
         let mut times = Vec::with_capacity(t.sample_count() as usize);
         let mut at = 0u64;
-        for e in &stbl.stts.entries {
+        for e in durations {
             for _ in 0..e.sample_count {
                 times.push(at);
                 at += e.sample_delta as u64;
@@ -1479,7 +1483,7 @@ impl Mp4 {
             Codec::H264 | Codec::Av1 => input.open().ok().map(|(mut f, len)| media::mp4_later_entries(&mut f, len, track)).unwrap_or_default(),
             _ => Vec::new(),
         };
-        Ok(Mp4 { track, codec, timescale, shift, sets, later, hevc, colour, nal_len, times, syncs: stbl.stss.as_ref().map(|s| s.entries.clone()), next: 1, reader })
+        Ok(Mp4 { track, codec, timescale, shift, sets, later, hevc, colour, nal_len, times, syncs, next: 1, reader })
     }
 }
 
@@ -1684,6 +1688,66 @@ impl Demux for Mkv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_regression_fragment_times_and_sync_samples_drive_seeks() {
+        use mp4::WriteBox as _;
+        use olo_video::{H264, Order};
+
+        fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            [((body.len() + 8) as u32).to_be_bytes().as_slice(), kind, body].concat()
+        }
+
+        // Two pairs of pictures, each with its own key frame.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fragments.mp4");
+        let mut mux = olo_video::Mp4::create(&path, 64, 48, 1000).unwrap();
+        for level in [64, 160] {
+            let mut enc = H264::new(64, 48, 30).unwrap();
+            let mut pixels = vec![level; 64 * 48 * 4];
+            for ms in [100, 400] {
+                pixels[..128].fill(ms as u8);
+                let (bits, key) = enc.encode(&pixels, 256, Order::Bgra).unwrap();
+                assert_eq!(key, ms == 100);
+                mux.add(&bits, key, ms).unwrap();
+            }
+        }
+        mux.finish().unwrap();
+
+        // Keep the original mdat. Move its sample table into two track fragments.
+        let mut r = mp4::read_mp4(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let end = bytes.windows(4).rposition(|w| w == b"moov").unwrap() - 4;
+        bytes.truncate(end);
+        let table = &mut r.moov.traks[0].mdia.minf.stbl;
+        let offsets = std::mem::take(&mut table.co64.as_mut().unwrap().entries);
+        let sizes = std::mem::take(&mut table.stsz.sample_sizes);
+        table.stsz.sample_count = 0;
+        table.stsc.entries.clear();
+        table.stts.entries.clear();
+        table.stss = None;
+        let mut init = Vec::new();
+        r.moov.write_box(&mut init).unwrap();
+        let trex = atom(b"trex", &[0u32, 1, 1, 0, 0, 0x10000].map(u32::to_be_bytes).concat());
+        bytes.extend(atom(b"moov", &[&init[8..], &atom(b"mvex", &trex)].concat()));
+        for (seq, i) in [(1u32, 0), (2u32, 2)] {
+            let mfhd = atom(b"mfhd", &[0, seq].map(u32::to_be_bytes).concat());
+            let tfhd = atom(b"tfhd", &[&1u32.to_be_bytes()[..], &1u32.to_be_bytes(), &offsets[i].to_be_bytes()].concat());
+            let trun = atom(b"trun", &[0x304, 2, 0x0200_0000, 100, sizes[i], 400, sizes[i + 1]].map(u32::to_be_bytes).concat());
+            bytes.extend(atom(b"moof", &[mfhd, atom(b"traf", &[tfhd, trun].concat())].concat()));
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let input = Input::file(&path);
+        let mut video = Mp4::open(&input).unwrap();
+        assert_eq!(video.next().map(|p| p.pts), Some(0.0));
+        assert_eq!(all_pictures(&path), [0.0, 0.1, 0.5, 0.6]);
+        video.seek(0.9);
+        assert_eq!(video.next().unwrap().pts, 0.5);
+        assert_eq!(video.next().unwrap().pts, 0.6);
+        assert!(video.next().is_none());
+        video.seek(0.15);
+        assert_eq!(video.next().unwrap().pts, 0.0);
+    }
 
     /// What a seek costs at 4K (H.264, OpenH264's key frames two seconds
     /// apart): to just before the second key frame, so every picture

@@ -103,6 +103,13 @@ impl Playback {
 /// reading the packets before the cut.
 fn audio_packets(track: &mp4::Mp4Track, from: u64, to: u64) -> Result<Option<std::ops::Range<u32>>, String> {
     let durations = track.sample_durations().map_err(|e| e.to_string())?;
+    // An offset can move a packet across either cut, even past the last
+    // decode time. Check the whole track before selecting by decode time.
+    let shifted = track.trak.mdia.minf.stbl.ctts.as_ref().is_some_and(|c| c.entries.iter().any(|e| e.sample_offset != 0))
+        || track.trafs.iter().filter_map(|f| f.trun.as_ref()).any(|run| run.sample_cts.iter().any(|&offset| offset != 0));
+    if shifted {
+        return Err("Trim can't keep sound with composition offsets".into());
+    }
     if from >= to {
         return Ok(None);
     }
@@ -131,7 +138,7 @@ fn trim_with(src: &Path, start: f64, end: f64, cancel: &AtomicBool, create: impl
     if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
         return Err("the end must come after the start".into());
     }
-    let Movie { reader: mut r, track: vt, entries, marked } = Movie::open(src)?;
+    let Movie { reader: mut r, track: vt, entries, marked, audio, .. } = Movie::open(src)?;
     let movie_scale = r.moov.mvhd.timescale;
     let video = &r.tracks()[&vt];
     let play = Playback::of(video, movie_scale, end)?;
@@ -186,9 +193,8 @@ fn trim_with(src: &Path, start: f64, end: f64, cancel: &AtomicBool, create: impl
     // Keep the audio clock's precision. Convert a video sample time back
     // to playback time only when a missing key frame or EOF cut the range.
     let mut audio_samples = Vec::new();
-    let sound = tracks(&r).find(|t| t.track_type().ok() == Some(mp4::TrackType::Audio) && t.media_type().ok() == Some(mp4::MediaType::AAC));
-    let audio = if let Some(t) = sound {
-        let at = t.track_id();
+    let audio = if let Some(at) = audio.map(|a| a.id) {
+        let t = &r.tracks()[&at];
         let from = if visible_start > from_ticks { play.seconds(visible_start) } else { start.max(play.start) };
         let to = if visible_end < to_ticks { play.seconds(visible_end) } else { play.end };
         let sound = Playback::of(t, movie_scale, end)?;
@@ -200,10 +206,7 @@ fn trim_with(src: &Path, start: f64, end: f64, cancel: &AtomicBool, create: impl
             }
             // The reader exposes the configuration of the first AAC entry only.
             visit_entries(t, |_, index| (index == 1).then_some(())).ok_or("unsupported AAC sample description")?;
-            let aot = t.audio_profile().map(|p| p as u8).unwrap_or(2);
-            let freq = t.sample_freq_index().map(|f| f as u8).unwrap_or(3);
-            let chans = t.channel_config().map(|c| c as u8).unwrap_or(2);
-            let config = vec![(aot << 3) | (freq >> 1), ((freq & 1) << 7) | (chans << 3)];
+            let (config, channels) = aac_config(t);
             let bitrate = t.bitrate();
             let mut delay = 0;
             let mut media_ticks = 0u32;
@@ -218,7 +221,7 @@ fn trim_with(src: &Path, start: f64, end: f64, cancel: &AtomicBool, create: impl
                 media_ticks = media_ticks.checked_add(ticks).ok_or("the trimmed sound is too long for this MP4")?;
                 audio_samples.push((s.bytes, ticks));
             }
-            let track = aac::Track { config, channels: u32::from(chans), delay };
+            let track = aac::Track { config, channels, delay };
             Some((track, sound.scale, bitrate))
         } else {
             None
@@ -275,11 +278,19 @@ pub(crate) fn video_entry(path: &Path) -> Option<Vec<u8>> {
 
 pub(crate) type Reader = mp4::Mp4Reader<BufReader<File>>;
 
-/// Keep the sample tables, the raw codec entries and the recording mark
+/// The chosen AAC track and its first edit, in media ticks.
+pub(crate) struct AudioTrack {
+    pub(crate) id: u32,
+    pub(crate) start: Option<u32>,
+}
+
+/// Keep the sample tables, edits, codec entries and recording mark
 /// together even if someone replaces the file at its name.
 pub(crate) struct Movie {
     pub(crate) reader: Reader,
     pub(crate) track: u32,
+    pub(crate) start: Option<u32>,
+    pub(crate) audio: Option<AudioTrack>,
     pub(crate) entries: Vec<(u32, Vec<u8>)>,
     marked: bool,
 }
@@ -296,9 +307,12 @@ impl Movie {
             return Err("duplicate track ID".into());
         }
         let video = tracks(&reader).find(|t| t.track_type().ok() == Some(mp4::TrackType::Video)).ok_or("no video in it")?;
+        video.sample_durations().map_err(|e| e.to_string())?;
         let track = video.track_id();
-        let entries = entries_for(&moov, video).ok_or("missing or unsupported video sample description (H.264, HEVC or AV1)")?;
-        Ok(Self { reader, track, entries, marked: marked(&moov) })
+        let body = track_box(&moov, track).ok_or("missing video track")?;
+        let entries = entries_for(body, video).ok_or("missing or unsupported video sample description (H.264, HEVC or AV1)")?;
+        let audio = aac_track(&reader).map(|t| AudioTrack { id: t.track_id(), start: track_box(&moov, t.track_id()).and_then(edit_start) });
+        Ok(Self { reader, track, start: edit_start(body), audio, entries, marked: marked(&moov) })
     }
 }
 
@@ -311,6 +325,17 @@ fn tracks(reader: &Reader) -> impl Iterator<Item = &mp4::Mp4Track> {
     reader.moov.traks.iter().map(|t| &reader.tracks()[&t.tkhd.track_id])
 }
 
+pub(crate) fn aac_track(reader: &Reader) -> Option<&mp4::Mp4Track> {
+    tracks(reader).find(|t| t.track_type().ok() == Some(mp4::TrackType::Audio) && t.media_type().ok() == Some(mp4::MediaType::AAC))
+}
+
+pub(crate) fn aac_config(t: &mp4::Mp4Track) -> (Vec<u8>, u32) {
+    let aot = t.audio_profile().map(|p| p as u8).unwrap_or(2);
+    let freq = t.sample_freq_index().map(|f| f as u8).unwrap_or(3);
+    let chans = t.channel_config().map(|c| c as u8).unwrap_or(2);
+    (vec![(aot << 3) | (freq >> 1), ((freq & 1) << 7) | (chans << 3)], u32::from(chans))
+}
+
 /// Width and height in a visual sample entry, including codecs the MP4 reader skips.
 pub(crate) fn dimensions(entry: &[u8]) -> (u32, u32) {
     (u32::from(u16::from_be_bytes([entry[32], entry[33]])), u32::from(u16::from_be_bytes([entry[34], entry[35]])))
@@ -321,56 +346,86 @@ pub(crate) fn video_entries(path: &Path) -> Option<Vec<(u32, Vec<u8>)>> {
     Some(Movie::open(path).ok()?.entries)
 }
 
-/// The MP4 reader knows only the first sample description. Look up the
-/// whole table by track ID and use the reader's chunk-to-sample mapping.
-fn entries_for(moov: &[u8], track: &mp4::Mp4Track) -> Option<Vec<(u32, Vec<u8>)>> {
-    let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).and_then(|x| x.try_into().ok()).map(u32::from_be_bytes);
+fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Match the raw track to the reader's selection by ID.
+fn track_box(moov: &[u8], id: u32) -> Option<&[u8]> {
     let mut at = 0;
     while let Some((kind, body, next)) = child(moov, at) {
         at = next;
-        if kind != *b"trak" {
-            continue;
-        }
-        let tkhd = find(body, b"tkhd")?;
-        let id = u32_at(tkhd, if *tkhd.first()? == 1 { 20 } else { 12 })?;
-        if id != track.track_id() {
-            continue;
-        }
-        let mdia = find(body, b"mdia")?;
-        let stbl = find(mdia, b"minf").and_then(|m| find(m, b"stbl"))?;
-        let stsd = find(stbl, b"stsd")?;
-        let mut entries = Vec::new();
-        let mut rest = stsd.get(8..)?;
-        for _ in 0..u32_at(stsd, 4)? {
-            let size = u32_at(rest, 0)? as usize;
-            if size < 8 {
-                return None;
+        if kind == *b"trak" {
+            let tkhd = find(body, b"tkhd")?;
+            if u32_at(tkhd, if *tkhd.first()? == 1 { 20 } else { 12 })? == id {
+                return Some(body);
             }
-            let (entry, next) = rest.split_at_checked(size)?;
-            entries.push(entry);
-            rest = next;
         }
-        let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
-        visit_entries(track, |from, index| {
-            let entry = *entries.get(index.checked_sub(1)? as usize)?;
-            // The fixed fields of a visual sample entry take 86 bytes with its header.
-            let boxes = entry.get(86..)?;
-            let (config, minimum) = match crate::Codec::of_entry(&entry[4..8])? {
-                crate::Codec::H264 => (b"avcC", 7),
-                crate::Codec::Hevc => (b"hvcC", 23),
-                crate::Codec::Av1 => (b"av1C", 4),
-            };
-            if find(boxes, config)?.len() < minimum || matches!(dimensions(entry), (0, _) | (_, 0)) {
-                return None;
-            }
-            if out.last().is_none_or(|(_, last)| last != entry) {
-                out.push((from, entry.to_vec()));
-            }
-            Some(())
-        })?;
-        return (!out.is_empty()).then_some(out);
     }
     None
+}
+
+/// The MP4 reader knows only the first sample description. Read the
+/// whole table and use the reader's chunk-to-sample mapping.
+fn entries_for(body: &[u8], track: &mp4::Mp4Track) -> Option<Vec<(u32, Vec<u8>)>> {
+    let mdia = find(body, b"mdia")?;
+    let stbl = find(mdia, b"minf").and_then(|m| find(m, b"stbl"))?;
+    let stsd = find(stbl, b"stsd")?;
+    let mut entries = Vec::new();
+    let mut rest = stsd.get(8..)?;
+    for _ in 0..u32_at(stsd, 4)? {
+        let size = u32_at(rest, 0)? as usize;
+        if size < 8 {
+            return None;
+        }
+        let (entry, next) = rest.split_at_checked(size)?;
+        entries.push(entry);
+        rest = next;
+    }
+    let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+    visit_entries(track, |from, index| {
+        let entry = *entries.get(index.checked_sub(1)? as usize)?;
+        if out.last().is_some_and(|(_, last)| last == entry) {
+            return Some(());
+        }
+        // The fixed fields of a visual sample entry take 86 bytes with its header.
+        let boxes = entry.get(86..)?;
+        match crate::Codec::of_entry(&entry[4..8])? {
+            crate::Codec::H264 => avc_sets(find(boxes, b"avcC")?, |_| {})?,
+            crate::Codec::Hevc => {
+                find(boxes, b"hvcC")?.get(..23)?;
+            }
+            crate::Codec::Av1 => {
+                find(boxes, b"av1C")?.get(..4)?;
+            }
+        }
+        if matches!(dimensions(entry), (0, _) | (_, 0)) {
+            return None;
+        }
+        out.push((from, entry.to_vec()));
+        Some(())
+    })?;
+    (!out.is_empty()).then_some(out)
+}
+
+/// Walk the SPS and PPS arrays within the avcC box. Trim checks the same
+/// lengths that the picture reader uses when it feeds a decoder.
+pub(crate) fn avc_sets(config: &[u8], mut visit: impl FnMut(&[u8])) -> Option<()> {
+    let mut rest = config.get(5..)?;
+    for mask in [0x1f, 0xff] {
+        let (&count, sets) = rest.split_first()?;
+        rest = sets;
+        for _ in 0..(count & mask) {
+            let (len, data) = rest.split_first_chunk::<2>()?;
+            let (set, next) = data.split_at_checked(usize::from(u16::from_be_bytes(*len)))?;
+            if set.is_empty() {
+                return None;
+            }
+            visit(set);
+            rest = next;
+        }
+    }
+    Some(())
 }
 
 /// Each run's first sample and description index, both counted from one.
@@ -438,49 +493,26 @@ fn read_moov(f: &mut File, len: u64) -> Option<Vec<u8>> {
     None
 }
 
-/// The first video and first AAC track's media starts, keyed by 1 and 2.
-/// Read the edit from the same track as its handler and sample description.
-pub(crate) fn edit_starts(path: &Path) -> Option<std::collections::HashMap<u8, u32>> {
-    let moov = moov(path)?;
-    let moov = moov.as_slice();
-    let mut out = std::collections::HashMap::new();
-    let mut seen = [false; 3];
-    let mut at = 0;
-    while let Some((kind, body, next)) = child(moov, at) {
-        at = next;
-        if kind != *b"trak" {
-            continue;
-        }
-        let mdia = find(body, b"mdia")?;
-        let handler = match find(mdia, b"hdlr")?.get(8..12)? {
-            b"vide" => 1,
-            b"soun" => {
-                // Like the MP4 reader, check the first stsd entry for AAC.
-                let stsd = find(mdia, b"minf").and_then(|m| find(m, b"stbl")).and_then(|s| find(s, b"stsd"));
-                if stsd.and_then(|s| s.get(12..16)) != Some(b"mp4a") {
-                    continue;
-                }
-                2
-            }
-            _ => continue,
-        };
-        // A later track's edit must not set the lead of an unedited first track.
-        if std::mem::replace(&mut seen[usize::from(handler)], true) {
-            continue;
-        }
-        if let Some(elst) = find(body, b"edts").and_then(|e| find(e, b"elst")) {
-            // The segment duration and signed media time both widen in version 1.
-            let start = match elst.first() {
-                Some(0) if elst.len() >= 16 => i64::from(i32::from_be_bytes(elst[12..16].try_into().ok()?)),
-                Some(1) if elst.len() >= 24 => i64::from_be_bytes(elst[16..24].try_into().ok()?),
-                _ => continue,
-            };
-            if let Ok(start) = u32::try_from(start) {
-                out.insert(handler, start);
-            }
-        }
+/// The MP4 reader checks only the first child of edts. Padding can come
+/// before elst, so look through all its children for the first edit.
+fn edit_start(track: &[u8]) -> Option<u32> {
+    let elst = find(find(track, b"edts")?, b"elst")?;
+    if u32_at(elst, 4)? == 0 {
+        return None;
     }
-    Some(out)
+    let start = match elst.first()? {
+        0 => i64::from(i32::from_be_bytes(elst.get(12..16)?.try_into().ok()?)),
+        1 => i64::from_be_bytes(elst.get(16..24)?.try_into().ok()?),
+        _ => return None,
+    };
+    u32::try_from(start).ok()
+}
+
+#[cfg(test)]
+pub(crate) fn edit_starts(path: &Path) -> Option<std::collections::HashMap<u8, u32>> {
+    let movie = Movie::open(path).ok()?;
+    let starts = [(1, movie.start), (2, movie.audio.and_then(|a| a.start))];
+    Some(starts.into_iter().filter_map(|(id, start)| Some((id, start?))).collect())
 }
 
 /// The first box `kind` among `data`'s children: its body.
@@ -503,12 +535,12 @@ fn child(data: &[u8], at: usize) -> Option<([u8; 4], &[u8], usize)> {
     let mut body_at = at + 8;
     if size == 1 {
         let large = data.get(at + 8..at + 16)?;
-        size = u64::from_be_bytes(large.try_into().ok()?) as usize;
+        size = usize::try_from(u64::from_be_bytes(large.try_into().ok()?)).ok()?;
         body_at = at + 16;
     } else if size == 0 {
         size = data.len() - at;
     }
-    let end = at.checked_add(size)?.min(data.len());
+    let end = at.checked_add(size)?;
     Some((kind, data.get(body_at..end)?, end))
 }
 
@@ -786,6 +818,60 @@ mod tests {
     }
 
     #[test]
+    fn video_regression_multiple_runs_affect_only_their_track() {
+        use crate::{bx, full};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let (mut bytes, picture) = av_init(&src, true, [90_000, 1024]);
+        let size = picture.len() as u32;
+        fragment(&mut bytes, 1, &[picture.as_slice(), &[1, 2]].concat(), |_, delta| {
+            let header = |id: u32| full(b"tfhd", 0x020000, &id.to_be_bytes());
+            let video = bx(b"traf", &[header(1), run(delta, &[size])].concat());
+            let audio = delta + size as i32;
+            let sound = bx(b"traf", &[header(2), run(audio, &[1]), run(audio + 1, &[1])].concat());
+            [video, sound].concat()
+        });
+        std::fs::write(&src, &bytes).unwrap();
+        assert!(cut(&src, 0., 1.).is_err());
+        // The same two runs on a track Trim doesn't use must leave the video readable.
+        let at = bytes.windows(4).position(|w| w == b"mp4a").unwrap();
+        bytes[at..at + 4].copy_from_slice(b"ac-3");
+        std::fs::write(&src, bytes).unwrap();
+        let (made, dst) = cut(&src, 0., 1.).unwrap();
+        assert!(!made.sound);
+        assert_eq!(movie(&dst).read_sample(1, 1).unwrap().unwrap().bytes[..], picture);
+        let mut r = movie(&src);
+        assert!(r.tracks()[&2].sample_durations().is_err());
+        assert!(r.read_sample(2, 1).is_err());
+        assert!(r.read_sample(1, 0).is_err());
+    }
+
+    #[test]
+    fn video_regression_trim_refuses_shifted_aac_before_selecting_packets() {
+        use crate::{bx, full};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let (init, picture) = av_init(&src, false, [90_000, 1024]);
+        for shift in [0i32, 1024, -1024] {
+            let mut bytes = init.clone();
+            fragment(&mut bytes, 1, &picture, |_, delta| bx(b"traf", &[full(b"tfhd", 0, &1u32.to_be_bytes()), run(delta, &[picture.len() as u32])].concat()));
+            fragment(&mut bytes, 2, &[1, 2], |_, delta| {
+                let flags = (u32::from(shift < 0) << 24) | 0xa01;
+                let body = [2, delta, 1, shift, 1, shift].map(i32::to_be_bytes).concat();
+                bx(b"traf", &[full(b"tfhd", 0, &2u32.to_be_bytes()), full(b"trun", flags, &body)].concat())
+            });
+            std::fs::write(&src, bytes).unwrap();
+            if shift == 0 {
+                assert!(cut(&src, 0., 1.).unwrap().0.sound);
+            } else {
+                assert!(cut(&src, 0., 1.).is_err(), "AAC offset {shift}");
+                // A delay can move sound into a cut after the last decode time.
+                assert!(cut(&src, 0.045, 1.).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn mp4_fix2_fragment_packet_addresses() {
         use crate::{bx, full};
         let dir = tempfile::tempdir().unwrap();
@@ -1032,6 +1118,51 @@ mod tests {
     }
 
     #[test]
+    fn video_regression_export_follows_the_first_aac_track_in_file_order() {
+        use crate::export;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let other = dir.path().join("other");
+        // Silent AAC-LC frames with no spectral bands, mono then stereo.
+        let make = |path: &Path, config, channels, rate, delay, frame: &[u8]| {
+            let mut mux = Mp4::create(path, 64, 48, 1000).unwrap();
+            let mut enc = H264::new(64, 48, 1).unwrap();
+            let (bits, key) = enc.encode(&[128; 64 * 48 * 4], 256, Order::Bgra).unwrap();
+            mux.add(&bits, key, 1000).unwrap();
+            mux.with_sound(&aac::Track { config, channels, delay }, rate, 128_000);
+            mux.add_sound(frame).unwrap();
+            mux.finish().unwrap();
+        };
+        make(&src, vec![0x12, 0x08], 1, 44_100, 512, &[0, 0, 0, 7]);
+        make(&other, vec![0x11, 0x90], 2, 48_000, 0, &[0x20, 0, 0, 0, 0, 0, 0x0e]);
+        let mut index = movie(&src).moov;
+        index.traks[1].tkhd.track_id = 3;
+        index.mvhd.next_track_id = 4;
+        let mut second = movie(&other);
+        let packet = second.read_sample(2, 1).unwrap().unwrap().bytes;
+        let mut track = second.moov.traks.remove(1);
+        let mut bytes = before_moov(&src);
+        track.mdia.minf.stbl.co64.as_mut().unwrap().entries[0] = bytes.len() as u64 + 8;
+        bytes.extend(crate::bx(b"mdat", &packet));
+        index.traks.push(track);
+        replace_index(&src, bytes, &index);
+        assert_eq!(edit_starts(&src).unwrap()[&2], 512);
+        let cancel = AtomicBool::new(false);
+        for _ in 0..32 {
+            let mut decoded = Vec::new();
+            let format = export::each_sound(&src, &cancel, &mut |pcm, channels| {
+                decoded.push((pcm.len(), channels));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(format, Some((44_100, 1)));
+            assert_eq!(decoded, [(1024, 1)]);
+        }
+        assert_eq!(export::peaks(&src, 4, &cancel).unwrap().unwrap(), [0.0; 4]);
+        assert!(movie(&src).read_sample(3, 0).is_err());
+    }
+
+    #[test]
     fn mp4_fix1_coarse_movie_clock_keeps_the_last_partial_aac_packet_on_recut() {
         coarse_movie_clock(0.999, 47_952, 47_952);
     }
@@ -1177,6 +1308,34 @@ mod tests {
             bytes[start..start + 4].copy_from_slice(b"free");
             std::fs::write(&src, bytes).unwrap();
             assert!(cut(&src, 2.0, 2.75).is_err());
+        }
+    }
+
+    #[test]
+    fn video_regression_rejects_truncated_later_avcc() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        still(&src, 64, 1000, 1000, false);
+        let entry = video_entry(&src).unwrap();
+        let packet = movie(&src).read_sample(1, 1).unwrap().unwrap().bytes;
+        let config = find(&entry[86..], b"avcC").unwrap();
+        assert_eq!(config[5] & 0x1f, 1);
+        let pps = 8 + usize::from(u16::from_be_bytes([config[6], config[7]]));
+        assert_eq!(config[pps], 1);
+        for (length, extra) in [(7, 0), (pps + 2, 0), (config.len(), 1)] {
+            let mut later = entry[..86].to_vec();
+            let mut avcc = crate::bx(b"avcC", &config[..length]);
+            avcc[..4].copy_from_slice(&((length + 8 + extra) as u32).to_be_bytes());
+            later.extend(avcc);
+            let size = later.len() as u32;
+            later[..4].copy_from_slice(&size.to_be_bytes());
+            let mut mux = Mp4::copying(&src, 64, 48, 1000, entry.clone()).unwrap();
+            mux.add_sample(&packet, true, 1000).unwrap();
+            mux.next_entry(later).unwrap();
+            mux.add_sample(&packet, true, 1000).unwrap();
+            mux.finish().unwrap();
+            assert!(cut(&src, 1.0, 2.0).is_err(), "avcC {length} + {extra}");
+            assert!(crate::read::Video::open(&src).is_err());
         }
     }
 
