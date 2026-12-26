@@ -372,6 +372,12 @@ impl Runtime {
     /// A process host encodes the frame before replacing the callbacks. If
     /// the packet is too large, controls on the last good frame still work.
     pub fn render_with<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, View) -> Res<T>) -> Res<T> {
+        self.render_shared(width, height, |runtime, view| prepare(runtime, (*view).clone()))
+    }
+
+    /// Checks inspect the retained screen. The worker can encode that
+    /// same tree without copying every control, property and callback.
+    pub fn render_shared<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, Arc<View>) -> Res<T>) -> Res<T> {
         self.vm.host.rendering(true);
         let outcome = self.build_frame(width, height, prepare);
         if outcome.is_ok() {
@@ -383,7 +389,7 @@ impl Runtime {
         outcome
     }
 
-    fn build_frame<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, View) -> Res<T>) -> Res<T> {
+    fn build_frame<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, Arc<View>) -> Res<T>) -> Res<T> {
         if !(0.0..=1_000_000.0).contains(&width) || !(0.0..=1_000_000.0).contains(&height) {
             return stop("Invalid window size.");
         }
@@ -415,8 +421,8 @@ impl Runtime {
         if self.startup.pending() && view.nodes.is_empty() {
             return stop("This revision produced an empty window.");
         }
-        let screen = Arc::new(view.clone());
-        let result = prepare(self, view)?;
+        let screen = Arc::new(view);
+        let result = prepare(self, screen.clone())?;
         self.callbacks = callbacks;
         self.vm.screen = screen;
         Ok(result)

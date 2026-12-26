@@ -113,7 +113,7 @@ impl Runtime {
                 Flow::Refresh => {
                     self.open()?;
                     self.advance(0)?;
-                    self.render(self.vm.size.0, self.vm.size.1)?;
+                    self.render_shared(self.vm.size.0, self.vm.size.1, |_, _| Ok(()))?;
                     self.vm.refresh = false;
                 }
                 Flow::Done => return Ok(()),
@@ -126,7 +126,7 @@ impl Runtime {
                         self.advance(0)?;
                     }
                     if self.vm.refresh && (matches!(name, Step::Click | Step::DoubleClick | Step::Fill | Step::Type | Step::Press | Step::Hold) || name.name().starts_with("screen.")) {
-                        self.render(self.vm.size.0, self.vm.size.1)?;
+                        self.render_shared(self.vm.size.0, self.vm.size.1, |_, _| Ok(()))?;
                         self.vm.refresh = false;
                     }
                     let result = self.operation(name, &args)?;

@@ -384,6 +384,26 @@ fn settings_and_removals_survive_compatible_changes() {
 }
 
 #[test]
+fn the_worker_encodes_the_retained_view_and_a_failed_packet_keeps_its_callbacks() {
+    let mut r = Runtime::new(counter(1)).unwrap();
+    let first = r.render_shared(300., 200., |_, view| Ok(view)).unwrap();
+    assert!(std::ptr::eq(first.as_ref(), r.last_view()));
+    let add = press(&first, "add");
+    let failure = r.render_shared(320., 220., |runtime, proposed| {
+        assert!(std::ptr::eq(first.as_ref(), runtime.last_view()));
+        assert!(!Arc::ptr_eq(&first, &proposed));
+        Err::<(), _>(otalk_runtime::Stop { say: "Packet too large".into(), at: Span::default(), func: "".into(), expected: false, limit: true })
+    });
+    assert!(failure.unwrap_err().limit);
+    assert!(std::ptr::eq(first.as_ref(), r.last_view()));
+    r.invoke(add, &[]).unwrap();
+    let next = r.render_shared(320., 220., |_, view| Ok(view)).unwrap();
+    assert_eq!(first.nodes[0].text(), "0");
+    assert_eq!(next.nodes[0].text(), "1");
+    assert!(r.invoke(add, &[]).is_err());
+}
+
+#[test]
 fn a_failed_render_keeps_focusable_controls_and_drops_suspended_callbacks() {
     let mut r = Runtime::new(counter(1)).unwrap();
     let before = r.render(300.0, 200.0).unwrap();

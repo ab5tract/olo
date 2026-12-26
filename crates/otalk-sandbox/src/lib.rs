@@ -349,7 +349,7 @@ impl Runtime {
             Engine::Child(p) => {
                 p.broker.host.rendering(true);
                 let result = p.command(Operation::Render(w, h)).and_then(|frame| match frame {
-                    Output::Rendered { view, state } if state.is_object() => p.publish(view, state),
+                    Output::Rendered { view, state } if state.is_object() => p.publish(Arc::unwrap_or_clone(view), state),
                     _ => Err(error("Expected a window description.")),
                 });
                 if result.is_ok() {

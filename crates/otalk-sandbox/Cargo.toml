@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 otalk-lang = { path = "../otalk-lang" }
 otalk-runtime = { path = "../otalk-runtime" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 anyhow.workspace = true
 libc = "0.2"

@@ -157,7 +157,7 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
         Operation::Settings => output = Output::Json(vm.settings()?),
         Operation::ImportWindow(snapshot) => vm.import_window(&snapshot)?,
         Operation::Render(w, h) => {
-            return vm.render_with(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![]));
+            return vm.render_shared(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![]));
         }
         Operation::Restore(state, window) => {
             if window {

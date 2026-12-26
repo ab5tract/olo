@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     ops::Range,
+    sync::Arc,
 };
 
 use anyhow::{Result, ensure};
@@ -214,7 +215,7 @@ pub enum Output {
     Done,
     Timings(TaskTimings),
     Json(J),
-    Rendered { view: View, state: J },
+    Rendered { view: Arc<View>, state: J },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -287,6 +288,15 @@ mod tests {
         assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
         assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x100));
         assert!(agree(&mut &greeting[..15]).is_err());
+    }
+
+    #[test]
+    fn shared_view_packets_match_the_owned_view_format() {
+        let prior = br#"{"Rendered":{"view":{"nodes":[],"revision":27},"state":{"count":1}}}"#;
+        let packet: Output = serde_json::from_slice(prior).unwrap();
+        assert_eq!(serde_json::to_vec(&packet).unwrap(), prior);
+        let Output::Rendered { view, .. } = packet else { panic!("Expected a window") };
+        assert_eq!(Arc::try_unwrap(view).unwrap().revision, 27);
     }
 
     #[test]
