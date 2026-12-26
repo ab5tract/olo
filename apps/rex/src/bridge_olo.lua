@@ -154,10 +154,19 @@ if not asked then
 end
 local action, a = asked()
 
-local function base64_of(path)
-  local b = rex.exec({ "sh", "-c", 'base64 < "$1"', "sh", here_path(path) })
-  if not (b and b.ok) then fail("couldn't read " .. path .. " to send it to the Olo desktop", 1) end
+local function base64_of(path, remove)
+  local ok, b = pcall(rex.exec, { "sh", "-c", 'base64 < "$1"', "sh", here_path(path) })
+  if remove then os.remove(path) end
+  if not (ok and b and b.ok) then fail("couldn't read " .. path .. " to send it to the Olo desktop", 1) end
   return (b.stdout or ""):gsub("[\r\n]", "")
+end
+-- op parses octal after stripping any 0o prefixes. Give chmod the
+-- digits alone so a leading plus never means "add these permissions".
+local function file_mode(value)
+  if not value then return nil end
+  local i = 1
+  while value:sub(i, i + 1) == "0o" do i = i + 2 end
+  return value:sub(i):match("^%+?0*([0-7]?[0-7]?[0-7])$")
 end
 local force, mode = false, "600"
 local invalid_switch
@@ -187,12 +196,18 @@ if cmd == "op" then
         end
         if switch == "force" then force = setting == "true" end
       elseif name ~= "generate-password" and name ~= "ssh-generate-key" then
+        local attached = value ~= nil
         if not value then
           i = i + 1
           value = args[i]
         end
         if value and reads[name] then paths[#paths + 1] = value end
-        if name == "file-mode" then mode = (value or ""):gsub("^0o", "") end
+        if name == "file-mode" then
+          mode = file_mode(value)
+          -- Even an older desktop must be able to read its copy.
+          -- Leave malformed values for op to check when it uses the mode.
+          if mode then args[i] = attached and "--file-mode=0600" or "0600" end
+        end
       end
     end
     i = i + 1
@@ -201,8 +216,9 @@ if cmd == "op" then
   -- even when a bad switch means we won't read it.
   local stdin = os.getenv("OLO_BRIDGE_STDIN")
   if stdin and stdin ~= "" then
-    if not invalid_switch then a.stdin = base64_of(stdin) end
-    if os.getenv("OLO_BRIDGE_STDIN_KEPT") ~= "1" then os.remove(stdin) end
+    local remove = os.getenv("OLO_BRIDGE_STDIN_KEPT") ~= "1"
+    if not invalid_switch then a.stdin = base64_of(stdin, remove)
+    elseif remove then os.remove(stdin) end
   end
   if not invalid_switch and #paths > 0 then
     a.files = {}
@@ -308,33 +324,80 @@ local function transfer(f, part, draft, discard)
   return true
 end
 
--- Without --force an existing file must be empty. Never open it for
--- reading here. It could be a pipe, or a file we can't read.
+-- Even with --force, don't open a pipe or replace a device with a file.
+-- Replacing an ordinary link leaves its target alone.
 local function destination(path)
   local check = rex.exec({ "sh", "-c", [[
-    if [ -L "$1" ]; then exit 1
+    if [ -L "$1" ]; then
+      if [ ! -e "$1" ] || [ -f "$1" ] || [ -d "$1" ]; then echo link; fi
     elif [ ! -e "$1" ]; then echo new
-    elif [ -f "$1" ] && [ ! -s "$1" ]; then echo empty
-    else exit 1
+    elif [ -f "$1" ]; then
+      if [ -s "$1" ]; then echo file; else echo empty; fi
     fi]], "sh", path })
   if check and check.ok then return (check.stdout or ""):match("^%w+") end
+end
+
+-- Several saves can see the same empty file. Lock its directory from
+-- the final check through any rollback. The shell closes the descriptor
+-- on exit, so the lock needs no file of its own.
+local function replace_empty(draft, here)
+  local swap = rex.exec({ "sh", "-c", [[
+    empty_file() {
+      # stat without -L reports the link itself. A regular file's mode starts with hex 8.
+      meta=$(stat -c '%f:%s' "$1") || return 1
+      case "$meta" in 8???:0) return 0 ;; *) return 1 ;; esac
+    }
+    identity() { stat -c '%d:%i:%f:%s:%y' "$1"; }
+    unchanged() {
+      [ -n "$digest" ] && [ "$(identity "$1")" = "$ours" ] &&
+        current=$(sha256sum < "$1") && [ "$current" = "$digest" ]
+    }
+    exchange() { mv --exchange --no-copy -T "$1" "$2"; }
+    ours=$(identity "$1") || { echo failed; exit; }
+    # A write-only draft can still be published. Keep it if rollback can't verify its bytes.
+    digest=$(sha256sum < "$1") || digest=
+    {
+      flock -w 5 9 || { echo failed; exit; }
+      empty_file "$2" || { echo refused; exit; }
+      if exchange "$1" "$2"; then
+        # A writer outside the bridge can change the file despite the lock.
+        if empty_file "$1"; then echo saved; exit; fi
+      elif unchanged "$1"; then
+        echo failed
+        exit
+      elif [ "$(identity "$2")" != "$ours" ]; then
+        exit 1
+      fi
+      # mv can be interrupted after the swap. Check what came back even on error.
+      exchange "$1" "$2"
+      if unchanged "$1"; then echo refused; fi
+    } 9<"${2%/*}/" || echo failed]], "sh", draft, here })
+  local result = swap and swap.ok and (swap.stdout or ""):match("^%w+")
+  if result == "saved" then return true end
+  if result == "failed" then return nil, "couldn't create the file without replacing another one" end
+  local why = "the file changed during the transfer"
+  if result == "refused" then return nil, why end
+  -- A failed rollback can leave someone else's bytes at the draft path.
+  return nil, why .. " (" .. draft .. ")", true
 end
 
 local function publish(f, draft, here, target)
   if f.to then
     local changed = rex.exec({ "chmod", mode, draft })
     if not (changed and changed.ok) then return nil, "couldn't set the file mode" end
-    -- Claim a free name in one step. Recheck an empty file in case
-    -- another command wrote to it while we fetched the contents.
+    -- Claim a free name in one step.
     if target == "new" then
       local linked = rex.exec({ "link", draft, here })
       if linked and linked.ok then return true end
       return nil, "couldn't create the file without replacing another one"
-    elseif target == "empty" and destination(here) ~= "empty" then
+    elseif target == "empty" then
+      return replace_empty(draft, here)
+    elseif cmd == "op" and not destination(here) then
       return nil, "the file changed during the transfer"
     end
   end
-  return os.rename(draft, here)
+  local ok, err = os.rename(draft, here)
+  return ok, err
 end
 
 local function save(f, here)
@@ -344,23 +407,26 @@ local function save(f, here)
   if not parent then return nil, "missing file name" end
   local target
   if f.to then
-    if not mode:match("^0*[0-7]?[0-7]?[0-7]$") then return nil, "invalid file mode" end
-    if not force then
+    if not mode then return nil, "invalid file mode" end
+    if not force or cmd == "op" then
       target = destination(here)
-      if target ~= "new" and target ~= "empty" then return nil, "file exists, use --force to replace it" end
+      if not target then return nil, "write failed" end
+      if force then target = "force"
+      elseif target ~= "new" and target ~= "empty" then return nil, "file exists, use --force to replace it" end
     end
   end
   local made = rex.exec({ "sh", "-c", 'umask 077 && mkdir -p "$1" && mktemp -d "$1.olo-XXXXXXXX"', "sh", parent })
   if not (made and made.ok and made.stdout and made.stdout ~= "") then return nil, "couldn't create a temporary folder" end
   local folder = made.stdout:gsub("\n$", "")
   local part, draft = folder .. "/piece", folder .. "/file"
+  local keep
   local function discard()
     os.remove(part)
-    os.remove(draft)
+    if not keep then os.remove(draft) end
     os.remove(folder)
   end
   local ok, err = transfer(f, part, draft, discard)
-  if ok then ok, err = publish(f, draft, here, target) end
+  if ok then ok, err, keep = publish(f, draft, here, target) end
   discard()
   return ok, err
 end
@@ -385,11 +451,15 @@ for _, f in ipairs(r.files or {}) do
   end
   if f.stdout then here = dir .. "/stdout." .. f.id end
   local ok, err = save(f, here)
+  -- Older desktops printed the private draft's path instead of the host name.
+  if cmd == "op" and f.to and (out == f.path .. "\n" or out:match("^/[^\n]*/olo%-rex%-op%-%x+/out%-%d+\n$")) then
+    out = ok and here .. "\n" or ""
+  end
   if not ok then
     report(f.to or here, err)
   elseif f.stdout then
     printed[#printed + 1] = here
-  elseif not (cmd == "agent" and (f.path == here or out:sub(1, 1) == "{")) then
+  elseif cmd ~= "op" and not (cmd == "agent" and (f.path == here or out:sub(1, 1) == "{")) then
     -- The hub already resolved the paths in an agent's JSON answer.
     local at, to = out:find(f.path, 1, true)
     while at do
@@ -411,7 +481,9 @@ for _, p in ipairs(printed) do
   os.remove(p)
 end
 if not io.stdout:flush() then report("standard output") end
-io.stderr:write(r.stderr or "")
+if r.stderr and r.stderr ~= "" then
+  if not io.stderr:write(r.stderr) or not io.stderr:flush() then failed = true end
+end
 local code = type(r.data) == "table" and tonumber(r.data.code) or nil
 if not r.ok then os.exit((code and code ~= 0) and code or 1) end
 os.exit(failed and 1 or 0)

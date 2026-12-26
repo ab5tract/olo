@@ -150,8 +150,10 @@ esac
 # in `olo` and in the stand-in for `op`.)
 op_takes_input() {
 	takes=no
+	op_words=0
 	op_w1=
 	op_w2=
+	op_template=no
 	op_dash=no
 	op_in=no
 	op_skip=no
@@ -164,8 +166,7 @@ op_takes_input() {
 		fi
 		case $op_a in
 		--) break ;;
-		-) op_dash=yes ;;
-		-*)
+		-?*)
 			op_flag=${op_a#-}
 			op_flag=${op_flag#-}
 			op_name=${op_flag%%=*}
@@ -186,25 +187,35 @@ op_takes_input() {
 				esac
 				;;
 			*)
-				case $op_name in i | in-file) op_in=yes ;; esac
+				case $op_name in
+				i | in-file) op_in=yes ;;
+				template) op_template=yes ;;
+				esac
 				[ "$op_name" = "$op_flag" ] && op_skip=yes
 				;;
 			esac
 			;;
 		*)
-			if [ -z "$op_w1" ]; then
-				op_w1=$op_a
-			elif [ -z "$op_w2" ]; then
-				op_w2=$op_a
-			fi
+			op_words=$((op_words + 1))
+			case $op_words in
+			1) op_w1=$op_a ;;
+			2) op_w2=$op_a ;;
+			esac
+			[ "$op_a" = - ] && op_dash=yes
 			;;
 		esac
 	done
 	[ "$op_help" = yes ] && return 0
 	[ "$op_w1" = inject ] && [ "$op_strict" = yes ] && return 0
+	if [ "$op_w1" = item ] && [ "$op_w2" = edit ]; then
+		# item edit ID takes a template from a pipe or file unless it names one.
+		if [ "$op_words" -ge 3 ] && [ "$op_template" = no ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; then
+			takes=yes
+		fi
+		return 0
+	fi
 	[ "$op_dash" = yes ] && takes=yes
 	[ "$op_w1" = inject ] && [ "$op_in" = no ] && takes=yes
-	[ "$op_w1 $op_w2" = "item edit" ] && [ -f /dev/stdin ] && takes=yes
 	return 0
 }
 # op's standard input, copied for olo.lua to send where the command
