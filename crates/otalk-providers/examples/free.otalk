@@ -1,0 +1,30 @@
+app Availability {
+    needs Busy read because "Find gaps in today’s meetings without reading their titles."
+
+    view {
+        let slots = openings(today().start + 9h, today().start + 17h)
+        Column(gap: 14, pad: 12) {
+            Text(today().show("%A, %d %b %Y"), weight: 650, size: 16)
+            Column(gap: 8) {
+                if slots.is_empty { Text("No free time today.") }
+                for slot in slots {
+                    Text("Free from {slot.start.show("%H:%M")} to {slot.end.show("%H:%M")}")
+                }
+            }
+        }
+    }
+}
+
+kind Busy { start: Time, end: Time }
+record Slot { start: Time, end: Time }
+
+fn openings(first: Time, last: Time) -> List<Slot> {
+    var next = first
+    var slots: List<Slot> = []
+    for event in Busy.between(from: first, to: last).sorted(by: e => e.start) {
+        if next < event.start { slots.add(Slot(start: next, end: event.start)) }
+        if next < event.end { next = event.end }
+    }
+    if next < last { slots.add(Slot(start: next, end: last)) }
+    slots
+}
