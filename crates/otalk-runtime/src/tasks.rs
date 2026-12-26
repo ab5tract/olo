@@ -26,6 +26,9 @@ impl Runtime {
     /// Advance by elapsed milliseconds. The host sleeps until next_wake and
     /// renders only after a wake or an incoming event.
     pub fn advance(&mut self, millis: i64) -> Res<()> {
+        if self.startup.pending() {
+            return stop("Finish opening the window before starting tasks.");
+        }
         if millis < 0 {
             return stop("A time interval cannot be negative.");
         }

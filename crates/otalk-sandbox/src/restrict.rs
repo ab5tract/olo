@@ -20,7 +20,11 @@ pub fn restrict() -> Result<()> {
     unsafe {
         checked(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) as i32)?;
         for (resource, n) in [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_AS, 512 << 20), (libc::RLIMIT_NOFILE, 3)] {
-            let limit = libc::rlimit { rlim_cur: n, rlim_max: n };
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            checked(libc::getrlimit(resource, &mut limit))?;
+            // A tighter inherited ceiling wins, including a soft limit.
+            limit.rlim_cur = limit.rlim_cur.min(n);
+            limit.rlim_max = limit.rlim_max.min(n);
             checked(libc::setrlimit(resource, &limit))?;
         }
         checked(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;

@@ -2,7 +2,12 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("sandbox-init") {
         return otalk_sandbox::worker();
     }
+    if std::env::args().nth(1).as_deref() == Some("limited-parent") {
+        return constrained_worker();
+    }
     incompatible_hosts()?;
+    inherited_limit()?;
+    opening_actions()?;
     host_observers()?;
     cancel_initial_offer()?;
     process_boundary()?;
@@ -30,6 +35,173 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
+
+fn inherited_limit() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("limited-parent").env_clear().stdin(Stdio::null());
+    // SAFETY: only the disposable test process receives this ceiling.
+    // getrlimit and setrlimit take pointers to the stack allocation here.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if libc::getrlimit(libc::RLIMIT_AS, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_max = limit.rlim_max.min(384 << 20);
+            limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max);
+            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    ensure!(command.status()?.success(), "A smaller inherited address-space limit prevented worker startup.");
+    Ok(())
+}
+
+fn constrained_worker() -> Result<()> {
+    let app = r#"app Tiny { view { Text("Ready") } }"#;
+    let program = otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+    let mut vm = Runtime::launch(Arc::new(program), vec![], Box::new(Authority(Default::default())), 0, 1, "UTC")?;
+    vm.open_window()?;
+    ensure!(vm.render(320.0, 180.0)?.nodes[0].text() == "Ready");
+    vm.commit_window()?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Opening {
+    action: Option<u64>,
+    staged: Vec<String>,
+    released: Vec<String>,
+    committed: usize,
+    cancelled: usize,
+    fail: bool,
+}
+
+struct Recording(Arc<Mutex<Opening>>);
+impl Host for Recording {
+    fn begin(&mut self, action: u64) -> Result<(), String> {
+        assert!(self.0.lock().unwrap().action.replace(action).is_none());
+        Ok(())
+    }
+    fn commit(&mut self) -> Result<(), String> {
+        let mut log = self.0.lock().unwrap();
+        log.action.take().unwrap();
+        let staged = std::mem::take(&mut log.staged);
+        log.released.extend(staged);
+        Ok(())
+    }
+    fn commit_window(&mut self) -> Result<(), String> {
+        if self.0.lock().unwrap().fail {
+            return Err("The write failed.".into());
+        }
+        self.0.lock().unwrap().committed += 1;
+        self.commit()
+    }
+    fn rollback(&mut self) {
+        let mut log = self.0.lock().unwrap();
+        log.action.take().unwrap();
+        log.cancelled += 1;
+        log.staged.clear();
+    }
+    fn effect(&mut self, effect: Effect, by: &Cause) -> Result<(), String> {
+        let Effect::Notice(message) = effect else { panic!("Unexpected effect") };
+        let mut log = self.0.lock().unwrap();
+        assert_eq!(log.action, Some(by.action));
+        log.staged.push(message);
+        Ok(())
+    }
+    fn edit(&mut self, edit: otalk_runtime::Edit, by: &Cause) -> Result<String, String> {
+        let otalk_runtime::Edit::Add { kind, body } = edit else { panic!("Unexpected edit") };
+        let mut log = self.0.lock().unwrap();
+        assert_eq!(log.action, Some(by.action));
+        assert_eq!(&*kind, "Memo");
+        assert_eq!(body, json!({"body":"imported"}));
+        log.staged.push("Memo".into());
+        Ok("first".into())
+    }
+    fn keep(&mut self, name: &str, shape: &str, value: serde_json::Value) -> Result<(), String> {
+        assert_eq!((name, shape, value), ("count", "Int", json!(1)));
+        self.0.lock().unwrap().staged.push("count".into());
+        Ok(())
+    }
+}
+
+fn opening_actions() -> Result<()> {
+    let notice = r#"app Start {
+        needs notices because "Tell me when this opens."
+        state divisor = 0
+        on open { notify("Test opening") }
+        view { Text("{1 / divisor}") }
+    }"#;
+    let typed = r#"app Start {
+        needs Memo add because "Keep the opening memo."
+        state label = ""
+        keep count = 0 "The number of openings"
+        on open { count += 1; add Memo(body: label) }
+        view { Text("{label} {count}") }
+    }
+    kind Memo { body: Text }"#;
+    let imported = json!({"label":"imported","$otalk":{"version":1,"app":"Start","slots":{"label":{"owner":null,"storage":"keep","shape":"Text"}}}});
+    for local in [true, false] {
+        let launch = |app: &str| -> Result<_> {
+            let p = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+            let log = Arc::new(Mutex::new(Opening::default()));
+            let host = Box::new(Recording(log.clone()));
+            let vm = if local { Runtime::local(otalk_runtime::Runtime::with_host(p, host)?) } else { Runtime::launch(p, vec![], host, 0, 1, "UTC")? };
+            Ok((vm, log))
+        };
+        for source in [notice.to_owned(), notice.replace(r#"Text("{1 / divisor}")"#, "")] {
+            let (mut vm, log) = launch(&source)?;
+            vm.open_window()?;
+            ensure!(log.lock().unwrap().released.is_empty());
+            ensure!(vm.render(400.0, 200.0).is_err());
+            ensure!(vm.commit_window().is_err());
+            drop(vm);
+            let all = log.lock().unwrap();
+            ensure!(all.released.is_empty() && all.staged.is_empty() && all.cancelled == 1);
+        }
+        let (mut vm, log) = launch(&notice.replace("divisor = 0", "divisor = 1"))?;
+        vm.open_window()?;
+        vm.render(400.0, 200.0)?;
+        ensure!(log.lock().unwrap().released.is_empty());
+        vm.commit_window()?;
+        vm.commit_window()?;
+        ensure!(log.lock().unwrap().released == ["Test opening"]);
+        for case in ["success", "cancel", "write_error", "drop", "stop", "no_view"] {
+            let (mut vm, log) = launch(typed)?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            vm.set_cancel(cancel.clone());
+            vm.import_window(&imported)?;
+            vm.open_window()?;
+            ensure!(vm.advance(0).is_err());
+            if case != "no_view" {
+                ensure!(vm.render(400.0, 200.0)?.nodes[0].text() == "imported 1");
+            }
+            ensure!(log.lock().unwrap().released.is_empty());
+            match case {
+                "cancel" => cancel.store(true, Ordering::Release),
+                "write_error" => log.lock().unwrap().fail = true,
+                "stop" => vm.stop(),
+                _ => {}
+            }
+            if case != "drop" {
+                ensure!(vm.commit_window().is_ok() == (case == "success"), "{case}");
+            }
+            drop(vm);
+            let all = log.lock().unwrap();
+            ensure!(all.staged.is_empty() && all.action.is_none());
+            if case == "success" {
+                ensure!(all.committed == 1 && all.released == ["Memo", "count"]);
+            } else {
+                ensure!(all.cancelled == 1 && all.released.is_empty(), "{case}");
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Ledger {

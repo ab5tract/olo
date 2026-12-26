@@ -17,6 +17,95 @@ use crate::{
 
 type Fields = BTreeMap<Arc<str>, BTreeSet<Arc<str>>>;
 
+/// Keep the opening handler and the first render in one host transaction.
+/// The trusted caller approves the complete picture before releasing it.
+#[derive(Default)]
+pub struct WindowStart(Stage);
+
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Idle,
+    Open,
+    Render(u64),
+    Ready,
+    Aborted,
+}
+
+impl WindowStart {
+    pub fn pending(&self) -> bool {
+        !matches!(self.0, Stage::Idle)
+    }
+
+    pub fn arm(&mut self) -> Res<()> {
+        if self.pending() {
+            return stop("This window already started opening.");
+        }
+        self.0 = Stage::Open;
+        Ok(())
+    }
+
+    pub fn allows(&self, open: bool, render: bool) -> bool {
+        match self.0 {
+            Stage::Idle => true,
+            Stage::Open => open,
+            Stage::Render(_) => render,
+            Stage::Ready | Stage::Aborted => false,
+        }
+    }
+
+    pub fn begin(&self, host: &mut dyn Host, action: u64) -> Result<u64, String> {
+        match self.0 {
+            Stage::Render(opening) => Ok(opening),
+            Stage::Idle | Stage::Open => host.begin(action).map(|()| action),
+            _ => Err("The window could not start a new action.".into()),
+        }
+    }
+
+    pub fn end_turn(&mut self, host: &mut dyn Host, action: u64) -> Result<(), String> {
+        self.0 = match self.0 {
+            Stage::Idle => return host.commit(),
+            Stage::Open => Stage::Render(action),
+            Stage::Render(opening) if opening == action => Stage::Ready,
+            _ => return Err("The opening action changed before the first picture.".into()),
+        };
+        Ok(())
+    }
+
+    pub fn commit(&mut self, host: &mut dyn Host) -> Res<()> {
+        match self.0 {
+            Stage::Idle => Ok(()),
+            Stage::Ready => {
+                if let Err(error) = host.commit_window() {
+                    self.abort(host);
+                    return stop(error);
+                }
+                self.0 = Stage::Idle;
+                Ok(())
+            }
+            _ => {
+                self.abort(host);
+                stop("The first window picture is incomplete.")
+            }
+        }
+    }
+
+    pub fn rollback_turn(&mut self, host: &mut dyn Host) {
+        host.rollback();
+        if self.pending() {
+            self.0 = Stage::Aborted;
+        }
+    }
+
+    pub fn abort(&mut self, host: &mut dyn Host) {
+        if matches!(self.0, Stage::Render(_) | Stage::Ready) {
+            self.rollback_turn(host);
+        } else if self.pending() {
+            self.0 = Stage::Aborted;
+        }
+    }
+}
+
 /// The parent computes this from the validated program. A worker cannot
 /// reduce the requirements on its own snapshot.
 #[derive(Default, Serialize, Deserialize)]

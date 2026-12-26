@@ -39,6 +39,7 @@ pub struct Runtime {
     pub(crate) timers: Vec<Timer>,
     pub(crate) wake: Option<i64>,
     callbacks: HashMap<u64, Callback>,
+    pub(crate) startup: crate::WindowStart,
     imported: bool,
     updated: bool,
     removed: BTreeMap<String, (J, J)>,
@@ -47,6 +48,12 @@ pub struct Runtime {
     pub(crate) checking: bool,
     pub(crate) focus: Option<String>,
     pub(crate) sandbox: crate::checks::Sandbox,
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.abort_window();
+    }
 }
 
 pub(crate) struct Task {
@@ -194,7 +201,10 @@ impl Runtime {
         let wake = vm.redraw_every;
         let keys = vm.keys.clone();
         let choosing = vm.choose_files;
-        vm.host.begin(vm.cause.action).or_else(stop)?;
+        if !self.startup.allows(from == "open", from == "view") {
+            return stop("Finish opening the window before starting another action.");
+        }
+        vm.cause.action = self.startup.begin(vm.host.as_mut(), vm.cause.action).or_else(stop)?;
         // Initializers and conversions can call actions. They run before
         // the window accepts the revision, so they must not publish writes.
         vm.preparing = !persist;
@@ -261,13 +271,13 @@ impl Runtime {
                 }
             }
             vm.interrupt()?;
-            vm.host.commit().or_else(stop)?;
+            self.startup.end_turn(vm.host.as_mut(), vm.cause.action).or_else(stop)?;
             Ok(result)
         });
         vm.origin.clear();
         vm.preparing = false;
         if result.is_err() {
-            vm.host.rollback();
+            self.startup.rollback_turn(vm.host.as_mut());
             vm.globals = old;
             vm.rng = rng;
             vm.keys = keys;
@@ -285,6 +295,37 @@ impl Runtime {
             }
         }
         result.map(|out| (out, weight))
+    }
+
+    /// Run the opening handler but hold its changes until commit_window.
+    pub fn open_window(&mut self) -> Res<()> {
+        if self.opened || self.vm.screen.revision != 0 {
+            return stop("Open a fresh window before rendering it.");
+        }
+        self.startup.arm()?;
+        self.open().inspect_err(|_| self.abort_window())
+    }
+
+    pub fn commit_window(&mut self) -> Res<()> {
+        if self.startup.pending() && self.vm.screen.nodes.is_empty() {
+            self.abort_window();
+            return stop("The first window picture is incomplete.");
+        }
+        if self.startup.pending()
+            && let Err(e) = self.vm.interrupt()
+        {
+            self.abort_window();
+            return Err(e);
+        }
+        self.startup.commit(self.vm.host.as_mut()).inspect_err(|_| self.abort_window())
+    }
+
+    pub fn abort_window(&mut self) {
+        if self.startup.pending() {
+            self.startup.abort(self.vm.host.as_mut());
+            self.cancel_tasks();
+            self.callbacks.clear();
+        }
     }
 
     pub fn open(&mut self) -> Res<()> {
@@ -327,6 +368,7 @@ impl Runtime {
             self.vm.host.rendering(false);
         } else {
             self.vm.host.render_aborted();
+            self.abort_window();
         }
         outcome
     }
@@ -360,6 +402,9 @@ impl Runtime {
         })?;
         self.wake = self.vm.redraw_every.map(|duration| self.vm.now.saturating_add(duration));
         self.updated = false;
+        if self.startup.pending() && view.nodes.is_empty() {
+            return stop("This revision produced an empty window.");
+        }
         let screen = Arc::new(view.clone());
         let result = prepare(self, view)?;
         self.callbacks = callbacks;
@@ -587,6 +632,9 @@ impl Runtime {
 
     /// Publish the candidate only after the new view has rendered successfully.
     pub fn replace(&mut self, program: Arc<Program>) -> Res<View> {
+        if self.startup.pending() {
+            return stop("Finish opening this window before applying the update.");
+        }
         validate(&program, self.vm.host.as_ref())?;
         let mut candidate = Self::new_without_init(program);
         candidate.vm.limits = self.vm.limits;
@@ -626,6 +674,7 @@ impl Runtime {
             timers: vec![],
             wake: None,
             callbacks: HashMap::new(),
+            startup: crate::WindowStart::default(),
             imported: false,
             updated: false,
             removed: BTreeMap::new(),

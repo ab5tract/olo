@@ -194,6 +194,34 @@ impl Runtime {
             Engine::Child(p) => done(p, Operation::Open),
         }
     }
+    /// Run on open in the same host transaction as the first frame.
+    /// The native window calls commit_window after validating the view.
+    pub fn open_window(&mut self) -> Res<()> {
+        match self.command() {
+            Engine::Local(vm) => vm.open_window(),
+            Engine::Child(p) => {
+                if !p.state.is_null() {
+                    return Err(error("Open a fresh window before rendering it."));
+                }
+                p.broker.startup.arm()?;
+                done(p, Operation::Open).inspect_err(|_| p.abort_window())
+            }
+        }
+    }
+
+    pub fn commit_window(&mut self) -> Res<()> {
+        match self.command() {
+            Engine::Local(vm) => vm.commit_window(),
+            Engine::Child(p) => p.commit_window(),
+        }
+    }
+
+    pub fn abort_window(&mut self) {
+        match self.command() {
+            Engine::Local(vm) => vm.abort_window(),
+            Engine::Child(p) => p.abort_window(),
+        }
+    }
     pub fn event(&mut self, name: &str, args: &[J]) -> Res<()> {
         match self.command() {
             Engine::Local(vm) => vm.event(name, args),
@@ -295,6 +323,7 @@ impl Runtime {
                     p.broker.host.rendering(false);
                 } else {
                     p.broker.host.render_aborted();
+                    p.abort_window();
                 }
                 result
             }
@@ -365,7 +394,10 @@ impl Runtime {
 
     pub fn stop(&mut self) {
         match self.command() {
-            Engine::Local(vm) => vm.cancel_tasks(),
+            Engine::Local(vm) => {
+                vm.abort_window();
+                vm.cancel_tasks();
+            }
             Engine::Child(p) => p.stop(),
         }
     }

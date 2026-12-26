@@ -27,6 +27,16 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(12);
 
+fn startup_error(cause: &anyhow::Error, cancelled: &AtomicBool) -> Stop {
+    if cancelled.load(Ordering::Acquire) {
+        error("The action was cancelled.")
+    } else if cause.is::<io::Error>() {
+        error("The app worker could not start. Check available memory and process limits.")
+    } else {
+        error(format!("The app worker did not confirm protocol {}. Reopen the app with a compatible host.", wire::VERSION))
+    }
+}
+
 /// Keep the bytes already read when a cancellation check interrupts a packet.
 /// The parent waits here only while a worker has a request in flight.
 struct Pending<'a> {
@@ -98,12 +108,10 @@ impl Process {
         }
         host.clock(clock);
         let start = Start { source: program.source.to_string(), ends: program.ends, imports, clock, seed, zone: zone.into(), isolated: host.isolated(), origins: host.origins() };
-        let mut process = Self::spawn(Broker::new(host, program), clock).map_err(|_| error("Olo could not start the app worker."))?;
+        let mut process = Self::spawn(Broker::new(host, program), clock).map_err(|e| startup_error(&e, &cancel))?;
         process.cancel = cancel;
         let mut pending = process.pending();
-        let capabilities = wire::announce(&mut pending)
-            .and_then(|()| wire::agree(&mut pending))
-            .map_err(|_| error(format!("The app worker did not confirm protocol {}. Reopen the app with a compatible host.", wire::VERSION)))?;
+        let capabilities = wire::announce(&mut pending).and_then(|()| wire::agree(&mut pending)).map_err(|e| startup_error(&e, &process.cancel))?;
         wire::encode(&start).map_err(crate::encoding_error)?.send(&mut pending).map_err(|_| error("Olo could not send the app to its worker."))?;
         if start.isolated && capabilities.check_reset {
             process.check_origins = Some(start.origins);
@@ -178,6 +186,9 @@ impl Process {
     /// A child can number its callbacks from one. Reassign IDs before publishing
     /// the view so a reply intended for a retired worker cannot reach this one.
     pub fn publish(&mut self, mut view: View, mut state: J) -> Result<View, Stop> {
+        if self.broker.startup.pending() && view.nodes.is_empty() {
+            return Err(error("This revision produced an empty window."));
+        }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         fn visit(nodes: &mut [Node], keys: &mut HashSet<String>, calls: &mut HashMap<u64, u64>, source: &str, depth: usize) -> Result<(), Stop> {
             for n in nodes {
@@ -271,6 +282,9 @@ impl Process {
         answer.result
     }
     pub fn command(&mut self, op: Operation) -> Result<Output, Stop> {
+        if !self.broker.startup.allows(matches!(op, Operation::Open), matches!(op, Operation::Render(..))) {
+            return Err(error("Finish opening the window before starting another action."));
+        }
         if matches!(op, Operation::ImportWindow(_)) && !self.window_import {
             return Err(error("Reopen the app with a worker that can import saved window values."));
         }
@@ -312,6 +326,31 @@ impl Process {
         self.child.is_none()
     }
 
+    pub fn abort_window(&mut self) {
+        if self.broker.startup.pending() {
+            self.stop();
+            self.callbacks.clear();
+            self.state = J::Null;
+            self.wake = None;
+        }
+    }
+
+    pub fn commit_window(&mut self) -> Result<(), Stop> {
+        if !self.broker.startup.pending() {
+            return Ok(());
+        }
+        if self.state.is_null() {
+            self.abort_window();
+            return Err(error("The first window picture is incomplete."));
+        }
+        if self.cancel.load(Ordering::Acquire) || self.budget().is_zero() || !self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))) {
+            let failure = self.failed();
+            self.abort_window();
+            return Err(failure);
+        }
+        self.broker.startup.commit(self.broker.host.as_mut()).inspect_err(|_| self.abort_window())
+    }
+
     pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -333,6 +372,16 @@ impl Drop for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_greeting_is_not_a_version_mismatch() {
+        let cancelled = AtomicBool::new(false);
+        let lost = anyhow::Error::new(io::Error::from(io::ErrorKind::UnexpectedEof));
+        assert!(startup_error(&lost, &cancelled).say.contains("memory"));
+        assert!(startup_error(&anyhow::anyhow!("Incompatible worker protocol."), &cancelled).say.contains("protocol"));
+        cancelled.store(true, Ordering::Release);
+        assert!(startup_error(&lost, &cancelled).say.contains("cancelled"));
+    }
 
     #[test]
     fn a_lost_worker_rolls_back_only_uncommitted_work() {

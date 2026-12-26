@@ -90,6 +90,11 @@ pub trait Host: Send {
     fn commit(&mut self) -> Result<(), String> {
         Ok(())
     }
+    /// The window validated its first picture. The host can record
+    /// irreversible work here before dispatching the opening action.
+    fn commit_window(&mut self) -> Result<(), String> {
+        self.commit()
+    }
     fn rollback(&mut self) {}
     fn clock(&mut self, _millis: i64) {}
     fn caller(&mut self, _caller: Option<&str>) {}

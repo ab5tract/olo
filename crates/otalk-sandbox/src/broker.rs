@@ -16,6 +16,7 @@ use crate::wire::{Reply, Request, Response};
 
 pub struct Broker {
     pub host: Box<dyn Host>,
+    pub startup: otalk_runtime::WindowStart,
     pub reads: otalk_runtime::WindowReads,
     pub files: Option<Box<dyn Files>>,
     pub program: Arc<Program>,
@@ -43,7 +44,7 @@ impl Broker {
             sites.entry(g.at).or_default();
         }
         let reads = otalk_runtime::WindowReads::new(&program, &host.origins());
-        Self { host, reads, files: None, program, sites, active: None, source: None, files_requested: vec![], permitted: vec![], checking: false }
+        Self { host, startup: Default::default(), reads, files: None, program, sites, active: None, source: None, files_requested: vec![], permitted: vec![], checking: false }
     }
     pub fn idle(&self) -> bool {
         self.active.is_none()
@@ -51,7 +52,9 @@ impl Broker {
 
     pub fn abort(&mut self) {
         if self.active.take().is_some() {
-            self.host.rollback();
+            self.startup.rollback_turn(self.host.as_mut());
+        } else {
+            self.startup.abort(self.host.as_mut());
         }
         self.source = None;
         self.files_requested.clear();
@@ -81,7 +84,7 @@ impl Broker {
     }
 
     fn files(&mut self, key: &str) -> Result<&mut Box<dyn Files>, String> {
-        if self.checking || !self.idle() {
+        if self.checking || self.startup.pending() || !self.idle() {
             return Err(DENIED.into());
         }
         let Some(i) = self.permitted.iter().position(|v| v == key) else { return Err(DENIED.into()) };
@@ -107,8 +110,7 @@ impl Broker {
             }
             Begin(child) if self.idle() => {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
-                let parent = NEXT.fetch_add(1, Ordering::Relaxed);
-                self.host.begin(parent)?;
+                let parent = self.startup.begin(self.host.as_mut(), NEXT.fetch_add(1, Ordering::Relaxed))?;
                 self.active = Some((child, parent));
                 self.source = None;
                 return Ok(Response::Ok);
@@ -119,14 +121,15 @@ impl Broker {
             Save(text, token) => return self.files("save_text")?.save_text(&text, &token).map(Response::Optional),
             _ if self.idle() => return Err(DENIED.into()),
             Commit => {
-                self.host.commit()?;
+                let (_, action) = self.active.ok_or(DENIED)?;
+                self.startup.end_turn(self.host.as_mut(), action)?;
                 self.source = None;
                 self.active = None;
                 self.permitted.append(&mut self.files_requested);
                 return Ok(Response::Ok);
             }
             Rollback => {
-                self.host.rollback();
+                self.startup.rollback_turn(self.host.as_mut());
                 self.active = None;
                 self.files_requested.clear();
                 self.source = None;
