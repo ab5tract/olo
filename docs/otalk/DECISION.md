@@ -5,11 +5,11 @@ Notebook under the experimental host. Leave all existing Olo apps and
 file associations in place. The results justify another pilot. They do
 not establish that someone would choose a replacement for a daily app.
 
-Use the [second build](PILOT.md#change-grouping-while-a-window-stays-open)
+Use the [third build](PILOT.md#change-grouping-while-a-window-stays-open)
 for the next trial. The first pilot could replace a save that an editor
-had already undone. The fix covers publication and recovery.
-[Additional pointer tests](EVIDENCE.md#undoing-an-editor-save) caught
-unrelated releases changing a selection or moving text.
+had already undone. The [second build](EVIDENCE.md#undoing-an-editor-save)
+fixed that case. The third also keeps a restart from restoring an old
+draft after [protection or revocation](EVIDENCE.md#entering-a-protected-view).
 
 ## Evidence for the decision
 
@@ -17,7 +17,7 @@ unrelated releases changing a selection or moving text.
 | --- | --- | --- |
 | Can someone keep working during an edit? | The [Hours run](EVIDENCE.md#h-i-and-j-live-changes) preserved a selected entry and an unsaved note across two windows. The [Notebook run](EVIDENCE.md#p-research-notebook) kept selection, scrolling and undo through a running search. | Try real documents and input methods with volunteers. Include at least one failed edit. |
 | Can an agent work from the installed material? | Two agents created programs, repaired failed checks and reopened them from separate profiles. An independently written grouping rule produced 3 h 30 for Atlas and 3 h 15 for Ferry with no new grants. | Both agents knew parts of the implementation. Check the guide with a new author and measure the time spent finding the right definition. |
-| Does it feel immediate? | With typing during [editor saves](MEASUREMENTS.md#paired-runs-with-a-note-in-progress), the p95 was 218 ms for one window and 251 ms until both showed the change. The earlier pilot took 312 ms and 310 ms in the paired runs. Each five-second observation at rest recorded zero CPU ticks. | The proposed 100 ms target is unmet. Review the [seven syncs during publication](MEASUREMENTS.md#what-the-editor-watcher-waits-for) and repeat on a quiet desktop with the same checks and recovery guarantees. |
+| Does it feel immediate? | With typing during [editor saves](MEASUREMENTS.md#paired-runs-during-typing), r3 took 184 ms at p95 in one window and 166 ms until both showed the change. The paired r2 runs took 334 and 209 ms. Each five-second observation at rest recorded zero CPU ticks. | The proposed 100 ms target is unmet. In one window, [save to publication](MEASUREMENTS.md#where-the-editor-spent-time) alone took 111 ms at p95. Repeat on a quiet desktop before changing the recovery protocol. |
 | Can two apps edit the same records safely? | Billing changed Monday's end time. Selective undo kept a newer note. Denied note fields stayed out of the projected results, including a renamed field. | Ask people to predict the fields an edit affects and which app can see them before confirming access. Check whether the prompt explains the consequences. |
 | Can people leave the pilot? | Separate profiles reopened a portable document, six exported records and a package without xattrs. Disabling or removing a registration preserved the records. | A records export omits private settings, drafts, history and grants. Test whether someone can find the right backup without help. |
 | What happens on failure? | The [recovery suite](EVIDENCE.md#recovery-boundaries) retained complete source and rows through disk exhaustion and interruptions. An ambiguous startup action blocks automatic repetition. | Screen capture still shows visible private content. Approval boundaries need an independent design review before wider distribution. |

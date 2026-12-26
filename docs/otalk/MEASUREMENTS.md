@@ -1,5 +1,11 @@
 # Measuring otalk on Olo
 
+The [third pilot build](#third-pilot-build) is the current result.
+In paired runs during typing, the 95th percentile for an editor save
+fell from 334 to 184 ms in one window and from 209 to 166 ms until
+both windows showed the edit. The two runs used different profiles
+at different times. Neither met the proposed 100 ms target.
+
 ## Live edits on December 26, 2026
 
 Hours kept the note and displayed all 150 timed edits in the first two
@@ -642,3 +648,127 @@ The [file watcher](../../crates/watch/src/lib.rs) also gathers events
 for 25 ms. A change to that delay would affect other Olo apps. The
 next experiment should keep the existing recovery and stale-save tests
 and check which draft writes can share a durable commit.
+
+## Third pilot build
+
+We ran the [r3 executable](EVIDENCE.md#third-pilot-archive) and
+[r2](EVIDENCE.md#second-pilot-archive) on the same 2560 × 1600
+headless release desktop at 2× and 120 Hz. The host was the same
+16-thread Core Ultra 7 356H running Linux 7.3.4-300.fc45.x86_64.
+Other work continued on the machine. Load is the one-minute system
+load average at the start and end of a series.
+
+The [driver](../../tools/dev/otalk-cost) used the four Atlas time
+entries and the [weekly totals layer](../../data/otalk/layers/weekly-totals.otalk).
+It measured from the atomic rename in an editor or the launch of a
+command through the compositor's presentation timestamp. It required
+a keystroke before the first window presented, checked the exact note
+after each edit and checked group order and totals in every window.
+The times exclude writing an edit and any agent response time.
+
+### Paired runs during typing
+
+Every pair ran consecutively in the order shown. We alternated which
+build went first. “First layer” is one observation through the last
+window. The next two columns give the median and nearest-rank p95 of
+the following 25 edits in milliseconds. “Returning” uses the command
+to alternate two group orders. The other runs change the threshold on
+every edit.
+
+| Build | Path | Windows | Load | First layer | First window | Last window |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| r2 | Editor | 1 | 31.61 to 30.96 | 292.4 | 259.4 / 334.4 | 259.4 / 334.4 |
+| r3 | Editor | 1 | 30.96 to 31.88 | 185.1 | 144.0 / 184.4 | 144.0 / 184.4 |
+| r3 | Editor | 2 | 31.09 to 29.51 | 159.4 | 142.4 / 157.4 | 148.4 / 165.6 |
+| r2 | Editor | 2 | 29.51 to 29.37 | 234.2 | 168.1 / 192.6 | 176.8 / 209.3 |
+| r2 | Command | 1 | 29.37 to 27.21 | 185.9 | 172.5 / 201.9 | 172.5 / 201.9 |
+| r3 | Command | 1 | 27.21 to 28.77 | 164.9 | 157.6 / 175.6 | 157.6 / 175.6 |
+| r3 | Command | 2 | 28.77 to 28.12 | 205.9 | 173.9 / 215.2 | 182.7 / 227.8 |
+| r2 | Command | 2 | 28.12 to 27.09 | 260.3 | 219.8 / 252.4 | 228.1 / 252.9 |
+| r2 | Returning | 1 | 27.09 to 25.72 | 207.3 | 218.8 / 256.6 | 218.8 / 256.6 |
+| r3 | Returning | 1 | 25.72 to 23.66 | 152.2 | 166.7 / 227.2 | 166.7 / 227.2 |
+
+All 260 edits and 364 presentations passed the input and behavior
+checks. Each r3 window used the empty worker started while voting,
+182 times in total. In ten five-second observations at rest, the app,
+watcher when present and their children recorded zero CPU ticks and
+zero context switches.
+
+The p95 fell in each pair. The variation between the two r2 editor
+runs was substantial. The one-window r2 run spent 79.2 ms at the
+median between readiness and publication. In the two-window run the
+same interval took 34.4 ms. This limits what we can attribute to any
+one change or infer about the cost of adding a second window.
+
+### Where the editor spent time
+
+Each column uses the last window to present each of the 25 edits.
+The last two rows measure longer intervals directly. Percentiles for
+individual stages do not add up to the percentile for the whole edit.
+
+| Interval, ms (p50 / p95) | r2, one | r3, one | r2, two | r3, two |
+| --- | ---: | ---: | ---: | ---: |
+| Save to readiness | 103.2 / 143.4 | 45.9 / 67.6 | 73.6 / 81.2 | 44.4 / 54.3 |
+| Readiness to publication | 79.2 / 101.9 | 39.0 / 58.3 | 34.4 / 53.7 | 33.4 / 45.4 |
+| Window build | 37.4 / 46.3 | 25.7 / 33.9 | 28.8 / 31.7 | 25.3 / 31.7 |
+| Vote to activation | 14.9 / 28.0 | 9.4 / 15.7 | 9.1 / 13.2 | 9.7 / 13.5 |
+| Layout and paint | 0.6 / 1.4 | 0.7 / 1.4 | 0.9 / 2.5 | 1.0 / 2.9 |
+| Submission to presentation | 18.4 / 27.8 | 19.0 / 24.5 | 22.9 / 45.2 | 25.1 / 33.2 |
+| Save to publication | 182.6 / 238.0 | 84.1 / 111.1 | 108.2 / 127.6 | 78.4 / 95.5 |
+| Publication to presentation | 76.6 / 99.5 | 60.0 / 72.9 | 65.6 / 85.4 | 65.5 / 88.2 |
+
+In r3 a rename can start checks immediately. The 25 ms gathering
+period still applies to writes in place. An update going straight to
+the windows saves the ready and waiting events together. The
+replacement worker can start without source or data while the host
+publishes the revision. For a layered app without imports the data
+service uses the same compiled program to check read ownership and
+bind records. The worker still verifies the supplied source.
+
+Even on r3 the one-window p95 from editor save to publication was
+111.1 ms. Layout and paint took 1.4 ms at p95. A faster layout alone
+cannot close this gap. A future change to the publication protocol
+must still reject an edit superseded during the vote and recover from
+each tested interruption.
+
+### Two small experiments
+
+On the r2 host a separate probe started a restricted worker and sent
+it the same program each time. After a single warmup, 75 launches
+took 8.054 / 19.542 ms through the greeting and a further
+9.022 / 22.371 ms to receive the compilation reply. That supported
+starting an empty worker during the vote. Cancellation tests confirmed
+the host reaps a waiting child and keeps the original one.
+
+In a separate release build we tried different numbers of check
+workers. Across 25 paired edits with ten checks each, the median
+wall time fell from 27.313 ms with four workers to 25.984 ms with
+eight. Median combined CPU time rose from 73.412 to 110.968 ms. We
+kept four. This experiment used its own offline dependency lock.
+Neither small experiment measures a complete user edit.
+
+### First use across 100 profiles
+
+Each row covers 25 disposable profiles. We started a new desktop,
+app, data service and watcher or command for each profile. The operating
+system could still cache file contents. We added the layer, then revised
+it once. Times are p50 / p95 in milliseconds. The final command group
+overlapped the start of desktop layout checks on this machine.
+
+| Path | Windows | Load | Add, first | Add, last | Revise, first | Revise, last |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Editor | 1 | 23.66 to 32.37 | 174.1 / 218.3 | 174.1 / 218.3 | 160.5 / 208.7 | 160.5 / 208.7 |
+| Command | 1 | 32.37 to 37.81 | 227.4 / 262.2 | 227.4 / 262.2 | 219.5 / 276.9 | 219.5 / 276.9 |
+| Editor | 2 | 37.81 to 35.16 | 213.8 / 262.0 | 233.0 / 284.4 | 207.3 / 241.0 | 224.7 / 257.9 |
+| Command | 2 | 35.16 to 22.22 | 219.3 / 320.5 | 242.5 / 337.1 | 219.6 / 307.7 | 236.5 / 332.8 |
+
+The first-use trials added 200 edits and 300 presentations. Every
+window showed the expected revision, and the note retained each
+character. All 300 used the waiting worker. Over 100 one-second
+observations at rest, the tracked processes had zero CPU ticks and
+zero context switches.
+
+Across the paired and first-use runs, 330 edits used r3. Even the
+fastest first presentation took 125.7 ms. These results support
+keeping the experiment opt-in while we study the cost of committing
+a revision on a quiet machine.

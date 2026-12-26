@@ -5,6 +5,10 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
+The latest run used the [r3 archive](#third-pilot-archive). The
+[build record](#third-pilot-build) identifies the source, executable
+and tests. The earlier results below keep their original build numbers.
+
 ## A and B. Scope and independent build
 
 The [source inventory](ORIGIN.md) identifies the single Git archive. The
@@ -74,6 +78,38 @@ make the window public again. The host blocks saving its window state,
 transferring it or patching it live. Protected prompts accept no agent
 commands. If a worker stops, reopening is explicit so the host cannot
 repeat an opening action silently.
+
+### Entering a protected view
+
+A test under load found that earlier public files could remain on
+disk after a secret field opened. We found no saved secret values.
+The r3 [window](../../crates/otalk-kit/src/bridge.rs)
+retires the old controls and waits for a worker to remove both files
+and sync their directories. It checks access again before showing the
+field. A disconnect or revocation during that check still counts while
+the window is closing. If cleanup fails, the field stays closed.
+
+The [window tests](../../crates/otalk-kit/src/tests.rs) hold the file
+writer or access check and deliver the next event while the window
+waits. A discarded candidate leaves the old files in place, even when
+the candidate failed an access check during staging. A
+confirmed denial on an accepted candidate invalidates earlier snapshots.
+
+The [restart tests](../../crates/otalk-kit/src/drafts.rs) pause a
+handoff after it has written the first of three windows. When the
+first two become protected or lose access, only the third survives on
+disk and in the restart payload. A new grant allows a fresh draft. A
+delayed cleanup from the old grant cannot erase it. Showing a secret
+field permanently excludes that window from handoff.
+
+The [first alert](../journal/2026-12-26/065634-the-draft-warning-at-the-smallest-window-size.png)
+lost its bottom border at 320 × 176 points. The
+[shorter message](../journal/2026-12-26/065634-a-protected-field-waits-for-draft-cleanup.png)
+fits with room below Close Window. We inspected the normal and
+minimum-size alerts and a successful transition to an empty secret
+field at five scales in light, dark and night modes. The protected
+window returned no tree or review to the kit socket. We used
+disposable screens with no credentials for these 45 pictures.
 
 **E2 remains open for pictures.** Olo's [capture rules](../../crates/app_server/src/private.rs)
 include all visible pixels in screen shares, recordings and Agent Screen
@@ -357,14 +393,40 @@ publication, personal account access or conversion of an existing app.
 
 ## Packaged pilot
 
+### Third pilot archive
+
+Use `otalk-pilot-2026-12-26-r3-x86_64.tar.gz` for the next trial.
+Read the [instructions for switching builds](PILOT.md#change-grouping-while-a-window-stays-open)
+before opening an earlier profile. The archive contains one executable
+plus the examples, icons, guides and notices.
+
+| Item | SHA-256 |
+| --- | --- |
+| Archive | `151fb3cef15bdc276f09e0da06385c5dd0617ce86c6c9b6497582abfce9e4c2b` |
+| Executable | `29870a61b7360f999b9b603b14c03ed41e51bcdb4df8914c7b245f2911679cec` |
+| Manifest for 42 files | `a30e198a9f080edafc42e42d4fa6621d506183564d8db9b167e073d42da9904b` |
+| Independent QA report | `5b3e7af953cc6698b4c026a9326dc1c73e34f785f97525449e488fa7c8ab5619` |
+
+The ordinary run and a second run in a private network namespace
+produced identical reports. Each covered 14 scenarios and 208 commands,
+181 on r3 and nine on each of three older pilot hosts. All three
+upgraded directly. All 14 expected refusals matched. A fresh restore
+preserved four entries and two projects without inheriting grants.
+The tester checked every installed file before and after both runs.
+
+In a separate test the extracted package ran with no network, Olo
+checkout or developer home. It opened all three apps, grouped the
+week in Hours and started Hours in safe mode. The receiving profile
+preserved all six records after disabling, removing and reinstalling
+Hours. Disabled and removed apps refused to open.
+
 ### Second pilot archive
 
-Use `otalk-pilot-2026-12-26-r2-x86_64.tar.gz`. Its SHA-256 is
+The previous archive was `otalk-pilot-2026-12-26-r2-x86_64.tar.gz`.
+Its SHA-256 is
 `613cb6ccc4343a9f532e30b71725628b041626698b03b0c78c914a86e5c7d521`.
 The executable has SHA-256
 `613b45ed1145171664c711050e966ebcb8efea184310857ebfb35a822defb42a`.
-The [pilot guide](PILOT.md#change-grouping-while-a-window-stays-open)
-explains how to move a closed profile to this build.
 
 The archive test opened all three examples from a fresh home.
 A second run mounted the extracted executable, `/usr` and `/etc`
@@ -511,6 +573,53 @@ including the same coordinates and text for the [Billing icon and
 Hours labels](#r-and-s-independent-verification). The five upgrade
 tests produced 19 more window reviews with no findings.
 
+### Third pilot build
+
+The eight commits after `5438cc28e` end at
+`ef6bd47a85b1ab1be3657a829cfe5f6378c45ab9`. Their binary Git diff
+has SHA-256 `a8185eceebe76e20ba9b9b7d35addf5acd654c88c6188b716fcb7cdba6dc4d34`.
+The dev and release builds used the same 284 inputs. The sorted digest
+list has SHA-256 `d86161502a7d0b3b42ae7c521f14a5e6cca1c6f5c731dd0069cc2a2b89afb490`.
+A test-only Clippy fix changed the rebuilt binary's hash. We repeated
+the archive, recovery and desktop runs with the packaged executable.
+
+Jato ran the 15 pilot packages and the shared file watcher with the
+test cache disabled. The default suites reported 546 passes. The six
+provider tests that need loopback servers passed separately, as did
+the release test that watches 30,001 folders. The process boundary
+test runs outside the Rust test counter. Its earlier check could
+lose a thread between listing it and reading its children. The updated
+test queries all child processes without reaping any. It passed the
+combined run and 20 repetitions. All-target checks, Clippy with
+warnings denied on these packages, formatting and 26 Python tests
+passed. The journal contained 1,563 entries.
+
+The [watcher regressions](../../crates/watch/src/lib.rs) reproduce
+partial file listings when a folder appears, another listener joins
+or the target changes between reading and delivering an event. The
+watcher now requests a full listing on a change of the watched target.
+Moving a link's parent alone preserves the individual filenames.
+The [layer watcher](../../crates/watch/src/saves.rs) ignored 250 hidden
+files and rejected a partial write. It recovered after access returned
+and followed a replacement directory. Six rapid undo tests made 60
+atomic renames. The selected revision and six records survived.
+
+Fifteen two-window tests held a selection in Hours. One empty worker
+started for the unblocked window. Escape or a second save retired
+it and left both original workers running. The next edit replaced
+both workers, changed the group order and preserved the typed note.
+We exercised light, dark and night modes at 1×, 1.25×, 1.5×, 1.75×
+and 2×. The night cases used vertical thirds. All 30 reviews of the
+waiting windows, 70 installed window reviews including reloads and
+19 upgrade reviews reported no findings.
+
+The packaged host passed 25 interruption cases, eight session
+replacements and five upgrade checks. A direct update now writes
+the ready and waiting events together. The test interrupts that
+single write once, which accounts for the difference from r2's
+26 cases. A review that needs a separate decision still saves the
+ready draft on its own.
+
 ## Where to check each deliverable
 
 The links below point to the sources in this checkout. Each row covers the
@@ -535,7 +644,7 @@ additional evidence named in its row.
 | D3 | [Declaration index](../../crates/otalk-lang/src/index.rs) and [specification tests](../../crates/otalk-tools/tests/spec.rs) |
 | D4 | [Incremental builds](../../crates/otalk-lang/src/incremental.rs), [diagnostics](../../crates/otalk-lang/tests/diagnostics.rs) and [navigation](../../crates/otalk-lang/tests/navigation.rs) |
 | E1 | [VM](../../crates/otalk-runtime/src/vm.rs) and [execution tests](../../crates/otalk-runtime/tests/runtime.rs) |
-| E2 | [Grant journal](../../crates/otalk-store/tests/grant_journal.rs) and [inspection](../../apps/otalk/src/context.rs). Desktop capture still shows visible pixels. |
+| E2 | [Grant journal](../../crates/otalk-store/tests/grant_journal.rs), [inspection](../../apps/otalk/src/context.rs) and [protected views](#entering-a-protected-view). Desktop capture still shows visible pixels. |
 | E3 | [Process limits](../../crates/otalk-sandbox/tests/boundary.rs) and [failed launches](../../apps/otalk/tests/failures.rs) |
 | F1 | [Native bridge](../../crates/otalk-kit/src/bridge.rs) and [controls](../../crates/otalk-kit/src/controls.rs) |
 | F2 | [Desktop tests](../../crates/otalk-kit/src/tests.rs) and [input method](../../crates/otalk-kit/src/tests/ime.rs) |
