@@ -64,8 +64,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_files_only() {
-        let uris = vec!["file:///home/ben/Downloads/a%20b.pdf".to_owned(), "https://example.com/x".to_owned(), "file:///tmp".to_owned()];
-        assert_eq!(paths(&uris), vec![PathBuf::from("/home/ben/Downloads/a b.pdf"), PathBuf::from("/tmp")]);
+    fn reveal_skips_malformed_file_uris() {
+        let uris = ["file:///a%20b.pdf", "https://example.invalid/x", "file:///a%2", "file:///a%00b", "file:///a?b", "file:///a#b", "file://localhost/a%3fb%23c"].map(str::to_owned);
+        assert_eq!(paths(&uris), [PathBuf::from("/a b.pdf"), PathBuf::from("/a?b#c")]);
     }
 }

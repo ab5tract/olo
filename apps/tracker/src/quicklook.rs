@@ -6,6 +6,7 @@
 //! once, as Quick Look does on the Mac; anything more is Viewer's job.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
@@ -229,6 +230,8 @@ pub struct QuickLook {
     opener_worker: OpenerWorker,
     /// Rotating the picture (made at the first turn).
     editor: Option<Editor>,
+    /// Editors still writing pictures we left, by path and visit.
+    other_saves: HashMap<PathBuf, (u64, Editor)>,
     /// The entry is a picture that can be written back.
     editable: bool,
     /// The last rotation couldn't be saved.
@@ -310,6 +313,7 @@ impl QuickLook {
             opener_pending,
             opener_worker,
             editor: None,
+            other_saves: HashMap::new(),
             editable,
             failed: None,
             what: String::new(),
@@ -347,6 +351,11 @@ impl QuickLook {
     /// Show another item in the same window (what's shown stays until it
     /// comes, so stepping through a folder doesn't flash).
     pub fn retarget(&mut self, source: u64, entry: Entry, generation: u64, cx: &mut Cx<Self>) {
+        if let Some(editor) = self.editor.take()
+            && editor.saving
+        {
+            self.other_saves.insert(editor.path.clone(), (self.generation, editor));
+        }
         self.remote_cancel.store(true, Ordering::Release);
         self.remote_wake.wake();
         self.remote_cancel = Arc::new(AtomicBool::new(false));
@@ -379,8 +388,6 @@ impl QuickLook {
                 self.opener_worker.request(generation, entry.clone());
             }
         }
-        // A rotation still being written finishes on its own thread.
-        self.editor = None;
         self.failed = None;
         self.editable = is_editable_entry(&entry);
         cx.set_window_title(window_title(&entry));
@@ -409,9 +416,17 @@ impl QuickLook {
             let full = *full;
             self.what = self.preview.read(cx).note().split(", ").next().unwrap_or_default().to_owned();
             let (to, generation) = (cx.messenger(), self.generation);
-            self.editor = Some(Editor::new(self.entry.path.clone(), (full[0] as u32, full[1] as u32), move |ev| {
+            let send = move |ev| {
                 to.send(QuickMsg::Edited(generation, ev));
-            }));
+            };
+            // A new worker could read the old picture before the previous
+            // save finishes. Queue the turn on that picture's worker.
+            self.editor = Some(if let Some((_, mut editor)) = self.other_saves.remove(&self.entry.path) {
+                editor.revisit(send);
+                editor
+            } else {
+                Editor::new(self.entry.path.clone(), (full[0] as u32, full[1] as u32), send)
+            });
         }
         let e = self.editor.as_mut().expect("made");
         e.push(if right { Op::RotateRight } else { Op::RotateLeft });
@@ -609,8 +624,18 @@ impl View for QuickLook {
                 }
             }
             QuickMsg::Edited(generation, event) => {
-                if generation == self.generation && self.edited(event, cx) {
-                    self.fit(cx);
+                if generation == self.generation {
+                    if self.edited(event, cx) {
+                        self.fit(cx);
+                    }
+                } else if let EditEvent::Saved { to, .. } | EditEvent::SaveFailed { to, .. } = &event
+                    && let Some((visit, editor)) = self.other_saves.get_mut(to)
+                    && *visit == generation
+                {
+                    editor.handle(&event);
+                    if !editor.saving {
+                        self.other_saves.remove(to);
+                    }
                 }
             }
             QuickMsg::DragOver => self.press = None,
@@ -1195,6 +1220,97 @@ mod tests {
         let result = rx.recv_timeout(olo_kit::lint::DRAWN_GUARD).unwrap();
         window.close();
         assert_eq!(result, ((true, true, 0.05), true));
+    }
+
+    #[test]
+    fn quick_look_saves_both_turns_when_revisiting_a_picture_during_a_save() {
+        revisit_picture(false);
+    }
+
+    #[test]
+    fn quick_look_leaves_a_replacement_alone_while_the_first_save_reply_is_pending() {
+        revisit_picture(true);
+    }
+
+    fn revisit_picture(replace_after_save: bool) {
+        use std::sync::mpsc;
+
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = tempfile::tempdir().unwrap();
+        let pixels = image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let picture = |name: &str| {
+            let path = dir.path().join(name);
+            pixels.save(&path).unwrap();
+            let mut e = entry(path.to_str().unwrap(), name, false, 1);
+            e.kind = Kind::Image;
+            e
+        };
+        let (first, other) = (picture("first.png"), picture("other.png"));
+        let start = first.clone();
+        let window = olo_kit::open_window(window_options("Quick Look".into()), move |cx| QuickLook::new(1, start, 1, cx));
+        let loaded = |generation| {
+            olo_kit::lint::until_drawn(&window, "picture loaded", move |q, cx| q.generation == generation && q.preview.read(cx).shown_file().is_some());
+        };
+        loaded(1);
+        // Hold the worker before the write, or after it has published the
+        // first turn but before Quick Look hears that the save finished.
+        let (held, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (saved, written) = mpsc::channel();
+        window.update(move |q, cx| {
+            let to = cx.messenger();
+            q.editor = Some(Editor::new(q.entry.path.clone(), (3, 2), move |event| {
+                let published = match &event {
+                    EditEvent::Shown { .. } => false,
+                    EditEvent::Saved { .. } => true,
+                    _ => panic!("first rotation failed: {event:?}"),
+                };
+                if published == replace_after_save {
+                    held.send(()).unwrap();
+                    wait.recv_timeout(HANG_GUARD).expect("release the first save");
+                }
+                if published {
+                    saved.send(()).unwrap();
+                }
+                to.send(QuickMsg::Edited(1, event));
+            }));
+            q.rotate(true, cx);
+        });
+        ready.recv_timeout(HANG_GUARD).expect("the first rotation");
+        let next = other.clone();
+        window.update(move |q, cx| q.retarget(1, next, 2, cx));
+        loaded(2);
+        window.update(|q, cx| q.rotate(false, cx));
+        olo_kit::lint::until_drawn(&window, "the other picture saved", |q, _| !q.busy());
+        assert_eq!(image::open(other.path).unwrap().to_rgba8(), image::imageops::rotate270(&pixels));
+
+        let replacement = image::RgbaImage::from_pixel(5, 4, image::Rgba([11u8, 22, 33, 255]));
+        if replace_after_save {
+            let path = dir.path().join("replacement.png");
+            replacement.save(&path).unwrap();
+            std::fs::rename(path, &first.path).unwrap();
+        }
+        let visible = olo_kit_base::files::Identity::at(&first.path).unwrap().unwrap();
+        let back = first.clone();
+        window.update(move |q, cx| q.retarget(1, back, 3, cx));
+        loaded(3);
+        window.update(|q, cx| q.rotate(true, cx));
+        // If the second turn started from scratch, let it finish first.
+        olo_kit::lint::until_drawn(&window, "the second turn queued or saved", |q, _| q.editor.as_ref().is_some_and(|e| e.ops().len() == 2 || !e.saving));
+        release.send(()).unwrap();
+        written.recv_timeout(HANG_GUARD).expect("the first save");
+        olo_kit::lint::until_drawn(&window, "both turns handled", |q, _| !q.busy());
+        let (failed, shown) = olo_kit::lint::drawn(&window, |cx| cx.update_main_view(|q: &mut QuickLook, cx| (q.failed.is_some(), q.preview.read(cx).shown_file())).unwrap());
+        window.close();
+        let result = image::open(first.path).unwrap().to_rgba8();
+        if replace_after_save {
+            assert_eq!(result, replacement, "the old edits overwrote the replacement");
+            assert_eq!(shown, Some(visible), "the old edits replaced the new preview");
+            assert!(failed);
+        } else {
+            assert_eq!(result, image::imageops::rotate180(&pixels));
+            assert!(!failed);
+        }
     }
 
     #[test]

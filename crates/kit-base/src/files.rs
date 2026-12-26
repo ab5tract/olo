@@ -510,6 +510,38 @@ mod tests {
     }
 
     #[test]
+    fn file_uri_lists_skip_bad_entries_and_keep_exact_filename_bytes() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+        let list = concat!(
+            "# Files\r\n\r\nfile:///a%20b\r\n",
+            "file:///bad%ZZ\r\nfile:///bad%2g\r\nfile:///bad%+1\r\nfile:///bad%\r\nfile:///bad%a\r\n",
+            "file:///bad%00name\r\nfile:///bad\0name\r\nfile:///bad?query\r\nfile:///bad#fragment\r\n",
+            "file://example.invalid/away\r\nfile://LOCALHOST./%ff%3F%23%25+%2500\r\n",
+        );
+        let raw = PathBuf::from(OsStr::from_bytes(b"/\xff?#%+%00"));
+        assert_eq!(super::uri_list_paths(list), [PathBuf::from("/a b"), raw.clone()]);
+        assert_eq!(super::uri_list_paths(&super::file_uri(&raw)), [raw]);
+    }
+
+    #[test]
+    fn remote_file_uri_lists_require_escaped_names() {
+        for root in ["rex://local", "armada://kim/~"] {
+            let list = format!("{root}/%\n{root}/%+1\n{root}/%x0\n{root}/a%00\n{root}/a#b\n{root}/a?b\n{root}/a%3Fb%23c%25");
+            assert_eq!(super::uri_list_paths(&list), [std::path::PathBuf::from(format!("{root}/a%3Fb%23c%25"))]);
+        }
+    }
+
+    #[test]
+    fn remote_file_uri_lists_skip_invalid_utf8_in_hosts_and_paths() {
+        for (scheme, root) in [("rex", "local"), ("armada", "kim/~")] {
+            let valid = format!("{scheme}://{root}/%C3%A9%EF%BF%BD");
+            let list = format!("{scheme}://bad%FF/a\n{scheme}://{root}/a%FF\n{scheme}://{root}/%C3x%A9\n{valid}\n{scheme}://{root}/é\u{fffd}");
+            assert_eq!(super::uri_list_paths(&list), [std::path::PathBuf::from(&valid), std::path::PathBuf::from(valid)]);
+        }
+    }
+
+    #[test]
     fn rex_uris_round_trip_through_uri_list_and_written_path() {
         let rp = crate::tracker::RexPath::new("dev-box", "/home/dev/my folder/notes.txt").to_path_buf();
         let uri = super::file_uri(&rp);
@@ -553,44 +585,42 @@ pub fn file_uri(path: &std::path::Path) -> String {
     out
 }
 
-/// The paths in a `text/uri-list`: one URI a line (`file://` or `rex://`),
-/// `#` comments. A `file://` URI of another computer names none.
+/// Paths in a `text/uri-list`, one URI per line. Skip comments and
+/// malformed entries. A `file://` URI must name a file on this computer.
 pub fn uri_list_paths(list: &str) -> Vec<std::path::PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-    let decode = |raw: &str| -> Option<Vec<u8>> {
-        let bytes = raw.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%'
-                && i + 2 < bytes.len()
-                && let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16)
-            {
-                out.push(b);
-                i += 3;
-            } else {
-                out.push(bytes[i]);
-                i += 1;
-            }
-        }
-        Some(out)
-    };
+    use olo_xdg::open::Target;
+
     list.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|l| {
-            if l.starts_with(crate::tracker::REX_SCHEME) || l.starts_with(crate::tracker::ARMADA_SCHEME) {
-                return crate::tracker::RexPath::parse_remote(l).map(|r| r.to_path_buf());
-            }
-            let rest = l.strip_prefix("file://")?;
-            // file://host/path: only this computer's (no host, `localhost`
-            // or its hostname).
-            let at = rest.find('/')?;
-            if !olo_xdg::open::is_this_computer(&rest[..at]) {
+            // Open strips queries and fragments. A file list must name
+            // the whole path, so require %3F and %23 for those bytes.
+            if l.contains(['?', '#', '\0']) {
                 return None;
             }
-            let path = &rest[at..];
-            Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(decode(path)?)))
+            if l.starts_with(crate::tracker::REX_SCHEME) || l.starts_with(crate::tracker::ARMADA_SCHEME) {
+                // RexPath also accepts typed paths with literal percent signs.
+                // Check the bytes first so lossy decoding cannot change a name.
+                let mut decoded = Vec::new();
+                for escape in l.split('%').skip(1) {
+                    let [hi, lo, rest @ ..] = escape.as_bytes() else { return None };
+                    if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() || escape.starts_with("00") {
+                        return None;
+                    }
+                    decoded.push(u8::from_str_radix(&escape[..2], 16).ok()?);
+                    decoded.extend_from_slice(rest);
+                }
+                std::str::from_utf8(&decoded).ok()?;
+                return crate::tracker::RexPath::parse_remote(l).map(|r| r.to_path_buf());
+            }
+            if !l.starts_with("file://") {
+                return None;
+            }
+            match Target::parse(l) {
+                Target::Path(p) => Some(p),
+                Target::Url(_) => None,
+            }
         })
         .collect()
 }
