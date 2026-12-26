@@ -35,9 +35,10 @@ or calendar account needs connecting. The package contains no model,
 background agent or dependencies on the checkout that supplied the
 original language sources.
 
-The live edit target of 100 ms is still open. On this pilot binary,
-the 95th percentile was 168 ms for a new edit in one window and
-185 ms until both windows showed it. Each run used 25 changes with
-typing. Some frames also exceeded the 8.3 ms budget at 120 Hz. These
-measurements used software rendering and a shared development machine.
-No existing app has been selected for conversion.
+The live edit target of 100 ms is still open. On this pilot binary
+25 new edits reached one window in 135 ms at the median and 177 ms at
+the 95th percentile. A separate run of 25 edits with two windows took
+143 ms and 154 ms respectively, measured until both showed the change.
+Both runs included typing. Some frames also exceeded the 8.3 ms budget
+at 120 Hz. The tests used software rendering on a shared development
+machine. No existing app has been selected for conversion.

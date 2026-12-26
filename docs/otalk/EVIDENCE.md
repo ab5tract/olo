@@ -1,0 +1,454 @@
+# otalk pilot verification
+
+The [checklist](../OTALK-TODO.md) records individual steps. These are the
+runs behind the checks. All accounts, records, files and peer identities
+used for testing were disposable. Times in the examples use the week of
+December 21, 2026 in Seattle.
+
+## A and B. Scope and independent build
+
+The [source inventory](ORIGIN.md) identifies the single Git archive. The
+working copy of the donor project was never an input. The extracted copy
+was deleted after the import. The [pilot audit](../../tools/dev/otalk-pilot)
+checked 15 manifests, the lockfile, source trees, symlinks and release
+selection.
+
+A separate Linux mount and network namespace received a read-only copy of
+the Olo sources, an empty home, a new target directory, the pinned Rust
+toolchain and a local Cargo registry cache. It had no /home tree, installed
+agent, donor files, desktop session or network. Cargo ran with
+`--locked --offline` against otalk-lang, spec, runtime, sandbox, store, data,
+check, package, tools and examples. The December 26 run passed 229 tests
+and the separate worker process checks. The guide example regenerated
+36,992 bytes of language documentation. The control and check dispatch
+tables came from [the local registry](../../crates/otalk-lang/build.rs).
+
+A second run mounted only a copy of the executable and the system
+libraries. The only executable on PATH was otalk. It created Atlas,
+probed all three windows, added a layer, started Hours safely, transferred
+a packed app and a six-record backup to a new profile, then registered,
+disabled, enabled, removed and reinstalled it.
+
+## C. Package identity
+
+The [profile tests](../../apps/otalk/tests/profile.rs) use separate homes
+and processes. The launch test installed two different counters named
+“Field notes” in one profile. Two live processes had distinct application
+IDs. Removing and reinstalling the first left the second window at 1 and
+kept its launcher. The Notebook registration test used two profiles,
+including a path with a space. A custom desktop entry and the original
+text file default survived.
+
+## D. Compiler and source locations
+
+The [language tests](../../crates/otalk-lang/tests) cover the example
+programs, incremental types, tables and bytecode against a clean build,
+transitive rule changes, defaults, layer ownership and Unicode source
+ranges. In the installed editor, an unfinished layer led back to its
+opening brace on line 4 and a correction at the end of the same file.
+A wrapped function pointed to its original call to `base(rows)` on
+line 8 and its check to line 20. The generated guide compiled offline.
+
+## E. VM, permissions and startup
+
+The [worker process test](../../crates/otalk-sandbox/tests/boundary.rs)
+launches the actual restricted child. It checks a looping handler,
+oversized commands and views, a failed task, revoked access, incompatible
+greetings and a stopped sibling. The other child remains usable.
+[Runtime tests](../../crates/otalk-runtime/tests/runtime.rs) reject an
+initializer that would send a notice before a failed frame, preserve table
+ranges and expire file handles without dropping surrounding draft text.
+
+The [host failure tests](../../apps/otalk/tests/failures.rs) exercise
+short writes under a process-local file size limit, unreadable source,
+two incompatible peer versions and an interrupted startup packet. A
+separate test app failed twice while rendering a layer. Its safe launch
+kept the failure count at two. Disabling the layer and launching normally
+cleared the count. A corrupt, disabled layer also produced a diagnosis
+with the layer ID and object location. Repair kept the editor's file and
+the damaged bytes for inspection.
+
+The native host hides private controls, actions and text from inspection.
+Once a window has shown a secret field, removing that control cannot
+make the window public again. The host blocks saving its window state,
+transferring it or patching it live. Protected prompts accept no agent
+commands. If a worker stops, reopening is explicit so the host cannot
+repeat an opening action silently.
+
+**E2 remains open for pictures.** Olo's [capture rules](../../crates/app_server/src/private.rs)
+include all visible pixels in screen shares, recordings and Agent Screen
+live views. A viewer can see what the window displays. The pilot leaves
+that desktop policy in place. Keep sensitive content off a shared screen.
+The isolated privacy tests used synthetic text.
+
+## F and L. Hours while typing
+
+Run `/usr/bin/python3 tools/dev/otalk --story --reload` after building the
+dev host and session. The additional project-total assertion failed on
+the original view and passed on the draft. The checked change kept
+Thursday's “Review the tide chart, pier 3”, the focused editor, Atlas
+at 3 h 30, Ferry at 3 h 15 and the week at 6 h 45. Text undo removed
+“ 3”. Code undo restored daily headings with the complete note.
+
+In a second run, two Hours windows showed December 21 and December 28.
+The editor had 69 lines with “pier” selected at the bottom. Applying
+the layer and extending Monday through Billing kept the selection and
+the scroll offset at 1.00. Typing “jetty” replaced only “pier”. Text
+undo, layer undo and redo, a settings change, session reload and process
+restart preserved the note. After the Billing edit, the new week total
+was 7 h 00.
+
+An additional layer changed the weekday label to a calendar date using
+the existing `weekday` definition. An invalid follow-up left grouping
+intact. Turning both layers off and reopening restored daily totals.
+The date change required no Rust work. A proposed extension that read
+the publisher's private week state was refused.
+
+The host also replayed the saved time correction case in native controls
+with `tools/dev/otalk --controls --reload`. Starting from a blank profile,
+an invalid end time saved nothing. Changing Mill to West pier kept the
+entry ID. The full set of saved checks returned the same results before
+and after. Most checks use the compiled VM, callbacks and simulated
+operations. This extra run drives the kit with real clicks and keys.
+
+The control tests included a slider moving from -2.5 to -2.25 with Right,
+then to -12 and 12 with Home and End. A board with 9,999 rows and 79
+columns supported dragging and keyboard menus. It passed 104 window
+reviews and 15 menu reviews across layouts, scales and appearances.
+German date labels distinguished Montag and Mo. from the literal project
+name Monday. Personal labels remained as written.
+
+## G, M and N. Shared records
+
+The [data service tests](../../crates/otalk-data/tests) use independent
+clients. They cover the initial sequence, writes during subscription
+startup, cursor recovery, expiry, one-use retries, unseen rows during
+pagination and cancellation. The [store tests](../../crates/otalk-store/tests)
+cover grouped edits, compacted history and migration in both directions.
+The [inspector](../../crates/otalk-inspector) compared projected and
+underlying fields, kept orphaned records editable and showed the changed
+suffix of long text after a common prefix of 1,260 characters.
+
+Billing extended Monday from 11:00 to 11:15. The total rose from 6 h 45
+to 7 h 00. Reversing only that edit restored 120 minutes and kept the
+newer note. The client, search, checks, agent tree, previews, diagnosis,
+history and packed source did not disclose either test note. A second
+version mapped `memo = note` and allowed only job, start and minutes.
+The same exclusion held. Editing a project after removing Billing still
+woke Hours. Reinstalling Billing reconnected without duplicates.
+
+On an empty desktop, Billing started Hours three times with different
+process IDs and one stable app ID. The second process survived session
+replacement with Monday selected. Billing retained its $180 invoice.
+
+## H, I and J. Live changes
+
+[Package tests](../../crates/otalk-package/tests) cover competing saves,
+conflicting orders, changed owners, incompatible consumers, dependency
+updates and recovery after a failed directory sync. The [skipped update
+test](../../crates/otalk-examples/tests/pilot.rs) installed version 1,
+added grouping, entry count and a third incompatible layer, then installed
+version 3 with that third layer disabled. Both the spring 23-hour day and
+the autumn 25-hour day survived the change.
+
+On an isolated Agent Screen the original and proposed Hours windows each
+had 610 × 853 points. Both reported zero layout findings and showed
+6 h 45. Saving “Comparison only” produced one simulated change to the
+Thursday entry on the proposed side. The live exports before and after
+had the same SHA-256,
+`157a7ad1079134d0f6f97c976405c19358ec35f0b65c0ef9d1586d4513c2e1de`.
+The screen was stopped and its source snapshots removed.
+
+The live counter originally missed an immediate click because the old
+subscription closed and an error panel briefly moved the button. The
+fixed version kept the original control through activation. Nine new
+profiles on separate test runs each showed 1, 2, 7 and 8 after two
+clicks, changing the increment to five, clicking, undoing that change
+and clicking again. No delay was added between publication and the click.
+
+The selected-record preview requires local confirmation. Only the
+approved public fields and directly linked local IDs can travel to the
+preview. The host assigns fresh IDs and substitutes example text. Tests
+cover private and deleted rows, missing access, unsupported lenses and
+dependencies. Cancelling the protected prompt left the permissions and
+active receipt unchanged.
+
+Two live windows rejected a change from an integer to text in restored
+state. Killing the publisher after the active receipt but before the
+acknowledgement preserved both drafts. Delayed work from the abandoned
+revision could not apply. An opening action still had value 1 after
+reload and reopen. A failed rollback on a read-only profile reported an
+uncertain outcome instead of success.
+
+## K. Authoring
+
+The [Mooring transcript](../../crates/otalk-tools/tests/mooring.jsonl)
+records 37 requests. An agent used the installed guide, a separate binary
+and synthetic data to create an app, inspect it, change the increment,
+repair an incomplete layer and check a proposed mapping. The checks
+rejected an old preview. Five intended candidates passed on their first
+attempt and the deliberately incomplete one passed on its second. A
+second profile replayed all 37 decisions. The author of the API performed
+the first run. This was an integration test with prior knowledge of the
+implementation.
+
+“Show Rule for Selection” traced definitions to the app, view, layer
+and companion source files. The editor kept the last verified revision
+separate from the latest draft. A failed check left the source editable
+and retired the old preview. The copied safe-start command reopened the
+same revision from a path containing an apostrophe. The review covered
+39 window states and 36 tile placements. The [second author](MEASUREMENTS.md#independent-author-run)
+wrote a new app and an independent grouping change from the archive.
+Both authors were agents. A human trial and a separate design review
+remain open.
+
+## O. Transfer
+
+The [loopback tests](../../crates/otalk-share/tests/delivery.rs) include
+withdrawn pairing, interrupted delivery, retries and a second recipient.
+Rae's imported layer grouped Juniper at 5 h 15 and North Pier at 3 h 15,
+for a total of 8 h 30. The sender's project names and grants did not
+travel. Taking the compatible fix and keeping a conflicting local edit
+survived a restart.
+
+The recipient saw Charge mapped to Entry, without the note, and a
+separate Tides.Entry for an incompatible schema. The protected review
+and live binding agreed on `@shift-log.Shift.tag`. A changed mapping
+invalidated the review both before and during preparation. The saved
+source survived. Trial profiles had zero recipient rows or grants.
+All 52 package viewer reviews passed, including a reload and six tilings.
+
+## P. Research Notebook
+
+A two-window run opened 8,192 matching paragraphs and an unsaved draft.
+It applied section counts at 1,535 matches, reached 40,960 words and
+reversed the layer without losing selection, scrolling or text undo.
+Stop held the second search at zero results after a delayed response.
+An external change produced a save conflict. A missing attachment was
+reported. Stopping the test child and choosing Retry recovered the draft.
+Both windows came back after session reload and host restart.
+
+The [two-window input test](../../crates/otalk-kit/src/tests/ime.rs)
+held activation at a real window vote while composition was active.
+Two marks followed by committing “海鳥” kept focus and text undo and
+redo. On reversal, deleting the marked text released the vote. The
+other window kept its 512 matches and showed the 1,024-word heading
+link only while the layer was active.
+
+## Q. Native providers
+
+The initial [provider suite](../../crates/otalk-providers) passed 19
+tests, including local calendar and mail stand-ins. It checks floating, zoned
+and all-day meetings, recurrence, unavailable mail, separate mailbox
+UIDs and delivery after cancellation. A receipt applies only to the
+draft actually submitted. The demos use disposable accounts and
+read-only projections. Native writes have separate typed operations.
+
+## Recovery boundaries
+
+[otalk-faults](../../tools/dev/otalk-faults) ran 25 cases against dev
+binary `e1916346ce4829838e485174bc5e3646c8fb5094b164553e990fb3aa2fc91b21`.
+Each restart checked the saved revision or the underlying records.
+
+| Interruption | What survived |
+| --- | --- |
+| Read-only profile and full filesystems | A 256 KiB volume stopped export and backup. A 4 MiB volume stopped a live database write. Releasing space allowed one successful retry. The read-only profile kept the previous layer and six records. |
+| Memory limits | Hours reopened at 384 MiB. Under a tighter limit the owner kept its first connection, then accepted new clients when the limit lifted. |
+| Owner death around SQLite commit | An uncommitted change disappeared. Retrying after commit but before the reply returned the saved receipt and one new version of Monday. |
+| Migration | Killing the owner during the rollback journal left v1. Killing it after commit left v2. Both reopened as v2 with the same six records. |
+| Source and publication | The previous revision reopened after the source object, combined draft and checking write, ready event, waiting event, immutable revision and personal source. The new one reopened after the active receipt and the active event. The test verified the exact write reached before each restart. |
+| Suspended voter and lost display | The old revision kept the unsaved note when the publisher died. The next attempt waited for the voter, then showed weekly totals. The note survived loss of the display server and a session reload. |
+| Transfer | Interrupting staging and publication each lost the reply. Repeating the transfer produced a single receipt, no residual staging bytes and no installation. |
+
+[otalk-replace](../../tools/dev/otalk-replace) initially lost the newest
+note in five cases. Saving the authorized snapshot before replacement
+fixed them. All eight cases passed in two later builds. These covered
+ordinary reload, missing and truncated transient files, death before and
+after claiming the file and after the first frame, a failed disk save
+and failure of both paths. When both failed, the previous complete draft
+survived. [otalk-upgrade](../../tools/dev/otalk-upgrade) passed the
+direct, recent, cold, layered and failed upgrade cases.
+
+The [provider interruption tests](../../crates/otalk-providers/src/recovery.rs)
+cover 26 boundaries with disposable sources. Five task replacements kept
+the old or new VTODO and its link. Five draft cases included a 16-byte
+write, a refused rename and a refused directory open after rename. Each
+reopened as one full draft. Stale edits failed. Twelve mail delivery
+cases left at most one submission through two retries. A published claim
+without a receipt reported uncertainty. Four conditional calendar writes
+recovered the occurrence ID and the server's time. The local stand-ins
+continued running through these failures. They test process interruption
+and I/O errors. Power failure and remote server persistence are outside
+the test.
+
+The host bounds pending text snapshots at 16 MiB per window. It merges
+adjacent edits to the same field and can defer reading the latest value.
+It warns about skipped command or focus callbacks when the queue fills.
+Loss of the data service can preserve a draft during reconnection.
+Confirmed revocation removes it. A failed update can exhaust a one-use
+grant, and some changes require fresh confirmation for a combined grant.
+
+## R and S. Independent verification
+
+The layout run covered 11 cases on five screens, with 330 tile placements.
+These used 1280 × 800 at 1×, 1.5× and 2×, 3024 × 1964 at 2× and
+1920 × 1080 at 1.25×. The data inspector
+passed both empty and populated cases. The visual inspection included
+German labels, live scale changes, light, dark and night appearances,
+conflicts, the protected Cancel button and minimum-size windows. Some
+stock alert cards report the icon above the center of the card. It
+aligns with the title and message above the button row. The lint reported
+zero errors and 21 comparisons for visual inspection. Twenty compared
+the centered empty Billing icon with text in the scroll area. The other
+compared labels in separate Hours rows. None showed clipping or overlap.
+
+DeskCalc was built separately and opened in a fresh session without the
+otalk executable. Its tree contained 22 controls and its layout review
+found no issues. It created no otalk data.
+
+The independent CLI run used a binary with SHA-256
+`118fc9716071342daa156fb9b5820abd48f8f79a9f6766de937c14498a64e739`.
+It exercised 58 commands and 11 more with rejected updates. A separate
+byte-only restore preserved six IDs and bodies with new local revision
+numbers, zero readers and zero writers. None of these runs authorizes
+publication, personal account access or conversion of an existing app.
+
+## Packaged pilot
+
+The December 26 x86_64 archive has SHA-256
+`da10d00330643dda34cbd5275e264556a7a30e612218c431273a770c9a875dcc`.
+The [performance runs](MEASUREMENTS.md#pilot-binary) used the exact host
+in that archive. The pilot supports x86_64. We did not run an ARM64
+desktop or publish a desktop upgrade.
+
+An independent tester extracted the archive in a new home and checked
+all 42 files against the manifest before and after the run. The 26
+sample files, four generated documents and three icons matched the
+host. Compared with the checkout, the three manifests use expanded
+JSON and include the defaults for optional fields. The other 23 sample
+files matched byte for byte. The examples passed nine Hours checks,
+eight Billing checks and eleven Notebook checks. The repeat ran in a
+network namespace with no external interfaces.
+Both runs passed all 15 scenarios. The reports had the same SHA-256,
+`fa3978868b3cad8e14258c232cdff0b131869c95a418c996ad4fed320eb387f9`.
+
+Each run used 196 pilot commands and nine commands on each of four
+earlier development hosts, 232 in all. Each earlier profile kept six
+records, layers, grants and a pending preview. The pilot rejected a
+stale base, denied reads, an attempt to grant access through the client,
+a damaged backup and an unsupported document version. The expected
+refusals included 12 command failures and two client errors.
+
+A separate run used byte-identical copies of the installed Olo session,
+app server, bus and fake sound service in a private desktop. The commands
+`tools/dev/otalk --controls --reload`, `tools/dev/otalk billing --reload`,
+`tools/dev/otalk notebook --reload` and `tools/dev/otalk --story --reload`
+used the extracted host. All 70 window reviews returned zero findings,
+including live changes to 1×, 1.25×, 1.5×, 1.75× and 2×. The session
+reported night light active in night mode. Some night captures were
+identical to the dark ones.
+
+The same packaged binary passed all 25 failure scenarios, all eight
+session replacements and all five upgrade cases again. A separate
+sandbox received only the binary, system libraries and empty writable
+directories. The host opened the three apps, exported and restored the
+six records, then registered, disabled, enabled, removed and reinstalled
+Hours without the source checkout or a running agent.
+
+The [pilot guide](PILOT.md) describes installation, access, removal
+and recovery. The [decision](DECISION.md) records what still needs
+a human trial. The review materials include screenshots from synthetic
+profiles and the original machine-readable reports.
+
+## Build and review
+
+The base was `e2b0eceaaca2676e1985cb9b3596bd48990bc563`. The implementation
+through `c2907aebb4d40c5b540904d1fe76f8f17c0ebf77` has a binary Git diff
+with SHA-256 `761ba3fc77344f20cf73feecb714e6ee60c039a5bcb8ae7c149e37b97d936b1f`.
+The test and release copies matched all 266 hashes under
+`apps/otalk`, `crates/otalk-*` and `data/otalk`. The SHA-256 of the
+sorted file list with digests was
+`2e870050a1ea317d068ef1195842431c5f8ef69902fcbd5cf0721697bc264847`.
+
+The final run used Jato with the test cache off. It built the host and
+14 otalk crates, ran 484 Rust tests with zero failures or skips, and
+ran the separate child-process test. All-target checks, Clippy on those
+packages with warnings denied, formatting and the Olo crash registration
+test passed. The two Python suites passed 18 tests and one test
+respectively. The journal check found all pictures for 1,559 entries.
+The native commit passed the desktop layout hook, including German.
+
+Local review ran in the shared worktree. The lead read the changes
+before the second code review. The independent QA runs used disposable
+profiles. No external designer approved the controls. This branch has
+no approval to replace an existing app or publish an Olo release.
+
+## Where to check each deliverable
+
+The links below refer to the sources at `c2907aebb`. Each row covers the
+steps under that ID in the [checklist](../OTALK-TODO.md). The conditions
+and results of the live runs appear above. An open step needs the
+additional evidence named in its row.
+
+| ID | Source, fixture or test |
+| --- | --- |
+| A1 | [Hours acceptance script](../../tools/dev/otalk) and [expected totals](README.md#first-acceptance-run) |
+| A2 | [Ownership and messages](README.md#process-boundaries) and [compatibility](README.md#what-can-change-independently) |
+| A3 | [Fixture builder](../../crates/otalk-examples/src/lib.rs) and [profile setup](../../apps/otalk/src/broker.rs) |
+| B1 | [Snapshot identity](ORIGIN.md) and [license](../../data/otalk/LICENSE-Ply3) |
+| B2 | [Import decisions by module](ORIGIN.md#module-decisions) |
+| B3 | [Workspace](../../Cargo.toml), [local bindings](../../crates/otalk-lang/build.rs) and [source checks](../../crates/otalk-examples/tests/sources.rs) |
+| B4 | [Independence audit](../../tools/dev/otalk-pilot) and [isolated build](#a-and-b-scope-and-independent-build) |
+| C1 | [Package parser](../../crates/otalk-package/src/package.rs) and [Hours manifest](../../data/otalk/apps/hours/manifest.json) |
+| C2 | [Profile paths](../../apps/otalk/src/profile.rs) and [draft storage](../../crates/otalk-package/src/registry/storage.rs) |
+| C3 | [Launcher](../../apps/otalk/src/launcher.rs) and [two installed copies](../../apps/otalk/tests/profile.rs) |
+| D1 | [Language guide](../../crates/otalk-lang/src/guide.rs) and [example tests](../../crates/otalk-lang/tests/language.rs) |
+| D2 | [Compiler](../../crates/otalk-lang/src/program.rs) and [bytecode tests](../../crates/otalk-lang/tests/compiler.rs) |
+| D3 | [Declaration index](../../crates/otalk-lang/src/index.rs) and [specification tests](../../crates/otalk-tools/tests/spec.rs) |
+| D4 | [Incremental builds](../../crates/otalk-lang/src/incremental.rs), [diagnostics](../../crates/otalk-lang/tests/diagnostics.rs) and [navigation](../../crates/otalk-lang/tests/navigation.rs) |
+| E1 | [VM](../../crates/otalk-runtime/src/vm.rs) and [execution tests](../../crates/otalk-runtime/tests/runtime.rs) |
+| E2 | [Grant journal](../../crates/otalk-store/tests/grant_journal.rs) and [inspection](../../apps/otalk/src/context.rs). Desktop capture still shows visible pixels. |
+| E3 | [Process limits](../../crates/otalk-sandbox/tests/boundary.rs) and [failed launches](../../apps/otalk/tests/failures.rs) |
+| F1 | [Native bridge](../../crates/otalk-kit/src/bridge.rs) and [controls](../../crates/otalk-kit/src/controls.rs) |
+| F2 | [Desktop tests](../../crates/otalk-kit/src/tests.rs) and [input method](../../crates/otalk-kit/src/tests/ime.rs) |
+| G1 | [Owner protocol](../../crates/otalk-data/src/wire.rs) and [client](../../crates/otalk-data/src/client.rs) |
+| G2 | [Store](../../crates/otalk-store/src/db.rs) and [record tests](../../crates/otalk-store/tests/records.rs) |
+| G3 | [Change notifications](../../crates/otalk-data/src/watch.rs) and [service tests](../../crates/otalk-data/tests/service.rs) |
+| G4 | [Data Inspector](../../crates/otalk-inspector/src/view.rs) and [broker tests](../../crates/otalk-inspector/tests/broker.rs) |
+| H1 | [Composition](../../crates/otalk-package/src/layer.rs) and [ownership tests](../../crates/otalk-lang/tests/layers.rs) |
+| H2 | [Edits](../../crates/otalk-tools/src/changes.rs) and [lifecycle tests](../../crates/otalk-package/tests/lifecycle.rs) |
+| H3 | [Update merge](../../crates/otalk-package/src/upgrade.rs) and [skipped version](../../crates/otalk-examples/tests/pilot.rs) |
+| I1 | [Isolated suite](../../crates/otalk-check/src/runner.rs) and [replay](../../crates/otalk-check/tests/replay.rs) |
+| I2 | [Before and after](../../crates/otalk-tools/src/trial.rs) and [proof tests](../../crates/otalk-tools/tests/proofs.rs) |
+| I3 | [Preview host](../../apps/otalk/src/preview.rs) and [side-by-side run](#h-i-and-j-live-changes) |
+| J1 | [Validation](../../crates/otalk-tools/src/validation.rs) and [publication](../../crates/otalk-package/src/registry/activation.rs) |
+| J2 | [Window votes](../../apps/otalk/src/activation.rs) and [first frame](../../crates/otalk-package/tests/first_frame.rs) |
+| J3 | [Startup](../../apps/otalk/src/startup.rs) and [interruptions](#recovery-boundaries) |
+| K1 | [Client messages](../../crates/otalk-tools/src/protocol.rs), [installed skill](../../.claude/skills/otalk/SKILL.md) and [requests](../../crates/otalk-tools/tests/replies.rs) |
+| K2 | [Authoring window](../../crates/otalk-kit/src/author.rs) and [rule navigation](#k-authoring). Independent design review remains open. |
+| K3 | [Client replay](../../crates/otalk-tools/tests/authoring.rs) and [two author runs](MEASUREMENTS.md#independent-author-run). A human author still needs to repeat the workflow. |
+| L1 | [Hours source](../../data/otalk/apps/hours) and [correction checks](../../data/otalk/apps/hours/checks.otalk) |
+| L2 | [Grouping change](../../data/otalk/layers/weekly-totals.otalk) and [installed client requests](../../crates/otalk-tools/tests/hours.jsonl) |
+| M1 | [Lens grammar](../../crates/otalk-lang/src/lens.rs) and [execution](../../crates/otalk-store/src/lens.rs) |
+| M2 | [Lens laws](../../crates/otalk-store/tests/lens_laws.rs) and [schema changes](../../crates/otalk-store/tests/schemas.rs) |
+| M3 | [Offer transport](../../apps/otalk/src/offers.rs) and [type tests](../../crates/otalk-lang/tests/offers.rs) |
+| N1 | [Billing invoice](../../data/otalk/apps/billing/invoice.otalk) and [checks](../../data/otalk/apps/billing/checks.otalk) |
+| N2 | [Selective reversal](../../crates/otalk-store/src/undo.rs) and [review](../../crates/otalk-inspector/src/undo.rs) |
+| N3 | [Cross-app tests](../../crates/otalk-examples/tests/pilot.rs) and [shared log run](#g-m-and-n-shared-records) |
+| O1 | [Portable archive](../../crates/otalk-package/src/archive.rs) and [package review](../../crates/otalk-package/tests/review.rs) |
+| O2 | [Transport](../../crates/otalk-share/src/transfer.rs) and [local schema review](../../apps/otalk/src/exchange.rs) |
+| O3 | [Two recipients](../../crates/otalk-share/tests/delivery.rs) and [adoption tests](../../apps/otalk/tests/exchange.rs) |
+| P1 | [Notebook source](../../data/otalk/apps/notebook) and [checks](../../data/otalk/apps/notebook/checks.otalk) |
+| P2 | [Word counts](../../data/otalk/layers/section-counts.otalk), [search trace](../../tools/dev/otalk-notebook-trace) and [results](MEASUREMENTS.md#separating-notebook-scans-and-text-layout) |
+| Q1 | [Scoped operations](../../crates/otalk-providers/src/host.rs) and [runtime tests](../../crates/otalk-providers/tests/runtime.rs) |
+| Q2 | [Task adapter](../../crates/otalk-providers/src/tasks.rs), [folder watch](../../crates/otalk-providers/src/files.rs) and [bursts](../../tools/dev/otalk-burst) |
+| Q3 | [Calendar](../../crates/otalk-providers/src/calendar.rs), [Mail](../../crates/otalk-providers/src/mail.rs) and [stand-ins](../../crates/otalk-providers/tests/interoperability.rs) |
+| R1 | [Test selection](../../tools/dev/test-changed) and [driver tests](../../tools/tests/test_otalk.py) |
+| R2 | [Layout checks](../../tools/dev/ui-lint) and [Olo journal](../journal/README.md) |
+| R3 | [Durable changes](../../tools/dev/otalk-faults), [provider writes](../../crates/otalk-providers/src/recovery.rs) and [re-exec](../../tools/dev/otalk-replace) |
+| R4 | [Edit driver](../../tools/dev/otalk-cost), [workload driver](../../tools/dev/otalk-workload) and [measurements](MEASUREMENTS.md). The proposed p95 is unmet. |
+| S1 | [Packager](../../tools/dev/otalk-pilot) and [pilot guide](PILOT.md) |
+| S2 | [Upgrade driver](../../tools/dev/otalk-upgrade) and [registry recovery](../../crates/otalk-package/tests/recovery.rs) |
+| S3 | [Pilot testing](#packaged-pilot) and [draft notes](RELEASE-NOTES.md). No Olo publication. |
+| T1 | [Pilot decision](DECISION.md) and [outstanding participant work](DECISION.md#volunteer-run-still-needed) |
+| T2 | [Decision on successors](DECISION.md). No successor has been selected. |
