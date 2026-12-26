@@ -88,6 +88,7 @@ pub enum Action {
     Menu {
         pid: u32,
         command: String,
+        target: Option<Arc<WindowCommand>>,
     },
     Open(PathBuf),
     /// A folder, or a file in its folder, shown in Tracker.
@@ -175,7 +176,7 @@ pub enum Found {
         items: Vec<Item>,
     },
     /// The front app's menu commands.
-    Menus(Vec<Item>),
+    Menus(Arc<WindowInfo>, Vec<Item>),
     /// Files for query number `.0`.
     Files(u64, Vec<Item>),
     /// Passwords for query number `.0`.
@@ -328,12 +329,8 @@ fn applications(entries: Vec<desktop_entry::DesktopEntry>, ours: &[&str]) -> Vec
     }
     items.push(Item::new(Kind::Application, tr("Preferences"), Action::Spawn(vec!["olo-preferences".into()])).icon("preferences").keywords("preferences settings"));
     // Our own apps' entries are listed already.
-    let others: Vec<_> = entries
-        .into_iter()
-        .filter(|e| {
-            !e.no_display && e.exec_words().first().and_then(|exe| Path::new(exe).file_name()).is_some_and(|file| !ours.iter().any(|bin| file == *bin))
-        })
-        .collect();
+    let others: Vec<_> =
+        entries.into_iter().filter(|e| !e.no_display && e.exec_words().first().and_then(|exe| Path::new(exe).file_name()).is_some_and(|file| !ours.iter().any(|bin| file == *bin))).collect();
     let names = {
         let shown: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
         olo_kit::app_names::others_named(&others.iter().collect::<Vec<_>>(), &shown)
@@ -369,6 +366,7 @@ fn window_item(w: &WindowInfo, entries: &[desktop_entry::DesktopEntry]) -> Item 
         }
         None => match desktop_entry::find_among(entries, &w.app_id) {
             Some(e) => (e.name.clone(), e.icon.clone(), "", Some(format!("desktop:{}", e.id))),
+            None if olo_kit::window_actions::Authoring::supports(&w.app_id) => (olo_kit::window_actions::Authoring::display_name(&w.title), None, "", Some(format!("wayland:{}", w.app_id))),
             None => (w.app_id.clone(), None, "", (!w.app_id.is_empty()).then(|| format!("wayland:{}", w.app_id))),
         },
     };
@@ -528,18 +526,58 @@ fn shortcut_icon(group: &str) -> &'static str {
     }
 }
 
+/// Keep an otalk command tied to the public window that offered it.
+/// A different document can share both its process and its list of rules.
+#[derive(Clone, PartialEq, Debug)]
+pub struct WindowCommand {
+    window: u64,
+    surface: u32,
+    app: String,
+    entry: commands::Entry,
+}
+
+impl WindowCommand {
+    fn present(&self, pid: u32, windows: &[WindowInfo]) -> bool {
+        windows.iter().any(|w| w.id == self.window && w.surface == Some(self.surface) && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(pid) && w.app_id == self.app && !w.unplaced)
+    }
+
+    fn invoke(&self, pid: u32) -> bool {
+        let Ok(mut client) = Client::connect() else { return false };
+        let Ok(Reply::Windows { windows }) = client.request(&Request::ListWindows) else { return false };
+        if !self.present(pid, &windows) || !matches!(client.request(&Request::Activate { id: self.window }), Ok(Reply::Ok)) {
+            return false;
+        }
+        let commands::InWindow::Done(menus) = commands::menus_window(pid, self.surface) else { return false };
+        menus.app_id == self.app
+            && self.entry.enabled
+            && menus.entries.contains(&self.entry)
+            && matches!(commands::invoke_window(pid, self.surface, &self.entry.command), commands::InWindow::Done(true))
+    }
+}
+
 /// The commands in the menus of the app in front (as its menu bar has
 /// them now).
 pub fn menus(front: &WindowInfo) -> Vec<Item> {
     let Some(pid) = front.pid.and_then(|p| u32::try_from(p).ok()) else { return Vec::new() };
-    let Some(m) = commands::menus(pid) else { return Vec::new() };
-    let app = our_app(&m.app_id).map(|(n, _)| n.to_owned()).unwrap_or_else(|| m.app_id.clone());
+    let (m, scoped) = if olo_kit::window_actions::Authoring::supports(&front.app_id) {
+        let Some(surface) = front.surface.filter(|s| *s != 0) else { return Vec::new() };
+        let commands::InWindow::Done(m) = commands::menus_window(pid, surface) else { return Vec::new() };
+        if m.app_id != front.app_id {
+            return Vec::new();
+        }
+        (m, Some(surface))
+    } else {
+        let Some(m) = commands::menus(pid) else { return Vec::new() };
+        (m, None)
+    };
+    let app = if scoped.is_some() { olo_kit::window_actions::Authoring::display_name(&front.title) } else { our_app(&m.app_id).map(|(n, _)| n.to_owned()).unwrap_or_else(|| m.app_id.clone()) };
     let icon = our_app(&m.app_id).map(|(_, i)| i.to_owned());
     m.entries
         .into_iter()
         .map(|e| {
             let path = e.path.join(" ▸ ");
-            let mut item = Item::new(Kind::Command, e.label.trim_end_matches('…').to_owned(), Action::Menu { pid, command: e.command }).subtitle(format!("{app} ▸ {path}")).keywords(format!(
+            let target = scoped.map(|surface| Arc::new(WindowCommand { window: front.id, surface, app: front.app_id.clone(), entry: e.clone() }));
+            let mut item = Item::new(Kind::Command, e.label.trim_end_matches('…').to_owned(), Action::Menu { pid, command: e.command, target }).subtitle(format!("{app} ▸ {path}")).keywords(format!(
                 "{} {}",
                 e.path.join(" "),
                 app
@@ -942,7 +980,14 @@ pub fn perform(action: Action, front: Option<u64>, gone: std::sync::mpsc::Receiv
                 ipc(Request::PressKeys { keys });
                 Ok(())
             }
-            Action::Menu { pid, command } => {
+            Action::Menu { pid, target: Some(target), .. } => {
+                if front == Some(target.window) && target.invoke(pid) {
+                    Ok(())
+                } else {
+                    Err(olo_kit::words::tr("This window no longer offers that command.").to_owned())
+                }
+            }
+            Action::Menu { pid, command, target: None } => {
                 // Its window comes forward as well, as after choosing from
                 // its menu.
                 if let Some(id) = front {
@@ -1148,6 +1193,25 @@ fn localized_palette_shows_the_due_time_before_adding_a_task() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn closing_the_target_never_sends_a_command_to_its_sibling() {
+        let app = "olo.otalk.0123456789abcdef01234567";
+        let entry = commands::Entry { path: vec![], label: "Edit Source…".into(), command: "otalk-source".into(), keys: None, enabled: true, checked: false };
+        let target = WindowCommand { window: 1, surface: 7, app: app.into(), entry };
+        let window = |id: u64, surface: u32| {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "app_id":app, "pid":42, "surface":surface, "title":"Hours",
+                "workspace":0, "minimized":false, "focused":false
+            }))
+            .unwrap()
+        };
+        assert!(target.present(42, &[window(1, 7), window(2, 8)]));
+        assert!(!target.present(42, &[window(2, 8)]));
+        assert!(!target.present(42, &[window(2, 7)]));
+        assert!(!target.present(42, &[window(1, 8)]));
+        assert!(!target.present(43, &[window(1, 7)]));
+    }
+
+    #[test]
     fn switching_managers_cancels_queued_and_in_flight_password_searches() {
         use olo_protocol::PasswordManager::{Olo, OnePassword};
 
@@ -1232,10 +1296,13 @@ mod tests {
             ],
             &["olo-terminal", "olo-chrome"],
         );
-        let launches: Vec<_> = items.iter().filter_map(|i| match &i.action {
-            Action::Launch(_, entry) => Some((i.title.as_str(), entry.id.as_str())),
-            _ => None,
-        }).collect();
+        let launches: Vec<_> = items
+            .iter()
+            .filter_map(|i| match &i.action {
+                Action::Launch(_, entry) => Some((i.title.as_str(), entry.id.as_str())),
+                _ => None,
+            })
+            .collect();
         assert_eq!(launches, [("Terminal (demo-olo-terminal)", "demo"), ("Google Chrome (google-chrome-stable)", "google-chrome")]);
     }
 
@@ -1243,18 +1310,14 @@ mod tests {
     fn launcher_names_keep_the_two_open_agendas_apart() {
         use crate::{Scope, model, rank};
         super::test_language::in_language("nl", || {
-            let desktop = desktop_entry::DesktopEntry {
-                id: "org.gnome.Calendar".into(),
-                name: "Agenda".into(),
-                exec: Some("gnome-calendar".into()),
-                ..Default::default()
-            };
+            let desktop = desktop_entry::DesktopEntry { id: "org.gnome.Calendar".into(), name: "Agenda".into(), exec: Some("gnome-calendar".into()), ..Default::default() };
             let apps = applications(vec![desktop.clone()], &["olo-calendar"]);
             let window = |id: u64, app: &str| {
                 let w = serde_json::from_value(serde_json::json!({
                     "id": id, "app_id": app, "name": "Garden", "title": "Workshop",
                     "workspace": 1, "minimized": false, "focused": false
-                })).unwrap();
+                }))
+                .unwrap();
                 let mut item = window_item(&w, std::slice::from_ref(&desktop));
                 let fixed = applications(vec![desktop.clone()], &["olo-calendar"]);
                 label_windows(std::slice::from_mut(&mut item), &fixed);
@@ -1408,7 +1471,7 @@ mod tests {
             Item::new(Kind::Application, "StyledEdit", Action::Launch("olo-styled-edit".into(), Default::default())).subtitle("Application"),
             Item::new(Kind::Preference, "Keyboard", Action::Shortcut("prefs-keyboard".into(), None)).subtitle("Preferences"),
             Item::new(Kind::Window, "notes.txt", Action::Activate(3)).subtitle("StyledEdit"),
-            Item::new(Kind::Command, "Save As…", Action::Menu { pid: 9, command: "Save As…".into() }).subtitle("File"),
+            Item::new(Kind::Command, "Save As…", Action::Menu { pid: 9, command: "Save As…".into(), target: None }).subtitle("File"),
         ];
         let items: Vec<&Item> = text.iter().chain(apps.iter()).collect();
         for q in ["end", "styled", "StyledEdit", "save", "key", "word", "line", "sel"] {

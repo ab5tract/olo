@@ -19,11 +19,12 @@ mod rename;
 use std::path::PathBuf;
 
 use olo_kit::{
-    Cx, Element, InteractiveElement as _, LayerKeyboard, LocalWindow, MouseDownEvent, Pixels, Point, Proxy, Styled as _, View, WindowHandle, canvas,
+    Cx, Element, InteractiveElement as _, LayerKeyboard, LocalWindow, MouseDownEvent, Pixels, Point, Proxy, Styled as _, View, WindowHandle, canvas, commands,
     menu::{self, Menu, MenuPopup},
     point, px, tracker,
+    window_actions::Authoring,
 };
-use olo_protocol::{Client, KeyboardProfile, Pin, Reply, Request, TabBlock, TabChoice, TabMenu, TabOrder, TabPut, Tile, app_keys, shortcuts};
+use olo_protocol::{Client, KeyboardProfile, Pin, Reply, Request, TabBlock, TabChoice, TabMenu, TabOrder, TabPut, Tile, WindowInfo, app_keys, shortcuts};
 
 /// What `--window-menu` asked for.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -141,6 +142,26 @@ pub struct Owner {
     /// enabled.
     pub close: Option<(String, Option<String>, bool)>,
     pub quit: Option<(String, Option<String>, bool)>,
+    authoring: Option<Authoring>,
+}
+
+// The same scoped reply supplies Close, Quit and any otalk commands.
+// Never ask the focused window if this one has no menu.
+fn scoped_menus(pid: u32, surface: u32, app_id: &str, reply: commands::InWindow<commands::Menus>) -> (Vec<commands::Entry>, Option<Authoring>) {
+    let commands::InWindow::Done(menus) = reply else { return Default::default() };
+    if menus.app_id != app_id {
+        return Default::default();
+    }
+    let authoring = Authoring::from_entries(pid, surface, app_id, &menus.entries);
+    (menus.entries, authoring)
+}
+
+fn owner_name(w: &WindowInfo) -> String {
+    let entry = if olo_xdg::apps::our_app(&w.app_id).is_some() { None } else { olo_xdg::desktop_entry::find(&w.app_id) };
+    if entry.is_none() && Authoring::supports(&w.app_id) {
+        return Authoring::display_name(&w.title);
+    }
+    olo_xdg::apps::app_name(&w.app_id, entry.as_ref()).0
 }
 
 pub struct Learned {
@@ -183,8 +204,7 @@ pub fn learn(ask: Ask, proxy: Proxy) {
         };
         let displays = outputs.iter().filter(|o| o.in_desktop()).count().max(1);
         let display = w.output.as_deref().and_then(|o| olo_protocol::display_number(&outputs, o));
-        let others =
-            outputs.iter().filter(|o| o.in_desktop() && Some(&o.name) != w.output.as_ref()).filter_map(|o| Some((o.name.clone(), olo_protocol::display_number(&outputs, &o.name)?))).collect();
+        let others = outputs.iter().filter(|o| o.in_desktop() && Some(&o.name) != w.output.as_ref()).filter_map(|o| Some((o.name.clone(), olo_protocol::display_number(&outputs, &o.name)?))).collect();
         let (keys, app_floats, app_workspace, app_pin) = match c.request(&Request::GetSettings) {
             Ok(Reply::Settings { settings }) => {
                 (settings.keyboard.profile, !w.app_id.is_empty() && settings.tiling.floating_apps.contains(&w.app_id), settings.tiling.app_workspace(&w.app_id), settings.tiling.app_pin(&w.app_id))
@@ -209,8 +229,7 @@ pub fn learn(ask: Ask, proxy: Proxy) {
             .filter(|o| w.group.is_none() || o.group != w.group)
             .filter(|o| o.group.is_none_or(|g| groups.insert(g)))
             .map(|o| {
-                let entry = if olo_xdg::apps::our_app(&o.app_id).is_some() { None } else { olo_xdg::desktop_entry::find(&o.app_id) };
-                let (name, _) = olo_xdg::apps::app_name(&o.app_id, entry.as_ref());
+                let name = owner_name(o);
                 let title: String = o.title.chars().take(48).collect();
                 let label = if title.is_empty() || title == name {
                     name
@@ -236,20 +255,24 @@ pub fn learn(ask: Ask, proxy: Proxy) {
                 (o.id, if title.is_empty() { o.app_id.clone() } else { title.chars().take(60).collect() }, o.emoji.clone())
             })
             .collect();
-        let path = match (w.pid, w.surface) {
-            (Some(pid), Some(surface)) if w.app_id != "olo.tracker" => olo_kit::commands::path(pid as u32, surface),
+        let pid = w.pid.filter(|&p| p > 0).map(|p| p as u32);
+        let surface = w.surface.filter(|&s| s != 0);
+        let path = match (pid, surface) {
+            (Some(pid), Some(surface)) if w.app_id != "olo.tracker" => commands::path(pid, surface),
             _ => None,
         };
         let (rolled, on_top, grouped, floating, floats_always, main) = (w.rolled, w.on_top, w.group.is_some(), w.floating, w.floats_always, w.main);
         let main_pinned = w.main_pinned;
         let locked_slot = w.locked_slot;
         let (all_workspaces, scratch) = (w.all_workspaces, w.scratch);
-        let pid = w.pid.map(|p| p as u32);
-        let own = pid.zip(w.surface).and_then(|(pid, surface)| olo_kit::commands::menus_in(pid, surface)).map(|m| m.entries).unwrap_or_default();
+        let (own, authoring) = match pid.zip(surface) {
+            Some((pid, surface)) if Authoring::supports(&w.app_id) => scoped_menus(pid, surface, &w.app_id, commands::menus_window(pid, surface)),
+            Some((pid, surface)) => (commands::menus_in(pid, surface).map(|m| m.entries).unwrap_or_default(), None),
+            None => Default::default(),
+        };
         let find = |command: &str| own.iter().find(|e| e.command == command && e.path.len() == 1).map(|e| (e.label.clone(), e.keys.clone(), e.enabled));
-        let entry = if olo_xdg::apps::our_app(&w.app_id).is_some() { None } else { olo_xdg::desktop_entry::find(&w.app_id) };
-        let (name, _) = olo_xdg::apps::app_name(&w.app_id, entry.as_ref());
-        let app = Owner { pid, surface: w.surface, app_id: w.app_id.clone(), name, close: find("close"), quit: find("quit") };
+        let name = owner_name(&w);
+        let app = Owner { pid, surface, app_id: w.app_id.clone(), name, close: find("close"), quit: find("quit"), authoring };
         let screens = (w.kept && olo_kit::moving::menus_offer()).then(olo_kit::moving::screens);
         let airplay = olo_protocol::airplay::paired();
         let tabs = if grouped { tabs(&mut c, &ask) } else { None };
@@ -547,7 +570,11 @@ pub fn build(f: &Facts) -> Menu {
         // As ⌘-dragging its tab out of the group does.
         m = tab_items(m.item("Remove from Group", "ungroup"), f);
     }
-    m = m.item("Rename Window…", "rename-window").separator();
+    m = m.item("Rename Window…", "rename-window");
+    if let Some(actions) = &f.app.authoring {
+        m = actions.append(m, None);
+    }
+    m = m.separator();
     // The app's own Close and Quit, as its keys press them.
     // (A literal label is shown in the person's words by the menu, a made
     // one as it is: `english`, then, its English.)
@@ -825,6 +852,24 @@ fn choose_tabs(mut c: Client, choice: TabChoice) {
     });
 }
 
+fn authoring_target<'a>(window: u64, app: &'a Owner, windows: &[WindowInfo]) -> Option<&'a Authoring> {
+    let actions = app.authoring.as_ref()?;
+    let w = windows.iter().find(|w| w.id == window)?;
+    (w.app_id == app.app_id && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(actions.pid()) && w.surface == Some(actions.surface())).then_some(actions)
+}
+
+// A surface ID can be reused after a window closes. Check the compositor's
+// window ID on the original connection before asking that surface again.
+fn choose_authoring(mut c: Client, window: u64, app: Owner, command: String) {
+    let _ = std::thread::Builder::new().name("window-menu-do".into()).spawn(move || {
+        if let Ok(Reply::Windows { windows }) = c.request(&Request::ListWindows)
+            && let Some(actions) = authoring_target(window, &app, &windows)
+        {
+            actions.invoke(&command);
+        }
+    });
+}
+
 /// The menu's clear layer: it pops the menu once it's there, and goes
 /// when the menu does (chosen from, put away with Escape, or a click on
 /// the layer: elsewhere on the screen).
@@ -865,6 +910,11 @@ impl View for Layer {
                     menu,
                     self.at,
                     move |cmd, _| match (&path, olo_protocol::airplay::menu_command(cmd)) {
+                        _ if cmd.starts_with("authoring:") => {
+                            if let Some(c) = connection.take() {
+                                choose_authoring(c, target, app.clone(), cmd.to_owned());
+                            }
+                        }
                         _ if cmd == "rename-window" => {
                             if let Some(c) = connection.take() {
                                 rename::open(c, target, draft.clone());
@@ -944,6 +994,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_authoring_group_before_close_belongs_to_the_clicked_tab() {
+        use commands::InWindow;
+        use menu::MenuItem::{Action, Separator, Submenu};
+
+        let id = "olo.otalk.0123456789abcdef01234567";
+        let ask = commands::Entry { path: vec!["Source".into()], label: "Ask for a Change…".into(), command: "otalk-ask".into(), keys: None, enabled: true, checked: false };
+        let scoped = |reply| scoped_menus(42, 9, id, reply);
+        for reply in [
+            InWindow::Unscoped,
+            InWindow::Unanswered,
+            InWindow::Done(commands::Menus { app_id: id.into(), entries: vec![] }),
+            InWindow::Done(commands::Menus { app_id: "olo.other".into(), entries: vec![ask.clone()] }),
+        ] {
+            let (entries, actions) = scoped(reply);
+            assert!(entries.is_empty() && actions.is_none());
+        }
+        let (_, authoring) = scoped(InWindow::Done(commands::Menus { app_id: id.into(), entries: vec![ask] }));
+        let app = Owner { app_id: id.into(), pid: Some(42), surface: Some(9), name: "Hours".into(), authoring, ..Default::default() };
+        let menu = build(&Facts { app: app.clone(), title: "Hours".into(), ..Default::default() });
+        assert!(matches!(
+            menu.items.as_slice(),
+            [.., Action(rename), Separator, Submenu(changes), Separator, Action(close), Action(quit)]
+            if rename.command == "rename-window" && changes.title == "Change App"
+                && matches!(changes.items.as_slice(), [Action(change)] if change.command == "authoring:otalk-ask")
+                && close.command == "close" && quit.command == "quit-all"
+        ));
+
+        let clicked: WindowInfo = serde_json::from_value(serde_json::json!({
+            "id": 7, "app_id": id, "title": "Hours", "pid": 42, "surface": 9, "workspace": 0, "minimized": false, "focused": false
+        }))
+        .unwrap();
+        let focused = WindowInfo { id: 8, surface: Some(13), focused: true, ..clicked.clone() };
+        assert_eq!(authoring_target(7, &app, &[focused.clone(), clicked.clone()]).unwrap().surface(), 9);
+        for replacement in [
+            focused,
+            WindowInfo { id: 8, ..clicked.clone() },
+            WindowInfo { surface: Some(13), ..clicked.clone() },
+            WindowInfo { pid: Some(43), ..clicked.clone() },
+            WindowInfo { app_id: "olo.other".into(), ..clicked },
+        ] {
+            assert!(authoring_target(7, &app, &[replacement]).is_none());
+        }
+    }
+
+    #[test]
     fn asks_and_items() {
         let args: Vec<String> = ["--window-menu", "7", "120", "40.5", "HEADLESS-1"].iter().map(|s| s.to_string()).collect();
         let ask = Ask::parse(&args).unwrap();
@@ -1020,8 +1115,24 @@ mod tests {
                 || c.strip_prefix("group-to:").is_some_and(|id| id.parse::<u64>().is_ok())
                 || c.strip_prefix("app-workspace:").is_some_and(|n| n == "none" || n.parse::<u32>().is_ok())
                 || (c.starts_with("app-pin:") && (*c == "app-pin:none" || pin_of(c).is_some()))
-                || ["rename-window", "bundle", "send-to-back", "on-top", "close", "close-others", "close-all", "hide-others", "hide-all", "quit-all", "ungroup", "float", "float-group", "unfloat", tracker::COMMAND]
-                    .contains(&c.as_str());
+                || [
+                    "rename-window",
+                    "bundle",
+                    "send-to-back",
+                    "on-top",
+                    "close",
+                    "close-others",
+                    "close-all",
+                    "hide-others",
+                    "hide-all",
+                    "quit-all",
+                    "ungroup",
+                    "float",
+                    "float-group",
+                    "unfloat",
+                    tracker::COMMAND,
+                ]
+                .contains(&c.as_str());
             assert!(known, "{c}");
         }
         // Each agent screen running, and a new one; none where the
@@ -1163,10 +1274,14 @@ mod tests {
         destinations.windows.push((14, "Notes 10".into(), Some("🌱".into())));
         let menu = build(&destinations);
         let names = within(within(&menu, "Move"), "Another Window");
-        let rows: Vec<_> = names.items.iter().filter_map(|item| match item {
-            menu::MenuItem::Action(a) => Some((a.label.as_ref(), a.window_emoji.as_ref().map(|s| s.as_str()), a.command.as_ref())),
-            _ => None,
-        }).collect();
+        let rows: Vec<_> = names
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                menu::MenuItem::Action(a) => Some((a.label.as_ref(), a.window_emoji.as_ref().map(|s| s.as_str()), a.command.as_ref())),
+                _ => None,
+            })
+            .collect();
         assert_eq!(rows, [("Notes 2", Some("📝"), "window-to:12"), ("Notes 10", Some("🌱"), "window-to:14")]);
         let own_space = |f: &Facts| {
             within(&build(f), "Pin").items.iter().find_map(|i| match i {
@@ -1301,6 +1416,7 @@ mod tests {
                 name: "Terminal".into(),
                 close: Some(("Close Tab".into(), Some("⌘W".into()), true)),
                 quit: Some(("Quit".into(), Some("⌘Q".into()), true)),
+                authoring: None,
             },
             ..facts.clone()
         };
@@ -1330,7 +1446,10 @@ mod tests {
                 _ => "—".to_owned(),
             })
             .collect();
-        assert_eq!(tops, ["Hide ▸", "Roll Up", "Send to Back", "—", "Zoom ▸", "Tile ▸", "—", "Pin ▸", "Move ▸", "Show ▸", "—", "Remove from Group", "Bundle 3 Tabs", "Rename Window…", "—", "Close ▸", "Quit Gedit"]);
+        assert_eq!(
+            tops,
+            ["Hide ▸", "Roll Up", "Send to Back", "—", "Zoom ▸", "Tile ▸", "—", "Pin ▸", "Move ▸", "Show ▸", "—", "Remove from Group", "Bundle 3 Tabs", "Rename Window…", "—", "Close ▸", "Quit Gedit"]
+        );
         assert_eq!(said(within(&menu, "Zoom")).iter().map(|(l, ..)| l.as_str()).collect::<Vec<_>>(), ["Zoom", "Zoom Vertically", "Zoom Horizontally", "Back to Its Own Size"]);
         assert_eq!(said(within(&menu, "Show")).iter().map(|(l, ..)| l.as_str()).collect::<Vec<_>>(), ["Always on Top", "On All Workspaces", "In the Scratchpad"]);
         // Zoom's others have the keys that begin with its chord.

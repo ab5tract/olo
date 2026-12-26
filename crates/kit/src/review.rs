@@ -300,7 +300,13 @@ pub fn band(g: &mut Painter, b: Bounds<Pixels>) {
 /// others, which the agent tree can't say (its nodes are boxes). Asked on the window's looper
 /// (`WindowHandle::with`), not in a view's update: the view an update holds isn't drawn.
 pub fn drawn_lines(cx: &mut WindowCx) -> Vec<(String, f32, f32)> {
-    drawn_parts(cx).texts.into_iter().map(|t| (t.label, t.baseline, t.size)).collect()
+    drawn_text(cx).into_iter().map(|t| (t.label, t.baseline, t.size)).collect()
+}
+
+/// The painted text and its bounds in points. Use this to compare the
+/// ends of figures in a column whose cells all have the same width.
+pub fn drawn_text(cx: &mut WindowCx) -> Vec<olo_kit_base::layout_review::Text> {
+    drawn_parts(cx).texts
 }
 
 /// Everything the window fills, in points, each with its colour: for a test that two bands
@@ -420,7 +426,8 @@ pub(crate) fn review_parts(cx: &mut WindowCx, dark: bool, parts: &mut Parts) -> 
                 kind: match audit {
                     crate::words::Audit::English => "words-english",
                     crate::words::Audit::Unchecked => "words-unchecked",
-                }.to_owned(),
+                }
+                .to_owned(),
                 text: format!("{role} {text:?}"),
                 x: rect.min.x,
                 y: rect.min.y,
@@ -461,7 +468,10 @@ pub(crate) fn review_parts(cx: &mut WindowCx, dark: bool, parts: &mut Parts) -> 
 #[cfg(all(test, feature = "lint"))]
 mod tests {
     use super::*;
-    use crate::{Child, Cx, Element, IntoElement as _, ParentElement as _, Styled as _, View, WindowOptions, div, open_window, widgets::{Button, TextField}};
+    use crate::{
+        Child, Cx, Element, IntoElement as _, ParentElement as _, Styled as _, View, WindowOptions, div, open_window,
+        widgets::{Button, TextField},
+    };
 
     #[test]
     fn review_measures_painted_dividers_and_agents_keep_the_grips() {

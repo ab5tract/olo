@@ -1265,7 +1265,7 @@ fn spans(widths: &[f32], left: Pixels, right: Pixels, sideways: bool) -> Vec<(Pi
 const SORT_ARROW_ROOM: f32 = 12.0;
 
 /// The sort arrow, centred on (`x`, `y`): its point up when ascending.
-fn sort_arrow(g: &mut Painter, x: Pixels, y: Pixels, ascending: bool, color: Hsla) {
+pub fn sort_arrow(g: &mut Painter, x: Pixels, y: Pixels, ascending: bool, color: Hsla) {
     let (tip, base) = if ascending { (y - px(2.0), y + px(2.0)) } else { (y + px(2.0), y - px(2.0)) };
     let mut path = PathBuilder::fill();
     path.move_to(point(x - px(3.5), base));
@@ -1626,18 +1626,17 @@ impl<V: View> IntoElement for ColumnListView<V> {
                 cx.invalidate_owner();
             });
         }
-        root = root
-            .child(
-                div()
-                    .absolute()
-                    .left(px(edge))
-                    .top(px(parts.head))
-                    .right(px(parts.bar))
-                    .bottom(px(hbar))
-                    .child(ground)
-                    .child(list.child(content).children(over.into_iter().map(|(_, e)| e)))
-                    .child(pointer),
-            );
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(edge))
+                .top(px(parts.head))
+                .right(px(parts.bar))
+                .bottom(px(hbar))
+                .child(ground)
+                .child(list.child(content).children(over.into_iter().map(|(_, e)| e)))
+                .child(pointer),
+        );
         if self.header {
             root = root.child(div().absolute().left(px(edge)).top(px(edge)).right(px(edge)).h(px(parts.head - edge)).child(header(&self.id, &model, &columns, &handlers, parts, sideways)));
         }

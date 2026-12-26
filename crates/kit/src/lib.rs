@@ -86,6 +86,7 @@ pub mod undo;
 mod upgrade;
 pub mod when;
 pub mod widgets;
+pub mod window_actions;
 pub mod window_emoji;
 pub mod words;
 

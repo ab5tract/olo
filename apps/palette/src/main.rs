@@ -194,7 +194,8 @@ impl Hub {
             let front = front.map(Arc::new);
             proxy.send(Found::Context { front: front.clone(), items });
             if let Some(f) = front {
-                proxy.send(Found::Menus(sources::menus(&f)));
+                let items = sources::menus(&f);
+                proxy.send(Found::Menus(f, items));
             }
         });
     }
@@ -1114,6 +1115,12 @@ impl Palette {
     }
 }
 
+// Each opening allocates its own front window snapshot. A late reply
+// belongs to that opening even when the user reopens over the same app.
+fn same_opening(front: Option<&Arc<WindowInfo>>, requested: &Arc<WindowInfo>) -> bool {
+    front.is_some_and(|window| Arc::ptr_eq(window, requested))
+}
+
 impl View for Palette {
     type Message = Msg;
 
@@ -1123,7 +1130,7 @@ impl View for Palette {
                 self.fixed = items;
                 sources::label_windows(&mut self.context, &self.fixed);
             }
-            Msg::Found(Found::Menus(items)) => self.menus = items,
+            Msg::Found(Found::Menus(requested, items)) if same_opening(self.front.as_ref(), &requested) => self.menus = items,
             Msg::Found(Found::Files(n, items)) if n == self.asked => self.files = items,
             Msg::Found(Found::Passwords(n, version, items)) if n == self.asked && self.password_version == Some(version) && self.shared.workers.search.current() == Some(version) => {
                 self.passwords = items
@@ -1410,6 +1417,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_menu_results_belong_only_to_the_opening_that_requested_them() {
+        let open = |id: u64| -> Arc<WindowInfo> {
+            Arc::new(
+                serde_json::from_value(serde_json::json!({
+                    "id":id, "app_id":"olo.otalk.0123456789abcdef01234567", "pid":42, "surface":id, "title":"Hours",
+                    "workspace":0, "minimized":false, "focused":true
+                }))
+                .unwrap(),
+            )
+        };
+        let request = open(7);
+        let current = request.clone();
+        assert!(same_opening(Some(&current), &request));
+        assert!(!same_opening(Some(&open(8)), &request));
+        assert!(!same_opening(Some(&open(7)), &request));
+        assert!(!same_opening(None, &request));
+    }
 
     /// A tap of Ctrl goes round the three, Olo's own first; each finds
     /// its own: Olo's apps, commands and settings, files, or other

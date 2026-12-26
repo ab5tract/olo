@@ -2371,6 +2371,8 @@ struct Bar {
     /// The menus as things are now, asked of the window's view
     /// ([`MenuBar::of`]).
     now: Option<MenusNow>,
+    /// Extra commands for the palette and agents ([`offer_context`]).
+    context: Option<Box<ContextMenus>>,
     /// The titles the frame last drew pinned (`pinned_bar`): menus said
     /// again with other titles, however they came (its view's body, or
     /// asked for as they're used, `menus_now`), are told it.
@@ -2415,6 +2417,7 @@ impl Default for Bar {
             node: None,
             raw: false,
             now: None,
+            context: None,
             drawn: Vec::new(),
             made: Rc::default(),
             said_for: None,
@@ -2605,6 +2608,9 @@ impl MenuBar {
         let held = BarHeld { made, looper, window };
         bar.raw = raw;
         bar.now = None;
+        if let Some(context) = &mut bar.context {
+            context.now = None;
+        }
         // (The kit's own first: About, Keyboard Shortcuts, settings.)
         bar.on_command = Rc::new(move |command: &str, cx: &mut WindowCx| {
             if !crate::app_menu::run(command, cx) {
@@ -2847,15 +2853,22 @@ pub(crate) fn bar_menus(cx: &mut WindowCx) -> Vec<Menu> {
     cx.window_state::<Bar>().menus.clone()
 }
 
-/// The window's menus, for the command palette and agents: its bar's,
-/// else what it offers without one ([`set_menus`]).
+/// The palette and agents see the bar and its context commands.
+/// A window without a bar uses [`set_menus`] or [`offer`].
 pub(crate) fn window_menus(cx: &mut WindowCx) -> Vec<Menu> {
-    menus_now(cx);
-    let bar = cx.window_state::<Bar>().menus.clone();
-    if !bar.is_empty() {
-        return bar;
+    let current = menus_now(cx);
+    let bar = cx.window_state::<Bar>();
+    if bar.menus.is_empty() {
+        return cx.window_state::<Offered>().0.clone();
     }
-    cx.window_state::<Offered>().0.clone()
+    let mut menus = bar.menus.clone();
+    if current.bar
+        && bar.context.is_some()
+        && let Some(extra) = context_now(cx)
+    {
+        menus.extend(extra);
+    }
+    menus
 }
 
 /// Refresh the menu before choosing an item through the commands socket.
@@ -2863,8 +2876,9 @@ pub(crate) fn invocation_refusal(cx: &mut WindowCx, command: &str) -> Option<olo
     use olo_kit_base::commands::InvocationResult;
 
     let current = menus_now(cx);
-    let bar = &cx.window_state::<Bar>().menus;
-    let (menus, current) = if bar.is_empty() { (&cx.window_state::<Offered>().0, current.offered) } else { (bar, current.bar) };
+    let bar = cx.window_state::<Bar>();
+    let has_context = bar.context.is_some();
+    let (menus, current) = if bar.menus.is_empty() { (&cx.window_state::<Offered>().0, current.offered) } else { (&bar.menus, current.bar) };
     let mut found = false;
     for m in menus {
         if let Some(enabled) = m.command_enabled(command, true) {
@@ -2877,7 +2891,77 @@ pub(crate) fn invocation_refusal(cx: &mut WindowCx, command: &str) -> Option<olo
             found = true;
         }
     }
-    found.then_some(InvocationResult::Disabled)
+    if found || !has_context {
+        return found.then_some(InvocationResult::Disabled);
+    }
+    let extra = if current { context_now(cx) } else { None };
+    if let Some(menus) = &extra
+        && menus.iter().any(|m| m.command_enabled(command, true) == Some(true))
+    {
+        return None;
+    }
+    let context = cx.window_state::<Bar>().context.as_ref()?;
+    context.known.contains(command).then_some(if extra.is_some() { InvocationResult::Disabled } else { InvocationResult::MenusUnavailable })
+}
+
+/// Call after making the window's [`MenuBar`] in [`View::body`]. The
+/// palette and agents can choose these commands through [`View::command`].
+/// Their titles and shortcuts stay out of the bar.
+///
+/// Use command names distinct from the bar's. The window asks for the
+/// menus again before listing or choosing an item. Return an empty list
+/// when none apply. The window remembers the names until it closes so a
+/// choice from an earlier list can no longer run once its item disappears.
+pub fn offer_context<V: View>(view: &mut V, cx: &mut Cx<V>, menus: impl Fn(&mut V, &mut Cx<V>) -> Vec<Menu> + 'static) {
+    let said = menus(view, cx);
+    let ask = cx.asks(move |v: &mut V, _: &(), cx: &mut Cx<V>| menus(v, cx));
+    let context = cx.window_state::<Bar>().context.get_or_insert_default();
+    context.remember(&said);
+    context.now = Some(Rc::new(move |cx| ask(&(), cx)));
+}
+
+#[derive(Default)]
+struct ContextMenus {
+    now: Option<MenusNow>,
+    // The kit still passes unlisted commands to the app. Keep the
+    // names so a removed item can't become an unlisted command.
+    known: std::collections::HashSet<SharedString>,
+}
+
+impl ContextMenus {
+    fn remember(&mut self, menus: &[Menu]) {
+        for menu in menus {
+            for item in &menu.items {
+                match item {
+                    MenuItem::Action(a) if !a.informational => {
+                        self.known.insert(a.command.clone());
+                    }
+                    MenuItem::Submenu(m) => {
+                        if let Some(opener) = &m.opener {
+                            self.known.insert(opener.command.into());
+                        }
+                        self.remember(std::slice::from_ref(m));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn context_now(cx: &mut WindowCx) -> Option<Vec<Menu>> {
+    if cx.view_in_use() {
+        return None;
+    }
+    let bar = cx.window_state::<Bar>();
+    if !bar.here() {
+        return None;
+    }
+    let now = bar.context.as_ref()?.now.clone()?;
+    let menus = now(cx)?;
+    let context = cx.window_state::<Bar>().context.as_mut()?;
+    context.remember(&menus);
+    Some(menus)
 }
 
 /// The menus a window with no menu bar offers the command palette and
@@ -3261,6 +3345,79 @@ mod tests {
             assert_eq!(invocation_refusal(cx, "unlisted"), None);
         });
         window.close();
+    }
+
+    #[test]
+    fn context_commands_follow_the_window_without_adding_bar_titles() {
+        use olo_kit_base::commands::InvocationResult::{self, Disabled, Handled, MenusUnavailable};
+
+        struct Document {
+            enabled: bool,
+            selection: bool,
+            calls: usize,
+        }
+
+        impl View for Document {
+            type Message = ();
+
+            fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+                let bar = MenuBar::of(self, cx, |_, _| vec![Menu::new("File").item("Save", "save")]);
+                offer(self, cx, |_, _| vec![Menu::new("Fallback").item("Paste", "paste")]);
+                offer_context(self, cx, |v, _| {
+                    if !v.selection {
+                        return Vec::new();
+                    }
+                    let selection = Menu::new("Selection").item("Inspect Selection", "inspect-selection").key("k");
+                    vec![Menu::new("Document Tools").submenu(selection).enabled(v.enabled)]
+                });
+                bar.into_element()
+            }
+
+            fn command(&mut self, command: &str, _: &mut Cx<Self>) -> bool {
+                assert_eq!(command, "inspect-selection");
+                self.calls += 1;
+                true
+            }
+        }
+
+        fn invoke(cx: &mut WindowCx) -> InvocationResult {
+            invocation_refusal(cx, "inspect-selection").unwrap_or_else(|| Handled(cx.command("inspect-selection")))
+        }
+
+        let _lint = crate::lint::Lint::new();
+        let open = |title: &'static str, enabled| crate::open_window(crate::WindowOptions::new(title, 420., 220.), move |_| Document { enabled, selection: true, calls: 0 });
+        let first = open("First", true);
+        let second = open("Second", false);
+        crate::lint::drawn(&second, |cx| cx.headless_active(true));
+        let titles = crate::lint::drawn(&first, |cx| agent::tree(cx).nodes.into_iter().filter(|n| n.role == "MenuBarItem").filter_map(|n| n.name).collect::<Vec<_>>());
+        assert_eq!(titles, [crate::words::tr("File")]);
+        asked(&first, |cx| {
+            assert!(!open_bar_menu_titled(cx, "Document Tools"));
+            assert!(shortcut_command(cx, &key("ctrl-k").keystroke).is_none());
+            let entries = window_menus(cx).iter().flat_map(|m| m.entries("test").entries).collect::<Vec<_>>();
+            assert_eq!(entries.iter().map(|e| e.command.as_str()).collect::<Vec<_>>(), ["save", "inspect-selection"]);
+            assert!(entries[1].enabled);
+            assert_eq!(entries[1].path, [crate::words::tr("Document Tools"), crate::words::tr("Selection")]);
+        });
+        assert_eq!(asked(&first, invoke), Handled(true));
+        assert_eq!(asked(&second, invoke), Disabled);
+        assert_eq!(seen(&second, |doc| doc.calls), 0);
+
+        // The view changes without drawing again. A choice from the
+        // previous list must respect both dimmed and removed items.
+        seen(&first, |doc| doc.enabled = false);
+        assert_eq!(asked(&first, invoke), Disabled);
+        assert!(!asked(&first, |cx| window_menus(cx)[1].entries("test").entries[0].enabled));
+        seen(&first, |doc| doc.selection = false);
+        assert_eq!(asked(&first, |cx| window_menus(cx).len()), 1);
+        assert_eq!(asked(&first, invoke), Disabled);
+        asked(&first, |cx| {
+            assert_eq!(cx.update_main_view(|_: &mut Document, cx| invoke(cx)), Some(MenusUnavailable));
+            assert_eq!(invocation_refusal(cx, "unlisted"), None);
+        });
+        assert_eq!(seen(&first, |doc| doc.calls), 1);
+        first.close();
+        second.close();
     }
 
     #[test]

@@ -41,6 +41,7 @@ mod test_dir;
 mod test_language;
 
 mod approve;
+mod authoring;
 mod bluetooth;
 #[cfg(test)]
 mod bluetooth_test;
@@ -586,6 +587,7 @@ struct Installed {
     /// system offers (`olo_xdg::apps::offered`).
     ours: Vec<&'static str>,
     preferences: bool,
+    otalk: Option<PathBuf>,
 }
 
 /// Look for what is installed on a worker, and tell the app.
@@ -593,7 +595,7 @@ fn scan_installed(proxy: olo_kit::Proxy) {
     std::thread::spawn(move || {
         let ours = OUR_APPS.iter().map(|(bin, _, _)| *bin).filter(|bin| olo_xdg::apps::offered(bin)).collect();
         let preferences = olo_xdg::find_program("olo-preferences").is_some();
-        proxy.send(Msg::Installed(Installed { entries: desktop_entry::all(), ours, preferences }));
+        proxy.send(Msg::Installed(Installed { entries: desktop_entry::all(), ours, preferences, otalk: authoring::pilot() }));
     });
 }
 
@@ -795,6 +797,7 @@ struct Deskbar {
     /// The window that last had the focus: still "this window" for the
     /// Olo menu's commands while the menu holds the keyboard.
     last_focused: Option<u64>,
+    recent: authoring::Recent,
     /// Apps whose windows aren't grouped (`TilingSettings::ungrouped_apps`),
     /// and each workspace's windowing mode.
     tiling: olo_protocol::TilingSettings,
@@ -1266,12 +1269,12 @@ impl Deskbar {
         self.windows.iter().find(|w| team_key_ == team_key(w)).map(|w| w.app_id.clone()).or_else(|| self.apps.iter().find(|a| a.app_id == team_key_).map(|a| a.app_id.clone()))
     }
 
-    /// What to call the app `app_id` (or a program's name), and its icon:
-    /// ours, its desktop entry's, else the id's last part capitalised.
+    /// Prefer the installed name. An unregistered otalk app supplies a
+    /// title, since its app id identifies the installation by a hash.
     fn app_name(&mut self, app_id: &str) -> (String, Option<String>) {
         // (Ours need no entry: none looked for.)
         let entry = if our_app(app_id).is_some() { None } else { self.entry(app_id) };
-        olo_xdg::apps::app_name(app_id, entry.as_ref())
+        authoring::app_name(app_id, entry.as_ref(), &self.windows)
     }
 
     fn set_windows(&mut self, windows: Vec<WindowInfo>) {
@@ -1294,6 +1297,7 @@ impl Deskbar {
         let order = &self.order;
         self.gone.retain(|k, _| order.contains(k));
         let focused = windows.iter().find(|w| w.focused).map(|w| w.id);
+        self.recent.observe(&windows);
         self.last_focused = focused.or(self.last_focused.filter(|id| windows.iter().any(|w| w.id == *id && !w.minimized)));
         self.windows = windows;
         self.ask_processes();
@@ -1331,13 +1335,13 @@ impl Deskbar {
         }
     }
 
-    fn olo_menu(&self, mode: WindowingMode) -> Menu {
-        let mut menu = self.olo_menu_with_icons(mode);
+    fn olo_menu(&self, mode: WindowingMode, create: bool) -> Menu {
+        let mut menu = self.olo_menu_with_icons(mode, create);
         add_keys(&mut menu, &self.keys);
         if self.menu_icons { menu } else { without_icons(menu) }
     }
 
-    fn olo_menu_with_icons(&self, mode: WindowingMode) -> Menu {
+    fn olo_menu_with_icons(&self, mode: WindowingMode, create: bool) -> Menu {
         let apps = our_applications(&self.installed);
         let have_prefs = self.installed.preferences;
         let mut prefs = Menu::new("Preferences");
@@ -1390,7 +1394,7 @@ impl Deskbar {
         if let Some(m) = self.appimages_menu() {
             menu = menu.submenu(m).icon("archive");
         }
-        menu.submenu(other).icon("other-applications").submenu(prefs).icon("preferences")
+        authoring::olo_footer(menu.submenu(other).icon("other-applications").submenu(prefs).icon("preferences"), create)
     }
 
     /// `~/AppImages`' apps, by name, each with its own icon (taken out of
@@ -1613,7 +1617,7 @@ impl Deskbar {
         true
     }
 
-    fn team_menu(&self, team: &Team) -> Menu {
+    fn team_menu(&self, team: &Team, target: Option<&authoring::Target>) -> Menu {
         let mut m = Menu::new(&team.name);
         for w in &team.windows {
             let title = w.name.as_ref().unwrap_or(&w.title);
@@ -1628,7 +1632,8 @@ impl Deskbar {
         let windowless = team.windows.is_empty();
         // An app of ours with several windows opens another, as BeOS's
         // Deskbar offered.
-        if new_window_app(&app) {
+        let another = new_window_app(&app) || target.is_some_and(|t| t.new_window);
+        if another {
             if !windowless {
                 m = m.separator();
             }
@@ -1652,7 +1657,7 @@ impl Deskbar {
         // where it can run beside one: not Mail's, not Tracker's, not
         // Chrome's.
         if app.starts_with("olo.") && !runs_once(&app) {
-            if !new_window_app(&app) {
+            if !another {
                 m = m.separator();
             }
             m = m.item("New Instance", "new-instance");
@@ -1710,6 +1715,9 @@ impl Deskbar {
             let grouped = self.all_grouped(&team.windows, !self.tiling.ungrouped_apps.contains(&app));
             let (label, cmd) = if grouped { (olo_kit::en!("Ungroup All Windows"), "ungroup-all") } else { (olo_kit::en!("Group All Windows"), "group-all") };
             m = m.item(label, cmd).enabled(!app.is_empty());
+        }
+        if let Some(target) = target {
+            m = target.append(m);
         }
         // Close puts its windows away; Quit ends the application (BeOS's
         // Quit Application), which an app that runs on with no windows
@@ -2724,7 +2732,7 @@ fn desktop_shell(app_id: &str) -> bool {
 /// is one process's; Chrome, one program to a profile. A launch of one
 /// goes to the copy running (opens its window) as any click does.
 fn runs_once(app_id: &str) -> bool {
-    matches!(app_id, "olo.mail" | "olo.tracker" | "olo.chrome")
+    matches!(app_id, "olo.mail" | "olo.tracker" | "olo.chrome") || olo_kit::window_actions::Authoring::supports(app_id)
 }
 
 /// `runs_once` for a program word (`olo-mail`, or its path): its Olo app
@@ -3345,6 +3353,7 @@ fn open_bar(model: Model, output: Option<String>) -> WindowHandle<BarView> {
             output,
             hot: None,
             open: None,
+            lookup: None,
             press: None,
             pager_press: None,
             pager_focus: olo_kit::FocusHandle::new(),
@@ -3409,6 +3418,7 @@ struct BarView {
     hot: Option<SharedString>,
     /// What a menu is open from.
     open: Option<SharedString>,
+    lookup: Option<authoring::Lookup>,
     press: Option<Press>,
     pager_press: Option<pager::Press>,
     pager_focus: olo_kit::FocusHandle,
@@ -4002,6 +4012,7 @@ fn open_menu(cx: &mut WindowCx, view: &ViewRef<BarView>, key: &str, r: Bounds<Pi
     );
     if handle.is_some() {
         view.update(cx, move |v, cx| {
+            v.cancel_lookup(cx);
             v.open = Some(key);
             cx.invalidate();
         });
@@ -4028,6 +4039,9 @@ impl View for BarView {
     /// screen asks first). Only what its menu offers (Agent-first: what
     /// the person can choose from Deskbar, an agent can ask it for).
     fn command(&mut self, command: &str, _: &mut Cx<Self>) -> bool {
+        if command == authoring::CREATE {
+            return authoring::new_app(&self.model);
+        }
         if !self.model.read().offers(command) {
             return false;
         }
@@ -4074,6 +4088,7 @@ impl View for BarView {
     /// Closed under it (the compositor took its display's surface): the
     /// app opens another as soon as its display is listed again.
     fn window_closing(&mut self, cx: &mut Cx<Self>) {
+        self.cancel_lookup(cx);
         self.end_pager(cx);
         tell(Msg::BarClosing(cx.window_id()));
     }
@@ -4130,11 +4145,16 @@ impl View for BarView {
             cx.after(Duration::from_secs(20), BarMsg::Faded);
         }
         let paint = drawing.paint;
-        div()
-            .track_focus(&self.pager_focus)
+        let bar = if self.lookup.is_some() { div().on_window_mouse_down(cx.listener(|bar: &mut Self, _, cx| bar.cancel_lookup(cx))) } else { div() };
+        bar.track_focus(&self.pager_focus)
             .on_key_down(cx.listener(|bar: &mut Self, e: &olo_kit::KeyDownEvent, cx| {
-                if e.keystroke.key == "escape" && bar.end_pager(cx).is_some() {
-                    cx.stop_propagation();
+                if e.keystroke.key == "escape" {
+                    if bar.lookup.is_some() {
+                        bar.cancel_lookup(cx);
+                        cx.stop_propagation();
+                    } else if bar.end_pager(cx).is_some() {
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .relative()
@@ -4223,19 +4243,7 @@ impl Deskbar {
                 if button(e) != MouseButton::Left {
                     return;
                 }
-                let (menu, home) = m.update(|d| {
-                    d.menu_output = dsp.clone();
-                    d.menu_workspace = None;
-                    (d.olo_menu(mode), d.home.clone())
-                });
-                let m2 = m.clone();
-                open_menu(cx, &v, "tile", tile, menu, move |cmd, cx| {
-                    if let Some(selection) = cmd.strip_prefix("home:") {
-                        home.open(selection);
-                    } else {
-                        run(&m2, cmd, cx);
-                    }
-                });
+                authoring::olo_menu(cx, &v, &m, tile, dsp.clone(), mode);
             }));
         }
 
@@ -5439,12 +5447,7 @@ impl Deskbar {
                 // menu of them, to choose one.
                 MouseButton::Left if command_held() && !runs_once(&team_key_) => m.update(|d| d.launch_again(&team_key_)),
                 MouseButton::Left => m.read().bring_forward(&team_key_, dsp.as_deref(), ws),
-                MouseButton::Right => {
-                    let menu = m.read().team_menu(&menu_team);
-                    let (mm, tk) = (m.clone(), team_key_.clone());
-                    let drawn: Vec<u64> = menu_team.windows.iter().map(|w| w.id).collect();
-                    open_menu(cx, &v, &k, r, menu, move |cmd, _cx| mm.update(|d| d.team_command(&tk, cmd, &drawn)));
-                }
+                MouseButton::Right => authoring::team_menu(cx, &v, &m, &k, r, &menu_team),
                 _ => {}
             })
             // Dragged out: a link to its program, wherever it's dropped
@@ -6633,6 +6636,7 @@ fn main() {
             installed_known: false,
             asked_process: Default::default(),
             last_focused: None,
+            recent: authoring::Recent::default(),
             tiling: Default::default(),
             menu_output: None,
             menu_workspace: None,
@@ -7242,7 +7246,7 @@ mod tests {
     }
 
     fn installed(entries: Vec<DesktopEntry>) -> Installed {
-        Installed { entries, ours: vec!["olo-terminal", "olo-calendar", "olo-slack", "olo-telegram"], preferences: true }
+        Installed { entries, ours: vec!["olo-terminal", "olo-calendar", "olo-slack", "olo-telegram"], preferences: true, otalk: None }
     }
 
     #[test]

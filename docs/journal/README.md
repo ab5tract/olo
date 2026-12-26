@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Start an otalk app from the O menu
+
+*13:37* — At the bottom of the O menu, New App uses the profile of the otalk app in front. With no app open, Deskbar can start the installed pilot.
+
+![Start an otalk app from the O menu](2026-12-26/133756-start-an-otalk-app-from-the-o-menu.png)
+
+### Ask for a Change from Deskbar
+
+*13:37* — Right-click Hours and open Change App to ask for an edit or find the rule behind a control. The submenu remembers which window you chose.
+
+![Ask for a Change from Deskbar](2026-12-26/133756-ask-for-a-change-from-deskbar.png)
+
 ### Try a new otalk app beside the agent
 
 *12:23* — New App keeps the last working preview while the agent fixes a failing check. Here the example counts booklets in fives. Create App installs the reviewed submission.

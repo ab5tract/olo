@@ -227,7 +227,14 @@ impl IntoElement for StringView {
         if self.wrap
             && let Some(most) = self.lines
         {
-            return bounded_paragraph(self.text, most, self.size, font, (self.dim, self.color, self.bold, mono), !self.unlabelled);
+            let align = if self.centred {
+                style::Align::Center
+            } else if self.right {
+                style::Align::Right
+            } else {
+                style::Align::Left
+            };
+            return bounded_paragraph(self.text, most, self.size, font, (self.dim, self.color, self.bold, mono), align, !self.unlabelled);
         }
         if self.wrap {
             let p = theme::palette();
@@ -337,17 +344,22 @@ fn paragraph_rows(text: &str, size: f32, font: &olo_interface::Font, width: f32)
 
 /// [`StringView::lines`]: `text` in at most `most` lines, `look` its dim, colour, bold and
 /// mono; told to agents (whole) where `said`.
-fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_interface::Font, look: (bool, Option<Hsla>, bool, bool), said: bool) -> Element {
+fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_interface::Font, look: (bool, Option<Hsla>, bool, bool), align: style::Align, said: bool) -> Element {
     let (dim, color, bold, mono) = look;
     let line_h = size * style::LINE_HEIGHT;
     let found = crate::found::now();
-    let key = style::key((&text, dim, style::ink_key(color), size.to_bits(), bold, mono, most, &found));
+    let key = style::key((&text, dim, style::ink_key(color), size.to_bits(), bold, mono, most, align as u8, &found));
     let (measured, measured_font) = (text.clone(), font.clone());
     canvas(move |g, b| {
         let p = theme::palette();
         let ink = color.unwrap_or_else(|| if dim { style::secondary_text(&p) } else { style::c(p.panel_text) });
         let rows = paragraph_rows(&text, size, &font, f32::from(b.size.width));
         let shown = rows.len().min(most);
+        let x = match align {
+            style::Align::Left => b.left(),
+            style::Align::Right => b.right(),
+            style::Align::Center => b.center().x,
+        };
         let mut at: Option<Bounds<Pixels>> = None;
         for (i, row) in rows.iter().take(shown).enumerate() {
             // (Its last line, where more follow: the rest, cut where a word ends.)
@@ -357,7 +369,7 @@ fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_inter
                 SharedString::from(text[row.clone()].trim().to_owned())
             };
             let baseline = style::paragraph_baseline(g, b.top() + px(i as f32 * line_h), line_h, size, font.clone());
-            let r = crate::found::marking(found.clone(), || style::label_on_baseline(g, b.left(), baseline, style::Align::Left, piece, size, font.clone(), ink));
+            let r = crate::found::marking(found.clone(), || style::label_on_baseline(g, x, baseline, align, piece, size, font.clone(), ink));
             at = Some(at.map_or(r, |a| a.union(&r)));
         }
         if said && let Some(at) = at {
@@ -917,7 +929,9 @@ impl IntoElement for BBox {
                 let words_w = match &label {
                     Some(l) => {
                         before_drawn.paint(g, b.left() + px(pad), b.top() + px(label_h / 2.0), &p);
-                        let words = crate::found::marking(found_drawn.clone(), || style::label_fit(g, b.left() + px(pad + before_w), b.top() + px(label_h / 2.0), style::Align::Left, l.clone(), label_size, font.clone(), ink, room));
+                        let words = crate::found::marking(found_drawn.clone(), || {
+                            style::label_fit(g, b.left() + px(pad + before_w), b.top() + px(label_h / 2.0), style::Align::Left, l.clone(), label_size, font.clone(), ink, room)
+                        });
                         f32::from(words.size.width).ceil() + before_w
                     }
                     None => f32::from(style::text_width(style::fit(g, latched.clone().unwrap_or_default(), label_size, &font, room), label_size, font.clone())).ceil() + latch_w + before_w,
@@ -961,7 +975,9 @@ impl IntoElement for BBox {
             let words_w = match (&label, &latched) {
                 (Some(l), _) => {
                     before_drawn.paint(g, b.left() + px(pad), b.top() + px(label_h / 2.0), &p);
-                    let words = crate::found::marking(found_drawn.clone(), || style::label_fit(g, b.left() + px(pad + before_w), b.top() + px(label_h / 2.0), style::Align::Left, l.clone(), label_size, font.clone(), ink, room));
+                    let words = crate::found::marking(found_drawn.clone(), || {
+                        style::label_fit(g, b.left() + px(pad + before_w), b.top() + px(label_h / 2.0), style::Align::Left, l.clone(), label_size, font.clone(), ink, room)
+                    });
                     Some(f32::from(words.size.width).ceil() + before_w)
                 }
                 (None, Some(l)) => Some(f32::from(style::text_width(style::fit(g, l.clone(), label_size, &font, room), label_size, font)).ceil() + latch_w + before_w),
@@ -969,7 +985,8 @@ impl IntoElement for BBox {
             };
             // (Gaps in the top line for the label and the action, as
             // far from them as from the frame's inset.)
-            let gaps = [words_w.map(|w| (frame.left() + px(pad - 4.0), frame.left() + px(pad + w + mark_w + 4.0))), action_w.map(|w| (frame.right() - px(pad + w + 4.0), frame.right() - px(pad - 4.0)))];
+            let gaps =
+                [words_w.map(|w| (frame.left() + px(pad - 4.0), frame.left() + px(pad + w + mark_w + 4.0))), action_w.map(|w| (frame.right() - px(pad + w + 4.0), frame.right() - px(pad - 4.0)))];
             etched(g, frame, &p, &gaps);
             if let (Some((said, ink)), Some(w)) = (&mark, words_w) {
                 let centre = point(b.left() + px(pad + w + m::MARK_GAP + BOX_MARK / 2.0), b.top() + px(label_h / 2.0));
@@ -1005,7 +1022,9 @@ impl IntoElement for BBox {
                     style::latch(g, Bounds::centered_at(point(r.left() + px(BOX_LATCH / 2.0), r.center().y), olo_interface::size(px(BOX_LATCH), px(BOX_LATCH))), open, ink);
                     before.paint(g, r.left() + px(latch_w), r.center().y, &p);
                     let room = px((f32::from(r.size.width) - latch_w - before_w).max(0.0));
-                    let text = crate::found::marking(found.clone(), || style::label_fit(g, r.left() + px(latch_w + before_w), r.center().y, style::Align::Left, l.clone(), label_size, style::ui_font(label_weight), ink, room));
+                    let text = crate::found::marking(found.clone(), || {
+                        style::label_fit(g, r.left() + px(latch_w + before_w), r.center().y, style::Align::Left, l.clone(), label_size, style::ui_font(label_weight), ink, room)
+                    });
                     if s.focused {
                         super::buttons::focus_underline(g, text, &p);
                     }
@@ -1081,7 +1100,17 @@ impl IntoElement for GroupHeading {
             let room = px((f32::from(r.size.width) - BOX_LATCH - m::MARK_GAP).max(0.0));
             let t = style::label_fit(g, r.left() + px(BOX_LATCH + m::MARK_GAP), r.center().y, style::Align::Left, shown.clone(), style::SMALL_SIZE, bold.clone(), ink, room);
             if !words.is_empty() && t.right() + px(GROUP_WORDS_GAP) < r.right() {
-                let after = style::label_fit(g, t.right() + px(GROUP_WORDS_GAP), r.center().y, style::Align::Left, words.clone(), style::SMALL_SIZE, plain.clone(), style::secondary_text(&p), r.right() - t.right() - px(GROUP_WORDS_GAP));
+                let after = style::label_fit(
+                    g,
+                    t.right() + px(GROUP_WORDS_GAP),
+                    r.center().y,
+                    style::Align::Left,
+                    words.clone(),
+                    style::SMALL_SIZE,
+                    plain.clone(),
+                    style::secondary_text(&p),
+                    r.right() - t.right() - px(GROUP_WORDS_GAP),
+                );
                 g.agent(agent::Node { role: "Status", name: Some(words.clone()), bounds: after, enabled: true, ..Default::default() });
             }
             if s.focused {
