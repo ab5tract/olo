@@ -618,3 +618,77 @@ fn a_meeting_preview_rejects_invalid_moves_and_updates_both_clock_forms() {
     let original = projection.read("Meeting", Some(key("Holiday")), None, &[]).unwrap();
     assert_eq!(original[0].body["startsAt"], "2026-03-05");
 }
+
+#[test]
+fn folder_bursts_match_a_fresh_projection_without_changing_previews() -> anyhow::Result<()> {
+    let deadline = Instant::now() + HANG_GUARD;
+    for fields in [None, Some(vec!["name".into()]), Some(vec!["bytes".into()])] {
+        let scratch = tempdir()?;
+        let root = scratch.path().join("work");
+        fs::create_dir(&root)?;
+        for name in ["a.md", "d.md", "e.md", "z.md"] {
+            fs::write(root.join(name), name)?;
+        }
+        let open = || -> anyhow::Result<_> {
+            let mut folder = Folder::open(Approval { fields: fields.clone(), ..approval() }, &root)?;
+            let mut projection = Projection::new(API_VERSION, &principal())?;
+            projection.attach(folder.grant())?;
+            let (wake, events) = mpsc::sync_channel(1);
+            folder.watch(&request(), move || {
+                let _ = wake.try_send(());
+            })?;
+            folder.refresh(&request())?;
+            Ok((folder, projection, events))
+        };
+        let (mut folder, live, events) = open()?;
+        let read = |view: &Projection| view.read("Document", None, None, &[]);
+        let original = read(&live)?;
+        let copy = live.preview()?;
+        let (changed, updates) = mpsc::channel();
+        let _subscription = live.subscribe(move |kind| {
+            let _ = changed.send(kind);
+        })?;
+        let wait = || events.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let mut sync = |notify: bool| -> anyhow::Result<()> {
+            let (_other, fresh, _) = open()?;
+            let expected = read(&fresh)?;
+            let mut before = read(&live)?;
+            assert_eq!(before != expected, notify);
+            loop {
+                folder.sync(&request())?;
+                let after = read(&live)?;
+                assert!(copy.read("Document")? == original);
+                assert_eq!(updates.try_recv().ok(), (before != after).then_some("Document"));
+                assert!(updates.try_recv().is_err());
+                if after == expected {
+                    return Ok(());
+                }
+                before = after;
+                wait()?;
+            }
+        };
+        fs::write(root.join("a.md"), "longer text")?;
+        wait()?;
+        sync(fields.as_ref().is_none_or(|allowed| allowed[0] == "bytes"))?;
+        fs::rename(root.join("z.md"), root.join("b.md"))?;
+        wait()?;
+        sync(fields.as_ref().is_none_or(|allowed| allowed[0] == "name"))?;
+        // Force the watcher to deliver the rename before the remaining
+        // changes. The first sync can see only part of the final listing.
+        fs::rename(root.join("e.md"), root.join("d.md"))?;
+        wait()?;
+        fs::write(root.join("c.md"), "new")?;
+        fs::write(root.join("aa.md"), "new")?;
+        fs::remove_file(root.join("a.md"))?;
+        sync(true)?;
+        fs::write(scratch.path().join("next"), "new")?;
+        fs::rename(scratch.path().join("next"), root.join("c.md"))?;
+        wait()?;
+        sync(true)?;
+        live.revoke("Document")?;
+        assert_eq!(folder.sync(&request()), Err(Error::Denied));
+        assert!(read(&live)?.is_empty());
+        assert_eq!(copy.read("Document").err(), Some(Error::Denied));
+    }
+    Ok(())
+}

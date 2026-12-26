@@ -328,10 +328,15 @@ impl Grant {
         load().inspect_err(|_| self.invalidate())
     }
 
+    fn restrict(&self, row: &mut Row) -> Result<()> {
+        row.body.as_object_mut().ok_or(Error::Invalid)?.retain(|field, _| self.allows(field));
+        Ok(())
+    }
+
     fn prepare(&self, mut rows: Vec<Row>) -> Result<Snapshot> {
         if self.0.approval.fields.is_some() {
             for row in &mut rows {
-                row.body.as_object_mut().ok_or(Error::Invalid)?.retain(|field, _| self.allows(field));
+                self.restrict(row)?;
             }
             // The original order may reveal a withheld date or title.
             rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -351,15 +356,26 @@ impl Grant {
     }
 
     fn replace(&self, next: Snapshot) -> Result<()> {
-        let listeners = self.access(|s| {
-            if s.current.rows == next.rows {
-                s.current.moves = next.moves;
-                return Vec::new();
+        self.revise(|current| {
+            if current.rows == next.rows {
+                current.moves = next.moves;
+                return Ok(false);
             }
-            s.current = next;
+            *current = next;
+            Ok(true)
+        })
+    }
+
+    /// Publish one change under the grant lock. Wake observers only
+    /// after releasing it so a callback can safely read the new rows.
+    fn revise(&self, change: impl FnOnce(&mut Snapshot) -> Result<bool>) -> Result<()> {
+        let listeners = self.access(|s| -> Result<_> {
+            if !change(&mut s.current)? {
+                return Ok(Vec::new());
+            }
             s.listeners.retain(|w| w.strong_count() > 0);
-            s.listeners.clone()
-        })?;
+            Ok(s.listeners.clone())
+        })??;
         self.notify(listeners);
         Ok(())
     }
