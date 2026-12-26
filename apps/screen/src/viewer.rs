@@ -101,6 +101,7 @@ pub enum Msg {
     Started(Result<(Screen, Row), String>),
     /// `(host_key, host_label, captured_rex_model_rev, result)` — B.8: Follow wins over stale replies.
     RemoteStarted(String, String, u64, Result<RexScreen, String>),
+    StopChecked(StopCheck),
     Stopped(Result<(), String>),
     /// Screens archived, unarchived, stopped or deleted together: what
     /// went wrong, if anything.
@@ -1483,6 +1484,20 @@ fn open_host_in_rex(client: RexSockClient, host_key: String, host_label: String,
     });
 }
 
+#[derive(PartialEq, Eq)]
+enum StopSession {
+    Local(screens::LaunchIdentity),
+    Remote { started: Option<u64>, rex_epoch: u64, host_epoch: u64 },
+    Inactive,
+}
+
+/// The selection can change while the worker reads a history. Keep
+/// each launch with its name so a replacement never inherits the reply.
+pub struct StopCheck {
+    selection: Arc<HashMap<ScreenId, StopSession>>,
+    readable: HashMap<String, Option<u64>>,
+}
+
 enum BoundSource {
     Local { source: Arc<LocalScreenSource>, launch: Option<screens::LaunchIdentity> },
     Remote { source: Arc<StreamScreenSource>, started: Option<u64>, rex_epoch: u64, host_epoch: u64 },
@@ -1716,6 +1731,7 @@ pub struct Viewer {
     /// Current source bound to `pane`.
     source: Option<BoundSource>,
     busy: bool,
+    checking_stop: Option<Arc<HashMap<ScreenId, StopSession>>>,
     /// Shared monotonic sequence number ordering local list & row snapshots.
     list_seq: Arc<AtomicU64>,
     applied_seq: u64,
@@ -1868,6 +1884,7 @@ impl Viewer {
             pane_visible: true,
             source: None,
             busy: false,
+            checking_stop: None,
             list_seq,
             applied_seq: 0,
             list_watch,
@@ -2390,12 +2407,51 @@ impl Viewer {
         }
     }
 
-    /// Ask, once for all, before the running screens chosen are stopped.
-    /// Captures `(expected_started, expected_last_used)` via the shared
-    /// `capture_stop_expectations`, keys remote Stop on `"stop-expected"`, and
-    /// verifies bound session generation before releasing Take Control
-    /// (Final pass B.2 / B.3 / Astra #2–#5, #7, #24).
+    fn stop_selection(&self, chosen: &[ScreenId]) -> HashMap<ScreenId, StopSession> {
+        chosen
+            .iter()
+            .map(|id| {
+                let session = match &id.location {
+                    ScreenLocation::Local => self.screens.iter().find(|s| s.name == id.name).map(|s| StopSession::Local(s.launch_identity())),
+                    ScreenLocation::Host { host_id, .. } => self.find_remote(host_id, &id.name).filter(|(h, s)| h.state.is_connected() && s.is_running()).map(|(_, s)| StopSession::Remote {
+                        started: s.started,
+                        rex_epoch: self.rex_epoch,
+                        host_epoch: self.host_epochs.get(host_id).copied().unwrap_or(0),
+                    }),
+                };
+                (id.clone(), session.unwrap_or(StopSession::Inactive))
+            })
+            .collect()
+    }
+
+    /// A drive can come back without waking the list watcher. Check
+    /// unreadable histories before deciding which screens Stop can offer.
     fn ask_stop(&mut self, cx: &mut Cx<Self>) {
+        let chosen = self.chosen();
+        let retry: Vec<_> =
+            chosen.iter().filter(|id| id.is_local() && self.is_id_running(id) && self.rows.iter().find(|r| r.name == id.name).is_none_or(|r| r.unreadable)).map(|id| id.name.clone()).collect();
+        if retry.is_empty() {
+            self.checking_stop = None;
+            self.confirm_stop(chosen, &HashMap::new(), cx);
+            return;
+        }
+        let selection = Arc::new(self.stop_selection(&chosen));
+        if self.checking_stop.as_ref() == Some(&selection) {
+            return;
+        }
+        self.checking_stop = Some(selection.clone());
+        cx.work(
+            move || {
+                let root = history::root();
+                retry.into_iter().filter_map(|name| history::last_used_fast_checked_in(&root, &name).ok().map(|used| (name, used))).collect()
+            },
+            move |readable| Box::new(Msg::StopChecked(StopCheck { selection, readable })),
+        );
+    }
+
+    /// Ask once for all the running screens chosen. A verified empty
+    /// history counts as zero actions. An unreadable one precludes Stop.
+    fn confirm_stop(&mut self, chosen: Vec<ScreenId>, readable: &HashMap<String, Option<u64>>, cx: &mut Cx<Self>) {
         #[derive(Clone)]
         struct StopTarget {
             id: ScreenId,
@@ -2407,8 +2463,7 @@ impl Viewer {
         }
         let pane_latest = self.pane.read(cx).latest_used(cx);
         let (mut unreadable, mut missing_gen) = (Vec::new(), Vec::new());
-        let targets: Vec<StopTarget> = self
-            .chosen()
+        let targets: Vec<StopTarget> = chosen
             .into_iter()
             .filter(|id| !self.is_id_disconnected(id))
             .filter_map(|id| {
@@ -2417,10 +2472,8 @@ impl Viewer {
                     ScreenLocation::Local => self.screens.iter().find(|s| s.name == id.name).and_then(|s| {
                         let row = self.rows.iter().find(|r| r.name == id.name);
                         let shown = row.map_or(id.name.as_str(), Row::shown).to_owned();
-                        let expected = row.filter(|r| !r.unreadable).and_then(|r| {
-                            let actions = r.last_used.is_none().then_some(0);
-                            capture_stop_expectations(true, Some(s.started), replay_lu, r.last_used, actions).ok()
-                        });
+                        let used = row.filter(|r| !r.unreadable).map(|r| r.last_used).or_else(|| readable.get(&id.name).copied());
+                        let expected = used.and_then(|at| capture_stop_expectations(true, Some(s.started), replay_lu, at, at.is_none().then_some(0)).ok());
                         let Some((exp_s, exp_lu)) = expected else {
                             unreadable.push(self.single_screen_target_label(&id, &shown));
                             return None;
@@ -2440,11 +2493,6 @@ impl Viewer {
                 }
             })
             .collect();
-        if !unreadable.is_empty() {
-            // For the next try: nothing may tell the watcher that a history
-            // can be read again.
-            self.refresh_all();
-        }
         if targets.is_empty() {
             if let Some(why) = stop_refusal(&unreadable, &missing_gen) {
                 self.alert(&why, cx);
@@ -2723,6 +2771,16 @@ impl Viewer {
                     }
                     Err(e) => self.alert(&format!("The screen on {host_label} couldn’t be started: {e}"), cx),
                 }
+            }
+            Msg::StopChecked(check) => {
+                if self.checking_stop.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &check.selection)) {
+                    self.checking_stop = None;
+                    let chosen = self.chosen();
+                    if self.stop_selection(&chosen) == *check.selection {
+                        self.confirm_stop(chosen, &check.readable, cx);
+                    }
+                }
+                return;
             }
             Msg::Stopped(r) => {
                 if let Err(e) = r {
@@ -4365,7 +4423,14 @@ mod tests {
             v.also = chosen[1..].iter().map(|name| ScreenId::local(*name)).collect();
             v.command("stop", cx);
         });
-        let mut said = olo_kit::ask_windows_with(Duration::from_secs(75), |cx, reply| {
+        let mut said = stop_messages(window);
+        assert_eq!(said.len(), 1, "Stop said nothing over {chosen:?}");
+        said.pop().unwrap()
+    }
+
+    fn stop_messages(window: &olo_kit::WindowHandle<Viewer>) -> Vec<String> {
+        olo_kit::lint::until_drawn(window, "the Stop history check", |v, _| v.checking_stop.is_none());
+        olo_kit::ask_windows_with(Duration::from_secs(75), |cx, reply| {
             if ["Stop Screen", "Agent Screens"].contains(&olo_kit::agent::tree(cx).title.as_str()) {
                 cx.flush_then(move |cx| {
                     let words: Vec<String> = olo_kit::agent::tree(cx).nodes.into_iter().filter(|n| n.role == "Label").filter_map(|n| n.name).collect();
@@ -4373,9 +4438,33 @@ mod tests {
                     let _ = reply.send(words.join("\n"));
                 });
             }
-        });
-        assert_eq!(said.len(), 1, "Stop said nothing over {chosen:?}");
-        said.pop().unwrap()
+        })
+    }
+
+    #[test]
+    fn stop_discards_a_read_for_a_replaced_or_deselected_screen() {
+        let own = tempfile::tempdir().unwrap();
+        if !in_own_program("viewer::tests::stop_discards_a_read_for_a_replaced_or_deselected_screen", own.path()) {
+            return;
+        }
+        let _lint = olo_kit::lint::Lint::new();
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Stop test", 1000.0, 680.0), |cx| Viewer::new(None, cx));
+        for token in [1, 2] {
+            window.update(move |v, cx| {
+                refresh_menu_screen(v, cx, token, mpsc::channel().0);
+                v.rows[0].unreadable = true;
+                v.command("stop", cx);
+                // Change the launch or selection before the looper can
+                // receive the history, even when the read finishes at once.
+                if token == 1 {
+                    v.screens[0].launch_token = Some([9; 16]);
+                } else {
+                    v.select(None, cx);
+                }
+            });
+            assert!(stop_messages(&window).is_empty(), "Stop asked about a stale selection");
+        }
+        window.close();
     }
 
     /// Stop, chosen in the window for each kind of history on the disk. It
@@ -4426,6 +4515,13 @@ mod tests {
         assert!(stop_says(&window, &["torn"]).starts_with("Couldn’t verify this screen’s latest activity"));
         assert!(stop_says(&window, &["torn", "torn-2"]).starts_with("Couldn’t verify these screens’ latest activity"));
 
+        // The sidebar still has the torn files. One Stop should include
+        // both repaired histories, even the empty one, and skip the third.
+        std::fs::write(history::root().join("torn/actions.jsonl"), b"{\"at\":1200,\"ms\":5,\"kind\":\"move\",\"args\":[]}\n").unwrap();
+        std::fs::write(history::root().join("torn-2/actions.jsonl"), b"").unwrap();
+        let asked = stop_says(&window, &["used", "torn", "torn-2", "torn-3"]);
+        assert!(asked.starts_with("Stop 3 screens?") && asked.ends_with("\n“torn-3” will keep running because its history can’t be read."), "{asked}");
+
         // One just started here, before the watcher has listed it.
         window.update(move |v, cx| v.told(Box::new(Msg::Started(Ok(with_row(running("new"))))), cx));
         assert!(stop_says(&window, &["new"]).starts_with("Stop the screen “new”?"));
@@ -4433,8 +4529,7 @@ mod tests {
     }
 
     /// The histories are on a drive that is away when the window opens, and
-    /// nothing tells the window that it is back. Stop refuses, and reads them
-    /// again for the next try.
+    /// nothing tells the window that it is back. The first retry must work.
     #[test]
     fn stop_reads_a_history_again_after_refusing() {
         use std::os::unix::process::CommandExt as _;
@@ -4482,13 +4577,11 @@ mod tests {
         let window = window.recv().unwrap();
         assert!(stop_says(&window, &["qa"]).starts_with("Couldn’t verify this screen’s latest activity"));
         std::fs::create_dir_all(drive.path().join("olo/screens/qa")).unwrap();
-        let until = Instant::now() + Duration::from_secs(75);
-        while !stop_says(&window, &["qa"]).starts_with("Stop the screen “qa”?") {
-            assert!(Instant::now() < until, "Stop never read the history again");
-        }
+        let retry = stop_says(&window, &["qa"]);
         window.close();
         session.kill().unwrap();
         session.wait().unwrap();
+        assert!(retry.starts_with("Stop the screen “qa”?"), "{retry}");
     }
 
     fn sample_host(key: &str, label: &str, state: RexHostConn, default_on_host: bool) -> RexHost {

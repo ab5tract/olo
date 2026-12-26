@@ -842,6 +842,7 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// down. The keymap lets go of the keys too (`release_every_key`).
     fn remote_take_console(&mut self) {
         self.release_every_key();
+        self.asus_rows.forget_modifiers();
         self.buttons_gone(None);
         self.power_button_forget();
     }
@@ -1215,4 +1216,45 @@ fn draw_monitor(pm: &mut Pixmap, x: f32, y: f32, s: f32) {
     paint.set_color_rgba8(SLATE[0], SLATE[1], SLATE[2], SLATE[3]);
     paint.anti_alias = false;
     pm.fill_path(&path, &paint, FillRule::EvenOdd, tiny_skia::Transform::identity(), None);
+}
+
+#[cfg(all(test, feature = "udev"))]
+#[test]
+fn takeover_forgets_the_computers_modifier_keys() {
+    use crate::{
+        asus_keys::{KEY_LEFTMETA, N_KEY, Route},
+        keymap::swap_alt_super,
+        test_panels::{Rig, isolated},
+    };
+
+    isolated("remote_desktop::takeover_forgets_the_computers_modifier_keys", || {
+        let mut rig = Rig::start();
+        let state = &mut rig.state;
+        let keys = &mut state.asus_rows;
+        assert!(keys.add("laptop".into(), N_KEY, 0x0b05));
+        // Both keyboards hold Alt at the seat. The laptop swaps Alt and Super.
+        const ALT: u32 = 56;
+        assert_eq!(keys.route(|| "external".into(), ALT, true, 0, true, |k| k), Route::Modifier(ALT));
+        assert_eq!(keys.route(|| "laptop".into(), KEY_LEFTMETA, true, 100, true, swap_alt_super), Route::Swallow);
+        assert_eq!(keys.route(|| "laptop".into(), ALT, true, 200, true, swap_alt_super), Route::Modifier(KEY_LEFTMETA));
+
+        state.remote_desktop.phase = Phase::On;
+        state.remote_take_console();
+        for key in [ALT, KEY_LEFTMETA, ALT] {
+            assert!(state.remote_console_input(Some((key, false)), false));
+        }
+        state.remote_desktop.phase = Phase::Off;
+        assert!(!state.remote_console_input(Some((ALT, true)), false));
+        let keys = &mut state.asus_rows;
+        assert!(keys.has_asus());
+        for pressed in [true, false] {
+            assert_eq!(keys.route(|| "external".into(), ALT, pressed, 800, true, |k| k), Route::Modifier(ALT));
+            assert_eq!(keys.route(|| "laptop".into(), ALT, pressed, 900, true, swap_alt_super), Route::Modifier(KEY_LEFTMETA));
+        }
+        // This P must not pair with the Super from before the takeover.
+        assert_eq!(keys.route(|| "laptop".into(), 25, true, 1100, true, swap_alt_super), Route::Pass);
+        for pressed in [true, false] {
+            assert_eq!(keys.route(|| "laptop".into(), KEY_LEFTMETA, pressed, 2000, true, swap_alt_super), Route::Modifier(ALT));
+        }
+    });
 }

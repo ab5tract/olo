@@ -109,6 +109,16 @@ impl Keyboards {
         !self.held.is_empty()
     }
 
+    /// The seat has released its keys. Keep the keyboards registered,
+    /// but forget who held Alt or Super and any Super waiting for P.
+    pub(crate) fn forget_modifiers(&mut self) {
+        self.modifiers.clear();
+        for held in self.held.values_mut() {
+            held.super_down = None;
+            held.taken_super = false;
+        }
+    }
+
     /// Release the seat keys that have no owner left after unplug.
     pub fn remove(&mut self, device: impl FnOnce() -> String) -> Vec<u32> {
         let device = device();
@@ -303,7 +313,8 @@ mod tests {
     /// while it is off.
     #[test]
     fn the_display_key_is_the_persons_to_turn_on_and_only_for_its_own_gap() {
-        let chord = |gap_us: u64| [("event5", KEY_LEFTMETA, true, 5_000_000), ("event5", KEY_P, true, 5_000_000 + gap_us), ("event5", KEY_P, false, 5_150_000), ("event5", KEY_LEFTMETA, false, 5_200_000)];
+        let chord =
+            |gap_us: u64| [("event5", KEY_LEFTMETA, true, 5_000_000), ("event5", KEY_P, true, 5_000_000 + gap_us), ("event5", KEY_P, false, 5_150_000), ("event5", KEY_LEFTMETA, false, 5_200_000)];
         let typed_as_is = (vec![(KEY_LEFTMETA, true), (KEY_P, true), (KEY_P, false), (KEY_LEFTMETA, false)], vec![]);
         for gap in [500, 800, 1_000, 1_500] {
             assert_eq!(typed_with(&mut px13(), &chord(gap), false, |k| k), typed_as_is, "off: F7 ({gap} µs) is Super+P");
@@ -388,7 +399,11 @@ mod tests {
                 };
                 for out in self.keymap.feed(key, pressed, self.now, opts, Focus::Olo) {
                     if let Out::Key(k, down) = out {
-                        if down { self.down.insert(k) } else { self.down.remove(&k) };
+                        if down {
+                            self.down.insert(k)
+                        } else {
+                            self.down.remove(&k)
+                        };
                     }
                 }
             }
