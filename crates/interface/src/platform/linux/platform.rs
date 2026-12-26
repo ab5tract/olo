@@ -12,8 +12,10 @@ use calloop::{LoopSignal, channel::Channel};
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
 use crate::{
-    BackgroundExecutor, ClipboardItem, CursorStyle, DisplayId, ForegroundExecutor, LinuxDispatcher, Pixels, PlatformDisplay, PlatformTextSystem, PlatformWindow, Point, Result, WindowAppearance,
-    WindowId, WindowParams, px,
+    BackgroundExecutor, CursorStyle, DisplayId, ForegroundExecutor, LinuxDispatcher, Pixels, PlatformDisplay, PlatformTextSystem, PlatformWindow, Point, Result, WindowAppearance, WindowId,
+    WindowParams,
+    clipboard::{Withdrawal, Written},
+    px,
 };
 
 pub(crate) const SCROLL_LINES: f32 = 3.0;
@@ -31,9 +33,9 @@ pub trait LinuxClient {
 
     fn open_window(&self, handle: WindowId, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>>;
     fn set_cursor_style(&self, style: CursorStyle);
-    fn write_to_clipboard(&self, item: ClipboardItem);
-    /// takes `item` off the clipboard if it's still ours.
-    fn withdraw_clipboard(&self, _item: &ClipboardItem) {}
+    fn write_to_clipboard(&self, copy: Written);
+    /// Removes a matching selection if this client still owns it.
+    fn withdraw_clipboard(&self, _which: &Withdrawal) {}
     /// quitting: whether what's on the clipboard is ours, in which
     /// case it runs on until that's gone (`withdraw_clipboard`, or
     /// something else copied) so what was copied can still be pasted.
@@ -45,7 +47,7 @@ pub trait LinuxClient {
         crate::ExternalLayouts::default()
     }
     /// what's on the clipboard if it's ours.
-    fn own_clipboard(&self) -> Option<ClipboardItem> {
+    fn own_clipboard(&self) -> Option<Written> {
         None
     }
     /// the types on the clipboard now.

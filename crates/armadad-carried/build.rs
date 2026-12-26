@@ -24,6 +24,9 @@ use std::process::Command;
 #[path = "../../tools/carried.rs"]
 mod carried;
 
+#[path = "src/inputs.rs"]
+mod inputs;
+
 /// The daemon's word of what it takes across an update, read by the daemon itself in the
 /// build it hands over to: the same reading, of the daemon built here.
 #[allow(dead_code)]
@@ -37,44 +40,7 @@ const HOSTS: [(&str, &str); 2] = [("x86_64-unknown-linux-musl", "x86_64"), ("aar
 fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_owned();
-    // (The daemon's own code and that of every crate of this tree it is
-    // made of, and the terminal library it links.)
-    for changed in [
-        "apps/armadad/src",
-        "apps/armadad/Cargo.toml",
-        "crates/armada-core/src",
-        "crates/armada-core/Cargo.toml",
-        "crates/armada-proto/src",
-        "crates/armada-proto/Cargo.toml",
-        // (Texts compiled into it from outside those folders: the skills it gives a host's
-        // agents and the pin kinds. Unlisted, a skill's change left the daemons built with
-        // the text before it.)
-        ".claude/skills/olo-agent-armada/SKILL.md",
-        "apps/screen/SKILL.md",
-        "crates/armada-proto/kinds",
-        "crates/armada-pty/src",
-        "crates/armada-pty/Cargo.toml",
-        "crates/agent-screen/src",
-        "crates/agent-screen/Cargo.toml",
-        "crates/crash/src",
-        "crates/crash/Cargo.toml",
-        "crates/pqc/src",
-        "crates/pqc/Cargo.toml",
-        "crates/sync/src",
-        "crates/sync/Cargo.toml",
-        "crates/files/src",
-        "crates/files/Cargo.toml",
-        "crates/rex-vt/src",
-        "crates/rex-vt/build.rs",
-        "crates/rex-vt/Cargo.toml",
-        "crates/ssh-sign/src",
-        "crates/ssh-sign/Cargo.toml",
-        "vendor/ghostty-vt/include",
-        "vendor/ghostty-vt/lib/x86_64-linux-musl/libghostty-vt.a",
-        "vendor/ghostty-vt/lib/aarch64-linux-musl/libghostty-vt.a",
-        "Cargo.lock",
-        "rust-toolchain.toml",
-    ] {
+    for changed in inputs::WATCHED {
         println!("cargo:rerun-if-changed={}", root.join(changed).display());
     }
     println!("cargo:rerun-if-env-changed=OLO_ARMADAD_SKIP");

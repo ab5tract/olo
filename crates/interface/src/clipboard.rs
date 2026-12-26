@@ -24,7 +24,7 @@ pub const TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "t
 struct Offer {
     types: Vec<String>,
     /// This program's own copy, if it's what's there.
-    own: Option<ClipboardItem>,
+    own: Option<Written>,
 }
 
 static OFFER: RwLock<Offer> = RwLock::new(Offer { types: Vec::new(), own: None });
@@ -37,7 +37,7 @@ pub(crate) fn refresh(on: &OnDisplay) {
         // (No display: this program's own copy is all there is.)
         None => {
             let own = OFFER.read().unwrap_or_else(|e| e.into_inner()).own.clone();
-            (own.as_ref().map(|item| item.mime_types(&TEXT_TYPES)).unwrap_or_default(), own)
+            (own.as_ref().map(|copy| copy.item.mime_types(&TEXT_TYPES)).unwrap_or_default(), own)
         }
     };
     *OFFER.write().unwrap_or_else(|e| e.into_inner()) = Offer { types, own };
@@ -54,16 +54,60 @@ pub fn copies() -> u64 {
     COPIES.load(Ordering::Acquire)
 }
 
-/// Puts `item` on the clipboard.
-pub fn write(item: ClipboardItem) {
-    COPIES.fetch_add(1, Ordering::AcqRel);
-    display().post(move |on| put(on, item));
+/// Identifies one clipboard write without keeping its contents alive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WriteId(u64);
+
+impl WriteId {
+    /// Withdraws this write only if it is still on the clipboard.
+    pub fn withdraw(self) {
+        withdraw_if(Withdrawal::Write(self));
+    }
 }
 
-fn put(on: &OnDisplay, item: ClipboardItem) {
+#[derive(Clone)]
+pub(crate) struct Written {
+    pub(crate) id: WriteId,
+    pub(crate) item: ClipboardItem,
+}
+
+impl Written {
+    pub(crate) fn new(item: ClipboardItem) -> Self {
+        Self { id: WriteId(COPIES.fetch_add(1, Ordering::AcqRel)), item }
+    }
+}
+
+pub(crate) enum Withdrawal {
+    Write(WriteId),
+    Item(ClipboardItem),
+}
+
+impl Withdrawal {
+    pub(crate) fn matches(&self, copy: &Written) -> bool {
+        match self {
+            Self::Write(id) => *id == copy.id,
+            Self::Item(item) => *item == copy.item,
+        }
+    }
+}
+
+/// Puts `item` on the clipboard.
+pub fn write(item: ClipboardItem) {
+    write_tracked(item);
+}
+
+/// Like [`write`], returning an ID for a delayed withdrawal.
+pub fn write_tracked(item: ClipboardItem) -> WriteId {
+    let copy = Written::new(item);
+    let id = copy.id;
+    display().post(move |on| put(on, copy));
+    id
+}
+
+fn put(on: &OnDisplay, copy: Written) {
     match on.client.wayland() {
-        Some(client) => client.write_to_clipboard(item),
-        None => OFFER.write().unwrap_or_else(|e| e.into_inner()).own = Some(item),
+        Some(client) => client.write_to_clipboard(copy),
+        None => OFFER.write().unwrap_or_else(|e| e.into_inner()).own = Some(copy),
     }
     refresh(on);
 }
@@ -77,19 +121,27 @@ pub fn replace_own(with: impl FnOnce(&ClipboardItem) -> Option<ClipboardItem> + 
             Some(client) => client.own_clipboard(),
             None => OFFER.read().unwrap_or_else(|e| e.into_inner()).own.clone(),
         };
-        if let Some(item) = own.and_then(|own| with(&own)) {
-            COPIES.fetch_add(1, Ordering::AcqRel);
-            put(on, item);
+        if let Some(item) = own.and_then(|copy| with(&copy.item)) {
+            put(on, Written::new(item));
         }
     });
 }
 
-/// Takes `item` off the clipboard if it's still there and this
-/// program's (nothing else copied since).
+/// Takes this program's copy off the clipboard if its contents equal `item`.
+/// For a timer that must leave a later identical copy alone, use [`write_tracked`].
 pub fn withdraw(item: ClipboardItem) {
+    withdraw_if(Withdrawal::Item(item));
+}
+
+fn withdraw_if(which: Withdrawal) {
     display().post(move |on| {
         if let Some(client) = on.client.wayland() {
-            client.withdraw_clipboard(&item);
+            client.withdraw_clipboard(&which);
+        } else {
+            let mut offer = OFFER.write().unwrap_or_else(|e| e.into_inner());
+            if offer.own.as_ref().is_some_and(|copy| which.matches(copy)) {
+                offer.own = None;
+            }
         }
         refresh(on);
     });
@@ -106,7 +158,7 @@ pub fn has_text() -> bool {
     let offer = OFFER.read().unwrap_or_else(|e| e.into_inner());
     match &offer.own {
         // (By reference: a large copy isn't copied again each time this is asked.)
-        Some(own) => own.entries().iter().any(|entry| matches!(entry, ClipboardEntry::String(_))),
+        Some(own) => own.item.entries().iter().any(|entry| matches!(entry, ClipboardEntry::String(_))),
         None => offer.types.iter().any(|t| TEXT_TYPES.contains(&t.as_str())),
     }
 }
@@ -176,11 +228,11 @@ const FILE_LIST_MOST: usize = 64 << 10;
 fn read_item(picture: bool, then: impl FnOnce(Option<ClipboardItem>) + Send + 'static) {
     display().post(move |on| {
         let Some(client) = on.client.wayland() else {
-            then(OFFER.read().unwrap_or_else(|e| e.into_inner()).own.clone());
+            then(OFFER.read().unwrap_or_else(|e| e.into_inner()).own.as_ref().map(|copy| copy.item.clone()));
             return;
         };
         if let Some(own) = client.own_clipboard() {
-            then(Some(own));
+            then(Some(own.item));
             return;
         }
         let types = client.clipboard_types();
@@ -342,7 +394,7 @@ fn paste_receipts<M: AsRef<str> + Send + 'static>(choose: impl FnOnce(&[String])
                 choose(&offer.types)
                     .into_iter()
                     .map(|(mime, limit)| {
-                        let receipt = offer.own.as_ref().map(|item| ClipboardReceipt::Ready(item.bytes_for_at_most(mime.as_ref(), limit)));
+                        let receipt = offer.own.as_ref().map(|copy| ClipboardReceipt::Ready(copy.item.bytes_for_at_most(mime.as_ref(), limit)));
                         (mime, receipt)
                     })
                     .collect()
@@ -516,7 +568,7 @@ mod tests {
     // an empty one too, and none when it holds only data of another kind.
     #[test]
     fn has_text_answers_for_this_programs_own_copy() {
-        let own = |item| *OFFER.write().unwrap_or_else(|e| e.into_inner()) = Offer { types: Vec::new(), own: item };
+        let own = |item: Option<ClipboardItem>| *OFFER.write().unwrap_or_else(|e| e.into_inner()) = Offer { types: Vec::new(), own: item.map(Written::new) };
         own(Some(ClipboardItem::new_string("fictional text".into())));
         assert!(has_text(), "a copy of text");
         own(Some(ClipboardItem::new_string(String::new())));

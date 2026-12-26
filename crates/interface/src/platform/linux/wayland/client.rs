@@ -1689,7 +1689,7 @@ impl LinuxClient for WaylandClient {
         let _ = self.0.borrow().connection.flush();
     }
 
-    fn write_to_clipboard(&self, item: crate::ClipboardItem) {
+    fn write_to_clipboard(&self, copy: crate::clipboard::Written) {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (state.globals.data_device_manager.clone(), state.data_device.clone()) else {
             return;
@@ -1697,7 +1697,7 @@ impl LinuxClient for WaylandClient {
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
             // Olo: each form under its own types (text, an image's
             // format, data's MIME type).
-            let types = item.mime_types(&TEXT_MIME_TYPES);
+            let types = copy.item.mime_types(&TEXT_MIME_TYPES);
             let serial = state.serial_tracker.get(SerialKind::KeyPress);
             let data_source = data_device_manager.create_data_source(&state.globals.qh, ());
             for mime_type in types {
@@ -1705,20 +1705,19 @@ impl LinuxClient for WaylandClient {
             }
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial);
-            state.clipboard.set(data_source, item);
+            state.clipboard.set(data_source, copy);
         }
     }
 
-    fn withdraw_clipboard(&self, item: &crate::ClipboardItem) {
-        let mut state = self.0.borrow_mut();
-        let Some(data_device) = state.data_device.clone() else {
-            return;
-        };
-        let ours = state.clipboard.holds(item) || (state.lingering && state.clipboard.contents_are(item));
-        if ours {
-            let serial = state.serial_tracker.get(SerialKind::KeyPress);
-            data_device.set_selection(None, serial);
-            state.clipboard.forget();
+    fn withdraw_clipboard(&self, which: &crate::clipboard::Withdrawal) {
+        let state = &mut *self.0.borrow_mut();
+        let withdrawn = state.clipboard.withdraw(which, state.lingering, || {
+            let Some(device) = &state.data_device else { return false };
+            device.set_selection(None, state.serial_tracker.get(SerialKind::KeyPress));
+            true
+        });
+        if withdrawn {
+            state.send_all();
             if state.lingering {
                 state.stop_once_read();
             }
@@ -1739,7 +1738,7 @@ impl LinuxClient for WaylandClient {
         dmabuf.known.borrow().layouts(fourcc)
     }
 
-    fn own_clipboard(&self) -> Option<crate::ClipboardItem> {
+    fn own_clipboard(&self) -> Option<crate::clipboard::Written> {
         self.0.borrow().clipboard.own()
     }
 

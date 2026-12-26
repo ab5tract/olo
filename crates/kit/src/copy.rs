@@ -11,9 +11,9 @@ use olo_interface::ClipboardItem;
 /// thread; a thread of its own waits to take it off again).
 pub fn secret(text: &str, clear_after: Duration) {
     let item = ClipboardItem::new_string(text.to_owned()).and_data("x-kde-passwordManagerHint", &b"secret"[..]);
-    olo_interface::clipboard::write(item.clone());
+    let copy = olo_interface::clipboard::write_tracked(item);
     let _ = std::thread::Builder::new().name("secret copied".into()).spawn(move || {
         std::thread::sleep(clear_after);
-        olo_interface::clipboard::withdraw(item);
+        copy.withdraw();
     });
 }

@@ -11,7 +11,10 @@ use wayland_client::{
     protocol::{wl_data_offer::WlDataOffer, wl_data_source::WlDataSource},
 };
 
-use crate::{ClipboardItem, WaylandClientStatePtr, clipboard::ReadError};
+use crate::{
+    ClipboardItem, WaylandClientStatePtr,
+    clipboard::{ReadError, Withdrawal, Written},
+};
 
 /// Text mime types that we'll offer to other programs.
 pub(crate) use crate::clipboard::TEXT_TYPES as TEXT_MIME_TYPES;
@@ -32,7 +35,7 @@ pub(crate) struct Clipboard {
 
 struct Selection {
     source: WlDataSource,
-    item: ClipboardItem,
+    copy: Written,
 }
 
 pub(crate) trait ReceiveData {
@@ -76,8 +79,8 @@ impl Clipboard {
         Self { connection, loop_handle, self_mime: format!("pid/{}", std::process::id()), selection: None, cached_read: None, current_offer: None }
     }
 
-    pub fn set(&mut self, source: WlDataSource, item: ClipboardItem) {
-        self.selection = Some(Selection { source, item });
+    pub fn set(&mut self, source: WlDataSource, copy: Written) {
+        self.selection = Some(Selection { source, copy });
     }
 
     pub fn has_source(&self) -> bool {
@@ -85,7 +88,7 @@ impl Clipboard {
     }
 
     fn item(&self) -> Option<&ClipboardItem> {
-        self.selection.as_ref().map(|selection| &selection.item)
+        self.selection.as_ref().map(|selection| &selection.copy.item)
     }
 
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
@@ -97,24 +100,35 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    /// Olo: what's on the clipboard if it's ours (as `read` gives it then).
-    pub fn own(&self) -> Option<ClipboardItem> {
-        self.current_offer.as_ref().filter(|o| o.has_mime_type(&self.self_mime)).and_then(|_| self.item().cloned())
+    fn offered_by_us(&self) -> bool {
+        self.current_offer.as_ref().is_some_and(|offer| offer.has_mime_type(&self.self_mime))
     }
 
-    /// Olo: whether the clipboard is still ours, holding `item`.
-    pub fn holds(&self, item: &ClipboardItem) -> bool {
-        self.current_offer.as_ref().is_some_and(|o| o.has_mime_type(&self.self_mime)) && self.contents_are(item)
+    pub fn own(&self) -> Option<Written> {
+        self.selection.as_ref().filter(|_| self.offered_by_us()).map(|selection| selection.copy.clone())
     }
 
-    /// Olo: whether what we last put on the clipboard is `item` (with no
-    /// window, no offer of our own comes back to say it's still there).
-    pub fn contents_are(&self, item: &ClipboardItem) -> bool {
-        self.item() == Some(item)
+    pub fn withdraw(&mut self, which: &Withdrawal, lingering: bool, clear_selection: impl FnOnce() -> bool) -> bool {
+        if self.selection.as_ref().is_none_or(|selection| !which.matches(&selection.copy)) {
+            return false;
+        }
+        // A write ID names the source even before Wayland sends its offer.
+        // Destroying that source leaves a newer owner's selection alone.
+        if let Withdrawal::Item(_) = which {
+            // Once the last window closes, the compositor no longer sends us offers.
+            if !lingering && !self.offered_by_us() {
+                return false;
+            }
+            if !clear_selection() {
+                return false;
+            }
+        }
+        self.forget();
+        true
     }
 
     /// Takes away this program's current copy and destroys its source.
-    pub fn forget(&mut self) {
+    fn forget(&mut self) {
         if let Some(selection) = self.selection.take() {
             selection.source.destroy();
         }
@@ -135,7 +149,7 @@ impl Clipboard {
     pub fn send(&self, source: &WlDataSource, mime_type: String, fd: OwnedFd) {
         // After a replacement, a pending Send for the old source closes its pipe.
         let selection = self.selection.as_ref().filter(|selection| &selection.source == source);
-        if let Some(bytes) = selection.and_then(|selection| selection.item.bytes_for(&mime_type)) {
+        if let Some(bytes) = selection.and_then(|selection| selection.copy.item.bytes_for(&mime_type)) {
             self.send_internal(fd, bytes);
         }
     }
@@ -250,6 +264,23 @@ mod tests {
             Self { clipboard, event_loop, sources, _peer: peer }
         }
 
+        fn offer(&mut self, ours: bool) {
+            let queue = self.clipboard.connection.new_event_queue::<WaylandClientStatePtr>();
+            let handle = queue.handle();
+            let registry = self.clipboard.connection.display().get_registry(&handle, ());
+            let incoming: WlDataOffer = registry.bind(2, 3, &handle, ());
+            let mut offer = DataOffer::new(incoming);
+            offer.add_mime_type("text/plain".into());
+            if ours {
+                offer.add_mime_type(self.clipboard.self_mime());
+            }
+            self.clipboard.set_offer(Some(offer));
+        }
+
+        fn expire(&mut self, timer: &Withdrawal, lingering: bool) -> bool {
+            self.clipboard.withdraw(timer, lingering, || panic!("a timer tried to clear the whole selection"))
+        }
+
         fn ask(&self, source: &WlDataSource) -> UnixStream {
             let (reader, writer) = UnixStream::pair().unwrap();
             reader.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -273,9 +304,9 @@ mod tests {
         let mut fixture = Fixture::new();
         let [first, second] = fixture.sources.clone();
 
-        fixture.clipboard.set(first.clone(), ClipboardItem::new_string("first copy".into()));
+        fixture.clipboard.set(first.clone(), Written::new(ClipboardItem::new_string("first copy".into())));
         let queued = fixture.ask(&first);
-        fixture.clipboard.set(second.clone(), ClipboardItem::new_string("second copy".into()));
+        fixture.clipboard.set(second.clone(), Written::new(ClipboardItem::new_string("second copy".into())));
         let late = fixture.ask(&first);
         assert!(!fixture.clipboard.cancelled(&first));
         assert!(fixture.clipboard.has_source());
@@ -290,20 +321,86 @@ mod tests {
         assert!(read(fixture.ask(&second)).is_empty());
     }
 
+    fn copy_secret(clipboard: &mut Clipboard, source: WlDataSource) -> Withdrawal {
+        let item = ClipboardItem::new_string("example code".into()).and_data("x-kde-passwordManagerHint", &b"secret"[..]);
+        let copy = Written::new(item);
+        let timer = Withdrawal::Write(copy.id);
+        clipboard.set(source, copy);
+        timer
+    }
+
     #[test]
-    fn withdrawal_retires_the_source_and_drops_its_payload() {
+    fn expiry_before_the_first_offer_retires_the_source_even_if_the_offer_arrives_late() {
         let mut fixture = Fixture::new();
         let source = fixture.sources[0].clone();
-        let item = ClipboardItem::new_string("copy to withdraw".into());
-        fixture.clipboard.set(source.clone(), item.clone());
-        assert!(fixture.clipboard.contents_are(&item));
-
-        fixture.clipboard.forget();
-
+        let timer = copy_secret(&mut fixture.clipboard, source.clone());
+        assert!(fixture.expire(&timer, false), "expiry waited for the first offer");
         assert!(!source.is_alive());
-        assert!(!fixture.clipboard.has_source());
-        assert!(!fixture.clipboard.contents_are(&item));
+
+        fixture.offer(true);
+        assert!(fixture.clipboard.own().is_none());
+        assert!(fixture.clipboard.types().is_empty());
+        assert!(fixture.clipboard.receive("text/plain", 1024).is_none());
         assert!(read(fixture.ask(&source)).is_empty());
+    }
+
+    #[test]
+    fn expiry_retires_our_source_and_leaves_a_foreign_offer_alone() {
+        let mut fixture = Fixture::new();
+        let source = fixture.sources[0].clone();
+        let timer = copy_secret(&mut fixture.clipboard, source.clone());
+        fixture.offer(false);
+        assert!(fixture.expire(&timer, false), "the foreign offer kept our source alive");
+        assert!(!source.is_alive());
+        assert_eq!(fixture.clipboard.types(), ["text/plain"]);
+        assert!(read(fixture.ask(&source)).is_empty());
+    }
+
+    #[test]
+    fn an_older_timer_cannot_withdraw_an_identical_secret_copied_again() {
+        for lingering in [false, true] {
+            let mut fixture = Fixture::new();
+            let [first, second] = fixture.sources.clone();
+            let earlier = copy_secret(&mut fixture.clipboard, first);
+            let later = copy_secret(&mut fixture.clipboard, second.clone());
+            assert!(!fixture.expire(&earlier, lingering), "the first timer claimed the second copy");
+            if !lingering {
+                fixture.offer(true);
+                assert!(!fixture.expire(&earlier, false));
+            }
+            assert!(second.is_alive());
+            let current = fixture.ask(&second);
+            fixture.dispatch();
+            assert_eq!(read(current), b"example code");
+            assert!(fixture.expire(&later, lingering));
+            assert!(!second.is_alive());
+        }
+    }
+
+    #[test]
+    fn withdrawing_by_item_still_requires_our_offer_unless_lingering() {
+        for lingering in [false, true] {
+            let mut fixture = Fixture::new();
+            let source = fixture.sources[0].clone();
+            let item = ClipboardItem::new_string("copy to withdraw".into());
+            fixture.clipboard.set(source.clone(), Written::new(item.clone()));
+            let matching = Withdrawal::Item(item);
+            let other = Withdrawal::Item(ClipboardItem::new_string("another copy".into()));
+            if !lingering {
+                assert!(!fixture.clipboard.withdraw(&matching, false, || panic!("no offer")));
+                fixture.offer(false);
+                assert!(!fixture.clipboard.withdraw(&matching, false, || panic!("foreign offer")));
+                fixture.offer(true);
+            }
+            assert!(!fixture.clipboard.withdraw(&other, lingering, || panic!("wrong item")));
+            assert!(!fixture.clipboard.withdraw(&matching, lingering, || false));
+            assert!(source.is_alive());
+            assert!(fixture.clipboard.withdraw(&matching, lingering, || true));
+            assert!(!source.is_alive());
+            assert!(!fixture.clipboard.has_source());
+            assert!(!fixture.clipboard.withdraw(&matching, lingering, || panic!("already withdrawn")));
+            assert!(read(fixture.ask(&source)).is_empty());
+        }
     }
 
     #[test]
