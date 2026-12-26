@@ -7989,6 +7989,9 @@ Ignorados ({})
 Image
 Imagem
 
+Immediately
+Imediatamente
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 A opção Imediatamente exige um componente que só o administrador pode instalar. Até lá, ela reinicia ou desliga o computador pelos procedimentos normais.
 
@@ -10378,11 +10381,11 @@ Tela de bloqueio
 Lock Terminal
 Bloquear terminal
 
-Lock after
-Bloquear após
-
 Lock after idle for:
 Bloquear após inatividade de:
+
+Lock after the screen saver starts
+Bloquear após o início do protetor de tela
 
 Lock the Screen
 Bloquear tela
@@ -10419,6 +10422,9 @@ Bloqueado: escreva na barra de mensagens abaixo ou escolha “Desbloquear termin
 
 Locks
 Travas
+
+Locks after {} without use.
+Bloqueia após {} sem uso.
 
 Log Out
 Encerrar sessão
@@ -13062,6 +13068,9 @@ O Olo é colocado na pasta pessoal da conta no host, e em nenhum outro lugar. Ce
 
 Olo is put under the account’s home on the host, and nowhere else.
 O Olo é colocado na pasta pessoal da conta no host, e em nenhum outro lugar.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+O Olo está configurado para nunca bloquear automaticamente. Você pode mudar isso em “Bloqueio de tela”.
 
 Olo is up to date (looked {}).
 O Olo está atualizado (verificado {}).
@@ -15824,9 +15833,6 @@ Executar de novo
 Run again
 Executado de novo
 
-Run module
-Executar módulo
-
 Run on it with “olo-screen run”
 Executar nessa tela com “olo-screen run”
 
@@ -17548,6 +17554,9 @@ Abrir terminal aqui
 Start Test
 Iniciar teste
 
+Start after
+Iniciar após
+
 Start and Stop
 Início e parada
 
@@ -18695,6 +18704,9 @@ O dispositivo não se conectou.
 
 The disk is full.
 O disco está cheio.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+As telas desligam após {}, antes que o protetor de tela possa bloquear a tela.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 Ao sair do modo de recuperação, as telas voltarão a usar os ajustes padrão do Olo.
@@ -27987,9 +27999,6 @@ Protetor de tela…
 
 Power…
 Energia…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-O protetor de tela inicia após {} de inatividade. Ele só pode bloquear a tela enquanto estiver ativo. Os dois prazos começam juntos.
 
 Turn on the screen saver to use its password lock.
 Ative o protetor de tela para usar o bloqueio por senha.
@@ -37824,6 +37833,9 @@ A lista do host com os itens a baixar está danificada, então nada foi baixado.
 
 The record of where “{}” came from is damaged.
 O registro de onde “{}” estava está danificado.
+
+The screen saver starts after {} without use.
+O protetor de tela inicia após {} sem uso.
 
 There’s already an item named “{}” in this folder.
 Já existe um item chamado “{}” nesta pasta.

@@ -7942,6 +7942,9 @@ Ignored ({})
 Image
 图像
 
+Immediately
+立即
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 “立即”操作需要一个只能由管理员安装的辅助程序。在安装前，立即重启和关机仍按普通重启和关机的方式执行。
 
@@ -10309,11 +10312,11 @@ Lock Screen
 Lock Terminal
 锁定终端
 
-Lock after
-延时锁定
-
 Lock after idle for:
 空闲多久后锁定：
+
+Lock after the screen saver starts
+屏幕保护程序启动后延时锁定
 
 Lock the Screen
 锁定屏幕
@@ -10350,6 +10353,9 @@ Locked: write in the message bar below, or Unlock Terminal
 
 Locks
 锁
+
+Locks after {} without use.
+闲置 {} 后锁定。
 
 Log Out
 退出登录
@@ -12993,6 +12999,9 @@ Olo 只放在主机上该账户的主目录下，别处都不放。需下载约 
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo 只放在主机上该账户的主目录下，别处都不放。
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo 已设为从不自动锁定。可在“屏幕锁定”中更改。
 
 Olo is up to date (looked {}).
 Olo 已是最新版本（检查于 {}）。
@@ -15751,9 +15760,6 @@ Run Again
 Run again
 再次运行
 
-Run module
-运行模块
-
 Run on it with “olo-screen run”
 使用“olo-screen run”在此运行
 
@@ -17470,6 +17476,9 @@ Start Terminal Here
 Start Test
 开始测试
 
+Start after
+启动前的等待时间
+
 Start and Stop
 启动和停止
 
@@ -18609,6 +18618,9 @@ The device didn't connect.
 
 The disk is full.
 磁盘已满。
+
+The displays turn off after {}, before the screen saver can lock the screen.
+显示器会在 {} 后关闭，早于屏幕保护程序锁定屏幕。
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 退出救援模式后，显示器将重新使用 Olo 的原有设置。
@@ -27702,9 +27714,6 @@ Screen Saver…
 
 Power…
 电源…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-闲置 {} 后启动屏幕保护程序。它只能在运行期间锁定屏幕。两个计时器同时开始计时。
 
 Turn on the screen saver to use its password lock.
 请启用屏幕保护程序以使用密码锁定。
@@ -37458,6 +37467,9 @@ The host’s list of the items to download is damaged, so nothing was downloaded
 
 The record of where “{}” came from is damaged.
 “{}”原位置的记录已损坏。
+
+The screen saver starts after {} without use.
+闲置 {} 后启动屏幕保护程序。
 
 There’s already an item named “{}” in this folder.
 此文件夹中已有名为“{}”的项目。

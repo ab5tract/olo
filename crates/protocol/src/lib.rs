@@ -3863,9 +3863,15 @@ pub struct ScreenSaverSettings {
     pub module: String,
     /// Minutes of idleness before it starts.
     pub run_minutes: u32,
-    /// Lock the screen once idle this long (while the saver runs).
+    /// Lock the screen once the saver has run for `lock_delay`.
     pub lock: bool,
+    /// For an older Olo, which counts this from the last input, as it does
+    /// `run_minutes`: the saver's start and `lock_delay`, in whole minutes.
     pub lock_minutes: u32,
+    /// Seconds from the saver's start to the password lock. Only settings
+    /// from before it, or an older client, omit it: read `lock_delay`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_delay_seconds: Option<u32>,
     /// Pointer in this corner: start now.
     pub fade_now: Option<Corner>,
     /// Pointer in this corner: never start.
@@ -3884,11 +3890,42 @@ impl ScreenSaverSettings {
         options.insert("clock".into(), self.show_time.to_string());
         options
     }
+
+    /// Seconds from the saver's start to the password lock. In settings
+    /// from before it was kept, it is what `lock_minutes` left after
+    /// `run_minutes`.
+    pub fn lock_delay(&self) -> u32 {
+        self.lock_delay_seconds.unwrap_or_else(|| self.lock_minutes.saturating_sub(self.run_minutes).saturating_mul(60))
+    }
+
+    /// Lock this many seconds after the saver starts. An older Olo locks
+    /// at the next whole minute.
+    pub fn set_lock_delay(&mut self, seconds: u32) {
+        self.lock_delay_seconds = Some(seconds);
+        self.lock_minutes = self.run_minutes.saturating_add(seconds.div_ceil(60));
+    }
+
+    /// Start after this many minutes. The lock keeps its delay from then.
+    pub fn set_run_minutes(&mut self, minutes: u32) {
+        let delay = self.lock_delay();
+        self.run_minutes = minutes;
+        self.set_lock_delay(delay);
+    }
+
+    /// Settings from a client that may be older than `lock_delay_seconds`:
+    /// the delay in `current` stays unless the client changed a time.
+    pub fn keep_lock_delay(&mut self, current: &Self) {
+        let times = |s: &Self| (s.run_minutes, s.lock_minutes);
+        if self.lock_delay_seconds.is_none() && times(self) == times(current) {
+            self.lock_delay_seconds = current.lock_delay_seconds;
+        }
+        self.set_lock_delay(self.lock_delay());
+    }
 }
 
 impl Default for ScreenSaverSettings {
     fn default() -> Self {
-        ScreenSaverSettings { enabled: true, module: "Night Shift".into(), run_minutes: 5, lock: false, lock_minutes: 5, fade_now: None, never_fade: None, show_time: false, options: Default::default() }
+        ScreenSaverSettings { enabled: true, module: "Night Shift".into(), run_minutes: 5, lock: false, lock_minutes: 5, lock_delay_seconds: Some(0), fade_now: None, never_fade: None, show_time: false, options: Default::default() }
     }
 }
 
@@ -6012,6 +6049,44 @@ mod tests {
         let mut ten: Settings = serde_json::from_str(r#"{"unread_dot_fade_seconds":10}"#).unwrap();
         ten.migrate();
         assert_eq!(ten.unread_dot_fade_seconds, 10);
+    }
+
+    /// Before `lock_delay_seconds`, both of the saver's times counted from
+    /// the last input. The lock comes when it did.
+    #[test]
+    fn the_lock_delay_comes_from_the_two_times_saved_before_it() {
+        let read = |run: u32, lock: u32| serde_json::from_value::<ScreenSaverSettings>(serde_json::json!({ "run_minutes": run, "lock_minutes": lock })).unwrap();
+        for (run, lock, delay) in [(5, 5, 0), (4, 5, 60), (5, 30, 25 * 60), (10, 1, 0)] {
+            let mut saver = read(run, lock);
+            assert_eq!(saver.lock_delay(), delay, "start {run}, lock {lock}");
+            // Another start keeps the delay, and says it to an older Olo.
+            saver.set_run_minutes(20);
+            assert_eq!((saver.lock_delay(), saver.lock_minutes), (delay, 20 + delay / 60));
+        }
+        let mut saver = read(4, 5);
+        saver.set_lock_delay(5);
+        assert_eq!(saver.lock_minutes, 5, "an older Olo locks at the next whole minute");
+        let saved: ScreenSaverSettings = serde_json::from_str(&serde_json::to_string(&saver).unwrap()).unwrap();
+        assert_eq!(saved.lock_delay(), 5);
+    }
+
+    /// An older client sends back settings without the delay: it stays,
+    /// unless the client moved one of the two times it knows.
+    #[test]
+    fn an_older_client_keeps_the_lock_delay_unless_it_changes_a_time() {
+        let mut current = ScreenSaverSettings::default();
+        current.set_lock_delay(5);
+        let sent = |change: &dyn Fn(&mut ScreenSaverSettings)| {
+            let mut sent = ScreenSaverSettings { lock_delay_seconds: None, ..current.clone() };
+            change(&mut sent);
+            sent.keep_lock_delay(&current);
+            (sent.lock_delay(), sent.lock_minutes)
+        };
+        assert_eq!(sent(&|s| s.module = "Lens".into()), (5, 6));
+        assert_eq!(sent(&|s| s.lock_minutes = 15), (10 * 60, 15));
+        assert_eq!(sent(&|s| s.run_minutes = 10), (0, 10));
+        // A client that knows the delay is taken at its word.
+        assert_eq!(sent(&|s| s.lock_delay_seconds = Some(30)), (30, 6));
     }
 
     #[test]

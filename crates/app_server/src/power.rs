@@ -538,6 +538,11 @@ impl Power {
         self.display_asleep
     }
 
+    /// Something holds the saver, its password lock and sleep off.
+    pub fn kept_awake(&self) -> bool {
+        self.caffeinated || !self.inhibitors.is_empty() || !self.keep_awake.is_empty() || unattended()
+    }
+
     /// Tests: as if nothing had been touched for `idle`.
     #[cfg(test)]
     pub(crate) fn test_idle_for(&mut self, idle: Duration) {
@@ -1231,7 +1236,8 @@ impl<B: Backend> AnvilState<B> {
         self.power_displays_tick();
         self.saver_tick();
         let saver = self.settings.screen_saver.clone();
-        if saver.never_fade.is_some() && self.pointer_corner() == saver.never_fade {
+        let dont_fade = saver.never_fade.is_some() && self.pointer_corner() == saver.never_fade;
+        if dont_fade {
             self.power.last_activity = Instant::now();
         }
         let before = self.power.inhibitors.len() + self.power.keep_awake.len();
@@ -1247,7 +1253,7 @@ impl<B: Backend> AnvilState<B> {
         let settings = self.settings.power.clone();
         let dims_at_rest = self.dims_at_rest();
         let p = &mut self.power;
-        let awake = p.caffeinated || !p.inhibitors.is_empty() || !p.keep_awake.is_empty() || unattended();
+        let awake = p.kept_awake();
         if awake {
             p.last_activity = Instant::now();
         }
@@ -1316,9 +1322,9 @@ impl<B: Backend> AnvilState<B> {
         if display_asleep {
             self.stop_screen_saver();
         } else if saver.enabled && saver.run_minutes > 0 && idle >= minutes(saver.run_minutes) {
-            self.start_screen_saver(false);
+            self.start_screen_saver(crate::saver::Start::Idle);
         }
-        if self.saver.running() && saver.lock && idle >= minutes(saver.lock_minutes.max(saver.run_minutes)) {
+        if self.saver.lock_due(Duration::from_secs(saver.lock_delay().into()), awake || dont_fade) && saver.lock {
             lock = true;
         }
         if lock && self.settings.security.automatic_locking() && !self.lock.locked() {
@@ -2287,7 +2293,10 @@ mod tests {
                 saver.enabled = !blank;
                 saver.run_minutes = 1;
                 saver.lock = true;
-                saver.lock_minutes = 2;
+                saver.set_lock_delay(60);
+                if !blank {
+                    state.saver.started_earlier(Duration::from_secs(120));
+                }
                 state.power.last_activity = Instant::now() - Duration::from_secs(180);
                 state.power_tick();
                 assert_eq!(state.lock.locked(), !never);
@@ -2339,7 +2348,7 @@ mod tests {
             saver.enabled = true;
             saver.run_minutes = 2;
             saver.lock = true;
-            saver.lock_minutes = 1;
+            saver.set_lock_delay(0);
             state.power.last_activity = Instant::now() - Duration::from_secs(120);
             state.power_tick();
             assert!(state.lock.locked());
@@ -2415,6 +2424,113 @@ mod tests {
         });
     }
 
+    /// The password lock comes its delay after the saver starts, however
+    /// late the tick that started it was. Input before then ends the saver
+    /// and the lock doesn't come. A saver that ends by itself and is started
+    /// again doesn't put the lock off.
+    #[cfg(feature = "udev")]
+    #[test]
+    fn the_password_lock_counts_from_the_savers_start() {
+        use crate::test_panels::{Rig, isolated};
+        isolated("power::tests::the_password_lock_counts_from_the_savers_start", || {
+            let mut rig = Rig::start();
+            let _locker = rig.locker();
+            let state = &mut rig.state;
+            state.saver.use_test_launches();
+            state.settings.security.never_lock_by_itself = Some(false);
+            state.settings.power.display_off_minutes = 0;
+            state.settings.power.battery_display_off_minutes = None;
+            let saver = &mut state.settings.screen_saver;
+            (saver.enabled, saver.run_minutes, saver.lock) = (true, 1, true);
+            saver.set_lock_delay(5);
+            // Nobody there for a minute and nearly a whole tick more.
+            let idle = |state: &mut AnvilState<_>| state.power.last_activity = Instant::now() - Duration::from_secs(64);
+            idle(state);
+            state.power_tick();
+            state.power.last_activity -= Duration::from_secs(4);
+            state.power_tick();
+            assert!(state.saver.running() && !state.lock.locked(), "the lock came before the saver had run for its delay");
+            // Someone still there, as the lock was about to come.
+            state.saver.started_earlier(Duration::from_secs(5));
+            state.power_activity();
+            assert!(!state.saver.running());
+            idle(state);
+            state.power_tick();
+            assert!(state.saver.running() && !state.lock.locked(), "the delay counted from the saver before");
+            // The module ends by itself, and the next tick starts another.
+            state.saver.started_earlier(Duration::from_secs(4));
+            state.saver.end_test_saver();
+            state.power_tick();
+            assert_eq!(state.saver.test_launches().len(), 3);
+            assert!(state.saver.running() && !state.lock.locked());
+            state.saver.started_earlier(Duration::from_secs(1));
+            state.power_tick();
+            assert!(state.lock.locked(), "a saver started again put the lock off");
+        });
+    }
+
+    /// The delay's own timer locks the screen: ticks come as far apart as
+    /// the shortest delay.
+    #[cfg(feature = "udev")]
+    #[test]
+    fn the_password_lock_waits_for_no_tick() {
+        use crate::{
+            saver::Start,
+            test_panels::{Rig, isolated},
+        };
+        isolated("power::tests::the_password_lock_waits_for_no_tick", || {
+            let mut rig = Rig::start();
+            let _locker = rig.locker();
+            rig.state.saver.use_test_launches();
+            rig.state.settings.security.never_lock_by_itself = Some(false);
+            let saver = &mut rig.state.settings.screen_saver;
+            (saver.lock, saver.run_minutes) = (true, 1);
+            saver.set_lock_delay(0);
+            rig.state.start_screen_saver(Start::Corner);
+            assert!(!rig.state.lock.locked());
+            rig.step();
+            assert!(rig.state.lock.locked() && rig.state.saver.running());
+        });
+    }
+
+    /// What started the saver says when its password lock may come: the
+    /// "Fade now" corner's counts at once, and Preferences' Test waits for
+    /// the time the saver would have started by itself. While something
+    /// keeps the computer awake, none comes.
+    #[cfg(feature = "udev")]
+    #[test]
+    fn the_password_lock_goes_by_what_started_the_saver() {
+        use crate::{
+            saver::Start,
+            test_panels::{Rig, isolated},
+        };
+        isolated("power::tests::the_password_lock_goes_by_what_started_the_saver", || {
+            for (start, awake, ran, locked) in [
+                (Start::Corner, false, 5, true),
+                (Start::Corner, true, 600, false),
+                (Start::Idle, false, 5, true),
+                (Start::Idle, true, 600, false),
+                (Start::Test, false, 5, false),
+                (Start::Test, false, 65, true),
+                (Start::Test, true, 600, false),
+            ] {
+                let mut rig = Rig::start();
+                let _locker = rig.locker();
+                let state = &mut rig.state;
+                state.saver.use_test_launches();
+                state.settings.security.never_lock_by_itself = Some(false);
+                let saver = &mut state.settings.screen_saver;
+                (saver.enabled, saver.run_minutes, saver.lock) = (true, 1, true);
+                saver.set_lock_delay(5);
+                state.power.caffeinated = awake;
+                state.start_screen_saver(start);
+                state.saver.started_earlier(Duration::from_secs(ran));
+                state.power_tick();
+                assert_eq!(state.lock.locked(), locked, "{start:?}, kept awake: {awake}, after {ran} s");
+            }
+        });
+    }
+
     /// Lens and Flip draw a picture of the desktop taken as they start.
     /// Kept over the lock screen, that picture would show the unlocked
     /// desktop until the displays turn off. The saver is started again
@@ -2446,7 +2562,7 @@ mod tests {
             saver.module = "Lens".into();
             saver.run_minutes = 2;
             saver.lock = true;
-            saver.lock_minutes = 1;
+            saver.set_lock_delay(0);
             // The password lock as the saver starts.
             state.power.last_activity = Instant::now() - Duration::from_secs(120);
             state.power_tick();
@@ -2455,9 +2571,17 @@ mod tests {
             assert_eq!(shots(state), 0);
             SessionLockHandler::unlock(state);
             state.stop_screen_saver();
+            // No lock follows while the computer is kept awake: it starts
+            // with the picture.
+            state.power.caffeinated = true;
+            state.start_screen_saver(crate::saver::Start::Corner);
+            assert!(picture(state).is_some());
+            state.power.caffeinated = false;
+            state.stop_screen_saver();
+            assert_eq!(shots(state), 0);
             // The lock three minutes after the saver: it starts with the
             // picture, and Ctrl+⌘Q locks before a frame has taken it.
-            state.settings.screen_saver.lock_minutes = 5;
+            state.settings.screen_saver.set_lock_delay(180);
             state.power.last_activity = Instant::now() - Duration::from_secs(120);
             state.power_tick();
             assert!(!state.lock.locked() && state.saver.running());
@@ -2469,7 +2593,7 @@ mod tests {
             state.lock_screen();
             assert!(state.lock.locked() && state.saver.running());
             assert_ne!(state.lock.over, shown, "the saver with the picture still drew over the lock screen");
-            assert_eq!(state.saver.test_launches().len(), 3);
+            assert_eq!(state.saver.test_launches().len(), 4);
             assert_eq!(picture(state), None);
             assert_eq!(shots(state), 0);
             assert!(!taken.exists());

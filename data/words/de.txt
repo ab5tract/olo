@@ -7989,6 +7989,9 @@ Ignoriert ({})
 Image
 Bild
 
+Immediately
+Sofort
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 „Sofort“ braucht ein kleines Hilfsprogramm, das nur der Administrator installieren kann. Bis es installiert ist, startet „Sofort“ neu oder fährt herunter wie „Neu starten“ und „Ausschalten“.
 
@@ -10378,11 +10381,11 @@ Bildschirm sperren
 Lock Terminal
 Terminal sperren
 
-Lock after
-Sperren nach
-
 Lock after idle for:
 Sperren nach Leerlauf von:
+
+Lock after the screen saver starts
+Sperren nach Start des Bildschirmschoners
 
 Lock the Screen
 Bildschirm sperren
@@ -10419,6 +10422,9 @@ Gesperrt: Schreiben Sie in die Nachrichtenleiste darunter, oder wählen Sie „T
 
 Locks
 Sperren
+
+Locks after {} without use.
+Sperrt nach {} Inaktivität.
 
 Log Out
 Abmelden
@@ -13062,6 +13068,9 @@ Olo wird im Home-Verzeichnis des Kontos auf dem Host abgelegt und nirgendwo sons
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo wird im Home-Verzeichnis des Kontos auf dem Host abgelegt und nirgendwo sonst.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo ist so eingestellt, dass es nie automatisch sperrt. Das können Sie unter „Bildschirmsperre“ ändern.
 
 Olo is up to date (looked {}).
 Olo ist aktuell (geprüft {}).
@@ -15824,9 +15833,6 @@ Erneut ausführen
 Run again
 Erneut ausgeführt
 
-Run module
-Modul ausführen
-
 Run on it with “olo-screen run”
 Mit „olo-screen run“ darauf ausführen
 
@@ -17548,6 +17554,9 @@ Terminal hier starten
 Start Test
 Test starten
 
+Start after
+Starten nach
+
 Start and Stop
 Start und Stopp
 
@@ -18695,6 +18704,9 @@ Das Gerät hat sich nicht verbunden.
 
 The disk is full.
 Das Laufwerk ist voll.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+Die Bildschirme schalten sich nach {} aus, bevor der Bildschirmschoner den Bildschirm sperren kann.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 Die Bildschirmeinstellungen sind wieder Olos eigene, ab dem Verlassen von Rescue.
@@ -27982,9 +27994,6 @@ Bildschirmschoner …
 
 Power…
 Energie …
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-Der Bildschirmschoner startet nach {} Inaktivität. Er kann den Bildschirm erst dann sperren. Beide Zeiten zählen ab der letzten Eingabe.
 
 Turn on the screen saver to use its password lock.
 Aktivieren Sie den Bildschirmschoner, um seine Passwortsperre zu verwenden.
@@ -37819,6 +37828,9 @@ Die Liste des Hosts mit den Objekten zum Herunterladen ist beschädigt, deshalb 
 
 The record of where “{}” came from is damaged.
 Der Eintrag dazu, woher „{}“ kam, ist beschädigt.
+
+The screen saver starts after {} without use.
+Der Bildschirmschoner startet nach {} Inaktivität.
 
 There’s already an item named “{}” in this folder.
 In diesem Ordner gibt es bereits ein Objekt namens „{}“.

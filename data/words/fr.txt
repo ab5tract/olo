@@ -7989,6 +7989,9 @@ Ignorés ({})
 Image
 Image
 
+Immediately
+Immédiatement
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 Immédiatement nécessite un petit assistant que seul l’administrateur peut installer. Tant qu’il n’est pas installé, Immédiatement redémarre ou éteint comme Redémarrer et Éteindre.
 
@@ -10378,11 +10381,11 @@ Verrouiller l’écran
 Lock Terminal
 Verrouiller le terminal
 
-Lock after
-Verrouiller après
-
 Lock after idle for:
 Verrouiller après inactivité de :
+
+Lock after the screen saver starts
+Verrouiller après le démarrage de l’économiseur
 
 Lock the Screen
 Verrouiller l’écran
@@ -10419,6 +10422,9 @@ Verrouillé : écrivez dans la barre de message ci-dessous, ou choisissez « 
 
 Locks
 Verrous
+
+Locks after {} without use.
+Verrouillage après {} d’inactivité.
 
 Log Out
 Se déconnecter
@@ -13062,6 +13068,9 @@ Olo est placé dans le dossier personnel du compte sur l’hôte, et nulle part 
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo est placé dans le dossier personnel du compte sur l’hôte, et nulle part ailleurs.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo est réglé pour ne jamais verrouiller automatiquement. Vous pouvez changer cela dans « Verrouillage de l’écran ».
 
 Olo is up to date (looked {}).
 Olo est à jour (vérifié {}).
@@ -15824,9 +15833,6 @@ Relancer
 Run again
 Relancée
 
-Run module
-Lancer le module
-
 Run on it with “olo-screen run”
 Lancez-y avec « olo-screen run »
 
@@ -17548,6 +17554,9 @@ Ouvrir un terminal ici
 Start Test
 Lancer le test
 
+Start after
+Démarrer après
+
 Start and Stop
 Démarrage et arrêt
 
@@ -18695,6 +18704,9 @@ L’appareil ne s’est pas connecté.
 
 The disk is full.
 Le disque est plein.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+Les écrans s’éteignent après {}, avant que l’économiseur puisse verrouiller l’écran.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 Les réglages des écrans redeviennent ceux d’Olo, dès que vous quittez Rescue.
@@ -27986,9 +27998,6 @@ Screen Saver…
 
 Power…
 Énergie…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-L’économiseur démarre après {} d’inactivité. Il ne peut verrouiller l’écran que lorsqu’il fonctionne. Les deux délais commencent en même temps.
 
 Turn on the screen saver to use its password lock.
 Activez l’économiseur d’écran pour utiliser son verrouillage par mot de passe.
@@ -37823,6 +37832,9 @@ La liste des éléments à télécharger envoyée par l’hôte est endommagée,
 
 The record of where “{}” came from is damaged.
 L’enregistrement de l’emplacement d’origine de « {} » est endommagé.
+
+The screen saver starts after {} without use.
+L’économiseur démarre après {} d’inactivité.
 
 There’s already an item named “{}” in this folder.
 Ce dossier contient déjà un élément nommé « {} ».

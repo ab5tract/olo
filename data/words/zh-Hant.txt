@@ -7942,6 +7942,9 @@ Ignored ({})
 Image
 影像
 
+Immediately
+立即
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 「立即」操作需要一個只能由管理員安裝的輔助程式。在安裝前，立即重新啟動和關機仍按普通重新啟動和關機的方式執行。
 
@@ -10309,11 +10312,11 @@ Lock Screen
 Lock Terminal
 鎖定終端機
 
-Lock after
-延遲鎖定
-
 Lock after idle for:
 閒置多久後鎖定：
+
+Lock after the screen saver starts
+螢幕保護程式啟動後延遲鎖定
 
 Lock the Screen
 鎖定螢幕
@@ -10350,6 +10353,9 @@ Locked: write in the message bar below, or Unlock Terminal
 
 Locks
 鎖
+
+Locks after {} without use.
+閒置 {} 後鎖定。
 
 Log Out
 登出
@@ -12993,6 +12999,9 @@ Olo 只放在主機上該帳號的家目錄下，別處都不放。需下載約 
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo 只放在主機上該帳號的家目錄下，別處都不放。
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo 已設為永不自動鎖定。可在「螢幕鎖定」中變更。
 
 Olo is up to date (looked {}).
 Olo 已是最新版本（上次檢查：{}）。
@@ -15751,9 +15760,6 @@ Run Again
 Run again
 再次執行
 
-Run module
-執行模組
-
 Run on it with “olo-screen run”
 使用「olo-screen run」在此執行
 
@@ -17470,6 +17476,9 @@ Start Terminal Here
 Start Test
 開始測試
 
+Start after
+啟動前的等待時間
+
 Start and Stop
 啟動和停止
 
@@ -18609,6 +18618,9 @@ The device didn't connect.
 
 The disk is full.
 磁碟已滿。
+
+The displays turn off after {}, before the screen saver can lock the screen.
+顯示器會在 {} 後關閉，早於螢幕保護程式鎖定螢幕。
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 離開救援模式後，顯示器將重新使用 Olo 的原有設定。
@@ -27702,9 +27714,6 @@ Screen Saver…
 
 Power…
 電源…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-閒置 {} 後啟動螢幕保護程式。它只能在執行期間鎖定螢幕。兩個計時器同時開始計時。
 
 Turn on the screen saver to use its password lock.
 請啟用螢幕保護程式以使用密碼鎖定。
@@ -37458,6 +37467,9 @@ The host’s list of the items to download is damaged, so nothing was downloaded
 
 The record of where “{}” came from is damaged.
 「{}」原位置的記錄已損壞。
+
+The screen saver starts after {} without use.
+閒置 {} 後啟動螢幕保護程式。
 
 There’s already an item named “{}” in this folder.
 此資料夾中已有名為「{}」的項目。

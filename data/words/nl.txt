@@ -7989,6 +7989,9 @@ Genegeerd ({})
 Image
 Afbeelding
 
+Immediately
+Onmiddellijk
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 Voor Onmiddellijk is een hulpprogramma nodig dat alleen de beheerder kan installeren. Tot dan volgen onmiddellijk herstarten en uitschakelen de normale procedure.
 
@@ -10378,11 +10381,11 @@ Vergrendelscherm
 Lock Terminal
 Terminal vergrendelen
 
-Lock after
-Vergrendelen na
-
 Lock after idle for:
 Vergrendelen na inactiviteit van:
+
+Lock after the screen saver starts
+Vergrendelen na start van de schermbeveiliging
 
 Lock the Screen
 Scherm vergrendelen
@@ -10419,6 +10422,9 @@ Vergrendeld: schrijf in de berichtenbalk hieronder, of kies ‘Terminal ontgrend
 
 Locks
 Vergrendelingen
+
+Locks after {} without use.
+Vergrendelt na {} inactiviteit.
 
 Log Out
 Afmelden
@@ -13062,6 +13068,9 @@ Olo komt in de thuismap van het account op de host, en nergens anders. Er wordt 
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo komt in de thuismap van het account op de host, en nergens anders.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo is ingesteld om nooit vanzelf te vergrendelen. U kunt dat wijzigen in ‘Schermvergrendeling’.
 
 Olo is up to date (looked {}).
 Olo is up-to-date (gecontroleerd: {}).
@@ -15824,9 +15833,6 @@ Opnieuw uitvoeren
 Run again
 Opnieuw uitgevoerd
 
-Run module
-Module uitvoeren
-
 Run on it with “olo-screen run”
 Programma starten met ‘olo-screen run’
 
@@ -17548,6 +17554,9 @@ Terminal hier starten
 Start Test
 Test starten
 
+Start after
+Starten na
+
 Start and Stop
 Starten en stoppen
 
@@ -18695,6 +18704,9 @@ Het apparaat heeft geen verbinding gemaakt.
 
 The disk is full.
 De schijf is vol.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+De schermen gaan na {} uit, voordat de schermbeveiliging het scherm kan vergrendelen.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 Bij het verlaten van de herstelmodus krijgen de schermen weer de standaardinstellingen van Olo.
@@ -27982,9 +27994,6 @@ Schermbeveiliging…
 
 Power…
 Energie…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-De schermbeveiliging start na {} inactiviteit. Alleen dan kan deze het scherm vergrendelen. Beide timers starten tegelijk.
 
 Turn on the screen saver to use its password lock.
 Schakel de schermbeveiliging in voor vergrendeling met een wachtwoord.
@@ -37819,6 +37828,9 @@ De lijst van de host met de te downloaden onderdelen is beschadigd, dus er is ni
 
 The record of where “{}” came from is damaged.
 De registratie van waar ‘{}’ vandaan kwam is beschadigd.
+
+The screen saver starts after {} without use.
+De schermbeveiliging start na {} inactiviteit.
 
 There’s already an item named “{}” in this folder.
 Er is al een onderdeel met de naam ‘{}’ in deze map.

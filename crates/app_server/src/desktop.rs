@@ -1561,6 +1561,9 @@ fn normalize_loaded_settings(settings: &mut Settings) {
     settings.headphones_pause.get_or_insert(true);
     settings.hot_corners.get_or_insert_with(Default::default);
     settings.reconcile_saver_corners();
+    // A file from before the lock's delay was kept: said, so that
+    // Preferences' Revert resets to it.
+    settings.screen_saver.set_lock_delay(settings.screen_saver.lock_delay());
     adopt_old_app_ids(settings);
     settings.tiling.upgrade();
     settings.migrate();
@@ -1838,6 +1841,8 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
         settings.hot_corners = current.hot_corners.clone();
     }
     settings.reconcile_saver_corners();
+    // The lock's delay after the saver starts, from a client built before it.
+    settings.screen_saver.keep_lock_delay(&current.screen_saver);
     if settings.browser.omitted.0 {
         settings.browser = current.browser;
         settings.browser.omitted.0 = false;

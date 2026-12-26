@@ -1739,7 +1739,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             Request::ScreenFillEnd { guard } => self.screen_fill_end(&guard),
             Request::PressKeys { keys } => return self.press_keys(keys, conn),
             Request::StartScreenSaver => {
-                self.start_screen_saver(true);
+                self.start_screen_saver(crate::saver::Start::Test);
                 Reply::Ok
             }
             Request::Screenshot { path, output, window, border, pointer, format, as_shown } => {

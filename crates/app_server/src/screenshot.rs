@@ -600,7 +600,7 @@ mod tests {
             state.rebind_keys();
             state.press_physical(&[29, 56, 21]); // Ctrl+Alt+Y
             assert!(state.keymap.chord_waiting().is_some());
-            state.start_screen_saver(true);
+            state.start_screen_saver(crate::saver::Start::Test);
             let shot = state.ipc.shots_for(&rig.panels[0]).pop().expect("Flip requested a desktop picture");
             let token = shot.withdrawn.unwrap();
             let path = shot.path;

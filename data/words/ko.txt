@@ -7942,6 +7942,9 @@ Ignored ({})
 Image
 이미지
 
+Immediately
+즉시
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 ‘즉시’ 기능에는 관리자만 설치할 수 있는 작은 보조 프로그램이 필요합니다. 설치하기 전에는 일반 재시작 및 종료와 같은 방식으로 동작합니다.
 
@@ -10309,11 +10312,11 @@ Lock Screen
 Lock Terminal
 터미널 잠그기
 
-Lock after
-잠금 대기 시간
-
 Lock after idle for:
 유휴 시 잠금까지:
+
+Lock after the screen saver starts
+화면 보호기 시작 후 잠금까지
 
 Lock the Screen
 화면 잠금
@@ -10350,6 +10353,9 @@ Locked: write in the message bar below, or Unlock Terminal
 
 Locks
 잠금
+
+Locks after {} without use.
+{} 동안 사용하지 않으면 잠깁니다.
 
 Log Out
 로그아웃
@@ -12993,6 +12999,9 @@ Olo는 호스트에서 그 계정의 홈에만 놓입니다. 약 600MB를 받아
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo는 호스트에서 그 계정의 홈에만 놓입니다.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo가 자동으로 잠그지 않도록 설정되어 있습니다. ‘화면 잠금’에서 바꿀 수 있습니다.
 
 Olo is up to date (looked {}).
 Olo가 최신 상태입니다({} 확인).
@@ -15751,9 +15760,6 @@ Run Again
 Run again
 다시 실행됨
 
-Run module
-모듈 실행
-
 Run on it with “olo-screen run”
 “olo-screen run”으로 여기서 실행
 
@@ -17470,6 +17476,9 @@ Start Terminal Here
 Start Test
 테스트 시작
 
+Start after
+시작까지
+
 Start and Stop
 시작과 중지
 
@@ -18609,6 +18618,9 @@ The device didn't connect.
 
 The disk is full.
 디스크가 가득 찼습니다.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+화면 보호기가 화면을 잠그기 전에 {} 후 디스플레이가 꺼집니다.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 복구 모드에서 나가면 Olo의 기존 디스플레이 설정으로 돌아갑니다.
@@ -27702,9 +27714,6 @@ Screen Saver…
 
 Power…
 전원…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-{} 동안 사용하지 않으면 화면 보호기가 시작됩니다. 화면 보호기가 실행 중일 때만 화면을 잠글 수 있습니다. 두 타이머는 동시에 시작됩니다.
 
 Turn on the screen saver to use its password lock.
 비밀번호 잠금을 사용하려면 화면 보호기를 켜세요.
@@ -37458,6 +37467,9 @@ The host’s list of the items to download is damaged, so nothing was downloaded
 
 The record of where “{}” came from is damaged.
 ‘{}’의 원래 위치 기록이 손상되었습니다.
+
+The screen saver starts after {} without use.
+{} 동안 사용하지 않으면 화면 보호기가 시작됩니다.
 
 There’s already an item named “{}” in this folder.
 이 폴더에 이름이 ‘{}’인 항목이 이미 있습니다.

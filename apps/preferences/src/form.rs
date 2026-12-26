@@ -487,9 +487,8 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
         self.slider_with_probe(id, value, range, with, move |s| probe(s, value), move |s, v| set(s, v));
     }
 
-    /// The saved value may differ from the slider's position (a stepped
-    /// slider shows a lock time below the saver's start as the start).
-    /// Reset probes the saved value.
+    /// The saved value isn't the slider's position where the slider goes by
+    /// steps of its own. Reset probes the saved value.
     pub fn slider_with_probe(
         &mut self,
         id: &str,

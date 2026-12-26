@@ -2645,6 +2645,7 @@ Ignore the touchpad while the pointing stick is used
 Ignore the touchpad while typing
 Ignored ({})
 Image
+Immediately
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 Import
 Import Key File
@@ -3434,8 +3435,8 @@ Lock & presence
 Lock After
 Lock Screen
 Lock Terminal
-Lock after
 Lock after idle for:
+Lock after the screen saver starts
 Lock the Screen
 Lock the screen
 Lock the screen when the display turns off
@@ -3448,6 +3449,7 @@ Locked: Cancel Job stops it
 Locked: Unlock Terminal to type to this job
 Locked: write in the message bar below, or Unlock Terminal
 Locks
+Locks after {} without use.
 Log Out
 Log Out…
 Login
@@ -4329,6 +4331,7 @@ Olo installs its skills for agents at each agent’s start, or now.
 Olo installs whatever that repository publishes.
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo is put under the account’s home on the host, and nowhere else.
+Olo is set to never lock by itself. You can change that in Screen Lock.
 Olo is up to date (looked {}).
 Olo is up to date.
 Olo keeps its skills up to date at each agent’s start. To keep one as your own, delete the “Kept up to date by Olo” line in its SKILL.md.
@@ -5248,7 +5251,6 @@ Ruby
 Ruler
 Run Again
 Run again
-Run module
 Run on it with “olo-screen run”
 Running
 Running Rex’s installer as {}
@@ -5821,6 +5823,7 @@ Start Project (Up)
 Start Screen
 Start Terminal Here
 Start Test
+Start after
 Start and Stop
 Start or end of the document
 Start or end of the line
@@ -6201,6 +6204,7 @@ The device couldn't be disconnected.
 The device couldn't be removed.
 The device didn't connect.
 The disk is full.
+The displays turn off after {}, before the screen saver can lock the screen.
 The displays' settings are Olo's own again, from when you leave Rescue.
 The export failed: {}
 The fans' profile isn't in force yet: {}
@@ -9233,7 +9237,6 @@ Codes & Secrets
 Screen Lock…
 Screen Saver…
 Power…
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
 Turn on the screen saver to use its password lock.
 Display timeout on battery: {}. Plugged in: {}.
 Display timeout: {}.
@@ -12486,6 +12489,7 @@ The host couldn’t finish the download. {}.
 The host couldn’t read what was asked of it. Start the download again.
 The host’s list of the items to download is damaged, so nothing was downloaded.
 The record of where “{}” came from is damaged.
+The screen saver starts after {} without use.
 There’s already an item named “{}” in this folder.
 There’s already an item named “{}” where it came from, so it was left in the Trash.
 There’s no Trash on this host yet.
