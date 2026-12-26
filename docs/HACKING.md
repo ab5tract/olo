@@ -1680,6 +1680,12 @@ examples in `data/otalk/apps` have an app manifest, rules in `spec.md`,
 source, checks and catalogs. The Rust bridge is in `crates/otalk-kit`.
 The binary is named `otalk` so the normal Olo installer leaves it out.
 
+The desktop session and Armada both install the [otalk skill](../.claude/skills/otalk/SKILL.md).
+It covers creating an app, changing a running one and replying to an
+in-app request. A separately running agent uses the pilot's `client`
+command on the computer with the named profile. The [Rex mockup](otalk-rex.html)
+simulates the proposed agent picker and new tabs. It runs offline.
+
 The command-line editor watcher uses `olo_watch::follow_saves` on
 the layer directory. It subscribes before reading. It reads again
 immediately if an editor renames a complete file into place. An
@@ -54170,10 +54176,12 @@ Ben: "shouldn't agent armada come with claude/codex/agy skills explaining
 how to use it?" Every agent a host starts has them, as the daemon
 carries them (`crates/armada-core/src/skills.rs`):
 
-- **What.** `olo-agent-armada` (`.claude/skills/olo-agent-armada/
-  SKILL.md`, carried by `include_str!`) and, where Agent Screens are set
-  up on the host, `olo-screens` (`apps/screen/SKILL.md`), which the first
-  sends agents to. Each has Olo's marker line after its front matter.
+- **What.** Armada bundles `olo-agent-armada` and `otalk` from
+  `.claude/skills`. Hosts with Agent Screens also install `olo-screens`
+  from `apps/screen/SKILL.md`. Each file carries Olo's marker after its
+  front matter. Use `oa skill show otalk` to read the bundled instructions
+  without installing them. A project that imported its own `otalk` skill
+  before this change can still update or remove its copy.
 - **Where.** Claude Code: `$CLAUDE_CONFIG_DIR/skills`, else
   `~/.claude/skills`. Codex, Antigravity and Pi: `~/.agents/skills`, one
   folder the three share, so they stand and change together. The home is
@@ -54192,13 +54200,13 @@ carries them (`crates/armada-core/src/skills.rs`):
   home's, so it gets both. The account's own Codex gets the shared
   folder alone (`codex debug prompt-input "hi"` lists it), never two
   copies.
-- **When.** At each agent's start (a harness's, not a command's), before
-  its program runs, where they are missing or older: two small reads
-  where they are current. A failure is said in the tree's events
-  (`DaemonNotice`) and the log, and the start goes on. And at a person's
-  Install Skills (`Request::ProviderSkillsInstall`: a person's alone,
-  audited, the providers told again). `oa skill install [CLI…]` writes
-  them as whoever runs it, with no daemon: an agent may, for itself.
+- **When.** Before a harness starts, Armada checks its skill files and
+  installs any missing or older copies. If installation fails, the
+  daemon logs the failure, sends a `DaemonNotice` and starts the harness.
+  Only a person can use Install Skills in Providers. Armada audits that
+  request (`Request::ProviderSkillsInstall`) and refreshes the tab.
+  An agent can use `oa skill install [CLI…]` to install the skills in its
+  own account without contacting the daemon.
 - **Only the account's own daemon** writes them
   (`armada_core::account_own_daemon`: its state folder the account's
   default, compared as real paths, of the home and state the engine was
@@ -54211,13 +54219,10 @@ carries them (`crates/armada-core/src/skills.rs`):
   the person's own and is left alone (the tab says "Your own"); a folder
   deleted comes back at the next start. There is no switch: a person who
   wants none of it keeps their own.
-- **Two writers of `olo-screens`.** On an Olo desktop that is also a
-  host, its session writes it too (`crates/session/src/skills.rs`). Each
-  writes only where the text differs from its own: of one release,
-  neither writes; across an upgrade, each writes at most once a start
-  (the session at its own start, the daemon at an agent's), never in a
-  loop. An older session can put an older text back until both are of
-  one release.
+- **Shared skills.** The desktop session also installs `otalk` and
+  `olo-screens` (`crates/session/src/skills.rs`). Each installer skips
+  identical files. During an upgrade the session and daemon can carry
+  different versions until both have restarted on the same release.
 - **Its tables sort by the title clicked** (request 99, 2026-12-10).
   Providers' programs and the pool's accounts, the Vault, Status's list,
   a pin's table and Import into the Vault's list each sort with the
