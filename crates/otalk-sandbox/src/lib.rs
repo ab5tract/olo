@@ -79,7 +79,13 @@ impl Runtime {
     }
 
     pub fn launch(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str) -> Res<Self> {
-        Ok(Self(Engine::Child(Box::new(Process::launch(program, imports, host, clock, seed, zone)?))))
+        Self::launch_with_cancel(program, imports, host, clock, seed, zone, Arc::default())
+    }
+
+    /// Install the window's cancellation flag before the worker requests
+    /// host services for any state initializers.
+    pub fn launch_with_cancel(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
+        Ok(Self(Engine::Child(Box::new(Process::launch(program, imports, host, clock, seed, zone, cancel)?))))
     }
 
     /// Libraries embedded in tests have no worker entry point. The command
@@ -97,7 +103,16 @@ impl Runtime {
     pub fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
         match &mut self.0 {
             Engine::Local(vm) => vm.set_cancel(cancel),
-            Engine::Child(p) => p.cancel = cancel,
+            Engine::Child(p) => {
+                p.broker.host.set_cancel(cancel.clone());
+                p.cancel = cancel;
+            }
+        }
+    }
+    pub fn on_refresh(&mut self, notify: Arc<dyn Fn() + Send + Sync>) {
+        match &mut self.0 {
+            Engine::Local(vm) => vm.on_refresh(notify),
+            Engine::Child(p) => p.broker.host.on_refresh(notify),
         }
     }
     pub fn set_limits(&mut self, limits: Limits) {
@@ -216,10 +231,19 @@ impl Runtime {
     pub fn render(&mut self, w: f64, h: f64) -> Res<View> {
         match &mut self.0 {
             Engine::Local(vm) => vm.render(w, h),
-            Engine::Child(p) => match p.command(Operation::Render(w, h))? {
-                Output::Rendered { view, state } if state.is_object() => p.publish(view, state),
-                _ => Err(error("Expected a window description.")),
-            },
+            Engine::Child(p) => {
+                p.broker.host.rendering(true);
+                let result = p.command(Operation::Render(w, h)).and_then(|frame| match frame {
+                    Output::Rendered { view, state } if state.is_object() => p.publish(view, state),
+                    _ => Err(error("Expected a window description.")),
+                });
+                if result.is_ok() {
+                    p.broker.host.rendering(false);
+                } else {
+                    p.broker.host.render_aborted();
+                }
+                result
+            }
         }
     }
 

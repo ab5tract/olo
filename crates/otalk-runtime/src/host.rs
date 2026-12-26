@@ -1,6 +1,6 @@
 //! The trusted adapter owns the transaction and all external resources.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use otalk_lang::{Span, ast::BinOp};
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,18 @@ pub enum Effect {
 /// Implementations that accept mutations must stage them until commit. Queries in
 /// the same action see those staged writes. Check fixtures use a separate host.
 pub trait Host: Send {
+    /// Host waits share the cancellation flag with the interpreter.
+    fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
+    /// Post a message to the window when an observed result changes.
+    fn on_refresh(&mut self, _notify: Arc<dyn Fn() + Send + Sync>) {}
+    /// A host can retire watches for results the view no longer reads.
+    fn rendering(&mut self, _active: bool) {}
+    /// A failed frame keeps the previous controls. Hosts with provisional
+    /// watches discard those additions and keep the previous subscriptions.
+    fn render_aborted(&mut self) {
+        self.rendering(false);
+    }
+
     /// Personal source ranges in the checked program. Supply these from the
     /// package composer before the runtime evaluates any initializers.
     fn origins(&self) -> Vec<(Span, String)> {

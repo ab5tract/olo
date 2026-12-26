@@ -87,8 +87,17 @@ impl Runtime {
     }
 
     pub fn configured(program: Arc<Program>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str) -> Res<Self> {
+        Self::configured_with_cancel(program, host, clock, seed, zone, Arc::default())
+    }
+
+    pub fn configured_with_cancel(program: Arc<Program>, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
+        if cancel.load(Ordering::Acquire) {
+            return stop("The action was cancelled.");
+        }
+        host.set_cancel(cancel.clone());
         validate(&program, host.as_ref())?;
         let mut runtime = Self::new_without_init(program);
+        runtime.vm.cancel = cancel;
         runtime.vm.host = host;
         runtime.zone = timezone(zone)?;
         runtime.set_seed(seed);
@@ -101,7 +110,11 @@ impl Runtime {
         &self.vm.program
     }
     pub fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.vm.host.set_cancel(cancel.clone());
         self.vm.cancel = cancel
+    }
+    pub fn on_refresh(&mut self, notify: Arc<dyn Fn() + Send + Sync>) {
+        self.vm.host.on_refresh(notify);
     }
     pub fn set_limits(&mut self, limits: Limits) {
         self.vm.limits = limits
@@ -307,6 +320,17 @@ impl Runtime {
     /// A process host encodes the frame before replacing the callbacks. If
     /// the packet is too large, controls on the last good frame still work.
     pub fn render_with<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, View) -> Res<T>) -> Res<T> {
+        self.vm.host.rendering(true);
+        let outcome = self.build_frame(width, height, prepare);
+        if outcome.is_ok() {
+            self.vm.host.rendering(false);
+        } else {
+            self.vm.host.render_aborted();
+        }
+        outcome
+    }
+
+    fn build_frame<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, View) -> Res<T>) -> Res<T> {
         if !(0.0..=1_000_000.0).contains(&width) || !(0.0..=1_000_000.0).contains(&height) {
             return stop("Invalid window size.");
         }

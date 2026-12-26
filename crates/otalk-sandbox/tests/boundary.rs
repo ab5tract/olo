@@ -3,6 +3,8 @@ fn main() -> anyhow::Result<()> {
         return otalk_sandbox::worker();
     }
     incompatible_hosts()?;
+    host_observers()?;
+    cancel_initial_offer()?;
     process_boundary()?;
     large_frame_and_failed_task()?;
     scrolled_window()?;
@@ -35,9 +37,24 @@ struct Ledger {
     full: bool,
     time: i64,
     interrupt: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<AtomicBool>>,
+    refresh: Option<Arc<dyn Fn() + Send + Sync>>,
+    rendering: Vec<Option<bool>>,
 }
 struct Authority(Arc<Mutex<Ledger>>);
 impl Host for Authority {
+    fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.0.lock().unwrap().cancel = Some(cancel);
+    }
+    fn on_refresh(&mut self, notify: Arc<dyn Fn() + Send + Sync>) {
+        self.0.lock().unwrap().refresh = Some(notify);
+    }
+    fn rendering(&mut self, active: bool) {
+        self.0.lock().unwrap().rendering.push(Some(active));
+    }
+    fn render_aborted(&mut self) {
+        self.0.lock().unwrap().rendering.push(None);
+    }
     fn isolated(&self) -> bool {
         true
     }
@@ -73,6 +90,79 @@ impl Host for Authority {
     fn rollback(&mut self) {
         self.0.lock().unwrap().staged.clear();
     }
+}
+
+fn host_observers() -> Result<()> {
+    let program = Arc::new(otalk_lang::compile(Inputs { app: r#"app Observed { view { Text("Report") } }"#, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    for local in [true, false] {
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let host = Box::new(Authority(ledger.clone()));
+        let mut app = if local { Runtime::local(otalk_runtime::Runtime::with_host(program.clone(), host)?) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC")? };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let signal = dirty.clone();
+        app.set_cancel(cancel.clone());
+        app.on_refresh(Arc::new(move || signal.store(true, Ordering::Release)));
+        app.render(400.0, 240.0)?;
+        ensure!(app.render(-1.0, 240.0).is_err());
+        let owner = ledger.lock().unwrap();
+        ensure!(owner.rendering == [Some(true), Some(false), Some(true), None]);
+        ensure!(Arc::ptr_eq(owner.cancel.as_ref().unwrap(), &cancel));
+        (owner.refresh.as_ref().unwrap())();
+        ensure!(dirty.load(Ordering::Acquire));
+    }
+    Ok(())
+}
+
+fn cancel_initial_offer() -> Result<()> {
+    struct Wait {
+        cancel: Option<Arc<AtomicBool>>,
+        waiting: std::sync::mpsc::Sender<Arc<AtomicBool>>,
+        resume: std::sync::mpsc::Receiver<()>,
+    }
+    impl Host for Wait {
+        fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+            self.cancel = Some(cancel);
+        }
+        fn ask(&mut self, _: &str, _: &str, _: &[serde_json::Value]) -> Result<serde_json::Value, String> {
+            let flag = self.cancel.as_ref().ok_or("No flag during initialization.")?;
+            self.waiting.send(flag.clone()).map_err(|e| e.to_string())?;
+            self.resume.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+            if flag.load(Ordering::Acquire) {
+                return Err("The action was cancelled.".into());
+            }
+            Ok(json!(45))
+        }
+    }
+    let provider = otalk_lang::interface_of(r#"app Hours { offer fn minutes() -> Int "Time logged" { 45 } view {} }"#);
+    let app = r#"app Report {
+        needs Hours.minutes because "Read the current total."
+        state minutes = Hours.minutes() ?? 0
+        view { Text("{minutes}") }
+    }"#;
+    let imports = vec![provider];
+    let program = Arc::new(otalk_lang::compile(Inputs { app, others: &imports, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    for local in [true, false] {
+        let (waiting, ready) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let host = Box::new(Wait { cancel: None, waiting, resume });
+        let cancel = Arc::new(AtomicBool::new(false));
+        std::thread::scope(|scope| -> Result<()> {
+            let vm = scope.spawn(|| {
+                if local {
+                    otalk_runtime::Runtime::configured_with_cancel(program.clone(), host, 0, 1, "UTC", cancel.clone()).map(Runtime::local)
+                } else {
+                    Runtime::launch_with_cancel(program.clone(), imports.clone(), host, 0, 1, "UTC", cancel.clone())
+                }
+            });
+            ensure!(Arc::ptr_eq(&cancel, &ready.recv_timeout(Duration::from_secs(5))?));
+            cancel.store(true, Ordering::Release);
+            release.send(())?;
+            ensure!(vm.join().unwrap().is_err_and(|e| e.say.contains("cancelled")));
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn incompatible_hosts() -> Result<()> {

@@ -1152,6 +1152,11 @@ impl Vm {
             return Ok(None);
         }
         let answer = self.host.ask(app, &offer.name, &args).or_else(stop)?;
+        // The caller sees an optional result even when the provider
+        // declares a required return type. Null means no result is available.
+        if answer.is_null() {
+            return Ok(Some(Value::None));
+        }
         let src = self.sources.named(&format!("app {app}.{}", offer.name));
         Ok(Some(self.decode(&answer, &offer.result, src)?))
     }

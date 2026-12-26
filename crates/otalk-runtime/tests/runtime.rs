@@ -605,6 +605,27 @@ fn only_a_declared_conversion_can_change_saved_values() {
 }
 
 #[test]
+fn offered_reads_keep_unavailable_distinct_from_failure() {
+    struct Reply(Result<J, String>);
+    impl Host for Reply {
+        fn ask(&mut self, _: &str, _: &str, _: &[J]) -> Result<J, String> {
+            self.0.clone()
+        }
+    }
+    let hours = app(r#"app Hours { offer fn minutes() -> Int "Time logged" { 45 } view {} }"#, "");
+    let source = r#"app Report {
+        needs Hours.minutes because "Show how much time was logged."
+        view { Text("{Hours.minutes() ?? 0}") }
+    }"#;
+    let p = Arc::new(compile(Inputs { app: source, others: &[hours.interface()], ..Default::default() }).unwrap());
+    let render = |result| Runtime::with_host(p.clone(), Box::new(Reply(result))).unwrap().render(320.0, 180.0);
+    assert_eq!(render(Ok(json!(45))).unwrap().nodes[0].text(), "45");
+    assert_eq!(render(Ok(J::Null)).unwrap().nodes[0].text(), "0");
+    assert!(render(Err("The provider failed.".into())).unwrap_err().say.contains("provider failed"));
+    assert!(render(Ok(json!("invalid"))).is_err());
+}
+
+#[test]
 fn offered_actions_cannot_launch_deferred_work_as_the_owner() {
     let source = r#"app Queue {
         state done=false

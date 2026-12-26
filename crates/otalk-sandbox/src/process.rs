@@ -85,7 +85,11 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn launch(program: Arc<Program>, imports: Vec<Interface>, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str) -> Result<Self, Stop> {
+    pub fn launch(program: Arc<Program>, imports: Vec<Interface>, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Result<Self, Stop> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(error("The action was cancelled."));
+        }
+        host.set_cancel(cancel.clone());
         host.validate(&program).map_err(error)?;
         if program.validate().is_err() || imports.len() > 128 || imports.iter().any(|i| i.validate().is_err()) {
             return Err(error("Invalid app or dependency. Recompile this revision."));
@@ -93,6 +97,7 @@ impl Process {
         host.clock(clock);
         let start = Start { source: program.source.to_string(), ends: program.ends, imports, clock, seed, zone: zone.into(), isolated: host.isolated(), origins: host.origins() };
         let mut process = Self::spawn(Broker::new(host, program), clock).map_err(|_| error("Olo could not start the app worker."))?;
+        process.cancel = cancel;
         let mut pending = process.pending();
         wire::announce(&mut pending)
             .and_then(|()| wire::agree(&mut pending))
