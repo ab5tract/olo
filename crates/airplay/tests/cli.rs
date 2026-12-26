@@ -379,5 +379,20 @@ fn a_chromecast() {
     assert!(ok && said == "Attic answers.\n", "{said}");
     let (ok, said) = run(&["play", "Attic", film, "--at", "cast:127.0.0.1:9"]);
     assert!(!ok && said.contains("couldn't be reached"), "{said}");
-    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// What a receiver writes comes to the terminal as text alone: neither
+/// the name it announces nor why it refuses, there or in the trace, can
+/// clear the screen or name the window.
+#[test]
+fn a_receiver_cannot_drive_the_terminal() {
+    let dir = own_dir();
+    let state = dir.path();
+    let legible = |said: &str| said.chars().all(|c| c == '\n' || !c.is_control());
+    let (ok, said) = run_among(state, "Den\u{1b}[2J\u{9b}31m=127.0.0.1:9 0x4A7FDFD5,0x3C177FDE", &["list"]);
+    assert!(ok && said.starts_with("Den[2J31m  Apple TV") && legible(&said), "{said:?}");
+    let tv = cast::fake::Tv { without: Some("CC1AD845".into()), why: "NOT\u{1b}]0;Mine\u{7}_\u{9b}2JFOUND".into(), ..Default::default() };
+    let at = format!("cast:{}", cast::fake::serve(Arc::new(Mutex::new(tv))));
+    let (ok, said) = run(state, &["play", "Den", "http://127.0.0.1:9/film.mp4", "--at", &at, "--trace"]);
+    assert!(!ok && said.contains("LAUNCH_ERROR") && said.contains("the receiver refused to start (not]0;mine_2jfound)") && legible(&said), "{said:?}");
 }

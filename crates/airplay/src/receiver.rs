@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use olo_protocol::airplay::Speaks;
 use serde::Serialize;
 
-use crate::browse::Service;
+use crate::{browse::Service, legible};
 
 /// What kind of thing a receiver is, by the model it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -130,16 +130,16 @@ impl Receiver {
     /// model, `id`, and `ca`, what it can do. Any sender on its network
     /// may use one: it asks for no pairing.
     pub fn of_cast(s: &Service) -> Receiver {
-        let get = |k: &str| s.txt.get(k).cloned().unwrap_or_default();
+        let get = |k: &str| s.txt.get(k).map(|v| legible(v)).unwrap_or_default();
         let can = get("ca").parse::<u64>().ok();
         // (One that doesn't say has a screen: the first ones didn't.)
         let shows = can.is_none_or(|c| c & CAST_SHOWS != 0);
         Receiver {
-            name: s.txt.get("fn").filter(|n| !n.is_empty()).unwrap_or(&s.name).clone(),
+            name: Some(get("fn")).filter(|n| !n.is_empty()).unwrap_or_else(|| legible(&s.name)),
             speaks: Speaks::Cast,
             kind: if shows { Kind::Chromecast } else { Kind::Speaker },
             model: get("md"),
-            host: s.host.clone(),
+            host: legible(&s.host),
             port: s.port,
             addrs: s.addrs.clone(),
             device_id: get("id"),
@@ -155,15 +155,15 @@ impl Receiver {
     }
 
     pub fn of(s: &Service) -> Receiver {
-        let get = |k: &str| s.txt.get(k).cloned().unwrap_or_default();
+        let get = |k: &str| s.txt.get(k).map(|v| legible(v)).unwrap_or_default();
         let ((features, whole), flags) = (features(&get("features")), hex(&get("flags")).unwrap_or(0) as u32);
         let model = get("model");
         let bit = |n: u32| features >> n & 1 == 1;
         Receiver {
-            name: s.name.clone(),
+            name: legible(&s.name),
             speaks: Speaks::AirPlay,
             kind: kind(&model, features),
-            host: s.host.clone(),
+            host: legible(&s.host),
             port: s.port,
             addrs: s.addrs.clone(),
             device_id: get("deviceid"),
@@ -264,6 +264,9 @@ mod tests {
         assert_eq!((tv.plays_video, tv.shows_screens, tv.plays_sound, tv.asks_to_pair), (true, true, true, false));
         let speaker = cast("Google-Home-Mini-1", &[("md", "Google Home Mini"), ("fn", "Kitchen"), ("ca", "199172")]);
         assert_eq!((speaker.kind, speaker.shows_screens, speaker.plays_sound), (Kind::Speaker, false, true));
+        // A name that would clear a terminal and colour what follows.
+        let loud = cast("Chromecast-2", &[("fn", "Den\u{1b}[2J\u{9b}31m"), ("md", "TV\u{7}")]);
+        assert_eq!((loud.name.as_str(), loud.model.as_str()), ("Den[2J31m", "TV"));
         let bare = cast("Chromecast-1", &[]);
         assert_eq!((bare.name.as_str(), bare.kind, bare.shows_screens), ("Chromecast-1", Kind::Chromecast, true));
         // One that says nothing of itself is still one to list.

@@ -76,7 +76,7 @@ impl std::fmt::Display for Error {
             Error::Silent => write!(f, "the receiver didn't answer in time"),
             Error::NeverCame => f.write_str(crate::play::never_began(Some(false))),
             Error::Refused(what, why) if why.is_empty() => write!(f, "the receiver refused {what}"),
-            Error::Refused(what, why) => write!(f, "the receiver refused {what} ({why})"),
+            Error::Refused(what, why) => write!(f, "the receiver refused {what} ({})", crate::legible(why)),
             Error::Unexpected(what) => write!(f, "the receiver answered with something unexpected ({what})"),
         }
     }

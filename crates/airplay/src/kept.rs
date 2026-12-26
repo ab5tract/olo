@@ -49,7 +49,11 @@ pub fn all() -> Vec<Kept> {
 
 fn read(text: &str) -> Vec<Kept> {
     let mut all: Vec<Kept> = serde_json::from_str(text).unwrap_or_default();
-    all.iter_mut().for_each(|k| k.speaks = k.speaks.or_by(Some(&k.credentials)));
+    for k in &mut all {
+        k.speaks = k.speaks.or_by(Some(&k.credentials));
+        // (An older Olo kept a name as the receiver gave it.)
+        k.name = crate::legible(&k.name);
+    }
     all
 }
 
@@ -186,6 +190,7 @@ mod tests {
             credentials: String,
         }
         let all = [kept("AA:BB", "Front Room"), cast("0123abcd", "Den")];
+        assert_eq!(read(&serde_json::to_string(&[kept("AA:BB", "Front\u{1b}[2J Room")]).unwrap())[0].name, "Front[2J Room");
         let text = serde_json::to_string(&all).unwrap();
         assert_eq!(read(&text), all);
         assert_eq!(text.matches("speaks").count(), 1);

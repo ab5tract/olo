@@ -448,6 +448,11 @@ fn tell(receiver: &str, title: &str, why: &str) {
     }
 }
 
+/// `--trace`: each step and what the receiver answered, on stderr.
+fn tracer() -> Trace {
+    Arc::new(|line| eprintln!("  {}", olo_airplay::legible(line)))
+}
+
 fn play(args: &[String]) -> Result<(), String> {
     // (What is to play, for telling the person of anything that keeps it
     // from being asked for at all.)
@@ -502,7 +507,7 @@ fn play_asked(args: &[String]) -> Result<(), String> {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set
     };
-    let trace: Option<Trace> = trace.then(|| Arc::new(|line: &str| eprintln!("  {line}")) as Trace);
+    let trace = trace.then(tracer);
     let options = Options { from, name: our_name(), trace, ..Options::default() };
     let play = match &credentials {
         Some(credentials) => Play::begin(at, credentials, &what, &options),

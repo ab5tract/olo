@@ -52,7 +52,7 @@ use olo_airplay::{
 use olo_capture::{Capture, Source};
 use olo_protocol::airplay::{self, Playing};
 
-use super::{called, find, option, sound, tell, words_in};
+use super::{called, find, option, sound, tell, tracer, words_in};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// The last frame came to nothing (the encoder couldn't take it from the
@@ -309,7 +309,6 @@ fn shown(args: &[String]) -> Result<(), String> {
         Some(display) => Capture::on(Some(display), &what.source, true)?,
         None => Capture::new(&what.source, true)?,
     };
-    let tracer: Option<olo_airplay::play::Trace> = trace.then(|| Arc::new(|line: &str| eprintln!("  {line}")) as olo_airplay::play::Trace);
     let ended = {
         let poke = poke.clone();
         Arc::new(poke) as Arc<dyn Fn() + Send + Sync>
@@ -327,7 +326,7 @@ fn shown(args: &[String]) -> Result<(), String> {
             slot.1.notify_one();
         }) as Arc<dyn Fn() + Send + Sync>
     };
-    let options = Options { name: our_name(), sound: with_sound, lead, ended: Some(ended), ready: Some(ready), trace: tracer, volume, ..Options::default() };
+    let options = Options { name: our_name(), sound: with_sound, lead, ended: Some(ended), ready: Some(ready), trace: trace.then(tracer), volume, ..Options::default() };
     let mirror: Arc<dyn Shows> = match &credentials {
         Some(credentials) => Arc::new(Mirror::begin(found.at, credentials, found.features, &found.version, &options).map_err(|e| e.to_string())?),
         None => Arc::new(cast::mirror::Mirror::begin(found.at, &options).map_err(|e| e.to_string())?),

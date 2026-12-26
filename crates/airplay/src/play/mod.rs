@@ -792,9 +792,10 @@ pub(crate) fn never_began(came: Option<bool>) -> &'static str {
     }
 }
 
-/// A property list in a line, for the trace: not all of a long one.
+/// A property list in a line, for the trace and the player's error: not
+/// all of a long one.
 fn brief(value: &Value) -> String {
-    let mut text = pl::line(value);
+    let mut text = crate::legible(&pl::line(value));
     if text.len() > 700 {
         let mut end = 700;
         while !text.is_char_boundary(end) {
@@ -1109,8 +1110,9 @@ mod tests {
 
         // Its player's error, and its closing the channel.
         let s = shared();
-        heard(&s, said("playbackState", &[params("stopped", &[("error", pl::dict([("code", Value::from(-11828i64))]))])]));
-        assert!(now(&s).state == State::Failed && now(&s).why.unwrap().contains("-11828"));
+        heard(&s, said("playbackState", &[params("stopped", &[("error", pl::dict([("code", Value::from(-11828i64)), ("AV\u{1b}[2J\u{9b}31m", Value::from(true))]))])]));
+        let why = now(&s).why.unwrap();
+        assert!(now(&s).state == State::Failed && why.contains("-11828") && why.contains("AV") && !why.contains(char::is_control), "{why:?}");
         let s = shared();
         heard(&s, Event::Closed);
         assert_eq!(now(&s).state, State::Left);

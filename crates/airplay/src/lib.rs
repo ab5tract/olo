@@ -87,6 +87,13 @@ fn of_a_test(given: &str) -> Vec<Receiver> {
     given.split(';').filter_map(|r| r.split_once('=')).filter_map(one).collect()
 }
 
+/// What a receiver says of itself or answers, for a person to read,
+/// without its control characters: whoever is on the network can call a
+/// receiver anything, and a terminal obeys an escape sequence in a name.
+pub fn legible(said: &str) -> String {
+    said.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// What a receiver lists this computer as.
 pub fn our_name() -> String {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_owned()).unwrap_or_default();

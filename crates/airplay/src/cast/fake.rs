@@ -71,6 +71,8 @@ pub struct Tv {
     pub leaves: bool,
     /// It has no such app (a speaker, asked to show a screen).
     pub without: Option<String>,
+    /// Why it won't start that one, as it says it.
+    pub why: String,
     /// What it was asked, in order.
     pub asked: Vec<String>,
     /// The film as it was told of it: LOAD, whole.
@@ -103,6 +105,7 @@ impl Default for Tv {
             ends: None,
             leaves: false,
             without: None,
+            why: "NOT_FOUND".into(),
             asked: Vec::new(),
             load: Value::Null,
             fetched: Vec::new(),
@@ -284,7 +287,7 @@ fn connection(mut tcp: TcpStream, config: &Arc<rustls::ServerConfig>, tv: Arc<Mu
                     ask(format!("LAUNCH {id}"));
                     let mut tv = tv.lock().unwrap();
                     if tv.without.as_deref() == Some(&id) {
-                        answer(RECEIVER, json!({ "type": "LAUNCH_ERROR", "reason": "NOT_FOUND" }));
+                        answer(RECEIVER, json!({ "type": "LAUNCH_ERROR", "reason": tv.why }));
                         continue;
                     }
                     if tv.busy {

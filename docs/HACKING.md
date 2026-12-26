@@ -24991,7 +24991,11 @@ tray). A workspace that isn't the one showing is still to come
   kind (an Apple TV, a Mac, a speaker, a television, by its model),
   where it is, AirPlay's feature bits and status flags, and what they
   mean here (`plays_video`, `shows_screens`, `plays_sound`,
-  `asks_to_pair`, `older`).
+  `asks_to_pair`, `older`). Control characters are taken out of all of
+  its text (`olo_airplay::legible`), as they are from the reason a
+  Chromecast gives when it refuses, from an AirPlay player's error and
+  from what `--trace` prints: whoever is on the network can call a
+  receiver anything, and a terminal obeys an escape sequence in a name.
 - **An older AirPlay** (`Receiver::older`): a receiver that announces
   none of AirPlay 2's features (an Apple TV of the third generation, an
   app that says it is one) pairs another way, and never answers the
