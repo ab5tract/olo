@@ -16,6 +16,7 @@ use crate::wire::{Reply, Request, Response};
 
 pub struct Broker {
     pub host: Box<dyn Host>,
+    pub reads: otalk_runtime::WindowReads,
     pub files: Option<Box<dyn Files>>,
     pub program: Arc<Program>,
     sites: HashMap<Span, Vec<Op>>,
@@ -41,7 +42,8 @@ impl Broker {
         for g in &program.globals {
             sites.entry(g.at).or_default();
         }
-        Self { host, files: None, program, sites, active: None, source: None, files_requested: vec![], permitted: vec![], checking: false }
+        let reads = otalk_runtime::WindowReads::new(&program, &host.origins());
+        Self { host, reads, files: None, program, sites, active: None, source: None, files_requested: vec![], permitted: vec![], checking: false }
     }
     pub fn idle(&self) -> bool {
         self.active.is_none()

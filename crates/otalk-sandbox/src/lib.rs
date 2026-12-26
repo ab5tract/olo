@@ -311,7 +311,20 @@ impl Runtime {
     pub fn restore_window(&mut self, state: &J) -> Res<()> {
         match self.command() {
             Engine::Local(vm) => vm.restore_window(state),
-            Engine::Child(p) => done(p, Operation::Restore(state.clone(), true)),
+            Engine::Child(p) => {
+                // Check the data owner's requirements before any private
+                // input crosses the process boundary. Its source names
+                // and filter identities stay in the parent.
+                p.broker.reads.authorize(p.broker.host.as_mut(), state)?;
+                let mut state = state.clone();
+                if let Some(meta) = state.get_mut("$otalk").and_then(J::as_object_mut)
+                    && meta.remove("sources").is_some()
+                {
+                    // The owner resolved any aliases before the copy.
+                    meta.insert("reads".into(), serde_json::json!(p.broker.reads));
+                }
+                done(p, Operation::Restore(state, true))
+            }
         }
     }
     /// Seed only authorized former keeps in a fresh window. Its open

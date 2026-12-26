@@ -421,7 +421,8 @@ impl Runtime {
     pub fn window_state(&self) -> J {
         let mut state = self.state();
         let slots = self.vm.program.globals.iter().filter(|g| g.kind != GlobalKind::Let).map(|g| (g.name.to_string(), slot(&self.vm, g))).collect::<serde_json::Map<_, _>>();
-        state["$otalk"] = json!({"version":1,"app":self.vm.program.name,"slots":slots,"removed":self.removed});
+        state["$otalk"] = json!({"version":crate::WINDOW_FORMAT,"app":self.vm.program.name,"slots":slots,"removed":self.removed});
+        self.vm.layers.reads.stamp(self.vm.host.as_ref(), state["$otalk"].as_object_mut().expect("window metadata"));
         state
     }
 
@@ -441,7 +442,7 @@ impl Runtime {
             let Some(fields) = state.as_object() else { return stop("Missing saved window values.") };
             let meta = &state["$otalk"];
             let Some(slots) = meta["slots"].as_object() else { return stop("Missing saved window types.") };
-            if meta["version"] != 1 || meta["app"].as_str() != Some(p.name.as_ref()) || slots.len() + 1 != fields.len() {
+            if meta["version"] != crate::WINDOW_FORMAT || meta["app"].as_str() != Some(p.name.as_ref()) || slots.len() + 1 != fields.len() {
                 return stop("These saved values belong to a different app or state version.");
             }
             let mut matched = 0;
@@ -474,10 +475,11 @@ impl Runtime {
         let Some(fields) = state.as_object() else { return stop("Saved window state must be an object.") };
         let schema = fields.get("$otalk");
         if let Some(meta) = schema
-            && (meta["version"] != 1 || meta["app"].as_str() != Some(self.vm.program.name.as_ref()) || !meta["slots"].is_object())
+            && (meta["version"] != crate::WINDOW_FORMAT || meta["app"].as_str() != Some(self.vm.program.name.as_ref()) || !meta["slots"].is_object())
         {
             return stop("This window snapshot belongs to a different app or state version.");
         }
+        self.vm.layers.reads.authorize(self.vm.host.as_mut(), state)?;
         let (timers, removed) = self.transact("restore", false, |vm| {
             let p = vm.program.clone();
             let mut saved = BTreeMap::<String, (J, J)>::new();

@@ -31,8 +31,13 @@ mod time;
 mod value;
 mod view;
 mod vm;
+mod window;
 
 pub use host::{Cause, Edit, Effect, Files, Host, Query, Thing};
 pub use runtime::Runtime;
 pub use view::{Node, View};
 pub use vm::{Limits, Stop};
+pub use window::WindowReads;
+
+/// Format of a private window snapshot, including saved declaration types.
+pub const WINDOW_FORMAT: u32 = 1;

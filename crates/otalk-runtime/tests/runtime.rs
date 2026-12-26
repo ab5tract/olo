@@ -604,6 +604,112 @@ fn importing_former_keeps_preserves_the_first_open_handler() {
 }
 
 #[test]
+fn saved_window_values_require_the_original_reads() {
+    let notes = |need: &str, rows: &str| {
+        app(
+            &format!(
+                r#"app Notes {{
+            {need}
+            state draft = ""
+            action edit() {{ draft = "A private event" }}
+            view {{ Text(draft); {rows} }}
+        }}"#
+            ),
+            "",
+        )
+    };
+    let original = notes(r#"needs Event(title) read because "Show the event name.""#, "for e in Event.all() { Text(e.title) }");
+    let mut previous = Runtime::new(original.clone()).unwrap();
+    previous.call("edit", &[]).unwrap();
+    let mut snapshot = previous.window_state();
+    assert_eq!(snapshot["$otalk"]["reads"]["records"][""]["Event"], json!(["title"]));
+    for less in [notes("", ""), notes(r#"needs Event(start) read because "Show event times.""#, r#"for e in Event.all() { Text("{e.start}") }"#)] {
+        let mut target = Runtime::new(less).unwrap();
+        let error = target.transfer_window(&previous).unwrap_err();
+        assert!(error.say.contains("read access") && !error.say.contains("private event"));
+        assert!(target.restore_window(&snapshot).is_err());
+        assert!(target.restore(&snapshot).is_err());
+        assert_eq!(target.state()["draft"], "");
+    }
+    let broader = notes(r#"needs Event read because "Show events and times.""#, "for e in Event.all() { Text(e.title) }");
+    let mut target = Runtime::new(broader).unwrap();
+    target.restore_window(&snapshot).unwrap();
+    assert_eq!(target.state()["draft"], "A private event");
+    for name in ["id", "waiting"] {
+        let explicit = notes(&format!(r#"needs Event({name}, title) read because "Show the event name.""#), "for e in Event.all() { Text(e.title) }");
+        let mut old = Runtime::new(explicit).unwrap();
+        old.call("edit", &[]).unwrap();
+        target.transfer_window(&old).unwrap();
+        let mut same_fields = Runtime::new(original.clone()).unwrap();
+        same_fields.transfer_window(&old).unwrap();
+        assert_eq!(same_fields.state()["draft"], "A private event");
+    }
+    snapshot["$otalk"]["reads"]["records"]["weekly"] = json!({"Event":["title"]});
+    assert!(Runtime::new(original).unwrap().restore_window(&snapshot).is_err());
+}
+
+#[test]
+fn only_the_data_owner_can_authorize_an_equivalent_renamed_field() {
+    struct Owner;
+    impl Host for Owner {
+        fn window_reads(&self) -> Option<J> {
+            Some(json!([{"layer":"","source":"Event","fields":["title"],"filter":null}]))
+        }
+        fn allow_window(&mut self, previous: Option<&J>) -> Result<(), String> {
+            if previous == self.window_reads().as_ref() { Ok(()) } else { Err("The source changed.".into()) }
+        }
+    }
+    let old = app(
+        r#"app Notes {
+        needs Event(title) read because "Show the event name."
+        state draft = "Unfinished note"
+        view { for e in Event.all() { Text(e.title) } }
+    }"#,
+        "",
+    );
+    let new = app(
+        r#"app Notes {
+        needs Meeting(name) read because "Show meeting names."
+        state draft = ""
+        view { for e in Meeting.all() { Text(e.name) } }
+    }
+    kind Meeting { name: Text, begins: Time, ends: Time }
+    lens Meeting from Event {
+        name = title
+        begins = start
+        ends = end
+        hide place
+        repeat shown one by one
+    }"#,
+        "",
+    );
+    let old = Runtime::with_host(old, Box::new(Owner)).unwrap();
+    assert!(Runtime::new(new.clone()).unwrap().transfer_window(&old).is_err());
+    let mut current = Runtime::with_host(new, Box::new(Owner)).unwrap();
+    current.transfer_window(&old).unwrap();
+    assert_eq!(current.state()["draft"], "Unfinished note");
+    let mut denied = old.window_state();
+    denied["$otalk"]["sources"][0]["filter"] = json!("changed");
+    assert!(current.restore_window(&denied).is_err());
+}
+
+#[test]
+fn dropping_an_offered_read_blocks_old_window_values() {
+    let hours = app(r#"app Hours { offer fn minutes() -> Int "Time logged" { 45 } view {} }"#, "");
+    let source = r#"app Report {
+        needs Hours.minutes because "Show how much time was logged."
+        state total = 45
+        view { Text("{Hours.minutes() ?? total}") }
+    }"#;
+    let p = Arc::new(compile(Inputs { app: source, others: &[hours.interface()], ..Default::default() }).unwrap());
+    let previous = Runtime::new(p).unwrap();
+    assert_eq!(previous.window_state()["$otalk"]["reads"]["offers"], json!([["", "Hours", "minutes"]]));
+    let mut next = Runtime::new(app(r#"app Report { state total = 0 view { Text("{total}") } }"#, "")).unwrap();
+    assert!(next.transfer_window(&previous).is_err());
+    assert_eq!(next.state()["total"], 0);
+}
+
+#[test]
 fn ownership_changes_cannot_restore_private_state() {
     let source = r#"app Counter {
         state word = "kept"

@@ -8,6 +8,7 @@ use crate::vm::{Res, Stop, stop};
 #[derive(Default)]
 pub struct Layers {
     regions: Vec<(Span, String)>,
+    pub reads: crate::WindowReads,
 }
 
 impl Layers {
@@ -20,7 +21,7 @@ impl Layers {
             }
             end = span.end;
         }
-        let layers = Self { regions };
+        let layers = Self { reads: crate::WindowReads::new(program, &regions), regions };
         if !layers.empty() {
             program.audit_layers(|at| layers.owner(at).map(str::to_owned)).map_err(|problem| Stop { say: problem.say, at: problem.at, func: "layer".into(), expected: false, limit: false })?;
         }

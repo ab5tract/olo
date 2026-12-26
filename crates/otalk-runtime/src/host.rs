@@ -67,6 +67,19 @@ pub trait Host: Send {
     fn origins(&self) -> Vec<(Span, String)> {
         Vec::new()
     }
+    /// The data owner identifies the original fields, layers and filters
+    /// behind the app's aliases. Keep this with the private window state.
+    fn window_reads(&self) -> Option<J> {
+        None
+    }
+    /// Check current grants before restoring any window values. Older
+    /// snapshots have no record of the sources their writers could read.
+    fn allow_window(&mut self, previous: Option<&J>) -> Result<(), String> {
+        if previous.is_some() || self.window_reads().is_some() {
+            return Err("The data owner must authorize this saved window.".into());
+        }
+        Ok(())
+    }
     fn validate(&self, _program: &otalk_lang::Program) -> Result<(), String> {
         Ok(())
     }

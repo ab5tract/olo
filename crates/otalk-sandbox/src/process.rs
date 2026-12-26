@@ -177,7 +177,7 @@ impl Process {
 
     /// A child can number its callbacks from one. Reassign IDs before publishing
     /// the view so a reply intended for a retired worker cannot reach this one.
-    pub fn publish(&mut self, mut view: View, state: J) -> Result<View, Stop> {
+    pub fn publish(&mut self, mut view: View, mut state: J) -> Result<View, Stop> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         fn visit(nodes: &mut [Node], keys: &mut HashSet<String>, calls: &mut HashMap<u64, u64>, source: &str, depth: usize) -> Result<(), Stop> {
             for n in nodes {
@@ -203,6 +203,8 @@ impl Process {
         let p = &self.broker.program;
         visit(&mut view.nodes, &mut HashSet::new(), &mut calls, &p.source[..p.ends], 0)?;
         view.revision = self.revision;
+        let Some(meta) = state.get_mut("$otalk").and_then(J::as_object_mut) else { return Err(error("The worker returned incomplete window state.")) };
+        self.broker.reads.stamp(self.broker.host.as_ref(), meta);
         self.state = state;
         self.callbacks = calls;
         Ok(view)

@@ -7,6 +7,7 @@ fn main() -> anyhow::Result<()> {
     cancel_initial_offer()?;
     process_boundary()?;
     import_window()?;
+    authorize_window()?;
     fresh_checks()?;
     large_frame_and_failed_task()?;
     scrolled_window()?;
@@ -206,6 +207,55 @@ fn import_window() -> Result<()> {
     restored.restore_window(&saved)?;
     restored.open()?;
     ensure!(restored.render(320.0, 180.0)?.nodes[0].text() == "old updated");
+    Ok(())
+}
+
+fn authorize_window() -> Result<()> {
+    struct Data {
+        reads: serde_json::Value,
+        allowed: Arc<AtomicBool>,
+    }
+    impl Host for Data {
+        fn window_reads(&self) -> Option<serde_json::Value> {
+            Some(self.reads.clone())
+        }
+        fn allow_window(&mut self, old: Option<&serde_json::Value>) -> Result<(), String> {
+            if !self.allowed.load(Ordering::Acquire) || old != Some(&self.reads) {
+                return Err("Review read access.".into());
+            }
+            Ok(())
+        }
+    }
+    let app = r#"app Records {
+        state draft = ""
+        on open { draft = "A private event" }
+        view { Text(draft) }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let allowed = Arc::new(AtomicBool::new(true));
+    let launch = |field| {
+        let reads = json!([{"layer":"","source":"Event","fields":[field],"filter":null}]);
+        Runtime::launch(program.clone(), vec![], Box::new(Data { reads, allowed: allowed.clone() }), 0, 1, "UTC")
+    };
+    let mut previous = launch("title")?;
+    previous.open()?;
+    previous.render(240.0, 120.0)?;
+    let snapshot = previous.state();
+    ensure!(snapshot["$otalk"]["sources"][0]["fields"] == json!(["title"]));
+    let mut denied = launch("start")?;
+    ensure!(denied.transfer_window(&previous).unwrap_err().say == "Review read access.");
+    denied.render(240.0, 120.0)?;
+    ensure!(denied.state()["draft"] == "");
+    let mut target = launch("title")?;
+    allowed.store(false, Ordering::Release);
+    ensure!(target.restore_window(&snapshot).is_err());
+    allowed.store(true, Ordering::Release);
+    let mut legacy = snapshot.clone();
+    legacy["$otalk"].as_object_mut().unwrap().remove("sources");
+    ensure!(target.restore_window(&legacy).is_err());
+    target.restore_window(&snapshot)?;
+    target.render(240.0, 120.0)?;
+    ensure!(target.state()["draft"] == "A private event");
     Ok(())
 }
 
