@@ -145,6 +145,7 @@ pub struct Vm {
     pub sources: Sources,
     pub starts: Vec<(u32, Vec<Value>, Vec<Span>)>,
     pub cause: Cause,
+    pub begin_pending: bool,
     pub origin: Vec<Span>,
     pub build: Option<Builder>,
     pub redraw_every: Option<i64>,
@@ -196,6 +197,7 @@ impl Vm {
             nested: 0,
             starts: Vec::new(),
             cause: Cause::default(),
+            begin_pending: false,
             origin: Vec::new(),
             build: None,
             redraw_every: None,
@@ -276,8 +278,15 @@ impl Vm {
         if stack.len() > self.limits.depth {
             return too_much("The action has too many nested calls.");
         }
-        self.host.source(&stack).or_else(stop)?;
+        self.source_stack(&stack)?;
         Ok(stack)
+    }
+    pub fn source_stack(&mut self, stack: &[Span]) -> Res<()> {
+        if self.begin_pending {
+            self.host.begin(self.cause.action).or_else(stop)?;
+            self.begin_pending = false;
+        }
+        self.host.source(stack).or_else(stop)
     }
     pub fn effect(&mut self, m: &Machine, effect: Effect, reason: Option<String>) -> Res {
         self.may_write()?;

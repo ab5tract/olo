@@ -156,6 +156,9 @@ impl Host for CheckHost {
     fn isolated(&self) -> bool {
         true
     }
+    fn defer_empty_checks(&self) -> bool {
+        true
+    }
     fn clock(&mut self, now: i64) {
         self.now = now;
     }

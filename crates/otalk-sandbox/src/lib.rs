@@ -16,6 +16,12 @@
 //! three lets an isolated process start a fresh VM after a passing check.
 //! Bit four supports importing former keeps into a new window before open.
 //! Bit five lets the host request elapsed times for task slices.
+//! When both ends set bit six the parent sends window source, waits
+//! for Compiled and then sends the initialization values. Otherwise
+//! the first packet remains the original Start, including for checks.
+//! Bit seven lets an isolated check host delay opening a transaction
+//! until the first operation that calls the host. A worker using this
+//! option cannot reset into a host that requires every transaction.
 //! Each subsequent message has
 //! a big-endian u32 version and u32 length, then up to 16 MiB of UTF-8 JSON.
 //! A command may request host operations before returning its single answer.
@@ -73,6 +79,14 @@ pub struct Runtime {
     engine: Engine,
     passed: bool,
 }
+
+/// Supply these only after the data owner accepts the window's revision.
+pub struct WindowBinding {
+    pub host: Box<dyn Host>,
+    pub clock: i64,
+    pub seed: u64,
+    pub zone: String,
+}
 impl From<Local> for Runtime {
     fn from(vm: Local) -> Self {
         Self::local(vm)
@@ -101,6 +115,13 @@ impl Runtime {
     /// host services for any state initializers.
     pub fn launch_with_cancel(program: Arc<Program>, imports: Vec<Interface>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
         Ok(Self::new(Engine::Child(Box::new(Process::launch(program, imports, host, clock, seed, zone, cancel)?))))
+    }
+
+    /// Run on a window worker. The restricted compiler starts while
+    /// `bind` verifies the data connection and the direct imports. Only
+    /// a successful binding lets the worker initialize the app.
+    pub fn launch_window(program: Arc<Program>, imports: Vec<Interface>, cancel: Arc<AtomicBool>, bind: impl FnOnce(&[Interface]) -> anyhow::Result<WindowBinding>) -> anyhow::Result<Self> {
+        Ok(Self::new(Engine::Child(Box::new(Process::window(program, imports, cancel, bind)?))))
     }
 
     /// Libraries embedded in tests have no worker entry point. The command

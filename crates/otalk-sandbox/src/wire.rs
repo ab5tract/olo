@@ -25,10 +25,19 @@ const ISOLATED_CHECKS: u32 = 4;
 const CHECK_RESET: u32 = 8;
 const WINDOW_IMPORT: u32 = 16;
 const TASK_TIMINGS: u32 = 32;
+const PREPARE_WINDOW: u32 = 64;
+const DEFER_EMPTY_CHECKS: u32 = 128;
 const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
 
-pub fn announce(w: &mut impl Write) -> Result<()> {
-    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS).to_be_bytes()].concat())?;
+pub fn announce(w: &mut impl Write, prepare_window: bool, defer_empty_checks: bool) -> Result<()> {
+    let mut flags = REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS;
+    if prepare_window {
+        flags |= PREPARE_WINDOW;
+    }
+    if defer_empty_checks {
+        flags |= DEFER_EMPTY_CHECKS;
+    }
+    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), flags.to_be_bytes()].concat())?;
     Ok(())
 }
 
@@ -36,6 +45,8 @@ pub struct Capabilities {
     pub check_reset: bool,
     pub window_import: bool,
     pub task_timings: bool,
+    pub prepare_window: bool,
+    pub defer_empty_checks: bool,
 }
 
 pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
@@ -44,7 +55,13 @@ pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
     let word = |n| u32::from_be_bytes(bytes[n..n + 4].try_into().unwrap());
     ensure!(bytes[..4] == MAGIC && (word(4)..=word(8)).contains(&VERSION), "Incompatible worker protocol.");
     ensure!(word(12) & REQUIRED == REQUIRED, "The worker lacks required capabilities.");
-    Ok(Capabilities { check_reset: word(12) & CHECK_RESET != 0, window_import: word(12) & WINDOW_IMPORT != 0, task_timings: word(12) & TASK_TIMINGS != 0 })
+    Ok(Capabilities {
+        check_reset: word(12) & CHECK_RESET != 0,
+        window_import: word(12) & WINDOW_IMPORT != 0,
+        task_timings: word(12) & TASK_TIMINGS != 0,
+        prepare_window: word(12) & PREPARE_WINDOW != 0,
+        defer_empty_checks: word(12) & DEFER_EMPTY_CHECKS != 0,
+    })
 }
 
 #[derive(Debug)]
@@ -122,6 +139,28 @@ pub struct Start {
     pub seed: u64,
     pub zone: String,
     pub isolated: bool,
+    pub origins: Vec<(Span, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowSource {
+    pub source: String,
+    pub ends: usize,
+    pub imports: Vec<Interface>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Preparation {
+    Compiled,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Initialize {
+    pub clock: i64,
+    pub seed: u64,
+    pub zone: String,
     pub origins: Vec<(Span, String)>,
 }
 
@@ -227,12 +266,16 @@ mod tests {
     #[test]
     fn both_endpoints_require_a_common_version_and_the_full_capability_set() {
         let mut greeting = Vec::new();
-        announce(&mut greeting).unwrap();
+        announce(&mut greeting, true, true).unwrap();
         let current = agree(&mut greeting.as_slice()).unwrap();
-        assert!(current.check_reset && current.window_import && current.task_timings);
+        assert!(current.check_reset && current.window_import && current.task_timings && current.prepare_window && current.defer_empty_checks);
+        let mut ordinary = Vec::new();
+        announce(&mut ordinary, false, false).unwrap();
+        let ordinary = agree(&mut ordinary.as_slice()).unwrap();
+        assert!(!ordinary.prepare_window && !ordinary.defer_empty_checks);
         let original = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat();
         let prior = agree(&mut original.as_slice()).unwrap();
-        assert!(!prior.check_reset && !prior.window_import && !prior.task_timings);
+        assert!(!prior.check_reset && !prior.window_import && !prior.task_timings && !prior.prepare_window && !prior.defer_empty_checks);
         let peer = |lo: u32, hi: u32, mask: u32| {
             let bytes = [MAGIC, lo.to_be_bytes(), hi.to_be_bytes(), mask.to_be_bytes()].concat();
             agree(&mut bytes.as_slice()).is_ok()
@@ -242,7 +285,7 @@ mod tests {
         assert!(!peer(VERSION, VERSION, REQUIRED & !SCOPED_CALLS));
         assert!(!peer(VERSION, VERSION, REQUIRED & !WINDOW_STATE));
         assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
-        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x80));
+        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x100));
         assert!(agree(&mut &greeting[..15]).is_err());
     }
 

@@ -103,6 +103,12 @@ pub trait Host: Send {
         false
     }
 
+    /// Opt in when an empty transaction has no observable effect. During a
+    /// check the VM then calls begin at the first source site in each turn.
+    fn defer_empty_checks(&self) -> bool {
+        false
+    }
+
     /// Check the call chain against the host's source map before each operation.
     /// The last span identifies the operation. Earlier spans identify callers.
     fn source(&mut self, _stack: &[Span]) -> Result<(), String> {

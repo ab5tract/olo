@@ -13,13 +13,14 @@ use std::{
 
 use crate::{
     restrict,
-    wire::{self, Answer, Command, Message, Operation, Output, Reply, Request, Response, Start},
+    wire::{self, Answer, Command, Initialize, Message, Operation, Output, Preparation, Reply, Request, Response, Start, WindowSource},
 };
 
 #[derive(Clone)]
 struct Bridge {
     socket: Arc<Mutex<File>>,
     isolated: bool,
+    defer_empty_checks: bool,
     origins: Vec<(Span, String)>,
 }
 impl Bridge {
@@ -53,6 +54,9 @@ impl Host for Bridge {
     }
     fn isolated(&self) -> bool {
         self.isolated
+    }
+    fn defer_empty_checks(&self) -> bool {
+        self.defer_empty_checks
     }
     fn begin(&mut self, id: u64) -> Result<(), String> {
         self.done(Request::Begin(id))
@@ -176,17 +180,30 @@ pub fn worker() -> Result<()> {
     // SAFETY: the child exclusively owns fd 0. No other part of the child
     // reads stdin, and it exits immediately when this function returns.
     let mut socket = unsafe { File::from_raw_fd(0) };
-    wire::announce(&mut socket)?;
+    wire::announce(&mut socket, true, true)?;
     let capabilities = wire::agree(&mut socket)?;
-    let config: Start = wire::receive(&mut socket)?;
-    ensure!(config.ends <= config.source.len() && config.source.is_char_boundary(config.ends), "Invalid source length.");
-    ensure!(config.imports.len() <= 128 && config.imports.iter().all(|i| i.validate().is_ok()), "Invalid dependency types.");
-    let (app, rest) = config.source.split_at(config.ends);
+    let (code, initial, isolated) = if capabilities.prepare_window {
+        (wire::receive::<WindowSource>(&mut socket)?, None, false)
+    } else {
+        let Start { source, ends, imports, clock, seed, zone, isolated, origins } = wire::receive(&mut socket)?;
+        (WindowSource { source, ends, imports }, Some(Initialize { clock, seed, zone, origins }), isolated)
+    };
+    ensure!(code.source.is_char_boundary(code.ends), "Invalid source length.");
+    ensure!(code.imports.len() <= 128 && code.imports.iter().all(|i| i.validate().is_ok()), "Invalid dependency types.");
+    let (app, rest) = code.source.split_at(code.ends);
     let checks = rest.strip_prefix('\n').unwrap_or(rest);
-    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, others: &config.imports, trying: false }).map_err(|_| anyhow::anyhow!("The worker rejected the source."))?);
-    let bridge = Bridge { socket: Arc::new(Mutex::new(socket)), isolated: config.isolated, origins: config.origins };
-    let (mut clock, mut seed, mut zone) = (config.clock, config.seed, config.zone);
-    drop((config.source, config.imports));
+    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, others: &code.imports, trying: false }).map_err(|_| anyhow::anyhow!("The worker rejected the source."))?);
+    drop(code);
+    // A prepared window has no bridge and cannot run an initializer
+    // until the parent supplies the verified binding.
+    let Initialize { mut clock, mut seed, mut zone, origins } = match initial {
+        Some(initial) => initial,
+        None => {
+            wire::send(&mut socket, &Preparation::Compiled)?;
+            wire::receive(&mut socket)?
+        }
+    };
+    let bridge = Bridge { socket: Arc::new(Mutex::new(socket)), isolated, defer_empty_checks: isolated && capabilities.defer_empty_checks, origins };
     loop {
         // The previous VM has dropped before we initialize another one.
         // Only the compiled program, socket and source ownership survive.

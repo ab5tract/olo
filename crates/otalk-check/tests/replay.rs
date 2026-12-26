@@ -117,6 +117,39 @@ kind Item { name: Text }"#,
 }
 
 #[test]
+fn a_check_reads_its_staged_record_and_discards_a_failed_add() {
+    let p = program(
+        r#"app Meals {
+            needs Item read, add because "Count the dishes for dinner."
+            state counted = 0
+            action append(divisor: Int) {
+                add Item(name: "Soup")
+                counted = Item.all().count / divisor
+            }
+            view {
+                Text("{counted}", name: "Counted")
+                Text("{Item.all().count}", name: "Dishes")
+                Button("Save", press: () => append(1))
+                Button("Fail", press: () => append(0))
+            }
+        }
+        kind Item { name: Text }"#,
+        r#"check meals "Read during the add" {
+            click("Save")
+            expect screen.text("Counted") == "1"
+            click("Fail")
+            expect screen.text("Dishes") == "2"
+        }"#,
+    );
+    let (mut runtime, recording) = otalk_check::interactive(p, &Fixture::default(), &[]).unwrap();
+    assert!(runtime.run_check(0).unwrap_err().say.contains("zero"));
+    let view = runtime.render(600., 400.).unwrap();
+    assert_eq!(view.nodes[0].text(), "1");
+    assert_eq!(view.nodes[1].text(), "1");
+    assert!(matches!(recording.take().as_slice(), [otalk_check::Proposal::Add { kind, .. }] if kind == "Item"));
+}
+
+#[test]
 fn the_preview_records_effects_but_hides_passwords() {
     let p = program(
         r#"app Ticket {

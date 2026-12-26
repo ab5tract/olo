@@ -20,9 +20,10 @@ use otalk_runtime::{Host, Node, Stop, View};
 use serde_json::Value as J;
 
 use crate::{
+    WindowBinding,
     broker::Broker,
     error,
-    wire::{self, Answer, Command, Message, Operation, Options, Output, Start},
+    wire::{self, Answer, Command, Initialize, Message, Operation, Options, Output, Preparation, Start, WindowSource},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -43,12 +44,13 @@ struct Pending<'a> {
     socket: &'a UnixStream,
     end: Instant,
     cancel: &'a AtomicBool,
+    binding_failed: Option<&'a AtomicBool>,
 }
 
 impl Pending<'_> {
     fn attempt(&mut self, mut action: impl FnMut(&mut &UnixStream) -> io::Result<usize>) -> io::Result<usize> {
         loop {
-            if self.cancel.load(Ordering::Relaxed) {
+            if self.cancel.load(Ordering::Relaxed) || self.binding_failed.is_some_and(|failed| failed.load(Ordering::Acquire)) {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
             if Instant::now() >= self.end {
@@ -58,6 +60,86 @@ impl Pending<'_> {
                 Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => continue,
                 result => return result,
             }
+        }
+    }
+}
+
+// Startup runs off the looper. Reap a child that never reached the
+// broker before returning an error to its caller.
+struct Starting(Option<Child>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+struct Compiler {
+    socket: UnixStream,
+    child: Starting,
+    peer: wire::Capabilities,
+}
+
+impl Compiler {
+    fn start(cancel: &AtomicBool, prepare: Option<(&WindowSource, &AtomicBool)>, defer_empty_checks: bool) -> Result<Self, Stop> {
+        let (socket, child) = Self::spawn().map_err(|e| startup_error(&e, cancel))?;
+        let pending = Pending { socket: &socket, cancel, binding_failed: prepare.map(|(_, failed)| failed), end: Instant::now() + TIMEOUT };
+        let peer = Self::negotiate(pending, prepare.map(|(source, _)| source), defer_empty_checks)?;
+        Ok(Self { socket, child, peer })
+    }
+
+    fn negotiate(mut pending: Pending<'_>, prepare: Option<&WindowSource>, defer_empty_checks: bool) -> Result<wire::Capabilities, Stop> {
+        let cancel = pending.cancel;
+        let mut peer = wire::announce(&mut pending, prepare.is_some(), defer_empty_checks).and_then(|()| wire::agree(&mut pending)).map_err(|e| startup_error(&e, cancel))?;
+        peer.prepare_window &= prepare.is_some();
+        peer.defer_empty_checks &= defer_empty_checks;
+        if let Some(source) = prepare.filter(|_| peer.prepare_window) {
+            wire::encode(source).map_err(crate::encoding_error)?.send(&mut pending).map_err(|e| startup_error(&e, cancel))?;
+            let Preparation::Compiled =
+                wire::receive(&mut pending).map_err(|_| if cancel.load(Ordering::Acquire) { error("The action was cancelled.") } else { error("The worker could not compile this window.") })?;
+        }
+        Ok(peer)
+    }
+
+    fn spawn() -> Result<(UnixStream, Starting)> {
+        let (socket, endpoint) = UnixStream::pair()?;
+        socket.set_read_timeout(Some(Duration::from_millis(50)))?;
+        socket.set_write_timeout(Some(Duration::from_millis(50)))?;
+        let child =
+            Spawn::new(std::env::current_exe()?).arg("sandbox-init").env_clear().current_dir("/").stdin(Stdio::from(OwnedFd::from(endpoint))).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        Ok((socket, Starting(Some(child))))
+    }
+
+    fn initialize(mut self, program: Arc<Program>, code: WindowSource, binding: WindowBinding, cancel: Arc<AtomicBool>) -> Result<Process, Stop> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(error("The action was cancelled."));
+        }
+        let WindowBinding { mut host, clock, seed, zone } = binding;
+        let isolated = host.isolated();
+        let origins = host.origins();
+        let check_origins = (isolated && self.peer.check_reset).then(|| origins.clone());
+        let packet = if self.peer.prepare_window {
+            wire::encode(&Initialize { clock, seed, zone, origins })
+        } else {
+            let WindowSource { source, ends, imports } = code;
+            wire::encode(&Start { source, ends, imports, clock, seed, zone, isolated, origins })
+        }
+        .map_err(crate::encoding_error)?;
+        host.clock(clock);
+        let broker = Broker::new(host, program);
+        let mut process = Process::connected(broker, clock, self.socket, self.child.0.take());
+        process.cancel = cancel;
+        process.check_origins = check_origins;
+        process.defer_empty_checks = self.peer.defer_empty_checks;
+        process.window_import = self.peer.window_import;
+        process.task_timings = self.peer.task_timings;
+        packet.send(&mut process.pending()).map_err(|_| error("Olo could not send the app to its worker."))?;
+        match process.collect()? {
+            Output::Done => Ok(process),
+            _ => Err(error("The app worker did not finish starting.")),
         }
     }
 }
@@ -93,6 +175,7 @@ pub struct Process {
     callbacks: HashMap<u64, u64>,
     revision: u64,
     check_origins: Option<Vec<(Span, String)>>,
+    defer_empty_checks: bool,
     window_import: bool,
     pub task_timings: bool,
 }
@@ -104,34 +187,44 @@ impl Process {
         }
         host.set_cancel(cancel.clone());
         host.validate(&program).map_err(error)?;
+        let code = Self::source(&program, imports)?;
+        let defer = host.defer_empty_checks() && host.isolated();
+        Compiler::start(&cancel, None, defer)?.initialize(program, code, WindowBinding { host, clock, seed, zone: zone.into() }, cancel)
+    }
+
+    fn source(program: &Program, imports: Vec<Interface>) -> Result<WindowSource, Stop> {
         if program.validate().is_err() || imports.len() > 128 || imports.iter().any(|i| i.validate().is_err()) {
             return Err(error("Invalid app or dependency. Recompile this revision."));
         }
-        host.clock(clock);
-        let start = Start { source: program.source.to_string(), ends: program.ends, imports, clock, seed, zone: zone.into(), isolated: host.isolated(), origins: host.origins() };
-        let mut process = Self::spawn(Broker::new(host, program), clock).map_err(|e| startup_error(&e, &cancel))?;
-        process.cancel = cancel;
-        let mut pending = process.pending();
-        let capabilities = wire::announce(&mut pending).and_then(|()| wire::agree(&mut pending)).map_err(|e| startup_error(&e, &process.cancel))?;
-        wire::encode(&start).map_err(crate::encoding_error)?.send(&mut pending).map_err(|_| error("Olo could not send the app to its worker."))?;
-        if start.isolated && capabilities.check_reset {
-            process.check_origins = Some(start.origins);
-        }
-        process.window_import = capabilities.window_import;
-        process.task_timings = capabilities.task_timings;
-        match process.collect()? {
-            Output::Done => Ok(process),
-            _ => Err(error("The app worker did not finish starting.")),
-        }
+        Ok(WindowSource { source: program.source.to_string(), ends: program.ends, imports })
     }
 
-    fn spawn(broker: Broker, clock: i64) -> Result<Self> {
-        let (socket, endpoint) = UnixStream::pair()?;
-        socket.set_read_timeout(Some(Duration::from_millis(50)))?;
-        socket.set_write_timeout(Some(Duration::from_millis(50)))?;
-        let child =
-            Spawn::new(std::env::current_exe()?).arg("sandbox-init").env_clear().current_dir("/").stdin(Stdio::from(OwnedFd::from(endpoint))).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-        Ok(Self::connected(broker, clock, socket, Some(child)))
+    pub fn window(program: Arc<Program>, imports: Vec<Interface>, cancel: Arc<AtomicBool>, bind: impl FnOnce(&[Interface]) -> Result<WindowBinding>) -> Result<Self> {
+        ensure!(!cancel.load(Ordering::Acquire), "The action was cancelled.");
+        let code = Self::source(&program, imports)?;
+        ensure!(program.dependencies.iter().eq(code.imports.iter().map(|i| &i.app)), "The window imports changed. Recompile this revision.");
+        let required = program.import_signatures();
+        for import in &code.imports {
+            if let Some(used) = required.get(import.app.as_ref()) {
+                let provided = import.offer_signatures();
+                ensure!(used.iter().all(|(name, signature)| provided.get(name) == Some(signature)), "The window imports changed. Recompile this revision.");
+            }
+        }
+        let failed = AtomicBool::new(false);
+        let (mut binding, compiler) = std::thread::scope(|scope| -> Result<_> {
+            let worker = std::thread::Builder::new().name("otalk compiler".into()).spawn_scoped(scope, || Compiler::start(&cancel, Some((&code, &failed)), false))?;
+            let ready = bind(&code.imports);
+            if ready.is_err() {
+                failed.store(true, Ordering::Release);
+            }
+            let prepared = worker.join().map_err(|_| error("The window compiler stopped."))?;
+            Ok((ready?, prepared?))
+        })?;
+        ensure!(!cancel.load(Ordering::Acquire), "The action was cancelled.");
+        ensure!(!binding.host.isolated(), "A check needs a separate isolated runtime.");
+        binding.host.set_cancel(cancel.clone());
+        binding.host.validate(&program).map_err(error)?;
+        Ok(compiler.initialize(program, code, binding, cancel)?)
     }
 
     fn connected(broker: Broker, clock: i64, socket: UnixStream, child: Option<Child>) -> Self {
@@ -139,6 +232,7 @@ impl Process {
         Self {
             callbacks: HashMap::new(),
             check_origins: None,
+            defer_empty_checks: false,
             window_import: false,
             task_timings: false,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -167,6 +261,9 @@ impl Process {
         if host.origins() != origins {
             return Err(error("The source owners changed. Start a fresh check worker."));
         }
+        if self.defer_empty_checks && !host.defer_empty_checks() {
+            return Err(error("This host needs a fresh worker to observe every check transaction."));
+        }
         // Give the next case a new broker and command buffers. In particular
         // no file permission, pending write, callback or trace crosses over.
         let broker = Broker::new(host, self.broker.program.clone());
@@ -174,6 +271,7 @@ impl Process {
         let mut next = Self::connected(broker, clock, socket, self.child.take());
         next.window_import = self.window_import;
         next.task_timings = self.task_timings;
+        next.defer_empty_checks = self.defer_empty_checks;
         drop(self);
         next.cancel = cancel;
         next.check_origins = Some(origins);
@@ -230,7 +328,7 @@ impl Process {
     }
 
     fn pending(&self) -> Pending<'_> {
-        Pending { socket: &self.socket, cancel: &self.cancel, end: Instant::now() + self.budget() }
+        Pending { socket: &self.socket, cancel: &self.cancel, binding_failed: None, end: Instant::now() + self.budget() }
     }
 
     fn read_answer(&mut self) -> Result<Answer> {
@@ -240,7 +338,7 @@ impl Process {
             remaining = remaining.min(self.budget());
             ensure!(!remaining.is_zero(), "The worker timed out.");
             let from = Instant::now();
-            let msg: Message = wire::receive(&mut Pending { socket: &self.socket, cancel: &self.cancel, end: from + remaining })?;
+            let msg: Message = wire::receive(&mut Pending { socket: &self.socket, cancel: &self.cancel, binding_failed: None, end: from + remaining })?;
             remaining = remaining.saturating_sub(from.elapsed());
             match msg {
                 Message::Answer(out) => {
@@ -425,13 +523,45 @@ mod tests {
     }
 
     #[test]
+    fn an_older_window_worker_waits_for_the_original_start() {
+        struct Live;
+        impl Host for Live {}
+        let app = r#"app Legacy { view { Text("Ready") } }"#;
+        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
+        let code = Process::source(&program, vec![]).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (socket, mut worker) = UnixStream::pair().unwrap();
+        let pending = Pending { socket: &socket, end: Instant::now() + TIMEOUT, cancel: &cancel, binding_failed: None };
+        wire::announce(&mut worker, false, false).unwrap();
+        let peer = Compiler::negotiate(pending, Some(&code), false).unwrap();
+        assert!(!peer.prepare_window && wire::agree(&mut worker).unwrap().prepare_window);
+        worker.set_nonblocking(true).unwrap();
+        assert_eq!(worker.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        worker.set_nonblocking(false).unwrap();
+        let binding = WindowBinding { host: Box::new(Live), clock: 25, seed: 91, zone: "UTC".into() };
+        wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, trace: vec![] })).unwrap();
+        let vm = Compiler { socket, child: Starting(None), peer }.initialize(program, code, binding, cancel).unwrap();
+        let start: Start = wire::receive(&mut worker).unwrap();
+        assert_eq!(start.source, app);
+        assert_eq!((start.clock, start.seed, start.isolated), (25, 91, false));
+        drop(vm);
+    }
+
+    #[test]
     fn cancellation_does_not_need_another_worker_reply() {
         let (socket, _peer) = UnixStream::pair().unwrap();
         socket.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
         let cancelled = AtomicBool::new(false);
-        let mut input = Pending { socket: &socket, end: Instant::now() + TIMEOUT, cancel: &cancelled };
+        let mut input = Pending { socket: &socket, end: Instant::now() + TIMEOUT, cancel: &cancelled, binding_failed: None };
         std::thread::scope(|s| {
             s.spawn(|| cancelled.store(true, Ordering::Release));
+            assert_eq!(input.read(&mut [0u8; 1]).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        });
+        let failed = AtomicBool::new(false);
+        cancelled.store(false, Ordering::Release);
+        input.binding_failed = Some(&failed);
+        std::thread::scope(|s| {
+            s.spawn(|| failed.store(true, Ordering::Release));
             assert_eq!(input.read(&mut [0u8; 1]).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         });
     }

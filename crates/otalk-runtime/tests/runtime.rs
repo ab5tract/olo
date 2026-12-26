@@ -116,16 +116,40 @@ struct Ledger {
     sources: Vec<Vec<Span>>,
     callers: Vec<Option<String>>,
     reject: bool,
+    defer_checks: Option<bool>,
+    turns: Vec<&'static str>,
+    reject_begin: bool,
+    cancel_on_notice: Option<Arc<AtomicBool>>,
 }
 struct Broker(Arc<Mutex<Ledger>>);
 impl Host for Broker {
+    fn isolated(&self) -> bool {
+        self.0.lock().unwrap().defer_checks.is_some()
+    }
+    fn defer_empty_checks(&self) -> bool {
+        self.0.lock().unwrap().defer_checks == Some(true)
+    }
+    fn begin(&mut self, _: u64) -> Result<(), String> {
+        let mut state = self.0.lock().unwrap();
+        state.turns.push("begin");
+        if state.reject_begin {
+            return Err("Cannot start a turn.".into());
+        }
+        Ok(())
+    }
     fn source(&mut self, stack: &[Span]) -> Result<(), String> {
-        self.0.lock().unwrap().sources.push(stack.to_vec());
+        let mut state = self.0.lock().unwrap();
+        state.turns.push("source");
+        state.sources.push(stack.to_vec());
         Ok(())
     }
     fn effect(&mut self, effect: Effect, _: &Cause) -> Result<(), String> {
         let Effect::Notice(message) = effect else { return Err("Unexpected effect".into()) };
-        self.0.lock().unwrap().staged.push(message);
+        let mut state = self.0.lock().unwrap();
+        state.staged.push(message);
+        if let Some(cancel) = state.cancel_on_notice.take() {
+            cancel.store(true, Ordering::Release);
+        }
         Ok(())
     }
     fn caller(&mut self, name: Option<&str>) {
@@ -137,6 +161,7 @@ impl Host for Broker {
     }
     fn commit(&mut self) -> Result<(), String> {
         let mut state = self.0.lock().unwrap();
+        state.turns.push("commit");
         if state.reject {
             return Err("The permission expired.".into());
         }
@@ -145,7 +170,92 @@ impl Host for Broker {
         Ok(())
     }
     fn rollback(&mut self) {
-        self.0.lock().unwrap().staged.clear();
+        let mut state = self.0.lock().unwrap();
+        state.turns.push("rollback");
+        state.staged.clear();
+    }
+}
+
+fn check_turns(defer: bool) -> (Runtime, Arc<Mutex<Ledger>>) {
+    let p = app(
+        r#"app Changes {
+            needs notices because "Announce the saved count."
+            state count = 0
+            keep saved = 0 "Last saved count"
+            view {
+                Text("{count}", name: "Count")
+                Text("{saved}", name: "Last saved")
+                Button("Add", press: () => count += 1)
+                Button("Save", press: () => saved = count)
+                Button("Announce", press: () => { saved += 1; notify("Saved") })
+                Button("Divide", press: () => { count += 1; count += 8 / saved })
+            }
+        }"#,
+        r#"check changes "Add" { click("Add"); expect screen.text("Count") == "1" }
+        check changes "Save" { click("Add"); click("Save"); click("Announce"); expect screen.text("Last saved") == "2" }
+        check changes "Announce" { click("Announce"); expect screen.text("Last saved") == "1" }
+        check changes "Fail" { expect screen.text("Count") == "1" }
+        check changes "Divide" { click("Divide"); expect screen.text("Count") == "1" }"#,
+    );
+    let ledger = Arc::new(Mutex::new(Ledger { defer_checks: Some(defer), ..Ledger::default() }));
+    let runtime = Runtime::with_host(p, Box::new(Broker(ledger.clone()))).unwrap();
+    let mut state = ledger.lock().unwrap();
+    assert_eq!(state.turns, ["begin", "source", "commit"]);
+    state.turns.clear();
+    drop(state);
+    (runtime, ledger)
+}
+
+#[test]
+fn only_checks_on_an_opted_in_host_skip_empty_transactions() {
+    for defer in [false, true] {
+        let (mut runtime, ledger) = check_turns(defer);
+        runtime.run_check(0).unwrap();
+        assert_eq!(ledger.lock().unwrap().turns.is_empty(), defer);
+        ledger.lock().unwrap().turns.clear();
+        runtime.render(600., 400.).unwrap();
+        assert_eq!(ledger.lock().unwrap().turns, ["begin", "commit"]);
+    }
+    let (mut runtime, ledger) = check_turns(true);
+    runtime.run_check(1).unwrap();
+    let state = ledger.lock().unwrap();
+    assert_eq!(state.turns, ["begin", "source", "commit", "begin", "source", "source", "commit"]);
+    assert_eq!(state.committed, ["saved Int 1", "Saved", "saved Int 2"]);
+}
+
+#[test]
+fn a_failed_check_rolls_back_only_if_the_host_started_a_transaction() {
+    let (mut runtime, ledger) = check_turns(true);
+    assert!(runtime.run_check(3).unwrap_err().expected);
+    assert!(ledger.lock().unwrap().turns.is_empty());
+
+    let (mut runtime, ledger) = check_turns(true);
+    assert!(runtime.run_check(4).unwrap_err().say.contains("zero"));
+    assert!(ledger.lock().unwrap().turns.is_empty());
+    assert_eq!(runtime.state()["count"], 0);
+
+    let (mut runtime, ledger) = check_turns(true);
+    ledger.lock().unwrap().reject_begin = true;
+    assert!(runtime.run_check(2).unwrap_err().say.contains("Cannot start"));
+    assert_eq!(ledger.lock().unwrap().turns, ["begin"]);
+    assert_eq!(runtime.state()["saved"], 0);
+
+    for cancel in [false, true] {
+        let (mut runtime, ledger) = check_turns(true);
+        if cancel {
+            let flag = Arc::new(AtomicBool::new(false));
+            runtime.set_cancel(flag.clone());
+            ledger.lock().unwrap().cancel_on_notice = Some(flag);
+        } else {
+            ledger.lock().unwrap().reject = true;
+        }
+        let err = runtime.run_check(2).unwrap_err();
+        assert!(err.say.contains(if cancel { "cancelled" } else { "expired" }), "{err}");
+        assert_eq!(runtime.state()["saved"], 0);
+        let state = ledger.lock().unwrap();
+        assert_eq!(state.turns.first(), Some(&"begin"));
+        assert_eq!(state.turns.last(), Some(&"rollback"));
+        assert!(state.staged.is_empty() && state.committed.is_empty());
     }
 }
 

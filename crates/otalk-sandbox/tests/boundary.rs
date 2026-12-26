@@ -5,6 +5,7 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("limited-parent") {
         return constrained_worker();
     }
+    prepared_windows()?;
     incompatible_hosts()?;
     inherited_limit()?;
     task_timings()?;
@@ -23,7 +24,7 @@ fn main() -> anyhow::Result<()> {
 use anyhow::{Result, ensure};
 use otalk_lang::{Inputs, Span};
 use otalk_runtime::{Cause, Effect, Host, Limits};
-use otalk_sandbox::Runtime;
+use otalk_sandbox::{Runtime, WindowBinding};
 use serde_json::json;
 use std::sync::{
     Arc, Mutex,
@@ -36,6 +37,92 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
+
+fn prepared_windows() -> Result<()> {
+    let app = r#"app Report {
+        needs Hours.minutes because "Read the current total."
+        keep title = "default" "The saved report heading."
+        state minutes = Hours.minutes() ?? 0
+        state local = now().hour
+        state roll = 0
+        setting size: Int in 1...5 = 1 { for line size
+            effect "Add {size}"
+        }
+        on open { roll = random.int(1, 10000) }
+        view { Text("{minutes} {local} {size} {roll}") }
+    }"#;
+    let provider = otalk_lang::interface_of(r#"app Hours { offer fn minutes() -> Int "Time logged" { 45 } view {} }"#);
+    let imports = vec![provider];
+    let program = Arc::new(otalk_lang::compile(Inputs { app, others: &imports, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let slot = program.globals[program.keeps[0].global as usize].at;
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    struct Live(Arc<Mutex<Vec<&'static str>>>, Span);
+    impl Host for Live {
+        fn origins(&self) -> Vec<(Span, String)> {
+            vec![(self.1, "personal".into())]
+        }
+        fn clock(&mut self, ms: i64) {
+            assert_eq!(ms, 3_600_000);
+        }
+        fn kept(&mut self, name: &str, _: &str) -> Result<Option<serde_json::Value>, String> {
+            assert_eq!(name, "title");
+            self.0.lock().unwrap().push("keep");
+            Ok(Some(json!("Saved")))
+        }
+        fn ask(&mut self, app: &str, name: &str, _: &[serde_json::Value]) -> Result<serde_json::Value, String> {
+            assert_eq!((app, name), ("Hours", "minutes"));
+            self.0.lock().unwrap().push("offer");
+            Ok(json!(45))
+        }
+    }
+    let bind = || WindowBinding { host: Box::new(Live(reads.clone(), slot)), clock: 3_600_000, seed: 123, zone: "America/Los_Angeles".into() };
+    let changed = otalk_lang::interface_of(r#"app Hours { offer fn minutes() -> Text "Time logged" { "45" } view {} }"#);
+    ensure!(Runtime::launch_window(program.clone(), vec![changed], Arc::default(), |_| panic!("A stale interface reached the owner.")).is_err());
+    // This test runs first in a standalone process. Each failed preparation
+    // must reap its child before returning, including a failed compilation.
+    let no_children = || -> Result<()> {
+        for task in std::fs::read_dir("/proc/self/task")? {
+            ensure!(std::fs::read_to_string(task?.path().join("children"))?.trim().is_empty());
+        }
+        Ok(())
+    };
+    let error = Runtime::launch_window(program.clone(), imports.clone(), Arc::default(), |_| anyhow::bail!("Owner refused the revision.")).err().unwrap();
+    ensure!(error.to_string().contains("Owner refused"));
+    no_children()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let error = Runtime::launch_window(program.clone(), imports.clone(), cancel.clone(), |_| {
+        cancel.store(true, Ordering::Release);
+        Ok(bind())
+    })
+    .err()
+    .unwrap();
+    ensure!(error.to_string().contains("cancelled"));
+    no_children()?;
+    let mut invalid = (*program).clone();
+    invalid.source = app.replace("Text(", "Oops(").into();
+    let error = Runtime::launch_window(Arc::new(invalid), imports.clone(), Arc::default(), |_| Ok(bind())).err().unwrap();
+    ensure!(error.to_string().contains("compile"), "{error}");
+    no_children()?;
+    ensure!(reads.lock().unwrap().is_empty());
+    let mut prepared = Runtime::launch_window(program.clone(), imports.clone(), Arc::default(), |checked| {
+        ensure!(checked == imports && reads.lock().unwrap().is_empty());
+        Ok(bind())
+    })?;
+    ensure!(reads.lock().unwrap().len() == 2);
+    let WindowBinding { host, clock, seed, zone } = bind();
+    let mut ordinary = Runtime::launch(program, imports, host, clock, seed, &zone)?;
+    for vm in [&mut ordinary, &mut prepared] {
+        vm.setting("size", json!(4))?;
+        vm.open_window()?;
+        vm.render(320., 180.)?;
+        vm.commit_window()?;
+        let state = vm.state();
+        ensure!(state["title"] == "Saved" && state["$otalk"]["slots"]["title"]["owner"] == "personal");
+        ensure!(state["minutes"] == 45 && state["local"] == 17 && state["size"] == 4 && state["roll"] != 0, "{state}");
+    }
+    ensure!(ordinary.state() == prepared.state());
+    Ok(())
+}
 
 fn inherited_limit() -> Result<()> {
     use std::os::unix::process::CommandExt;
@@ -216,6 +303,9 @@ struct Ledger {
     cancel: Option<Arc<AtomicBool>>,
     refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     rendering: Vec<Option<bool>>,
+    defer_empty_checks: bool,
+    begins: usize,
+    commits: usize,
 }
 struct Authority(Arc<Mutex<Ledger>>);
 impl Host for Authority {
@@ -233,6 +323,13 @@ impl Host for Authority {
     }
     fn isolated(&self) -> bool {
         true
+    }
+    fn defer_empty_checks(&self) -> bool {
+        self.0.lock().unwrap().defer_empty_checks
+    }
+    fn begin(&mut self, _: u64) -> Result<(), String> {
+        self.0.lock().unwrap().begins += 1;
+        Ok(())
     }
     fn clock(&mut self, ms: i64) {
         self.0.lock().unwrap().time = ms;
@@ -259,6 +356,7 @@ impl Host for Authority {
         if state.full {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC).to_string());
         }
+        state.commits += 1;
         let notices = std::mem::take(&mut state.staged);
         state.notices.extend(notices);
         Ok(())
@@ -493,6 +591,7 @@ fn fresh_checks() -> Result<()> {
         ensure!(!worker.can_reset_check());
         worker.run_check(0)?;
         ensure!(!worker.take_trace().is_empty() && worker.can_reset_check());
+        ensure!(first.lock().unwrap().begins > 2);
         let notice = first.lock().unwrap().notices[0].clone();
         let second = Arc::new(Mutex::new(Ledger::default()));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -513,6 +612,21 @@ fn fresh_checks() -> Result<()> {
         ensure!(limited.run_check(0).unwrap_err().limit && !limited.can_reset_check());
         ensure!(limited.reset_check(host(), 0, 1, "UTC", Arc::default()).is_err());
     }
+
+    // Only initialization and the notice need a transaction. The same
+    // worker must honor the opt-in after it starts a fresh VM.
+    let deferred = || Arc::new(Mutex::new(Ledger { defer_empty_checks: true, ..Ledger::default() }));
+    let first = deferred();
+    let second = deferred();
+    let mut worker = launch(first.clone())?;
+    worker.run_check(0)?;
+    let mut worker = worker.reset_check(Box::new(Authority(second.clone())), 0, 1, "UTC", Arc::default())?;
+    worker.run_check(0)?;
+    for log in [first, second] {
+        let state = log.lock().unwrap();
+        ensure!((state.begins, state.commits, state.notices.len()) == (2, 2, 1), "The check started {} transactions and committed {}.", state.begins, state.commits);
+    }
+    ensure!(worker.reset_check(host(), 0, 1, "UTC", Arc::default()).is_err());
 
     struct Live;
     impl Host for Live {}

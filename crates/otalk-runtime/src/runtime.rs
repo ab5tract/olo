@@ -204,7 +204,12 @@ impl Runtime {
         if !self.startup.allows(from == "open", from == "view") {
             return stop("Finish opening the window before starting another action.");
         }
-        vm.cause.action = self.startup.begin(vm.host.as_mut(), vm.cause.action).or_else(stop)?;
+        // An isolated check can spend many turns editing local state. Start
+        // its transaction at the first source site that needs the host.
+        vm.begin_pending = self.checking && !self.startup.pending() && vm.host.defer_empty_checks() && vm.host.isolated();
+        if !vm.begin_pending {
+            vm.cause.action = self.startup.begin(vm.host.as_mut(), vm.cause.action).or_else(stop)?;
+        }
         // Initializers and conversions can call actions. They run before
         // the window accepts the revision, so they must not publish writes.
         vm.preparing = !persist;
@@ -265,19 +270,24 @@ impl Runtime {
                     let g = &p.globals[i];
                     let mut stack = vm.origin.clone();
                     stack.push(g.at);
-                    vm.host.source(&stack).or_else(stop)?;
+                    vm.source_stack(&stack)?;
                     let value = vm.encode(&vm.globals[i].clone(), &g.ty)?;
                     vm.host.keep(&g.name, &p.types.shape(&g.ty), value).or_else(stop)?;
                 }
             }
             vm.interrupt()?;
-            self.startup.end_turn(vm.host.as_mut(), vm.cause.action).or_else(stop)?;
+            if !vm.begin_pending {
+                self.startup.end_turn(vm.host.as_mut(), vm.cause.action).or_else(stop)?;
+            }
             Ok(result)
         });
         vm.origin.clear();
         vm.preparing = false;
+        let started = !std::mem::take(&mut vm.begin_pending);
         if result.is_err() {
-            self.startup.rollback_turn(vm.host.as_mut());
+            if started {
+                self.startup.rollback_turn(vm.host.as_mut());
+            }
             vm.globals = old;
             vm.rng = rng;
             vm.keys = keys;
@@ -741,12 +751,12 @@ pub(crate) fn init(vm: &mut Vm, restart: bool) -> Res<()> {
             continue;
         }
         if g.kind == GlobalKind::Keep {
-            vm.host.source(&[g.at]).or_else(stop)?;
+            vm.source_stack(&[g.at])?;
             let saved = match vm.host.kept(&g.name, &p.types.shape(&g.ty)) {
                 Ok(value) => value,
                 Err(issue) => {
                     let Some((from, f)) = conversion(&p, i) else { return stop(issue) };
-                    vm.host.source(&[g.at]).or_else(stop)?;
+                    vm.source_stack(&[g.at])?;
                     let Some(prior) = vm.host.kept(&g.name, &p.types.shape(from)).or_else(stop)? else { return stop(issue) };
                     vm.globals[i] = convert(vm, &prior, from, f, &g.name)?;
                     vm.loaded_keeps.insert(i);

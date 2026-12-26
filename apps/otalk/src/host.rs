@@ -6,7 +6,7 @@ use olo_kit::notify::{Note, Notifier};
 use otalk_lang::{Span, access::Access};
 use otalk_package::Effective;
 use otalk_runtime::{Cause, Edit, Effect, Host, Query, Thing};
-use otalk_sandbox::Runtime;
+use otalk_sandbox::{Runtime, WindowBinding};
 use otalk_store::{May, Scope};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -33,50 +33,78 @@ fn authorize_opening_write(mode: Mode, safe: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn matches_binding(parts: &otalk_store::Parts, title: &str, revision: &str, source: &Effective) -> bool {
+    parts.extra.get("otalk_revision").and_then(Value::as_str) == Some(revision)
+        && parts.extra.get("otalk_base").and_then(Value::as_str) == Some(source.base_sha256.as_str())
+        && parts.extra.get("otalk_layers") == Some(&serde_json::json!(source.grant_sha256))
+        && parts.title == title
+        && parts.code == source.source
+        && parts.checks == source.checks
+        && parts.spec == source.spec
+        && parts.settings.len() == source.settings.len()
+        && source.settings.iter().all(|(name, value)| parts.settings.get(name) == Some(value))
+}
+
 pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mode, updates: Option<offers::Updates>, cancel: Arc<std::sync::atomic::AtomicBool>) -> Result<Runtime> {
     let draft = broker::load(profile, id, safe)?;
     let source = draft.effective()?;
     let imports = otalk_tools::interfaces(&profile.registry(), &draft)?;
     let program = Arc::new(source.compile(&imports)?);
-    let mut data = broker.connect(&draft, safe)?;
-    ensure!(data.version.parts.code == source.source && data.version.parts.checks == source.checks, "The data service bound a different revision. Retry opening {id}.");
     let settings = source.settings.clone();
-    let demo = profile.fixture()?;
-    let time = if demo { otalk_examples::CLOCK_MS } else { profile::now() };
-    let system_zone = jiff::tz::TimeZone::system();
-    let zone = if demo { otalk_examples::ZONE } else { system_zone.iana_name().unwrap_or("UTC") };
-    let owners = program
-        .keeps
-        .iter()
-        .map(|k| {
-            let global = &program.globals[k.global as usize];
-            let layer = source.layer_at(global.at.start as usize).unwrap_or_default();
-            (global.name.clone(), layer.to_owned())
-        })
-        .collect();
-    // A window awaiting its first grant has no previous state to expose.
-    // Without a stamp the store checks every prior writer on restore.
-    let window_reads = if mode == Mode::Window { data.window_reads().ok() } else { None };
-    let host = Live {
-        safe,
-        window_reads,
-        owners,
-        mode,
-        offers: offers::Client::new(&program, draft.expected.as_deref().context("Install the calling app first.")?, updates),
-        notifier: None,
-        profile: profile.clone(),
-        id: id.into(),
-        source,
-        data,
-        time,
-        action: 0,
-        scope: Scope::default(),
-        caller: String::new(),
-        pending: None,
-        keeps: Vec::new(),
-        edited: false,
+    let bind = |compiled: &[otalk_lang::Interface]| -> Result<WindowBinding> {
+        let revision = draft.expected.as_deref().context("Install the calling app first.")?;
+        let mut data = broker.connect(&draft, safe)?;
+        ensure!(
+            data.version.name == program.name && matches_binding(&data.version.parts, &draft.base.manifest.name, revision, &source),
+            "The data service bound a different revision. Retry opening {id}."
+        );
+        // A provider can change independently of this app's receipt.
+        if !compiled.is_empty() {
+            ensure!(otalk_tools::interfaces(&profile.registry(), &draft)? == compiled, "An imported app changed. Retry opening {id}.");
+        }
+        let demo = profile.fixture()?;
+        let time = if demo { otalk_examples::CLOCK_MS } else { profile::now() };
+        let system_zone = jiff::tz::TimeZone::system();
+        let zone = if demo { otalk_examples::ZONE } else { system_zone.iana_name().unwrap_or("UTC") };
+        let owners = program
+            .keeps
+            .iter()
+            .map(|k| {
+                let global = &program.globals[k.global as usize];
+                let layer = source.layer_at(global.at.start as usize).unwrap_or_default();
+                (global.name.clone(), layer.to_owned())
+            })
+            .collect();
+        // A window awaiting its first grant has no previous state to expose.
+        // Without a stamp the store checks every prior writer on restore.
+        let window_reads = if mode == Mode::Window { data.window_reads().ok() } else { None };
+        let host = Live {
+            safe,
+            window_reads,
+            owners,
+            mode,
+            offers: offers::Client::new(&program, revision, updates),
+            notifier: None,
+            profile: profile.clone(),
+            id: id.into(),
+            source,
+            data,
+            time,
+            action: 0,
+            scope: Scope::default(),
+            caller: String::new(),
+            pending: None,
+            keeps: Vec::new(),
+            edited: false,
+        };
+        Ok(WindowBinding { host: Box::new(host), clock: time, seed: if demo { otalk_examples::SEED } else { time as u64 }, zone: zone.into() })
     };
-    let mut runtime = Runtime::launch_with_cancel(program, imports, Box::new(host), time, if demo { otalk_examples::SEED } else { time as u64 }, zone, cancel)?;
+    let mut runtime = if mode == Mode::Probe {
+        let WindowBinding { host, clock, seed, zone } = bind(&imports)?;
+        Runtime::launch_with_cancel(program, imports, host, clock, seed, &zone, cancel)?
+    } else {
+        Runtime::launch_window(program.clone(), imports, cancel, bind)?
+    };
     for (name, value) in settings {
         runtime.setting(&name, value)?;
     }
@@ -419,6 +447,26 @@ impl Host for Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_needs_the_exact_revision_even_with_identical_code() {
+        let mut source = Effective::default();
+        source.base_sha256 = "base".into();
+        source.grant_sha256.insert("personal".into(), "layer".into());
+        source.settings.insert("size".into(), 3.into());
+        let mut parts = otalk_store::Parts { title: "Notes".into(), ..Default::default() };
+        parts.extra.insert("otalk_revision".into(), "active".into());
+        parts.extra.insert("otalk_base".into(), "base".into());
+        parts.extra.insert("otalk_layers".into(), serde_json::json!({"personal":"layer"}));
+        parts.settings.insert("size".into(), 3.into());
+        assert!(matches_binding(&parts, "Notes", "active", &source));
+        assert!(!matches_binding(&parts, "Notes", "previous", &source));
+        parts.settings.insert("size".into(), 4.into());
+        assert!(!matches_binding(&parts, "Notes", "active", &source));
+        parts.settings.insert("size".into(), 3.into());
+        parts.extra.insert("otalk_layers".into(), serde_json::json!({"other":"layer"}));
+        assert!(!matches_binding(&parts, "Notes", "active", &source));
+    }
 
     #[test]
     fn privacy_cannot_bypass_safe_start_on_a_record_write() {
