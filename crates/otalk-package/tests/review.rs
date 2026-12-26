@@ -50,6 +50,43 @@ fn editors_cannot_overwrite_a_saved_change_or_revive_a_discarded_copy() -> Resul
 }
 
 #[test]
+fn a_disabled_layer_edit_changes_the_saved_stamp_only_after_saving() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reg = Registry::new(dir.path());
+    let mut draft = reg.propose(app()?)?;
+    draft.put(layer("", "// @before buttons\nText(\"First\")")?)?;
+    draft.toggle("count", false)?;
+    assert!(draft.saved_stamp().is_empty());
+    reg.save(&draft, "rae")?;
+    let previous = reg.load("counter", &draft.id)?;
+    assert!(!previous.saved_stamp().is_empty());
+    draft.put(layer("", "// @before buttons\nText(\"Second\")")?)?;
+    assert_eq!(previous.effective()?.source, draft.effective()?.source);
+    assert_eq!(draft.saved_stamp(), previous.saved_stamp());
+    reg.save(&draft, "rae")?;
+    assert_ne!(draft.saved_stamp(), previous.saved_stamp());
+    assert_eq!(draft.saved_stamp(), reg.load("counter", &draft.id)?.saved_stamp());
+    Ok(())
+}
+
+#[test]
+fn standalone_checkers_supply_their_own_inputs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reg = Registry::new(dir.path());
+    let draft = reg.propose(app()?)?;
+    assert_eq!(reg.observe("counter")?, None);
+    let candidate = reg.prepare_with_inputs(&draft, "rae", |effective, inputs| {
+        assert_eq!(inputs, None);
+        let mut proof = checked(effective)?;
+        proof.inputs.records = "version 1".into();
+        Ok(proof)
+    })?;
+    assert_eq!(candidate.inputs().records, "version 1");
+    assert!(reg.commit(&candidate, &Default::default()).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_discarded_check_cannot_complete_a_different_attempt_with_the_same_id() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let reg = Registry::new(dir.path());

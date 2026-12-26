@@ -56,7 +56,10 @@ pub fn observe_live_inputs(read: fn(&Path, &str) -> Result<LiveInputs>) {
 }
 
 impl Registry {
-    fn observe(&self, app: &str) -> Result<Option<LiveInputs>> {
+    /// Read the broker's current versions for a preview. Standalone
+    /// callers without an observer receive `None`.
+    pub fn observe(&self, app: &str) -> Result<Option<LiveInputs>> {
+        crate::app_id(app)?;
         OBSERVER.get().map(|read| read(&self.root, app)).transpose().context("Cannot read the live schema, record versions and grants. Try the preview again.")
     }
 }
@@ -288,6 +291,12 @@ fn now() -> u64 {
 }
 
 impl Draft {
+    /// Identifies the last save this editor made or loaded, including
+    /// disabled layers. A new draft has an empty stamp until its first save.
+    pub fn saved_stamp(&self) -> String {
+        self.observed.token()
+    }
+
     pub fn effective(&self) -> Result<Effective> {
         self.validate_layers()?;
         let enabled: Vec<_> = self.layers.iter().filter(|l| !self.disabled.contains(&l.info.id)).collect();

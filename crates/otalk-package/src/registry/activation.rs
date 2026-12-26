@@ -108,13 +108,20 @@ impl Registry {
     }
 
     pub fn prepare(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective) -> Result<Proof>) -> Result<Candidate> {
+        self.prepare_with_inputs(draft, actor, |source, _| check(source))
+    }
+
+    /// Pass the broker snapshot for this attempt to the checker. Without
+    /// a broker, the proof supplies the inputs. Commit checks them again
+    /// even when the checker returns a cached proof.
+    pub fn prepare_with_inputs(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
         self.save(draft, actor)?;
         let app = &draft.base.manifest.id;
         let mut pending = {
             let _lock = self.lock(app)?;
             let mut pending = self.pending(app, &draft.id)?;
             ensure!(pending.events.last().is_some_and(|e| e.phase == Phase::Draft && e.actor == actor) && self.load(app, &draft.id)? == *draft, "The saved draft changed. Open it again.");
-            ensure!(pending.stamp == draft.observed.token(), "The saved draft changed. Open it again.");
+            ensure!(pending.stamp == draft.saved_stamp(), "The saved draft changed. Open it again.");
             pending.attempt = Uuid::new_v4().to_string();
             self.record(app, &draft.id, &mut pending, Phase::Checking, None)?;
             pending
@@ -138,7 +145,7 @@ impl Registry {
         }
     }
 
-    fn checked(&self, draft: &Draft, actor: &str, pending: &Pending, check: impl FnOnce(&Effective) -> Result<Proof>) -> Result<Candidate> {
+    fn checked(&self, draft: &Draft, actor: &str, pending: &Pending, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
         let m = &draft.base.manifest;
         let live = self.check_current(&m.id, draft.expected.as_deref(), draft.generation)?;
         let publisher = self.published(&m.id, &draft.published)?;
@@ -146,7 +153,7 @@ impl Registry {
         let dependencies = self.dependencies(&draft.base)?;
         let effective = draft.effective()?;
         let observed = self.observe(&m.id)?;
-        let mut proof = check(&effective)?;
+        let mut proof = check(&effective, observed.as_ref())?;
         // The host dispatches only operations that both the manifest and
         // the program publish. An app can also advertise file actions.
         proof.offers.retain(|name, _| m.operations.contains(name));

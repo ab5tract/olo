@@ -6,9 +6,13 @@ use otalk_package::{Candidate, Effective, LiveInputs, Package, Phase, Proof, Reg
 use std::{
     fs::{self, File},
     path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
+static READS: AtomicUsize = AtomicUsize::new(0);
+
 fn observe(root: &Path, app: &str) -> Result<LiveInputs> {
+    READS.fetch_add(1, Ordering::Relaxed);
     ensure!(app == "counter", "Unexpected app");
     // A broker can need the registry while serving this request.
     let lock = File::open(root)?;
@@ -54,18 +58,25 @@ fn broker_inputs_override_the_client_and_fail_closed_before_and_after_checks() -
     assert_eq!(reg.history("counter")?.last().unwrap().phase, Phase::Rejected);
     let initial = LiveInputs { schema: "counter-1".into(), records: "4".into(), grants: "read".into() };
     fs::write(&path, serde_json::to_vec(&initial)?)?;
+    assert_eq!(reg.observe("counter")?.as_ref(), Some(&initial));
     let live = reg.activate(&install, "person", checked)?;
     let decision = tmp.path().join(".decision");
     assert_eq!(fs::read_to_string(&decision)?, "true");
     let mut edit = reg.edit("counter")?;
     edit.base.files.insert("spec.md".into(), b"# Counter\nCount presses.".to_vec());
-    let candidate = reg.prepare(&edit, "agent", |e| {
-        let changed = LiveInputs { grants: "withdrawn".into(), ..initial.clone() };
+    let cached = checked(&edit.effective()?)?;
+    let changed = LiveInputs { grants: "withdrawn".into(), ..initial.clone() };
+    let reads = READS.load(Ordering::Relaxed);
+    let candidate = reg.prepare_with_inputs(&edit, "agent", |_, snapshot| {
+        File::open(tmp.path())?.try_lock()?;
+        assert_eq!(snapshot, Some(&initial));
         fs::write(&path, serde_json::to_vec(&changed)?)?;
-        checked(e)
+        Ok(cached.clone())
     })?;
+    assert_eq!(READS.load(Ordering::Relaxed), reads + 1);
     assert_eq!(candidate.inputs(), &initial);
     assert!(reg.commit(&candidate, &initial).is_err());
+    assert_eq!(READS.load(Ordering::Relaxed), reads + 2);
     assert_eq!(reg.status("counter")?, live);
     assert_eq!(reg.history("counter")?.last().unwrap().phase, Phase::Rejected);
 
@@ -73,7 +84,13 @@ fn broker_inputs_override_the_client_and_fail_closed_before_and_after_checks() -
     for (action, expected) in [("cancel", Phase::Cancelled), ("edit", Phase::Rejected), ("closed", Phase::Rejected)] {
         fs::write(&window, action)?;
         fs::remove_file(&decision)?;
-        assert!(reg.activate(&edit, "agent", checked).is_err());
+        let candidate = reg.prepare_with_inputs(&edit, "agent", |_, snapshot| {
+            if action == "edit" {
+                assert_eq!(snapshot, Some(&changed));
+            }
+            Ok(cached.clone())
+        })?;
+        assert!(reg.commit(&candidate, candidate.inputs()).is_err());
         assert_eq!(reg.history("counter")?.last().unwrap().phase, expected);
         assert_eq!(reg.status("counter")?, live);
         if action == "closed" {

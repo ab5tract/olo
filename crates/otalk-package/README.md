@@ -128,7 +128,9 @@ It holds the displaced save when the two copies disagree.
 Each app has a small `active.json` receipt. Its revision points into
 `revisions/`, whose documents refer to immutable source files under
 `objects/`. `drafts/` keeps attempted changes, the author's name and
-progress. A saved draft has a token for the editor that loaded it.
+progress. `Draft::saved_stamp` identifies the last save an editor made
+or loaded, including edits to disabled layers. A new draft has an empty
+stamp until its first save.
 If someone else saves first, load the draft again before applying changes.
 Each check also has its own ID. Discarding a draft cancels that check.
 Back up the entire app directory to retain editable source,
@@ -173,6 +175,12 @@ registry reads the live receipt again. If the coordinator reverted,
 suspended or replaced the revision, the editor receives an error. Hosts
 that omit both callbacks can supply `LiveInputs` directly and control
 window preparation between `prepare` and `commit`.
+
+A preview can query the broker with `Registry::observe`. For a check,
+use `prepare_with_inputs` to receive the snapshot the registry took for
+that attempt. A checker can include those versions in its cache key
+without querying the broker again. Commit still reads the current
+versions and rejects stale results even when the checker reused a proof.
 
 `Registry::diagnose` reports the current and working revisions, enabled
 and disabled layer IDs, latest attempt and failure locations. It omits
