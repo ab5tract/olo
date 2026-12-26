@@ -91,7 +91,13 @@ struct Client {
     size: Option<(i32, i32)>,
     captured: Option<bool>,
     stopped: bool,
+    cursor: Cursor,
+}
+
+#[derive(Default)]
+struct Cursor {
     position: Option<(i32, i32)>,
+    hotspot: (i32, i32),
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -146,8 +152,9 @@ impl Dispatch<frame::ExtImageCopyCaptureFrameV1, ()> for Client {
 impl Dispatch<cursor::ExtImageCopyCaptureCursorSessionV1, ()> for Client {
     fn event(c: &mut Self, _: &cursor::ExtImageCopyCaptureCursorSessionV1, event: cursor::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            cursor::Event::Position { x, y } => c.position = Some((x, y)),
-            cursor::Event::Leave => c.position = None,
+            cursor::Event::Position { x, y } => c.cursor.position = Some((x, y)),
+            cursor::Event::Hotspot { x, y } => c.cursor.hotspot = (x, y),
+            cursor::Event::Leave => c.cursor.position = None,
             _ => {}
         }
     }
@@ -162,13 +169,15 @@ delegate_noop!(Client: ignore copy::ExtImageCopyCaptureManagerV1);
 
 enum Share<'a> {
     Screen,
+    WithCursor,
+    Fitted(u32, u32),
     CompareFitted,
     Cursor,
     CursorUntilRemoved(&'a dyn Fn()),
     RetryAfterBindFailure,
 }
 
-fn share(server: &Server, name: &str, what: Share<'_>) -> (image::RgbaImage, Option<(i32, i32)>) {
+fn share(server: &Server, name: &str, what: Share<'_>) -> (image::RgbaImage, Cursor) {
     let conn = Connection::from_socket(UnixStream::connect(&server.wayland).unwrap()).unwrap();
     let mut queue = conn.new_event_queue::<Client>();
     let qh = queue.handle();
@@ -183,12 +192,17 @@ fn share(server: &Server, name: &str, what: Share<'_>) -> (image::RgbaImage, Opt
     sync(&mut client);
     let (_, output) = client.outputs.iter().find(|(n, _)| n == name).unwrap();
     let source = client.sources.as_ref().unwrap().create_source(output, &qh, ());
+    let source = match what {
+        Share::Fitted(w, h) => client.fitted.as_ref().unwrap().create_fitted_source(&source, w, h, &qh, ()),
+        _ => source,
+    };
     let copier = client.copier.as_ref().unwrap();
     let session = if matches!(what, Share::Cursor | Share::CursorUntilRemoved(_)) {
         let pointer = client.seat.as_ref().unwrap().get_pointer(&qh, ());
         copier.create_pointer_cursor_session(&source, &pointer, &qh, ()).get_capture_session(&qh, ())
     } else {
-        copier.create_session(&source, copy::Options::empty(), &qh, ())
+        let options = if matches!(what, Share::WithCursor) { copy::Options::PaintCursors } else { copy::Options::empty() };
+        copier.create_session(&source, options, &qh, ())
     };
     sync(&mut client);
     let (w, h) = client.size.expect("the share's size");
@@ -248,7 +262,7 @@ fn share(server: &Server, name: &str, what: Share<'_>) -> (image::RgbaImage, Opt
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    (pixels, client.position)
+    (pixels, client.cursor)
 }
 
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
@@ -438,10 +452,99 @@ fn a_mirror_shares_the_fitted_cursor() {
     let server = Server::with_screens("1280x800,1280x800,800x800", &[]);
     server.configure("HEADLESS-3", OutputConfig { scale: Some(1.0), mirror: Some("HEADLESS-2".into()), ..Default::default() });
     server.ask(Request::Synthetic { events: vec![SyntheticEvent::Move { x: 640.0 + 160.0, y: 120.0 }] });
-    let (cursor, position) = share(&server, "HEADLESS-3", Share::Cursor);
-    assert_eq!(position, Some((200, 300)));
+    let (cursor, info) = share(&server, "HEADLESS-3", Share::Cursor);
+    assert_eq!(info.position, Some((200, 300)));
     assert_eq!(cursor.dimensions(), (40, 40));
     assert!(cursor.pixels().any(|p| p[3] != 0));
+}
+
+#[test]
+#[ignore = "live: a fractional scale on a same-size mirror"]
+fn a_fractional_source_keeps_its_pixels_on_a_same_size_mirror() {
+    let server = Server::with_screens("1280x800,1280x800", &[]);
+    server.configure("HEADLESS-2", OutputConfig { scale: Some(1.0), mirror: Some("HEADLESS-1".into()), ..Default::default() });
+    let window = open_window(&server, (48, 64));
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        server.configure("HEADLESS-1", OutputConfig { scale: Some(scale), ..Default::default() });
+        server.ask(Request::Place { id: window.id, frame: Frame { x: 541, y: 309, width: 48, height: 64 } });
+        let source = server.display_picture("HEADLESS-1");
+        assert!(rgba_pixels(&source).contains(&[0, 0, 0, 255]));
+        assert!(server.display_picture("HEADLESS-2") == source, "the mirror shifted at {scale}x");
+        assert!(share(&server, "HEADLESS-2", Share::Screen).0.as_raw() == &source[8..], "the share shifted at {scale}x");
+    }
+}
+
+#[test]
+#[ignore = "live: the cursor hotspot on a rotated mirror"]
+fn the_mirrors_cursor_position_matches_its_embedded_hotspot() {
+    let server = Server::with_screens("1200x900,2400x1800", &[]);
+    server.configure("HEADLESS-1", OutputConfig { scale: Some(1.5), rotation: Some(90), ..Default::default() });
+    server.configure("HEADLESS-2", OutputConfig { scale: Some(1.0), rotation: Some(90), mirror: Some("HEADLESS-1".into()), ..Default::default() });
+    server.ask(Request::Synthetic { events: vec![SyntheticEvent::Move { x: 101.0, y: 201.0 }] });
+    let (cursor, info) = share(&server, "HEADLESS-2", Share::Cursor);
+    let plain = share(&server, "HEADLESS-2", Share::Screen).0;
+    let embedded = share(&server, "HEADLESS-2", Share::WithCursor).0;
+    // The corner of the visible ink can be inside the cursor buffer.
+    fn corner(ink: impl Iterator<Item = (u32, u32)>) -> (i32, i32) {
+        let (x, y) = ink.reduce(|(left, top), (x, y)| (left.min(x), top.min(y))).unwrap();
+        (x as i32, y as i32)
+    }
+    let (cx, cy) = corner(cursor.enumerate_pixels().filter_map(|(x, y, p)| (p[3] != 0).then_some((x, y))));
+    let (x, y) = corner(embedded.enumerate_pixels().filter_map(|(x, y, p)| (p != plain.get_pixel(x, y)).then_some((x, y))));
+    assert_eq!(info.position, Some((x - cx + info.hotspot.0, y - cy + info.hotspot.1)));
+}
+
+#[test]
+#[ignore = "live: cursor and window edges on a letterboxed mirror"]
+fn a_mirror_keeps_windows_and_the_cursor_inside_the_picture() {
+    let server = Server::with_screens("1280x800,800x800", &[]);
+    server.configure("HEADLESS-1", OutputConfig { scale: Some(1.0), ..Default::default() });
+    server.configure("HEADLESS-2", OutputConfig { scale: Some(1.0), mirror: Some("HEADLESS-1".into()), ..Default::default() });
+    // The desktop fills rows 150 through 649. Both the window and the
+    // pointer extend below the last row on the source.
+    server.ask(Request::Synthetic { events: vec![SyntheticEvent::Move { x: 410.0, y: 798.0 }] });
+    let plain = share(&server, "HEADLESS-2", Share::Screen).0;
+    let pointer = share(&server, "HEADLESS-2", Share::WithCursor).0;
+    let window = open_window(&server, (128, 96));
+    server.ask(Request::Place { id: window.id, frame: Frame { x: 300, y: 774, width: 128, height: 96 } });
+    let edge = server.display_picture("HEADLESS-2");
+    let spill = |pixels: &[u8]| {
+        assert!(pixels != plain.as_raw());
+        let picture = pixels.as_chunks::<4>().0;
+        picture.iter().zip(plain.pixels()).enumerate().filter(|(i, (p, q))| !(150..650).contains(&(i / 800)) && **p != q.0).count()
+    };
+    assert_eq!((spill(&edge[8..]), spill(pointer.as_raw())), (0, 0));
+    server.ask(Request::Place { id: window.id, frame: Frame { x: 300, y: 150, width: 128, height: 96 } });
+    let moved = server.display_picture("HEADLESS-2");
+    assert!(moved[8 + 600 * 800 * 4..] == plain.as_raw()[600 * 800 * 4..]);
+}
+
+#[test]
+#[ignore = "live: the even-sized buffer of a fitted source"]
+fn a_fitted_share_keeps_its_side_margins_clear() {
+    let server = Server::with_screens("1280x800", &[]);
+    server.configure("HEADLESS-1", OutputConfig { scale: Some(1.0), ..Default::default() });
+    let window = open_window(&server, (128, 96));
+    server.ask(Request::Place { id: window.id, frame: Frame { x: 1250, y: 218, width: 128, height: 96 } });
+    let picture = share(&server, "HEADLESS-1", Share::Fitted(802, 802)).0;
+    // The source fits in the middle 800 columns of an even-sized frame.
+    assert_eq!(picture.dimensions(), (802, 500));
+    assert!((0..500).any(|y| picture.get_pixel(800, y).0 == [0, 0, 0, 255]));
+    assert!((0..500).all(|y| picture.get_pixel(0, y) == picture.get_pixel(801, y)));
+}
+
+#[test]
+#[ignore = "live: a screenshot of an unscaled mirror with padding"]
+fn an_unscaled_mirror_clips_the_screenshot_pointer() {
+    let server = Server::with_screens("1280x800,1280x1280", &[]);
+    server.configure("HEADLESS-1", OutputConfig { scale: Some(1.0), ..Default::default() });
+    server.configure("HEADLESS-2", OutputConfig { scale: Some(1.0), mirror: Some("HEADLESS-1".into()), ..Default::default() });
+    server.ask(Request::Synthetic { events: vec![SyntheticEvent::Move { x: 410.0, y: 792.0 }] });
+    let plain = server.screenshot("HEADLESS-2", false);
+    let pointer = server.screenshot("HEADLESS-2", true);
+    assert!(plain != pointer);
+    let bottom = 8 + 1040 * 1280 * 4;
+    assert!(plain[bottom..] == pointer[bottom..], "the pointer reached the bottom margin");
 }
 
 #[test]

@@ -279,11 +279,10 @@ where
     let scene = source.as_ref().unwrap_or(output);
     let scale = scene.current_scale().fractional_scale();
     let area = space.output_geometry(scene).unwrap_or_default();
-    let fit = source.as_ref().map(|s| crate::render::fit_outputs(output, s, space));
-    // A scaled mirror fits the source cursor with the windows. Use its
-    // normal image without caching a new one for every mirror size.
-    let scaled = fit.is_some_and(|f| f.factor != 1.0);
-    if scaled && let Some(icon) = icon.filter(|_| area.to_f64().contains(pointer)) {
+    // Fit and clip the pointer with the windows. Even at 1x it can
+    // extend into a mirror's margins if the save worker adds it later.
+    let fitted = source.as_ref().is_some_and(|s| crate::capture::size(s) != crate::capture::size(output));
+    if fitted && let Some(icon) = icon.filter(|_| area.to_f64().contains(pointer)) {
         let (buffer, image) = crate::cursor::buffer(icon, scale);
         let hotspot = Point::from((f64::from(image.hotspot.0), f64::from(image.hotspot.1)));
         let corner = (pointer - area.loc.to_f64()).to_physical(scale) - hotspot;
@@ -300,11 +299,9 @@ where
     };
     let mut cursor = None;
     let readback = started.map(|(r, rect)| {
-        // An unscaled copy uses the same cursor pixels as its source.
-        if !scaled && let Some(icon) = icon.filter(|_| rect.to_f64().contains(pointer)) {
+        if !fitted && let Some(icon) = icon.filter(|_| rect.to_f64().contains(pointer)) {
             let at = (pointer - rect.loc.to_f64()).to_physical(scale);
-            let offset = fit.map(|f| f.offset.to_f64()).unwrap_or_default();
-            cursor = Some((at + offset, crate::cursor::image(icon, scale)));
+            cursor = Some((at, crate::cursor::image(icon, scale)));
         }
         r
     });
@@ -472,7 +469,7 @@ fn unpremultiply(img: &mut image::RgbaImage) {
 
 /// The pointer (premultiplied, as `img` is) over `img`.
 fn draw_cursor(img: &mut image::RgbaImage, at: Point<f64, smithay::utils::Physical>, c: &crate::cursor::Image) {
-    let (x0, y0) = (at.x.round() as i64 - i64::from(c.hotspot.0), at.y.round() as i64 - i64::from(c.hotspot.1));
+    let (x0, y0) = ((at.x - f64::from(c.hotspot.0)).round() as i64, (at.y - f64::from(c.hotspot.1)).round() as i64);
     for y in 0..i64::from(c.size.1) {
         for x in 0..i64::from(c.size.0) {
             let (dx, dy) = (x0 + x, y0 + y);
@@ -498,6 +495,17 @@ fn draw_cursor(img: &mut image::RgbaImage, at: Point<f64, smithay::utils::Physic
 mod tests {
     use super::*;
     use std::{io::BufRead, os::fd::AsRawFd, time::Instant};
+
+    #[test]
+    fn a_screenshot_rounds_the_cursor_corner() {
+        // At 1.5x the crosshair's corner is at (-13.5, -13.5). Mark only its hotspot.
+        let mut cursor = crate::cursor::Image { size: (33, 33), hotspot: (15, 15), rgba: vec![0; 33 * 33 * 4] };
+        let at = (15 * 33 + 15) * 4;
+        cursor.rgba[at..at + 4].fill(255);
+        let mut image = image::RgbaImage::new(4, 4);
+        draw_cursor(&mut image, (1.5, 1.5).into(), &cursor);
+        assert_eq!(image.get_pixel(1, 1).0, [255; 4]);
+    }
 
     #[test]
     fn a_pending_picture_ends_with_its_display() {

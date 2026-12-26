@@ -320,7 +320,8 @@ smithay::backend::renderer::element::render_elements! {
     /// source's).
     pub Fitting<R, E> where R: ImportAll + ImportMem;
     Whole=smithay::backend::renderer::element::Wrap<E>,
-    Smaller=smithay::backend::renderer::element::utils::RelocateRenderElement<smithay::backend::renderer::element::utils::RescaleRenderElement<E>>,
+    Smaller=crate::render::Placed<E>,
+    Clipped=smithay::backend::renderer::element::utils::CropRenderElement<crate::render::Placed<E>>,
 }
 
 /// The identifier window `id` has in the foreign-toplevel list (how the
@@ -427,16 +428,13 @@ pub fn cursor_constraints(output: &Output) -> BufferConstraints {
     cursor_constraints_for(cursor_size(scale * fit.factor))
 }
 
-/// Use the same source pixels and letterbox as the frame. The initial
-/// constraints arrive without a Space, so round the logical size up as
-/// Space::output_geometry does.
+/// Use the same source pixels and letterbox as the frame.
 fn cursor_fit(output: &Output) -> (f64, crate::render::Fit) {
     let Some(source) = crate::render::mirror_source(output) else {
-        return (output.current_scale().fractional_scale(), crate::render::Fit { factor: 1.0, offset: (0, 0).into() });
+        return (output.current_scale().fractional_scale(), crate::render::Fit { factor: 1.0, offset: (0, 0).into(), clip: None });
     };
     let scale = source.current_scale().fractional_scale();
-    let logical = size(&source).unwrap_or_default().to_f64().to_logical(scale).to_i32_ceil::<i32>();
-    (scale, crate::render::fit(logical.to_physical_precise_round(scale), size(output).unwrap_or_default()))
+    (scale, crate::render::fit(size(&source).unwrap_or_default(), size(output).unwrap_or_default()))
 }
 
 fn cursor_constraints_for(size: Size<i32, Physical>) -> BufferConstraints {
@@ -611,18 +609,23 @@ impl Captures {
         }
         let (scale, fit) = cursor_fit(output);
         let hidden = matches!(status, smithay::input::pointer::CursorImageStatus::Hidden);
-        let position = (!hidden && area.contains(at)).then(|| {
-            let p = (at - area.loc).to_physical(scale * fit.factor).to_i32_round::<i32>() + fit.offset;
-            smithay::utils::Point::<i32, BufferCoords>::from((p.x, p.y))
-        });
         let named = crate::cursor::named(status).map(|icon| crate::cursor::buffer(icon, scale));
         let image = named.as_ref().map(|(_, image)| image.as_ref());
-        let hotspot = crate::cursor::hotspot(status, scale, image).upscale(fit.factor).to_i32_round::<i32>();
+        let source_hotspot = crate::cursor::hotspot(status, scale, image);
+        let hotspot = source_hotspot.upscale(fit.factor).to_i32_round::<i32>();
+        let position = (!hidden && area.contains(at)).then(|| {
+            let corner = crate::render::cursor_corner(at - area.loc, scale, source_hotspot);
+            let p = corner.to_f64().upscale(fit.factor).to_i32_round::<i32>() + fit.offset + hotspot;
+            smithay::utils::Point::<i32, BufferCoords>::from((p.x, p.y))
+        });
         for c in &self.cursors {
             if on(&c.session) {
                 c.session.set_cursor_hotspot((hotspot.x, hotspot.y));
                 c.session.set_cursor_pos(position);
             }
+        }
+        if self.pending_cursors.is_empty() {
+            return;
         }
         let mut size = cursor_size(scale * fit.factor);
         if let Some(image) = image {
@@ -870,19 +873,18 @@ where
     R::TextureId: Texture + 'static,
     E: RenderElement<R>,
 {
-    use smithay::backend::renderer::element::{
-        Wrap,
-        utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
-    };
+    use smithay::backend::renderer::element::{Wrap, utils::CropRenderElement};
     let Picture { elements, clear, size: whole, scale } = pic;
     let size = most.map_or(whole, |m| fit_within(whole, m));
     if size == whole {
         return Picture { elements: elements.into_iter().map(|e| Fitting::Whole(Wrap::from(e))).collect(), clear, size, scale };
     }
     let k = (f64::from(size.w) / f64::from(whole.w)).min(f64::from(size.h) / f64::from(whole.h));
-    let drawn = |side: i32| (f64::from(side) * k).round() as i32;
-    let offset = smithay::utils::Point::<i32, Physical>::from(((size.w - drawn(whole.w)) / 2, (size.h - drawn(whole.h)) / 2));
-    let elements = elements.into_iter().map(|e| Fitting::Smaller(RelocateRenderElement::from_element(RescaleRenderElement::from_element(e, (0, 0).into(), k), offset, Relocate::Relative))).collect();
+    // Rounding the buffer to even sides can leave a margin.
+    let drawn = whole.to_f64().upscale(k).to_i32_round::<i32>();
+    let rect = Rectangle::new(((size.w - drawn.w) / 2, (size.h - drawn.h) / 2).into(), drawn);
+    let placed = elements.into_iter().map(|e| crate::render::place(e, k, rect.loc));
+    let elements = if drawn == size { placed.map(Fitting::Smaller).collect() } else { placed.filter_map(|e| CropRenderElement::from_element(e, scale, rect).map(Fitting::Clipped)).collect() };
     Picture { elements, clear, size, scale }
 }
 
@@ -1244,9 +1246,16 @@ mod tests {
     }
 
     #[cfg(feature = "udev")]
+    #[test]
+    fn another_share_writing_the_same_buffer_forces_a_full_gpu_draw() {
+        test_frame("capture::tests::another_share_writing_the_same_buffer_forces_a_full_gpu_draw", FrameTest::Reuse);
+    }
+
+    #[cfg(feature = "udev")]
     enum FrameTest {
         Dmabuf { export: bool, cancel: bool },
         SwitchRenderer,
+        Reuse,
     }
 
     #[cfg(feature = "udev")]
@@ -1352,6 +1361,30 @@ mod tests {
             asked.attach_buffer(&buffer);
             asked.capture();
             sync(&mut rig, &mut viewer);
+
+            if matches!(test, FrameTest::Reuse) {
+                use super::Resource;
+                // Only the wl_buffer identity matters here. Stand in for
+                // two GPU targets with the buffers of two Wayland shares.
+                let other = viewer.copier.as_ref().unwrap().create_session(&source, Options::empty(), &qh, ());
+                let second = other.create_frame(&qh, ());
+                let file = tempfile::tempfile().unwrap();
+                file.set_len((WIDTH * HEIGHT * 4) as u64).unwrap();
+                let pool = viewer.shm.as_ref().unwrap().create_pool(file.as_fd(), WIDTH * HEIGHT * 4, &qh, ());
+                second.attach_buffer(&pool.create_buffer(0, WIDTH, HEIGHT, WIDTH * 4, Format::Xrgb8888, &qh, ()));
+                second.capture();
+                sync(&mut rig, &mut viewer);
+                let captures = &mut rig.state.captures;
+                let size = (WIDTH, HEIGHT).into();
+                for (cast, (_, frame)) in captures.casts.iter_mut().zip(&captures.pending) {
+                    cast.seen.targets.drawn_into = Some((frame.buffer(), OutputDamageTracker::new(size, 1.0, Transform::Normal), size, 1.0));
+                }
+                let buffer = captures.pending[0].1.buffer().id();
+                super::drawn_by_another(&buffer, captures.casts.iter_mut().map(|c| &mut c.seen.targets));
+                assert!(captures.casts[0].seen.targets.drawn_into.is_none());
+                assert!(captures.casts[1].seen.targets.drawn_into.is_some());
+                return;
+            }
 
             let mut fences = crate::udev::CaptureFences::default();
             let idle = crate::render::IDLE_SAFETY;

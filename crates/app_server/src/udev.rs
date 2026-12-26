@@ -23,7 +23,7 @@ use smithay::backend::drm::compositor::PrimaryPlaneElement;
 #[cfg(feature = "egl")]
 use smithay::backend::renderer::ImportEgl;
 #[cfg(feature = "debug")]
-use smithay::backend::renderer::{ImportMem, multigpu::MultiTexture};
+use smithay::backend::renderer::multigpu::MultiTexture;
 use smithay::{
     backend::{
         SwapBuffersError,
@@ -43,9 +43,9 @@ use smithay::{
         input::InputEvent,
         libinput::LibinputInputBackend,
         renderer::{
-            DebugFlags, ImportDma, ImportMemWl,
+            DebugFlags, ImportAll, ImportDma, ImportMem, ImportMemWl, Renderer,
             damage::Error as OutputDamageTrackerError,
-            element::{AsRenderElements, RenderElementStates, memory::MemoryRenderBuffer},
+            element::{AsRenderElements, Element, Kind, RenderElement, RenderElementStates, memory::MemoryRenderBuffer},
             gles::{Capability, GlesRenderer},
             multigpu::{GpuManager, MultiRenderer, gbm::GbmGlesBackend},
         },
@@ -60,7 +60,7 @@ use smithay::{
         utils::OutputPresentationFeedback,
     },
     input::{keyboard::LedState, pointer::CursorImageStatus},
-    output::{Mode as WlMode, Output, PhysicalProperties},
+    output::{Mode as WlMode, Output, OutputModeSource, PhysicalProperties},
     reexports::{
         calloop::{
             EventLoop, RegistrationToken,
@@ -2099,6 +2099,8 @@ struct SurfaceData {
     /// The display refused a frame's commit (planes it wouldn't take):
     /// from then on everything is drawn into the frame, the pointer too.
     planes_refused: bool,
+    /// The mode the DRM compositor uses while measuring a mirror's source.
+    mirror_mode: Option<OutputModeSource>,
     /// The colours the pointer's pixels were last said to be copied into
     /// on its cursor plane (`color::cursor_pixels`; None inside: as they
     /// are). None: not said yet.
@@ -2114,6 +2116,26 @@ struct SurfaceData {
     color_pending: bool,
     /// The HDR metadata blob its connector holds (0: none).
     hdr_blob: u64,
+}
+
+impl SurfaceData {
+    fn follow_scene(&mut self, mirror_scale: Option<Scale<f64>>) {
+        if let Some(mode) = mirror_mode_change(&self.output, &mut self.mirror_mode, mirror_scale) {
+            self.drm_output.with_compositor(|c| c.set_output_mode_source(mode));
+        }
+    }
+}
+
+/// Measure surfaces, damage and opaque regions at the source scale. The
+/// buffer size and rotation belong to the mirror. Go back to tracking the
+/// display itself when it draws its own scene again.
+fn mirror_mode_change(output: &Output, last: &mut Option<OutputModeSource>, scale: Option<Scale<f64>>) -> Option<OutputModeSource> {
+    let next = scale.and_then(|scale| Some(OutputModeSource::Static { size: output.current_mode()?.size, scale, transform: output.current_transform() }));
+    if *last == next {
+        return None;
+    }
+    *last = next.clone();
+    Some(next.unwrap_or_else(|| output.into()))
 }
 
 /// If the driver refuses the queued frame, no flip may be left to wake us.
@@ -3148,6 +3170,7 @@ impl AnvilState<UdevData> {
                 last_look: None,
                 pacing: Default::default(),
                 planes_refused: false,
+                mirror_mode: None,
                 cursor_color: None,
                 real_cursor_plane,
                 hdr: None,
@@ -4063,6 +4086,7 @@ impl AnvilState<UdevData> {
         };
         let elements: Vec<crate::render::FrameElements<_, WindowRenderElement<_>>> =
             self.remote_desktop.curtain_elements(&mut renderer, output, &words).into_iter().map(|e| crate::render::FrameElements::Normal(OutputRenderElements::Custom(e))).collect();
+        surface.follow_scene(None);
         match surface.drm_output.render_frame(&mut renderer, &elements, smithay::backend::renderer::Color32F::BLACK, FrameFlags::DEFAULT) {
             Ok(r) if !r.is_empty => {
                 if let Err(e) = surface.drm_output.queue_frame(None) {
@@ -4076,6 +4100,22 @@ impl AnvilState<UdevData> {
             }
         }
     }
+}
+
+/// A cursor plane can reuse the same image when only its position changes.
+/// Opposite edges can crop it to the same size but show different rows.
+/// Compose the clipped pointer so the renderer samples the right rows.
+fn drm_frame_flags<R, E>(fit: Option<Fit>, elements: &[FrameElements<R, E>]) -> FrameFlags
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: 'static,
+    E: RenderElement<R>,
+{
+    let mut flags = FrameFlags::DEFAULT;
+    if fit.is_some_and(|f| f.clip.is_some()) && elements.iter().any(|e| matches!(e, FrameElements::Clipped(c) if c.kind() == Kind::Cursor)) {
+        flags.remove(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
+    }
+    flags
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4158,7 +4198,7 @@ fn render_surface<'a>(
     crate::render::part("gather (all)", t);
     let t = Instant::now();
 
-    let frame_mode = if surface.disable_direct_scanout || surface.planes_refused { FrameFlags::empty() } else { FrameFlags::DEFAULT };
+    let frame_mode = if surface.disable_direct_scanout || surface.planes_refused { FrameFlags::empty() } else { drm_frame_flags(fit, &elements) };
     let failed = |err| match err {
         smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => SwapBuffersError::from(err),
         smithay::backend::drm::compositor::RenderFrameError::RenderFrame(OutputDamageTrackerError::Rendering(err)) => SwapBuffersError::from(err),
@@ -4173,6 +4213,10 @@ fn render_surface<'a>(
     let drawing = crate::color::drawing(&surface.output);
     if !matches!(drawing, crate::color::Drawing::Hdr { .. }) {
         surface.hdr = None;
+        surface.follow_scene(fit.map(|_| scale));
+    } else {
+        // HDR measures the scene in its blending pass. DRM sees the encoded frame.
+        surface.follow_scene(None);
     }
     // The pointer on the cursor plane is scanned out as its pixels are,
     // never through the renderer: copied into the display's colours
@@ -4364,6 +4408,105 @@ fn display_shots(
 #[cfg(test)]
 mod tests {
     use super::{ConnectorAction, ConnectorChange};
+
+    mod mirror {
+        use super::super::{Fourcc, FrameFlags, GlesRenderer, MemoryRenderBuffer, WlMode, drm_frame_flags, mirror_mode_change};
+        use crate::render::{Fit, FrameElements, OutputRenderElements};
+        use crate::test_panels::{Rig, isolated};
+        use smithay::{
+            backend::{
+                egl::{EGLContext, EGLDevice, EGLDisplay},
+                renderer::{
+                    damage::OutputDamageTracker,
+                    element::{Element, Kind, Wrap, memory::MemoryRenderBufferRenderElement},
+                },
+            },
+            output::{Output, OutputModeSource, Scale},
+            utils::{Rectangle, Transform},
+        };
+
+        fn renderer() -> GlesRenderer {
+            let device = EGLDevice::enumerate().unwrap().find(EGLDevice::is_software).unwrap();
+            // SAFETY: the display owns the device and this thread owns the context.
+            let display = unsafe { EGLDisplay::new(device) }.unwrap();
+            unsafe { GlesRenderer::new(EGLContext::new(&display).unwrap()) }.unwrap()
+        }
+
+        fn configure(output: &Output, size: (i32, i32), scale: f64) {
+            output.change_current_state(Some(WlMode { size: size.into(), refresh: 60_000 }), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
+        }
+
+        type ElementOnScreen = FrameElements<GlesRenderer, MemoryRenderBufferRenderElement<GlesRenderer>>;
+
+        fn frame(renderer: &mut GlesRenderer, fit: Fit, buffer: &MemoryRenderBuffer, y: f64, kind: Kind) -> Vec<ElementOnScreen> {
+            let element = MemoryRenderBufferRenderElement::from_buffer(renderer, (490.0, y), buffer, None, None, None, kind).unwrap();
+            crate::render::frame(vec![OutputRenderElements::Window(Wrap::from(element))], Some(fit))
+        }
+
+        #[test]
+        #[ignore = "live: software EGL and the DRM mirror damage tracker"]
+        fn a_drm_mirror_keeps_damage_at_the_source_scale() {
+            isolated("udev::tests::mirror::a_drm_mirror_keeps_damage_at_the_source_scale", || {
+                let rig = Rig::start();
+                let [source, mirror] = &rig.panels;
+                configure(source, (1920, 1080), 1.0);
+                configure(mirror, (1920, 1200), 1.5);
+                let fit = crate::render::fit_outputs(mirror, source, &rig.state.space);
+                assert_eq!(fit.offset, (0, 60).into());
+                let mut renderer = renderer();
+                let mut last = None;
+                let source_scale = Some(source.current_scale().fractional_scale().into());
+                let mode = mirror_mode_change(mirror, &mut last, source_scale).unwrap();
+                let mut tracker = OutputDamageTracker::from_mode_source(mode.clone());
+                let strip = Rectangle::new((0, 90).into(), (80, 4).into());
+                let mut buffer = MemoryRenderBuffer::new(Fourcc::Argb8888, (80, 120), 1, Transform::Normal, Some(vec![strip]));
+                let first = frame(&mut renderer, fit, &buffer, 960.0, Kind::Unspecified);
+                assert!(tracker.damage_output(1, &first).unwrap().0.is_some());
+                assert!(tracker.damage_output(1, &first).unwrap().0.is_none());
+                buffer
+                    .render()
+                    .draw(|bytes| {
+                        bytes[90 * 80 * 4..94 * 80 * 4].fill(255);
+                        Ok::<_, ()>(vec![strip])
+                    })
+                    .unwrap();
+                let next = frame(&mut renderer, fit, &buffer, 960.0, Kind::Unspecified);
+                let changed = tracker.damage_output(1, &next).unwrap().0;
+                assert_eq!(changed, Some(&vec![Rectangle::new((490, 1110).into(), (80, 4).into())]));
+                let (_, scale, _) = <(_, _, _)>::try_from(mode).unwrap();
+                assert_eq!(next[0].geometry(scale), Rectangle::new((490, 1020).into(), (80, 120).into()));
+                assert_eq!(&*next[0].opaque_regions(scale), &[Rectangle::new((0, 90).into(), (80, 4).into())]);
+                assert_eq!(mirror_mode_change(mirror, &mut last, source_scale), None);
+                mirror.change_current_state(None, Some(Transform::_90), None, None);
+                let turned = mirror_mode_change(mirror, &mut last, source_scale);
+                assert_eq!(turned, Some(OutputModeSource::Static { size: (1920, 1200).into(), scale, transform: Transform::_90 }));
+                assert_eq!(mirror_mode_change(mirror, &mut last, None), Some(OutputModeSource::from(mirror)));
+                assert_eq!(mirror_mode_change(mirror, &mut last, None), None);
+            });
+        }
+
+        #[test]
+        #[ignore = "live: software EGL and opposite crops of the same cursor"]
+        fn a_drm_mirror_composes_only_the_clipped_cursor() {
+            isolated("udev::tests::mirror::a_drm_mirror_composes_only_the_clipped_cursor", || {
+                let rig = Rig::start();
+                let [source, mirror] = &rig.panels;
+                configure(source, (1280, 800), 1.0);
+                configure(mirror, (1280, 1280), 1.0);
+                let fit = crate::render::fit_outputs(mirror, source, &rig.state.space);
+                let mut renderer = renderer();
+                let buffer = MemoryRenderBuffer::new(Fourcc::Argb8888, (22, 22), 1, Transform::Normal, None);
+                // A crosshair with its hotspot ten pixels down, at y=5 and y=793.
+                let [top, middle, bottom] = [5.0, 400.0, 793.0].map(|y| frame(&mut renderer, fit, &buffer, y - 10.0, Kind::Cursor));
+                assert_eq!(top[0].id(), bottom[0].id());
+                assert_eq!(top[0].current_commit(), bottom[0].current_commit());
+                assert_eq!(top[0].src(), Rectangle::new((0.0, 5.0).into(), (22.0, 17.0).into()));
+                assert_eq!(bottom[0].src(), Rectangle::new((0.0, 0.0).into(), (22.0, 17.0).into()));
+                let plane = |elements: &[ElementOnScreen]| elements[0].kind() == Kind::Cursor && drm_frame_flags(Some(fit), elements).contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
+                assert_eq!([plane(&top), plane(&middle), plane(&bottom)], [false, true, false]);
+            });
+        }
+    }
 
     #[test]
     fn a_connector_with_unknown_state_starts_a_new_wait_when_it_returns() {

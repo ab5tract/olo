@@ -214,6 +214,9 @@ pub fn set_mirror_source(output: &Output, source: Option<Output>) {
 pub struct Fit {
     pub factor: f64,
     pub offset: Point<i32, Physical>,
+    // Only a padded mirror needs a clip. Measure its elements at the
+    // source scale, then clip them in the mirror's pixels.
+    pub(crate) clip: Option<(f64, Rectangle<i32, Physical>)>,
 }
 
 /// Fit a `source` picture (device pixels) into a `mirror`'s, keeping its
@@ -223,21 +226,36 @@ pub fn fit(source: Size<i32, Physical>, mirror: Size<i32, Physical>) -> Fit {
     let (mw, mh) = (mirror.w as f64, mirror.h as f64);
     let factor = (mw / sw).min(mh / sh);
     let offset = (((mw - sw * factor) / 2.0).round() as i32, ((mh - sh * factor) / 2.0).round() as i32);
-    Fit { factor, offset: offset.into() }
+    Fit { factor, offset: offset.into(), clip: None }
 }
 
 /// [`fit`] for a mirror output and its source.
-pub fn fit_outputs(mirror: &Output, source: &Output, space: &Space<WindowElement>) -> Fit {
-    let size = |o: &Output| o.current_mode().map(|m| o.current_transform().transform_size(m.size)).unwrap_or_default();
-    let from = space.output_geometry(source).map(|g| g.size.to_f64().to_physical(source.current_scale().fractional_scale()).to_i32_round()).unwrap_or_else(|| size(source));
-    fit(from, size(mirror))
+pub fn fit_outputs(mirror: &Output, source: &Output, _space: &Space<WindowElement>) -> Fit {
+    // Space rounds up to whole points. Converting back at a fractional
+    // scale can add a pixel and shrink even a same-size mirror.
+    let from = crate::capture::size(source).unwrap_or_default();
+    let to = crate::capture::size(mirror).unwrap_or_default();
+    let mut fit = fit(from, to);
+    let drawn = from.to_f64().upscale(fit.factor).to_i32_round();
+    if drawn != to {
+        fit.clip = Some((source.current_scale().fractional_scale(), Rectangle::new(fit.offset, drawn)));
+    }
+    fit
+}
+
+pub(crate) type Placed<E> = RelocateRenderElement<RescaleRenderElement<E>>;
+
+pub(crate) fn place<E: Element>(element: E, factor: f64, offset: Point<i32, Physical>) -> Placed<E> {
+    let scaled = RescaleRenderElement::from_element(element, (0, 0).into(), factor);
+    RelocateRenderElement::from_element(scaled, offset, Relocate::Relative)
 }
 
 smithay::backend::renderer::element::render_elements! {
     /// A frame: a screen's own elements, or its source's when it mirrors.
     pub FrameElements<R, E> where R: ImportAll + ImportMem;
     Normal=OutputRenderElements<R, E>,
-    Mirror=RelocateRenderElement<RescaleRenderElement<OutputRenderElements<R, E>>>,
+    Mirror=Placed<OutputRenderElements<R, E>>,
+    Clipped=CropRenderElement<Placed<OutputRenderElements<R, E>>>,
 }
 
 impl<R: Renderer + ImportAll + ImportMem, E: RenderElement<R> + std::fmt::Debug> std::fmt::Debug for FrameElements<R, E> {
@@ -245,6 +263,7 @@ impl<R: Renderer + ImportAll + ImportMem, E: RenderElement<R> + std::fmt::Debug>
         match self {
             Self::Normal(e) => f.debug_tuple("Normal").field(e).finish(),
             Self::Mirror(e) => f.debug_tuple("Mirror").field(e).finish(),
+            Self::Clipped(e) => f.debug_tuple("Clipped").field(e).finish(),
             Self::_GenericCatcher(e) => f.debug_tuple("_GenericCatcher").field(e).finish(),
         }
     }
@@ -261,9 +280,12 @@ where
         None => elements.into_iter().map(FrameElements::Normal).collect(),
         Some(fit) => elements
             .into_iter()
-            .map(|e| {
-                let scaled = RescaleRenderElement::from_element(e, (0, 0).into(), fit.factor);
-                FrameElements::Mirror(RelocateRenderElement::from_element(scaled, fit.offset, Relocate::Relative))
+            .filter_map(|e| {
+                let placed = place(e, fit.factor, fit.offset);
+                match fit.clip {
+                    Some((scale, rect)) if !rect.contains_rect(placed.geometry(scale.into())) => CropRenderElement::from_element(placed, scale, rect).map(FrameElements::Clipped),
+                    _ => Some(FrameElements::Mirror(placed)),
+                }
             })
             .collect(),
     }
@@ -1123,7 +1145,7 @@ where
     };
     let ((elements, clear_color), chord) = crate::showing::apart(renderer, from, geo.size, |renderer| output_elements::<R>(from, space, overlays, renderer, overview, clear_color, locked));
     let offset = Point::<f64, Logical>::from((-corner.x * k, -corner.y * k)).to_physical(scale).to_i32_round();
-    let mut framed = frame(elements, Some(Fit { factor: k, offset }));
+    let mut framed = frame(elements, Some(Fit { factor: k, offset, clip: None }));
     framed.splice(0..0, chord.into_iter().map(|e| FrameElements::Normal(OutputRenderElements::Custom(CustomRenderElements::Overlay(e)))));
     framed.splice(0..0, caption(renderer));
     (framed, clear_color, scale)
@@ -1252,8 +1274,13 @@ where
     }
     pointer.set_status(status.clone());
     let hotspot = crate::cursor::hotspot(status, scale, named.as_ref().map(|(_, image)| image.as_ref()));
-    let location = (local.to_physical(scale) - hotspot).to_i32_round();
+    let location = cursor_corner(local, scale, hotspot);
     pointer.render_elements(renderer, location, scale.into(), 1.0)
+}
+
+/// A mirror scales this whole-pixel corner with the rest of the scene.
+pub(crate) fn cursor_corner(local: Point<f64, Logical>, scale: f64, hotspot: Point<f64, Physical>) -> Point<i32, Physical> {
+    (local.to_physical(scale) - hotspot).to_i32_round()
 }
 
 /// The cursor alone, for a cursor capture (`capture::Captures::cursors`):
@@ -1418,7 +1445,7 @@ mod mirror_tests {
         assert!((f.factor - 0.675).abs() < 1e-9);
         assert_eq!(f.offset, (96, 0).into());
         // The same shape: edge to edge.
-        assert_eq!(fit((1280, 800).into(), (2560, 1600).into()), Fit { factor: 2.0, offset: (0, 0).into() });
+        assert_eq!(fit((1280, 800).into(), (2560, 1600).into()), Fit { factor: 2.0, offset: (0, 0).into(), clip: None });
     }
 }
 
