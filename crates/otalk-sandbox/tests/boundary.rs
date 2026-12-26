@@ -80,29 +80,35 @@ fn prepared_windows() -> Result<()> {
     ensure!(Runtime::launch_window(program.clone(), vec![changed.clone()], Arc::default(), |_| panic!("A stale interface reached the owner.")).is_err());
     // This test runs first in a standalone process. Each failed preparation
     // must reap its child before returning, including a failed compilation.
-    let no_children = || -> Result<()> {
-        for task in std::fs::read_dir("/proc/self/task")? {
-            ensure!(std::fs::read_to_string(task?.path().join("children"))?.trim().is_empty());
+    let has_children = || -> io::Result<bool> {
+        // A joined compiler thread can vanish between listing /proc/self/task
+        // and reading its children. Ask about every thread's children at once.
+        let mut info = std::mem::MaybeUninit::uninit();
+        // SAFETY: waitid has space for one siginfo_t. WNOWAIT leaves an
+        // exited child for its owner to reap. A live child also returns 0.
+        if unsafe { libc::waitid(libc::P_ALL, 0, info.as_mut_ptr(), libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } == 0 {
+            return Ok(true);
         }
-        Ok(())
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ECHILD) { Ok(false) } else { Err(error) }
     };
     let start = || PendingWindow::start(&AtomicBool::new(false));
     ensure!(PendingWindow::start(&AtomicBool::new(true)).is_err());
     let pending = start()?;
-    ensure!(no_children().is_err());
+    ensure!(has_children()?);
     drop(pending);
-    no_children()?;
+    ensure!(!has_children()?);
     let cancelled = Arc::new(AtomicBool::new(true));
     ensure!(Runtime::launch_prepared_window(start()?, program.clone(), imports.clone(), cancelled, |_| panic!("Cancelled before binding.")).is_err());
-    no_children()?;
+    ensure!(!has_children()?);
     ensure!(Runtime::launch_prepared_window(start()?, program.clone(), vec![changed], Arc::default(), |_| panic!("A stale interface reached the owner.")).is_err());
-    no_children()?;
+    ensure!(!has_children()?);
     let error = Runtime::launch_prepared_window(start()?, program.clone(), imports.clone(), Arc::default(), |_| anyhow::bail!("Binding failed.")).err().unwrap();
     ensure!(error.to_string().contains("Binding failed"));
-    no_children()?;
+    ensure!(!has_children()?);
     let error = Runtime::launch_window(program.clone(), imports.clone(), Arc::default(), |_| anyhow::bail!("Owner refused the revision.")).err().unwrap();
     ensure!(error.to_string().contains("Owner refused"));
-    no_children()?;
+    ensure!(!has_children()?);
     let cancel = Arc::new(AtomicBool::new(false));
     let error = Runtime::launch_window(program.clone(), imports.clone(), cancel.clone(), |_| {
         cancel.store(true, Ordering::Release);
@@ -111,12 +117,12 @@ fn prepared_windows() -> Result<()> {
     .err()
     .unwrap();
     ensure!(error.to_string().contains("cancelled"));
-    no_children()?;
+    ensure!(!has_children()?);
     let mut invalid = (*program).clone();
     invalid.source = app.replace("Text(", "Oops(").into();
     let error = Runtime::launch_window(Arc::new(invalid), imports.clone(), Arc::default(), |_| Ok(bind())).err().unwrap();
     ensure!(error.to_string().contains("compile"), "{error}");
-    no_children()?;
+    ensure!(!has_children()?);
     ensure!(reads.lock().unwrap().is_empty());
     let mut prepared = Runtime::launch_window(program.clone(), imports.clone(), Arc::default(), |checked| {
         ensure!(checked == imports && reads.lock().unwrap().is_empty());
