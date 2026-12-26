@@ -223,7 +223,37 @@ def sample_processes(pid):
     return found
 
 
-def record(session, args):
+def stages(rows):
+    # For each edit use one complete window trace. The two windows can
+    # finish in either order, even when the first one starts building first.
+    by_edit = {}
+    for row in rows:
+        if row["edit_status"] == "measured":
+            by_edit.setdefault(row["index"], []).append(row)
+    sequence = ("request", "ready", "published", "build_started", "build_done",
+                "voted", "activated", "submitted", "presented")
+    result = {}
+    for which, choose in (("earliest", min), ("latest", max)):
+        # If a frame presents both windows, put the lower window ID first
+        # and the higher ID last so both stage traces count once.
+        selected = [choose(group, key=lambda r: (r["presented_us"], r["window"])) for group in by_edit.values()]
+        samples = {}
+        for row in selected:
+            for field in ("compile_us", "check_us", "save_overlap_us", "safe_wait_us", "layout_paint_us"):
+                if row.get(field) is not None:
+                    samples.setdefault(field, []).append(row[field])
+            for start, end in zip(sequence, sequence[1:]):
+                a, b = row.get(start + "_us"), row.get(end + "_us")
+                if a is None or b is None:
+                    continue
+                if b < a:
+                    raise RuntimeError(f"Window {row['window']} reported {end} before {start}.")
+                samples.setdefault(f"{start}_to_{end}_us", []).append(b - a)
+        result[which] = {k: percentiles(v) for k, v in samples.items()}
+    return result
+
+
+def record(session, args, raw):
     session.cli("init", "atlas")
     try:
         session.kit("start", "2560x1600", "--owner", os.getpid())
@@ -247,7 +277,6 @@ def record(session, args):
         time.sleep(args.idle)
         end = sample_processes(session.pid)
         cpu = sum(end[p]["ticks"] - first["ticks"] for p, first in idle.items() if p in end)
-        raw = (ROOT / "data/otalk/layers/weekly-totals.otalk").read_text()
         edit = session.scratch / "weekly-totals.otalk"
         rows, edits = [], []
         for i, (kind, source) in enumerate(changes(raw, args.series, args.edits)):
@@ -272,10 +301,12 @@ def record(session, args):
             "cpu": next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                          if line.startswith("model name")), platform.processor()),
             "sample": "atlas", "entries": 4, "windows": args.windows, "typing": args.typing, "series": args.series,
+            "layer_sha256": hashlib.sha256(raw.encode()).hexdigest(),
             "startup_us": initial["presented_us"] - launch,
             "refresh_millihertz": rates,
             "idle_seconds": args.idle, "cpu_seconds_at_rest": cpu / os.sysconf("SC_CLK_TCK"),
             "initial_processes": idle, "after_idle": end, "final_processes": after,
+            "warm_stages": stages([r for r in rows if r["index"]]),
             **latencies(edits, rows),
         }
         (session.out / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -284,12 +315,44 @@ def record(session, args):
             raise RuntimeError("Some edits have no presentation timestamp. See samples.json.")
         if summary["typing_attempts_without_overlap"]:
             raise RuntimeError("Some edits finished without a keystroke before presentation. See typing-attempts.json.")
+        return summary, edits, rows
     finally:
         session.kit("stop")
 
 
+def repeat(args, out):
+    # Each first layer gets a fresh desktop, app, editor command, data
+    # owner and profile. Leave the machine's filesystem caches alone.
+    raw = (ROOT / "data/otalk/layers/weekly-totals.otalk").read_text()
+    first, later, startup = [], [], []
+    for i in range(args.profiles):
+        folder = out
+        if args.profiles > 1:
+            folder = out / f"profile-{i + 1:03}"
+            folder.mkdir()
+        with tempfile.TemporaryDirectory(prefix="ot-", dir="/var/tmp") as scratch:
+            summary, edits, rows = record(Session(Path(scratch), folder), args, raw)
+        if args.profiles == 1:
+            return
+        if len(edits) != args.edits + 1 or len(rows) != len(edits) * args.windows or any(e["status"] != "measured" for e in edits):
+            raise RuntimeError(f"Incomplete measurements in {folder}.")
+        first.append(edits[0])
+        later.extend(edits[1:])
+        startup.append(summary["startup_us"])
+    aggregate = {"profiles": args.profiles, "windows": args.windows, "typing": args.typing, "series": args.series,
+                 "layer_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                 "startup": percentiles(startup)}
+    for name, group in (("first_layer", first), ("subsequent_edits", later)):
+        aggregate[name] = {end: percentiles(e[end + "_us"] for e in group) for end in ("earliest", "latest")}
+    (out / "summary.json").write_text(json.dumps(aggregate, indent=2))
+    print(json.dumps(aggregate, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profiles", type=int, default=1,
+                        help="repeat in independent profiles and report first-layer and later edit percentiles separately")
+    parser.add_argument("--out", type=Path, help="new directory for summaries and individual window traces")
     parser.add_argument("--edits", type=int, default=25)
     parser.add_argument("--series", choices=["novel", "alternating"], default="novel",
                         help="change the duration threshold and group order, or alternate between two orders")
@@ -297,14 +360,15 @@ def main():
     parser.add_argument("--typing", action="store_true")
     parser.add_argument("--idle", type=int, default=5)
     args = parser.parse_args()
-    if args.edits < 1 or args.idle < 1:
-        parser.error("Supply at least one edit and one idle second.")
+    if args.edits < 1 or args.idle < 1 or args.profiles < 1:
+        parser.error("Supply at least one profile, one edit and one idle second.")
     if args.series == "novel" and args.edits > 300:
         parser.error("Five-minute steps reach a 25-hour day at 300 edits. Choose 300 or fewer.")
-    out = Path(tempfile.mkdtemp(prefix="otalk-cost-", dir="/var/tmp"))
+    out = args.out or Path(tempfile.mkdtemp(prefix="otalk-cost-", dir="/var/tmp"))
+    if args.out:
+        out.mkdir(mode=0o700)
     print(f"Recording in {out}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="ot-", dir="/var/tmp") as scratch:
-        record(Session(Path(scratch), out), args)
+    repeat(args, out)
 
 
 if __name__ == "__main__":

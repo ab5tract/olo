@@ -191,6 +191,69 @@ else:
         self.assertEqual(summary["measured_presentations"], 4)
         self.assertIsNone(cost["percentiles"]([])["p95_us"])
 
+    def test_stage_timings_follow_the_window_that_presented_each_edit(self):
+        stages = script("otalk-cost")["stages"]
+        rows = []
+        for edit, pair in enumerate([[(10, 20), (15, 45)], [(10, 50), (20, 25)]], start=1):
+            for window, (submitted, presented) in enumerate(pair, start=1):
+                rows.append(dict(window=window, edit_status="measured", index=edit,
+                                 submitted_us=submitted, presented_us=presented, save_overlap_us=3))
+        rows.append(dict(window=2, edit_status="incomplete", index=3, submitted_us=1))
+        result = stages(rows)
+        self.assertEqual(result["earliest"]["submitted_to_presented_us"], dict(samples=2, p50_us=5, p95_us=10))
+        self.assertEqual(result["latest"]["submitted_to_presented_us"], dict(samples=2, p50_us=30, p95_us=40))
+        self.assertEqual(result["earliest"]["save_overlap_us"]["samples"], 2)
+        rows[1]["submitted_us"] = 60
+        with self.assertRaisesRegex(RuntimeError, "presented before submitted"):
+            stages(rows)
+
+    def test_fresh_profiles_keep_first_layers_separate_and_reject_missing_samples(self):
+        cost = script("otalk-cost")
+        profiles = []
+        args = Mock(profiles=2, edits=2, windows=2, typing=True, series="novel")
+
+        def record(session, config, raw):
+            self.assertEqual(raw, "One pinned layer")
+            self.assertFalse(session.profile.exists())
+            profiles.append(session.profile)
+            edits = [dict(earliest_us=t, latest_us=t+1, status="measured") for t in (100*len(profiles), 20, 35)]
+            return dict(startup_us=400), edits, [None] * 6
+
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as folder:
+            out = Path(folder)
+            with patch.dict(cost["repeat"].__globals__, record=record), patch.object(Path, "read_text", side_effect=["One pinned layer"]) as read:
+                cost["repeat"](args, out)
+            read.assert_called_once()
+            self.assertEqual(len(set(profiles)), 2)
+            self.assertFalse(any(p.parent.exists() for p in profiles))
+            summary = json.loads((out / "summary.json").read_text())
+            self.assertEqual(summary["first_layer"]["latest"], dict(samples=2, p50_us=101, p95_us=201))
+            self.assertEqual(summary["subsequent_edits"]["earliest"], dict(samples=4, p50_us=20, p95_us=35))
+            retry = out / "other"
+            retry.mkdir()
+            with patch.dict(cost["repeat"].__globals__, record=lambda *_: ({}, [], [])):
+                with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                    cost["repeat"](args, retry)
+            self.assertFalse((retry / "summary.json").exists())
+
+    def test_two_windows_in_one_compositor_frame_retain_both_stage_traces(self):
+        stages = script("otalk-cost")["stages"]
+        rows = [dict(window=w, edit_status="measured", index=1,
+                     submitted_us=t, presented_us=30) for w, t in [(1, 10), (2, 25)]]
+        for order in (rows, rows[::-1]):
+            result = stages(order)
+            self.assertEqual(result["earliest"]["submitted_to_presented_us"]["p50_us"], 20)
+            self.assertEqual(result["latest"]["submitted_to_presented_us"]["p50_us"], 5)
+        rows[1]["submitted_us"] = 34
+        with self.assertRaisesRegex(RuntimeError, "Window 2 reported"):
+            stages(rows)
+
+    def test_missing_layout_samples_stay_out_of_stage_percentiles(self):
+        stages = script("otalk-cost")["stages"]
+        rows = [dict(window=1, edit_status="measured", index=i, presented_us=20, layout_paint_us=t)
+                for i, t in enumerate([None, 7, 0], start=1)]
+        self.assertEqual(stages(rows)["earliest"]["layout_paint_us"], dict(samples=2, p50_us=0, p95_us=7))
+
     def test_reload_waits_for_a_new_server_and_a_reconnected_window(self):
         module = script("otalk")
         with tempfile.TemporaryDirectory() as tmp:
