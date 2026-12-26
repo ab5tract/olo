@@ -5,8 +5,8 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The latest run used the [r3 archive](#third-pilot-archive). The
-[build record](#third-pilot-build) identifies the source, executable
+The latest run used the [r4 archive](#fourth-pilot-archive). The
+[build record](#fourth-pilot-build) identifies the source, executable
 and tests. The earlier results below keep their original build numbers.
 
 ## A and B. Scope and independent build
@@ -393,9 +393,35 @@ publication, personal account access or conversion of an existing app.
 
 ## Packaged pilot
 
+### Fourth pilot archive
+
+Use `otalk-pilot-2026-12-26-r4-x86_64.tar.gz` and the
+[pilot guide](PILOT.md#change-grouping-while-a-window-stays-open).
+The guide includes the private window test. The host has no new
+profile format or permissions.
+
+| Item | SHA-256 |
+| --- | --- |
+| Archive | `fbc1442a0ce7315ade9587569b69ac3ba15907003b77fe6b2a9397f55d694453` |
+| Executable | `9b5c65dd6acf438072116561ee5714b42e7693230ecc0fee0025ed055250962b` |
+| Manifest for 42 files | `a262155df6715d0c0c8a474a75d057910d30e0e8e8c8be1e38f7ca0ca42968c0` |
+| Independent QA report | `b02dc4b48393066dbc646e15e723dc22e93ebf989684c4346a38ab847540ed27` |
+
+An independent tester ran 15 scenarios twice, once with the network
+isolated. Each run checked every installed file before and after 232
+commands. Of those, 196 ran on r4 and nine ran on each of the four
+earlier builds. The two reports matched. All 14 expected refusals
+occurred. Each older profile upgraded directly with its six records,
+personal layer, grants and pending preview intact.
+
+We repeated both runs after clarifying the command order in the guide.
+Only the guide and manifest changed. A separate installation with no
+network, source checkout or developer home opened all three apps and
+kept the six restored records through removal and reinstallation.
+
 ### Third pilot archive
 
-Use `otalk-pilot-2026-12-26-r3-x86_64.tar.gz` for the next trial.
+The third trial used `otalk-pilot-2026-12-26-r3-x86_64.tar.gz`.
 Read the [instructions for switching builds](PILOT.md#change-grouping-while-a-window-stays-open)
 before opening an earlier profile. The archive contains one executable
 plus the examples, icons, guides and notices.
@@ -632,6 +658,56 @@ the ready and waiting events together. The test interrupts that
 single write once, which accounts for the difference from r2's
 26 cases. A review that needs a separate decision still saves the
 ready draft on its own.
+
+### Fourth pilot build
+
+The two fixes after `b949a743b` end at
+`13d02c8e52ab593e5149baa10ab663e6d1ff1e51`. Their binary Git diff has
+SHA-256 `3e4f217359e64b6cd178c41a9029c216689c40e95629f34cf62c34c3cef1e17d`.
+The dev and release builds used the same 284 inputs. Their sorted
+digest list has
+SHA-256 `0233d96101112847ca0bfda3616b8dd2794a7ddd9c10ef5b6def5efd582b666a`.
+Commit `4b3d7b415` contains the packaged guide and pilot notes.
+
+In r3 a [private Hours window](../journal/2026-12-26/080103-hours-missed-a-change-in-a-private-window.png)
+could keep the old grouping and ask to reconnect. It compared the
+program text, which stays the same when a setting changes. The
+[window worker](../../crates/otalk-kit/src/worker.rs) now checks
+the installed revision before and after building, even when the
+window has no authoring controls. Recording a successful first
+frame leaves that revision unchanged and skips a second build.
+
+The [regression test](../../crates/otalk-kit/src/tests.rs) expected 4
+and got 1 on the previous code. It passed 12 consecutive runs after
+the fix. On the packaged host, we changed Project to Day and back in
+a private Hours window, then repeated with an ordinary window beside
+it. Both runs covered light, dark and night modes at 1×, 1.25×, 1.5×,
+1.75× and 2×. The [daily view](../journal/2026-12-26/080103-a-private-hours-window-follows-the-grouping-sett.png)
+showed 2 h 00 on Thursday. All 30 round trips restored the original
+pixels inside the private window. It provided no agent tree or review
+data. The private-only run produced no window drafts, inspection files
+or timing logs. Its visible pixels still appeared in screen captures.
+
+The [store](../../crates/otalk-store/src/apps.rs) used to decode
+every active app's metadata when checking an offer. Corrupt metadata
+in an unrelated app stopped a compatible change. The new test includes
+an unrelated caption that mentions the offer, an app with no mention
+and a real caller. Only the caller needs its metadata loaded. Removing
+the offer still fails. The [lookup experiment](MEASUREMENTS.md#finding-callers)
+compared results with up to 64 unrelated apps.
+
+Jato ran all 15 pilot packages and the shared file watcher with the
+test cache off. The suites passed 548 default tests, six separate
+provider tests on loopback and the release watch test with 30,001
+folders. All-target checks, Clippy with warnings denied for these
+packages, formatting and 26 Python tests passed. The packaged host
+passed 25 interruption cases, eight session replacements and five
+upgrade checks. Across six rapid undo tests with ten atomic renames
+each, the final save survived every round.
+
+The 70 desktop reviews and 19 upgrade reviews reported no findings.
+Compared with r3, 77 screenshots matched byte for byte. The other 12
+differed only at the blinking caret in Hours and Research Notebook.
 
 ## Where to check each deliverable
 

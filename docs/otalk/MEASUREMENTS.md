@@ -772,3 +772,108 @@ Across the paired and first-use runs, 330 edits used r3. Even the
 fastest first presentation took 125.7 ms. These results support
 keeping the experiment opt-in while we study the cost of committing
 a revision on a quiet machine.
+
+## Fourth pilot build
+
+**The 100 ms target remains open.** On [r4](EVIDENCE.md#fourth-pilot-archive)
+the first window showed 37 of 204 changes in under 100 ms. All
+306 presentations showed the expected grouping and totals, and the
+focused note kept every character. Each window used its waiting worker.
+In 54 idle observations covering 70 seconds, the tracked processes
+recorded zero CPU ticks and zero context switches.
+
+We used the [same driver](../../tools/dev/otalk-cost), Atlas sample,
+machine and 120 Hz headless display as the third pilot. We copied the
+installed release desktop programs into the test directory. The
+desktop build and machine load differed from the earlier paired runs.
+Other work continued on the machine, including layout checks. These
+times describe what we observed. They cannot isolate the effect of
+either r4 fix.
+
+### Editing while typing
+
+The editor run starts at the rename of a complete layer file. The
+command run includes starting the process. The first layer column
+shows one observation through the last window. The next columns give
+the median and nearest-rank p95 in milliseconds for the following 25
+changes. Load is the one-minute system average at the start and end.
+
+| Path | Windows | Load | First layer | First window | Last window |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Editor | 1 | 26.21 to 24.58 | 125.8 | 94.3 / 104.2 | 94.3 / 104.2 |
+| Editor | 2 | 24.81 to 26.15 | 159.0 | 125.9 / 145.2 | 134.1 / 159.1 |
+| Command | 1 | 24.58 to 23.47 | 114.2 | 118.1 / 185.5 | 118.1 / 185.5 |
+| Command | 2 | 27.10 to 26.21 | 150.7 | 126.5 / 151.8 | 135.2 / 160.1 |
+
+In the one-window editor run the median time from save to readiness
+was 36.5 ms. Publication took another 14.0 ms, building the window
+took 18.4 ms and submission to presentation took 15.4 ms. In the
+two-window run the last window took 44.5, 22.0, 22.8 and 29.1 ms
+respectively for those stages. Layout and paint took 0.7 and 1.1 ms
+at the median. The driver measures each interval separately.
+
+### First use in a new profile
+
+Each row gives p50 / p95 in milliseconds across 25 fresh desktops,
+app profiles and watchers. The editor installed a layer and revised
+it once during typing. The OS could still cache files. An interrupted
+two-window run stopped during its second profile. We set that run
+aside and repeated all 25 profiles.
+
+| Windows | Load | Add, first | Add, last | Revise, first | Revise, last |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 19.69 to 19.57 | 118.3 / 170.6 | 118.3 / 170.6 | 101.0 / 183.4 | 101.0 / 183.4 |
+| 2 | 18.31 to 24.81 | 125.6 / 153.2 | 148.1 / 169.9 | 115.0 / 154.3 | 136.2 / 166.5 |
+
+### Finding callers
+
+When an app changes, the [data service](../../crates/otalk-store/src/apps.rs)
+checks whether its callers can still compile. The old lookup loaded
+every other active app's full version and parsed its source. The new
+lookup scans each source for the provider name, parses possible matches
+and loads a full version only for a confirmed caller. It still reads
+each active source. A mention of an offer in a caption gives the parser
+work but never makes the app a caller.
+
+An isolated release test put the old and new lookups in the same
+process. Each used the same SQLite connection, one provider, one
+caller and the additional apps shown below. Each extra app had 120
+state declarations and a 16 KiB metadata value. We alternated which
+lookup ran first for 100 pairs per row. All 400 pairs returned the same
+caller and version. Times are p50 / p95 in **microseconds** for
+finding and loading callers, before recompiling them.
+
+| Other apps | Earlier lookup | r4 lookup |
+| ---: | ---: | ---: |
+| 0 | 6.4 / 16.2 | 8.5 / 10.2 |
+| 1 | 62.6 / 1522.8 | 9.8 / 34.2 |
+| 16 | 986.5 / 2335.8 | 21.9 / 60.0 |
+| 64 | 5340.1 / 11306.3 | 97.4 / 1040.2 |
+
+### An experiment with the final vote
+
+We reran r3 on a headless copy of the installed desktop programs.
+Editor changes took 207.5 ms at p95 through one window and 198.0 ms
+through both. In a separate
+trace of 25 warm saves, the publisher's main thread spent a median
+28.6 ms in seven file and directory syncs during publication. That
+whole interval took 38.6 ms at the median. These syncs preserve the
+recovery marker, revision, active receipt and draft history.
+
+The final vote has a separate write. We tried syncing an unnamed file
+containing the six bytes of `accept` while the windows prepared, then
+linking it into place only after every window agreed. This ran on top
+of the private window fix, before the caller lookup changed. We tested
+both orders in pairs with 25 warm changes after the initial layer.
+
+| Windows | First build in pair | Regular p95, last window (ms) | Early sync p95, last window (ms) |
+| ---: | --- | ---: | ---: |
+| 1 | Regular | 119.9 | 128.3 |
+| 1 | Early sync | 117.4 | 115.5 |
+| 2 | Early sync | 151.1 | 159.2 |
+| 2 | Regular | 139.1 | 159.2 |
+
+The earlier write shortened the median vote interval in three pairs.
+The last-window p95 rose in three pairs. We kept the existing decision
+protocol. The 208 experimental changes and the r3 diagnostic runs are
+separate from the 204 changes measured on r4.
