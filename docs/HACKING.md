@@ -25052,9 +25052,12 @@ tray). A workspace that isn't the one showing is still to come
   proves a kept pairing at a new connection, `paired` lists them,
   `unpair NAME` forgets one here (the receiver keeps its side until
   the computer is removed there). NAME is a receiver's name or the
-  start of it, in any case; `play` and `show` also take it after
-  `--on`, which is how a menu names one: its id, or its whole name as
-  it's spelled. `--at` says where it is without asking the network. An
+  start of it, in any case, or its id. `play` and `show` also take a
+  menu's receiver after `--on`, by its key (`airplay::key_of`): the id
+  of one that's kept here, or all of its name where it's kept without
+  one. The key names what's kept under it at that moment (`kept::under`)
+  or nothing. A name that's typed goes without `--on`, also one of
+  several words. `--at` says where it is without asking the network. An
   address doesn't say whose it is, so a name given with one doesn't
   either: pairing keeps the receiver under the id it proves
   (`kept::id_of`, for one kept by another), and a command for a kept
@@ -25279,21 +25282,22 @@ here from that.
   Preferences' list (`ending`). `olo-airplay` takes the name for the
   one that's paired with or added, or asks for the id. `cast:Den` is
   the Chromecast of that name, all of it, and never one whose id that
-  is. A menu names one with no id by it. Where the one kept here
-  doesn't answer and another does, of its name or with a name that
-  begins as the one typed, `play` and `show` say so and send that one
-  nothing (`find`). That holds though the other is kept too: "Den",
-  which is off, is never "Den Upstairs". A menu's `cast:Den` (after
-  `--on`) is never "Den Upstairs" or "den" either, nor a "Den" that's
-  kept by its id, whatever `pairings.json` holds by then: a menu can be
-  open while its receiver is forgotten. Typed, "Den" is the one that's
-  spelled so where "den" is kept too, and "DEN" asks which. A play says
-  its receiver's id beside its name (`Playing::receiver_id`), so
-  Preferences shows and stops it on the right one of two with one name.
-  A play that reached a Chromecast by `--at` says that address there:
-  it isn't known to be the one that's kept by its name, so it's on no
-  row of Preferences' list, and is stopped in Deskbar's tray or by
-  `olo-airplay stop`.
+  is. It's also the key of one that's kept without an id. Where the one
+  kept here doesn't answer and another does, of its name or with a name
+  that begins as the one typed, `play` and `show` say so and send that
+  one nothing (`typed`). That holds though the other is kept too: "Den",
+  which is off, is never "Den Upstairs". Typed, "Den" is the one that's
+  spelled so where "den" is kept too, and "DEN" asks which. A menu can
+  be open while its receiver is forgotten, or is added again and kept
+  by its id from then on. Its key (`--on`) then names nothing, and
+  `play` and `show` refuse, though another receiver has that name, or
+  has that id for a name (`menus`). One that was never added is played
+  to by its name or id without `--on`. A play says its receiver's id
+  beside its name (`Playing::receiver_id`), so Preferences shows and
+  stops it on the right one of two with one name. A play that reached a
+  Chromecast by `--at` says that address there: it isn't known to be
+  the one that's kept by its name, so it's on no row of Preferences'
+  list, and is stopped in Deskbar's tray or by `olo-airplay stop`.
   A Chromecast that says it has the id of an AirPlay receiver kept here
   isn't taken for it. `unpair` forgets one receiver, and asks which when
   a name is two.

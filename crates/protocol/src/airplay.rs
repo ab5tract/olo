@@ -174,8 +174,9 @@ impl Speaks {
 /// name, whatever it looks like, and never another's id.
 pub const CAST_NAME: &str = "cast:";
 
-/// What names a receiver to `olo-airplay --on`: its id, or (it announced
-/// none) its name, whole.
+/// What names a receiver to `olo-airplay --on`, as it's kept: its id, or
+/// (it's kept without one) its name, whole. It names that one and no
+/// other, for as long as it's kept so.
 pub fn key_of(speaks: Speaks, device_id: &str, name: &str) -> String {
     match (device_id, speaks) {
         ("", Speaks::AirPlay) => name.to_owned(),
@@ -286,8 +287,8 @@ fn quoted(word: &str) -> String {
 }
 
 /// The command that plays `what` (a file's path, or an address on the
-/// web) on `receiver` ([`Paired::key`], or a name) and tells the person
-/// if it couldn't: what an app's "Play On" runs.
+/// web) on `receiver` ([`Paired::key`]) and tells the person if it
+/// couldn't: what an app's "Play On" runs.
 pub fn play_command(receiver: &str, what: &str) -> String {
     format!("olo-airplay play --notify --on {} {}", quoted(receiver), quoted(what))
 }
@@ -314,9 +315,9 @@ pub enum Shown {
     Screen { name: String },
 }
 
-/// The command that shows `what` on `receiver` ([`Paired::key`], or a
-/// name), with its sound (there and not here), and tells the person if it
-/// couldn't: what "Show on TV" runs.
+/// The command that shows `what` on `receiver` ([`Paired::key`]), with its
+/// sound (there and not here), and tells the person if it couldn't: what
+/// "Show on TV" runs.
 pub fn show_command(receiver: &str, what: &Shown) -> String {
     let mut c = format!("olo-airplay show --notify --on {}", quoted(receiver));
     let titled = |c: &mut String, title: &str| {

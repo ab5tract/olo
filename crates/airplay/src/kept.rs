@@ -14,7 +14,7 @@
 
 use std::{io, path::PathBuf};
 
-use olo_protocol::airplay::{CAST_NAME, Speaks, Written, legible};
+use olo_protocol::airplay::{CAST_NAME, Speaks, Written, key_of, legible};
 use serde::{Deserialize, Serialize};
 
 use crate::pairing::Credentials;
@@ -101,6 +101,16 @@ pub fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
         rather(&|k| k.device_id.is_empty());
     }
     all
+}
+
+/// The one of `all` that a menu names by `key` ([`key_of`]), and that is
+/// kept under it now: by its id, or by its name where it has none here.
+/// One that's called `key` and has an id is another.
+pub fn under<'a>(all: &'a [Kept], key: &str) -> Option<&'a Kept> {
+    let mut these = all.iter().filter(|k| if k.device_id.is_empty() { key_of(k.speaks, "", &k.name) == key } else { k.device_id.eq_ignore_ascii_case(key) });
+    // (Two, one for AirPlay and one for Cast that says the same id: which
+    // of them the menu meant isn't known.)
+    these.next().filter(|_| these.next().is_none())
 }
 
 /// Those of `all` whose name begins as `which`, in any case.

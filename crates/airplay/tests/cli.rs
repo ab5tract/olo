@@ -270,6 +270,9 @@ fn asked_as_an_apps_menu_asks() {
     assert!(!ok && said.contains("Den isn't paired with"), "{said}");
     let (ok, said) = run(&["play", "--on", "02:00:00:00:00:99", film.to_str().unwrap()]);
     assert!(!ok && said.contains("didn't answer"), "{said}");
+    // Kept by its id, it's not what a menu named by that name.
+    let (ok, said) = run(&["play", "--on", "Front Room", film.to_str().unwrap()]);
+    assert!(!ok && said.contains(&format!("an AirPlay receiver of that name did: its id, {id}, names it")), "{said}");
     assert!(!run(&["play", "--on", &id]).0);
 }
 
@@ -300,7 +303,7 @@ fn a_chromecast() {
     // By its name alone it could be either; by its id, it's played to.
     let (ok, said) = run(&["play", "Den", film]);
     assert!(!ok && said.contains("say which by its id") && said.contains(&id), "{said}");
-    let (ok, said) = played_through(&state, &receivers, &["play", "--on", &id, film, "--from", "1:30"], |long| tv.lock().unwrap().film = long);
+    let (ok, said) = played_through(&state, &receivers, &["play", &id, film, "--from", "1:30"], |long| tv.lock().unwrap().film = long);
     assert!(ok && said.contains("Playing on Den, from ") && said.contains(" (it is 10:00 long).\nIt played to its end.\n"), "{said}");
     assert_eq!(cast::fake::asked(&tv), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
     {
@@ -336,12 +339,16 @@ fn a_chromecast() {
     let _ = cast::fake::asked(&tv);
     assert!(!run_with(&only, &["show", "den"]).0 && tv.lock().unwrap().asked.is_empty());
     let id = said.split("its id, ").nth(1).unwrap().split(',').next().unwrap().to_owned();
-    let (ok, said) = run_with(&only, &["play", "--on", &id, film]);
+    let (ok, said) = run_with(&only, &["play", &id, film]);
     assert!(ok, "{said}");
     assert!(run_with(&only, &["play", "cast:den", film]).0);
+    // A menu has only those that are added.
+    let _ = cast::fake::asked(&tv);
+    let (ok, said) = run_with(&only, &["play", "--on", &id, film]);
+    assert!(!ok && said.contains("Den isn't paired with") && tv.lock().unwrap().asked.is_empty(), "{said}");
     let (ok, said) = run_with(&only, &["pair", "den"]);
     assert!(ok && said.starts_with("Added Den."), "{said}");
-    assert!(run_with(&only, &["play", "den", film]).0);
+    assert!(run_with(&only, &["play", "den", film]).0 && run_with(&only, &["play", "--on", &id, film]).0);
     assert!(run(&["unpair", &id]).0 && run(&["unpair", "den"]).0);
     assert_eq!(run(&["paired"]).1, "No receiver is paired with.\n");
 
@@ -410,10 +417,10 @@ fn a_chromecast() {
 }
 
 /// A menu names the receiver it was made with, and what's meant for that
-/// one goes to no other: not to one whose name begins as its does, one
-/// spelled another way, one whose id its name is, nor one of its name
-/// that's kept by an id, though it's off, forgotten since, or in a file
-/// that's lost some of what it said or can't be read.
+/// one goes to no other: not to one whose name begins as its does, is
+/// spelled another way or is its id, one whose id its name is, nor another
+/// of its name, though it's off, forgotten or kept by its id since, or in
+/// a file that's lost some of what it said or can't be read.
 #[test]
 fn a_menus_receiver_is_that_one_or_none() {
     let dir = own_dir();
@@ -439,8 +446,8 @@ fn a_menus_receiver_is_that_one_or_none() {
         let other = serde_json::json!({ "device_id": id_of(&there), "name": name, "credentials": "", "speaks": "cast" });
         for all in [serde_json::json!([den, other]), serde_json::json!([bare, other]), serde_json::json!([other]), serde_json::json!([])] {
             std::fs::write(&kept, all.to_string()).unwrap();
-            refused(&there, &["play", "--on", "cast:Den", film], "didn't answer");
-            refused(&there, &["show", "--on", "cast:Den"], "didn't answer");
+            refused(&there, &["play", "--on", "cast:Den", film], ": Den didn't answer");
+            refused(&there, &["show", "--on", "cast:Den"], ": Den didn't answer");
         }
         std::fs::write(&kept, "[{").unwrap();
         refused(&there, &["play", "--on", "cast:Den", film], "couldn't be read");
@@ -457,13 +464,10 @@ fn a_menus_receiver_is_that_one_or_none() {
     let (ok, said) = run_among(state, &there, &["play", "den", film]);
     assert!(ok, "{said}");
     let _ = cast::fake::asked(&tv);
-    // There again (it says an id by now), it's the menu's, whether it's
-    // kept still or only the other is.
-    for all in [serde_json::json!([den, { "device_id": "0c4", "name": "den", "credentials": "" }]), serde_json::json!([{ "device_id": "0c4", "name": "den", "credentials": "" }])] {
-        std::fs::write(&kept, all.to_string()).unwrap();
-        let (ok, said) = run_among(state, &format!("Den=cast:{at}"), &["play", "--on", "cast:Den", film]);
-        assert!(ok, "{said}");
-    }
+    // There again (it says an id by now), it's the menu's.
+    std::fs::write(&kept, serde_json::json!([den, { "device_id": "0c4", "name": "den", "credentials": "" }]).to_string()).unwrap();
+    let (ok, said) = run_among(state, &format!("Den=cast:{at}"), &["play", "--on", "cast:Den", film]);
+    assert!(ok, "{said}");
     let _ = cast::fake::asked(&tv);
     // One whose name is another's id is known by it as a name.
     let there = format!("Den Upstairs=cast:{at}");
@@ -485,12 +489,39 @@ fn a_menus_receiver_is_that_one_or_none() {
         refused(&there, &["show", "--on", "cast:Den"], "Den didn't answer");
     }
     let second = Arc::new(Mutex::new(cast::fake::Tv { film: Duration::ZERO, ..Default::default() }));
-    let both = format!("{there};Den=cast:{}", cast::fake::serve(second.clone()));
-    for all in [serde_json::json!([first, den]), serde_json::json!([first])] {
-        std::fs::write(&kept, all.to_string()).unwrap();
-        let (ok, said) = run_among(state, &both, &["play", "--on", "cast:Den", film]);
-        assert!(ok && tv.lock().unwrap().asked.is_empty(), "{said}");
-        assert_eq!(cast::fake::asked(&second), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
+    let second_at = cast::fake::serve(second.clone());
+    let both = format!("{there};Den=cast:{second_at}");
+    std::fs::write(&kept, serde_json::json!([first, den]).to_string()).unwrap();
+    let (ok, said) = run_among(state, &both, &["play", "--on", "cast:Den", film]);
+    assert!(ok && tv.lock().unwrap().asked.is_empty(), "{said}");
+    assert_eq!(cast::fake::asked(&second), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
+    // One added by its address, and added again from the list while the
+    // menu is open: it's kept by its id from then on, and the other, which
+    // was never added, isn't it.
+    std::fs::write(&kept, "[]").unwrap();
+    assert!(run_among(state, "", &["pair", "Den", "--at", &format!("cast:{at}")]).0);
+    assert!(run_among(state, &there, &["pair", "Den"]).0);
+    assert_eq!(run_among(state, "", &["paired"]).1.matches(&id_of(&there)).count(), 1);
+    let _ = cast::fake::asked(&tv);
+    for args in [&["play", "--on", "cast:Den", film][..], &["show", "--on", "cast:Den"]] {
+        refused(&both, args, ": Den didn't answer");
+        assert!(second.lock().unwrap().asked.is_empty(), "{args:?}: the other was asked");
+    }
+    // Forgotten while the menu is open, one that was kept by its id isn't
+    // another whose name that is, whether that's added too or not.
+    let id = id_of(&there);
+    assert!(run_among(state, "", &["unpair", &id]).0);
+    let named_so = format!("{id}=cast:{second_at}");
+    assert_ne!(id_of(&named_so), id);
+    for added in [false, true] {
+        if added {
+            assert!(run_among(state, &named_so, &["pair", &id]).0);
+            let _ = cast::fake::asked(&second);
+        }
+        for args in [&["play", "--on", &id, film][..], &["show", "--on", &id]] {
+            refused(&named_so, args, "didn't answer");
+            assert!(second.lock().unwrap().asked.is_empty(), "{args:?}: the other was asked");
+        }
     }
 }
 
