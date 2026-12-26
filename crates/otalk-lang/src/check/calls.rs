@@ -143,6 +143,14 @@ impl Checker<'_> {
         uses.writes.append(&mut inner.writes);
         uses.locals.append(&mut inner.locals);
         uses.references.append(&mut inner.references);
+        // A query in a default has no helper call to follow. Attribute each
+        // distinct operation once per enclosing call, including nested defaults.
+        let mut seen = std::collections::BTreeSet::new();
+        for site in &inner.access {
+            if seen.insert((&site.access, site.gives_reason)) {
+                uses.access.push(super::Use { at, ..site.clone() });
+            }
+        }
         uses.access.append(&mut inner.access);
         uses.looks |= inner.looks;
         uses.acts |= inner.acts;
@@ -420,6 +428,7 @@ impl Checker<'_> {
                 }
                 (None, Some(d)) if d != u32::MAX => {
                     self.cx().uses.calls.insert(d);
+                    self.cx().uses.implicit.push((crate::index::Target::Function(d), at));
                     E { ty: f.ty.clone(), at, k: K::Call(d, Vec::new()) }
                 }
                 _ => self.bad(at),

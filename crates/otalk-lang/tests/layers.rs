@@ -65,3 +65,35 @@ fn omitted_arguments_cannot_read_the_publishers_private_state() {
         audit(&format!("Text({name}(\"Public\"))"), "").unwrap();
     }
 }
+
+#[test]
+fn an_omitted_argument_attributes_direct_access_to_each_caller() {
+    let app = r#"app Hours {
+        needs Entry read because "Count the time entries"
+        fn count(n: Int = Entry.all().count) -> Int { n }
+        fn total(n: Int = count()) -> Int { n }
+        view { Text("{total()} {total(42)}") }
+    }
+    kind Entry { minutes: Int }"#;
+    let p = compile(Inputs { app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+    let sites = p.facts.accesses[0].places.iter().map(|at| at.of(app)).collect::<Vec<_>>();
+    assert_eq!(sites.len(), 3, "{sites:?}");
+    assert!(sites.contains(&"Entry.all()"));
+    assert!(sites.contains(&"count()"));
+    assert!(sites.contains(&"total()"));
+    assert!(!sites.contains(&"total(42)"));
+}
+
+#[test]
+fn only_an_omitted_record_field_reaches_the_field_default() {
+    use otalk_lang::index::Target;
+    let app = r#"app Hours {
+        record Summary { count: Int = 3 }
+        view { Text("{Summary().count} {Summary(count: 5).count}") }
+    }"#;
+    let p = compile(Inputs { app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+    let r = &p.types.records[p.types.record("Summary").unwrap() as usize];
+    let default = Target::Function(r.fields[0].default.unwrap());
+    let origins = p.uses[p.view.unwrap() as usize].implicit.iter().filter(|(target, _)| *target == default).map(|(_, at)| at.of(app)).collect::<Vec<_>>();
+    assert_eq!(origins, ["Summary()"]);
+}
