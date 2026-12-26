@@ -1,0 +1,147 @@
+//! Type checking for UI elements inside views.
+
+use super::{Checker, Want};
+use crate::ast::{Arg, Block, Name, Sort};
+use crate::hir::{E, K};
+use crate::library::Children;
+use crate::problem::{Problem, Span, closest};
+use crate::types::Type;
+
+impl Checker<'_> {
+    pub(super) fn element(&mut self, id: usize, n: &Name, args: &[Arg], block: Option<&Block>, at: Span) -> E {
+        let el = &self.lib.elements[id];
+        if self.sort() != Sort::View {
+            let help = match self.sort() {
+                Sort::Check => "A check looks at the app with functions such as `screen.has(\"…\")`.",
+                _ => "Write the function as `view name(…) { … }`.",
+            };
+            self.problem(Problem::new(at, format!("`{}` is a part of a window, which only a `view` can make.", &**n)).help(help));
+            return self.bad(at);
+        }
+        let needed = el.required();
+        let mut out: Vec<(u16, E)> = Vec::new();
+        for arg in args {
+            let i = match &arg.name {
+                Some(name) => match el.arg(name) {
+                    Some(i) => i,
+                    None => {
+                        self.no_argument(id, n, name);
+                        if !matches!(arg.value.kind, crate::ast::ExprKind::Lambda(..) | crate::ast::ExprKind::Dot(_)) {
+                            self.expr(&arg.value, Want::Any);
+                        }
+                        continue;
+                    }
+                },
+                // Assign positional arguments to the first unfilled element parameter, even after
+                // named ones.
+                None => match (0..el.own).find(|i| !out.iter().any(|(o, _)| *o == *i as u16)) {
+                    Some(i) => i,
+                    None => {
+                        self.problem(Problem::new(arg.value.at, format!("`{}` needs a name for this argument.", &**n)).help("For example: `Column(gap: 8, pad: 12) { … }`"));
+                        continue;
+                    }
+                },
+            };
+            if out.iter().any(|(o, _)| *o == i as u16) {
+                self.say(arg.value.at, format!("`{}` is given twice.", el.args[i].name));
+                continue;
+            }
+            let ty = el.args[i].ty.clone();
+            let v = self.expr(&arg.value, Want::Is(&ty));
+            // Treat an `Option` argument like `border: if on { ... } else { none }` as omitted when
+            // `none`.
+            let v = match &v.ty {
+                Type::Option(_) | Type::Missing if !needed.contains(&&*el.args[i].name) => {
+                    let want = Type::option(ty);
+                    self.coerce(v, &want)
+                }
+                _ => self.coerce(v, &ty),
+            };
+            if &*el.args[i].name == "icon" {
+                self.icon_name(&v);
+            }
+            out.push((i as u16, v));
+        }
+        let given = |name: &str| out.iter().any(|(i, _)| &*el.args[*i as usize].name == name);
+        let missing: Vec<&str> = needed.iter().copied().filter(|m| !given(m)).collect();
+        if !missing.is_empty() {
+            self.say(n.at, format!("`{}` also needs `{}`.", &**n, missing.join("`, `")));
+        }
+        // Require an accessible `label` on icon-only interactive controls.
+        let silent = match &*el.name {
+            "Icon" => given("press"),
+            "Button" | "Check" | "Switch" => !given("label"),
+            "Slider" => true,
+            "Field" | "Editor" => !given("hint"),
+            _ => false,
+        };
+        if silent && !given("name") && !given("tip") && !given("hidden") {
+            self.problem(Problem::new(n.at, format!("This `{}` has no text, so it needs a name.", &**n)).help(
+                "Add `name: \"…\"`, as in `Icon(\"trash\", name: \"Delete\", press: …)`. Screen readers read it, \
+                 and checks find the element by it.",
+            ));
+        }
+        let children = match (el.children, block) {
+            (Children::None, None) => None,
+            (Children::None, Some(b)) => {
+                self.problem(Problem::new(b.at.before(), format!("`{}` can't contain other elements.", &**n)).help("Put them next to it, in a `Row` or a `Column`."));
+                None
+            }
+            (_, None) => Some(Vec::new()),
+            (Children::View, Some(b)) => Some(self.stmts(b)),
+        };
+        E { ty: Type::View, at, k: K::Element(id as u16, out, children) }
+    }
+
+    fn no_argument(&mut self, id: usize, n: &Name, name: &Name) {
+        let el = &self.lib.elements[id];
+        let mut p = Problem::new(name.at, format!("`{}` has nothing called `{}`.", &**n, &**name));
+        let known: Vec<&str> = el.args.iter().map(|a| &*a.name).collect();
+        let meant = match &**name {
+            "spacing" => Some("gap"),
+            "padding" | "inset" => Some("pad"),
+            "padding_x" | "horizontal_padding" => Some("pad_x"),
+            "padding_y" | "vertical_padding" => Some("pad_y"),
+            "background" | "bg" | "background_color" => Some("fill"),
+            "on_click" | "on_press" | "on_tap" | "onClick" | "click" | "tap" | "action" => Some("press"),
+            "on_change" | "onChange" | "changed" => Some("change"),
+            "on_submit" | "submit" | "on_enter" => Some("enter"),
+            "placeholder" => Some("hint"),
+            "font_size" | "text_size" => Some("size"),
+            "bold" | "font_weight" => Some("weight"),
+            "foreground" | "text_color" | "fg" => Some("color"),
+            "tooltip" | "title" => Some("tip"),
+            "label" | "aria_label" | "accessibility_label" => Some("name"),
+            "max_lines" | "line_limit" => Some("lines"),
+            "flex" | "weight" => Some("grow"),
+            "multiline" => Some("many_lines"),
+            "autofocus" | "focused" => Some("focus"),
+            w => closest(w, known.iter().copied()),
+        }
+        .filter(|m| known.contains(m));
+        p = match meant {
+            Some(m) => p.fix(format!("did you mean `{m}`"), name.at, m),
+            None => {
+                let own: Vec<&str> = el.args[..el.own].iter().map(|a| &*a.name).collect();
+                let own = if own.is_empty() { String::new() } else { format!("Its own are {}. ", own.join(", ")) };
+                p.help(format!("{own}See the `views` topic for what every element takes."))
+            }
+        };
+        self.problem(p);
+    }
+
+    /// Validates literal Olo icon names at compile time.
+    pub(super) fn icon_name(&mut self, v: &E) {
+        if let K::Text(name) = &v.k {
+            let known = crate::icon_names();
+            if !name.is_empty() && !known.is_empty() && known.binary_search(&&**name).is_err() {
+                let mut p =
+                    Problem::new(v.at, format!("There is no icon called \"{name}\".")).help("Icons have the names of the Olo set, such as \"plus\", \"trash-2\", \"check\", \"calendar\", \"play\".");
+                if let Some(m) = closest(name, known.iter().copied()) {
+                    p = p.fix(format!("did you mean \"{m}\""), v.at, format!("\"{m}\""));
+                }
+                self.problem(p);
+            }
+        }
+    }
+}

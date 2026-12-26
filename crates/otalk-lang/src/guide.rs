@@ -1,0 +1,260 @@
+//! The compiler, host and author tools share the signatures in the library registry.
+
+use crate::library::{PRELUDE, library};
+use std::fmt::Write;
+
+pub struct Topic {
+    pub name: &'static str,
+    pub about: &'static str,
+    written: &'static str,
+}
+
+macro_rules! topics {
+    ($($name:literal => $about:literal),* $(,)?) => {
+        pub const TOPICS: &[Topic] = &[$(Topic {
+            name: $name, about: $about, written: include_str!(concat!("guide/",$name,".md"))
+        }),*];
+    }
+}
+
+topics!(
+    "basics" => "Packages, modules, functions and values",
+    "views" => "Native controls and window events",
+    "data" => "Kinds, permissions, offers and lenses",
+    "settings" => "Rules, settings and private data",
+    "tasks" => "Tasks, cancellation and files",
+    "checks" => "Checks and the simulated clock",
+    "types" => "Built-in records and enums",
+);
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Argument {
+    pub name: String,
+    pub ty: String,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Operation {
+    pub arguments: Vec<Argument>,
+    pub result: String,
+    pub allowed_in: Vec<&'static str>,
+    pub name: String,
+    pub signature: String,
+    pub context: &'static str,
+    pub since: u32,
+    pub permission: Option<&'static str>,
+    pub topic: &'static str,
+    pub description: &'static str,
+}
+
+/// Search by dispatch key (including `check` for test operations) or source name.
+pub fn operations(prefix: &str) -> Vec<Operation> {
+    let lib = library();
+    let mut out = Vec::new();
+    for e in &lib.entries {
+        if e.key.starts_with(prefix) || e.name.starts_with(prefix) || e.key.strip_prefix("check ").is_some_and(|k| k.starts_with(prefix)) {
+            out.push(Operation {
+                name: e.key.clone(),
+                signature: e.signature.into(),
+                arguments: e.params.iter().map(|p| Argument { name: p.name.to_string(), ty: lib.types.show(&p.ty), required: p.default.is_none() }).collect(),
+                result: lib.types.show(&e.result),
+                allowed_in: crate::library::contexts(e.sort).iter().map(|sort| sort.word()).collect(),
+                context: e.sort.word(),
+                since: e.since,
+                permission: e.permission,
+                topic: lib.topics[e.topic],
+                description: e.doc,
+            });
+        }
+    }
+    for method in lib.queries {
+        let name = format!("Kind.{}", method.name);
+        if name.starts_with(prefix) || method.name.starts_with(prefix) {
+            // The placeholder is a real typed record until the display step.
+            let kind = lib.types.record("Event").expect("built-in Event");
+            let show = |ty: &crate::types::Type| lib.types.show(ty).replace("Event", "Kind");
+            let arguments = method.arguments(kind).into_iter().map(|(name, ty, optional)| Argument { name: name.into(), ty: show(&ty), required: !optional }).collect::<Vec<_>>();
+            let args = arguments.iter().map(|a| format!("{}: {}{}", a.name, a.ty, if a.required { "" } else { " = omitted" })).collect::<Vec<_>>();
+            let result = show(&method.result(kind));
+            out.push(Operation {
+                signature: format!("{name}({}) -> {result}", args.join(", ")),
+                name,
+                arguments,
+                result,
+                allowed_in: crate::library::contexts(crate::ast::Sort::Fn).iter().map(|s| s.word()).collect(),
+                context: "fn",
+                since: 1,
+                permission: Some("Kind read"),
+                topic: "data",
+                description: method.doc,
+            });
+        }
+    }
+    for e in &lib.elements {
+        if e.name.starts_with(prefix) {
+            out.push(Operation {
+                arguments: e.args.iter().map(|p| Argument { name: p.name.to_string(), ty: lib.types.show(&p.ty), required: e.required().contains(&&*p.name) }).collect(),
+                result: "View".into(),
+                allowed_in: vec!["view"],
+                name: e.name.to_string(),
+                signature: e.signature.into(),
+                context: "view",
+                since: 1,
+                permission: None,
+                topic: "views",
+                description: e.doc,
+            });
+        }
+    }
+    for e in &lib.events {
+        let name = format!("on {}", e.name);
+        if name.starts_with(prefix) || e.name.starts_with(prefix) {
+            let args = if e.reads_kind {
+                " Kind(item)".to_string()
+            } else if e.params.is_empty() {
+                String::new()
+            } else {
+                format!("({})", e.params.iter().map(|t| lib.types.show(t)).collect::<Vec<_>>().join(", "))
+            };
+            out.push(Operation {
+                arguments: if e.reads_kind {
+                    vec![Argument { name: "item".into(), ty: "Kind".into(), required: false }]
+                } else {
+                    e.params.iter().map(|ty| Argument { name: "event".into(), ty: lib.types.show(ty), required: false }).collect()
+                },
+                result: "Nothing".into(),
+                allowed_in: vec!["app"],
+                signature: format!("{name}{args}"),
+                name,
+                context: "event",
+                since: 1,
+                permission: e.reads_kind.then_some("Kind read"),
+                topic: "views",
+                description: e.doc,
+            });
+        }
+    }
+    out
+}
+
+fn write_op(out: &mut String, op: &Operation) {
+    let _ = write!(out, "- `{}`  {}", op.signature, op.description);
+    if let Some(capability) = op.permission {
+        if !out.ends_with('.') {
+            out.push('.');
+        }
+        let _ = write!(out, " Requires `needs {capability}`.");
+    }
+    out.push('\n');
+}
+
+pub fn topic(name: &str) -> Option<String> {
+    if let Some(t) = TOPICS.iter().find(|t| t.name == name) {
+        let mut out = t.written.to_string();
+        if name == "types" {
+            let _ = writeln!(out, "\n```otalk\n{}\n```", PRELUDE.trim());
+        }
+        if matches!(name, "views" | "checks" | "data") {
+            for op in operations("").into_iter().filter(|op| op.topic == name) {
+                write_op(&mut out, &op);
+            }
+        }
+        if name == "views" {
+            for (heading, args) in [("Common arguments", &library().every), ("Container arguments", &library().stack)] {
+                let _ = writeln!(out, "\n## {heading}\n");
+                for (key, ty, doc) in args {
+                    let _ = writeln!(out, "- `{key}: {ty}`  {doc}");
+                }
+            }
+        }
+        return Some(out);
+    }
+    let key = library().topics.iter().find(|key| **key == name)?;
+    let mut out = format!("# {key}\n\n");
+    for op in operations("").iter().filter(|op| op.topic == *key) {
+        write_op(&mut out, op);
+    }
+    Some(out)
+}
+
+pub fn look_up(word: &str) -> String {
+    let word = word.trim().to_lowercase();
+    let mut out = String::new();
+    for op in operations("") {
+        if !word.is_empty() && op.signature.to_lowercase().contains(&word) {
+            write_op(&mut out, &op);
+        }
+    }
+    if out.is_empty() { format!("The topics are {}.\n", names().join(", ")) } else { out }
+}
+
+fn names() -> Vec<&'static str> {
+    TOPICS.iter().map(|t| t.name).chain(library().topics.iter().copied().filter(|name| !TOPICS.iter().any(|t| t.name == *name))).collect()
+}
+
+pub fn whole() -> String {
+    let mut out = String::from("# otalk language reference\n");
+    for name in names() {
+        if let Some(s) = topic(name) {
+            out.push('\n');
+            out.push_str(&s);
+        }
+    }
+    out
+}
+
+/// Each otalk fence in a topic contains a complete app or a checks file.
+pub fn examples(t: &Topic) -> Vec<(String, String)> {
+    t.written
+        .split("```otalk\n")
+        .skip(1)
+        .filter_map(|block| {
+            let (code, _) = block.split_once("```")?;
+            let kind = if code.starts_with("check ") { "checks" } else { "app" };
+            Some((kind.to_string(), code.to_string()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Inputs, compile};
+
+    #[test]
+    fn every_example_compiles() {
+        let example = examples(&TOPICS[0])[0].1.clone();
+        for t in TOPICS {
+            for (kind, code) in examples(t) {
+                let (app, checks) = if kind == "checks" { (example.as_str(), code.as_str()) } else { (code.as_str(), "") };
+                compile(Inputs { app, checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}\n{}\n{code}", t.name, e.show()));
+            }
+        }
+    }
+
+    #[test]
+    fn reference_comes_from_the_checked_signatures() {
+        let guide = whole();
+        assert!(!guide.contains(".. Requires"));
+        for op in operations("") {
+            assert!(guide.contains(&op.signature), "{}", op.signature);
+        }
+        assert!(look_up("sorted").contains("List<T>.sorted(by:"));
+        assert!(look_up("blur").contains("on blur"));
+        assert!(operations("screen.has").iter().any(|op| op.context == "check"));
+        assert_eq!(operations("notify")[0].permission, Some("notices"));
+        for event in ["on changed", "on deleted"] {
+            let op = &operations(event)[0];
+            assert_eq!(op.permission, Some("Kind read"));
+            assert_eq!(op.arguments[0].ty, "Kind");
+        }
+        for operation in ["copy", "clipboard.put"] {
+            assert_eq!(operations(operation)[0].permission, Some("clipboard"));
+        }
+        for operation in ["clipboard.now", "clipboard.fill"] {
+            assert_eq!(operations(operation)[0].permission, None);
+        }
+        assert!(operations("desktop.").is_empty());
+    }
+}

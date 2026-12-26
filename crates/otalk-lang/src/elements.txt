@@ -1,0 +1,70 @@
+# every
+width: Num | Fixed width in points
+height: Num | Fixed height in points
+min_width: Num | Minimum width
+min_height: Num | Minimum height
+max_width: Num | Maximum width
+max_height: Num | Maximum height
+fill_width: Num | Fraction of available width, from 0 to 1
+fill_height: Num | Fraction of available height, from 0 to 1
+grow: Num | Share of remaining container space to claim
+shrink: Num | Set to 0 to keep full size when space is tight
+pad: Num | Inner padding on all sides
+pad_x: Num | Horizontal inner padding
+pad_y: Num | Vertical inner padding
+pad_top: Num | Top inner padding
+pad_bottom: Num | Bottom inner padding
+pad_left: Num | Left inner padding
+pad_right: Num | Right inner padding
+margin: Num | Outer margin on all sides
+margin_x: Num | Horizontal outer margin
+margin_y: Num | Vertical outer margin
+margin_top: Num | Top outer margin
+margin_bottom: Num | Bottom outer margin
+margin_left: Num | Left outer margin
+margin_right: Num | Right outer margin
+fill: Color | Background color
+hover: Color | Background color while hovered
+border: Color | Border color
+border_width: Num | Border thickness in points (default 1)
+clip: Bool | Clip overflowing children to this element's bounds
+away: Bool | Hide the control and keep its state, undo history and scroll position
+id: Text | Stable control identity within this window, independent of its translated label
+name: Text | Accessible name for checks, screen readers and agents (required when there is no visible label)
+value: Text | Value exposed to screen checks
+role: Text | Role for screen checks, such as "button", "tab", "link" or "heading"
+hidden: Bool | Hide decorative elements from checks and screen readers
+tip: Text | Tooltip shown on hover
+press: () -> Nothing | Called on click or keyboard activation
+double_press: () -> Nothing | Called on double-click
+disabled: Bool | Dims the element and disables interaction
+selected: Bool | Marks this element as selected among siblings
+
+# stack
+gap: Num | Spacing between children
+align: Align | Cross-axis alignment (rows usually want `.center`)
+justify: Justify | Main-axis distribution
+wrap: Bool | Wrap children onto new lines when out of horizontal space
+scroll: Bool | Enable vertical scrolling on overflow
+scroll_x: Bool | Enable horizontal scrolling on overflow (combine with `scroll` for both axes)
+
+# elements
+Column(..stack) { } | Vertical container
+Row(..stack) { } | Horizontal container
+Rows(count: Int, height: Num, row: (Int) -> View, bring: Int) | A list of fixed-height rows. A change to `bring` scrolls to that row.
+Table(rows: Int, columns: Int, cell: (Int, Int) -> View, row_height: Num, column_width: Num, widths: List<Num>, heights: List<Num>, heading: (Int) -> View, side: (Int) -> View, heading_height: Num, side_width: Num, pick: (CellPick) -> Nothing, bring_row: Int, bring_column: Int) | A scrolling table. The kit asks `cell` for visible cells by row and column. Use `heading` and `side` for labels and `pick` for selections.
+Space() | Flexible spacer
+Line() | Thin divider
+Text(content: Text, size: Num, weight: Num, color: Color, align: Align, mono: Bool, lines: Int, digits: Bool) | Text label. Use `lines` to limit wrapping and `digits` to align numbers.
+Rich() { } | A row of text spans
+Span(content: Text, size: Num, weight: Num, color: Color, align: Align, mono: Bool, lines: Int, digits: Bool) | Text in a Rich row
+Icon(icon: Text, size: Num) | Olo icon, such as "plus", "check" or "calendar"
+Button(label: Text, kind: ButtonKind) | Push button. Use `.main` for the primary action.
+Check(on: Bool, label: Text, change: (Bool) -> Nothing) | Checkbox
+Switch(on: Bool, label: Text, change: (Bool) -> Nothing) | Toggle switch
+Choices(options: List<Text>, chosen: Int, change: (Int) -> Nothing) | Segmented control selecting one option
+Field(text: Text, hint: Text, change: (Text) -> Nothing, enter: () -> Nothing, many_lines: Bool, focus: Bool, size: Num, mono: Bool, bare: Bool, at_end: Bool, secret: Bool) | Text field with a change callback. Give it a name or a hint.
+Editor(text: Text, hint: Text, change: (Text) -> Nothing, focus: Bool, size: Num, reveal: Int, reveal_id: Int) | Native editor. A change to `reveal_id` scrolls to paragraph `reveal`, counted from one.
+Slider(value: Num, from: Num, to: Num, step: Num, change: (Num) -> Nothing) | Range slider, from 0 to 1 by default
+Bar(share: Num) | Linear progress bar from 0 to 1
+Title(text: Text) | Set the title in the window tab
