@@ -41,11 +41,11 @@ Work through A to L for the first live demonstration, with R running alongside. 
 
 ## A. Scope and contracts
 
-- [ ] **A1. Define the first live edit.**
-  - [ ] Write the Hours story as a runnable scenario with an initial state, actions and observable outcomes. Use the example week below.
-  - [ ] Make the shipped weekly view editable in otalk. The agent must be able to change an existing rule as well as add one.
-  - [ ] Include direct source editing, asking an agent, adjusting an exposed setting and reverting the result. The app must work with the agent offline.
-  - [ ] Keep the existing Olo desktop, agents service and Rust applications independent of the experiment. Exclude any automatic conversion of installed apps or personal data.
+- [x] **A1. Define the first live edit.**
+  - [x] Write the Hours story as a runnable scenario with an initial state, actions and observable outcomes. Use the example week below.
+  - [x] Make the shipped weekly view editable in otalk. The agent must be able to change an existing rule as well as add one.
+  - [x] Include direct source editing, asking an agent, adjusting an exposed setting and reverting the result. The app must work with the agent offline.
+  - [x] Keep the existing Olo desktop, agents service and Rust applications independent of the experiment. Exclude any automatic conversion of installed apps or personal data.
 
 | Day | Project | Start | End | Duration |
 | --- | --- | --- | --- | --- |
@@ -55,13 +55,13 @@ Work through A to L for the first live demonstration, with R running alongside. 
 | Thursday | Ferry | 09:00 | 11:00 | 2 h |
 | **Week** | **Atlas 3 h 30, Ferry 3 h 15** | | | **6 h 45** |
 
-- [ ] **A2. Record the component boundaries.**
-  - [ ] Read the [Olo Book](OLO-BOOK.md), [Hacking guide](HACKING.md), [BeOS scripting suites](../vendor/bebook/TheApplicationKit_Scripting.md) and [live queries](../vendor/bebook/BQuery_Overview.md). Map the proposed behavior to existing kit facilities.
-  - [ ] Draw the process and message paths for two windows in Hours, Billing in a second process, the data service, an agent and an isolated preview.
-  - [ ] Assign one owner for each resource. Rust owns rendering, native handles, authorization, scheduling and storage integrity. App source owns workflows, commands, layout and business rules.
-  - [ ] Specify which operations can run synchronously. Keep disk, compiler work, provider calls, migrations and checks off the window looper.
-  - [ ] Define the app API, provider API, revision format, agent protocol and package format as separately versioned contracts. Document compatibility and unsupported-version replies.
-  - [ ] Distinguish a code change, a setting change, a record edit and an external action in the event model. Give each an origin and a clear undo policy.
+- [x] **A2. Record the component boundaries.**
+  - [x] Read the [Olo Book](OLO-BOOK.md), [Hacking guide](HACKING.md), [BeOS scripting suites](../vendor/bebook/TheApplicationKit_Scripting.md) and [live queries](../vendor/bebook/BQuery_Overview.md). Map the proposed behavior to existing kit facilities.
+  - [x] Draw the process and message paths for two windows in Hours, Billing in a second process, the data service, an agent and an isolated preview.
+  - [x] Assign one owner for each resource. Rust owns rendering, native handles, authorization, scheduling and storage integrity. App source owns workflows, commands, layout and business rules.
+  - [x] Specify which operations can run synchronously. Keep disk, compiler work, provider calls, migrations and checks off the window looper.
+  - [x] Define the app API, provider API, revision format, agent protocol and package format as separately versioned contracts. Document compatibility and unsupported-version replies.
+  - [x] Distinguish a code change, a setting change, a record edit and an external action in the event model. Give each an origin and a clear undo policy.
 
 - [ ] **A3. Prepare a repeatable development environment.**
   - [ ] Reserve independent IDs for Hours, Billing and the notebook. Plan a fresh experimental profile that can be discarded without touching regular Olo settings.
@@ -72,12 +72,12 @@ Work through A to L for the first live demonstration, with R running alongside. 
 
 ## B. Independent source copy
 
-- [ ] **B1. Freeze one read-only snapshot.**
-  - [ ] Use `/home/ben/src/ply3` only to read Git objects during this import. The candidate at planning time was `44f113d2d5f41a76bd4e0f88e95b8c889780f796`. Record the exact commit selected before extracting anything.
-  - [ ] List the selected paths in that commit. Export them with `git archive` at the full commit ID into a private directory under `/var/tmp`. Read the source only from that snapshot.
-  - [ ] Ignore uncommitted files and later branch movements. Do not switch branches, stage, stash, clean, generate files, build or run tests in Ply3. Do not ask its agents to pause or maintain compatibility.
-  - [ ] Record the source commit, source paths, destination paths, notices and intentional omissions in an Olo provenance file. Retain the applicable MIT copyright and permission notice with the copied code.
-  - [ ] Check the origin of any included fixture or asset separately. Leave all user data, recordings, account settings, built binaries, downloaded engines and unrelated artwork out of the copy.
+- [x] **B1. Freeze one read-only snapshot.**
+  - [x] Use `/home/ben/src/ply3` only to read Git objects during this import. The candidate at planning time was `44f113d2d5f41a76bd4e0f88e95b8c889780f796`. Record the exact commit selected before extracting anything.
+  - [x] List the selected paths in that commit. Export them with `git archive` at the full commit ID into a private directory under `/var/tmp`. Read the source only from that snapshot.
+  - [x] Ignore uncommitted files and later branch movements. Do not switch branches, stage, stash, clean, generate files, build or run tests in Ply3. Do not ask its agents to pause or maintain compatibility.
+  - [x] Record the source commit, source paths, destination paths, notices and intentional omissions in an Olo provenance file. Retain the applicable MIT copyright and permission notice with the copied code.
+  - [x] Check the origin of any included fixture or asset separately. Leave all user data, recordings, account settings, built binaries, downloaded engines and unrelated artwork out of the copy.
 
 - [ ] **B2. Select the code at module level.**
   - [ ] Trace the imports of each candidate in the table. List the types, tables, generated inputs, examples and tests needed for the behavior we want.
