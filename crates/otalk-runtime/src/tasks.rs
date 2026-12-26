@@ -3,7 +3,7 @@
 
 use otalk_lang::library::library;
 use serde_json::Value as J;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use crate::{
     Runtime,
@@ -12,6 +12,17 @@ use crate::{
     value::Value,
     vm::{Flow, LONGEST, Machine, Res, stop, too_much},
 };
+
+/// Wall time inside the interpreter, grouped by the fingerprint of the
+/// declared task name. A task starts a new slice whenever it resumes.
+#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskTiming {
+    pub slices: u32,
+    pub active_ns: u64,
+}
+
+pub type TaskTimings = BTreeMap<u64, TaskTiming>;
 
 impl Runtime {
     pub fn next_wake(&self) -> Option<i64> {
@@ -26,6 +37,18 @@ impl Runtime {
     /// Advance by elapsed milliseconds. The host sleeps until next_wake and
     /// renders only after a wake or an incoming event.
     pub fn advance(&mut self, millis: i64) -> Res<()> {
+        self.advance_with(millis, None)
+    }
+
+    /// Measure only the task slices executed by this call. Suspended time,
+    /// file panels and the host's transaction checks are outside the timer.
+    pub fn advance_timed(&mut self, millis: i64) -> Res<TaskTimings> {
+        let mut tasks = TaskTimings::new();
+        self.advance_with(millis, Some(&mut tasks))?;
+        Ok(tasks)
+    }
+
+    fn advance_with(&mut self, millis: i64, mut times: Option<&mut TaskTimings>) -> Res<()> {
         if self.startup.pending() {
             return stop("Finish opening the window before starting tasks.");
         }
@@ -61,7 +84,7 @@ impl Runtime {
             if let Some(i) = self.tasks.iter().position(|t| t.at == at) {
                 let task = self.tasks.remove(i);
                 if task.revision == self.revision {
-                    self.resume(task)?;
+                    self.resume(task, times.as_deref_mut())?;
                 }
                 continue;
             }
@@ -89,11 +112,16 @@ impl Runtime {
         Ok(())
     }
 
-    fn resume(&mut self, mut task: Task) -> Res<()> {
+    fn resume(&mut self, mut task: Task, times: Option<&mut TaskTimings>) -> Res<()> {
         let queued = self.tasks.len();
         let (flow, mut weight) = self.counting("task", true, |vm, weight| {
             vm.origin = task.origin.clone();
+            let probe = times.map(|times| (times.entry(task.machine.task_id(&vm.program)).or_default(), Instant::now()));
             let flow = vm.run(&mut task.machine, 0)?;
+            if let Some((timing, start)) = probe {
+                timing.active_ns += start.elapsed().as_nanos() as u64;
+                timing.slices += 1;
+            }
             if let Flow::Wait(_, _) = &flow {
                 if queued + vm.starts.len() + usize::from(vm.choose_files) >= vm.limits.jobs {
                     return too_much("Too many tasks are waiting.");

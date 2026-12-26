@@ -7,6 +7,7 @@ fn main() -> anyhow::Result<()> {
     }
     incompatible_hosts()?;
     inherited_limit()?;
+    task_timings()?;
     opening_actions()?;
     host_observers()?;
     cancel_initial_offer()?;
@@ -285,6 +286,36 @@ fn host_observers() -> Result<()> {
         ensure!(Arc::ptr_eq(owner.cancel.as_ref().unwrap(), &cancel));
         (owner.refresh.as_ref().unwrap())();
         ensure!(dirty.load(Ordering::Acquire));
+    }
+    Ok(())
+}
+
+fn task_timings() -> Result<()> {
+    let app = r#"app Timed {
+        state count = 0
+        task scan() { wait(2ms); count += 1; wait(2ms); count += 1 }
+        task mark() { count += 2 }
+        on open { start scan(); start mark() }
+        view { Text("{count}") }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let scan = otalk_lang::facts::fingerprint(["scan"]);
+    let mark = otalk_lang::facts::fingerprint(["mark"]);
+    for local in [true, false] {
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let host = Box::new(Authority(ledger.clone()));
+        let mut vm = if local { Runtime::local(otalk_runtime::Runtime::configured(program.clone(), host, 0, 1, "UTC")?) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC")? };
+        vm.open()?;
+        let first = vm.advance_timed(0)?.unwrap();
+        ensure!(first.len() == 2 && first[&scan].slices == 1 && first[&mark].slices == 1);
+        ensure!(vm.next_wake() == Some(2));
+        ensure!(vm.advance_timed(1)?.unwrap().is_empty());
+        let next = vm.advance_timed(3)?.unwrap();
+        ensure!(next.len() == 1 && next[&scan].slices == 2);
+        ensure!(vm.next_wake().is_none() && ledger.lock().unwrap().time == 4);
+        ensure!(vm.advance_timed(-1).is_err());
+        vm.advance(1)?;
+        ensure!(vm.render(400., 200.)?.nodes[0].text() == "4");
     }
     Ok(())
 }

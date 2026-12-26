@@ -84,6 +84,11 @@ pub struct Machine {
 }
 
 impl Machine {
+    pub(crate) fn task_id(&self, program: &Program) -> u64 {
+        let root = &program.funcs[self.frames[0].func as usize];
+        otalk_lang::facts::fingerprint([root.name.as_bytes()])
+    }
+
     pub(crate) fn weigh(&self, weight: &mut Weight) {
         weight.bytes += self.stack.capacity() * size_of::<Value>() + self.frames.capacity() * size_of::<Frame>();
         for value in &self.stack {

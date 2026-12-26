@@ -15,6 +15,7 @@
 //! Both endpoints must support [`VERSION`] and all three features. Bit
 //! three lets an isolated process start a fresh VM after a passing check.
 //! Bit four supports importing former keeps into a new window before open.
+//! Bit five lets the host request elapsed times for task slices.
 //! Each subsequent message has
 //! a big-endian u32 version and u32 length, then up to 16 MiB of UTF-8 JSON.
 //! A command may request host operations before returning its single answer.
@@ -38,7 +39,7 @@ use std::{
 };
 
 use otalk_lang::{Interface, Program};
-use otalk_runtime::{Files, Host, Limits, Runtime as Local, Stop, View};
+use otalk_runtime::{Files, Host, Limits, Runtime as Local, Stop, TaskTimings, View};
 use process::Process;
 use serde_json::Value as J;
 use wire::{Operation, Output};
@@ -241,6 +242,17 @@ impl Runtime {
         match self.command() {
             Engine::Local(vm) => vm.advance(millis),
             Engine::Child(p) => done(p, Operation::Advance(millis)),
+        }
+    }
+    /// Older workers advance normally and return no measurements.
+    pub fn advance_timed(&mut self, millis: i64) -> Res<Option<TaskTimings>> {
+        match self.command() {
+            Engine::Local(vm) => vm.advance_timed(millis).map(Some),
+            Engine::Child(p) if p.task_timings => match p.command(Operation::AdvanceTimed(millis))? {
+                Output::Timings(times) => Ok(Some(times)),
+                _ => Err(error("The worker did not return task timings.")),
+            },
+            Engine::Child(p) => done(p, Operation::Advance(millis)).map(|()| None),
         }
     }
     pub fn key(&mut self, key: &str, down: bool) -> Res<()> {

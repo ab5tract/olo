@@ -148,6 +148,7 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
         Operation::Event(name, args) => vm.event(&name, &args)?,
         Operation::Key(key, down) => vm.key(&key, down)?,
         Operation::Advance(millis) => vm.advance(millis)?,
+        Operation::AdvanceTimed(millis) => output = Output::Timings(vm.advance_timed(millis)?),
         Operation::Setting(name, value) => vm.setting(&name, value)?,
         Operation::Settings => output = Output::Json(vm.settings()?),
         Operation::ImportWindow(snapshot) => vm.import_window(&snapshot)?,
@@ -212,6 +213,7 @@ pub fn worker() -> Result<()> {
                 break;
             }
             ensure!(capabilities.window_import || !matches!(command.op, Operation::ImportWindow(_)), "Window imports were not negotiated.");
+            ensure!(capabilities.task_timings || !matches!(command.op, Operation::AdvanceTimed(_)), "Task timings were not negotiated.");
             let check = matches!(command.op, Operation::Check(_));
             let outcome = apply(&mut vm, command);
             passed = check && outcome.is_ok();

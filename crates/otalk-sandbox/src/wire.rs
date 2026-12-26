@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Interface, Span};
-use otalk_runtime::{Cause, Edit, Effect, Limits, Query, Stop, Thing, View};
+use otalk_runtime::{Cause, Edit, Effect, Limits, Query, Stop, TaskTimings, Thing, View};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as J;
 
@@ -23,16 +23,18 @@ const WINDOW_STATE: u32 = 2;
 const ISOLATED_CHECKS: u32 = 4;
 const CHECK_RESET: u32 = 8;
 const WINDOW_IMPORT: u32 = 16;
+const TASK_TIMINGS: u32 = 32;
 const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
 
 pub fn announce(w: &mut impl Write) -> Result<()> {
-    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | CHECK_RESET | WINDOW_IMPORT).to_be_bytes()].concat())?;
+    w.write_all(&[MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS).to_be_bytes()].concat())?;
     Ok(())
 }
 
 pub struct Capabilities {
     pub check_reset: bool,
     pub window_import: bool,
+    pub task_timings: bool,
 }
 
 pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
@@ -41,7 +43,7 @@ pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
     let word = |n| u32::from_be_bytes(bytes[n..n + 4].try_into().unwrap());
     ensure!(bytes[..4] == MAGIC && (word(4)..=word(8)).contains(&VERSION), "Incompatible worker protocol.");
     ensure!(word(12) & REQUIRED == REQUIRED, "The worker lacks required capabilities.");
-    Ok(Capabilities { check_reset: word(12) & CHECK_RESET != 0, window_import: word(12) & WINDOW_IMPORT != 0 })
+    Ok(Capabilities { check_reset: word(12) & CHECK_RESET != 0, window_import: word(12) & WINDOW_IMPORT != 0, task_timings: word(12) & TASK_TIMINGS != 0 })
 }
 
 #[derive(Debug)]
@@ -141,6 +143,7 @@ pub enum Operation {
     Invoke(u64, Vec<J>),
     Event(String, Vec<J>),
     Advance(i64),
+    AdvanceTimed(i64),
     Key(String, bool),
     Setting(String, J),
     Settings,
@@ -164,6 +167,7 @@ pub struct Answer {
 #[serde(deny_unknown_fields)]
 pub enum Output {
     Done,
+    Timings(TaskTimings),
     Json(J),
     Rendered { view: View, state: J },
 }
@@ -219,10 +223,10 @@ mod tests {
         let mut greeting = Vec::new();
         announce(&mut greeting).unwrap();
         let current = agree(&mut greeting.as_slice()).unwrap();
-        assert!(current.check_reset && current.window_import);
+        assert!(current.check_reset && current.window_import && current.task_timings);
         let original = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat();
         let prior = agree(&mut original.as_slice()).unwrap();
-        assert!(!prior.check_reset && !prior.window_import);
+        assert!(!prior.check_reset && !prior.window_import && !prior.task_timings);
         let peer = |lo: u32, hi: u32, mask: u32| {
             let bytes = [MAGIC, lo.to_be_bytes(), hi.to_be_bytes(), mask.to_be_bytes()].concat();
             agree(&mut bytes.as_slice()).is_ok()

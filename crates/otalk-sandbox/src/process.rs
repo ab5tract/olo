@@ -94,6 +94,7 @@ pub struct Process {
     revision: u64,
     check_origins: Option<Vec<(Span, String)>>,
     window_import: bool,
+    pub task_timings: bool,
 }
 
 impl Process {
@@ -117,6 +118,7 @@ impl Process {
             process.check_origins = Some(start.origins);
         }
         process.window_import = capabilities.window_import;
+        process.task_timings = capabilities.task_timings;
         match process.collect()? {
             Output::Done => Ok(process),
             _ => Err(error("The app worker did not finish starting.")),
@@ -138,6 +140,7 @@ impl Process {
             callbacks: HashMap::new(),
             check_origins: None,
             window_import: false,
+            task_timings: false,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             broker,
             child,
@@ -170,6 +173,7 @@ impl Process {
         let socket = self.socket.try_clone().map_err(|_| error("Olo could not reconnect to the check worker."))?;
         let mut next = Self::connected(broker, clock, socket, self.child.take());
         next.window_import = self.window_import;
+        next.task_timings = self.task_timings;
         drop(self);
         next.cancel = cancel;
         next.check_origins = Some(origins);
@@ -302,7 +306,7 @@ impl Process {
             return Err(error("A check needs an isolated host."));
         }
         let mut clock = self.options.clock.unwrap_or(self.clock);
-        if let Operation::Advance(delta) = op {
+        if let Operation::Advance(delta) | Operation::AdvanceTimed(delta) = op {
             if delta < 0 {
                 return Err(error("A time interval cannot be negative."));
             }
