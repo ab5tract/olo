@@ -631,12 +631,20 @@ impl Store {
     }
 }
 
-/// Returns active apps whose code imports `name`.
-fn users(c: &Connection, name: &str) -> Result<Vec<Version>> {
-    let mut q = c.prepare_cached(&format!("{VERSION} join apps a on a.version = v.id where a.removed is null and a.name != ?1"))?;
-    let all = q.query_map([name], version_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let all = all.into_iter().map(whole).collect::<Result<Vec<_>>>()?;
-    Ok(all.into_iter().filter(|v| uses_apps(&v.parts.code).iter().any(|n| **n == *name)).collect())
+/// Find active callers before loading their settings or assets. The lexer
+/// takes app names verbatim from source. Only the parser can distinguish
+/// an import from a mention in a comment or caption.
+fn caller_versions(c: &Connection, name: &str) -> Result<Vec<i64>> {
+    let mut q = c.prepare_cached("select v.id, v.code from apps a join versions v on v.id = a.version where a.removed is null and a.name != ?1")?;
+    let mut rows = q.query([name])?;
+    let mut callers = Vec::new();
+    while let Some(row) = rows.next()? {
+        let code = row.get_ref(1)?.as_str()?;
+        if code.contains(name) && uses_apps(code).iter().any(|n| n.as_ref() == name) {
+            callers.push(row.get(0)?);
+        }
+    }
+    Ok(callers)
 }
 
 /// Namespaces kinds declared by `app` that collide with an incompatible existing kind owned by
@@ -728,7 +736,8 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: 
     }
     // Ensure no dependent app breaks because of removed or changed exports.
     for (name, parts) in &new {
-        for v in users(t, name)? {
+        for caller in caller_versions(t, name)? {
+            let v = version(t, caller)?;
             if new.iter().any(|(n, _)| *n == v.name) {
                 continue;
             }
@@ -1223,6 +1232,33 @@ mod tests {
         let remapped = store.bound("log")?;
         assert!(!Arc::ptr_eq(&remapped, &next));
         assert_eq!(remapped.mapped_at, other.version.change);
+        Ok(())
+    }
+
+    #[test]
+    fn editing_an_offer_reads_only_its_callers_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let sounds = r#"app Sounds { offer fn volume() -> Int "Current volume" { 4 } view {} }"#;
+        let panel = r#"app Panel {
+            needs Sounds.volume because "Show the volume"
+            view { Text("{Sounds.volume() ?? 0}") }
+        }"#;
+        let first = store.bind("sounds", parts(sounds), 1)?;
+        let caller = store.bind("panel", parts(panel), 2)?;
+        let note = store.bind("note", parts(r#"app Note { view { Text("Sounds.volume") } }"#), 3)?;
+        let log = store.bind("log", parts("app Log { view {} }"), 4)?;
+        store.step(|t| {
+            t.execute("update versions set extra='{' where id in (?1,?2)", params![note.version.id, log.version.id])?;
+            Ok(())
+        })?;
+        assert!(store.version(note.version.id).is_err());
+        let next = store.bind("sounds", parts(&sounds.replace("{ 4 }", "{ 5 }")), 5)?;
+        assert_ne!(first.version.id, next.version.id);
+        let removal = Change { apps: vec![update(&next, parts("app Sounds { view {} }"))], ..Change::default() };
+        assert!(matches!(store.switch_in(&removal), Err(Stop::Needed { .. })));
+        assert!(store.active(&caller)?);
+        assert!(store.active(&next)?);
         Ok(())
     }
 
