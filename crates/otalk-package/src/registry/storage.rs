@@ -127,7 +127,7 @@ impl Registry {
         Ok(self.app(app)?.join("drafts").join(format!("{id}.json")))
     }
 
-    pub(super) fn pending(&self, app: &str, id: &str) -> Result<Pending> {
+    fn read_pending(&self, app: &str, id: &str) -> Result<Pending> {
         let mut pending: Pending = read_json(&self.draft_path(app, id)?)?;
         if pending.stamp.is_empty() {
             // Older drafts have no save token. Derive one from the exact
@@ -135,6 +135,11 @@ impl Registry {
             pending.stamp = archive::digest(&serde_json::to_vec(&pending)?);
         }
         ensure!(pending.format == REVISION_FORMAT && pending.events.last().is_some_and(|e| e.draft == id), "Unsupported or misplaced draft.");
+        Ok(pending)
+    }
+
+    pub(super) fn pending(&self, app: &str, id: &str) -> Result<Pending> {
+        let mut pending = self.read_pending(app, id)?;
         if let Some(live) = self.current(app)?
             && live.decision.draft == id
             && pending.events.last().is_some_and(|e| e.phase != live.decision.phase)
@@ -154,6 +159,12 @@ impl Registry {
     }
 
     pub fn save(&self, draft: &Draft, actor: &str) -> Result<()> {
+        self.save_pending(draft, actor, false).map(|_| ())
+    }
+
+    /// A direct check writes Draft and Checking together. An interrupted
+    /// check leaves both events and the exact source needed to resume.
+    pub(super) fn save_pending(&self, draft: &Draft, actor: &str, checking: bool) -> Result<Pending> {
         label(actor, "the author")?;
         ensure!(!draft.safe, "Open a draft to edit this app. A safe start cannot change its layers.");
         let app = &draft.base.manifest.id;
@@ -181,50 +192,65 @@ impl Registry {
             accepted,
             skipped: draft.skipped.clone(),
         };
-        let mut events = Vec::new();
+        let mut pending = Pending {
+            stamp: String::new(),
+            attempt: String::new(),
+            format: REVISION_FORMAT,
+            expected: draft.expected.clone(),
+            generation: draft.generation,
+            snapshot,
+            rollback: draft.rollback,
+            events: vec![],
+        };
         if path.try_exists()? {
             let previous = self.pending(app, &draft.id)?;
             let last = previous.events.last().context("Missing draft history.")?;
             ensure!(!previous.events.iter().any(|e| matches!(e.phase, Phase::Active | Phase::Reverted)), "Open another draft to change the active revision.");
-            let unchanged = previous.snapshot == snapshot && previous.expected == draft.expected && previous.generation == draft.generation && previous.rollback == draft.rollback;
+            let unchanged = previous.snapshot == pending.snapshot && previous.expected == draft.expected && previous.generation == draft.generation && previous.rollback == draft.rollback;
             let observed = draft.observed.token();
             ensure!((unchanged && observed.is_empty()) || (!observed.is_empty() && observed == previous.stamp), "The saved draft changed. Open it again.");
             if last.phase == Phase::Draft && unchanged && last.actor == actor {
-                draft.observed.set(&previous.stamp);
-                return Ok(());
+                if !checking {
+                    draft.observed.set(&previous.stamp);
+                    return Ok(previous);
+                }
+                pending.stamp = previous.stamp;
             }
             ensure!(!matches!(last.phase, Phase::Checking | Phase::Waiting | Phase::Ready), "Cancel the pending activation before editing this draft.");
-            events = previous.events;
+            pending.events = previous.events;
         } else {
             ensure!(draft.observed.token().is_empty(), "This draft was discarded. Open a new draft.");
         }
-        events.push(Event { draft: draft.id.clone(), actor: actor.into(), at: now(), phase: Phase::Draft, revision: None });
-        let stamp = Uuid::new_v4().to_string();
-        write_json(
-            &path,
-            &Pending {
-                stamp: stamp.clone(),
-                attempt: String::new(),
-                format: REVISION_FORMAT,
-                expected: draft.expected.clone(),
-                generation: draft.generation,
-                snapshot,
-                rollback: draft.rollback,
-                events,
-            },
-        )?;
-        draft.observed.set(&stamp);
-        Ok(())
+        let event = |phase| Event { draft: draft.id.clone(), actor: actor.into(), at: now(), phase, revision: None };
+        if pending.stamp.is_empty() {
+            pending.stamp = Uuid::new_v4().to_string();
+            pending.events.push(event(Phase::Draft));
+        }
+        if checking {
+            pending.attempt = Uuid::new_v4().to_string();
+            pending.events.push(event(Phase::Checking));
+        }
+        write_json(&path, &pending)?;
+        draft.observed.set(&pending.stamp);
+        Ok(pending)
     }
 
     pub fn load(&self, app: &str, id: &str) -> Result<Draft> {
-        let pending = self.pending(app, id)?;
-        let mut draft = self.unpack(app, pending.snapshot, false)?;
-        draft.id = id.into();
-        draft.observed.set(&pending.stamp);
+        let mut draft = self.saved_source(app, id, None)?;
         if let Some(live) = self.current(app)? {
             draft.layer_origins = live.layer_origins;
         }
+        Ok(draft)
+    }
+
+    pub(super) fn saved_source(&self, app: &str, id: &str, attempt: Option<&str>) -> Result<Draft> {
+        let pending = self.read_pending(app, id)?;
+        if let Some(attempt) = attempt {
+            ensure!(pending.attempt == attempt && pending.events.last().is_some_and(|e| e.phase == Phase::Checking), "This check was cancelled or superseded.");
+        }
+        let mut draft = self.unpack(app, pending.snapshot, false)?;
+        draft.id = id.into();
+        draft.observed.set(&pending.stamp);
         draft.expected = pending.expected;
         draft.generation = pending.generation;
         draft.rollback = pending.rollback;
@@ -279,36 +305,37 @@ impl Registry {
         if before == next.layers {
             return Ok(());
         }
-        let sources = |layers: &[String]| -> Result<BTreeMap<String, String>> {
-            layers
-                .iter()
-                .map(|key| {
-                    let layer = Layer::from_files(self.files(app, key)?)?;
-                    Ok((layer.info.id.clone(), layer.source().to_owned()))
-                })
-                .collect()
+        let read = |key: &str| -> Result<_> {
+            let layer = Layer::from_files(self.files(app, key)?)?;
+            Ok((layer.info.id.clone(), layer.source().to_owned()))
         };
-        // During repair an immutable layer may be unreadable. Leave the
-        // corresponding editor save alone. Only replace known old bytes.
-        let previous = before
-            .iter()
-            .filter_map(|key| {
-                let layer = Layer::from_files(self.files(app, key).ok()?).ok()?;
-                Some((layer.info.id.clone(), layer.source().to_owned()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let current = sources(&next.layers)?;
-        let all: BTreeSet<_> = previous.keys().chain(current.keys()).collect();
+        // Read a shared object once. Every incoming layer must be intact.
+        // During repair a missing old object leaves its editor save alone.
+        let mut sources = BTreeMap::new();
+        for key in &next.layers {
+            sources.insert(key, read(key)?);
+        }
+        for key in &before {
+            if let std::collections::btree_map::Entry::Vacant(slot) = sources.entry(key)
+                && let Ok(source) = read(key)
+            {
+                slot.insert(source);
+            }
+        }
+        let index = |layers: &[String]| layers.iter().filter_map(|key| sources.get(key)).map(|(id, text)| (id.as_str(), text.as_str())).collect::<BTreeMap<_, _>>();
+        let previous = index(&before);
+        let current = index(&next.layers);
+        let all: BTreeSet<_> = previous.keys().chain(current.keys()).copied().collect();
         for id in all {
             let path = self.layer_path(app, id)?;
             if path.try_exists()? {
                 ensure!(path.symlink_metadata()?.is_file(), "Use a regular file for {}.", path.display());
                 let saved = archive::read(&path, archive::MAX_SOURCE)?;
-                let same = |source: &String| saved == source.as_bytes();
+                let same = |source: &&str| saved == source.as_bytes();
                 if current.get(id).is_some_and(same) || !previous.get(id).is_some_and(same) {
                     continue;
                 }
-                replace_saved(&path, &saved, current.get(id).map(String::as_bytes))?;
+                replace_saved(&path, &saved, current.get(id).map(|s| s.as_bytes()))?;
             } else if let Some(text) = current.get(id) {
                 archive::write_new(&path, text.as_bytes())?;
             }

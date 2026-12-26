@@ -115,17 +115,8 @@ impl Registry {
     /// a broker, the proof supplies the inputs. Commit checks them again
     /// even when the checker returns a cached proof.
     pub fn prepare_with_inputs(&self, draft: &Draft, actor: &str, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
-        self.save(draft, actor)?;
+        let mut pending = self.save_pending(draft, actor, true)?;
         let app = &draft.base.manifest.id;
-        let mut pending = {
-            let _lock = self.lock(app)?;
-            let mut pending = self.pending(app, &draft.id)?;
-            ensure!(pending.events.last().is_some_and(|e| e.phase == Phase::Draft && e.actor == actor) && self.load(app, &draft.id)? == *draft, "The saved draft changed. Open it again.");
-            ensure!(pending.stamp == draft.saved_stamp(), "The saved draft changed. Open it again.");
-            pending.attempt = Uuid::new_v4().to_string();
-            self.record(app, &draft.id, &mut pending, Phase::Checking, None)?;
-            pending
-        };
 
         // Checking, compilation and the host's preview run without a lock.
         // The commit checks every observed revision again under the lock.
@@ -148,7 +139,19 @@ impl Registry {
     fn checked(&self, draft: &Draft, actor: &str, pending: &Pending, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
         let m = &draft.base.manifest;
         let live = self.check_current(&m.id, draft.expected.as_deref(), draft.generation)?;
-        let publisher = self.published(&m.id, &draft.published)?;
+        // Verify the saved bytes before invoking the checker. A layer-only
+        // edit already read the publisher's exact object as its base.
+        {
+            let saved = self.saved_source(&m.id, &draft.id, Some(&pending.attempt))?;
+            ensure!(saved.saved_stamp() == pending.stamp && saved == *draft, "The saved draft changed. Open it again.");
+        }
+        let stored;
+        let publisher = if pending.snapshot.base == draft.published {
+            &draft.base
+        } else {
+            stored = self.published(&m.id, &draft.published)?;
+            &stored
+        };
         ensure!(m.publisher == publisher.manifest.publisher && m.version == publisher.manifest.version, "Start an update to change the published version or origin.");
         let dependencies = self.dependencies(&draft.base)?;
         let effective = draft.effective()?;

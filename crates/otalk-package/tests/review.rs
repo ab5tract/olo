@@ -1,7 +1,8 @@
 //! Concurrent editors, private layer identity and package exports.
 
 use anyhow::Result;
-use otalk_package::{Choice, Effective, Layer, Package, Proof, Registry};
+use otalk_package::{Choice, Effective, Layer, Package, Phase, Proof, Registry};
+use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use std::{collections::BTreeMap, fs, path::Path};
 
 fn app() -> Result<Package> {
@@ -18,6 +19,80 @@ fn layer(extra: &str, body: &str) -> Result<Layer> {
 {body}
 "#
     ))
+}
+
+fn count_events(fd: &rustix::fd::OwnedFd, event: ReadFlags) -> Result<usize> {
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 2048];
+    let mut reader = inotify::Reader::new(fd, &mut buffer);
+    let mut count = 0;
+    loop {
+        match reader.next() {
+            Ok(e) => count += usize::from(e.events().contains(event)),
+            Err(rustix::io::Errno::AGAIN) => return Ok(count),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[test]
+fn one_durable_draft_write_precedes_checks_and_survives_interruption() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reg = Registry::new(dir.path());
+    let active = reg.activate(&reg.propose(app()?)?, "rae", checked)?;
+    let mut edit = reg.edit("counter")?;
+    edit.put(layer("", "// @before buttons\nText(\"Unsaved note\")")?)?;
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+    // Include both halves so inotify cannot merge consecutive replacements.
+    inotify::add_watch(&watch, dir.path().join("counter/drafts"), WatchFlags::MOVED_FROM | WatchFlags::MOVED_TO)?;
+    let stopped = std::panic::catch_unwind(|| reg.prepare(&edit, "sam", |_| panic!("interrupted check")));
+    assert!(stopped.is_err());
+    assert_eq!(count_events(&watch, ReadFlags::MOVED_TO)?, 1);
+    let reopened = Registry::new(dir.path());
+    assert_eq!(reopened.status("counter")?, active);
+    assert_eq!(reopened.load("counter", &edit.id)?, edit);
+    let phases: Vec<_> = reopened.history("counter")?.into_iter().filter(|e| e.draft == edit.id).map(|e| e.phase).collect();
+    assert_eq!(phases, [Phase::Draft, Phase::Checking]);
+    let resumed = reopened.resume("counter", &edit.id)?;
+    assert_ne!(resumed.id, edit.id);
+    let next = reopened.activate(&resumed, "sam", checked)?;
+    assert_eq!(next.previous.as_ref(), Some(&active.revision));
+    Ok(())
+}
+
+#[test]
+fn checking_an_explicit_save_keeps_its_stamp_and_single_draft_event() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reg = Registry::new(dir.path());
+    let draft = reg.propose(app()?)?;
+    reg.save(&draft, "rae")?;
+    let saved = draft.saved_stamp();
+    let candidate = reg.prepare(&draft, "rae", |source| {
+        assert_eq!(reg.load("counter", &draft.id)?.saved_stamp(), saved);
+        checked(source)
+    })?;
+    assert_eq!(draft.saved_stamp(), saved);
+    assert_eq!(reg.history("counter")?.iter().map(|e| e.phase).collect::<Vec<_>>(), [Phase::Draft, Phase::Checking, Phase::Ready]);
+    reg.cancel(&candidate)?;
+    Ok(())
+}
+
+#[test]
+fn mirroring_an_added_layer_reads_an_unchanged_layer_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reg = Registry::new(dir.path());
+    let mut install = reg.propose(app()?)?;
+    install.put(layer("", "// @before buttons\nText(\"First\")")?)?;
+    let initial = reg.activate(&install, "rae", checked)?;
+    let mut edit = reg.edit("counter")?;
+    edit.put(Layer::parse(&layer("", "// @after buttons\nText(\"Second\")")?.source().replace("\"count\"", "\"other\""))?)?;
+    let candidate = reg.prepare(&edit, "rae", checked)?;
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+    let object = dir.path().join("counter/objects").join(&initial.layer_sha256["count"]);
+    inotify::add_watch(&watch, &object, WatchFlags::OPEN | WatchFlags::CLOSE_NOWRITE)?;
+    reg.commit(&candidate, candidate.inputs())?;
+    assert_eq!(count_events(&watch, ReadFlags::OPEN)?, 1);
+    assert_eq!(reg.read_layers("counter")?.layers, edit.layers);
+    Ok(())
 }
 
 #[test]
