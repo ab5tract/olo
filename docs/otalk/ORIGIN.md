@@ -23,3 +23,19 @@ renderer, agent connector, user profiles, session recordings, downloaded
 engines, typefaces, binaries and applications stay out of the import.
 Record additional copied units here as they land. Review destinations
 and their tests together.
+
+## Module decisions
+
+| Source area | Imported parts | Olo changes |
+| --- | --- | --- |
+| Language | `lex`, `parse`, `ast`, `types`, `check`, `hir`, `emit`, `program`, `problem`, `access`, `facts`, `files`, `lens`, `rules` and the library loader | Read `prelude.otalk`, `library.txt` and `elements.txt` from this crate. Use a local topic guide, source map, declaration index, bytecode validator, incremental cache and worker. Omit the desktop, people and parts programs. |
+| Spec | `text`, `pair`, `compare` and their tests | Merge edits by rule ID. Keep unresolved edits available for review. |
+| Interpreter | `vm`, `value`, `source`, `rng`, `time`, `text`, `json`, `csv`, `html` and selected functions in `native` | Adapt initialization and settings from `app`. Replace drawing, document windows, network, account access, devices and processes with Olo controls and typed host calls. |
+| Store | Versioned apps and records in `apps`, `data`, `db`, `door`, `fit`, `lens`, `repeat`, `rules`, `typed`, `undo` and `words` | Keep SQLite schema migrations with the owner. Replace permission decisions with a separate database in the profile. Add typed batches, history, schema descriptions, query subscriptions and portable record exports. Omit hands, people, sharing, proofs and deletion UI. |
+| Checks | Check execution from `ply-run/src/lab.rs` and worker scheduling from `ply3/src/copy.rs` | Give every check a copy of its inputs, a clock, seed and disposable store. Use Olo's view callbacks. Record proposed effects in memory. |
+| Editing | Check formatting, source replacement and comparing changed settings from `ply-agent/src/steps.rs` | Use versioned JSON requests, the same installed registry as the window and a fresh draft ID per edit. Omit the model connector. |
+| Packages | No desktop or delivery code | Implement revision selection, access comparisons, three-way edits and check invalidation in Olo. The source files `own.rs`, `quarrels.rs`, `proving.rs` and the sharing transport stay out. |
+
+The test programs live under each crate’s `tests/` or beside its modules.
+The three multi-file examples in `data/otalk/apps` use fictional records.
+The syntax, registry and lens tests do not need a desktop running.
