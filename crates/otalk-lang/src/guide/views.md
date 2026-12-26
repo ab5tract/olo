@@ -23,4 +23,26 @@ Both `copy(text)` and `clipboard.put(clip)` require permission to write plain
 text to the clipboard. The host asks for a separate grant for notifications.
 In a check, `clipboard.fill` and `clipboard.now` use the check's own clipboard.
 
+## Context menus and dragging
+
+Pair `context` with `choose`. The first menu item has index 0.
+Use `drag` and `drop` to send a short text value between controls in one
+window. The kit keeps the text inside that window and treats it as data.
+It never opens a file or writes to the clipboard during a drag.
+The separate `on drop(files)` event handles files.
+
+```otalk
+app Board {
+    state lane = "Inbox"
+    view {
+        Column {
+            Text("Check the tide", drag: "note-1", context: ["Inbox", "Done"],
+                choose: i => lane = if i == 0 { "Inbox" } else { "Done" })
+            Text("Done", drop: id => { if id == "note-1" { lane = "Done" } })
+            Text("Filed in {lane}")
+        }
+    }
+}
+```
+
 ## Controls and handlers

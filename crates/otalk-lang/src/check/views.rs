@@ -3,7 +3,7 @@
 use super::{Checker, Want};
 use crate::ast::{Arg, Block, Name, Sort};
 use crate::hir::{E, K};
-use crate::library::Children;
+use crate::library::{self, Children};
 use crate::problem::{Problem, Span, closest};
 use crate::types::Type;
 
@@ -57,8 +57,19 @@ impl Checker<'_> {
                 }
                 _ => self.coerce(v, &ty),
             };
-            if &*el.args[i].name == "icon" {
-                self.icon_name(&v);
+            match (el.args[i].name.as_ref(), &v.k) {
+                ("icon", _) => self.icon_name(&v),
+                ("context", K::List(labels)) => {
+                    if labels.len() > library::MAX_CONTEXT_ITEMS {
+                        self.say(v.at, format!("A context menu can have up to {} items.", library::MAX_CONTEXT_ITEMS));
+                    } else if let Some(label) = labels.iter().find(|e| matches!(&e.k, K::Text(t) if !library::valid_context_label(t))) {
+                        self.say(label.at, format!("Give each menu item a nonblank label of up to {} UTF-8 bytes without control characters.", library::MAX_CONTEXT_LABEL_BYTES));
+                    }
+                }
+                ("drag", K::Text(text)) if !library::valid_drag_text(text) => {
+                    self.say(v.at, format!("Use 1 to {} UTF-8 bytes for the text to drag.", library::MAX_DRAG_BYTES));
+                }
+                _ => {}
             }
             out.push((i as u16, v));
         }
@@ -67,9 +78,12 @@ impl Checker<'_> {
         if !missing.is_empty() {
             self.say(n.at, format!("`{}` also needs `{}`.", &**n, missing.join("`, `")));
         }
+        if given("context") != given("choose") {
+            self.say(n.at, "A context menu needs both `context` for its labels and `choose` to handle a selection.");
+        }
         // Require an accessible `label` on icon-only interactive controls.
         let silent = match &*el.name {
-            "Icon" => given("press"),
+            "Icon" => given("press") || given("context") || given("drag") || given("drop"),
             "Button" | "Check" | "Switch" => !given("label"),
             "Slider" => true,
             "Field" | "Editor" => !given("hint"),

@@ -13,6 +13,19 @@ pub const PRELUDE: &str = include_str!("prelude.otalk");
 const LIBRARY: &str = include_str!("library.txt");
 const ELEMENTS: &str = include_str!("elements.txt");
 
+pub const MAX_CONTEXT_ITEMS: usize = 32;
+pub const MAX_CONTEXT_LABEL_BYTES: usize = 160;
+pub const MAX_DRAG_BYTES: usize = 1024;
+
+/// The compiler checks literals. The kit checks values computed by a view.
+pub fn valid_context_label(label: &str) -> bool {
+    label.len() <= MAX_CONTEXT_LABEL_BYTES && !label.trim().is_empty() && !label.contains(char::is_control)
+}
+
+pub fn valid_drag_text(text: &str) -> bool {
+    (1..=MAX_DRAG_BYTES).contains(&text.len())
+}
+
 pub struct Param {
     pub name: Arc<str>,
     pub ty: Type,

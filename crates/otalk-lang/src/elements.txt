@@ -39,6 +39,10 @@ press: () -> Nothing | Called on click or keyboard activation
 double_press: () -> Nothing | Called on double-click
 disabled: Bool | Dims the element and disables interaction
 selected: Bool | Marks this element as selected among siblings
+context: List<Text> | Up to 32 menu labels. Each needs visible text, no control characters and at most 160 UTF-8 bytes.
+choose: (Int) -> Nothing | Receives the index of the selected `context` item, starting at zero.
+drag: Text | A value to drag within this window, from 1 to 1,024 UTF-8 bytes.
+drop: (Text) -> Nothing | Receives `drag` text from another control in the same window.
 
 # stack
 gap: Num | Spacing between children

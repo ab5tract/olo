@@ -36,6 +36,31 @@ fn every_control_and_check_has_one_dispatch_index() {
 }
 
 #[test]
+fn context_menus_and_window_drags_use_typed_callbacks() {
+    let args = &guide::operations("Row")[0].arguments;
+    for (name, ty) in [("context", "List<Text>"), ("choose", "(Int) -> Nothing"), ("drag", "Text"), ("drop", "(Text) -> Nothing")] {
+        let arg = args.iter().find(|a| a.name == name).unwrap();
+        assert_eq!(arg.ty, ty);
+        assert!(!arg.required);
+    }
+    assert_eq!(guide::operations("on drop")[0].arguments[0].ty, "List<File>");
+    let app = r#"app Board {
+        state selected = 0
+        state cards = ["Tide", "Weather"]
+        state last = ""
+        on drop(files) { if let file = files.first { last = file.name } }
+        view {
+            Row(context: cards, choose: i => selected = i, drag: cards[selected]) {
+                Text(cards[selected])
+            }
+            Text(last, drop: text => last = text)
+        }
+    }"#;
+    let program = compile(Inputs { app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+    program.validate().unwrap();
+}
+
+#[test]
 fn provider_names_dispatch_to_the_documented_queries() {
     use QueryWhat::*;
     let cases = [

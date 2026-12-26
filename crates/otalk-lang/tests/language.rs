@@ -112,6 +112,25 @@ fn wrong(source: &str, says: &str) {
 }
 
 #[test]
+fn context_menu_and_drag_limits_count_utf8_bytes() {
+    let menu = |items: &str| app("", &format!(r#"Text("Note", context: [{items}], choose: i => {{}})"#));
+    let labels = |n| vec![format!(r#""{}""#, "é".repeat(80)); n].join(", ");
+    ok(&menu(&labels(32)), "");
+    wrong(&menu(&labels(33)), "up to 32 items");
+    for item in [r#""""#, r#""   ""#, r#""First\nSecond""#, &format!(r#""{}a""#, "é".repeat(80))] {
+        wrong(&menu(item), "nonblank label");
+    }
+    wrong(&app("", r#"Text("Note", context: ["Pin"])"#), "needs both `context`");
+    wrong(&app("", r#"Text("Note", choose: i => {})"#), "needs both `context`");
+    let drag = |text: &str| app("", &format!(r#"Text("Note", drag: "{text}")"#));
+    ok(&drag(&"é".repeat(512)), "");
+    wrong(&drag(&"é".repeat(513)), "1 to 1024 UTF-8 bytes");
+    wrong(&drag(""), "1 to 1024 UTF-8 bytes");
+    wrong(&app("state n = 0", r#"Text("Note", drop: t => n = t)"#), "a Text");
+    wrong(&app("", r#"Icon("trash", drag: "bin")"#), "needs a name");
+}
+
+#[test]
 fn mistakes_get_a_useful_answer() {
     let t = "Text(\"x\")";
     // Names and types
