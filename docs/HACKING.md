@@ -12407,15 +12407,16 @@ lint at a time).
   Screen Saver and Power link to Screen Lock. By default Olo locks on
   sleep. "Never lock by itself" (`security.never_lock_by_itself`) pauses
   automatic locking and keeps the four settings below. The tab sets
-  `screen_saver.lock`, `screen_saver.lock_minutes`,
+  `screen_saver.lock`, `screen_saver.lock_delay_seconds`,
   `power.lock_on_display_off` and `power.lock_when_away_seconds` through
-  `get_settings` and `set_settings`. Both saver timers count from the
-  last input. The saver can lock the screen only while running and
-  only once both intervals have passed, so the "Lock after" slider
-  starts at the saver's time, and a smaller `lock_minutes` shows as the
-  saver's time. Its Reset still compares the saved `lock_minutes` with
-  the default (`Ui::slider_with_probe`). Turning off the displays stops
-  the saver. The display-off lock works independently. The Displays
+  `get_settings` and `set_settings`. The first two are in Screen Saver ▸
+  Fade as well, beside the saver's start: both pages draw
+  `screensaver::password_lock`, and both reset them. The delay counts
+  from the saver's start. The line under its slider (`lock_text`) adds
+  the two times up. Turning off the displays stops the saver, so when
+  they turn off first the line gives that time if they lock the screen
+  too, and otherwise says that the saver won't. The display-off lock
+  works independently. The Displays
   box shows the display timeout on battery and plugged in. On a
   computer with no battery (no `policy.percent` in app_server's power
   status) it shows only the plugged-in time.
@@ -18111,8 +18112,21 @@ the "Fade now" corner, on a private connection (`spawn_private`, like the
 lock screen); the "Don't fade" corner and caffeinated mode hold it off.
 Preferences ▸ Hot Corners sets them too, including where displays meet. Any
 input disconnects it (after 1.5 s grace for a deliberate start). With
-`screen_saver.lock` it locks underneath after the longer of
-`run_minutes` and `lock_minutes` has elapsed since the last input. It keeps
+`screen_saver.lock` it locks underneath once it has run for
+`lock_delay_seconds`, so input before then ends it without a password. A
+timer of its own (`time_saver_lock`) locks at that moment, since power's
+ticks are five seconds apart, as long as the shortest delay. The delay
+counts from the start at the corner too. After Test it counts from when
+the saver would have started by itself, so that looking at a module
+doesn't ask for the password. While something keeps the computer awake,
+it starts over. A saver that ends by itself and is started again doesn't
+put the lock off (`Saver::lock_from`). Until 2026-12-26 `lock_minutes`
+counted whole minutes from the last input, as `run_minutes` does. An
+older Olo still reads it, so `set_lock_delay` and `set_run_minutes` keep
+it at the lock's time rounded up to a minute, and `lock_delay` works the
+delay out from the two in settings that have only them. An older client
+leaves the delay out of what it sends: `keep_lock_delay` keeps the one in
+use unless that client changed one of the two times. The saver keeps
 drawing over the lock screen (`Lock::over`) until the first input. The
 displays turning off ends it. While it covers the lock screen, the
 displays turn off at Power's display-off time, not the lock screen's
@@ -18127,8 +18141,8 @@ starts the module currently selected in Preferences without a desktop
 picture. If that fails, the lock screen stays up. Stopping the saver
 cancels a queued capture or withdraws a picture already in progress
 or saved. Each launch in this server gets a new picture name
-(`olo-saver-desktop-DISPLAY-N.png`). An automatic start skips the
-picture if the lock delay is no longer than the start delay.
+(`olo-saver-desktop-DISPLAY-N.png`). A start that the lock comes
+with, with no delay, takes no picture.
 app_server hides the pointer while it runs (`saver::shown_cursor`, in
 every backend and in screenshots): the saver's own `CursorIcon::None`
 only counts once the pointer is on its surface, which takes a move, and

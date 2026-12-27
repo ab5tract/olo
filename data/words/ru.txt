@@ -8113,6 +8113,9 @@ Ignored ({})
 Image
 Изображение
 
+Immediately
+Сразу
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 Для немедленного выключения нужна небольшая вспомогательная программа. Установить её может только администратор. Без неё немедленный перезапуск и выключение выполняются обычным способом.
 
@@ -10588,11 +10591,11 @@ Lock Screen
 Lock Terminal
 Заблокировать терминал
 
-Lock after
-Задержка блокировки
-
 Lock after idle for:
 Блокировать при бездействии через:
+
+Lock after the screen saver starts
+Блокировать после включения заставки через
 
 Lock the Screen
 Заблокировать экран
@@ -10629,6 +10632,9 @@ Locked: write in the message bar below, or Unlock Terminal
 
 Locks
 Блокировки
+
+Locks after {} without use.
+Блокировка при бездействии: {}.
 
 Log Out
 Выйти
@@ -13281,6 +13287,9 @@ Olo помещается в домашнюю папку учётной запи�
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo помещается в домашнюю папку учётной записи на хосте, и больше никуда.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo никогда не блокируется автоматически. Это можно изменить в разделе «Блокировка экрана».
 
 Olo is up to date (looked {}).
 Установлена актуальная версия Olo (проверено {}).
@@ -16051,9 +16060,6 @@ Run Again
 Run again
 Запущено снова
 
-Run module
-Запустить модуль
-
 Run on it with “olo-screen run”
 Запускать здесь через «olo-screen run»
 
@@ -17785,6 +17791,9 @@ Start Terminal Here
 Start Test
 Начать тест
 
+Start after
+Включать через
+
 Start and Stop
 Запуск и остановка
 
@@ -18948,6 +18957,9 @@ The device didn't connect.
 
 The disk is full.
 Диск заполнен.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+Экраны выключаются раньше ({}), и заставка не успеет заблокировать экран.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 При выходе из режима восстановления экраны вернутся к настройкам Olo.
@@ -28626,9 +28638,6 @@ Screen Saver…
 
 Power…
 Питание…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-Заставка включается через {} бездействия. Она может блокировать экран только во время работы. Оба таймера запускаются одновременно.
 
 Turn on the screen saver to use its password lock.
 Включите заставку, чтобы использовать блокировку паролем.
@@ -38625,6 +38634,9 @@ The host’s list of the items to download is damaged, so nothing was downloaded
 
 The record of where “{}” came from is damaged.
 Запись о том, где находился элемент «{}», повреждена.
+
+The screen saver starts after {} without use.
+Заставка включается при бездействии: {}.
 
 There’s already an item named “{}” in this folder.
 В этой папке уже есть элемент с именем «{}».

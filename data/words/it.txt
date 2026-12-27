@@ -8019,6 +8019,9 @@ Ignorati ({})
 Image
 Immagine
 
+Immediately
+Immediatamente
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 L’opzione Immediatamente richiede un componente che solo l’amministratore può installare. Fino ad allora il riavvio e lo spegnimento seguono la procedura normale.
 
@@ -10448,11 +10451,11 @@ Schermata di blocco
 Lock Terminal
 Blocca terminale
 
-Lock after
-Blocca dopo
-
 Lock after idle for:
 Blocca dopo un’inattività di:
+
+Lock after the screen saver starts
+Blocca dopo l’avvio del salvaschermo
 
 Lock the Screen
 Blocca lo schermo
@@ -10489,6 +10492,9 @@ Bloccato: scrivi nella barra dei messaggi qui sotto, oppure scegli «Sblocca ter
 
 Locks
 Blocchi
+
+Locks after {} without use.
+Si blocca dopo {} di inattività.
 
 Log Out
 Termina sessione
@@ -13141,6 +13147,9 @@ Olo viene messo nella home dell’account sull’host, e da nessun’altra parte
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo viene messo nella home dell’account sull’host, e da nessun’altra parte.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo è impostato per non bloccarsi mai automaticamente. Puoi cambiarlo in “Blocco schermo”.
 
 Olo is up to date (looked {}).
 Olo è aggiornato (controllato {}).
@@ -15903,9 +15912,6 @@ Esegui di nuovo
 Run again
 Eseguito di nuovo
 
-Run module
-Esegui modulo
-
 Run on it with “olo-screen run”
 Avvia programmi con “olo-screen run”
 
@@ -17627,6 +17633,9 @@ Avvia terminale qui
 Start Test
 Avvia test
 
+Start after
+Avvia dopo
+
 Start and Stop
 Avvio e arresto
 
@@ -18774,6 +18783,9 @@ Il dispositivo non si è connesso.
 
 The disk is full.
 Il disco è pieno.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+Gli schermi si spengono dopo {}, prima che il salvaschermo possa bloccare lo schermo.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 All’uscita dal recupero gli schermi torneranno alle impostazioni predefinite di Olo.
@@ -28068,9 +28080,6 @@ Salvaschermo…
 
 Power…
 Alimentazione…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-Il salvaschermo si avvia dopo {} di inattività. Può bloccare lo schermo solo mentre è attivo. I due timer partono insieme.
 
 Turn on the screen saver to use its password lock.
 Attiva il salvaschermo per usare il blocco con password.
@@ -37905,6 +37914,9 @@ L’elenco dell’host con gli elementi da scaricare è danneggiato, quindi non 
 
 The record of where “{}” came from is damaged.
 La registrazione della posizione originale di “{}” è danneggiata.
+
+The screen saver starts after {} without use.
+Il salvaschermo si avvia dopo {} di inattività.
 
 There’s already an item named “{}” in this folder.
 In questa cartella c’è già un elemento chiamato “{}”.

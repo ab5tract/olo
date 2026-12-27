@@ -8019,6 +8019,9 @@ Ignored ({})
 Image
 छवि
 
+Immediately
+तुरंत
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 “तुरंत” के लिए छोटा सहायक चाहिए जिसे केवल प्रशासक इंस्टॉल कर सकता है। तब तक तुरंत रीस्टार्ट और शट डाउन सामान्य तरीके से होंगे।
 
@@ -10448,11 +10451,11 @@ Lock Screen
 Lock Terminal
 टर्मिनल लॉक करें
 
-Lock after
-इतनी देर बाद लॉक करें
-
 Lock after idle for:
 निष्क्रिय रहने पर लॉक करें:
+
+Lock after the screen saver starts
+स्क्रीनसेवर शुरू होने के इतनी देर बाद लॉक करें
 
 Lock the Screen
 स्क्रीन लॉक करें
@@ -10489,6 +10492,9 @@ Locked: write in the message bar below, or Unlock Terminal
 
 Locks
 लॉक
+
+Locks after {} without use.
+{} की निष्क्रियता के बाद लॉक होता है।
 
 Log Out
 लॉगआउट करें
@@ -13141,6 +13147,9 @@ Olo होस्ट पर खाते के होम में रखा ज
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo होस्ट पर खाते के होम में रखा जाता है, और कहीं नहीं।
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo कभी अपने-आप लॉक न होने पर सेट है। इसे “स्क्रीन लॉक” में बदला जा सकता है।
 
 Olo is up to date (looked {}).
 Olo अप टू डेट है ({} जाँचा गया)।
@@ -15903,9 +15912,6 @@ Run Again
 Run again
 फिर से चलाया
 
-Run module
-मॉड्यूल चलाएँ
-
 Run on it with “olo-screen run”
 यहाँ “olo-screen run” से चलाएँ
 
@@ -17627,6 +17633,9 @@ Start Terminal Here
 Start Test
 परीक्षण शुरू करें
 
+Start after
+इतनी देर बाद शुरू करें
+
 Start and Stop
 शुरू और बंद
 
@@ -18774,6 +18783,9 @@ The device didn't connect.
 
 The disk is full.
 डिस्क भर गई है।
+
+The displays turn off after {}, before the screen saver can lock the screen.
+डिस्प्ले {} बाद बंद हो जाते हैं, इससे पहले कि स्क्रीनसेवर स्क्रीन लॉक कर सके।
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 बचाव मोड छोड़ने पर डिस्प्ले फिर Olo की सेटिंग इस्तेमाल करेंगे।
@@ -28064,9 +28076,6 @@ Screen Saver…
 
 Power…
 पावर…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-{} की निष्क्रियता के बाद स्क्रीनसेवर शुरू होता है। यह चलते समय ही स्क्रीन लॉक कर सकता है। दोनों टाइमर एक साथ शुरू होते हैं।
 
 Turn on the screen saver to use its password lock.
 पासवर्ड लॉक के लिए स्क्रीनसेवर चालू करें।
@@ -37901,6 +37910,9 @@ The host’s list of the items to download is damaged, so nothing was downloaded
 
 The record of where “{}” came from is damaged.
 “{}” कहाँ से आया था, इसका रिकॉर्ड ख़राब है।
+
+The screen saver starts after {} without use.
+{} की निष्क्रियता के बाद स्क्रीनसेवर शुरू होता है।
 
 There’s already an item named “{}” in this folder.
 इस फ़ोल्डर में “{}” नाम का आइटम पहले से है।

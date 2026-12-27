@@ -8019,6 +8019,9 @@ Ignorados ({})
 Image
 Imagen
 
+Immediately
+Inmediatamente
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 De inmediato necesita un pequeño ayudante que solo el administrador puede instalar. Hasta que se instale, De inmediato reinicia o apaga como lo hacen Reiniciar y Apagar.
 
@@ -10448,11 +10451,11 @@ Bloquear pantalla
 Lock Terminal
 Bloquear terminal
 
-Lock after
-Bloquear tras
-
 Lock after idle for:
 Bloquear tras inactividad de:
+
+Lock after the screen saver starts
+Bloquear tras iniciarse el salvapantallas
 
 Lock the Screen
 Bloquear la pantalla
@@ -10489,6 +10492,9 @@ Bloqueado: escribe en la barra de mensajes de abajo o elige «Desbloquear termin
 
 Locks
 Bloqueos
+
+Locks after {} without use.
+Se bloquea tras {} de inactividad.
 
 Log Out
 Cerrar sesión
@@ -13141,6 +13147,9 @@ Olo se pone en la carpeta personal de la cuenta en el host, y en ningún otro si
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo se pone en la carpeta personal de la cuenta en el host, y en ningún otro sitio.
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo está configurado para no bloquearse automáticamente. Puede cambiarlo en «Bloqueo de pantalla».
 
 Olo is up to date (looked {}).
 Olo está al día (comprobado {}).
@@ -15903,9 +15912,6 @@ Ejecutar de nuevo
 Run again
 Ejecutado de nuevo
 
-Run module
-Ejecutar módulo
-
 Run on it with “olo-screen run”
 Ejecuta en ella con «olo-screen run»
 
@@ -17627,6 +17633,9 @@ Abrir Terminal aquí
 Start Test
 Iniciar prueba
 
+Start after
+Iniciar tras
+
 Start and Stop
 Inicio y parada
 
@@ -18774,6 +18783,9 @@ El dispositivo no se conectó.
 
 The disk is full.
 El disco está lleno.
+
+The displays turn off after {}, before the screen saver can lock the screen.
+Las pantallas se apagan tras {}, antes de que el salvapantallas pueda bloquear la pantalla.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 Los ajustes de las pantallas vuelven a ser los de Olo, desde que salgas de Rescue.
@@ -28068,9 +28080,6 @@ Salvapantallas…
 
 Power…
 Energía…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-El salvapantallas se inicia tras {} de inactividad. Solo puede bloquear la pantalla mientras está activo. Ambos plazos cuentan desde la última actividad.
 
 Turn on the screen saver to use its password lock.
 Active el salvapantallas para usar el bloqueo con contraseña.
@@ -37905,6 +37914,9 @@ La lista del host con los elementos que descargar está dañada, así que no se 
 
 The record of where “{}” came from is damaged.
 El registro de dónde estaba «{}» está dañado.
+
+The screen saver starts after {} without use.
+El salvapantallas se inicia tras {} de inactividad.
 
 There’s already an item named “{}” in this folder.
 Ya hay un elemento llamado «{}» en esta carpeta.

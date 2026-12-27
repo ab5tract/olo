@@ -2,8 +2,9 @@
 //! Preferences' Test or the "Fade now" corner) app_server starts
 //! `olo-screensaver` on a connection of its own; it covers every output
 //! with an overlay layer surface and draws the chosen module. Any input
-//! ends it (app_server disconnects it). If the screen locks while it runs
-//! (`screen_saver.lock`), it keeps drawing over the lock screen until then;
+//! ends it (app_server disconnects it). With `screen_saver.lock` the screen
+//! locks once it has run for `lock_delay`. If the screen locks while it
+//! runs, it keeps drawing over the lock screen until the first input;
 //! one showing a picture of the desktop is started again without it first.
 
 use std::{
@@ -16,7 +17,13 @@ use std::{
 
 use smithay::{
     input::pointer::CursorImageStatus,
-    reexports::wayland_server::backend::{ClientId, DisconnectReason},
+    reexports::{
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_server::backend::{ClientId, DisconnectReason},
+    },
 };
 use tracing::{info, warn};
 
@@ -29,10 +36,29 @@ const DESKTOP_MODULES: &[&str] = &["Flip", "Lens"];
 /// Input right after a deliberate start (Test, the corner) doesn't end it.
 const GRACE: Duration = Duration::from_millis(1500);
 
+/// What starts the saver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Nobody used the computer for `run_minutes`.
+    Idle,
+    /// The pointer reached the "Fade now" corner.
+    Corner,
+    /// Preferences' Test. The password lock waits until the saver would
+    /// have started by itself, so looking at a module doesn't ask for the
+    /// password.
+    Test,
+}
+
 #[derive(Debug, Default)]
 pub struct Saver {
     client: Option<(ClientId, Arc<AtomicBool>)>,
     grace_until: Option<Instant>,
+    /// The password lock's delay counts from here. A saver that ended by
+    /// itself leaves this for the next one, or a module that kept ending
+    /// would keep the screen from locking. Input clears it.
+    lock_from: Option<Instant>,
+    /// Looks when the delay is over: a tick is as long as the shortest one.
+    lock_timer: Option<RegistrationToken>,
     /// The pointer is in the "Fade now" corner (start on entering only).
     in_corner: bool,
     /// The picture of the unlocked desktop it was given (`DESKTOP_MODULES`),
@@ -59,6 +85,19 @@ impl Saver {
     #[cfg(all(test, feature = "udev"))]
     pub(crate) fn use_test_saver(&mut self, id: ClientId) {
         self.client = Some((id, Arc::new(AtomicBool::new(false))));
+        self.lock_from = Some(Instant::now());
+    }
+
+    /// Tests: as if the saver had started this much earlier.
+    #[cfg(all(test, feature = "udev"))]
+    pub(crate) fn started_earlier(&mut self, by: Duration) {
+        *self.lock_from.as_mut().expect("no saver started") -= by;
+    }
+
+    /// Tests: the module ended by itself.
+    #[cfg(all(test, feature = "udev"))]
+    pub(crate) fn end_test_saver(&self) {
+        self.client.as_ref().expect("no saver started").1.store(true, Ordering::SeqCst);
     }
 
     #[cfg(all(test, feature = "udev"))]
@@ -73,6 +112,18 @@ impl Saver {
 
     pub fn running(&self) -> bool {
         self.client.as_ref().is_some_and(|(_, gone)| !gone.load(Ordering::SeqCst))
+    }
+
+    /// The saver has run for the password lock's `delay`. While something
+    /// keeps the computer awake (`held`), the delay starts over, as the idle
+    /// time does.
+    pub fn lock_due(&mut self, delay: Duration, held: bool) -> bool {
+        let (running, now) = (self.running(), Instant::now());
+        let Some(from) = &mut self.lock_from else { return false };
+        if held {
+            *from = now.max(*from);
+        }
+        running && !held && now >= *from + delay
     }
 }
 
@@ -92,7 +143,7 @@ pub fn shown_cursor(saver: &Saver, status: &CursorImageStatus) -> CursorImageSta
 }
 
 impl<B: Backend + 'static> AnvilState<B> {
-    pub fn start_screen_saver(&mut self, deliberate: bool) {
+    pub fn start_screen_saver(&mut self, start: Start) {
         if self.saver.running() || self.power.display_asleep() {
             return;
         }
@@ -104,7 +155,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.drop_desktop_picture();
         // (None over the lock screen, and none for a saver the password
         // lock follows at once: it would be started again without it.)
-        let picture = (DESKTOP_MODULES.contains(&ss.module.as_str()) && !self.lock.locked() && !self.locks_as_saver_starts(deliberate)).then(|| desktop_picture(self.saver.pictures)).flatten();
+        let picture = (DESKTOP_MODULES.contains(&ss.module.as_str()) && !self.lock.locked() && !self.locks_as_saver_starts(start)).then(|| desktop_picture(self.saver.pictures)).flatten();
         if let Some(path) = &picture {
             self.saver.pictures += 1;
             let _ = std::fs::remove_file(path);
@@ -127,7 +178,8 @@ impl<B: Backend + 'static> AnvilState<B> {
                 self.snap_put_away();
                 // (Windows programs watch are lost as it starts.)
                 self.sight_tick();
-                self.saver.grace_until = deliberate.then(|| Instant::now() + GRACE);
+                self.saver.grace_until = (start != Start::Idle).then(|| Instant::now() + GRACE);
+                self.time_saver_lock(start);
                 self.power_changed();
             }
             Err(e) => warn!("cannot start the screen saver: {e}"),
@@ -150,7 +202,38 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.spawn_private("olo-screensaver", args)
     }
 
+    /// Look again when the password lock's delay is over.
+    fn time_saver_lock(&mut self, start: Start) {
+        let ss = &self.settings.screen_saver;
+        let first = match start {
+            Start::Idle | Start::Corner => Duration::ZERO,
+            Start::Test => Duration::from_secs(u64::from(ss.run_minutes) * 60),
+        };
+        let from = *self.saver.lock_from.get_or_insert_with(|| Instant::now() + first);
+        let (lock, at) = (ss.lock, from + Duration::from_secs(ss.lock_delay().into()));
+        self.stop_lock_timer();
+        if lock {
+            let timer = Timer::from_deadline(at);
+            self.saver.lock_timer = self
+                .handle
+                .insert_source(timer, |_, _, state| {
+                    state.saver.lock_timer = None;
+                    state.power_tick();
+                    TimeoutAction::Drop
+                })
+                .ok();
+        }
+    }
+
+    fn stop_lock_timer(&mut self) {
+        if let Some(timer) = self.saver.lock_timer.take() {
+            self.handle.remove(timer);
+        }
+    }
+
     pub fn stop_screen_saver(&mut self) {
+        self.saver.lock_from = None;
+        self.stop_lock_timer();
         let Some((id, _)) = self.saver.client.take() else { return };
         info!("screen saver stopped");
         self.display_handle.backend_handle().kill_client(id, DisconnectReason::ConnectionClosed);
@@ -160,11 +243,11 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.power_changed();
     }
 
-    /// The password lock comes in the same tick as this start: an idle
-    /// start, with the lock's time no later than the saver's.
-    fn locks_as_saver_starts(&self, deliberate: bool) -> bool {
+    /// The password lock comes with this start: it has no delay, and
+    /// nothing keeps the computer awake.
+    fn locks_as_saver_starts(&self, start: Start) -> bool {
         let ss = &self.settings.screen_saver;
-        !deliberate && ss.lock && ss.lock_minutes <= ss.run_minutes && self.settings.security.automatic_locking()
+        start != Start::Test && ss.lock && ss.lock_delay() == 0 && self.settings.security.automatic_locking() && !self.power.kept_awake()
     }
 
     /// The screen is locking (`cover_screen`, before its first frame): a
@@ -179,7 +262,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.stop_screen_saver();
         if running {
             info!("the screen locked over a screen saver showing the desktop: started again without it");
-            self.start_screen_saver(false);
+            self.start_screen_saver(Start::Idle);
         }
     }
 
@@ -195,7 +278,7 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// Input: end the saver (unless it was just started on purpose), and
     /// start it if the pointer has just reached the "Fade now" corner.
     pub fn saver_activity(&mut self) {
-        if self.saver.client.is_some() && self.saver.grace_until.is_none_or(|t| Instant::now() >= t) {
+        if (self.saver.client.is_some() || self.saver.lock_from.is_some()) && self.saver.grace_until.is_none_or(|t| Instant::now() >= t) {
             self.stop_screen_saver();
         }
         // Activity is noted before the event moves the pointer: look at the
@@ -209,7 +292,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         let ss = &self.settings.screen_saver;
         let in_corner = ss.enabled && ss.fade_now.is_some() && self.pointer_corner() == ss.fade_now;
         if in_corner && !self.saver.in_corner {
-            self.start_screen_saver(true);
+            self.start_screen_saver(Start::Corner);
         }
         self.saver.in_corner = in_corner;
     }
@@ -235,6 +318,8 @@ mod tests {
         protocol::{wl_compositor::WlCompositor, wl_registry::WlRegistry, wl_surface::WlSurface},
     };
 
+    use super::Start;
+
     /// Ends only a broken test: the saver's requests take milliseconds.
     const HANG_GUARD: Duration = Duration::from_secs(30);
 
@@ -258,7 +343,7 @@ mod tests {
         isolated("saver::tests::a_saver_a_protocol_error_ended_is_no_longer_running", || {
             let mut rig = Rig::start();
             rig.state.saver.use_test_launches();
-            rig.state.start_screen_saver(true);
+            rig.state.start_screen_saver(Start::Test);
             assert!(rig.state.saver.running(), "the saver didn't start");
             let end = rig.state.saver.launches.as_mut().and_then(|l| l.ends.pop()).expect("the saver's connection");
             // The saver, on a thread of its own while app_server runs

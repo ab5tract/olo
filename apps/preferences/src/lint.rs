@@ -303,8 +303,6 @@ fn ui_lint_security_controls_are_on_their_own_tabs() {
     for (name, tab) in [
         ("Lock on sleep and follow the settings below", "Screen Lock"),
         ("Never lock by itself", "Screen Lock"),
-        ("Password lock", "Screen Lock"),
-        ("Lock after", "Screen Lock"),
         ("Lock when the displays turn off", "Screen Lock"),
         ("Lock when you walk away", "Screen Lock"),
         ("Lock after idle for", "Password Manager"),
@@ -312,6 +310,10 @@ fn ui_lint_security_controls_are_on_their_own_tabs() {
         ("Copy a code no tab is waiting for", "Codes & Secrets"),
     ] {
         assert_eq!(locations.get(name), Some(&vec![(Panel::Security, tab.to_owned())]), "{name}");
+    }
+    // The saver's password lock is beside its start too.
+    for name in ["Password lock", "Lock after the screen saver starts"] {
+        assert_eq!(locations.get(name), Some(&vec![(Panel::Security, "Screen Lock".to_owned()), (Panel::ScreenSaver, "Fade".to_owned())]), "{name}");
     }
     let links = &locations["Screen Lock…"];
     assert!(links.iter().any(|(panel, _)| *panel == Panel::ScreenSaver));
@@ -332,7 +334,7 @@ fn ui_lint_never_pauses_the_saved_controls_only_on_a_supported_host() {
         settings.screen_saver.enabled = true;
         settings.screen_saver.run_minutes = 5;
         settings.screen_saver.lock = true;
-        settings.screen_saver.lock_minutes = 30;
+        settings.screen_saver.set_lock_delay(30);
         settings.power.lock_when_away_seconds = 60;
         crate::set_for_tests(Prefs { settings: Some(settings.clone()), ..fresh_prefs() });
         {
@@ -348,7 +350,7 @@ fn ui_lint_never_pauses_the_saved_controls_only_on_a_supported_host() {
         let (_, nodes) = tree.iter().find(|(name, _)| name.as_deref() == Some("Screen Lock")).unwrap();
         let enabled = |name: &str| nodes.iter().find(|n| n.name.as_deref().is_some_and(|s| s.trim_end_matches(':') == name)).map(|n| n.enabled);
         assert_eq!(enabled("Never lock by itself"), Some(policy.is_some()));
-        for name in ["Password lock", "Lock after", "Lock when the displays turn off", "Lock when you walk away"] {
+        for name in ["Password lock", "Lock after the screen saver starts", "Lock when the displays turn off", "Lock when you walk away"] {
             assert_eq!(enabled(name), Some(policy != Some(true)), "{name}");
         }
         for name in ["Power…", "Screen Saver…"] {
@@ -357,8 +359,9 @@ fn ui_lint_never_pauses_the_saved_controls_only_on_a_supported_host() {
     }
 }
 
-/// Screen Lock never shows a lock time earlier than the screen saver's
-/// start, and it shows no battery timeout on a computer without a battery.
+/// Both pages with the saver's password lock show its delay and when it
+/// comes, and Screen Lock shows no battery timeout on a computer without a
+/// battery.
 #[ignore = "live: rendering, headless windows"]
 #[test]
 fn ui_lint_screen_lock_shows_when_the_screen_locks_and_the_displays_turn_off() {
@@ -366,24 +369,30 @@ fn ui_lint_screen_lock_shows_when_the_screen_locks_and_the_displays_turn_off() {
     if olo_kit::words::current().code != "en" {
         return;
     }
-    let panel = Panel::Security;
-    let (w, h) = panel.design();
-    let options = WindowOptions::new(panel.window_title(), w, h).fits_content();
     for battery in [false, true] {
         let mut settings = Settings::default();
         settings.security.never_lock_by_itself = Some(false);
         settings.screen_saver.enabled = true;
         settings.screen_saver.run_minutes = 10;
         settings.screen_saver.lock = true;
-        settings.screen_saver.lock_minutes = 1;
+        settings.screen_saver.set_lock_delay(5);
         settings.power.display_off_minutes = 20;
         settings.power.battery_display_off_minutes = Some(5);
         let policy = olo_protocol::power_mode::State { percent: battery.then_some(79), ..Default::default() };
         crate::set_for_tests(Prefs { settings: Some(settings.clone()), power: Some(PowerStatus { policy, ..Default::default() }), ..fresh_prefs() });
-        let tree = lint.trees(&options, move |cx| PanelView::new(panel, settings.clone(), cx));
-        let (_, nodes) = tree.iter().find(|(name, _)| name.as_deref() == Some("Screen Lock")).unwrap();
-        let lock_after = nodes.iter().find(|n| n.role == "Slider" && n.name.as_deref() == Some("Lock after")).expect("Lock after");
-        assert_eq!(lock_after.value.as_deref(), Some("10 minutes"));
+        let [saver, security] = [(Panel::ScreenSaver, "Fade"), (Panel::Security, "Screen Lock")].map(|(panel, tab)| {
+            let (w, h) = panel.design();
+            let options = WindowOptions::new(panel.window_title(), w, h).fits_content();
+            let settings = settings.clone();
+            let tree = lint.trees(&options, move |cx| PanelView::new(panel, settings.clone(), cx));
+            tree.into_iter().find(|(name, _)| name.as_deref() == Some(tab)).unwrap().1
+        });
+        for nodes in [&saver, &security] {
+            let delay = nodes.iter().find(|n| n.role == "Slider" && n.name.as_deref() == Some("Lock after the screen saver starts")).expect("the delay's slider");
+            assert_eq!(delay.value.as_deref(), Some("5 seconds"));
+            assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Locks after 10 minutes and 5 seconds without use.")), "no total time");
+        }
+        let nodes = &security;
         let timeout = if battery { "Display timeout on battery: 5 minutes. Plugged in: 20 minutes." } else { "Display timeout: 20 minutes." };
         let notes: Vec<_> = nodes.iter().filter_map(|n| n.name.as_deref()).filter(|name| name.starts_with("Display timeout")).collect();
         assert_eq!(notes, [timeout], "battery: {battery}");
@@ -563,26 +572,25 @@ fn the_screen_saver_opens_with_its_selected_row_and_clock_in_view() {
     }
 }
 
-/// The Screen Saver box's Reset follows the lock time saved, not the
-/// start of the saver the "Lock after" slider shows in its place.
+/// The Screen Saver box's Reset is there for a lock delay that isn't the
+/// default, whenever the saver starts, and leaves that start alone.
 #[ignore = "live: rendering, headless windows"]
 #[test]
-fn ui_lint_screen_lock_reset_follows_the_saved_lock_time() {
+fn ui_lint_screen_lock_reset_follows_the_lock_delay() {
     let mut lint = Lint::new();
     let panel = Panel::Security;
     let (w, h) = panel.design();
     let options = WindowOptions::new(panel.window_title(), w, h).fits_content();
     let defaults = Settings::default().screen_saver;
-    // (The saver's start, which the slider shows; the lock time saved.)
-    for (run, lock, reset) in [(defaults.run_minutes * 2, defaults.lock_minutes, false), (defaults.run_minutes, 1, true), (defaults.run_minutes * 2, 1, true)] {
+    for (run, delay, reset) in [(defaults.run_minutes * 2, defaults.lock_delay(), false), (defaults.run_minutes, 5, true), (defaults.run_minutes * 2, 60, true)] {
         let mut settings = Settings::default();
-        settings.screen_saver.run_minutes = run;
-        settings.screen_saver.lock_minutes = lock;
+        settings.screen_saver.set_run_minutes(run);
+        settings.screen_saver.set_lock_delay(delay);
         crate::set_for_tests(Prefs { settings: Some(settings.clone()), ..fresh_prefs() });
         let tree = lint.trees(&options, move |cx| PanelView::new(panel, settings.clone(), cx));
         let (_, nodes) = tree.iter().find(|(name, _)| name.as_deref() == Some(olo_kit::words::tr("Screen Lock"))).unwrap();
         let resets = nodes.iter().filter(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr("Reset"))).count();
-        assert_eq!(resets, usize::from(reset), "saver after {run} minutes, lock after {lock}");
+        assert_eq!(resets, usize::from(reset), "saver after {run} minutes, lock {delay} seconds later");
         if reset {
             let settings = crate::prefs().settings.clone().unwrap();
             let window = olo_kit::open_window(options.clone(), move |cx| {
@@ -595,16 +603,15 @@ fn ui_lint_screen_lock_reset_follows_the_saved_lock_time() {
             window.close();
         }
         let saved = crate::prefs().settings.as_ref().unwrap().screen_saver.clone();
-        assert_eq!((saved.run_minutes, saved.lock_minutes), (run, defaults.lock_minutes));
-        // Moving the start later can mask the saved lock time. Moving it
-        // back must reveal the default, even after a one-step slider.
+        assert_eq!((saved.run_minutes, saved.lock_delay()), (run, defaults.lock_delay()));
+        // Another start isn't another delay.
         for start in [180, 1] {
-            crate::prefs().edit(|s| s.screen_saver.run_minutes = start);
+            crate::prefs().edit(|s| s.screen_saver.set_run_minutes(start));
             let settings = crate::prefs().settings.clone().unwrap();
             let tree = lint.trees(&options, move |cx| PanelView::new(panel, settings.clone(), cx));
             let (_, nodes) = tree.iter().find(|(name, _)| name.as_deref() == Some(olo_kit::words::tr("Screen Lock"))).unwrap();
-            let slider = nodes.iter().find(|n| n.role == "Slider" && n.name.as_deref() == Some(olo_kit::words::tr("Lock after"))).unwrap();
-            assert_eq!(slider.value, Some(crate::power::minutes_text(start.max(defaults.lock_minutes))));
+            let slider = nodes.iter().find(|n| n.role == "Slider" && n.name.as_deref() == Some(olo_kit::words::tr("Lock after the screen saver starts"))).unwrap();
+            assert_eq!(slider.value.as_deref(), Some(olo_kit::words::tr("Immediately")));
             assert!(!nodes.iter().any(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr("Reset"))));
         }
     }

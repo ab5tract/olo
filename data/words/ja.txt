@@ -7972,6 +7972,9 @@ Ignored ({})
 Image
 画像
 
+Immediately
+すぐに
+
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 「直ちに」を使うには管理者が補助プログラムをインストールする必要があります。それまでは通常の再起動・システム終了と同じ手順で動作します。
 
@@ -10378,11 +10381,11 @@ Lock Screen
 Lock Terminal
 ターミナルをロック
 
-Lock after
-ロックまでの時間
-
 Lock after idle for:
 操作がないときにロックするまで:
+
+Lock after the screen saver starts
+スクリーンセーバー起動後のロックまでの時間
 
 Lock the Screen
 画面をロック
@@ -10419,6 +10422,9 @@ Locked: write in the message bar below, or Unlock Terminal
 
 Locks
 ロック
+
+Locks after {} without use.
+操作がない状態が {} 続くとロックします。
 
 Log Out
 ログアウト
@@ -13071,6 +13077,9 @@ Olo はホスト上のそのアカウントのホームにだけ置かれます�
 
 Olo is put under the account’s home on the host, and nowhere else.
 Olo はホスト上のそのアカウントのホームにだけ置かれます。
+
+Olo is set to never lock by itself. You can change that in Screen Lock.
+Olo は自動でロックしない設定です。「画面ロック」で変更できます。
 
 Olo is up to date (looked {}).
 Oloは最新です（確認：{}）。
@@ -15829,9 +15838,6 @@ Run Again
 Run again
 再実行
 
-Run module
-モジュールを実行
-
 Run on it with “olo-screen run”
 「olo-screen run」でこの画面に起動
 
@@ -17548,6 +17554,9 @@ Start Terminal Here
 Start Test
 テストを開始
 
+Start after
+起動までの時間
+
 Start and Stop
 開始と停止
 
@@ -18687,6 +18696,9 @@ The device didn't connect.
 
 The disk is full.
 ディスクがいっぱいです。
+
+The displays turn off after {}, before the screen saver can lock the screen.
+{} でディスプレイが消えるため、スクリーンセーバーは画面をロックできません。
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 復旧モードを終了すると、ディスプレイ設定はOloの標準に戻ります。
@@ -27783,9 +27795,6 @@ Screen Saver…
 
 Power…
 電源…
-
-The screen saver starts after {} of inactivity. It can only lock the screen while it’s running. Both timers start together.
-操作がない状態が {} 続くとスクリーンセーバーが起動します。画面をロックできるのは起動中だけです。両方のタイマーは同時に始まります。
 
 Turn on the screen saver to use its password lock.
 パスワードでロックするにはスクリーンセーバーを有効にしてください。
@@ -37539,6 +37548,9 @@ The host’s list of the items to download is damaged, so nothing was downloaded
 
 The record of where “{}” came from is damaged.
 「{}」の元の場所の記録が壊れています。
+
+The screen saver starts after {} without use.
+操作がない状態が {} 続くとスクリーンセーバーが起動します。
 
 There’s already an item named “{}” in this folder.
 このフォルダーには「{}」という名前の項目がすでにあります。

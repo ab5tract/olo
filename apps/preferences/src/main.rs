@@ -233,6 +233,10 @@ fn keep_server_support(new: &mut Settings, before: &Settings) {
     if before.security.never_lock_by_itself.is_none() {
         new.security.never_lock_by_itself = None;
     }
+    // (It locks at the next whole minute, `lock_minutes`: that is shown.)
+    if before.screen_saver.lock_delay_seconds.is_none() {
+        new.screen_saver.lock_delay_seconds = None;
+    }
     let p = &mut new.security.passwords;
     p.manager_omitted = before.security.passwords.manager_omitted;
     p.unlock_with_screen_omitted = before.security.passwords.unlock_with_screen_omitted;

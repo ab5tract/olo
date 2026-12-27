@@ -961,8 +961,7 @@ impl Panel {
                 *p = olo_protocol::PowerSettings { lock_on_display_off: p.lock_on_display_off, lock_when_away_seconds: p.lock_when_away_seconds, ..from.power.clone() };
             }
             Panel::ScreenSaver => {
-                let saver = &mut settings.screen_saver;
-                *saver = olo_protocol::ScreenSaverSettings { lock: saver.lock, lock_minutes: saver.lock_minutes, ..from.screen_saver.clone() };
+                settings.screen_saver = from.screen_saver.clone();
                 settings.reconcile_saver_corners();
                 // Revert supplies only the actions this pane displaced.
                 // Leave any newer use from Hot Corners alone.
@@ -1192,7 +1191,7 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
             (Page::Accounts(tabs), State::Integrations(st)) => integrations::ui_of(&mut ui, st, tabs),
             (Page::Ai(parts), _) => ai::ui_of(&mut ui, parts),
             (Page::Passwords, _) => security::passwords_ui(&mut ui),
-            (Page::Security(_), State::Security(st)) => security::ui(&mut ui, st, power.is_some_and(|p| p.policy.percent.is_some())),
+            (Page::Security(_), State::Security(st)) => security::ui(&mut ui, st, power),
             (Page::Whole(panel), state) => match (panel, state) {
                 (Panel::Appearance, _) => appearance::ui(&mut ui),
                 (Panel::Backgrounds, State::Backgrounds(st)) => workspaces::backgrounds_ui(&mut ui, st),
@@ -1409,8 +1408,6 @@ mod tests {
     #[test]
     fn defaults_and_revert_leave_the_screen_lock_and_manager_choices_in_security() {
         let mut settings = Settings::default();
-        settings.screen_saver.lock = true;
-        settings.screen_saver.lock_minutes = 30;
         settings.power.lock_on_display_off = false;
         settings.power.lock_when_away_seconds = 60;
         settings.security.never_lock_by_itself = Some(true);
@@ -1421,7 +1418,7 @@ mod tests {
         let security = settings.clone();
         for defaults in [true, false] {
             settings.security.passwords.clear_seconds = 300;
-            settings.screen_saver.run_minutes = 30;
+            settings.screen_saver.set_run_minutes(30);
             settings.power.wake_on_return = !security.power.wake_on_return;
             for page in [Page::Whole(Panel::ScreenSaver), Page::Whole(Panel::Power), Page::Passwords] {
                 page.reset(&mut settings, &Settings::default(), defaults);
@@ -1440,6 +1437,24 @@ mod tests {
         assert!(settings.security.passwords.unlock_with_screen);
         manager.reset(&mut settings, &security, false);
         assert!(settings == security, "Revert did not restore the manager's settings");
+    }
+
+    /// The saver's password lock is on two pages, and each one's Defaults
+    /// and Revert reach it. Screen Lock leaves the saver's start alone.
+    #[test]
+    fn both_pages_with_the_password_lock_reset_and_revert_it() {
+        let mut opened = Settings::default();
+        opened.screen_saver.lock = true;
+        opened.screen_saver.set_run_minutes(4);
+        opened.screen_saver.set_lock_delay(30);
+        for (page, start) in [(Page::Whole(Panel::ScreenSaver), Settings::default().screen_saver.run_minutes), (Page::Security(security::Tab::ScreenLock), 4)] {
+            let mut settings = opened.clone();
+            page.reset(&mut settings, &Settings::default(), true);
+            let saver = &settings.screen_saver;
+            assert_eq!((saver.lock, saver.lock_delay(), saver.run_minutes, saver.lock_minutes), (false, 0, start, start));
+            page.reset(&mut settings, &opened, false);
+            assert!(settings == opened, "Revert did not restore the password lock");
+        }
     }
 
     /// Defaults goes back to the computer's own layout, keeping the name of

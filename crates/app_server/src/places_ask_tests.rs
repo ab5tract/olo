@@ -643,7 +643,7 @@ fn the_screen_saver_holds_the_guide_off() {
         let (amber, blue) = (desk.amber.clone(), desk.blue.clone());
         desk.rig.state.saver.use_test_launches();
         assert_eq!(desk.ask(&amber), Reply::Ok);
-        desk.rig.state.start_screen_saver(true);
+        desk.rig.state.start_screen_saver(crate::saver::Start::Test);
         assert!(desk.rig.state.saver.running() && desk.guide().is_none(), "the guide stayed under the screen saver");
         let reply = desk.ask(&blue);
         assert!(refused(&reply, NoGuide::Asleep, &blue), "{reply:?}");
