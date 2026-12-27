@@ -566,6 +566,34 @@ fn pixels(server: &Server, len: i32, sealed: bool) -> File {
     file
 }
 
+/// The share can read the display's finished picture. A later commit
+/// must reach it even if the screen has yet to draw that commit.
+#[test]
+fn a_screen_share_follows_the_latest_commit() {
+    let server = Server::start();
+    let mut app = App::connect(&server, 6);
+    let window = app.open("olo.test.output");
+    let source = app.client.displays.as_ref().unwrap().create_source(app.client.output.as_ref().unwrap(), &app.queue.handle(), ());
+    let share = app.share(source);
+    let (w, h) = app.client.size.unwrap();
+    let (buffer, file) = app.buffer(&server, w, h);
+    let picture = server.display_picture("HEADLESS-1");
+    app.capture_into(&share, &buffer, None);
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    file.read_exact_at(&mut pixels, 0).unwrap();
+    for (got, shown) in pixels.chunks_exact(4).zip(picture[8..].chunks_exact(4)) {
+        assert_eq!([got[2], got[1], got[0]], shown[..3]);
+    }
+    app.paint(window, true);
+    app.capture_into(&share, &buffer, None);
+    let mut changed = vec![0; pixels.len()];
+    file.read_exact_at(&mut changed, 0).unwrap();
+    let white = pixels.chunks_exact(4).zip(changed.chunks_exact(4)).filter(|(old, new)| old[..3] == [0; 3] && new[..3] == [255; 3]).count();
+    assert!(white >= (SIZE.0 * SIZE.1 / 2) as usize);
+    share.destroy();
+    buffer.destroy();
+}
+
 /// The viewer keeps a padded buffer. A small update near the top
 /// and a repair requested elsewhere must both land in the right row.
 /// The renderer reads straight into a sealed pool. The ordinary one comes

@@ -23052,6 +23052,12 @@ olo-portal doesn't wait for it then.
   the client has destroyed it and its last frame has come or gone
   (`forget_ended_captures`), so a client may end a share as soon as it
   has asked for the last frame.
+  A headless software display can lend its texture instead for an
+  unscaled, cursorless screen share. The share still builds its own picture.
+  Its visible elements and their commits, placement, scale and background
+  must match the last successful draw. Recording controls left out of
+  the picture, for example, force a separate draw. Rotated, mirrored,
+  locked and colour-managed displays keep the session's own texture too.
   Constraints follow the screen's rotation and are sent again when
   it changes size. The pointer is drawn in when the session asks
   (`paint_cursors`).

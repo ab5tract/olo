@@ -124,7 +124,7 @@ use shaper::DamageShaper;
 
 const MAX_AGE: usize = 4;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct ElementInstanceState {
     last_src: Rectangle<f64, BufferCoords>,
     last_geometry: Rectangle<i32, Physical>,
@@ -154,7 +154,7 @@ impl ElementInstanceState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct ElementState {
     last_commit: CommitCounter,
     last_instances: SmallVec<[ElementInstanceState; 1]>,
@@ -181,6 +181,7 @@ impl ElementState {
 struct RendererState {
     transform: Option<Transform>,
     size: Option<Size<i32, Physical>>,
+    scale: Option<Scale<f64>>,
     elements: IndexMap<Id, ElementState>,
     effects_cache: HashMap<Id, UserDataMap>,
     old_damage: VecDeque<Vec<Rectangle<i32, Physical>>>,
@@ -311,6 +312,28 @@ impl OutputDamageTracker {
             element_visible_area_workhouse: Default::default(),
             last_state: Default::default(),
         }
+    }
+
+    /// Whether this output already shows the picture described by a
+    /// damage-only pass and its clear colour. The caller must also match
+    /// the renderer and colour space. Compare the visible stack,
+    /// including every instance of each element and its commit. Never
+    /// reuse a backdrop effect across targets.
+    pub fn shows_picture(&self, picture: &Self, clear: Color32F) -> bool {
+        let shown = &self.last_state;
+        let wanted = &picture.last_state;
+        shown.clear_color == Some(clear)
+            && shown.size.is_some()
+            && shown.size == wanted.size
+            && shown.scale == wanted.scale
+            && shown.transform == Some(Transform::Normal)
+            && shown.transform == wanted.transform
+            && shown.opaque_regions == wanted.opaque_regions
+            && shown.elements == wanted.elements
+            && shown
+                .elements
+                .values()
+                .all(|e| e.last_instances.iter().all(|i| !i.last_is_framebuffer_effect))
     }
 
     /// Get the [`OutputModeSource`] of the [`OutputDamageTracker`]
@@ -854,6 +877,7 @@ impl OutputDamageTracker {
             .effects_cache
             .retain(|id, _| new_elements_state.contains_key(id));
         self.last_state.size = Some(output_geo.size);
+        self.last_state.scale = Some(output_scale);
         self.last_state.transform = Some(output_transform);
         self.last_state.elements = new_elements_state;
         self.last_state.old_damage.push_front(new_damage);

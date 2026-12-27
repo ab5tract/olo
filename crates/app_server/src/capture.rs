@@ -673,7 +673,7 @@ impl Captures {
                 }
             };
             let buffer = frame.buffer().id();
-            match draw(renderer, &mut cast.seen.targets, &frame, elements, Color32F::TRANSPARENT, (size, scale), &damage) {
+            match draw(renderer, &mut cast.seen.targets, &frame, elements, Color32F::TRANSPARENT, (size, scale), &damage, None) {
                 // (Shared memory alone, `cursor_constraints_for`: done.)
                 Ok(_) => frame.success(Transform::Normal, damage, presented),
                 Err(e) => {
@@ -777,8 +777,26 @@ impl Captures {
     /// `on_output` says is mostly on it) whose picture changed since their
     /// session's last. `picture(renderer, target, cursor)` is what one
     /// shows (with the pointer if `cursor`); None: it's gone.
-    pub fn take<R, E>(&mut self, renderer: &mut R, output: &Output, presented: Duration, on_output: impl Fn(u64) -> bool, mut picture: impl FnMut(&mut R, Target, bool) -> Option<Picture<E>>)
+    pub fn take<R, E>(&mut self, renderer: &mut R, output: &Output, presented: Duration, on_output: impl Fn(u64) -> bool, picture: impl FnMut(&mut R, Target, bool) -> Option<Picture<E>>)
     where
+        R: Renderer + Bind<Dmabuf> + Offscreen<GlesTexture> + ExportMem + ImportAll + ImportMem,
+        R::Error: std::fmt::Debug,
+        R::TextureId: Texture + 'static,
+        E: RenderElement<R>,
+    {
+        self.take_with_display(renderer, output, presented, on_output, None, picture);
+    }
+
+    /// A headless display can lend its texture for the duration of a read.
+    pub fn take_with_display<R, E>(
+        &mut self,
+        renderer: &mut R,
+        output: &Output,
+        presented: Duration,
+        on_output: impl Fn(u64) -> bool,
+        mut display: Option<(&OutputDamageTracker, &mut GlesTexture)>,
+        mut picture: impl FnMut(&mut R, Target, bool) -> Option<Picture<E>>,
+    ) where
         R: Renderer + Bind<Dmabuf> + Offscreen<GlesTexture> + ExportMem + ImportAll + ImportMem,
         R::Error: std::fmt::Debug,
         R::TextureId: Texture + 'static,
@@ -850,7 +868,14 @@ impl Captures {
                 }
             };
             let buffer = frame.buffer().id();
-            match draw(renderer, &mut cast.seen.targets, &frame, &pic.elements, pic.clear, (size, scale), &damage) {
+            // The share omits some layers (recording controls, for
+            // example) and can add its own caption. The screen may also
+            // be a commit behind. Compare the two actual pictures.
+            let shown = match (&mut display, &cast.seen.last) {
+                (Some((screen, texture)), Some((wanted, ..))) if what == Target::Output && !cursor && most.is_none() && screen.shows_picture(wanted, pic.clear) => Some(&mut **texture),
+                _ => None,
+            };
+            match draw(renderer, &mut cast.seen.targets, &frame, &pic.elements, pic.clear, (size, scale), &damage, shown) {
                 Ok(Some(sync)) => self.wait_for_gpu(Drawn { session: session.clone(), frame, sync, damage, presented }),
                 Ok(None) => frame.success(Transform::Normal, damage, presented),
                 Err(e) => {
@@ -917,8 +942,9 @@ impl std::fmt::Display for DrawError {
 }
 
 /// Draw `elements` into `frame`'s buffer: a dmabuf on the GPU (the sync
-/// point says when it is done), shared memory through `cast`'s texture
-/// (done on return).
+/// point says when it is done), shared memory through the display's
+/// matching texture or the session's own (done on return).
+#[allow(clippy::too_many_arguments)]
 fn draw<R, E>(
     renderer: &mut R,
     cast: &mut Targets,
@@ -927,6 +953,7 @@ fn draw<R, E>(
     clear: Color32F,
     (size, scale): (Size<i32, Physical>, f64),
     damage: &[Rectangle<i32, BufferCoords>],
+    shown: Option<&mut GlesTexture>,
 ) -> Result<Option<SyncPoint>, DrawError>
 where
     R: Renderer + Bind<Dmabuf> + Offscreen<GlesTexture> + ExportMem,
@@ -959,13 +986,20 @@ where
     if data.width != size.w || data.height != size.h || !matches!(data.format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888) {
         return Err(DrawError::Constraints);
     }
-    let context = renderer.context_id().erased();
-    let new_target = cast.target.as_ref().is_none_or(|t| t.context != context || t.size != size || t.scale != scale);
-    if new_target {
-        let texture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into()).map_err(|e| other(&e))?;
-        cast.target = Some(ShmTarget { context, texture, tracker: OutputDamageTracker::new(size, scale, Transform::Normal), size, scale });
-    }
-    let ShmTarget { texture, tracker, .. } = cast.target.as_mut().unwrap();
+    // Keep the session's own tracker with its own texture. If it is
+    // needed again it must catch up on every frame it skipped.
+    let (texture, tracker, new_target) = if let Some(texture) = shown {
+        (texture, None, false)
+    } else {
+        let context = renderer.context_id().erased();
+        let new_target = cast.target.as_ref().is_none_or(|t| t.context != context || t.size != size || t.scale != scale);
+        if new_target {
+            let texture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into()).map_err(|e| other(&e))?;
+            cast.target = Some(ShmTarget { context, texture, tracker: OutputDamageTracker::new(size, scale, Transform::Normal), size, scale });
+        }
+        let ShmTarget { texture, tracker, .. } = cast.target.as_mut().unwrap();
+        (texture, Some(tracker), new_target)
+    };
     let full = Rectangle::from_size((size.w, size.h).into());
     let (mapping, swizzle, region) = {
         let binding = renderer.bind(texture);
@@ -978,8 +1012,11 @@ where
                 return Err(error);
             }
         };
-        let drawn = tracker.render_output(renderer, &mut fb, 1, elements, clear).map_err(|e| other(&e))?;
-        let changed = read_region(full, drawn.damage.map_or(&[], Vec::as_slice), damage, Vec::new());
+        let drawn = match tracker {
+            Some(tracker) => tracker.render_output(renderer, &mut fb, 1, elements, clear).map_err(|e| other(&e))?.damage,
+            None => None,
+        };
+        let changed = read_region(full, drawn.map_or(&[], Vec::as_slice), damage, Vec::new());
         let missed = rotate(&mut cast.older, previous.filter(|_| !new_target), &buffer.id(), changed);
         // Only this buffer needs the viewer's repairs.
         let region = missed.map_or(full, |area| read_region(full, &[], &[area], frame.damage()));
@@ -1314,7 +1351,7 @@ mod tests {
         let mut targets = super::Targets::default();
         let draw = |renderer: &mut GlesRenderer, targets: &mut super::Targets| {
             let damage = [super::Rectangle::from_size((1, 1).into())];
-            super::draw::<_, SolidColorRenderElement>(renderer, targets, frame, &[], Color32F::BLACK, ((WIDTH, HEIGHT).into(), 1.0), &damage).unwrap_or_else(|e| panic!("{e}"));
+            super::draw::<_, SolidColorRenderElement>(renderer, targets, frame, &[], Color32F::BLACK, ((WIDTH, HEIGHT).into(), 1.0), &damage, None).unwrap_or_else(|e| panic!("{e}"));
         };
         draw(&mut a, &mut targets);
         let mut old = targets.target.as_ref().unwrap().texture.clone();

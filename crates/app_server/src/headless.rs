@@ -828,7 +828,16 @@ pub fn run_headless(size_arg: Option<&str>, running: std::sync::Arc<std::sync::a
                 let now = state.clock.now().into();
                 let (space, overview) = (&state.space, state.overview.as_ref());
                 let parked = state.parked.0.borrow();
-                state.captures.take(&mut state.backend_data.renderer, &output, now, on_output, |renderer, what, cursor| {
+                // Only a plain, unrotated software display has the same
+                // pixel layout and colours as the capture texture.
+                let screen = &mut state.backend_data.screens[i];
+                let available = (source.is_none()
+                    && !locked
+                    && state.backend_data.renderer.is_software()
+                    && output.current_transform() == Transform::Normal
+                    && matches!(crate::color::drawing(&output), crate::color::Drawing::Plain))
+                .then_some((&screen.damage_tracker, &mut screen.target));
+                state.captures.take_with_display(&mut state.backend_data.renderer, &output, now, on_output, available, |renderer, what, cursor| {
                     // A fitted share builds a separate picture and needs
                     // its own lock surface or desktop overlays.
                     let overlays = match what {
