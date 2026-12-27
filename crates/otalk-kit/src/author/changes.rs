@@ -659,6 +659,7 @@ impl Author {
                     _ => "No reply yet. Your request is saved here.".into(),
                 };
             }
+            Ok(Answer::Reply { .. }) | Err(_) if cancelled && self.changes.mode == Mode::Waiting => self.status = "Check cancelled.".into(),
             Ok(Answer::Reply { review, description }) => {
                 self.changes.mode = Mode::Reply;
                 self.changes.answer = review;
@@ -685,6 +686,7 @@ impl Author {
         self.request = None;
         self.refresh(cx);
         if std::mem::take(&mut self.changes.check_again)
+            && !cancelled
             && let Some(serial) = self.changes.session.clone()
         {
             self.question_changed(&serial, cx);
@@ -1020,6 +1022,48 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_check_ignores_a_late_reply_and_its_queued_recheck() -> Result<()> {
+        let _lint = Lint::new();
+        let root = tempfile::tempdir()?;
+        let registry = Registry::new(root.path());
+        otalk_tools::activate(&registry, &registry.propose(Package::create("counter", "Counter", "local")?)?, "install")?;
+        let (send, _observe) = mpsc::channel();
+        let host = Arc::new(Local { registry, changes: send, unavailable: true.into() });
+        let actions = Actions { host, hub: Proxy::new(|_| {}) };
+        let editor = super::super::open(root.path(), "counter", "Counter", "otalk-ask", None, Some(actions));
+        lint::until_drawn(&editor, "the empty request", |a, _| a.changes.editing());
+        lint::drawn(&editor, |cx| cx.headless_text_input(TextInputEvent::Insert("Explain each press.".into())));
+        lint::until_drawn(&editor, "the requested text", |a, _| a.work.question.as_ref().is_some_and(|q| q.request.text == "Explain each press."));
+        assert!(lint::drawn(&editor, |cx| cx.update_main_view(|a: &mut Author, cx| a.command("send-request", cx)).unwrap()));
+        lint::until_drawn(&editor, "the saved question", |a, _| a.request.is_none() && a.changes.mode == Mode::Waiting);
+        lint::drawn(&editor, |cx| {
+            cx.update_main_view(|a: &mut Author, cx| {
+                let question = a.work.question.as_ref().unwrap().request.id.clone();
+                let review =
+                    Review { id: "check".into(), draft: "draft".into(), token: "test".into(), changed: Arc::default(), _watch: None, files: String::new(), sample: Default::default(), details_at: 0 };
+                let checked = Answer::Reply { review: Some(Box::new(review)), description: "Late reply".into() };
+                for result in [Ok(checked), Ok(Answer::Pending), Err("Check cancelled.".to_owned())] {
+                    // Hold the worker's reply while a change notification and Cancel arrive.
+                    a.request = Some("check".into());
+                    a.changes.running = Some(Arc::default());
+                    a.changes.session = Some("session".into());
+                    a.question_changed("session", cx);
+                    assert!(a.changes.check_again);
+                    assert!(a.changes.cancel());
+                    a.message(Msg::Host(Finish { id: "check".into(), result }), cx);
+                    assert!(a.request.is_none() && a.changes.running.is_none() && !a.changes.check_again);
+                    assert!(a.changes.mode == Mode::Waiting && a.changes.current().is_none() && !a.changes.compared);
+                    assert_eq!(a.work.question.as_ref().unwrap().request.id, question);
+                    assert_eq!(a.results, "Explain each press.");
+                }
+            })
+            .unwrap();
+        });
+        editor.close();
+        Ok(())
+    }
+
+    #[test]
     fn choosing_an_agent_retries_the_same_saved_question_after_reopening() -> Result<()> {
         let _lint = Lint::new();
         let root = tempfile::tempdir()?;
@@ -1051,7 +1095,6 @@ mod tests {
             .unwrap()
         });
         assert!(command(&editor, "defer-change"));
-        olo_kit::store::flush();
         editor.close();
         let reopened = open();
         wait(&reopened);
@@ -1312,7 +1355,6 @@ mod tests {
         wait(&editor);
         assert_eq!(observe.try_recv()?, "preview-one");
         assert!(command(&editor, "defer-change"));
-        olo_kit::store::flush();
         editor.close();
         assert_eq!(registry.status("counter")?.revision, receipt.revision);
         let direct = super::super::open(root.path(), "counter", "Counter", "otalk-ask", None, actions());

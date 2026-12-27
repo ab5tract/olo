@@ -196,7 +196,11 @@ impl Author {
             move || {
                 let safe_start = profile.and_then(|profile| layers::safe_start(&std::env::current_exe().ok()?, &profile, &request.app));
                 let response = client.request(request);
-                let saved = recover.as_ref().and_then(|path| store::load::<Work>(path));
+                let saved = recover.as_ref().and_then(|path| {
+                    // A window closed moments ago may still have its draft in the writer's queue.
+                    store::flush();
+                    store::load::<Work>(path)
+                });
                 (response, saved, safe_start)
             },
             move |(r, s, safe)| Msg::Done(kind, generation, Box::new(r), s, safe),

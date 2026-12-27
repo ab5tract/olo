@@ -74,7 +74,7 @@ struct Saved {
     partial: Option<Form>,
 }
 
-// An incomplete form has no staging profile yet. Keep it separate from
+// A form that cannot be submitted has no staging profile. Keep it separate from
 // requests that an agent can open. Another window may have saved since.
 fn unfinished(profile: &Profile) -> Result<Option<Form>> {
     let path = profile.root.join(".new-app-form.json");
@@ -108,9 +108,9 @@ struct Checked {
     displayed: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Task {
-    Load,
+    Load(String),
     Save,
     Choose,
     Check,
@@ -123,6 +123,17 @@ struct Pending {
     cancel: Arc<AtomicBool>,
 }
 
+impl Pending {
+    fn loading(&self, form: &Form) -> Option<&str> {
+        match &self.task {
+            // A restored form already belongs to this request. Resume
+            // Latest, by contrast, always starts with an empty form.
+            Task::Load(id) if !form.empty() || !self.cancel.load(Ordering::Acquire) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 enum Done {
     Loaded(Stage, bool),
     Chosen(Option<agent::Request>),
@@ -132,7 +143,6 @@ enum Done {
 }
 
 enum Msg {
-    Load(String),
     Available(Option<Form>, Option<String>),
     Resume,
     Choose,
@@ -224,7 +234,7 @@ impl NewApp {
             view.enable_fields(false, cx);
             view.show("App created.", false, cx);
         } else if let Some(id) = saved.request {
-            cx.send(Msg::Load(id));
+            view.load(id, cx);
         } else {
             view.name.focus(cx);
             view.show(EMPTY, false, cx);
@@ -296,11 +306,16 @@ impl NewApp {
         self.serial = self.serial.wrapping_add(1);
         let serial = self.serial;
         let cancel = Arc::new(AtomicBool::new(false));
+        let editable = task == Task::Check && !self.previewing;
         self.pending = Some(Pending { task, cancel: cancel.clone() });
-        self.enable_fields(task == Task::Check && !self.previewing, cx);
+        self.enable_fields(editable, cx);
         self.show(status, false, cx);
         let p = self.profile.clone();
         cx.work(move || f(p, cancel).map_err(|e| e.to_string()), move |answer| Msg::Finished(serial, answer));
+    }
+
+    fn load(&mut self, id: String, cx: &mut Cx<Self>) {
+        self.work(Task::Load(id.clone()), "Opening request…", cx, move |profile, _| Ok(Done::Loaded(new_app::load(&profile, &id)?, false)));
     }
 
     fn save(&mut self, choose: bool, cx: &mut Cx<Self>) {
@@ -320,11 +335,12 @@ impl NewApp {
         let partial = self.partial.clone();
         self.work(Task::Save, "Saving…", cx, move |p, cancel| {
             ensure!(!cancel.load(Ordering::Acquire), "Saving cancelled.");
-            if !form.complete() {
+            let starter = new_app::prepare_request(&form.name, &form.text);
+            if !choose && starter.is_err() {
                 save_form(&p, partial.as_ref(), Some(&form))?;
                 return Ok(Done::Close);
             }
-            let stage = new_app::create(&p, &form.name, &form.text)?;
+            let stage = new_app::publish(&p, starter?)?;
             if partial.is_some() {
                 // A different draft saved meanwhile still belongs to its author.
                 let _ = save_form(&p, partial.as_ref(), None);
@@ -359,6 +375,23 @@ impl NewApp {
         let Some(job) = self.pending.take() else { return };
         let cancelled = job.cancel.load(Ordering::Acquire);
         self.enable_fields(!self.previewing && self.installed.is_none(), cx);
+        // A late Load still belongs to the picker. A successful Save has
+        // already published its request, so keep that stage below.
+        if cancelled && let Task::Load(id) = &job.task {
+            match result {
+                Ok(Done::Loaded(stage, _)) if &stage.id == id && self.form(cx).matches(&stage) => {
+                    // Keep the restored form attached to its existing request.
+                    // Defer or Choose Agent must not publish a second copy.
+                    self.stage = Some(stage);
+                }
+                _ => self.latest = Some(id.clone()),
+            }
+            self.show("Stopped.", false, cx);
+            if std::mem::take(&mut self.closing) {
+                cx.request_close();
+            }
+            return;
+        }
         match result {
             Ok(Done::Close) => return cx.close_window(),
             Ok(Done::Installed(id)) => {
@@ -452,11 +485,8 @@ impl View for NewApp {
                     self.request.focus(cx);
                     self.show(EMPTY, false, cx);
                 } else if let Some(id) = self.latest.take() {
-                    cx.send(Msg::Load(id));
+                    self.load(id, cx);
                 }
-            }
-            Msg::Load(id) if self.stage.is_none() => {
-                self.work(Task::Load, "Opening request…", cx, move |profile, _| Ok(Done::Loaded(new_app::load(&profile, &id)?, false)));
             }
             Msg::Choose if !self.previewing => self.save(true, cx),
             Msg::Preview if !self.external && self.stage.is_some() && !self.previewing => self.show_preview(None, cx),
@@ -499,7 +529,7 @@ impl View for NewApp {
 
     fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> {
         let form = self.form(cx);
-        let request = self.stage.as_ref().filter(|s| form.matches(s)).map(|s| s.id.clone());
+        let request = self.stage.as_ref().filter(|s| form.matches(s)).map(|s| s.id.clone()).or_else(|| self.pending.as_ref()?.loading(&form).map(str::to_owned));
         serde_json::to_string(&Saved { form, request, installed: self.installed.clone(), partial: self.partial.clone() }).ok()
     }
 
@@ -593,6 +623,86 @@ impl View for NewApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_form_can_exceed_the_byte_limits_without_exceeding_the_character_limits() {
+        let name = "é".repeat(128);
+        let text = "é".repeat(8192);
+        assert!(new_app::prepare_request(&format!("  {name}  "), &format!("  {text}  ")).is_ok());
+        assert!(new_app::prepare_request(&format!("{name}é"), &text).is_err());
+        assert!(new_app::prepare_request(&name, &format!("{text}é")).is_err());
+    }
+
+    #[test]
+    fn a_window_reload_can_resume_the_same_pending_request() {
+        let pending = Pending { task: Task::Load("original".into()), cancel: Arc::default() };
+        assert_eq!(pending.loading(&Form::default()), Some("original"));
+        pending.cancel.store(true, Ordering::Release);
+        assert_eq!(pending.loading(&Form::default()), None);
+        let restored = Form { name: "Trips".into(), text: "Save train journeys.".into() };
+        assert_eq!(pending.loading(&restored), Some("original"));
+    }
+
+    #[test]
+    fn a_cancelled_resume_keeps_the_form_and_the_same_retry_target() -> Result<()> {
+        use olo_kit::lint;
+        let _lint = lint::Lint::new();
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::new(Some(&dir.path().join("owner")))?;
+        let stage = new_app::create(&profile, "Trips", "Save train journeys.")?;
+        let window = olo_kit::open_window(WindowOptions::new("New App", 480., 432.), move |cx| NewApp::new(profile, Saved::default(), cx));
+        lint::until_drawn(&window, "Resume Latest", |app, _| app.latest.is_some());
+        lint::drawn(&window, move |cx| {
+            cx.update_main_view(|app: &mut NewApp, cx| {
+                app.message(Msg::Resume, cx);
+                let serial = app.serial;
+                app.message(Msg::Cancel, cx);
+                app.message(Msg::Finished(serial, Ok(Done::Loaded(stage.clone(), false))), cx);
+                assert!(app.form(cx).empty() && app.stage.is_none() && app.pending.is_none());
+                assert_eq!(app.latest.as_deref(), Some(stage.id.as_str()));
+                let saved: Saved = serde_json::from_str(&app.save_state(cx).unwrap()).unwrap();
+                assert!(saved.request.is_none() && saved.form.empty());
+
+                app.pending = Some(Pending { task: Task::Save, cancel: Arc::new(AtomicBool::new(true)) });
+                app.finish(Ok(Done::Loaded(stage.clone(), true)), cx);
+                assert!(app.form(cx).matches(&stage) && app.stage.as_ref() == Some(&stage));
+                assert!(app.pending.is_none() && !app.previewing);
+            })
+            .unwrap();
+        });
+        window.close();
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_a_reload_keeps_the_original_request_for_defer() -> Result<()> {
+        use olo_kit::lint;
+        let _lint = lint::Lint::new();
+        let dir = tempfile::tempdir()?;
+        let profile = Profile::new(Some(&dir.path().join("owner")))?;
+        let stage = new_app::create(&profile, "Trips", "Save train journeys.")?;
+        let original = stage.id.clone();
+        let saved = Saved { form: Form { name: stage.name.clone(), text: stage.text.clone() }, request: Some(stage.id.clone()), ..Default::default() };
+        let window = olo_kit::open_window(WindowOptions::new("New App", 480., 432.), move |cx| {
+            let mut app = NewApp::new(profile, saved, cx);
+            let serial = app.serial;
+            app.message(Msg::Cancel, cx);
+            app.message(Msg::Finished(serial, Ok(Done::Loaded(stage, false))), cx);
+            app
+        });
+        let (form, request, closes) = lint::drawn(&window, |cx| {
+            cx.update_main_view(|app: &mut NewApp, cx| {
+                let saved: Saved = serde_json::from_str(&app.save_state(cx).unwrap()).unwrap();
+                (saved.form, saved.request, app.stage.is_some() && app.close_requested(cx))
+            })
+            .unwrap()
+        });
+        assert_eq!(form.name, "Trips");
+        assert_eq!(request, Some(original));
+        assert!(closes);
+        window.close();
+        Ok(())
+    }
 
     #[test]
     fn both_fields_must_still_match_the_checked_request() {

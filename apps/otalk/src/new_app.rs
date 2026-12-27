@@ -152,11 +152,28 @@ fn request(root: &Path, id: &str) -> Result<Request> {
     Ok(item)
 }
 
-pub fn create(profile: &Profile, name: &str, text: &str) -> Result<Stage> {
+pub struct Starter<'a> {
+    package: Package,
+    text: &'a str,
+}
+
+// Prepare before publishing any files. A form that cannot become a
+// request yet can still be saved for editing.
+pub fn prepare_request<'a>(name: &str, text: &'a str) -> Result<Starter<'a>> {
     let name = name.trim();
     let text = text.trim();
     ensure!(!text.is_empty() && text.len() <= 16 * 1024, "Describe the app in up to 16 KiB.");
     let package = otalk_tools::create(name, "local")?;
+    Ok(Starter { package, text })
+}
+
+#[cfg(test)]
+pub fn create(profile: &Profile, name: &str, text: &str) -> Result<Stage> {
+    publish(profile, prepare_request(name, text)?)
+}
+
+pub fn publish(profile: &Profile, starter: Starter<'_>) -> Result<Stage> {
+    let Starter { package, text } = starter;
     let id = package.manifest.id.clone();
     let jobs = projects(profile)?;
     profile::private(&jobs)?;
@@ -167,7 +184,7 @@ pub fn create(profile: &Profile, name: &str, text: &str) -> Result<Stage> {
     let source = root.join("source");
     package.write_dir(&source)?;
     fs::set_permissions(&source, fs::Permissions::from_mode(0o700))?;
-    let item = Request { version: VERSION, id: id.clone(), name: name.into(), text: text.into(), created: profile::now(), device: meta.dev(), inode: meta.ino() };
+    let item = Request { version: VERSION, id: id.clone(), name: package.manifest.name, text: text.into(), created: profile::now(), device: meta.dev(), inode: meta.ino() };
     let bytes = serde_json::to_vec(&item)?;
     profile::export(&root.join(REQUEST), &bytes)?;
     File::open(jobs)?.sync_all()?;

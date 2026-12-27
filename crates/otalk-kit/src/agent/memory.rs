@@ -2,10 +2,12 @@
 //! and working directories never go into this index.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, DirBuilder, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
 };
 
 use anyhow::{Result, ensure};
@@ -22,6 +24,11 @@ pub(super) struct Files {
     tab: String,
     split: &'static str,
 }
+
+// An older picker may finish saving after a newer one has chosen another tab.
+// The window only registers the selection. File operations run on workers.
+static CHOSEN: Mutex<BTreeMap<PathBuf, Weak<Target>>> = Mutex::new(BTreeMap::new());
+static WRITER: Mutex<()> = Mutex::new(());
 
 impl Files {
     pub fn new(request: &Request, companion: &str) -> Self {
@@ -65,13 +72,34 @@ impl Files {
         Ok(())
     }
 
-    pub fn load(&self) -> (Option<Target>, Option<Harness>, Option<f32>) {
-        (self.read(&self.tab), self.read("agent"), self.read::<f32>(self.split).filter(|n| n.is_finite() && (0.05..=0.95).contains(n)))
+    fn pending(&self, name: &str) -> Option<Arc<Target>> {
+        CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).get(&self.folder.join(name))?.upgrade()
     }
 
-    pub fn remember(&self, target: &Target) -> Result<()> {
-        self.save(&self.tab, target)?;
-        self.save("agent", target.harness)
+    pub fn load(&self) -> (Option<Target>, Option<Harness>, Option<f32>) {
+        let resume = self.pending(&self.tab).map(|t| (*t).clone()).or_else(|| self.read(&self.tab));
+        let previous = self.pending("agent").map(|t| t.harness).or_else(|| self.read("agent"));
+        (resume, previous, self.read::<f32>(self.split).filter(|n| n.is_finite() && (0.05..=0.95).contains(n)))
+    }
+
+    pub fn remember(self, target: Target) -> impl FnOnce() -> bool {
+        let target = Arc::new(target);
+        {
+            let mut current = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+            current.retain(|_, t| t.strong_count() != 0);
+            current.insert(self.folder.join(&self.tab), Arc::downgrade(&target));
+            current.insert(self.folder.join("agent"), Arc::downgrade(&target));
+        }
+        move || {
+            let _write = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+            let latest = |name| self.pending(name).is_some_and(|t| Arc::ptr_eq(&t, &target));
+            // Each request remembers its own tab. All requests in a profile
+            // share the last agent shown in the picker.
+            if latest(&self.tab) && self.save(&self.tab, &*target).is_err() {
+                return false;
+            }
+            !latest("agent") || self.save("agent", target.harness).is_ok()
+        }
     }
 
     pub fn width(&self, fraction: f32) {
@@ -83,6 +111,41 @@ impl Files {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    fn selected(id: &str, harness: Harness) -> Target {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "session", "window_id": id, "block_id": "block", "harness": harness,
+            "pid": 1, "start_ticks": 1, "image": vec![0u8; 32], "server": vec![0u8; 32],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn each_request_keeps_its_tab_and_the_profile_remembers_the_last_choice() {
+        let profile = tempfile::tempdir().unwrap();
+        let files = |tab: &str| Files { folder: profile.path().join("agent-tabs"), tab: tab.into(), split: "ask-width" };
+        let first = files("a").remember(selected("first", Harness::Claude));
+        let last = files("b").remember(selected("last", Harness::Codex));
+        assert_eq!(files("a").load().1, Some(Harness::Codex));
+        assert!(last());
+        assert!(first());
+        let (first, previous, _) = files("a").load();
+        assert_eq!(first.unwrap().window_id, "first");
+        assert_eq!(files("b").load().0.unwrap().window_id, "last");
+        assert_eq!(previous, Some(Harness::Codex));
+    }
+
+    #[test]
+    fn resume_uses_the_latest_tab_even_if_the_earlier_picker_saves_last() {
+        let profile = tempfile::tempdir().unwrap();
+        let files = || Files { folder: profile.path().join("agent-tabs"), tab: "request".into(), split: "ask-width" };
+        let old = files().remember(selected("old", Harness::Claude));
+        let current = files().remember(selected("current", Harness::Claude));
+        assert_eq!(files().load().0.unwrap().window_id, "current");
+        assert!(current());
+        assert!(old());
+        assert_eq!(files().load().0.unwrap().window_id, "current");
+    }
 
     #[test]
     fn a_request_cannot_redirect_session_preferences() {

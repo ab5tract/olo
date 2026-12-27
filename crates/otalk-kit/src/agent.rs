@@ -350,8 +350,9 @@ impl Session {
             Event::Connected(target) => {
                 self.target = Some(target.clone());
                 self.choices.resume = Some(target.clone());
-                let (paths, t, serial) = (self.layout.files.clone(), target.clone(), self.serial);
-                cx.work(move || paths.remember(&t).is_ok(), move |saved| Msg::Saved(serial, saved));
+                let serial = self.serial;
+                let save = self.layout.files.clone().remember(target.clone());
+                cx.work(save, move |saved| Msg::Saved(serial, saved));
                 self.status("Waiting for the agent’s prompt…", false, cx);
             }
             Event::Status { message, ready } => {
