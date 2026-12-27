@@ -127,6 +127,21 @@ class PilotTest(unittest.TestCase):
         for flag in ("enabled", "offscreen", "clickable"):
             self.assertTrue(errors(dict(forward, **{flag: True})), flag)
 
+    def test_tracker_back_keeps_both_arrows_and_the_parent_button_reachable(self):
+        check = script("otalk-layouts")["check_controls"]
+        button = dict(role="Button", width=22, y=32, height=20, enabled=True, clickable=True)
+        back, forward, up = [dict(button, name=name, x=6 + i * 28) for i, name in enumerate(("Back", "Forward", "Up"))]
+        row = dict(button, role="ListItem", x=12, width=100, name="Music", y=72, selected=False)
+
+        def errors(*nodes):
+            return list(check("tracker-back", nodes, dict(width=330, height=207), str))
+
+        self.assertFalse(errors(row, back, forward, up))
+        self.assertTrue(errors(row, back, dict(forward, enabled=False), up))
+        self.assertTrue(errors(row, back, dict(forward, x=30), dict(up, x=54)))
+        self.assertTrue(errors(dict(row, selected=True), back, forward, up))
+        self.assertTrue(errors(row, dict(row, name="Concert notes.txt", y=92), back, forward, up))
+
     def test_stepper_review_checks_the_limit_and_each_named_button(self):
         layouts = script("otalk-layouts")
         captions = layouts["captions"]("fieldbook", "de")

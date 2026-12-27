@@ -509,8 +509,9 @@ impl FolderWin {
     }
 
     fn close_branch(&mut self, k: usize) {
-        let child = &self.panes[k].path;
-        Self::forget_route(&mut self.pending_select, child);
+        let child = std::mem::take(&mut self.panes[k].path);
+        self.forget_hosted_branch(k, &child);
+        Self::forget_route(&mut self.pending_select, &child);
         self.panes.truncate(k);
         self.active = self.active.min(k);
         self.show.retain(|&(column, _)| column <= k);
@@ -669,6 +670,9 @@ impl FolderWin {
         if let PendingSelection::History(path) | PendingSelection::Folder(path) = &selection
             && self.known_file(k, path)
         {
+            if matches!(selection, PendingSelection::History(_)) {
+                self.forget_hosted_branch(k, path);
+            }
             Self::forget_route(&mut self.pending_select, path);
             return;
         }
@@ -680,6 +684,15 @@ impl FolderWin {
             self.active = self.panes.len();
         }
         let loading = if k == 0 { self.loading } else { self.panes[k - 1].loading };
+        // An already open column can be absent from a filtered listing.
+        if !all
+            && landed
+            && !loading
+            && self.panes.len() == k
+            && let PendingSelection::History(path) = &selection
+        {
+            self.forget_hosted_branch(k, path);
+        }
         // After the first complete listing, a refresh reconciles the
         // current selection with the new entries by identity.
         if all || (landed && (!loading || matches!(selection, PendingSelection::Restored(..)))) {

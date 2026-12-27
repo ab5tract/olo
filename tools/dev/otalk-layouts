@@ -946,6 +946,18 @@ def check_controls(app, nodes, content, text, *, opening=False):
     elif app in ("diskusage", "diskusage-inside", "diskusage-picker"):
         yield from disk_errors(nodes, content, picker=opening or app == "diskusage-picker",
                                inside=app == "diskusage-inside")
+    elif app == "tracker-back":
+        yield from require("ListItem", "Music")
+        if pressed(control(nodes, "ListItem", "Music")) or shown("ListItem", "Concert notes.txt"):
+            yield "Back should close the Music column and leave the folder unselected."
+        arrows = ("Back", "Forward", "Up")
+        yield from require("Button", *arrows)
+        buttons = [control(nodes, "Button", text(name)) for name in arrows]
+        if all(buttons):
+            for left, right in zip(buttons, buttons[1:]):
+                gap = right["x"] - left["x"] - left["width"]
+                if abs(gap - 6) > 1 or abs(left["y"] - right["y"]) > 1:
+                    yield f"Align {left['name']} and {right['name']} with six points between them."
     elif app == "tracker-forward":
         parents = ("Island", "Music") if content["width"] >= 840 else ("Music",)
         yield from require("ListItem", *parents, "Concert notes.txt")
@@ -1803,6 +1815,8 @@ class Layouts(otalk["Session"]):
             current, tree = self.wait_for("Back to Island", lambda w, n:
                 (control(n, "Button", "Forward") or {}).get("enabled")
                 and control(n, "ListItem", "Music") and not control(n, "ListItem", "Concert notes.txt"))
+            capture_cases("tracker-back", ["840x560", "330x207"] if self.small else ["840x560"])
+            current, tree = self.wait_for("the Forward button after resizing", lambda w, n: control(n, "Button", "Forward"))
             click(control(tree, "Button", "Forward"), current)
             self.wait_for("Forward to Music", lambda w, n:
                 (control(n, "ListItem", "Music") or {}).get("selected") and control(n, "ListItem", "Concert notes.txt"))

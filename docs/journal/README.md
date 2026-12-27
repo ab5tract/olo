@@ -6,6 +6,22 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Back follows the reopened folders in Tracker
+
+*10:15*
+
+Back now returns from Harbor to Island and then Home. The navigation buttons have six points between them, even when both arrows are available.
+
+![Back follows the reopened folders in Tracker](2026-12-27/101546-back-follows-the-reopened-folders-in-tracker.png)
+
+### Tracker forgot how it reached Harbor
+
+*10:15*
+
+OTalk reopened the columns for Island and Harbor, but Back was disabled. Opening Pier and pressing Back went straight to Home.
+
+![Tracker forgot how it reached Harbor](2026-12-27/101546-tracker-forgot-how-it-reached-harbor.png)
+
 ### Reopen the same file selection in OTalk Tracker
 
 *09:16*

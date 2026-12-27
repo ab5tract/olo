@@ -85,6 +85,38 @@ impl FolderWin {
         let location = folder.location_path().or_else(|| paths.first().and_then(|p| fs::parent_of(p)));
         self.restore_columns(location.as_deref(), &[]);
         self.restore_selection(paths, saved.selected_identities);
+        if !self.panes.is_empty() {
+            self.restore_column_history(self.panes.len());
+        }
+    }
+
+    fn restore_column_history(&mut self, depth: usize) {
+        let route = std::iter::once(&self.path).chain(self.panes[..depth].iter().map(|pane| &pane.path));
+        self.history = route.skip((depth + 1).saturating_sub(Self::HISTORY_LIMIT)).cloned().collect();
+        self.at = self.history.len() - 1;
+    }
+
+    // A late listing can close a restored column or reveal a file in
+    // its place. Keep the nearest open folder and unrelated visits.
+    pub(crate) fn forget_hosted_branch(&mut self, k: usize, lost: &Path) {
+        if self.view != ViewMode::Columns || !self.hosted.as_ref().is_some_and(|h| h.restored) {
+            return;
+        }
+        if !self.history.get(self.at).is_some_and(|p| fs::starts_with_dir(p, lost)) {
+            return;
+        }
+        let parent = if k == 0 { &self.path } else { &self.panes[k - 1].path };
+        let first = self.history[..self.at].iter().rposition(|p| !fs::starts_with_dir(p, lost)).map_or(0, |i| i + 1);
+        let after = self.at + self.history[self.at..].iter().take_while(|p| fs::starts_with_dir(p, lost)).count();
+        if first == 0 && after == self.history.len() {
+            self.restore_column_history(k);
+            return;
+        }
+        // Coalesce a visit to the parent on either side of the failed route.
+        let start = first - usize::from(first > 0 && self.history[first - 1] == *parent);
+        let end = after + usize::from(self.history.get(after) == Some(parent));
+        self.history.splice(start..end, [parent.clone()]);
+        self.at = start;
     }
 
     /// An unrelated redraw can arrive before the view change reaches
@@ -302,6 +334,99 @@ mod tests {
             let (_, restored, explicit, _) = reopen(waiting, true);
             assert_eq!(restored, [same]);
             assert_eq!(explicit, selected);
+        });
+    }
+
+    #[test]
+    fn restored_columns_keep_back_at_the_open_folder_when_listings_arrive() {
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("folder-history-");
+            let root = scratch.path().to_owned();
+            let a = root.join("A");
+            let b = a.join("B");
+            let c = b.join("C");
+            let note = b.join("Read me.txt");
+            std::fs::create_dir_all(&c).unwrap();
+            std::fs::write(&note, "sample").unwrap();
+            let saved = serde_json::json!({
+                "path": root, "location": b, "size": [720, 480], "view": "Columns",
+                "sort": ["Name", true], "own_sort": true, "navigator": false, "selected": []
+            })
+            .to_string();
+            let [first, second, third, file] = [&a, &b, &c, &note].map(|path| fs::entry(path).unwrap());
+            let built = root.clone();
+            let mut lint = olo_kit::lint::Lint::new();
+            lint.tree_after(
+                &olo_kit::WindowOptions::new("Files", 720., 480.),
+                move |cx| FolderWin::new(1, built.clone(), ViewMode::List, false, cx),
+                move |_, cx| {
+                    let mut replacement = second.clone();
+                    replacement.is_dir = false;
+                    replacement.ident = file.ident;
+                    replacement.kind = file.kind;
+                    let child = cx.new_view(|cx| FolderWin::restored(&saved, cx));
+                    child.update(cx, |view, cx| {
+                        assert!(view.can_go(-1));
+                        view.listed(&root, view.root_generation, Ok(vec![first.clone()]), None, None, None);
+                        view.listed(&a, view.panes[0].generation, Ok(vec![second.clone()]), None, None, None);
+                        view.listed(&b, view.panes[1].generation, Ok(vec![third.clone(), file.clone()]), None, None, None);
+                        view.choose(2, 1);
+                        view.record_location();
+                        assert_eq!(view.history, [root.clone(), a.clone(), b.clone()]);
+                        view.choose(2, 0);
+                        view.record_location();
+                        assert_eq!(view.location(), c);
+                        view.go(-1, cx);
+                        assert_eq!(view.location(), b);
+                        view.go(1, cx);
+                        assert_eq!(view.location(), c);
+                        view.go(-1, cx);
+                        view.go(-1, cx);
+                        view.listed(&a, view.panes[0].generation, Ok(vec![replacement.clone()]), None, None, None);
+                        view.go(1, cx);
+                        assert_eq!(view.location(), a);
+                        assert!(!view.can_go(1));
+                        view.go(-1, cx);
+                        assert_eq!(view.location(), root);
+                    });
+                    // Go back and forward before the first listing. The
+                    // parent can answer while the root is still loading.
+                    for entries in [vec![], vec![replacement.clone()]] {
+                        let child = cx.new_view(|cx| FolderWin::restored(&saved, cx));
+                        child.update(cx, |view, cx| {
+                            view.go(-1, cx);
+                            view.go(1, cx);
+                            assert_eq!(view.current_dir(), a);
+                            view.listed(&a, view.panes[0].generation, Ok(entries), None, None, None);
+                            assert_eq!(view.location(), a);
+                            assert_eq!(view.current_dir(), a);
+                            assert!(!view.can_go(1));
+                            view.listed(&root, view.root_generation, Ok(vec![first.clone()]), None, None, None);
+                            assert_eq!(view.current_dir(), a);
+                        });
+                    }
+                    for replaced in [false, true] {
+                        let child = cx.new_view(|cx| FolderWin::restored(&saved, cx));
+                        child.update(cx, |view, cx| {
+                            let generation = view.panes[1].generation;
+                            let entry = if replaced {
+                                replacement.clone()
+                            } else {
+                                view.listed(&b, generation, Err("Unavailable".into()), None, None, None);
+                                second.clone()
+                            };
+                            view.listed(&a, view.panes[0].generation, Ok(vec![entry]), None, None, None);
+                            view.listed(&root, view.root_generation, Ok(vec![first.clone()]), None, None, None);
+                            view.listed(&b, generation, Ok(vec![third.clone()]), None, None, None);
+                            assert_eq!(view.location(), a);
+                            assert!(!view.can_go(1));
+                            view.go(-1, cx);
+                            assert_eq!(view.location(), root);
+                            assert!(!view.can_go(-1));
+                        });
+                    }
+                },
+            );
         });
     }
 

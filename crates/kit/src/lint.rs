@@ -562,9 +562,7 @@ pub fn nodes<V: View>(window: &WindowHandle<V>) -> Vec<UiNode> {
 fn click_tab<V: View>(window: &WindowHandle<V>, name: &str, at: Point<Pixels>) -> bool {
     on(window, move |cx| cx.headless_click(at));
     let name = name.to_owned();
-    let shown = until(window, move |cx| {
-        cx.flush_now() && crate::agent::tree(cx).nodes.iter().any(|n| n.role == "Tab" && n.selected == Some(true) && n.name.as_deref() == Some(name.as_str()))
-    });
+    let shown = until(window, move |cx| cx.flush_now() && crate::agent::tree(cx).nodes.iter().any(|n| n.role == "Tab" && n.selected == Some(true) && n.name.as_deref() == Some(name.as_str())));
     settle(window);
     shown
 }
@@ -732,7 +730,12 @@ impl Lint {
         let window = crate::open_window(options.clone(), build);
         on(&window, |cx| cx.set_headless_scale(1.0));
         settle(&window);
-        window.update(change);
+        // A panic on the window looper can leave the test with an
+        // empty tree. Require the change to finish on that looper.
+        if on(&window, move |cx| cx.update_main_view(change)).flatten().is_none() {
+            window.close();
+            panic!("the window did not finish the test change");
+        }
         settle(&window);
         let after = nodes(&window);
         window.close();
@@ -850,6 +853,22 @@ pub fn assert_clean(what: &str, found: &[Found]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "the window did not finish the test change")]
+    fn tree_after_fails_the_test_when_the_window_change_panics() {
+        struct Empty;
+        impl View for Empty {
+            type Message = ();
+
+            fn body(&mut self, _: &mut Cx<Self>) -> olo_interface::Element {
+                olo_interface::div()
+            }
+        }
+
+        let mut lint = Lint::new();
+        lint.tree_after(&WindowOptions::new("Files", 320., 240.), |_| Empty, |_, _| panic!("the Back button is disabled"));
+    }
 
     /// Whether the test `test` set this program up: it started it marked
     /// in `flag`, or [`own_program_with`] there started it in turn. Any

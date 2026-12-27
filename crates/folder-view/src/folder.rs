@@ -910,6 +910,8 @@ impl FolderWin {
         }
     }
 
+    const HISTORY_LIMIT: usize = 100;
+
     pub fn can_go(&self, by: isize) -> bool {
         self.at.checked_add_signed(by).is_some_and(|i| i < self.history.len())
     }
@@ -925,7 +927,6 @@ impl FolderWin {
     /// and go between columns/files the back/forward navigation doesn't
     /// seem to work": only the folder it was opened from was kept.)
     pub fn record_location(&mut self) {
-        const KEPT: usize = 100;
         let here = self.location();
         if self.history.get(self.at) == Some(&here) {
             return;
@@ -934,7 +935,7 @@ impl FolderWin {
         self.path_resolver.cancel_active();
         self.history.truncate(self.at + 1);
         self.history.push(here);
-        if self.history.len() > KEPT {
+        if self.history.len() > Self::HISTORY_LIMIT {
             self.history.remove(0);
         }
         self.at = self.history.len() - 1;
@@ -1001,7 +1002,9 @@ impl FolderWin {
                 }
             }
         }
-        self.active = way.len() - 1;
+        // Keep commands in the last open column. As each listing
+        // opens the next column, select_pending moves the focus there.
+        self.active = self.panes.len();
         // If the parent has finished listing and no longer contains the
         // next folder, forget the rest of this path. A new folder with
         // the old name must not change the selection.
@@ -2808,7 +2811,7 @@ impl FolderWin {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(px(m::TIGHT))
                     .flex_shrink_0()
                     .child(nav_button(NavBtn::Back, "Back", "Back", can_back, "back", cx))
                     .child(nav_button(NavBtn::Forward, "Forward", "Forward", can_fwd, "forward", cx))
