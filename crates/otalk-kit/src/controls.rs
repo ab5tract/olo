@@ -8,6 +8,7 @@ pub(crate) mod keypad;
 mod layout;
 pub(crate) mod platform;
 mod readings;
+mod stepper;
 use layout::Flow;
 
 use std::{
@@ -79,6 +80,7 @@ pub(crate) struct Controls {
 
 struct Scroller {
     handle: ScrollHandle,
+    cursor: readings::Cursor,
     selection: table::Selection,
     bring: Option<usize>,
     across: Option<usize>,
@@ -115,8 +117,15 @@ impl Controls {
         let present: HashSet<_> = scrolling().map(|n| n.key.as_str()).collect();
         self.scroll.retain(|key, _| present.contains(key.as_str()));
         for node in scrolling() {
-            let scroll =
-                self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller { handle: ScrollHandle::new(), selection: Default::default(), bring: None, across: None, query: None, visible: None });
+            let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller {
+                handle: ScrollHandle::new(),
+                cursor: Default::default(),
+                selection: Default::default(),
+                bring: None,
+                across: None,
+                query: None,
+                visible: None,
+            });
             if !node.callbacks.contains_key("pick") || node.usize("rows") == 0 || node.usize("columns") == 0 {
                 scroll.selection.release();
             }
@@ -125,10 +134,20 @@ impl Controls {
             let across = index("bring_column");
             let query = index("query_revision");
             if matches!(node.kind.as_str(), "ItemList" | "Breakdown") {
-                let selected = if node.kind == "Breakdown" { index("selected") } else { layout::selected_item(node) };
+                let selected = if node.kind == "ItemList" {
+                    layout::selected_item(node)
+                } else if node.props.contains_key("sum") {
+                    index("bring_row")
+                } else {
+                    index("selected")
+                };
+                let mut reveal = selected.filter(|_| selected != scroll.bring);
+                if node.kind == "Breakdown" {
+                    reveal = scroll.cursor.sync(node, reveal, cx);
+                }
                 if let Some(&(x, y)) = saved.and_then(|state| state.scroll.get(&node.key)) {
                     scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
-                } else if let Some(row) = selected.filter(|_| selected != scroll.bring) {
+                } else if let Some(row) = reveal {
                     scroll.handle.scroll_to_item(cx, row);
                 }
                 scroll.bring = selected;
@@ -209,7 +228,8 @@ impl Controls {
             Control::Problem => olo_kit::widgets::inline_error(n.string("content").to_owned()),
             Control::Preview => readings::preview(n, self.previews.get(&key).cloned()),
             Control::Trend => readings::trend(n, flow.short()),
-            Control::Breakdown => readings::breakdown(n, &self.scroll[&key].handle, cx),
+            Control::Breakdown => readings::breakdown(n, &self.scroll[&key], flow.width, flow.shallow(), cx).relative().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()),
+            Control::Stepper => stepper::draw(n, &self.inputs, cx),
             Control::Keypad
             | Control::Workspace
             | Control::Confirmation
@@ -335,17 +355,15 @@ impl Controls {
             }
             Control::Check | Control::Switch => {
                 let target = key.clone();
-                CheckBox::new(n.string("label").to_owned(), n.flag("on"))
-                    .id(key.clone())
-                    .height(flow.line_height.unwrap_or(m::CONTROL_HEIGHT))
-                    .enabled(changes)
-                    .on_toggle(cx.listener(move |w: &mut Window, checked: &bool, cx| {
+                let mark = CheckBox::new(n.string("label").to_owned(), n.flag("on")).id(key.clone()).height(flow.line_height.unwrap_or(m::CONTROL_HEIGHT)).enabled(changes).on_toggle(cx.listener(
+                    move |w: &mut Window, checked: &bool, cx| {
                         cx.stop_propagation();
                         w.invoke(&target, "change", vec![(*checked).into()], cx);
-                    }))
-                    .into_element()
+                    },
+                ));
+                if flow.flexible { mark.wrap().into_element() } else { mark.into_element() }
             }
-            Control::Choices => components::choices(n, flow.width, cx),
+            Control::Choices => components::choices(n, flow, cx),
             Control::CommandMenu => components::menu(n, flow.width, cx),
             Control::Slider => {
                 let target = key.clone();
@@ -378,12 +396,23 @@ impl Controls {
         // A callback can replace a slider with an icon under the same
         // source key before mouse-up. Retire the slider's held state.
         element = dimensions(element, n).id(olo_kit::ElementId::named_usize(key.clone(), control as usize));
+        if n.flag("hidden") {
+            element = element.agent_hidden();
+        }
         if platform::component(n) || matches!(kind, "Readout" | "Playfield") {
             return element;
         }
         element = describe(element, n);
-        if kind != "Button" && !n.string("tip").is_empty() {
-            element = tip::on(element, key.clone(), n.string("tip").to_owned());
+        if kind == "ListItem" && n.flag("inactive_row") {
+            if selected {
+                element = element.bg(style::c(theme::palette().list_selected_background));
+            }
+            return element;
+        }
+        let hint = n.string("tip");
+        // The kit already offers the full text when a label is clipped.
+        if kind != "Button" && !hint.is_empty() && !(kind == "Text" && hint == n.string("content")) {
+            element = if kind == "ListItem" { tip::on_row(element, key.clone(), hint.to_owned()) } else { tip::on(element, key.clone(), hint.to_owned()) };
         }
         if !matches!(kind, "Button" | "CommandMenu") && (presses || twice) {
             let target = key.clone();
@@ -408,9 +437,13 @@ impl Controls {
                     }
                 }))
                 .on_key_down(cx.listener(move |w: &mut Window, e: &KeyDownEvent, cx| {
-                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    let k = &e.keystroke;
+                    if !k.composing && !k.modifiers.modified() && matches!(k.key.as_str(), "enter" | "space") {
                         cx.stop_propagation();
-                        let action = if twice && (e.keystroke.key == "enter" || !presses) { "double_press" } else { "press" };
+                        if e.is_held {
+                            return;
+                        }
+                        let action = if twice && (k.key == "enter" || !presses) { "double_press" } else { "press" };
                         w.invoke(&key, action, vec![], cx);
                     }
                 }));
@@ -451,6 +484,9 @@ pub(crate) fn title(n: &Node) -> String {
     if !n.label().is_empty() {
         return n.label().to_owned();
     }
+    if n.kind == "Breakdown" {
+        return n.kind.clone();
+    }
     if let Some(child) = n.children.iter().find(|child| !child.flag("secret") && !child.flag("hidden") && !child.label().is_empty()) {
         return child.label().to_owned();
     }
@@ -472,6 +508,7 @@ fn describe(mut e: Element, n: &Node) -> Element {
             return e;
         }
         "Rows" => "List",
+        "ListItem" if n.flag("inactive_row") => "ListItem",
         "Table" | "DataTable" => "Table",
         _ if scrolls(n) => "List",
         _ if interactive => "Button",
@@ -502,6 +539,11 @@ fn describe(mut e: Element, n: &Node) -> Element {
     e
 }
 
+// Rows.height measures one row. The enclosing list still fills its pane.
+fn control_height(n: &Node) -> Option<f32> {
+    if n.kind == "Rows" { None } else { n.number("height") }
+}
+
 fn dimensions(mut e: Element, n: &Node) -> Element {
     if let Some(grow) = n.number("grow").filter(|g| *g > 0.0) {
         e = e.flex_1().min_h_0().min_w_0();
@@ -513,9 +555,7 @@ fn dimensions(mut e: Element, n: &Node) -> Element {
     if let Some(w) = n.number("width") {
         e = e.w(px(w));
     }
-    if let Some(h) = n.number("height")
-        && n.kind != "Rows"
-    {
+    if let Some(h) = control_height(n) {
         e = e.h(px(h));
     }
     if let Some(w) = n.number("min_width") {
@@ -642,14 +682,19 @@ fn label_size(n: &Node, flow: Flow<'_>) -> f32 {
 fn text(n: &Node, row: bool, selected: bool, flow: Flow<'_>) -> Element {
     let content = n.string("content");
     let cut = !row || flow.flexible || flow.right || n.number("grow").is_some() || n.number("width").is_some();
+    let size = label_size(n, flow);
     let mut label = StringView::new(content.to_owned())
-        .size(label_size(n, flow))
+        .size(size)
         .bold(layout::bold(n) || flow.heading || flow.featured)
         .mono(n.flag("mono") || layout::numeric(n))
         .right(n.string("align") == "end" || (flow.right && n.string("align").is_empty()))
         .centred(n.string("align") == "center" || ((flow.center || flow.solo) && n.string("align").is_empty()))
         .cut(cut);
-    if flow.featured {
+    if let Some(font) = flow.item_font {
+        // Use one baseline for the first line, including a larger count.
+        // A larger caption keeps its own baseline on the next line.
+        label = label.beside(font.max(size));
+    } else if flow.featured || flow.beside_plain {
         label = label.beside(style::PLAIN_SIZE);
     }
     if let Some(h) = flow.line_height {

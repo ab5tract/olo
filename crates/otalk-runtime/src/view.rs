@@ -1,8 +1,11 @@
 //! Native controls and the callbacks captured during a successful render.
 
+mod breakdown;
 mod composites;
 pub(crate) mod data_table;
 mod playfield;
+pub(crate) mod rows;
+mod stepper;
 mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -46,6 +49,25 @@ pub struct Node {
     pub rules: Vec<String>,
 }
 impl Node {
+    /// A secret field always uses the single-line password control.
+    pub fn multiline(&self) -> bool {
+        self.props.get("secret") != Some(&J::Bool(true)) && (self.kind == "Editor" || self.kind == "Field" && self.props.get("many_lines") == Some(&J::Bool(true)))
+    }
+
+    /// A Readout has one single-line field. The second value says whether
+    /// the display is showing a result that typing a number replaces.
+    pub fn readout_entry(&self) -> Option<(&Node, bool)> {
+        let [field] = self.children.as_slice() else { return None };
+        if self.kind != "Readout" || field.kind != "Field" || ["many_lines", "secret"].iter().any(|&key| field.props.get(key) == Some(&J::Bool(true))) {
+            return None;
+        }
+        Some((field, self.props.get("selected") == Some(&J::Bool(true))))
+    }
+
+    pub fn starts_readout_number(c: char) -> bool {
+        c.is_ascii_digit() || matches!(c, '.' | '(')
+    }
+
     pub fn label(&self) -> &str {
         // A named reading or meter already announces its own caption.
         if matches!(self.kind.as_str(), "Property" | "Metric" | "Progress") && !self.props.contains_key("name") {
@@ -56,7 +78,7 @@ impl Node {
             && self.callbacks.is_empty()
             && !self.props.contains_key("name")
             && self.children.iter().any(|child| {
-                matches!(child.kind.as_str(), "Field" | "Editor")
+                matches!(child.kind.as_str(), "Field" | "Editor" | "Stepper")
                     && child.props.get("name") == self.props.get("label")
                     && child.props.get("hidden") != Some(&J::Bool(true))
                     && child.props.get("away") != Some(&J::Bool(true))
@@ -80,7 +102,20 @@ pub type Ranges = HashMap<String, (Range<usize>, Range<usize>)>;
 pub struct Callback {
     pub function: Value,
     pub origin: Vec<Span>,
-    pub table: Option<String>,
+    pub target: Target,
+}
+
+#[derive(Clone)]
+pub(crate) enum Target {
+    Direct,
+    Table(String),
+    Count { from: i64, to: i64, live: bool },
+    Step(i64),
+}
+
+fn callback_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -195,13 +230,7 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
             let cells = builder(vm)?.sprites.sprite(&mut node)?;
             vm.spend(1 + cells)?;
         }
-        "Breakdown" => {
-            let count = node.props.get("labels").and_then(J::as_array).map_or(0, Vec::len);
-            let amounts = node.props.get("amounts").and_then(J::as_array).map(Vec::as_slice).unwrap_or_default();
-            if count != amounts.len() || count > 512 || amounts.iter().any(|a| a.as_u64().is_none()) {
-                return stop("Give Breakdown one nonnegative byte count per label and at most 512 items.");
-            }
-        }
+        "Breakdown" => breakdown::prepare(vm, &mut node, &handlers)?,
         "Trend" if node.props.get("samples").and_then(J::as_array).is_some_and(|values| values.len() > 4096) => {
             return stop("Keep at most 4096 samples in a Trend.");
         }
@@ -224,7 +253,16 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
                 check_identity("DaySpan", span.get("identity"))?;
             }
         }
-        "ListItem" => check_identity("ListItem", node.props.get("identity"))?,
+        "ListItem" => {
+            check_identity("ListItem", node.props.get("identity"))?;
+            // A confirmation can disable an entire pane. Remember the
+            // row's role and selection without publishing a callback.
+            if handlers.iter().any(|(name, _)| matches!(name.as_str(), "press" | "double_press")) && (node.props.get("disabled") == Some(&J::Bool(true)) || builder(vm)?.inactive()) {
+                vm.charge(2 * 64)?;
+                node.props.insert("inactive_row".into(), true.into());
+                node.props.insert("disabled".into(), true.into());
+            }
+        }
         "Bar" => {
             if let Some(steps) = node.props.get("steps").and_then(J::as_i64) {
                 if !(2..=64).contains(&steps) {
@@ -257,7 +295,7 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
     if node.kind == "Labeled" && node.props.get("label").and_then(J::as_str).is_none_or(|label| label.trim().is_empty()) {
         return stop("Give `Labeled` a visible label.");
     }
-    if matches!(node.kind.as_str(), "Field" | "Editor")
+    if matches!(node.kind.as_str(), "Field" | "Editor" | "Stepper")
         && node.props.get("name").and_then(J::as_str).is_none_or(str::is_empty)
         && let Some(parent) = builder(vm)?.stack.last().filter(|n| n.kind == "Labeled")
         && let Some(label) = parent.props.get("label").and_then(J::as_str)
@@ -269,6 +307,32 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
         // Preserve an explicit field name even when it matches the label.
         node.props.insert("inherited_name".into(), true.into());
     }
+    // Native controls can supply labels of their own. A decorative
+    // container also hides those descendants from the agent tree.
+    if builder(vm)?.stack.last().is_some_and(|n| n.props.get("hidden") == Some(&J::Bool(true))) {
+        vm.charge(64)?;
+        node.props.insert("hidden".into(), true.into());
+    }
+    let count = if node.kind == "Stepper" {
+        if let Some((name, _)) = handlers.iter_mut().find(|(name, _)| name == "edit") {
+            vm.charge(64)?;
+            *name = "change".into();
+            node.props.insert("live".into(), true.into());
+        }
+        if builder(vm)?.stack.iter().any(|n| n.props.get("away") == Some(&J::Bool(true))) {
+            vm.charge(64)?;
+            node.props.insert("away".into(), true.into());
+        }
+        if !handlers.iter().any(|(name, _)| name == "change") {
+            handlers.retain(|(name, _)| name != "enter");
+        }
+        if node.label().trim().is_empty() && node.props.get("hidden") != Some(&J::Bool(true)) {
+            return stop("Give Stepper a name or put it inside Labeled.");
+        }
+        Some(stepper::Range::read(vm, &mut node)?)
+    } else {
+        None
+    };
     node.key = node.props.get("id").or_else(|| node.props.get("key")).and_then(J::as_str).unwrap_or_default().to_owned();
     let limit = vm.limits.nodes;
     let origin = m.stack_spans(&vm.program);
@@ -276,13 +340,22 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
     b.push(node, limit)?;
     if !b.inactive() {
         for (name, function) in handlers {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let id = callback_id();
             let parent = b.stack.last_mut().expect("open control");
-            let table = (table.is_some() && name == "pick").then(|| parent.key.clone());
-            b.calls.insert(id, Callback { function, origin: origin.clone(), table });
+            let target = match (name.as_str(), count) {
+                ("pick", _) if table.is_some() => Target::Table(parent.key.clone()),
+                ("change", Some(range)) => Target::Count { from: range.from, to: range.to, live: parent.props.get("live") == Some(&J::Bool(true)) },
+                _ => Target::Direct,
+            };
+            b.calls.insert(id, Callback { function, origin: origin.clone(), target });
             parent.callbacks.insert(name, id);
         }
+    }
+    if let Some(range) = count {
+        range.buttons(vm)?;
+    }
+    if element.name.as_ref() == "Breakdown" {
+        breakdown::populate(vm)?;
     }
     if let Some(input) = table {
         input.populate(vm)?;
@@ -305,14 +378,19 @@ fn open_column(vm: &mut Vm, key: String, column: usize) -> Res<()> {
 
 fn populate(vm: &mut Vm, m: &mut Machine, views: HashMap<String, Value>) -> Res<()> {
     let parent = builder(vm)?.stack.last().expect("open control");
+    let list = parent.kind == "Rows";
     let int = |name: &str| parent.props.get(name).and_then(J::as_u64).unwrap_or_default() as usize;
     let key = parent.key.clone();
-    let rows = if parent.kind == "Rows" { int("count") } else { int("rows") };
+    let rows = if list { int("count") } else { int("rows") };
     let cols = int("columns");
     let pos = int("bring").max(int("bring_row")).min(rows.saturating_sub(1));
     let height = parent.props.get("height").and_then(J::as_f64).unwrap_or(22.0).max(1.0);
     let visible = (vm.size.1 / height).ceil() as usize + 2;
-    let (yr, xr) = vm.visible.get(&key).cloned().unwrap_or((pos..pos.saturating_add(visible), 0..(vm.size.0 / 60.0).ceil() as usize + 2));
+    let start = if list { (pos + 1).saturating_sub(visible) } else { pos };
+    let (mut yr, xr) = vm.visible.get(&key).cloned().unwrap_or((start..start.saturating_add(visible), 0..(vm.size.0 / 60.0).ceil() as usize + 2));
+    if list {
+        rows::prepare(vm, &key, &mut yr)?;
+    }
     let columns = xr.start..xr.end.min(cols);
     let limit = vm.limits.nodes;
     if let Some(heading) = views.get("heading") {

@@ -126,6 +126,7 @@ struct CheckHost {
     staged: Vec<Proposal>,
     recording: Recorder,
     answers: BTreeMap<String, Value>,
+    settings: BTreeMap<String, Value>,
     bytes: usize,
 }
 
@@ -153,6 +154,10 @@ impl CheckHost {
 }
 
 impl Host for CheckHost {
+    fn take_initial_settings(&mut self) -> BTreeMap<String, Value> {
+        std::mem::take(&mut self.settings)
+    }
+
     fn isolated(&self) -> bool {
         true
     }
@@ -238,7 +243,7 @@ pub(crate) fn build(program: Arc<Program>, fixture: &Fixture, others: &[Arc<Prog
         bail!("The preview stopped while loading its fixture.");
     }
     let recording = Recorder::default();
-    let host = CheckHost { door, recording: recording.clone(), staged: vec![], action: 0, now: fixture.clock, answers: fixture.answers.clone(), bytes: 0 };
+    let host = CheckHost { door, recording: recording.clone(), staged: vec![], action: 0, now: fixture.clock, answers: fixture.answers.clone(), settings: fixture.settings.clone(), bytes: 0 };
     let mut app = if let Some(previous) = previous.filter(|app| Arc::ptr_eq(app.program(), &program) && app.can_reset_check()) {
         previous.reset_check(Box::new(host), fixture.clock, fixture.seed, &fixture.timezone, cancel)?
     } else {
@@ -248,9 +253,6 @@ pub(crate) fn build(program: Arc<Program>, fixture: &Fixture, others: &[Arc<Prog
     app.set_files(Box::new(FilePanel { files: fixture.files.clone(), recording: recording.clone(), writes: 0 }));
     if let Some(end) = deadline {
         app.set_deadline(end);
-    }
-    for (key, value) in &fixture.settings {
-        app.setting(key, value.clone())?;
     }
     Ok((app, recording))
 }

@@ -129,8 +129,12 @@ app Cargo {
 ```
 
 Click a heading to sort. Click again to reverse the order. Ties keep
-source order. An all-numeric column sorts by number. Use `unsortable`
-for indexes with no useful order. The query matches text in any column.
+source order. An all-numeric column sorts by number and distinguishes
+`9007199254740992` from `9007199254740993`. A column sorts as text if a
+value is nonfinite or its written exponent falls outside the signed
+32-bit range. Blank cells in a numeric column stay at the bottom in
+both directions. Use `unsortable` for indexes with no useful order.
+The query matches text in any column.
 A `select` callback receives the original record index. If the source can
 be reordered or replaced, supply a list of unique `keys` so selection
 follows the record. `screen.text("cargo")` reports the matching count.
@@ -147,6 +151,10 @@ to emphasize Time. Column numbers start at zero.
 
 Give the table a stable `id` to keep its sort and selection during a
 live change. An explicit `selected` value in the new view takes priority.
+Use `selected: -1` for no selection. If a filter hides the selected
+record, clearing the filter brings it back unless you chose another row.
+Page Up and Page Down keep one complete row in view where space permits.
+From an empty selection, Down chooses the first row and Up the last.
 The window keeps positions for up to 64 visible tables with IDs of at
 most 256 UTF-8 bytes each.
 
@@ -168,6 +176,8 @@ rows with the same height.
 | Commands that go together | Put the buttons in a `CommandMenu` in the toolbar. Give a long action an optional `short` caption. |
 | A tab for each document | Give the buttons in `TabBar` stable IDs and a `selected` state. They fold into a selector when titles no longer fit. |
 | A label, a value and a correction | Put the input, a related button and its `Help` or `Problem` inside one `Labeled` group. Use `Property` for a read-only value in the same form. |
+| A count the user can type or adjust one step at a time | Give `Stepper` the current value, limits and a `change` handler. |
+| Quantities grouped by a shared property | Give `Breakdown` the labels, amounts, groups and unit. It calculates the subtotals. |
 | A consequence to review | Show `Confirmation` while the decision is pending. Supply both handlers. Cancel is the default. |
 | Work that can take time | Run a task. Bind `Progress` to the number done and the total, with a callback to cancel the task. |
 | A few figures at a glance | Put `Metric` readings in a `Dashboard`. The available width determines the number of columns. |
@@ -207,6 +217,13 @@ Use `EmptyState(subject: .mail)` with a title and a next step for an
 empty inbox. For large data sets use `Rows` or `Table` so the
 host requests only visible rows or cells. Keep a heading or actions
 outside the scrolling list.
+
+For a row like a Fieldbook sighting, give the `ListItem` a `press`
+handler and a `selected` state. Put the name and its optional caption
+in a `Column(grow: 1)`, then put the count in a `Text` with
+`digits: true` beside that column. The count lines up with the name.
+Omit the caption when there’s no note. Disable the pane while an action
+needs confirmation so the selection stays visible and cannot change.
 
 ## Icons and project colors
 
@@ -294,9 +311,59 @@ For a sound level use `Bar(share: peak, audio: true)` without `steps`.
 Both take a share from 0 to 1.
 
 Each `Trend` in a `Dashboard` shows the latest percentage over its history.
-Send samples in time order. A negative number leaves a gap. A
-`Breakdown` pairs each label with an amount in bytes. Supply the folder's
-`total` when only some of its entries appear. The bars share a scale.
+Send samples in time order. A negative number leaves a gap.
+
+For a bounded whole number, use one `Stepper`. In a `Labeled` group
+the entry inherits the label. In a list, give it the record's stable
+ID and a name that distinguishes it from the others. The field keeps
+room for the widest limit. The buttons and arrow keys stop at the
+limits. With `change`, pressing Enter or leaving the field commits
+the number. An invalid entry returns to the last accepted value.
+
+Use `edit` instead of `change` when other controls need to react as
+the user types. It receives an `Int?`. An empty or invalid entry sends
+`none` and stays in the field for correction. Keep the last valid number
+in the model and disable Save until the user corrects the entry.
+Fieldbook shows this in its Count field. Omit both handlers for a
+read-only count.
+
+```otalk
+app Supplies {
+    state packs = 3
+    state chosen = "pins"
+    view {
+        Panel {
+            Form {
+                Labeled("Packs") {
+                    Stepper(packs, from: 1, to: 99, step: 2, id: "packs",
+                        change: n => packs = n)
+                }
+            }
+            Breakdown(["Pins", "Tape", "Chalk"], [packs * 8, 3, 5],
+                groups: ["Hardware", "Supplies", "Supplies"], unit: "",
+                keys: ["pins", "tape", "chalk"], name: "Stock",
+                selected_key: chosen, select_key: k => chosen = k)
+        }
+    }
+}
+```
+
+`Breakdown` lays out up to 512 amounts and computes group subtotals.
+All bars share a scale. Omit `unit` for bytes, use `unit: ""` for
+counts or pass a label like `"kg"`. Supply `total` to show a subset of
+a larger whole. Give each item a distinct key to keep selection and
+keyboard focus through a reorder. Alternatively, use `selected` and
+`select` for source row numbers. In a grouped list, arrows move the
+cursor past headings. Click a row or press Enter or Space to choose it.
+The compact byte list selects as soon as you press an arrow.
+
+In a check or preview, Tab moves between controls and Shift+Tab goes
+back. A populated search field has a separate Clear button. For
+`Choices`, use `click("Bike")` to pick the option by label. When
+testing the keyboard, specify `.segments` for arrow selection or
+`.menu` for Space, arrows and Enter. With `.auto`, checks use
+segments for up to four options. A real window can fold those segments
+into a menu when the labels need more room.
 
 Put a single editable `Field` inside a `Readout` for a calculation.
 Supply the previous expression and any error as `previous` and

@@ -21,8 +21,8 @@ fn field_name(n: &Node, fallback: &'static str) -> SharedString {
     if n.label().is_empty() { fallback.into() } else { n.label().to_owned().into() }
 }
 
-pub(super) fn choices(n: &Node, room: f32, cx: &mut Cx<Window>) -> Element {
-    let room = available(n, room);
+pub(super) fn choices(n: &Node, flow: super::layout::Flow<'_>, cx: &mut Cx<Window>) -> Element {
+    let room = available(n, flow.width);
     let labels: Vec<SharedString> = options(n).map(|s| s.to_owned().into()).collect();
     let chosen = n.usize("chosen");
     let enabled = !labels.is_empty() && n.callbacks.contains_key("change");
@@ -52,7 +52,9 @@ pub(super) fn choices(n: &Node, room: f32, cx: &mut Cx<Window>) -> Element {
         }
     }
     let field = MenuField::new(n.key.clone(), labels, chosen).name(field_name(n, "Choices")).enabled(enabled).on_change(change);
-    let width = field.natural_width().min(room);
+    // A wrapping toolbar reserves room for segments on the current line.
+    // Its menu can move to the next line with the longest option intact.
+    let width = field.natural_width().min(available(n, flow.limit.unwrap_or(flow.width)));
     field.width(width).into_element()
 }
 

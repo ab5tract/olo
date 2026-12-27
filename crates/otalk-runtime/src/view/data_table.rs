@@ -1,9 +1,11 @@
 //! The worker owns the record order. Only the visible part of the table
 //! crosses the window boundary, using the same rows and columns as Table.
 
-use std::cmp::Ordering;
+use std::borrow::Cow;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use otalk_lang::types::Type;
@@ -24,6 +26,7 @@ pub(super) struct Input {
 
 #[derive(Default)]
 pub(crate) struct Tables {
+    pub(super) rows: super::rows::RowViewports,
     entries: HashMap<String, Table>,
     saved: BTreeMap<String, Position>,
     last_order: u64,
@@ -92,19 +95,40 @@ impl Tables {
         tables
     }
 
-    pub(crate) fn publish(&mut self, previous: &Self, visible: &mut super::Ranges) {
+    // A range can arrive from an earlier frame, a saved window or a
+    // different control with the same key. Keep the page length but
+    // move a range past the end back to the last page.
+    fn fit_ranges(&self, key: &str, table: &Table, (rows, columns): &mut (Range<usize>, Range<usize>)) {
+        let old = self.entries.get(key);
+        let fit = |range: &mut Range<usize>, count: usize| {
+            let length = range.len();
+            if length > 0 && range.start >= count {
+                let start = count.saturating_sub(length);
+                *range = start..start + length;
+            }
+        };
+        if old.is_some_and(|old| old.query_revision != table.query_revision || old.bring != table.bring) {
+            *rows = table.page(rows.clone());
+        }
+        fit(rows, table.index.order.len());
+        fit(columns, table.index.numeric.len());
+    }
+
+    pub(crate) fn publish(&mut self, previous: &Self, visible: &mut super::Ranges, view: &super::View) {
         // A table can disappear for a frame and return with the same ID.
         // Keep the counter in its window even while no tables are shown.
         self.last_order = previous.last_order;
+        self.rows.publish(&previous.rows, visible, view);
         // A second render can arrive before the native scrollbar reports
-        // its new bounds. Keep using the top slice until that report.
+        // its new bounds. Keep using the adjusted slice until that report.
         for (key, table) in &self.entries {
             self.last_order = self.last_order.max(table.order_revision);
-            if previous.entries.get(key).is_some_and(|old| old.query_revision != table.query_revision)
-                && let Some((rows, _)) = visible.get_mut(key)
-            {
-                *rows = 0..rows.len();
+            if let Some(ranges) = visible.get_mut(key) {
+                previous.fit_ranges(key, table, ranges);
             }
+        }
+        if self.entries.len() != previous.entries.len() || self.last_order != previous.last_order {
+            super::rows::forget_removed(previous.entries.keys().filter(|key| !self.entries.contains_key(*key)), visible, view);
         }
     }
 }
@@ -146,6 +170,12 @@ struct Table {
     sort: Option<Sort>,
     requested: Option<i64>,
     selected: Option<usize>,
+    // A search can hide the chosen record. The first matching row
+    // takes its place on screen until the record appears again.
+    preferred: Option<usize>,
+    // A pick changes selected before the next frame. Keep the scroll
+    // target that the kit last saw so a manual scroll stays put.
+    bring: Option<usize>,
     top: bool,
     sources: Src,
 }
@@ -155,7 +185,55 @@ fn width(text: &str) -> usize {
 }
 
 fn number(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+    let value = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    // A very small exponent can parse as zero regardless of its size.
+    // Require a signed 32-bit exponent so shifting the point fits in i64.
+    if let Some((_, exponent)) = text.split_once(['e', 'E']) {
+        exponent.parse::<i32>().ok()?;
+    }
+    Some(value)
+}
+
+// The column has already passed the finite-number check. Compare its
+// significant digits directly when two values could round to the same f64.
+#[derive(PartialEq, PartialOrd)]
+enum Decimal<'a> {
+    BlankFirst,
+    Negative(Reverse<(i64, Cow<'a, str>)>),
+    Zero,
+    Positive((i64, Cow<'a, str>)),
+    BlankLast,
+}
+
+fn decimal_key<'a>(vm: &mut Vm, text: &'a str, descending: bool) -> Res<(Decimal<'a>, usize)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok((if descending { Decimal::BlankFirst } else { Decimal::BlankLast }, 0));
+    }
+    let signless = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (mantissa, exponent) = signless.split_once(['e', 'E']).unwrap_or((signless, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let whole = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    // Compare the position of the decimal point first. For 12.30,
+    // 1.23e1 and 123e-1, it falls after the second digit of 123.
+    let (places, digits) = if whole.is_empty() {
+        let digits = fraction.trim_start_matches('0');
+        if digits.is_empty() {
+            return Ok((Decimal::Zero, 0));
+        }
+        (digits.len() as i64 - fraction.len() as i64, Cow::Borrowed(digits))
+    } else if fraction.is_empty() {
+        (whole.len() as i64, Cow::Borrowed(whole.trim_end_matches('0')))
+    } else {
+        vm.charge(whole.len() + fraction.len())?;
+        (whole.len() as i64, Cow::Owned(format!("{whole}{fraction}")))
+    };
+    let power = i64::from(exponent.parse::<i32>().expect("validated decimal exponent")) + places;
+    let bytes = digits.len();
+    let key = (power, digits);
+    let value = if text.starts_with('-') { Decimal::Negative(Reverse(key)) } else { Decimal::Positive(key) };
+    Ok((value, bytes))
 }
 
 fn lowercase(vm: &mut Vm, text: &str) -> Res<String> {
@@ -168,6 +246,7 @@ impl Index {
         vm.charge(records.len() * size_of::<usize>())?;
         let mut order = Vec::with_capacity(records.len());
         let mut numeric = vec![!records.is_empty(); columns];
+        let mut precise = false;
         let mut widest = vec![0; columns];
         let query = lowercase(vm, query.trim())?;
         let mut sources = 0;
@@ -190,7 +269,14 @@ impl Index {
                 vm.spend(1 + text.len() / 8)?;
                 text.hash(&mut content);
                 widest[column] = widest[column].max(width(text));
-                numeric[column] &= text.trim().is_empty() || number(text).is_some();
+                if numeric[column] {
+                    let value = text.trim();
+                    numeric[column] = value.is_empty() || number(value).is_some();
+                    if !precise && sort.is_some_and(|s| s.column == column) {
+                        // Even a short number with an exponent can underflow.
+                        precise = value.len() > f64::DIGITS as usize || value.contains(['e', 'E']);
+                    }
+                }
                 if !found {
                     found = lowercase(vm, text)?.contains(&query);
                 }
@@ -205,20 +291,27 @@ impl Index {
             let text = |i: usize| records[i].as_list()[column].as_str();
             // Decide once per column. Comparing some pairs numerically and
             // others as text would give an inconsistent order.
-            if numeric[column] {
+            if numeric[column] && precise {
+                sort_rows(vm, &mut order, sort, |vm, i| decimal_key(vm, text(i), sort.descending))?;
+            } else if numeric[column] {
                 // A missing size is different from zero. Keep blank cells
                 // at the end in either direction, in their source order.
                 let blank = if sort.descending { f64::NEG_INFINITY } else { f64::INFINITY };
-                sort_rows(vm, &mut order, sort, |_, i| Ok(number(text(i)).unwrap_or(blank)))?;
+                sort_rows(vm, &mut order, sort, |_, i| Ok((number(text(i).trim()).unwrap_or(blank), 0)))?;
             } else {
-                sort_rows(vm, &mut order, sort, |vm, i| lowercase(vm, text(i)))?;
+                sort_rows(vm, &mut order, sort, |vm, i| {
+                    let value = lowercase(vm, text(i))?;
+                    let bytes = value.len();
+                    Ok((value, bytes))
+                })?;
             }
         }
         Ok(Self { records: Arc::downgrade(records), content: content.finish(), order, numeric, widest, sort, sources })
     }
 }
 
-fn sort_rows<K: PartialOrd>(vm: &mut Vm, order: &mut [usize], sort: Sort, mut key: impl FnMut(&mut Vm, usize) -> Res<K>) -> Res<()> {
+// Count the bytes a comparison may read even when a key borrows its digits.
+fn sort_rows<K: PartialOrd>(vm: &mut Vm, order: &mut [usize], sort: Sort, mut key: impl FnMut(&mut Vm, usize) -> Res<(K, usize)>) -> Res<()> {
     if order.len() < 2 {
         return Ok(());
     }
@@ -227,9 +320,8 @@ fn sort_rows<K: PartialOrd>(vm: &mut Vm, order: &mut [usize], sort: Sort, mut ke
     vm.charge(order.len() * size_of::<(usize, K)>())?;
     let mut keys = Vec::with_capacity(order.len());
     for &i in order.iter() {
-        let start = vm.made;
-        let value = key(vm, i)?;
-        vm.spend(rounds * ((vm.made - start) / 16))?;
+        let (value, bytes) = key(vm, i)?;
+        vm.spend(rounds * (bytes / 16))?;
         keys.push((i, value));
     }
     keys.sort_unstable_by(|(i, a), (j, b)| {
@@ -248,8 +340,19 @@ impl Table {
         self.selected.map(|row| self.index.order[row])
     }
 
+    fn page(&self, range: Range<usize>) -> Range<usize> {
+        let length = range.len();
+        let Some(row) = self.bring.filter(|row| length > 0 && !range.contains(row)) else { return range };
+        // The kit reveals an earlier row at the top and a later row at
+        // the bottom. Send that slice before the scrollbar reports back.
+        let start = if row < range.start { row.min(self.index.order.len().saturating_sub(length)) } else { row + 1 - length };
+        start..start + length
+    }
+
     fn position(&self) -> Option<Position> {
-        let record = self.source();
+        // The app restores its own explicit selection. For a table
+        // without one, remember the choice even while it's hidden.
+        let record = if self.requested.is_none() { self.preferred } else { self.source() };
         if record.is_none() && self.sort.is_none() {
             return None;
         }
@@ -258,7 +361,7 @@ impl Table {
     }
 
     fn bytes(&self) -> usize {
-        self.key_bytes + self.query.as_str().len() + self.index.order.capacity() * size_of::<usize>() + self.index.widest.len() * (size_of::<usize>() + 2) + 536
+        self.key_bytes + self.query.as_str().len() + self.index.order.capacity() * size_of::<usize>() + self.index.widest.len() * (size_of::<usize>() + 2) + 568
     }
 
     fn update(&self, vm: &mut Vm, input: &Input, requested: Option<i64>, disabled: Vec<bool>, saved: Option<Position>, column_stamp: u64) -> Res<Self> {
@@ -272,7 +375,7 @@ impl Table {
         let same = !changed && sort == self.index.sort && columns == self.index.numeric.len() && self.index.records.ptr_eq(&Arc::downgrade(records));
         let index = if same { self.index.clone() } else { Arc::new(Index::build(vm, records, columns, query, sort)?) };
         let explicit = requested.and_then(|i| usize::try_from(i).ok());
-        let mut source = if requested == self.requested { self.source().or(explicit) } else { explicit };
+        let mut source = if requested == self.requested { self.preferred.or(explicit) } else { explicit };
         let resume = saved.filter(|p| requested.is_none() && p.record.is_some());
         if let Some(p) = resume
             && p.identity.is_none()
@@ -293,7 +396,7 @@ impl Table {
             let keys = input.keys.as_list();
             vm.charge(40 * keys.len())?;
             let mut seen = HashSet::with_capacity(keys.len());
-            let prior = self.source().and_then(|i| self.keys.as_list().get(i));
+            let prior = self.preferred.and_then(|i| self.keys.as_list().get(i));
             let follow = requested == self.requested && prior.is_some() && !input.keys.is_none();
             if follow {
                 // When a new folder replaces every key, its first source
@@ -313,8 +416,13 @@ impl Table {
             self.selected
         } else {
             vm.spend(index.order.len())?;
-            source.and_then(|i| index.order.iter().position(|&j| j == i)).or_else(|| (!index.order.is_empty()).then_some(0))
+            source.and_then(|i| index.order.iter().position(|&j| j == i)).or_else(|| (requested != Some(-1) && !index.order.is_empty()).then_some(0))
         };
+        let preferred = source.filter(|&i| i < records.len()).or_else(|| selected.map(|row| index.order[row]));
+        // A new search starts at the top. Clearing it returns to the
+        // chosen record, or to the top if nothing is selected.
+        let top = if changed { selected.is_none() || !query.trim().is_empty() } else { self.top && requested == self.requested };
+        let bring = if top && !index.order.is_empty() { Some(0) } else { selected };
         // Compare with the published sort. A heading click reverses the
         // next sort direction even when all values in that column tie.
         let equivalent =
@@ -331,7 +439,9 @@ impl Table {
             sort,
             requested,
             selected,
-            top: changed || (self.top && requested == self.requested),
+            preferred,
+            bring,
+            top,
             sources: input.records.src() | input.query.src() | input.keys.src() | input.states.src(),
         })
     }
@@ -345,7 +455,7 @@ impl Table {
         p.insert("row_count".into(), count.into());
         p.insert("selected_row".into(), index(self.selected));
         p.insert("selected_record".into(), index(self.source()));
-        p.insert("bring_row".into(), index(if self.top && rows != 0 { Some(0) } else { self.selected }));
+        p.insert("bring_row".into(), index(self.bring));
         p.insert("sorted_column".into(), index(self.sort.map(|s| s.column)));
         p.insert("descending".into(), self.sort.is_some_and(|s| s.descending).into());
         p.insert("query_revision".into(), self.query_revision.into());
@@ -412,13 +522,12 @@ impl Input {
         if has_states {
             parent.props.insert("has_states".into(), true.into());
         }
-        let bring = parent.props["bring_row"].as_u64().unwrap_or_default() as usize;
-        let height = (vm.size.1 / 22.).ceil() as usize + 2;
-        let start = bring.saturating_sub(height - 1);
-        let (mut rows, columns) = vm.visible.get(&key).cloned().unwrap_or((start..start + height, 0..(vm.size.0 / 60.).ceil() as usize + 2));
-        if old.query_revision != table.query_revision && !old.index.numeric.is_empty() {
-            rows = 0..rows.len();
-        }
+        let (rows, columns) = if let Some(mut ranges) = vm.visible.get(&key).cloned() {
+            vm.tables.fit_ranges(&key, &table, &mut ranges);
+            ranges
+        } else {
+            (table.page(0..(vm.size.1 / 22.).ceil() as usize + 2), 0..(vm.size.0 / 60.).ceil() as usize + 2)
+        };
         let columns = columns.start..columns.end.min(headings.len());
         for column in columns.clone() {
             cell(vm, format!("{key}/heading:{column}"), column, &headings[column], false, false, None)?;
@@ -523,7 +632,10 @@ impl Runtime {
         table.top = false;
         match action {
             Action::Sort(sort) => table.sort = Some(sort),
-            Action::Select { row, .. } => table.selected = Some(row),
+            Action::Select { row, record, .. } => {
+                table.selected = Some(row);
+                table.preferred = Some(record);
+            }
         }
         if let Some(saved) = self.vm.tables.saved.get_mut(key)
             && let Some(position) = table.position()

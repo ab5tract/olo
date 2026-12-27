@@ -24,6 +24,7 @@ struct Bridge {
     desktop_tasks: bool,
     completed: Option<i64>,
     origins: Vec<(Span, String)>,
+    display: Option<otalk_runtime::WindowDisplay>,
 }
 impl Bridge {
     fn call(&self, request: Request) -> Reply {
@@ -46,6 +47,9 @@ impl Bridge {
 }
 
 impl Host for Bridge {
+    fn take_initial_display(&mut self) -> Option<otalk_runtime::WindowDisplay> {
+        self.display.take()
+    }
     fn origins(&self) -> Vec<(Span, String)> {
         self.origins.clone()
     }
@@ -145,8 +149,8 @@ impl Files for Bridge {
     }
 }
 
-fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>, tones: Vec<Tone>) -> Result<wire::Packet, Stop> {
-    wire::encode(&Message::Answer(Answer { result, wake, trace, tones })).map_err(crate::encoding_error)
+fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>, tones: Vec<Tone>, stopped_at: Option<i64>) -> Result<wire::Packet, Stop> {
+    wire::encode(&Message::Answer(Answer { result, wake, trace, tones, stopped_at })).map_err(crate::encoding_error)
 }
 
 fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet, Stop> {
@@ -160,6 +164,9 @@ fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet
     if let Some(limits) = options.limits {
         vm.set_limits(limits)
     }
+    if let Some(size) = options.viewport {
+        vm.set_viewport(size)?;
+    }
     if let Some((dark, colors)) = options.theme {
         vm.set_theme(dark, colors)
     }
@@ -172,14 +179,22 @@ fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet
         Operation::Invoke(id, args) => vm.invoke(id, &args)?,
         Operation::Event(name, args) => vm.event(&name, &args)?,
         Operation::Key(key, down) => vm.key(&key, down)?,
+        Operation::ReleaseKeys(key) => vm.release_keys(key.as_deref()),
         Operation::Advance(millis) => vm.advance(millis)?,
         Operation::AdvanceTimed(millis) => output = Output::Timings(vm.advance_timed(millis)?),
         Operation::Setting(name, value) => vm.setting(&name, value)?,
         Operation::Settings => output = Output::Json(vm.settings()?),
         Operation::ImportWindow(snapshot) => vm.import_window(&snapshot)?,
-        Operation::Render(w, h) => {
-            return vm.render_shared(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![], vec![]));
+        Operation::Render(w, h) | Operation::RenderWindow(w, h) => {
+            let window = matches!(op, Operation::RenderWindow(..));
+            return vm.render_shared(w, h, |vm, view| {
+                if window {
+                    crate::require_content(&view)?;
+                }
+                answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![], vec![], None)
+            });
         }
+        Operation::Transfer(state, context) => vm.restore_window_in(&state, context)?,
         Operation::Restore(state, window) => {
             if window {
                 vm.restore_window(&state)?
@@ -192,7 +207,7 @@ fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet
         Operation::ResetCheck { .. } => return Err(crate::error("Start the next check in a fresh runtime.")),
     }
     let tones = if sound { vm.take_tones() } else { vec![] };
-    answer(Ok(output), vm.next_wake(), vm.take_trace(), tones)
+    answer(Ok(output), vm.next_wake(), vm.take_trace(), tones, None)
 }
 
 /// Enter from the host's sandbox-init argument before starting any threads.
@@ -207,8 +222,8 @@ pub fn worker() -> Result<()> {
     let (code, initial, isolated) = if capabilities.prepare_window {
         (wire::receive::<WindowSource>(&mut socket)?, None, false)
     } else {
-        let Start { source, ends, imports, clock, seed, zone, isolated, origins } = wire::receive(&mut socket)?;
-        (WindowSource { source, ends, imports }, Some(Initialize { clock, seed, zone, origins }), isolated)
+        let Start { source, ends, imports, clock, seed, zone, isolated, origins, settings, display } = wire::receive(&mut socket)?;
+        (WindowSource { source, ends, imports }, Some(Initialize { clock, seed, zone, origins, settings, display }), isolated)
     };
     ensure!(code.source.is_char_boundary(code.ends), "Invalid source length.");
     ensure!(code.imports.len() <= 128 && code.imports.iter().all(|i| i.validate().is_ok()), "Invalid dependency types.");
@@ -218,28 +233,38 @@ pub fn worker() -> Result<()> {
     drop(code);
     // A prepared window has no bridge and cannot run an initializer
     // until the parent supplies the verified binding.
-    let Initialize { mut clock, mut seed, mut zone, origins } = match initial {
+    let Initialize { mut clock, mut seed, mut zone, origins, mut settings, mut display } = match initial {
         Some(initial) => initial,
         None => {
             wire::send(&mut socket, &Preparation::Compiled)?;
             wire::receive(&mut socket)?
         }
     };
-    let bridge =
-        Bridge { socket: Arc::new(Mutex::new(socket)), isolated, defer_empty_checks: isolated && capabilities.defer_empty_checks, desktop_tasks: capabilities.desktop_tasks, completed: None, origins };
+    ensure!(capabilities.initial_display || display.is_none(), "The host did not negotiate an initial window display.");
+    let bridge = Bridge {
+        socket: Arc::new(Mutex::new(socket)),
+        isolated,
+        defer_empty_checks: isolated && capabilities.defer_empty_checks,
+        desktop_tasks: capabilities.desktop_tasks,
+        completed: None,
+        origins,
+        display: None,
+    };
     loop {
         // The previous VM has dropped before we initialize another one.
         // Only the compiled program, socket and source ownership survive.
-        let mut vm = match Runtime::configured(program.clone(), Box::new(bridge.clone()), clock, seed, &zone) {
+        ensure!(capabilities.initial_settings || settings.is_empty(), "The host did not negotiate startup settings.");
+        let host = Bridge { display: display.take(), ..bridge.clone() };
+        let mut vm = match Runtime::configured_with_settings(program.clone(), Box::new(host), clock, seed, &zone, Arc::default(), Some(settings)) {
             Ok(vm) => vm,
             Err(e) => {
                 let mut socket = bridge.socket.lock().unwrap();
-                wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, trace: vec![], tones: vec![] }))?;
+                wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, stopped_at: None, trace: vec![], tones: vec![] }))?;
                 return Ok(());
             }
         };
         vm.set_files(Box::new(bridge.clone()));
-        let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![], vec![])?;
+        let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![], vec![], None)?;
         let mut passed = false;
         loop {
             let command: Command = {
@@ -247,19 +272,25 @@ pub fn worker() -> Result<()> {
                 packet.send(&mut *socket)?;
                 wire::receive(&mut *socket)?
             };
-            if let Operation::ResetCheck { clock: time, seed: random, zone: region } = command.op {
+            if let Operation::ResetCheck { clock: time, seed: random, zone: region, settings: next } = command.op {
                 ensure!(capabilities.check_reset && bridge.isolated && passed, "The worker cannot start another check.");
-                (clock, seed, zone) = (time, random, region);
+                (clock, seed, zone, settings) = (time, random, region, next);
                 break;
             }
+            ensure!(capabilities.render_window || !matches!(command.op, Operation::RenderWindow(..)), "Window rendering was not negotiated.");
+            ensure!(capabilities.window_context || command.options.viewport.is_none() && !matches!(command.op, Operation::Transfer(..)), "Window context was not negotiated.");
             ensure!(capabilities.window_import || !matches!(command.op, Operation::ImportWindow(_)), "Window imports were not negotiated.");
             ensure!(capabilities.task_timings || !matches!(command.op, Operation::AdvanceTimed(_)), "Task timings were not negotiated.");
             let check = matches!(command.op, Operation::Check(_));
+            let advance = capabilities.advance_clock && matches!(command.op, Operation::Advance(_) | Operation::AdvanceTimed(_));
             let outcome = apply(&mut vm, command, capabilities.tones && !isolated);
             passed = check && outcome.is_ok();
             packet = match outcome {
                 Ok(packet) => packet,
-                Err(e) => answer(Err(e), vm.next_wake(), vm.take_trace(), vec![]).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![], vec![]))?,
+                Err(e) => {
+                    let stopped_at = advance.then(|| vm.clock());
+                    answer(Err(e), vm.next_wake(), vm.take_trace(), vec![], stopped_at).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![], vec![], stopped_at))?
+                }
             };
         }
     }
@@ -268,6 +299,41 @@ pub fn worker() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_commands_can_edit_and_resume_a_window_without_context() -> Result<()> {
+        let app = r#"app Notes {
+            state draft = ""
+            view { Field(draft, id:"entry", name:"Draft", change:s=>draft=s) }
+        }"#;
+        let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+        let run = |vm: &mut Runtime, op: J| -> Result<J> {
+            let command = serde_json::json!({"op":op,"options":{"clock":null,"theme":null,"visible":[],"limits":null},"budget_ms":1000});
+            let parsed: Command = serde_json::from_value(command.clone())?;
+            assert_eq!(serde_json::to_value(&parsed)?, command);
+            let mut response = Vec::new();
+            apply(vm, parsed, false)?.send(&mut response)?;
+            let packet: J = wire::receive(&mut response.as_slice())?;
+            Ok(packet["Answer"]["result"]["Ok"].clone())
+        };
+        let render = serde_json::json!({"Render":[320.,200.]});
+        let mut vm = Runtime::new(program.clone())?;
+        assert_eq!(run(&mut vm, "Open".into())?, "Done");
+        let first = run(&mut vm, render.clone())?;
+        let change = &first["Rendered"]["view"]["nodes"][0]["callbacks"]["change"];
+        run(&mut vm, serde_json::json!({"Invoke":[change,["Tea"]]}))?;
+        let frame = run(&mut vm, render.clone())?;
+        let mut saved = frame["Rendered"]["state"].clone();
+        saved["$otalk"].as_object_mut().unwrap().remove("timers");
+        let mut next = Runtime::new(program)?;
+        run(&mut next, serde_json::json!({"Restore":[saved,true]}))?;
+        let resumed = run(&mut next, render.clone())?;
+        assert_eq!(resumed["Rendered"]["state"]["draft"], "Tea");
+        let change = &resumed["Rendered"]["view"]["nodes"][0]["callbacks"]["change"];
+        run(&mut next, serde_json::json!({"Invoke":[change,["Tea and pears"]]}))?;
+        assert_eq!(run(&mut next, render)?["Rendered"]["state"]["draft"], "Tea and pears");
+        Ok(())
+    }
 
     #[test]
     fn a_sounding_event_stays_silent_for_an_older_parent() -> Result<()> {

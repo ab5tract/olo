@@ -41,6 +41,7 @@ use serde_json::Value;
 pub struct WindowStart {
     pub cancel: Arc<AtomicBool>,
     pub pending: Option<PendingWindow>,
+    pub display: Option<otalk_runtime::WindowDisplay>,
 }
 
 type Build = Arc<dyn Fn(WindowStart) -> anyhow::Result<Runtime> + Send + Sync>;
@@ -222,6 +223,11 @@ impl Desktop {
     /// Pass the window's cancellation flag to the VM before it evaluates
     /// initializers or waits for a provider.
     pub fn cancellable<R: Into<Runtime>>(app_id: &str, title: &str, build: impl Fn(Arc<AtomicBool>) -> anyhow::Result<R> + Send + Sync + 'static) -> Self {
+        Self::with_start(app_id, title, move |start| build(start.cancel))
+    }
+
+    /// Supply the measured size and palette when building the first window.
+    pub fn with_start<R: Into<Runtime>>(app_id: &str, title: &str, build: impl Fn(WindowStart) -> anyhow::Result<R> + Send + Sync + 'static) -> Self {
         Self {
             options: Options {
                 foundation: Foundation::None,
@@ -230,7 +236,7 @@ impl Desktop {
                 app_id: app_id.into(),
                 title: title.into(),
                 size: (700.0, 520.0),
-                build: Arc::new(move |start| build(start.cancel).map(Into::into)),
+                build: Arc::new(move |start| build(start).map(Into::into)),
                 clock: None,
                 drafts: None,
                 protection: drafts::Protection::default(),

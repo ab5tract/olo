@@ -37515,3 +37515,15 @@ other: 在主機上無法讀取。
 
 They changed while they were read.
 other: 讀取時發生了變更。
+
+Decrease {}
+減少{}
+
+Increase {}
+增加{}
+
+Some unsaved text was lost
+部分未儲存的文字已遺失
+
+OTalk couldn’t keep every draft while the app was changing.
+更改應用程式時，OTalk 未能保留所有草稿。

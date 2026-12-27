@@ -516,16 +516,20 @@ mod tests {
         assert!(ink.iter().any(|t| t.label == "2+3 ="), "{ink:?}");
         lint::drawn(window, |cx| cx.headless_text_input(TextInputEvent::Insert("9".into())));
         expect(window, "9", "1");
+        lint::drawn(window, |cx| cx.headless_text_input(TextInputEvent::Insert(".5".into())));
+        expect(window, "9.5", "2");
         command(window, "undo");
-        expect(window, "5", "2");
+        expect(window, "9", "3");
         command(window, "undo");
-        expect(window, "2+3", "3");
-        command(window, "redo");
         expect(window, "5", "4");
-        click(window, "Clear");
-        expect(window, "", "4");
         command(window, "undo");
-        expect(window, "5", "5");
+        expect(window, "2+3", "5");
+        command(window, "redo");
+        expect(window, "5", "6");
+        click(window, "Clear");
+        expect(window, "", "6");
+        command(window, "undo");
+        expect(window, "5", "7");
         window.close();
     }
 

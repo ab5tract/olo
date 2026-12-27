@@ -84,13 +84,8 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         let profile = profile.clone();
         move |start| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, (!private && !safe).then(|| updates.clone()), start)
     };
-    let open = build.clone();
     let size = otalk_kit::opening_size(&program);
-    let mut desktop = Desktop::cancellable(&instance, &draft.base.manifest.name, move |cancel| open(otalk_kit::WindowStart { cancel, pending: None }))
-        .size(size.0, size.1)
-        .subscribe(&owner.socket, id)
-        .open_files(files)
-        .private(private);
+    let mut desktop = Desktop::with_start(&instance, &draft.base.manifest.name, build.clone()).size(size.0, size.1).subscribe(&owner.socket, id).open_files(files).private(private);
     if safe && !draft.base.manifest.assets.is_empty() {
         desktop = desktop.assets(draft.effective()?.assets);
     }

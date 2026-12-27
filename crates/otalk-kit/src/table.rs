@@ -187,11 +187,13 @@ impl Selection {
 struct Grid {
     key: String,
     order: Option<u64>,
+    published: Option<(Range<usize>, Range<usize>)>,
     rows: Axis,
     cols: Axis,
     handle: ScrollHandle,
     selection: Selection,
     side: f32,
+    heading_height: f32,
 }
 
 impl Grid {
@@ -210,13 +212,25 @@ impl Grid {
                     return;
                 }
                 let (last_row, last_col) = (grid.rows.count.saturating_sub(1), grid.cols.count.saturating_sub(1));
-                let (r, c) = grid.selection.cursor.get().unwrap_or_default();
+                let cursor = grid.selection.cursor.get();
+                let (r, c) = cursor.unwrap_or_default();
                 let (r, c) = (r.min(last_row), c.min(last_col));
+                let advance = |by: isize| match cursor {
+                    None if grid.order.is_some() && by < 0 => last_row,
+                    None if grid.order.is_some() => 0,
+                    _ => r.saturating_add_signed(by).min(last_row),
+                };
                 let (y, x) = match key.key.as_str() {
                     "left" => (r, c.saturating_sub(1)),
                     "right" => (r, (c + 1).min(last_col)),
-                    "down" => ((r + 1).min(last_row), c),
-                    "up" => (r.saturating_sub(1), c),
+                    "down" => (advance(1), c),
+                    "up" => (advance(-1), c),
+                    "pageup" | "pagedown" if grid.order.is_some() && !key.modifiers.control => {
+                        // Keep one row in common when two or more fit.
+                        let rows = (f32::from(grid.handle.bounds().size.height) / grid.rows.step) as isize;
+                        let page = (rows - 1).max(1);
+                        (advance(if key.key == "pagedown" { page } else { -page }), c)
+                    }
                     "home" => (if key.modifiers.control { 0 } else { r }, 0),
                     "end" => (if key.modifiers.control { last_row } else { r }, last_col),
                     "space" | "enter" => (r, c),
@@ -242,14 +256,28 @@ impl Grid {
         w.visible(&self.key, yr, xr, cx);
     }
 
-    fn cell(&self, point: Point<Pixels>) -> (i64, i64) {
-        let offset = self.handle.offset();
-        let origin = self.handle.bounds().origin;
-        let x = f32::from(point.x - origin.x - offset.x) - self.side;
-        let y = f32::from(point.y - origin.y - offset.y);
+    fn cell(&self, point: Point<Pixels>) -> Option<(i64, i64)> {
+        let bounds = self.handle.bounds();
+        let header = point.y < bounds.top();
+        let offset = if self.order.is_some() && !header { self.handle.visual_offset() } else { self.handle.offset() };
+        let x = f32::from(point.x - bounds.left() - offset.x) - self.side;
+        let y = f32::from(point.y - bounds.top() - offset.y);
+        // Table extends a dragged rectangle to its edge. A DataTable
+        // click needs a visible cell or heading under the pointer.
+        if self.order.is_some() {
+            let inside = (bounds.left()..bounds.right()).contains(&point.x) && (bounds.top() - px(self.heading_height)..bounds.bottom()).contains(&point.y);
+            if !inside || !(0.0..self.cols.extent()).contains(&x) || (!header && !(0.0..self.rows.extent()).contains(&y)) {
+                return None;
+            }
+        }
         let col = if x < 0.0 { -1 } else { self.cols.index(x).min(self.cols.count.saturating_sub(1)) as i64 };
-        let row = if point.y < origin.y { -1 } else { self.rows.index(y).min(self.rows.count.saturating_sub(1)) as i64 };
-        (row, col)
+        let row = if header { -1 } else { self.rows.index(y).min(self.rows.count.saturating_sub(1)) as i64 };
+        if let Some((rows, columns)) = &self.published
+            && (!columns.contains(&(col as usize)) || (!header && !rows.contains(&(row as usize))))
+        {
+            return None;
+        }
+        Some((row, col))
     }
 
     fn picks(self: &Rc<Self>, area: Element, cx: &mut Cx<Window>) -> Element {
@@ -258,21 +286,24 @@ impl Grid {
             if start.order.is_some() && e.button != MouseButton::Left {
                 return;
             }
-            let from = start.cell(e.position);
+            let Some(from) = start.cell(e.position) else { return };
             let pick = Pick { from, last: from, modifiers: e.modifiers, button: e.button, order: start.order, twice: e.click_count == 2 };
             start.selection.drag.set(Some(pick));
-            start.selection.cursor(from.0, from.1);
-            pick.send(&start.key, "start", w, cx);
+            if pick.order.is_none() {
+                start.selection.cursor(from.0, from.1);
+                pick.send(&start.key, "start", w, cx);
+            }
         }))
         .on_drag_move(cx.listener(move |w: &mut Window, e: &MouseMoveEvent, cx| {
-            if let Some(mut pick) = moving.selection.drag.get() {
-                let cell = moving.cell(e.position);
-                if pick.last != cell {
-                    pick.last = cell;
-                    moving.selection.drag.set(Some(pick));
-                    moving.selection.cursor(cell.0, cell.1);
-                    pick.send(&moving.key, "move", w, cx);
-                }
+            if let Some(mut pick) = moving.selection.drag.get()
+                && pick.order.is_none()
+                && let Some(cell) = moving.cell(e.position)
+                && pick.last != cell
+            {
+                pick.last = cell;
+                moving.selection.drag.set(Some(pick));
+                moving.selection.cursor(cell.0, cell.1);
+                pick.send(&moving.key, "move", w, cx);
             }
         }))
         .on_window_mouse_up(cx.listener(move |w: &mut Window, e: &MouseUpEvent, cx| {
@@ -281,8 +312,12 @@ impl Grid {
                 if pick.order != end.order {
                     return;
                 }
-                pick.last = end.cell(e.position);
-                end.selection.cursor(pick.last.0, pick.last.1);
+                let Some(last) = end.cell(e.position) else { return };
+                if pick.order.is_some() && (pick.from.0 < 0 || last.0 < 0) && pick.from != last {
+                    return;
+                }
+                pick.last = last;
+                end.selection.cursor(last.0, last.1);
                 pick.send(&end.key, "end", w, cx);
             }
         }))
@@ -388,12 +423,12 @@ fn heading(n: &Node, child: &Node, can_pick: bool, first_inset: f32) -> Element 
     cell.child(decoration.absolute().inset_0()).child(div().flex_1().min_w_0().pl(px(left)).pr(px(metrics::CELL_INSET + if sorted { metrics::SPACING } else { 0. })).child(caption))
 }
 
-fn footer(n: &Node, row: usize, count: usize, cx: &mut Cx<Window>) -> Element {
+fn footer(n: &Node, row: Option<usize>, count: usize, cx: &mut Cx<Window>) -> Element {
     let order = n.props.get("order_revision").and_then(|v| v.as_u64());
     let jump = |label: &'static str, last: bool| {
         let key = n.key.clone();
         let target = if last { count - 1 } else { 0 };
-        Button::new(label).id(format!("{key}/{label}")).enabled(row != target && n.callbacks.contains_key("pick")).on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
+        Button::new(label).id(format!("{key}/{label}")).enabled(row != Some(target) && n.callbacks.contains_key("pick")).on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
             if !e.standard_click() {
                 return;
             }
@@ -403,7 +438,7 @@ fn footer(n: &Node, row: usize, count: usize, cx: &mut Cx<Window>) -> Element {
             Pick { from: at, last: at, modifiers: Modifiers::default(), button: MouseButton::Left, order, twice: false }.send(&key, "end", w, cx);
         }))
     };
-    let place = format!("{} of {count}", row + 1);
+    let place = format!("{} of {count}", row.map_or(0, |r| r + 1));
     div()
         .flex()
         .items_center()
@@ -428,11 +463,23 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
     let grid = Rc::new(Grid {
         key: n.key.clone(),
         order: n.props.get("order_revision").and_then(|v| v.as_u64()),
+        // The thumb can move before the worker sends the next slice.
+        // Each DataTable frame has consecutive headings, then rows with
+        // exactly those columns. Only that rectangle accepts pointer picks.
+        published: data.then(|| {
+            let (headings, rows) = n.children.split_at(n.children.partition_point(|child| child.kind == "Column"));
+            let span = |items: &[Node], property: &str| {
+                let start = items.first().map_or(0, |node| node.usize(property));
+                start..start.saturating_add(items.len())
+            };
+            (span(rows, "row"), span(headings, "column"))
+        }),
         rows: Axis::new(n, if table { "rows" } else { "count" }, "heights", height(n)),
         cols,
         handle: handle.clone(),
         selection: selection.clone(),
         side: n.number("side_width").unwrap_or_default(),
+        heading_height: n.number("heading_height").unwrap_or(metrics::CONTROL_HEIGHT),
     });
     let mut content = div().relative().flex_shrink_0().h(px(grid.rows.extent()));
     let picking = table && n.callbacks.contains_key("pick");
@@ -514,7 +561,7 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
     }
     let scrolled = grid.clone();
     let horizontal = handle.offset().x;
-    let heading_height = if header { n.number("heading_height").unwrap_or(metrics::CONTROL_HEIGHT) } else { 0.0 };
+    let heading_height = if header { grid.heading_height } else { 0.0 };
     let scroller = ScrollView::new(handle)
         .horizontal(scroll_x)
         .margin(heading_height, 0.)
@@ -576,7 +623,7 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
         // The footer centers the row count in the window. Its edges do
         // not move with the horizontally scrolling columns above it.
         result = result.child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0());
-        return div().flex().flex_col().gap(px(gap)).min_h_0().min_w_0().child(result.flex_1()).child(footer(n, selected_row.unwrap_or(0), grid.rows.count, cx));
+        return div().flex().flex_col().gap(px(gap)).min_h_0().min_w_0().child(result.flex_1()).child(footer(n, selected_row, grid.rows.count, cx));
     }
     result
 }

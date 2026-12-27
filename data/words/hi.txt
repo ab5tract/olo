@@ -37880,3 +37880,15 @@ other: वहाँ इन्हें पढ़ा नहीं जा सक�
 They changed while they were read.
 one: पढ़े जाते समय यह बदल गया।
 other: पढ़े जाते समय ये बदल गए।
+
+Decrease {}
+{} घटाएँ
+
+Increase {}
+{} बढ़ाएँ
+
+Some unsaved text was lost
+बिना सहेजे कुछ पाठ खो गया
+
+OTalk couldn’t keep every draft while the app was changing.
+ऐप में बदलाव के दौरान OTalk सभी ड्राफ़्ट नहीं रख सका।

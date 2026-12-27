@@ -25,6 +25,17 @@
 //! Bits eight and nine cover desktop tasks and their completion times.
 //! Bit ten allows a live worker to include sound cues in an action's
 //! answer. Checks and older peers receive the original answer format.
+//! Bit eleven sends saved settings with Start, Initialize or ResetCheck
+//! so initializers can read them. Older workers get Setting commands
+//! after they start.
+//! Bit twelve transfers the trusted viewport, clock and palette with a
+//! live window. The worker applies them only if it accepts the snapshot.
+//! Bit thirteen lets a window supply its measured size and palette to
+//! initializers in Start or Initialize. Omit them for older workers.
+//! Bit sixteen lets the kit request a visible window before the worker
+//! replaces the last view and its callbacks. Checks still use Render.
+//! Bit seventeen reports the clock reached by Advance or AdvanceTimed
+//! when a timer or task fails before the end of the interval.
 //! Each subsequent message has
 //! a big-endian u32 version and u32 length, then up to 16 MiB of UTF-8 JSON.
 //! A command may request host operations before returning its single answer.
@@ -48,7 +59,7 @@ use std::{
 };
 
 use otalk_lang::{Interface, Program};
-use otalk_runtime::{Files, Host, Limits, Runtime as Local, Stop, TaskTimings, Tone, View};
+use otalk_runtime::{Files, Host, Limits, Runtime as Local, Stop, TaskTimings, Tone, View, WindowContext, WindowFrame};
 use process::Process;
 use serde_json::Value as J;
 use wire::{Operation, Output};
@@ -70,6 +81,10 @@ fn error(text: impl Into<String>) -> Stop {
     Stop { say: text.into(), at: Default::default(), func: "".into(), expected: false, limit: false }
 }
 
+fn require_content(view: &View) -> Res<()> {
+    if view.nodes.iter().any(|node| node.kind != "Title" && node.props.get("away") != Some(&J::Bool(true))) { Ok(()) } else { Err(error("This revision produced an empty window.")) }
+}
+
 fn encoding_error(cause: anyhow::Error) -> Stop {
     if cause.is::<wire::TooLarge>() { Stop { limit: true, ..error(wire::TooLarge.to_string()) } } else { error("The app could not encode a worker message.") }
 }
@@ -81,6 +96,8 @@ enum Engine {
 
 pub struct Runtime {
     engine: Engine,
+    frame: Option<WindowFrame>,
+    opening: bool,
     passed: bool,
     sound_turn: bool,
 }
@@ -100,7 +117,7 @@ impl From<Local> for Runtime {
 
 impl Runtime {
     fn new(engine: Engine) -> Self {
-        Self { engine, passed: false, sound_turn: false }
+        Self { engine, frame: None, opening: false, passed: false, sound_turn: false }
     }
 
     fn command(&mut self) -> &mut Engine {
@@ -194,6 +211,11 @@ impl Runtime {
         }
     }
     pub fn set_clock(&mut self, clock: i64) {
+        // Moving the clock deliberately preserves the delay to each timer.
+        // Advancing time leaves the published frame unchanged.
+        if let Some(frame) = &mut self.frame {
+            frame.clock = clock;
+        }
         match self.command() {
             Engine::Local(vm) => vm.set_clock(clock),
             Engine::Child(p) => p.options.clock = Some(clock),
@@ -203,7 +225,7 @@ impl Runtime {
     pub fn clock(&self) -> i64 {
         match &self.engine {
             Engine::Local(vm) => vm.clock(),
-            Engine::Child(p) => p.options.clock.unwrap_or(p.clock),
+            Engine::Child(p) => p.options.clock.unwrap_or(p.context.clock),
         }
     }
     pub fn set_deadline(&mut self, end: Instant) {
@@ -216,6 +238,18 @@ impl Runtime {
         match self.command() {
             Engine::Local(vm) => vm.set_files(files),
             Engine::Child(p) => p.broker.files = Some(files),
+        }
+    }
+    pub fn set_viewport(&mut self, size: (f64, f64)) -> Res<()> {
+        match self.command() {
+            Engine::Local(vm) => vm.set_viewport(size),
+            Engine::Child(p) => {
+                WindowContext::check_size(size)?;
+                if p.supports_context {
+                    p.options.viewport = Some(size);
+                }
+                Ok(())
+            }
         }
     }
     pub fn set_theme(&mut self, dark: bool, colors: BTreeMap<String, u32>) {
@@ -270,23 +304,29 @@ impl Runtime {
     /// Run on open in the same host transaction as the first frame.
     /// The native window calls commit_window after validating the view.
     pub fn open_window(&mut self) -> Res<()> {
+        let rendered = self.frame.is_some();
         match self.command() {
             Engine::Local(vm) => vm.open_window(),
             Engine::Child(p) => {
-                if !p.state.is_null() {
+                if rendered {
                     return Err(error("Open a fresh window before rendering it."));
                 }
                 p.broker.startup.arm()?;
                 done(p, Operation::Open).inspect_err(|_| p.abort_window())
             }
-        }
+        }?;
+        self.opening = true;
+        Ok(())
     }
 
     pub fn commit_window(&mut self) -> Res<()> {
-        match self.command() {
+        let rendered = self.frame.is_some();
+        let result = match self.command() {
             Engine::Local(vm) => vm.commit_window(),
-            Engine::Child(p) => p.commit_window(),
-        }
+            Engine::Child(p) => p.commit_window(rendered),
+        };
+        self.opening = false;
+        result.inspect_err(|_| self.frame = None)
     }
 
     pub fn abort_window(&mut self) {
@@ -294,7 +334,23 @@ impl Runtime {
             Engine::Local(vm) => vm.abort_window(),
             Engine::Child(p) => p.abort_window(),
         }
+        if std::mem::take(&mut self.opening) {
+            self.frame = None;
+        }
     }
+    /// Clear physical key state without calling the app's event handlers.
+    /// Only peers that announced bit fifteen understand this command.
+    pub fn release_keys(&mut self, key: Option<&str>) -> Res<()> {
+        match self.command() {
+            Engine::Local(vm) => {
+                vm.release_keys(key);
+                Ok(())
+            }
+            Engine::Child(p) if p.key_release => done(p, Operation::ReleaseKeys(key.map(str::to_owned))),
+            Engine::Child(_) => Ok(()),
+        }
+    }
+
     pub fn event(&mut self, name: &str, args: &[J]) -> Res<()> {
         self.turn(|engine| match engine {
             Engine::Local(vm) => vm.event(name, args),
@@ -365,8 +421,8 @@ impl Runtime {
     }
 
     /// Keep the program fixed and start a new isolated case. The caller
-    /// supplies a fresh host and must install the case's files, limits,
-    /// deadline and settings again. An error retires the process.
+    /// supplies a fresh host with the case's settings and installs its
+    /// files, limits and deadline again. An error retires the process.
     pub fn reset_check(self, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
         if cancel.load(Ordering::Acquire) {
             return Err(error("The action was cancelled."));
@@ -395,49 +451,90 @@ impl Runtime {
         }
     }
     pub fn render(&mut self, w: f64, h: f64) -> Res<View> {
-        match self.command() {
-            Engine::Local(vm) => vm.render(w, h),
+        self.render_frame(w, h, false)
+    }
+
+    /// Require visible content before publishing new controls. An empty
+    /// view can still be useful in checks and previews, which use `render`.
+    pub fn render_window(&mut self, w: f64, h: f64) -> Res<View> {
+        self.render_frame(w, h, true)
+    }
+
+    fn render_frame(&mut self, w: f64, h: f64, window: bool) -> Res<View> {
+        let (view, frame) = match self.command() {
+            Engine::Local(vm) => {
+                let view = vm.render_shared(w, h, |_, view| {
+                    if window {
+                        require_content(&view)?;
+                    }
+                    Ok((*view).clone())
+                })?;
+                (view, WindowFrame::capture(vm))
+            }
             Engine::Child(p) => {
                 p.broker.host.rendering(true);
-                let result = p.command(Operation::Render(w, h)).and_then(|frame| match frame {
-                    Output::Rendered { view, state } if state.is_object() => p.publish(Arc::unwrap_or_clone(view), state),
+                let op = if window && p.render_window { Operation::RenderWindow(w, h) } else { Operation::Render(w, h) };
+                let result = p.command(op).and_then(|frame| match frame {
+                    Output::Rendered { view, state } if state.is_object() => {
+                        // Older workers accept only Render. Keep the last
+                        // frame in the parent if the view comes back empty.
+                        if window {
+                            require_content(&view)?;
+                        }
+                        p.publish(Arc::unwrap_or_clone(view), state)
+                    }
                     _ => Err(error("Expected a window description.")),
                 });
                 if result.is_ok() {
+                    p.context.size = (w, h);
                     p.broker.host.rendering(false);
                 } else {
                     p.broker.host.render_aborted();
                     p.abort_window();
                 }
-                result
+                let (view, state) = result?;
+                (view, WindowFrame::received(state, p.context.clock, p.context.opened))
             }
-        }
+        };
+        self.frame = Some(frame);
+        Ok(view)
     }
 
-    /// The state paired with the most recent successful render.
+    /// A failed render leaves this frame available for the next revision.
+    pub fn frame(&self) -> Option<&WindowFrame> {
+        if self.opening { None } else { self.frame.as_ref() }
+    }
+
+    /// The state paired with the most recent successful render, or null
+    /// before the first one. Use `frame` to share a large snapshot.
     pub fn state(&self) -> J {
-        match &self.engine {
-            Engine::Local(vm) => vm.window_state(),
-            Engine::Child(p) => p.state.clone(),
-        }
+        self.frame().map_or(J::Null, |frame| (*frame.state).clone())
     }
     pub fn restore_window(&mut self, state: &J) -> Res<()> {
         match self.command() {
             Engine::Local(vm) => vm.restore_window(state),
-            Engine::Child(p) => {
-                // Check the data owner's requirements before any private
-                // input crosses the process boundary. Its source names
-                // and filter identities stay in the parent.
-                p.broker.reads.authorize(p.broker.host.as_mut(), state)?;
-                let mut state = state.clone();
-                if let Some(meta) = state.get_mut("$otalk").and_then(J::as_object_mut)
-                    && meta.remove("sources").is_some()
-                {
-                    // The owner resolved any aliases before the copy.
-                    meta.insert("reads".into(), serde_json::json!(p.broker.reads));
-                }
-                done(p, Operation::Restore(state, true))
+            Engine::Child(p) => Self::restore_child(p, state, None),
+        }
+    }
+    fn restore_child(p: &mut Process, state: &J, context: Option<WindowContext>) -> Res<()> {
+        // Check the data owner's requirements before any private
+        // input crosses the process boundary. Its source names
+        // and filter identities stay in the parent.
+        p.broker.reads.authorize(p.broker.host.as_mut(), state)?;
+        let mut state = state.clone();
+        if let Some(meta) = state.get_mut("$otalk").and_then(J::as_object_mut)
+            && meta.remove("sources").is_some()
+        {
+            // The owner resolved any aliases before the copy.
+            meta.insert("reads".into(), serde_json::json!(p.broker.reads));
+        }
+        if let Some(context) = context {
+            if p.supports_context {
+                return done(p, Operation::Transfer(state, context));
             }
+            p.with_legacy_context(context, |p| done(p, Operation::Restore(state, true)))
+        } else {
+            done(p, Operation::Restore(state, true))
         }
     }
     /// Seed only authorized former keeps in a fresh window. Its open
@@ -448,20 +545,41 @@ impl Runtime {
             Engine::Child(p) => done(p, Operation::ImportWindow(state.clone())),
         }
     }
-    pub fn transfer_window(&mut self, old: &Self) -> Res<()> {
-        if let (Engine::Local(vm), Engine::Local(before)) = (self.command(), &old.engine) {
-            return vm.transfer_window(before);
+    pub fn is_open(&self) -> bool {
+        match &self.engine {
+            Engine::Local(vm) => vm.is_open(),
+            Engine::Child(p) => p.context.opened,
         }
+    }
+    pub fn transfer_window(&mut self, old: &Self) -> Res<()> {
+        let context = match &old.engine {
+            Engine::Local(vm) => vm.window_context(),
+            Engine::Child(p) => {
+                let (dark, colors) = p.options.theme.as_ref().map_or((p.context.dark, &p.context.colors), |(dark, colors)| (*dark, colors));
+                WindowContext { clock: old.clock(), opened: p.context.opened, size: p.options.viewport.unwrap_or(p.context.size), dark, colors: colors.clone() }
+            }
+        };
+        self.transfer_window_in(old, context)
+    }
+    /// Use the current display and the source frame's clock. An input
+    /// or timer can have run since the last successful render.
+    pub fn transfer_window_in(&mut self, old: &Self, mut context: WindowContext) -> Res<()> {
+        WindowContext::check_size(context.size)?;
+        let frame = old.frame().ok_or_else(|| error("Render the window before transferring it."))?;
+        context.clock = frame.clock;
+        context.opened = frame.opened;
         let (p, before) = (self.program(), old.program());
         if p.name != before.name {
             return Err(error("These revisions belong to different apps."));
         }
-        let (clock, visible) = match &old.engine {
-            Engine::Local(vm) => (vm.clock(), vm.visible_ranges()),
-            Engine::Child(process) => (process.clock, &process.visible),
+        let visible = match &old.engine {
+            Engine::Local(vm) => vm.visible_ranges(),
+            Engine::Child(process) => &process.visible,
         };
-        self.set_clock(clock);
-        self.restore_window(&old.state())?;
+        match self.command() {
+            Engine::Local(vm) => frame.restore_in(vm, context)?,
+            Engine::Child(p) => Self::restore_child(p, &frame.state, Some(context))?,
+        }
         // The kit only sends changed ranges. The first render of a new
         // worker must therefore start at the previous scroll position.
         for (key, (rows, cols)) in visible {
@@ -477,11 +595,9 @@ impl Runtime {
     }
 
     pub fn stop(&mut self) {
+        self.abort_window();
         match self.command() {
-            Engine::Local(vm) => {
-                vm.abort_window();
-                vm.cancel_tasks();
-            }
+            Engine::Local(vm) => vm.cancel_tasks(),
             Engine::Child(p) => p.stop(),
         }
     }

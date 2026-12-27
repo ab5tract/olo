@@ -75,7 +75,7 @@ pub(crate) enum Message {
 // A field change reports the latest value. Keep a separate copy before
 // each intervening command, up to one maximum-size text file in total.
 // Beyond that, keep the newest value in its native field until dispatch.
-const QUEUED_TEXT: usize = 16 * 1024 * 1024;
+pub(crate) const QUEUED_TEXT: usize = 16 * 1024 * 1024;
 const RETRY_COMMAND: &str = "The app is still processing your edits. It skipped this command. Try it again when the edits finish.";
 
 const SKIPPED_FOCUS: &str = "The app was processing your edits. It skipped a focus change. Check your edits before continuing.";
@@ -109,6 +109,14 @@ struct Queued {
     serial: u64,
     task: Task,
     reply: Option<mpsc::Sender<bool>>,
+    after_counts: Box<[u64]>,
+}
+
+// A shortcut and its release depend on the same count edits. A failed
+// edit can cancel the shortcut before the physical key comes up.
+enum KeyPress {
+    Sent(Box<[u64]>),
+    Cancelled,
 }
 
 struct Running {
@@ -185,6 +193,7 @@ pub(crate) struct Window {
     hub: Proxy,
     pub(crate) controls: Controls,
     keyboard: olo_kit::FocusHandle,
+    sent_keys: HashMap<String, KeyPress>,
     game: bool,
     player: crate::tones::Player,
     silent_through: u64,
@@ -204,6 +213,7 @@ pub(crate) struct Window {
     sample_size: Option<(f32, f32)>,
     theme: Arc<olo_kit::palette::Palette>,
     error: Option<String>,
+    draft_loss: bool,
     progress: bool,
     wake: Option<TimerId>,
     subscription: Option<Subscription>,
@@ -251,6 +261,7 @@ impl Window {
             hub,
             controls: Controls::default(),
             keyboard: Default::default(),
+            sent_keys: HashMap::new(),
             game: false,
             player: Default::default(),
             silent_through: 0,
@@ -270,6 +281,7 @@ impl Window {
             sample_size: None,
             theme: theme::palette(),
             error: None,
+            draft_loss: false,
             progress: false,
             wake: None,
             subscription: None,
@@ -444,6 +456,10 @@ impl Window {
     }
 
     fn enqueue(&mut self, task: Task, reply: Option<mpsc::Sender<bool>>, cx: &mut Cx<Self>) {
+        self.enqueue_after(task, reply, Box::default(), cx);
+    }
+
+    fn enqueue_after(&mut self, task: Task, reply: Option<mpsc::Sender<bool>>, after_counts: Box<[u64]>, cx: &mut Cx<Self>) {
         // A close can still be waiting for the protected view's last
         // check. A notice invalidates that check even during close.
         if self.closing && !matches!(task, Task::Event("close", _)) && !(self.cleaning() && matches!(task, Task::CheckAccess | Task::Disconnected)) {
@@ -460,6 +476,9 @@ impl Window {
         // could see a newer edit or leave the callback ahead of typing.
         if self.edits.deferred != 0 && matches!(task, Task::Event("blur" | "focus", _)) {
             self.error = Some(SKIPPED_FOCUS.into());
+            if matches!(task, Task::Event("blur", _)) && !self.sent_keys.is_empty() {
+                self.enqueue(Task::ReleaseKeys, None, cx);
+            }
             cx.invalidate();
             return;
         }
@@ -484,7 +503,7 @@ impl Window {
             self.controls.platform.pending_form(true, cx);
         }
         self.serial += 1;
-        self.queue.push_back(Queued { serial: self.serial, task, reply });
+        self.queue.push_back(Queued { serial: self.serial, task, reply, after_counts });
         self.next(cx);
     }
 
@@ -498,7 +517,7 @@ impl Window {
             // Reserve this serial before pausing. A later local edit must
             // stay visible until its own callback has run on the new VM.
             let Some(candidate) = r.candidate.take() else { return };
-            self.queue.push_front(Queued { serial, task: Task::Stage(r.turn, candidate), reply: None });
+            self.queue.push_front(Queued { serial, task: Task::Stage(r.turn, candidate), reply: None, after_counts: Box::default() });
         } else if self.queue.is_empty() {
             if self.closing {
                 self.close(cx);
@@ -506,7 +525,7 @@ impl Window {
             }
             self.stage(cx);
         }
-        let Some(Queued { serial, mut task, reply }) = self.queue.pop_front() else { return };
+        let Some(Queued { serial, mut task, reply, .. }) = self.queue.pop_front() else { return };
         self.edits.remove(&task);
         if let Task::Edit { key, secret, text, .. } = &mut task
             && text.is_none()
@@ -589,7 +608,7 @@ impl Window {
             cx.invalidate();
             return;
         }
-        self.queue.push_back(Queued { serial: self.serial, task: Task::Stage(revision.turn, revision.candidate.take().unwrap()), reply: None });
+        self.queue.push_back(Queued { serial: self.serial, task: Task::Stage(revision.turn, revision.candidate.take().unwrap()), reply: None, after_counts: Box::default() });
     }
 
     fn prepare(&mut self, turn: u64, cx: &mut Cx<Self>) {
@@ -615,6 +634,7 @@ impl Window {
         let stop = revision.stop.clone();
         let shown = self.revision_id();
         let notify = self.notify.clone();
+        let (size, palette) = (self.viewport, self.theme.clone());
         cx.work(
             move || -> anyhow::Result<_> {
                 // Recording a successful first frame also rewrites the receipt.
@@ -622,7 +642,7 @@ impl Window {
                 if !restore && shown.is_some() && before == shown {
                     return Ok(None);
                 }
-                let worker = Worker::build(&options, id, opening, before, &stop, notify)?;
+                let worker = Worker::build(&options, id, opening, before, &stop, notify, Worker::display(size, &palette))?;
                 if restore && shown.is_some_and(|before| before != worker.revision()) {
                     anyhow::bail!("The previous revision isn’t active. Reopen this window to try again.");
                 }
@@ -809,6 +829,21 @@ impl Window {
                 }
                 Err(e) => {
                     self.controls.inputs.failed(running.serial);
+                    for press in self.sent_keys.values_mut() {
+                        if matches!(press, KeyPress::Sent(counts) if counts.contains(&running.serial)) {
+                            *press = KeyPress::Cancelled;
+                        }
+                    }
+                    // A rejected count must not let Return or Save submit the old value.
+                    self.queue.retain_mut(|queued| {
+                        if !queued.after_counts.contains(&running.serial) {
+                            return true;
+                        }
+                        if let Some(reply) = queued.reply.take() {
+                            let _ = reply.send(false);
+                        }
+                        false
+                    });
                     self.error = Some(if self.picture.is_some() && self.worker.as_ref().is_none_or(|worker| worker.stopped()) {
                         if self.sensitive { PROTECTED_STOPPED.into() } else { "The app worker stopped. Choose Retry to recover this window.".into() }
                     } else {
@@ -841,6 +876,7 @@ impl Window {
                             self.error = Some(format!("{} The draft from {revision} is still available.", self.error.as_deref().unwrap_or_default()));
                         }
                     }
+                    self.sync_capture_edits(cx);
                     cx.invalidate();
                 }
             },
@@ -985,10 +1021,8 @@ impl Window {
         }
         self.controls.previews = picture.previews.clone();
         self.controls.sync(&picture.view, saved.as_deref(), serial, cx);
-        if foundation == Foundation::Capture {
-            let pending = self.controls.inputs.has_pending_edit() || self.queue.iter().any(|q| matches!(q.task, Task::Action { .. } | Task::Edit { .. }));
-            self.controls.platform.pending_form(pending, cx);
-        }
+        self.draft_loss |= self.controls.inputs.take_draft_loss();
+        self.sync_capture_edits(cx);
         self.gestures.sync(&picture.view);
         // The compositor publishes window titles even when the agent
         // tree is protected. A private window keeps its manifest title.
@@ -998,16 +1032,7 @@ impl Window {
                 cx.set_window_title(title.to_owned());
             }
         }
-        if let Some(timer) = self.wake.take() {
-            cx.cancel(timer);
-        }
-        if let Some(at) = picture.next_wake {
-            let wait = at.saturating_sub(self.options.now()).max(0) as u64;
-            self.wake = Some(cx.after_do(Duration::from_millis(wait), |w, cx| {
-                w.wake = None;
-                w.enqueue(Task::Refresh, None, cx);
-            }));
-        }
+        self.schedule_wake(picture.next_wake, cx);
         if changed {
             self.rendered(picture.revision.clone(), true, cx);
         }
@@ -1018,6 +1043,26 @@ impl Window {
         cx.invalidate();
     }
 
+    fn schedule_wake(&mut self, next: Option<i64>, cx: &mut Cx<Self>) {
+        if let Some(timer) = self.wake.take() {
+            cx.cancel(timer);
+        }
+        if let Some(at) = next {
+            let wait = at.saturating_sub(self.options.now()).max(0) as u64;
+            self.wake = Some(cx.after_do(Duration::from_millis(wait), |w, cx| {
+                w.wake = None;
+                w.enqueue(Task::Refresh, None, cx);
+            }));
+        }
+    }
+
+    fn sync_capture_edits(&self, cx: &mut Cx<Self>) {
+        if self.options.foundation == Foundation::Capture {
+            let pending = self.controls.inputs.has_pending_edit() || self.queue.iter().any(|q| matches!(q.task, Task::Action { .. } | Task::Edit { .. }));
+            self.controls.platform.pending_form(pending, cx);
+        }
+    }
+
     pub(crate) fn edited(&mut self, key: &str, cx: &mut Cx<Self>) {
         if self.closing || self.access.shown() {
             return;
@@ -1025,17 +1070,23 @@ impl Window {
         let Some(n) = self.picture.as_ref().and_then(|p| p.view.walk().find(|n| n.key == key && n.callbacks.contains_key("change"))) else { return };
         let secret = n.flag("secret");
         let kind = n.kind.clone();
+        let origin = crate::worker::input_origin(n);
         let serial = self.serial + 1;
         let Some(bytes) = self.controls.inputs.changed(key, serial, cx) else { return };
         self.controls.platform.pending_form(true, cx);
         self.serial = serial;
         if self.worker.is_none() && self.running.is_none() {
             self.controls.inputs.failed(serial);
+            self.sync_capture_edits(cx);
             return;
         }
         let reply = agent::defer_invocation(cx);
         // An accepted command or an agent awaiting a reply is a boundary.
-        let same = |q: &Queued| q.reply.is_none() && matches!(&q.task, Task::Edit { key: old, .. } if old == key);
+        let same = |q: &Queued| {
+            q.reply.is_none()
+                && matches!(&q.task, Task::Edit { key: old, kind: role, origin: source, secret: private, .. }
+            if old == key && *role == kind && *source == origin && *private == secret)
+        };
         let replace = if self.queue.back().is_some_and(same) {
             Some(self.queue.len() - 1)
         } else if self.edits.deferred != 0 {
@@ -1054,8 +1105,8 @@ impl Window {
         } else {
             self.edits.deferred += 1;
         }
-        let task = Task::Edit { key: key.to_owned(), kind, secret, deferred: text.is_none(), text };
-        self.queue.push_back(Queued { serial, task, reply });
+        let task = Task::Edit { key: key.to_owned(), kind, origin, secret, deferred: text.is_none(), text };
+        self.queue.push_back(Queued { serial, task, reply, after_counts: Box::default() });
         self.next(cx);
     }
 
@@ -1095,6 +1146,17 @@ impl Window {
         self.invoke_control(key, name, args, None, cx);
     }
 
+    pub(crate) fn edit_order(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    pub(crate) fn submit_count(&mut self, key: &str, value: impl Into<Value>, cx: &mut Cx<Self>) -> Option<u64> {
+        let before = self.serial;
+        self.invoke(key, "change", vec![value.into()], cx);
+        (self.serial != before).then_some(self.serial)
+    }
+
     pub(crate) fn invoke_guarded(&mut self, key: &str, name: &'static str, args: Vec<Value>, guard: gestures::Guard, cx: &mut Cx<Self>) {
         self.invoke_control(key, name, args, Some(guard), cx);
     }
@@ -1113,7 +1175,20 @@ impl Window {
             let owner = (guarded || matches!(guard, gestures::Guard::Table(_) | gestures::Guard::Breakdown(..))).then(|| picture.owner.clone());
             let task = Task::Action { key: key.to_owned(), kind: n.kind.clone(), name, args, guard, owner };
             let reply = agent::defer_invocation(cx);
-            self.enqueue(task, reply, cx);
+            let after_counts = if (n.kind == "Stepper" && name == "change") || !self.controls.inputs.has_count_edit(cx) {
+                Box::default()
+            } else {
+                match self.commit_counts_for_action(&picture.view.clone(), cx) {
+                    Ok(serials) => serials,
+                    Err(()) => {
+                        if let Some(reply) = reply {
+                            let _ = reply.send(false);
+                        }
+                        return;
+                    }
+                }
+            };
+            self.enqueue_after(task, reply, after_counts, cx);
         }
     }
 
@@ -1149,13 +1224,66 @@ impl Window {
     }
 
     fn send_key(&mut self, event: &'static str, key: &olo_kit::Keystroke, again: bool, cx: &mut Cx<Self>) {
-        if key.composing || !self.handles(event) || !self.controls.platform.accepts_key(key) || (event == "key_up" && self.controls.inputs.editing(cx)) {
+        let release = event == "key_up";
+        let handled = self.handles(event);
+        let wants_release = !release && self.handles("key_up");
+        if !handled && !wants_release && self.sent_keys.is_empty() {
             return;
         }
         let name = otalk_lang::library::KEYS.iter().find(|name| name.eq_ignore_ascii_case(&key.key)).map_or(key.key.as_str(), |s| *s);
+        // A shortcut can wait on an edit even if the app only handles
+        // key down. A release or a fresh press ends the previous hold.
+        let previous = if release || !again { self.sent_keys.remove(name) } else { None };
+        let press = if release { previous } else { None };
+        // A slider, menu or editor may have taken the press. Only
+        // forward releases for keys that reached the window.
+        if release && press.is_none() {
+            return;
+        }
+        if !release && (key.composing || !self.controls.platform.accepts_key(key)) {
+            return;
+        }
+        if !handled {
+            if wants_release && !again && !self.controls.inputs.editing(cx) {
+                self.sent_keys.insert(name.to_owned(), KeyPress::Sent(Box::default()));
+            }
+            return;
+        }
         let mods = key.modifiers;
-        let text = key.key_char.as_deref().filter(|_| !mods.control && !mods.platform).unwrap_or_default();
-        self.enqueue(Task::Event(event, vec![json!({"name":name,"ctrl":mods.control,"shift":mods.shift,"alt":mods.alt,"super":mods.platform,"again":again,"text":text})]), None, cx);
+        let shortcut = !release && (mods.control || mods.platform) && !matches!(name, "Ctrl" | "Shift" | "Alt" | "Super");
+        let after_counts = match press {
+            Some(KeyPress::Cancelled) => return,
+            Some(KeyPress::Sent(counts)) => counts,
+            None if shortcut && again => {
+                let Some(counts) = self.controls.inputs.counts_for_repeat(cx) else { return };
+                counts
+            }
+            None if shortcut && self.controls.inputs.has_count_edit(cx) => {
+                let Some(view) = self.picture.as_ref().map(|p| p.view.clone()) else { return };
+                let Ok(counts) = self.commit_counts_for_action(&view, cx) else { return };
+                counts
+            }
+            None => Box::default(),
+        };
+        // A repeat depends on the original press and any newer edits.
+        // Only the original press determines whether to send the release.
+        let repeat = if again && !release { self.sent_keys.get(name) } else { None };
+        let after_counts = match repeat {
+            Some(KeyPress::Cancelled) => return,
+            Some(KeyPress::Sent(first)) if !first.is_empty() && first != &after_counts => [first.as_ref(), &after_counts].concat().into_boxed_slice(),
+            _ => after_counts,
+        };
+        let track = (!release && repeat.is_none() && (!after_counts.is_empty() || wants_release)).then(|| KeyPress::Sent(after_counts.clone()));
+        let editing = release && self.controls.inputs.editing(cx);
+        let text = key.key_char.as_deref().filter(|_| !editing && !key.composing && !mods.control && !mods.platform).unwrap_or_default();
+        let serial = self.serial;
+        let args = json!({"name":name,"ctrl":mods.control,"shift":mods.shift,"alt":mods.alt,"super":mods.platform,"again":again,"text":text});
+        self.enqueue_after(Task::Event(event, vec![args]), None, after_counts, cx);
+        if self.serial != serial
+            && let Some(press) = track
+        {
+            self.sent_keys.insert(name.to_owned(), press);
+        }
     }
 
     fn compact_move(&self) -> bool {
@@ -1183,8 +1311,9 @@ impl Window {
         {
             let mut actions = Menu::new(if self.compact_move() { "Move" } else { "Actions" });
             let mut present = false;
-            for node in picture.view.walk().filter(|n| n.kind == "Button" && !n.flag("away") && (button_action(n).is_some() || !gestures::enabled(n))).take(64) {
-                actions = actions.item(node.label().to_owned(), format!("otalk:{}", node.key)).enabled(button_action(node).is_some()).checked(node.flag("selected"));
+            for node in picture.view.walk().filter(|n| n.kind == "Button" && !n.flag("away") && !n.flag("hidden") && (button_action(n).is_some() || !gestures::enabled(n))).take(64) {
+                let enabled = self.controls.inputs.step_command(&node.key, cx).map_or_else(|| button_action(node).is_some(), |(_, _, enabled)| enabled);
+                actions = actions.item(node.label().to_owned(), format!("otalk:{}", node.key)).enabled(enabled).checked(node.flag("selected"));
                 present = true;
             }
             for menu in picture.view.walk().filter_map(|node| self.gestures.menu(node, self.options.private || self.sensitive)).take(128) {
@@ -1380,6 +1509,11 @@ impl View for Window {
                 self.enqueue(Task::Refresh, None, cx);
             }
         }
+        if !self.options.embedded {
+            // The kit can paint the new frame before the worker has
+            // chosen the panes and navigation commands for that size.
+            cx.window_state::<olo_kit::review::LayoutPending>().0 = (self.running.is_some() || !self.queue.is_empty()) && self.picture.as_ref().is_some_and(|p| p.viewport != room);
+        }
         let root = div().relative().size_full().flex().flex_col();
         let root = if self.options.embedded {
             let sample = root.overflow_hidden().on_bounds_changed(cx.listener(|w: &mut Window, b: &olo_kit::Bounds<olo_kit::Pixels>, cx| {
@@ -1409,7 +1543,10 @@ impl View for Window {
             }
             if self.game || self.handles("key_up") {
                 self.keyboard.focus_if_none(cx);
-                root = root.track_focus(&self.keyboard).on_key_up(cx.listener(|w: &mut Window, e: &olo_kit::KeyUpEvent, cx| w.send_key("key_up", &e.keystroke, false, cx)));
+                root = root.track_focus(&self.keyboard);
+            }
+            if self.game || self.handles("key_up") || self.handles("key") {
+                root = root.on_key_up(cx.listener(|w: &mut Window, e: &olo_kit::KeyUpEvent, cx| w.send_key("key_up", &e.keystroke, false, cx)));
             }
             if self.game {
                 root = root.capture_key_down(cx.listener(|w: &mut Window, e: &KeyDownEvent, cx| {
@@ -1446,19 +1583,42 @@ impl View for Window {
             };
             let mut buttons = div().flex().gap(px(m::TIGHT)).justify_end();
             if self.picture.is_some() {
-                buttons = buttons.child(Button::new("Dismiss").on_click(cx.listener(|w: &mut Window, _, cx| {
+                // Dismissing an error must leave the insertion point in the draft.
+                let dismiss = Button::new("Dismiss").on_click(cx.listener(|w: &mut Window, _, cx| {
                     w.error = None;
+                    // A failed timer consumed its wake without publishing
+                    // a new picture. Resume from the worker's next deadline.
+                    if w.wake.is_none()
+                        && let Some(at) = w.worker.as_deref().and_then(Worker::next_wake)
+                    {
+                        w.schedule_wake(Some(at), cx);
+                    }
                     cx.invalidate();
-                })));
+                }));
+                buttons = buttons.child(dismiss.into_element().keeps_focus());
             }
             if matches!(error.as_str(), PROTECTED_STOPPED | PROTECTED_UPDATE | PROTECTED_FILES) {
                 if self.picture.is_none() {
                     buttons = buttons.child(Button::new("Close Window").on_click(cx.listener(|_: &mut Window, _, cx| cx.request_close())));
                 }
             } else if !matches!(error.as_str(), RETRY_COMMAND | SKIPPED_FOCUS) {
-                buttons = buttons.child(Button::new("Retry").on_click(cx.listener(|w: &mut Window, _, cx| w.retry(cx))));
+                let retry = Button::new("Retry").on_click(cx.listener(|w: &mut Window, _, cx| w.retry(cx)));
+                buttons = buttons.child(retry.into_element().keeps_focus());
             }
             root = root.child(div().p(px(m::SPACING)).child(alert_card(Tone::Failure, title, error.clone(), buttons)));
+        } else if self.draft_loss && self.picture.is_some() {
+            // Retry can clear a turn error. Only a separate press should
+            // dismiss the draft warning that follows it.
+            let dismiss = Button::new("Dismiss").on_click(cx.listener(|w: &mut Window, event: &olo_kit::ClickEvent, cx| {
+                if event.click_count() == 1 && w.error.is_none() {
+                    w.draft_loss = false;
+                    cx.invalidate();
+                }
+            }));
+            let buttons = div().flex().justify_end().child(dismiss.into_element().keeps_focus());
+            let title = olo_kit::tr!("Some unsaved text was lost");
+            let detail = olo_kit::tr!("OTalk couldn’t keep every draft while the app was changing.");
+            root = root.child(div().p(px(m::SPACING)).child(alert_card(Tone::Failure, title, detail, buttons)));
         }
         if let Some(picture) = &self.picture {
             root = root.child(self.controls.draw(&picture.view, &self.gestures, self.viewport, cx));
@@ -1689,8 +1849,13 @@ impl View for Window {
                     }
                     self.hub.send(HubEvent::Author(command.into()));
                 } else if let Some(key) = command.strip_prefix("otalk:") {
-                    let action = self.picture.as_ref().and_then(|p| p.view.walk().find(|n| n.kind == "Button" && n.key == key).and_then(button_action));
-                    let Some(action) = action else { return false };
+                    let Some(button) = self.picture.as_ref().and_then(|p| p.view.walk().find(|n| n.kind == "Button" && n.key == key && !n.flag("away") && !n.flag("hidden"))) else {
+                        return false;
+                    };
+                    if let Some((parent, increase, enabled)) = self.controls.inputs.step_command(key, cx) {
+                        return enabled && self.step_entry(parent, increase, cx);
+                    }
+                    let Some(action) = button_action(button) else { return false };
                     self.invoke(key, action, vec![], cx);
                 } else {
                     return self.controls.platform.command(command, cx) || self.controls.inputs.command(command, cx);
@@ -1737,6 +1902,9 @@ impl View for Window {
         let event = if active { "focus" } else { "blur" };
         if self.handles(event) {
             self.enqueue(Task::Event(event, vec![]), None, cx);
+        }
+        if !active {
+            self.sent_keys.clear();
         }
     }
 

@@ -75,7 +75,7 @@ Title(text: Text) | requires text | Set the title in the window tab
 Panel(density: Density) { } | Fills the window and adds native insets and spacing. Set `density` to `.compact`, `.regular` or `.relaxed` to adjust spacing.
 Section(title: Text, density: Density) { } | Groups related controls under an optional `title`. Use `density` to adjust the spacing between controls.
 Form(density: Density, labels: LabelPosition) { } | Aligns the labels of its `Labeled` fields. Set `labels` to `.auto` to follow available space, `.above` or `.beside`. Use `density` to adjust spacing.
-Labeled(label: Text) { } | requires label | Put the field first and any actions after it. A direct `Field` or `Editor` uses the `label` as its accessible name unless it has its own `name`.
+Labeled(label: Text) { } | requires label | Put the field first and any actions after it. A direct `Field`, `Editor` or `Stepper` uses the `label` as its accessible name unless it has its own `name`.
 FieldRow(density: Density) { } | Places `Labeled` groups side by side and wraps them when space runs out. Use `density` to adjust spacing.
 Toolbar(density: Density, scope: PaneKind, subject: ItemSubject) { } | Set `scope` to keep this toolbar with a particular pane. Sizes controls to fit their contents and wraps them onto another line as needed. Use `density` to adjust spacing. Use subject for the group’s purpose. The drawing gives way before a label does.
 TabBar(scope: PaneKind) { } | Sizes tabs to fit their titles. Set `scope` to follow a pane.
@@ -96,7 +96,7 @@ Metric(label: Text, reading: Text, detail: Text) | requires label reading | A na
 Property(label: Text, reading: Text, result: Bool) | requires label reading | A read-only value. In a Form it shares the label column with inputs. Set result on the main output of a calculation.
 Dashboard(density: Density) { } | Arrange related metrics and summaries in as many columns as fit.
 Keypad(columns: Int) { } | requires columns | Group buttons into equal keys. Their order stays the same when the window shrinks.
-Breakdown(labels: List<Text>, amounts: List<Int>, selected: Int, select: (Int) -> Nothing, total: Int) | requires labels amounts | Show each item’s bytes and share of the total. Include total when the list shows part of a folder. The list scrolls to the selected item.
+Breakdown(labels: List<Text>, amounts: List<Int>, selected: Int, select: (Int) -> Nothing, total: Int, groups: List<Text>, unit: Text, keys: List<Text>, selected_key: Text, select_key: (Text) -> Nothing, empty: Text) | requires labels amounts | Compare up to 512 quantities. Omit unit for bytes, use an empty unit for counts or name the unit. Set total to show part of a larger whole. Give each item a group for automatic subtotals. Select by source index or by stable key.
 Trend(samples: List<Num>) | requires samples | Plot recent percentages on a fixed scale. Use a negative sample for a missing reading. The latest value appears above the plot.
 Preview(token: Text) | requires token | Fit a PNG from the package with a token such as assets/portrait.png, or show the last picture approved in this window. An empty token shows the empty state.
 Readout(previous: Text, problem: Text) { } | A right-aligned editable display. Put one Field inside. A calculation or an error has its own line.
@@ -111,3 +111,4 @@ CapturePreview(window: Bool, border: Bool, pointer: Bool, delay: Int, filename: 
 CaptureDestination() | The native save folder menu for the current capture.
 CaptureActions() | Trusted controls for copying, recording, taking and saving screenshots.
 DayTrack(spans: List<DaySpan>) | requires spans | Show one day of local time. Name the track and supply intervals in minutes from midnight. Pair each interval with a row by identity or mark open intervals as free. Keep the times in text too.
+Stepper(value: Int, from: Int, to: Int, step: Int, change: (Int) -> Nothing, focus: Bool, enter: () -> Nothing, edit: (Int?) -> Nothing) | requires value to | Set a whole number with an entry and two buttons. The lower limit defaults to zero and the step to one. Use change to commit on Enter or blur. Use edit to receive each number while typing and none for an invalid entry. Omit both for a read-only count.

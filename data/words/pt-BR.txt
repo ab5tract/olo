@@ -37884,3 +37884,15 @@ other: Não foi possível ler os itens lá.
 They changed while they were read.
 one: O item mudou durante a leitura.
 other: Os itens mudaram durante a leitura.
+
+Decrease {}
+Diminuir {}
+
+Increase {}
+Aumentar {}
+
+Some unsaved text was lost
+Parte do texto não salvo foi perdida
+
+OTalk couldn’t keep every draft while the app was changing.
+O OTalk não conseguiu manter todos os rascunhos durante a alteração do aplicativo.

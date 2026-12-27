@@ -2,9 +2,11 @@
 //! labels and drawings to their wells.
 
 mod bars;
+mod breakdown;
 mod day;
 
 use super::*;
+pub(super) use breakdown::{Cursor, breakdown};
 use olo_kit::{
     Bounds, Corners, Pixels, RenderImage,
     widgets::{STATUS_GAP, StatusBar, charts, level_bar},
@@ -91,12 +93,23 @@ pub(super) fn trend(n: &Node, compact: bool) -> Element {
     div().flex().flex_col().min_w_0().gap(px(STATUS_GAP)).agent("Graph", title(n)).agent_value(reading.clone()).child(heading(n.string("name"), reading, None)).child(graph)
 }
 
-pub(super) fn breakdown(n: &Node, handle: &ScrollHandle, cx: &mut Cx<Window>) -> Element {
+fn track(share: f32) -> Element {
+    canvas(move |g, b| {
+        let p = theme::palette();
+        level_bar(g, b, share, Some(style::neutral_bar(&p)), &p);
+    })
+    .paint_key(style::key((share.to_bits(), style::neutral_bar_rgba(&theme::palette()))))
+    .h(px(m::STACK))
+    .w_full()
+}
+
+fn storage(n: &Node, handle: &ScrollHandle, cx: &mut Cx<Window>) -> Element {
     let labels = values(n, "labels");
     let amounts = values(n, "amounts");
     let total = amounts.iter().filter_map(Value::as_u64).map(|a| a as f64).sum::<f64>().max(n.props.get("total").and_then(Value::as_f64).unwrap_or_default()).max(1.);
     let selected = n.props.get("selected").and_then(Value::as_u64).map(|x| x as usize);
     let enabled = n.callbacks.contains_key("select");
+    let accessible = !n.flag("hidden") && !n.flag("secret");
     let rows = labels.iter().zip(amounts).enumerate().map(|(i, (label, amount))| {
         let p = theme::palette();
         let label = label.as_str().unwrap_or_default();
@@ -104,27 +117,11 @@ pub(super) fn breakdown(n: &Node, handle: &ScrollHandle, cx: &mut Cx<Window>) ->
         let share = (bytes as f64 / total) as f32;
         let reading = olo_kit::files::format_size(bytes);
         let chosen = selected == Some(i);
-        let mut row = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .p(px(m::CELL_INSET))
-            .gap(px(STATUS_GAP))
-            .flex_shrink_0()
-            .agent("ListItem", label.to_owned())
-            .agent_selected(Some(chosen))
-            .agent_clickable(enabled)
-            .agent_value(reading.clone())
-            .child(heading(label, reading, Some(chosen)))
-            .child(
-                canvas(move |g, b| {
-                    let p = theme::palette();
-                    level_bar(g, b, share, Some(style::neutral_bar(&p)), &p);
-                })
-                .paint_key(style::key(share.to_bits()))
-                .h(px(m::STACK))
-                .w_full(),
-            );
+        let mut row = div().flex().flex_col().min_w_0().p(px(m::CELL_INSET)).gap(px(STATUS_GAP)).flex_shrink_0();
+        if accessible {
+            row = row.agent("ListItem", label.to_owned()).agent_selected(Some(chosen)).agent_clickable(enabled).agent_value(reading.clone());
+        }
+        row = row.child(heading(label, reading, Some(chosen))).child(track(share));
         if chosen {
             row = row.bg(style::c(p.list_selected_background));
         }
@@ -134,7 +131,8 @@ pub(super) fn breakdown(n: &Node, handle: &ScrollHandle, cx: &mut Cx<Window>) ->
             row = row.on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
                 if e.standard_click() {
                     cx.stop_propagation();
-                    w.invoke_guarded(&key, "select", vec![Value::from(i)], gestures::Guard::Breakdown(label.clone(), bytes), cx);
+                    let pick = gestures::BreakdownPick::Index { label: label.clone(), amount: bytes, group: None, key: None };
+                    w.invoke_guarded(&key, "select", vec![Value::from(i)], gestures::Guard::Breakdown(pick), cx);
                 }
             }));
         }

@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Interface, Program, Span};
-use otalk_runtime::{Host, Node, Stop, Tone, View};
+use otalk_runtime::{Host, Node, RowViewports, Stop, Tone, View, WindowContext};
 use serde_json::Value as J;
 
 use crate::{
@@ -149,17 +149,29 @@ impl Compiler {
         let WindowBinding { mut host, clock, seed, zone } = binding;
         let isolated = host.isolated();
         let origins = host.origins();
+        let settings = if self.peer.initial_settings { host.take_initial_settings() } else { Default::default() };
         let check_origins = (isolated && self.peer.check_reset).then(|| origins.clone());
-        let packet = if self.peer.prepare_window {
-            wire::encode(&Initialize { clock, seed, zone, origins })
+        let display = if self.peer.initial_display { host.take_initial_display() } else { None };
+        if let Some(display) = &display {
+            WindowContext::check_size(display.size)?;
+        }
+        let (packet, display) = if self.peer.prepare_window {
+            let init = Initialize { clock, seed, zone, origins, settings, display };
+            (wire::encode(&init), init.display)
         } else {
             let WindowSource { source, ends, imports } = code;
-            wire::encode(&Start { source, ends, imports, clock, seed, zone, isolated, origins })
-        }
-        .map_err(crate::encoding_error)?;
+            let start = Start { source, ends, imports, clock, seed, zone, isolated, origins, settings, display };
+            (wire::encode(&start), start.display)
+        };
+        let packet = packet.map_err(crate::encoding_error)?;
         host.clock(clock);
         let broker = Broker::new(host, program);
         let mut process = Process::connected(broker, clock, self.socket, self.child.0.take());
+        if let Some(display) = display {
+            process.context.size = display.size;
+            process.context.dark = display.dark;
+            process.context.colors = display.colors;
+        }
         process.cancel = cancel;
         process.check_origins = check_origins;
         process.defer_empty_checks = self.peer.defer_empty_checks;
@@ -167,9 +179,14 @@ impl Compiler {
         process.task_timings = self.peer.task_timings;
         process.desktop_clock = self.peer.desktop_clock;
         process.supports_tones = self.peer.tones && !isolated;
+        process.initial_settings = self.peer.initial_settings;
+        process.supports_context = self.peer.window_context;
+        process.key_release = self.peer.key_release;
+        process.render_window = self.peer.render_window;
+        process.advance_clock = self.peer.advance_clock;
         packet.send(&mut process.pending()).map_err(|_| error("Olo could not send the app to its worker."))?;
-        match process.collect(false)? {
-            Output::Done => Ok(process),
+        match process.collect(false, None)? {
+            Output::Done => process.finish_start(),
             _ => Err(error("The app worker did not finish starting.")),
         }
     }
@@ -197,13 +214,17 @@ pub struct Process {
     socket: UnixStream,
     pub options: Options,
     pub visible: HashMap<String, (Range<usize>, Range<usize>)>,
+    rows: RowViewports,
     pub wake: Option<i64>,
     pub cancel: Arc<AtomicBool>,
     pub deadline: Option<Instant>,
-    pub clock: i64,
+    pub context: WindowContext,
+    pub supports_context: bool,
+    pub key_release: bool,
+    pub render_window: bool,
+    advance_clock: bool,
     pub trace: Vec<String>,
     pub tones: Vec<Tone>,
-    pub state: J,
     callbacks: HashMap<u64, u64>,
     revision: u64,
     check_origins: Option<Vec<(Span, String)>>,
@@ -212,6 +233,7 @@ pub struct Process {
     pub task_timings: bool,
     desktop_clock: bool,
     supports_tones: bool,
+    initial_settings: bool,
 }
 
 impl Process {
@@ -279,24 +301,39 @@ impl Process {
             task_timings: false,
             desktop_clock: false,
             supports_tones: false,
+            initial_settings: false,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             broker,
             child,
             socket,
             options: Options::default(),
             visible: HashMap::new(),
+            rows: RowViewports::default(),
             cancel: Arc::default(),
             deadline: None,
-            clock,
+            context: WindowContext { clock, opened: false, size: (800., 600.), dark: false, colors: Default::default() },
+            supports_context: false,
+            key_release: false,
+            render_window: false,
+            advance_clock: false,
             trace: Vec::new(),
             tones: Vec::new(),
             wake: None,
-            state: J::Null,
         }
     }
 
     pub fn can_reset_check(&self) -> bool {
         self.check_origins.is_some() && self.broker.idle() && !self.stopped() && !self.cancel.load(Ordering::Acquire)
+    }
+
+    fn finish_start(mut self) -> Result<Self, Stop> {
+        // Older workers only accept settings after acknowledging startup.
+        if !self.initial_settings {
+            for (name, value) in self.broker.host.take_initial_settings() {
+                crate::done(&mut self, Operation::Setting(name, value))?;
+            }
+        }
+        Ok(self)
     }
 
     pub fn reset_check(mut self, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Result<Self, Stop> {
@@ -312,17 +349,23 @@ impl Process {
         // Give the next case a new broker and command buffers. In particular
         // no file permission, pending write, callback or trace crosses over.
         let socket = self.socket.try_clone().map_err(|_| error("Olo could not reconnect to the check worker."))?;
+        let settings = if self.initial_settings { host.take_initial_settings() } else { Default::default() };
         let broker = self.broker.next_check(host);
         let mut next = Self::connected(broker, clock, socket, self.child.take());
         next.window_import = self.window_import;
         next.task_timings = self.task_timings;
         next.desktop_clock = self.desktop_clock;
         next.defer_empty_checks = self.defer_empty_checks;
+        next.initial_settings = self.initial_settings;
+        next.supports_context = self.supports_context;
+        next.key_release = self.key_release;
+        next.render_window = self.render_window;
+        next.advance_clock = self.advance_clock;
         drop(self);
         next.cancel = cancel;
         next.check_origins = Some(origins);
-        match next.command(Operation::ResetCheck { clock, seed, zone: zone.to_owned() })? {
-            Output::Done => Ok(next),
+        match next.command(Operation::ResetCheck { clock, seed, zone: zone.to_owned(), settings })? {
+            Output::Done => next.finish_start(),
             _ => Err(error("The worker did not finish starting the next check.")),
         }
     }
@@ -333,12 +376,12 @@ impl Process {
 
     /// A child can number its callbacks from one. Reassign IDs before publishing
     /// the view so a reply intended for a retired worker cannot reach this one.
-    pub fn publish(&mut self, mut view: View, mut state: J) -> Result<View, Stop> {
+    pub fn publish(&mut self, mut view: View, mut state: J) -> Result<(View, J), Stop> {
         if self.broker.startup.pending() && view.nodes.is_empty() {
             return Err(error("This revision produced an empty window."));
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        fn visit(nodes: &mut [Node], keys: &mut HashSet<String>, calls: &mut HashMap<u64, u64>, source: &str, depth: usize) -> Result<(), Stop> {
+        fn visit(nodes: &mut [Node], keys: &mut HashSet<String>, calls: &mut HashMap<u64, u64>, source: &str, depth: usize, rows: &mut RowViewports) -> Result<(), Stop> {
             for n in nodes {
                 if depth >= 64 || n.key.len() > 2048 || n.key.is_empty() || !keys.insert(n.key.clone()) || keys.len() > 12_000 || source.get(n.start as usize..n.end as usize).is_none() {
                     return Err(error("The worker returned an invalid control."));
@@ -357,19 +400,22 @@ impl Process {
                     calls.insert(public, *id);
                     *id = public;
                 }
-                visit(&mut n.children, keys, calls, source, depth + 1)?;
+                rows.capture(n);
+                visit(&mut n.children, keys, calls, source, depth + 1, rows)?;
             }
             Ok(())
         }
         let mut calls = HashMap::new();
         let p = &self.broker.program;
-        visit(&mut view.nodes, &mut HashSet::new(), &mut calls, &p.source[..p.ends], 0)?;
+        let mut rows = RowViewports::default();
+        visit(&mut view.nodes, &mut HashSet::new(), &mut calls, &p.source[..p.ends], 0, &mut rows)?;
         view.revision = self.revision;
         let Some(meta) = state.get_mut("$otalk").and_then(J::as_object_mut) else { return Err(error("The worker returned incomplete window state.")) };
         self.broker.reads.stamp(self.broker.host.as_ref(), meta);
-        self.state = state;
+        rows.publish(&self.rows, &mut self.visible, &view);
+        self.rows = rows;
         self.callbacks = calls;
-        Ok(view)
+        Ok((view, state))
     }
 
     fn budget(&self) -> Duration {
@@ -380,7 +426,7 @@ impl Process {
         Pending { socket: &self.socket, cancel: &self.cancel, binding_failed: None, end: Instant::now() + self.budget() }
     }
 
-    fn read_answer(&mut self) -> Result<Answer> {
+    fn read_answer(&mut self, mut advance_from: Option<i64>) -> Result<Answer> {
         let mut remaining = self.budget();
         for _ in 0..32768 {
             ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled.");
@@ -392,6 +438,11 @@ impl Process {
             match msg {
                 Message::Answer(out) => {
                     ensure!(self.broker.idle(), "The worker left a transaction open.");
+                    match (advance_from.filter(|_| out.result.is_err()), out.stopped_at) {
+                        (Some(start), Some(at)) if (start..=self.context.clock).contains(&at) => {}
+                        (None, None) => {}
+                        _ => anyhow::bail!("Unexpected time in a worker reply."),
+                    }
                     return Ok(out);
                 }
                 Message::Call(req) => {
@@ -400,9 +451,9 @@ impl Process {
                     let reply = match self.broker.route(req) {
                         Ok(wire::Response::Text(text)) if desktop => {
                             if let Some(at) = self.broker.files.as_ref().and_then(|files| files.desktop_clock()) {
-                                self.clock = self.clock.max(at);
-                                self.broker.host.clock(self.clock);
-                                Ok(wire::Response::Desktop(text, self.clock))
+                                self.context.clock = self.context.clock.max(at);
+                                self.broker.host.clock(self.context.clock);
+                                Ok(wire::Response::Desktop(text, self.context.clock))
                             } else {
                                 Ok(wire::Response::Text(text))
                             }
@@ -410,7 +461,13 @@ impl Process {
                         reply => reply,
                     };
                     let packet = match wire::encode(&reply) {
-                        Ok(packet) => packet,
+                        Ok(packet) => {
+                            // A desktop reply moves the task clock before it resumes.
+                            if let (Some(start), Ok(wire::Response::Desktop(_, at))) = (&mut advance_from, &reply) {
+                                *start = *at;
+                            }
+                            packet
+                        }
                         Err(e) if e.is::<wire::TooLarge>() => wire::encode(&wire::Reply::Err(wire::TooLarge.to_string()))?,
                         Err(e) => return Err(e),
                     };
@@ -435,8 +492,8 @@ impl Process {
         }
     }
 
-    fn collect(&mut self, sound: bool) -> Result<Output, Stop> {
-        let answer = match self.read_answer() {
+    fn collect(&mut self, sound: bool, advance_from: Option<i64>) -> Result<Output, Stop> {
+        let answer = match self.read_answer(advance_from) {
             Ok(a) => a,
             Err(_) => return Err(self.failed()),
         };
@@ -444,13 +501,51 @@ impl Process {
             self.stop();
             return Err(error("Unexpected sound cues from the app worker."));
         }
+        if let Some(at) = answer.stopped_at {
+            self.context.clock = at;
+            self.broker.host.clock(at);
+        }
         self.tones = answer.tones;
         self.trace = answer.trace;
         self.wake = answer.wake;
         answer.result
     }
+
+    /// Older workers apply options before checking the snapshot. Timers
+    /// must see the source clock and palette when Restore evaluates them.
+    pub fn with_legacy_context(&mut self, context: WindowContext, restore: impl FnOnce(&mut Self) -> Result<(), Stop>) -> Result<(), Stop> {
+        let before = self.context.clone();
+        let wake = self.wake;
+        let clock = self.options.clock;
+        let theme = self.options.theme.replace((context.dark, context.colors));
+        // The old worker can still be at a previously rejected clock.
+        // Keep both clocks within the calendar range so even consecutive
+        // shifts fit. A fresh worker has no deadlines to move.
+        let set_clock_first = wake.is_none_or(|at| {
+            let calendar = jiff::Timestamp::MIN.as_millisecond()..=jiff::Timestamp::MAX.as_millisecond();
+            calendar.contains(&before.clock) && calendar.contains(&context.clock) && at.checked_add(context.clock - before.clock).is_some()
+        });
+        if set_clock_first {
+            self.options.clock = Some(context.clock);
+        }
+        restore(self).inspect_err(|_| {
+            self.context = before;
+            self.wake = wake;
+            self.broker.host.clock(self.context.clock);
+            // The worker never runs app code between commands.
+            self.options.clock = clock.or(Some(self.context.clock));
+            self.options.theme = theme.or_else(|| Some((self.context.dark, self.context.colors.clone())));
+        })?;
+        if !set_clock_first {
+            let delta = context.clock.saturating_sub(self.context.clock);
+            self.wake = self.wake.map(|at| at.saturating_add(delta));
+            self.options.clock = Some(context.clock);
+        }
+        Ok(())
+    }
+
     pub fn command(&mut self, op: Operation) -> Result<Output, Stop> {
-        if !self.broker.startup.allows(matches!(op, Operation::Open), matches!(op, Operation::Render(..))) {
+        if !self.broker.startup.allows(matches!(op, Operation::Open), matches!(op, Operation::Render(..) | Operation::RenderWindow(..))) {
             return Err(error("Finish opening the window before starting another action."));
         }
         if matches!(op, Operation::ImportWindow(_)) && !self.window_import {
@@ -469,26 +564,50 @@ impl Process {
         if self.broker.checking && !self.broker.host.isolated() {
             return Err(error("A check needs an isolated host."));
         }
-        let mut clock = self.options.clock.unwrap_or(self.clock);
+        let mut clock = self.options.clock.unwrap_or(self.context.clock);
+        let mut advance_from = None;
         if let Operation::Advance(delta) | Operation::AdvanceTimed(delta) = op {
             if delta < 0 {
                 return Err(error("A time interval cannot be negative."));
             }
+            advance_from = self.advance_clock.then_some(clock);
             clock = clock.saturating_add(delta);
         }
         let sound = op.may_sound();
         let command =
             Command { op, options: std::mem::take(&mut self.options), budget_ms: self.deadline.map_or(300_000, |end| end.saturating_duration_since(Instant::now()).as_millis().min(300_000) as u64) };
-        let packet = wire::encode(&command).map_err(|e| {
-            self.options = command.options;
-            crate::encoding_error(e)
-        })?;
-        self.clock = clock;
-        self.broker.host.clock(clock);
-        if packet.send(&mut self.pending()).is_err() {
-            return Err(self.failed());
+        let packet = match wire::encode(&command) {
+            Ok(packet) => packet,
+            Err(e) => {
+                self.options = command.options;
+                return Err(crate::encoding_error(e));
+            }
+        };
+        if let Some((dark, colors)) = command.options.theme {
+            self.context.dark = dark;
+            self.context.colors = colors;
         }
-        self.collect(sound)
+        if let Some(size) = command.options.viewport {
+            self.context.size = size;
+        }
+        self.context.clock = clock;
+        let opens = matches!(command.op, Operation::Open | Operation::Restore(..)) || matches!(&command.op, Operation::Event(name, _) if name == "open");
+        let transfer = match command.op {
+            Operation::Transfer(_, context) => Some(context),
+            _ => None,
+        };
+        self.broker.host.clock(transfer.as_ref().map_or(clock, |c| c.clock));
+        let result = if packet.send(&mut self.pending()).is_err() { Err(self.failed()) } else { self.collect(sound, advance_from) };
+        if let Some(context) = transfer {
+            if matches!(result, Ok(Output::Done)) {
+                self.context = context;
+            } else {
+                self.broker.host.clock(clock);
+            }
+        } else if opens && result.is_ok() {
+            self.context.opened = true;
+        }
+        result
     }
 
     pub fn stopped(&self) -> bool {
@@ -499,16 +618,16 @@ impl Process {
         if self.broker.startup.pending() {
             self.stop();
             self.callbacks.clear();
-            self.state = J::Null;
+            self.context.opened = false;
             self.wake = None;
         }
     }
 
-    pub fn commit_window(&mut self) -> Result<(), Stop> {
+    pub fn commit_window(&mut self, rendered: bool) -> Result<(), Stop> {
         if !self.broker.startup.pending() {
             return Ok(());
         }
-        if self.state.is_null() {
+        if !rendered {
             self.abort_window();
             return Err(error("The first window picture is incomplete."));
         }
@@ -553,6 +672,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failed_advance_can_report_a_time_in_its_interval() {
+        struct Clock;
+        impl Host for Clock {}
+        let app = r#"app Clock { view { Text("Ready") } }"#;
+        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
+        for (from, failed, stopped_at, valid) in [
+            (Some(10), true, Some(10), true),
+            (Some(10), true, Some(20), true),
+            (Some(10), true, Some(9), false),
+            (Some(10), true, Some(21), false),
+            (Some(10), true, None, false),
+            (Some(10), false, Some(15), false),
+            (None, true, Some(15), false),
+            (None, true, None, true),
+        ] {
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            let mut host = Process::connected(Broker::new(Box::new(Clock), program.clone()), 20, socket, None);
+            let result = if failed { Err(error("Stopped.")) } else { Ok(Output::Done) };
+            wire::send(&mut peer, &Message::Answer(Answer { result, stopped_at, wake: None, trace: vec![], tones: vec![] })).unwrap();
+            assert_eq!(host.read_answer(from).is_ok(), valid, "from={from:?} failed={failed} stopped_at={stopped_at:?}");
+        }
+    }
+
+    #[test]
     fn only_a_negotiated_live_action_can_return_sound() {
         struct Adapter(bool);
         impl Host for Adapter {
@@ -569,12 +712,12 @@ mod tests {
             host.supports_tones = negotiated;
             let quiet = Tone { wave: "quiet".into(), from: 0., to: 0., length_ms: 0, volume: 0., delay_ms: 0 };
             let result = if failed { Err(error("Aborted.")) } else { Ok(Output::Done) };
-            wire::send(&mut worker, &Message::Answer(Answer { result, wake: None, trace: vec![], tones: vec![quiet.clone()] })).unwrap();
+            wire::send(&mut worker, &Message::Answer(Answer { result, wake: None, stopped_at: None, trace: vec![], tones: vec![quiet.clone()] })).unwrap();
             if negotiated && !isolated && action && !failed {
-                assert!(host.collect(action).is_ok());
+                assert!(host.collect(action, None).is_ok());
                 assert_eq!(host.tones, [quiet]);
             } else {
-                let Some(reason) = host.collect(action).err() else { panic!("Unexpected sound from a worker") };
+                let Some(reason) = host.collect(action, None).err() else { panic!("Unexpected sound from a worker") };
                 assert!(reason.say.contains("Unexpected sound"), "{reason}");
                 assert!(host.tones.is_empty());
             }
@@ -611,7 +754,7 @@ mod tests {
                 wire::send(&mut worker, &Message::Call(wire::Request::Commit)).unwrap();
             }
             worker.shutdown(std::net::Shutdown::Write).unwrap();
-            assert!(host.collect(false).is_err());
+            assert!(host.collect(false, None).is_err());
             host.stop();
             assert_eq!(writes.lock().unwrap().commits, u32::from(committed));
             assert_eq!(writes.lock().unwrap().rollbacks, u32::from(!committed));
@@ -640,28 +783,93 @@ mod tests {
     }
 
     #[test]
-    fn an_older_window_worker_waits_for_the_original_start() {
+    fn an_older_worker_evaluates_the_timer_at_the_source_clock() -> Result<()> {
         struct Live;
         impl Host for Live {}
+
+        let app = r#"app Clock {
+            state ticks = 0
+            fn period() -> Duration { if now().hour == 0 { 1s } else { 2s } }
+            on every period() { ticks += 1 }
+            view { Text("{ticks}") }
+        }"#;
+        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
+        let mut source = otalk_runtime::Runtime::new(program.clone())?;
+        source.open()?;
+        source.advance(990)?;
+        let mut worker = otalk_runtime::Runtime::new(program.clone())?;
+        worker.set_clock(3_600_000);
+        worker.open()?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut parent = Process::connected(Broker::new(Box::new(Live), program), worker.clock(), socket, None);
+        parent.wake = worker.next_wake();
+        let restore = |p: &mut Process, worker: &mut otalk_runtime::Runtime, state: &J| {
+            if let Some(clock) = p.options.clock.take() {
+                worker.set_clock(clock);
+            }
+            let result = worker.restore_window(state);
+            p.context = worker.window_context();
+            p.wake = worker.next_wake();
+            result
+        };
+        assert!(parent.with_legacy_context(source.window_context(), |p| restore(p, &mut worker, &J::Null)).is_err());
+        assert_eq!(parent.context.clock, 3_600_000);
+        assert_eq!(parent.options.clock, Some(3_600_000));
+        assert_eq!(parent.wake, Some(3_602_000));
+
+        parent.with_legacy_context(source.window_context(), |p| restore(p, &mut worker, &source.window_state()))?;
+        assert_eq!(parent.context.clock, 990);
+        assert_eq!(parent.wake, Some(1000));
+        worker.advance(10)?;
+        assert_eq!(worker.state()["ticks"], 1);
+
+        // Two failed transfers can arrive before any command applies the
+        // queued rollback. Their clock difference exceeds i64::MAX.
+        const FAR: i64 = 5_000_000_000_000_000_000;
+        worker.set_clock(0);
+        parent.context = worker.window_context();
+        parent.wake = worker.next_wake();
+        for pair in [[FAR, -FAR], [-FAR, FAR]] {
+            for clock in pair {
+                let context = WindowContext { clock, ..source.window_context() };
+                assert!(parent.with_legacy_context(context, |p| restore(p, &mut worker, &J::Null)).is_err());
+            }
+            worker.set_clock(parent.options.clock.take().unwrap());
+            worker.advance(0)?;
+            assert_eq!(worker.next_wake(), Some(1000));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_window_worker_waits_for_the_original_start() {
+        struct Live;
+        impl Host for Live {
+            fn take_initial_display(&mut self) -> Option<otalk_runtime::WindowDisplay> {
+                Some(otalk_runtime::WindowDisplay { size: (320., 200.), dark: true, colors: Default::default() })
+            }
+        }
         let app = r#"app Legacy { view { Text("Ready") } }"#;
         let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
         let code = Process::source(&program, vec![]).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         let (socket, mut worker) = UnixStream::pair().unwrap();
         let pending = Pending { socket: &socket, end: Instant::now() + TIMEOUT, cancel: &cancel, binding_failed: None };
-        wire::announce(&mut worker, false, false).unwrap();
+        let prior = [*b"OTWK", wire::VERSION.to_be_bytes(), wire::VERSION.to_be_bytes(), 7_u32.to_be_bytes()].concat();
+        worker.write_all(&prior).unwrap();
         let peer = Compiler::negotiate(pending, true, false).unwrap();
-        assert!(!peer.prepare_window && wire::agree(&mut worker).unwrap().prepare_window);
+        assert!(!peer.prepare_window && !peer.initial_display && wire::agree(&mut worker).unwrap().prepare_window);
         let window = PendingWindow(Compiler { socket, child: Starting(None), peer });
         let compiler = window.compile(&code, &cancel, &AtomicBool::new(false), Instant::now() + TIMEOUT).unwrap();
         worker.set_nonblocking(true).unwrap();
         assert_eq!(worker.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         worker.set_nonblocking(false).unwrap();
         let binding = WindowBinding { host: Box::new(Live), clock: 25, seed: 91, zone: "UTC".into() };
-        wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, trace: vec![], tones: vec![] })).unwrap();
+        wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, stopped_at: None, trace: vec![], tones: vec![] })).unwrap();
         let vm = compiler.initialize(program, code, binding, cancel).unwrap();
         let start: Start = wire::receive(&mut worker).unwrap();
         assert_eq!(start.source, app);
+        assert!(start.display.is_none());
         assert_eq!((start.clock, start.seed, start.isolated), (25, 91, false));
         drop(vm);
     }

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
 use otalk_lang::Program;
-use otalk_runtime::{Node, View};
+use otalk_runtime::{InputAction, InputFocus, Node, View};
+use otalk_sandbox::Runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,6 +61,11 @@ pub enum Step {
     Press {
         key: String,
     },
+    /// Keep the key down while the simulated clock advances, then release it.
+    Hold {
+        key: String,
+        millis: i64,
+    },
     Command {
         key: String,
         action: String,
@@ -89,31 +95,31 @@ pub struct Preview {
     pub height: f64,
 }
 
-// Expose only the visible tree. Password fields may still carry a
-// backing value for the native editor.
-fn visible_controls(nodes: &mut Vec<Node>) {
-    nodes.retain(|node| !["away", "hidden"].iter().any(|&key| node.props.get(key) == Some(&Value::Bool(true))));
+// Keep hidden edits until Save. Only the visible tree can leave the
+// preview, and passwords lose their backing values before any step.
+fn prepare_controls(nodes: &mut Vec<Node>, export: bool) {
+    nodes.retain(|node| node.props.get("away") != Some(&Value::Bool(true)) && (!export || node.props.get("hidden") != Some(&Value::Bool(true))));
     for node in nodes {
         if node.props.get("secret") == Some(&Value::Bool(true)) {
-            node.props.retain(|key, _| matches!(key.as_str(), "secret" | "name" | "disabled"));
+            node.props.retain(|key, _| matches!(key.as_str(), "secret" | "name" | "disabled" | "focus" | "hidden"));
             node.children.clear();
         } else {
-            visible_controls(&mut node.children);
+            prepare_controls(&mut node.children, export);
         }
     }
 }
 
 fn control<'a>(view: &'a View, key: &str) -> Result<&'a Node> {
-    let mut matches = view.walk().filter(|n| n.key == key);
+    let mut matches = view.visible_nodes().filter(|n| n.key == key);
     let Some(node) = matches.next() else { bail!("This view has no control named “{key}”.") };
     ensure!(matches.next().is_none(), "Several controls use “{key}”. Give them distinct keys.");
     Ok(node)
 }
 
-fn callback(view: &View, key: &str, action: &str) -> Result<u64> {
+fn enabled<'a>(view: &'a View, key: &str) -> Result<&'a Node> {
     let node = control(view, key)?;
     ensure!(node.props.get("disabled") != Some(&Value::Bool(true)), "“{key}” is disabled.");
-    node.callbacks.get(action).copied().ok_or_else(|| anyhow::anyhow!("“{key}” has no “{action}” command."))
+    Ok(node)
 }
 
 pub fn preview(program: Arc<Program>, fixture: &Fixture, steps: &[Step]) -> Result<Preview> {
@@ -123,48 +129,91 @@ pub fn preview(program: Arc<Program>, fixture: &Fixture, steps: &[Step]) -> Resu
 pub(crate) fn validate(fixture: &Fixture, steps: &[Step]) -> Result<()> {
     ensure!((1.0..=16384.).contains(&fixture.width) && (1.0..=16384.).contains(&fixture.height), "Invalid preview size.");
     ensure!(steps.len() <= 1024 && serde_json::to_vec(&(fixture, steps))?.len() <= 4_194_304, "A preview can use up to 1024 steps and 4 MiB of inputs.");
+    for step in steps {
+        if let Step::Advance { millis } | Step::Hold { millis, .. } = step {
+            ensure!(*millis >= 0, "Use a nonnegative time interval.");
+        }
+    }
     Ok(())
+}
+
+fn perform(app: &mut Runtime, fixture: &Fixture, view: &View, mut action: InputAction, focus: &mut InputFocus) -> Result<InputAction> {
+    action.commit_counts(view, focus, |id, value| {
+        app.invoke(id, &[value.into()])?;
+        app.render(fixture.width, fixture.height)
+    })?;
+    if let Some((event, value)) = &action.event {
+        app.event(event, std::slice::from_ref(value))?;
+    }
+    if let Some((id, args)) = &action.callback {
+        app.invoke(*id, args)?;
+    }
+    Ok(action)
 }
 
 pub fn preview_with(program: Arc<Program>, fixture: &Fixture, steps: &[Step], others: &[Arc<Program>], cancel: StopFlag) -> Result<Preview> {
     validate(fixture, steps)?;
     ensure!(!cancel.load(Ordering::Relaxed), "The preview was cancelled.");
     let deadline = Instant::now() + Duration::from_secs(10);
-    let (mut app, recording) = isolated(program, fixture, others, cancel.clone(), deadline)?;
+    let (mut app, recording) = isolated(program.clone(), fixture, others, cancel.clone(), deadline)?;
     app.open()?;
     let mut view = app.render(fixture.width, fixture.height)?;
-    visible_controls(&mut view.nodes);
+    prepare_controls(&mut view.nodes, false);
+    let mut focus = InputFocus::default();
+    focus.replay(&mut view);
     let mut inputs = steps.to_vec();
     for (step, recorded) in steps.iter().zip(&mut inputs) {
         ensure!(!cancel.load(Ordering::Relaxed), "The preview was cancelled.");
         ensure!(Instant::now() < deadline, "The preview timed out.");
         match step {
-            Step::Click { key } => app.invoke(callback(&view, key, "press")?, &[])?,
+            Step::Click { key } => {
+                enabled(&view, key)?;
+                perform(&mut app, fixture, &view, view.click_key(key, &mut focus)?, &mut focus)?;
+            }
             Step::Fill { key, text } => {
-                if control(&view, key)?.props.get("secret") == Some(&Value::Bool(true))
+                if enabled(&view, key)?.props.get("secret") == Some(&Value::Bool(true))
                     && let Step::Fill { text, .. } = recorded
                 {
                     text.clear();
                 }
-                app.invoke(callback(&view, key, "change")?, &[Value::String(text.clone())])?;
+                perform(&mut app, fixture, &view, view.fill_key(key, text, &mut focus)?, &mut focus)?;
             }
-            Step::Press { key } => {
-                app.key(key, true)?;
-                app.key(key, false)?;
+            Step::Press { key } | Step::Hold { key, .. } => {
+                let action = view.key_action(&program, key, true, &mut focus);
+                let release = perform(&mut app, fixture, &view, action, &mut focus)?.event.is_some();
+                if let Step::Hold { millis, .. } = step {
+                    app.advance(*millis)?;
+                }
+                if release {
+                    perform(&mut app, fixture, &view, view.key_action(&program, key, false, &mut focus), &mut focus)?;
+                }
             }
             Step::Command { key, action, args } => {
-                if control(&view, key)?.props.get("secret") == Some(&Value::Bool(true))
+                let node = enabled(&view, key)?;
+                if node.props.get("secret") == Some(&Value::Bool(true))
                     && let Step::Command { args, .. } = recorded
                 {
                     args.clear();
                 }
-                app.invoke(callback(&view, key, action)?, args)?;
+                if action == "press"
+                    && args.is_empty()
+                    && let Some(step) = focus.draft_step(key)
+                {
+                    perform(&mut app, fixture, &view, step, &mut focus)?;
+                } else {
+                    let callback = node.callbacks.get(action).ok_or_else(|| anyhow::anyhow!("“{key}” has no “{action}” command."))?;
+                    if perform(&mut app, fixture, &view, InputAction::invoke(*callback, args.clone()), &mut focus)?.callback.is_some() {
+                        focus.command_applied(node, action, args);
+                    }
+                }
             }
-            Step::Event { name, args } => app.event(name, args)?,
-            Step::Advance { millis } => {
-                ensure!(*millis >= 0, "Use a nonnegative time interval.");
-                app.advance(*millis)?;
+            Step::Event { name, args } => {
+                if name == "blur" {
+                    focus.finish_count();
+                }
+                app.event(name, args)?;
             }
+            Step::Advance { millis } => app.advance(*millis)?,
             Step::Expect { key, text } => {
                 let actual = control(&view, key)?.text();
                 ensure!(actual == text, "“{key}” showed “{actual}”. The check expected “{text}”.");
@@ -172,8 +221,10 @@ pub fn preview_with(program: Arc<Program>, fixture: &Fixture, steps: &[Step], ot
             }
         }
         view = app.render(fixture.width, fixture.height)?;
-        visible_controls(&mut view.nodes);
+        prepare_controls(&mut view.nodes, false);
+        focus.replay(&mut view);
     }
+    prepare_controls(&mut view.nodes, true);
     Ok(Preview { view, effects: recording.take(), steps: inputs, width: fixture.width, height: fixture.height })
 }
 

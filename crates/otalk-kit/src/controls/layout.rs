@@ -59,6 +59,59 @@ fn fits_row(row: &Node) -> bool {
     line(row) || (row.kind == "ListItem" && automatic(row) && children(row).all(line))
 }
 
+struct ItemLines {
+    font: f32,
+    pitch: f32,
+    caption: bool,
+}
+
+// Keep the existing gutters for forms, controls and explicitly laid out
+// rows. A text row can carry an inline value or a caption under its name.
+fn item_lines(row: &Node) -> Option<ItemLines> {
+    let constrained = |n: &Node| {
+        n.props.keys().any(|key| {
+            key.ends_with("height")
+                || key.ends_with("width")
+                || key.starts_with("pad")
+                || key.starts_with("margin")
+                || matches!(key.as_str(), "shrink" | "border" | "density" | "gap" | "align" | "justify" | "subject")
+        })
+    };
+    let text = |n: &Node| n.kind == "Text" && n.usize("lines") <= 1 && n.number("grow").is_none() && !constrained(n);
+    if row.kind != "ListItem" || !(row.callbacks.contains_key("press") || row.callbacks.contains_key("double_press") || row.flag("inactive_row")) || row.number("grow").is_some() || constrained(row) {
+        return None;
+    }
+    let mut cells = children(row);
+    let first = cells.next()?;
+    let stacked = first.kind == "Column";
+    let (title, caption) = if stacked {
+        if constrained(first) || first.number("grow").unwrap_or_default() <= 0. || first.flag("scroll") || first.flag("scroll_x") || first.flag("wrap") {
+            return None;
+        }
+        let mut lines = children(first);
+        let title = lines.next()?;
+        let note = lines.next();
+        if lines.next().is_some() || note.is_some_and(|n| !text(n) || n.string("style") != "caption") {
+            return None;
+        }
+        (title, note)
+    } else {
+        (first, None)
+    };
+    if !text(title) {
+        return None;
+    }
+    let mut font = font_size(title);
+    for cell in cells {
+        if !text(cell) || (stacked && !numeric(cell)) {
+            return None;
+        }
+        font = font.max(font_size(cell));
+    }
+    let largest = caption.map_or(font, |n| font.max(font_size(n)));
+    Some(ItemLines { font, pitch: style::line_row(largest.max(style::PLAIN_SIZE)), caption: caption.is_some() })
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Flow<'a> {
     pub(super) width: f32,
@@ -76,6 +129,8 @@ pub(super) struct Flow<'a> {
     pub(super) heading: bool,
     pub(super) headline: bool,
     pub(super) featured: bool,
+    pub(super) beside_plain: bool,
+    column_heading: bool,
     pub(super) solo: bool,
     pub(super) document: bool,
     pub(super) problem: bool,
@@ -83,6 +138,7 @@ pub(super) struct Flow<'a> {
     pub(super) keypad: bool,
     pub(super) math_keypad: bool,
     pub(super) line_height: Option<f32>,
+    pub(super) item_font: Option<f32>,
     pub(super) wrap: bool,
     stacked: bool,
     form_slot: bool,
@@ -106,7 +162,8 @@ impl Flow<'_> {
     }
 
     pub(super) fn unstyled(self) -> Self {
-        Self { width: self.width, viewport: self.viewport, ..Default::default() }
+        // A title and caption in a plain Column still share the row's pitch.
+        Self { width: self.width, viewport: self.viewport, line_height: self.line_height, item_font: self.item_font, ..Default::default() }
     }
 
     fn inside(self, width: f32) -> Self {
@@ -146,6 +203,7 @@ fn natural(n: &Node) -> f32 {
         "CommandMenu" => button_width_of(n.string("label").to_owned(), false) + m::CONTROL_PAD,
         "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
         "Check" | "Switch" => check_box_width(n.string("label")),
+        "Stepper" => stepper::width(n),
         "Icon" => n.number("size").unwrap_or(m::LABEL_ROW),
         "Field" | "Slider" | "Bar" => m::BUTTON_MIN_WIDTH,
         "Space" => 0.,
@@ -217,6 +275,31 @@ fn label_plan(n: &Node, width: f32, tight: bool) -> Labels {
     Labels { width: column, above }
 }
 
+fn stepped_list(n: &Node) -> bool {
+    children(n).any(|item| item.kind == "ListItem" && children(item).any(|part| part.kind == "Stepper"))
+}
+
+fn form_list(n: &Node) -> bool {
+    children(n).any(|item| item.kind == "Form")
+        && children(n).all(|item| matches!(item.kind.as_str(), "Form" | "Help" | "Problem" | "ListItem") && item.callbacks.is_empty() && !item.flag("inactive_row"))
+}
+
+// An actionable text row fills the well. Its text starts one cell
+// inset inside the frame. Other rows use the well's own gutter.
+fn text_list(n: &Node) -> bool {
+    !n.props.contains_key("density")
+        && children(n)
+            .filter(|item| item.kind == "ListItem")
+            .all(|item| !item.flag("lead") && item.string("identity").is_empty() && item.string("state").is_empty() && item.string("subject").is_empty())
+}
+
+fn heading_row(list: &Node) -> Option<&Node> {
+    let mut rows = children(list).filter(|item| item.kind == "ListItem");
+    let first = rows.next()?;
+    // A section title can precede the first row with a value.
+    std::iter::once(first).chain(rows).find(|row| children(row).next_back().is_some_and(numeric)).or(Some(first))
+}
+
 fn columns(n: &Node, room: f32) -> Columns {
     let mut result = Columns::default();
     let mut previous = None;
@@ -243,7 +326,10 @@ fn columns(n: &Node, room: f32) -> Columns {
             if i == result.values.len() {
                 result.values.push(0.);
             }
-            result.values[i] = result.values[i].max(natural(field));
+            // At fractional scales snapping both edges of a column can
+            // leave a four-digit year a fraction of a point too narrow.
+            let width = field.number("width").unwrap_or_else(|| natural(field) + 1.);
+            result.values[i] = result.values[i].max(width);
         }
     }
     result
@@ -280,7 +366,7 @@ fn fills(n: &Node) -> bool {
 }
 
 fn automatic(n: &Node) -> bool {
-    n.number("grow").is_none() && n.number("height").is_none() && n.number("fill_height").is_none()
+    n.number("grow").is_none() && control_height(n).is_none() && n.number("fill_height").is_none()
 }
 
 // An etched line bisects the gutter. Its two strokes meet on a device
@@ -328,7 +414,9 @@ fn panes<'a>(n: &Node, outer: f32, flow: Flow<'a>, mut draw: impl FnMut(&Node, b
         let width = if across { room * weight / total } else { flow.width };
         let mut inside = flow.inside(width);
         inside.stacked = !across && count > 1;
-        let item = draw(pane, false, inside);
+        // A command at the bottom of a form ends that pane's section.
+        // A list across the divider has its own rows and baselines.
+        let item = draw(pane, false, inside).relative().child(canvas(olo_kit::review::container).paint_key(0).absolute().inset_0());
         group = group.child(if across || fills(pane) { stretch(item, weight) } else { item.flex_shrink_0() });
     }
     group
@@ -347,11 +435,17 @@ fn distance(previous: &str, next: &Node, gap: f32, short: bool) -> f32 {
         ("ActionBar", "Form" | "Section") | ("Section", "Section") if !short => m::SECTION,
         ("ItemList", "ActionBar") if next.string("position") == "start" => m::SPACING.min(gap),
         (_, "ActionBar") if !short => m::WINDOW_INSET,
+        // The primary button's ring extends beyond its measured box.
+        ("Form" | "Labeled" | "FieldRow", "ActionBar") if children(next).any(|c| c.string("kind") == "main") => gap.max(m::STACK),
         _ => gap,
     }
 }
 
 impl Controls {
+    fn form_scroll(&self, n: &Node) -> ScrollView {
+        ScrollView::new(&self.scroll[&n.key].handle).auto_hide(true).border(false).vertical_bar_gap(m::TIGHT).background(theme::palette().panel_background)
+    }
+
     pub(super) fn group(&self, n: &Node, mut flow: Flow<'_>, selected: bool, gestures: &gestures::Gestures, cx: &mut Cx<Window>) -> Element {
         let kind = match n.kind.as_str() {
             "Property" => "Labeled",
@@ -374,7 +468,8 @@ impl Controls {
         let short = height < 340.;
         let shallow = flow.shallow();
         let mut gap = flow.density.gap();
-        if n.kind == "Metric" {
+        let stepped = kind == "ListItem" && children(n).any(|c| c.kind == "Stepper");
+        if n.kind == "Metric" || stepped {
             gap = m::TIGHT;
         }
         if flow.form_slot {
@@ -512,7 +607,32 @@ impl Controls {
                         cell.document = n.kind == "Pane" && n.string("kind") == "document" && c.kind == "TabBar" && visible.peek().is_some_and(|next| next.kind == "Editor");
                         joined |= cell.document;
                         cell.headline = previous.is_empty() && matches!(kind, "Panel" | "Workspace") && matches!(c.string("style"), "title" | "figure");
+                        // A heading immediately above a list shares the
+                        // edge of its values, inside the scrollbar.
+                        let heading = c.kind == "ListItem"
+                            && children(c).count() > 1
+                            && children(c).all(|text| text.kind == "Text" && text.string("style") == "heading")
+                            && visible.peek().is_some_and(|next| next.kind == "ItemList");
+                        cell.column_heading = heading;
                         let child = draw(c, false, cell);
+                        let child = if heading && let Some(list) = visible.peek() {
+                            let (left, right) = if form_list(list) {
+                                (0., self.form_scroll(list).vertical_bar_space())
+                            } else {
+                                let frame = 2. * style::line_pixels(scale) / scale;
+                                let (start, end) = if stepped_list(list) {
+                                    (m::TEXT_INSET, frame + m::TIGHT)
+                                } else if text_list(list) && heading_row(list).and_then(item_lines).is_some() {
+                                    (frame + m::CELL_INSET, frame + m::CELL_INSET)
+                                } else {
+                                    (m::TEXT_INSET, m::TEXT_INSET)
+                                };
+                                (start, olo_kit::widgets::SCROLL_BAR + end)
+                            };
+                            padding(child.pl(px(left)).pr(px(right)), c)
+                        } else {
+                            child
+                        };
                         if fills(c) && automatic(c) { stretch(child, 1.) } else { child }
                     };
                     let space = if joined && previous == "TabBar" && c.kind == "Editor" { 0. } else { distance(previous, c, gap, short) };
@@ -535,7 +655,7 @@ impl Controls {
                     root = root.child(stretch(div(), 2.));
                 }
                 if flow.form_slot {
-                    root = ScrollView::new(&self.scroll[&n.key].handle).auto_hide(true).border(false).background(theme::palette().panel_background).child(root.flex_shrink_0()).into_element();
+                    root = self.form_scroll(n).child(root.flex_shrink_0()).into_element();
                 }
             }
             "FieldRow" | "Split" => {
@@ -754,6 +874,7 @@ impl Controls {
                     cell.document = flow.document && tab(c);
                     cell.button_min = minimum;
                     cell.shorten = short_labels;
+                    cell.beside_plain = c.string("style") == "caption" && c.number("size").is_none();
                     if !short && !actions && !tabs && c.string("style") == "figure" && c.number("size").is_none() {
                         let enlarged = words(c.string("content"), style::LEAD_SIZE, true, true);
                         cell.featured = natural_width - natural(c) + enlarged + reserve + gaps * space <= width;
@@ -779,37 +900,66 @@ impl Controls {
                 let available = (width - 2. * m::CELL_INSET - m::CONTROL_HEIGHT).max(1.);
                 let aligned = columns(n, available);
                 let inside = Flow { columns: Some(&aligned), ..flow.inside(available) };
-                // In a very short tile the well may show exactly one row.
-                // Centre its contents between the two inside edges.
+                // A 22-point well leaves 18 points inside its frame.
+                // A line of plain text and a checkbox still fit there.
                 let frame = 2. * style::line_pixels(scale) / scale;
-                let line = self.rooms.get(&n.key).and_then(|r| r.list_height).map(|h| h - 2. * frame).filter(|h| shallow && (m::LIST_ROW..=m::CONTROL_HEIGHT + m::TIGHT).contains(h));
+                let plain = style::line_row(style::PLAIN_SIZE);
+                let height = self.rooms.get(&n.key).and_then(|r| r.list_height).map(|h| (h - 2. * frame).max(0.));
+                let line = height.filter(|h| (plain..=m::CONTROL_HEIGHT + m::TIGHT).contains(h));
                 let row_gap = if matches!(flow.density, Density::Compact) { m::TIGHT } else { gap.min(m::SPACING) };
                 // A form scrolls on the panel. Keep its labels flush with
                 // the controls above and below it. Only a well has an inset.
-                let form = children(n).any(|item| item.kind == "Form") && children(n).all(|item| matches!(item.kind.as_str(), "Form" | "Help" | "Problem" | "ListItem") && item.callbacks.is_empty());
+                let form = form_list(n);
                 let left = if form { 0. } else { (m::TEXT_INSET - frame).max(0.) };
-                let edge = if shallow { 0. } else { m::CELL_INSET };
+                // Keep a button as far from the scrollbar as it is
+                // from its field, including on a partly visible row.
+                let steps = stepped_list(n);
+                let right = if steps && !form { m::TIGHT } else { left };
+                // A row that fills the well supplies its own vertical space.
+                // A later stepper must not shift the first line off screen.
+                let edge = if shallow && !steps { 0. } else { height.map_or(m::CELL_INSET, |h| ((h - m::CONTROL_HEIGHT) * 0.5).clamp(0., m::CELL_INSET)) };
                 // Each row is a direct scroll child. The handle can reveal
                 // the selected row after reflow without estimating heights.
+                let plain_list = !form && !steps && text_list(n);
+                let mut previous_text = false;
                 let items = children(n).enumerate().map(|(index, c)| {
                     let mut row = inside;
-                    row.line_height = line.filter(|_| fits_row(c));
+                    let lines = if plain_list { item_lines(c) } else { None };
+                    let adjacent = previous_text && lines.is_some();
+                    previous_text = lines.is_some();
+                    let compact = match &lines {
+                        Some(text) => line.filter(|h| !text.caption && text.pitch <= *h),
+                        None => line.filter(|_| fits_row(c)),
+                    };
+                    row.line_height = compact.or_else(|| lines.as_ref().map(|r| r.pitch));
+                    row.item_font = lines.as_ref().map(|r| r.font);
                     if count == 1 && c.kind == "EmptyState" {
                         row.empty_height = self.rooms.get(&n.key).and_then(|r| r.list_height).map(|h| (h - 2. * (frame + edge)).max(0.));
                     }
+                    let edge = if row.line_height.is_some() { 0. } else { edge };
+                    let space = if adjacent { 0. } else { row_gap };
                     let item = draw(c, false, row);
-                    let item = if let Some(h) = line
-                        && fits_row(c)
-                    {
-                        item.h(px(h))
+                    // The highlight and hit area extend to the well. Only the
+                    // row's contents sit in from its edges.
+                    let (item, left, right) = if lines.is_some() {
+                        let pad = if compact.is_some() { 0. } else { m::TIGHT };
+                        (item.items_start().px(px(m::CELL_INSET)).py(px(pad)), 0., 0.)
                     } else {
-                        item
+                        (if let Some(h) = compact { item.h(px(h)) } else { item }, left, right)
                     };
-                    div().flex().flex_col().min_w_0().flex_shrink_0().px(px(left)).pt(px(if index == 0 { edge } else { row_gap })).pb(px(if index + 1 == count { edge } else { 0. })).child(item)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .pl(px(left))
+                        .pr(px(right))
+                        .pt(px(if index == 0 { edge } else { space }))
+                        .pb(px(if index + 1 == count { edge } else { 0. }))
+                        .child(item)
                 });
-                let p = theme::palette();
-                let scroll = ScrollView::new(&self.scroll[&n.key].handle).border(!form).auto_hide(form).background(if form { p.panel_background } else { p.list_background }).children(items);
-                root = root.relative().flex_col().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()).child(scroll);
+                let scroll = if form { self.form_scroll(n) } else { ScrollView::new(&self.scroll[&n.key].handle).background(theme::palette().list_background) };
+                root = root.relative().flex_col().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()).child(scroll.children(items));
                 if automatic(n) {
                     root = stretch(root, 1.);
                 }
@@ -819,7 +969,7 @@ impl Controls {
                 let mut fills = false;
                 let mut digits = children(n).rev().take_while(|c| numeric(c)).count();
                 let value_start = count - digits;
-                root = root.items_center().min_h(px(m::LIST_ROW)).flex_shrink_0();
+                root = root.items_center().min_h(px(flow.line_height.unwrap_or(m::LIST_ROW))).flex_shrink_0();
                 let timed = children(n).any(|c| c.kind == "DayTrack");
                 let title = children(n).next().is_some_and(|c| c.string("style") == "heading");
                 let fixed = flow.columns.map_or(0., |cols| cols.values.iter().sum::<f32>() + if first > 0 { cols.lead } else { 0. });
@@ -857,6 +1007,7 @@ impl Controls {
                         .sum::<f32>();
                     width >= occupied + gap * count.saturating_sub(1) as f32
                 };
+                let beside_plain = children(n).any(|c| c.kind == "Text" && c.number("size").is_none() && matches!(c.string("style"), "" | "body"));
                 let mut below = Vec::new();
                 for (i, c) in children(n).enumerate() {
                     if c.kind == "DayTrack" {
@@ -872,9 +1023,11 @@ impl Controls {
                         root = root.child(div().flex_1());
                     }
                     let mut cell = flow.inside(width);
-                    cell.line_height = flow.line_height;
-                    cell.right = i >= value_start && flow.columns.is_some();
-                    cell.flexible = !track_fits && !fills && i >= first && i < value_start && c.kind == "Text" && c.number("width").is_none();
+                    cell.beside_plain = beside_plain && c.string("style") == "caption" && c.number("size").is_none();
+                    let heading = flow.column_heading && i + 1 == count && c.kind == "Text";
+                    cell.right = heading || (i >= value_start && flow.columns.is_some());
+                    let label = c.kind == "Text" || (stepped && matches!(c.kind.as_str(), "Check" | "Switch"));
+                    cell.flexible = !track_fits && !fills && i >= first && i < value_start && label && c.number("width").is_none();
                     let mut item = draw(c, true, cell);
                     if i == 0 && aligned_day && track_fits {
                         item = item.w(px(day_label)).flex_shrink_0();
@@ -885,6 +1038,8 @@ impl Controls {
                     } else if cell.flexible {
                         fills = true;
                         item = stretch(item, 1.);
+                    } else if heading {
+                        item = item.w(px(natural(c) + 1.)).flex_shrink_0();
                     } else if cell.right {
                         digits -= 1;
                         if let Some(&w) = flow.columns.and_then(|cols| cols.values.get(digits)) {

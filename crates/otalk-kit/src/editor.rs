@@ -319,6 +319,7 @@ impl EditorHost for Page {
                     self.buffer.splice(old.clone(), &change.text, change.select.clone());
                     self.editor.replaced(&self.buffer.text, old, change.text.len());
                     self.select(change.select, None, cx);
+                    cx.emit(olo_kit::widgets::text_field::CompositionCancelled);
                 } else {
                     self.buffer.history.done("", change);
                 }

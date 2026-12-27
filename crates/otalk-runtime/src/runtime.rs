@@ -1,6 +1,10 @@
 //! Each message runs against one revision. Only a successful message can
 //! publish a view, start a task or commit writes in the host.
 
+mod parts;
+pub(crate) use parts::Instances;
+pub use parts::WindowMigration;
+
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::{
@@ -27,6 +31,64 @@ use crate::value::{Value, Weight};
 use crate::view::{Builder, Callback, View, data_table::Tables};
 use crate::vm::{Limits, Machine, Res, Vm, stop, too_much};
 
+/// The size and palette at the start of window preparation. These can
+/// change before the kit presents the first frame.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowDisplay {
+    pub size: (f64, f64),
+    pub dark: bool,
+    pub colors: BTreeMap<String, u32>,
+}
+
+/// The host supplies these values when staging a live window. Keep them
+/// separate from app data and from snapshots on disk.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowContext {
+    pub clock: i64,
+    pub opened: bool,
+    pub size: (f64, f64),
+    pub dark: bool,
+    pub colors: BTreeMap<String, u32>,
+}
+
+/// The state and clock of one successful render. Local transfers also
+/// resume the random sequence at that frame. It stays out of saved JSON.
+pub struct WindowFrame {
+    pub state: Arc<J>,
+    pub clock: i64,
+    pub opened: bool,
+    rng: Option<Rng>,
+}
+
+impl WindowFrame {
+    pub fn received(state: J, clock: i64, opened: bool) -> Self {
+        Self { state: Arc::new(state), clock, opened, rng: None }
+    }
+
+    pub fn capture(runtime: &Runtime) -> Self {
+        Self { rng: Some(runtime.vm.rng), ..Self::received(runtime.window_state(), runtime.clock(), runtime.is_open()) }
+    }
+
+    pub fn restore_in(&self, target: &mut Runtime, context: WindowContext) -> Res<()> {
+        target.restore_window_in(&self.state, context)?;
+        if let Some(rng) = self.rng {
+            target.vm.rng = rng;
+        }
+        Ok(())
+    }
+}
+
+impl WindowContext {
+    pub fn check_size((width, height): (f64, f64)) -> Res<()> {
+        if !(0.0..=1_000_000.0).contains(&width) || !(0.0..=1_000_000.0).contains(&height) {
+            return stop("Invalid window size.");
+        }
+        Ok(())
+    }
+}
+
 /// A runtime belongs to one window worker. Pass only descriptions and control
 /// messages between this worker and the native window looper.
 pub struct Runtime {
@@ -43,10 +105,11 @@ pub struct Runtime {
     imported: bool,
     updated: bool,
     removed: BTreeMap<String, (J, J)>,
+    part_names: HashMap<usize, parts::Local>,
     retained: Vec<usize>,
     offered: bool,
     pub(crate) checking: bool,
-    pub(crate) focus: Option<String>,
+    pub(crate) focus: crate::InputFocus,
     pub(crate) sandbox: crate::checks::Sandbox,
 }
 
@@ -67,6 +130,7 @@ pub(crate) struct Timer {
     pub index: usize,
     pub at: i64,
     pub every: i64,
+    handler: u64,
 }
 
 fn revision() -> u64 {
@@ -98,19 +162,30 @@ impl Runtime {
         Self::configured_with_cancel(program, host, clock, seed, zone, Arc::default())
     }
 
-    pub fn configured_with_cancel(program: Arc<Program>, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
+    pub fn configured_with_cancel(program: Arc<Program>, host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>) -> Res<Self> {
+        Self::configured_with_settings(program, host, clock, seed, zone, cancel, None)
+    }
+
+    /// A worker receives settings from its parent. Local windows and checks
+    /// pass `None` to take them from the host after it validates the program.
+    pub fn configured_with_settings(program: Arc<Program>, mut host: Box<dyn Host>, clock: i64, seed: u64, zone: &str, cancel: Arc<AtomicBool>, settings: Option<BTreeMap<String, J>>) -> Res<Self> {
         if cancel.load(Ordering::Acquire) {
             return stop("The action was cancelled.");
         }
         host.set_cancel(cancel.clone());
         validate(&program, host.as_ref())?;
+        let settings = settings.unwrap_or_else(|| host.take_initial_settings());
         let mut runtime = Self::new_without_init(program);
+        if let Some(display) = host.take_initial_display() {
+            runtime.set_viewport(display.size)?;
+            runtime.set_theme(display.dark, display.colors);
+        }
         runtime.vm.cancel = cancel;
         runtime.vm.host = host;
         runtime.zone = timezone(zone)?;
         runtime.set_seed(seed);
         runtime.set_clock(clock);
-        runtime.transact("initial values", false, |vm| init(vm, false))?;
+        runtime.transact("initial values", false, |vm| init_with_settings(vm, false, |_| settings, None))?;
         Ok(runtime)
     }
 
@@ -143,7 +218,6 @@ impl Runtime {
     /// Set the clock without firing alarms. Waiting tasks keep the same delay.
     pub fn set_clock(&mut self, millis: i64) {
         let delta = millis.saturating_sub(self.vm.now);
-        self.vm.now = millis;
         self.wake = self.wake.map(|at| at.saturating_add(delta));
         for t in &mut self.timers {
             t.at = t.at.saturating_add(delta);
@@ -151,10 +225,26 @@ impl Runtime {
         for t in &mut self.tasks {
             t.at = t.at.saturating_add(delta);
         }
+        self.switch_clock(millis);
+    }
+    fn switch_clock(&mut self, millis: i64) {
+        self.vm.now = millis;
         self.vm.host.clock(millis);
     }
     pub fn clock(&self) -> i64 {
         self.vm.now
+    }
+    /// Give the opening handler and timers the same size as the first view.
+    pub fn set_viewport(&mut self, size: (f64, f64)) -> Res<()> {
+        WindowContext::check_size(size)?;
+        self.vm.size = size;
+        Ok(())
+    }
+    pub fn is_open(&self) -> bool {
+        self.opened
+    }
+    pub fn window_context(&self) -> WindowContext {
+        WindowContext { clock: self.vm.now, opened: self.opened, size: self.vm.size, dark: self.vm.dark, colors: self.vm.colors.clone() }
     }
     pub fn set_theme(&mut self, dark: bool, colors: BTreeMap<String, u32>) {
         self.vm.dark = dark;
@@ -185,6 +275,12 @@ impl Runtime {
     /// A suspended task adds its own stack here before the host commits.
     /// Keep the same accounting until its reply has joined that stack.
     pub(crate) fn counting<T>(&mut self, from: &str, persist: bool, run: impl FnOnce(&mut Vm, &mut Weight) -> Res<T>) -> Res<(T, Weight)> {
+        self.counting_then(from, persist, run, |_, value| Ok(value))
+    }
+
+    // A view keeps the turn's original roots until the worker can send
+    // the frame. The packet includes the wake time of any new task.
+    fn counting_then<T, U>(&mut self, from: &str, persist: bool, run: impl FnOnce(&mut Vm, &mut Weight) -> Res<T>, finish: impl FnOnce(&mut Self, T) -> Res<U>) -> Res<(U, Weight)> {
         static ACTION: AtomicU64 = AtomicU64::new(1);
         let vm = &mut self.vm;
         vm.tones.clear();
@@ -286,11 +382,24 @@ impl Runtime {
         vm.origin.clear();
         vm.preparing = false;
         let started = !std::mem::take(&mut vm.begin_pending);
-        if result.is_err() {
-            vm.tones.clear();
-            if started {
-                self.startup.rollback_turn(vm.host.as_mut());
+        if result.is_err() && started {
+            self.startup.rollback_turn(vm.host.as_mut());
+        }
+        let tasks = self.tasks.len();
+        let result = result.and_then(|value| {
+            let vm = &mut self.vm;
+            vm.finish_tones(!self.offered && !self.checking && !self.startup.pending() && !matches!(from, "blur" | "close" | "view"));
+            for (func, args, origin) in std::mem::take(&mut vm.starts) {
+                let mut machine = Machine::default();
+                vm.enter(&mut machine, func, args);
+                self.tasks.push(Task { machine, at: vm.now, revision: self.revision, origin });
             }
+            finish(self, value)
+        });
+        if result.is_err() {
+            self.tasks.truncate(tasks);
+            let vm = &mut self.vm;
+            vm.tones.clear();
             vm.globals = old;
             vm.rng = rng;
             vm.keys = keys;
@@ -300,13 +409,7 @@ impl Runtime {
             vm.build = None;
             vm.choose_files = choosing;
         } else {
-            vm.finish_tones(!self.offered && !self.checking && !self.startup.pending() && !matches!(from, "blur" | "close" | "view"));
             self.retained = retained;
-            for (func, args, origin) in std::mem::take(&mut vm.starts) {
-                let mut machine = Machine::default();
-                vm.enter(&mut machine, func, args);
-                self.tasks.push(Task { machine, at: vm.now, revision: self.revision, origin });
-            }
         }
         result.map(|out| (out, weight))
     }
@@ -338,6 +441,9 @@ impl Runtime {
         if self.startup.pending() {
             self.startup.abort(self.vm.host.as_mut());
             self.cancel_tasks();
+            self.timers.clear();
+            self.wake = None;
+            self.opened = false;
             self.callbacks.clear();
         }
     }
@@ -349,16 +455,35 @@ impl Runtime {
         }
         let timers = self.turn("open", |vm| {
             dispatch(vm, "open", None, &[])?;
-            timers(vm)
+            timers(vm, true, |_| None)
         })?;
         self.opened = true;
         self.timers = timers;
         Ok(())
     }
 
+    /// Update physical key state even if the window cannot run an event handler.
+    /// Losing focus releases every key.
+    pub fn release_keys(&mut self, key: Option<&str>) {
+        if let Some(name) = key {
+            self.vm.keys.remove(name);
+        } else {
+            self.vm.keys.clear();
+        }
+    }
+
     pub fn event(&mut self, event: &str, args: &[J]) -> Res<()> {
         if event == "open" {
             return self.open();
+        }
+        // A failed handler cannot put a released key back down. After
+        // focus moves, another window may receive the release.
+        if matches!(event, "blur" | "close") {
+            self.release_keys(None);
+        } else if event == "key_up"
+            && let Some(key) = args.first().and_then(|j| j["name"].as_str())
+        {
+            self.release_keys(Some(key));
         }
         self.turn(event, |vm| dispatch(vm, event, None, args))
     }
@@ -396,19 +521,17 @@ impl Runtime {
     }
 
     fn build_frame<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, Arc<View>) -> Res<T>) -> Res<T> {
-        if !(0.0..=1_000_000.0).contains(&width) || !(0.0..=1_000_000.0).contains(&height) {
-            return stop("Invalid window size.");
-        }
+        WindowContext::check_size((width, height))?;
         let revision = self.revision;
         let updated = self.updated;
-        let ((view, callbacks, tables), _) = self.counting("view", true, |vm, weight| {
+        self.vm.parts.reset(&self.vm.globals, updated.then_some(&self.part_names));
+        let build = |vm: &mut Vm, weight: &mut Weight| {
             vm.size = (width, height);
             if updated {
                 vm.preparing = true;
                 dispatch(vm, "updated", None, &[])?;
             }
             vm.build = Some(Builder::default());
-            vm.parts.clear();
             vm.redraw_every = None;
             if let Some(f) = vm.program.view {
                 vm.call_func(&mut Machine::default(), f, [])?;
@@ -417,7 +540,7 @@ impl Runtime {
                 if g.own
                     && let Value::Map(_, all) = &mut vm.globals[i]
                 {
-                    Arc::make_mut(all).retain(|k, _| vm.parts.contains(&(i as u16, k.0.as_int())));
+                    vm.parts.finish(i as u16, all)?;
                 }
             }
             let mut builder = vm.build.take().expect("active view");
@@ -426,35 +549,56 @@ impl Runtime {
             tables.capture(&view);
             weight.bytes = tables.bytes;
             Ok((view, callbacks, tables))
-        })?;
-        self.wake = self.vm.redraw_every.map(|duration| self.vm.now.saturating_add(duration));
-        self.updated = false;
-        if self.startup.pending() && view.nodes.is_empty() {
-            return stop("This revision produced an empty window.");
-        }
-        let screen = Arc::new(view);
-        // The worker encodes the proposed frame and its private window
-        // state together, while the last accepted view remains callable.
-        let previous = std::mem::replace(&mut self.vm.tables, tables);
-        let result = match prepare(self, screen.clone()) {
-            Ok(result) => result,
-            Err(error) => {
-                self.vm.tables = previous;
-                return Err(error);
-            }
         };
-        self.callbacks = callbacks;
-        self.vm.tables.publish(&previous, &mut self.vm.visible);
-        self.vm.screen = screen;
+        let (result, _) = self.counting_then("view", true, build, |runtime, (view, callbacks, tables)| {
+            if runtime.startup.pending() && view.nodes.is_empty() {
+                return stop("This revision produced an empty window.");
+            }
+            let screen = Arc::new(view);
+            // Encode the proposed window with its own tables and wake time
+            // while the previous view remains callable.
+            let previous = std::mem::replace(&mut runtime.vm.tables, tables);
+            let wake = runtime.wake;
+            runtime.wake = runtime.vm.redraw_every.map(|duration| runtime.vm.now.saturating_add(duration));
+            let result = match prepare(runtime, screen.clone()) {
+                Ok(result) => result,
+                Err(error) => {
+                    runtime.vm.tables = previous;
+                    runtime.wake = wake;
+                    return Err(error);
+                }
+            };
+            runtime.updated = false;
+            runtime.callbacks = callbacks;
+            runtime.vm.tables.publish(&previous, &mut runtime.vm.visible, &screen);
+            runtime.vm.screen = screen;
+            Ok(result)
+        })?;
         Ok(result)
     }
 
     pub fn invoke(&mut self, callback: u64, args: &[J]) -> Res<()> {
         self.vm.tones.clear();
         let Some(call) = self.callbacks.get(&callback).cloned() else { return stop("This control has changed. Read the current view and try again.") };
-        if let Some(key) = call.table {
-            return self.pick_table(&key, call.origin, call.function, args);
-        }
+        use crate::view::Target;
+        let bound;
+        let args = match call.target {
+            Target::Direct => args,
+            Target::Table(key) => return self.pick_table(&key, call.origin, call.function, args),
+            Target::Count { from, to, live } => {
+                if !matches!(args, [value] if (live && value.is_null()) || value.as_i64().is_some_and(|n| (from..=to).contains(&n))) {
+                    return stop("Enter a whole number between the two limits.");
+                }
+                args
+            }
+            Target::Step(n) => {
+                if !args.is_empty() {
+                    return stop("A step button takes no arguments.");
+                }
+                bound = [J::from(n)];
+                &bound
+            }
+        };
         self.turn("control", |vm| {
             vm.origin = call.origin;
             let Value::Fn(f) = &call.function else { return stop("The control has no action.") };
@@ -507,16 +651,27 @@ impl Runtime {
     /// private snapshot. A new declaration cannot inherit an unrelated value
     /// by reusing its name.
     pub fn window_state(&self) -> J {
-        let mut state = self.state();
-        let slots = self.vm.program.globals.iter().filter(|g| g.kind != GlobalKind::Let).map(|g| (g.name.to_string(), slot(&self.vm, g))).collect::<serde_json::Map<_, _>>();
+        let vm = &self.vm;
+        let mut fields = serde_json::Map::new();
+        let mut slots = serde_json::Map::new();
+        for (i, g) in vm.program.globals.iter().enumerate().filter(|(_, g)| g.kind != GlobalKind::Let) {
+            let part = self.part_names.get(&i);
+            let name = part.map_or(g.name.as_ref(), |part| &part.key);
+            fields.insert(name.to_owned(), vm.to_json(&vm.globals[i], &g.ty));
+            slots.insert(name.to_owned(), slot(vm, g, part));
+        }
+        let mut state = J::Object(fields);
         state["$otalk"] = json!({"version":crate::WINDOW_FORMAT,"app":self.vm.program.name,"slots":slots,"removed":self.removed});
+        for (id, values) in self.pending_timers() {
+            state["$otalk"]["timers"][id.to_string()] = json!(values);
+        }
         self.vm.tables.stamp(&mut state["$otalk"]);
         self.vm.layers.reads.stamp(self.vm.host.as_ref(), state["$otalk"].as_object_mut().expect("window metadata"));
         state
     }
 
     pub fn restore(&mut self, state: &J) -> Res<()> {
-        self.restore_values(state, true)
+        self.restore_values(state, true, true)
     }
 
     /// Seed a fresh window with former keeps selected by the trusted
@@ -537,7 +692,7 @@ impl Runtime {
             let mut matched = 0;
             for (i, g) in p.globals.iter().enumerate() {
                 let Some(value) = fields.get(g.name.as_ref()) else { continue };
-                let mut before = slot(vm, g);
+                let mut before = slot(vm, g, None);
                 before["storage"] = json!("keep");
                 if g.kind != GlobalKind::State || g.own || !before["owner"].is_null() || slots.get(g.name.as_ref()) != Some(&before) {
                     return stop(format!("The saved value of {} does not match this window.", g.name));
@@ -558,18 +713,26 @@ impl Runtime {
     /// keeps. A window snapshot can supply a keep the owner doesn't have.
     /// The next render dispatches updated before building the view.
     pub fn restore_window(&mut self, state: &J) -> Res<()> {
-        self.restore_values(state, false)
+        self.restore_values(state, false, true)
     }
-    fn restore_values(&mut self, state: &J, settings: bool) -> Res<()> {
+    fn restore_values(&mut self, state: &J, settings: bool, opened: bool) -> Res<()> {
         let Some(fields) = state.as_object() else { return stop("Saved window state must be an object.") };
         let schema = fields.get("$otalk");
-        if let Some(meta) = schema
-            && (meta["version"] != crate::WINDOW_FORMAT || meta["app"].as_str() != Some(self.vm.program.name.as_ref()) || !meta["slots"].is_object())
-        {
-            return stop("This window snapshot belongs to a different app or state version.");
+        if let Some(meta) = schema {
+            if meta["version"] != crate::WINDOW_FORMAT || meta["app"].as_str() != Some(self.vm.program.name.as_ref()) {
+                return stop("This window snapshot belongs to a different app or state version.");
+            }
+            if meta["slots"].as_object().is_none_or(|slots| slots.len() + 1 != fields.len()) {
+                return stop("The saved window is missing a value or its type.");
+            }
+        }
+        if Self::has_numbered_parts(state) {
+            return stop("Reopen this saved window with its original app revision.");
         }
         self.vm.layers.reads.authorize(self.vm.host.as_mut(), state)?;
+        let part_names = self.part_names.clone();
         let ((timers, removed, tables), _) = self.counting("restore", false, |vm, weight| {
+            vm.keys.clear();
             let p = vm.program.clone();
             let mut saved = BTreeMap::<String, (J, J)>::new();
             if let Some(meta) = schema {
@@ -600,8 +763,13 @@ impl Runtime {
                     continue;
                 }
                 let from_owner = !settings && vm.loaded_keeps.contains(&i);
-                if let Some((info, value)) = saved.remove(g.name.as_ref()) {
-                    let expected = slot(vm, g);
+                let part = part_names.get(&i);
+                let name = part.map_or(g.name.as_ref(), |part| &part.key);
+                if let Some((info, value)) = saved.remove(name) {
+                    let expected = slot(vm, g, part);
+                    if part.is_some() && info.get("scope") != expected.get("scope") {
+                        return stop("Several fields share a local name. Save a copy of your edits before changing this view.");
+                    }
                     let same_owner = info.get("owner") == expected.get("owner");
                     // Moving a keep into a window and undoing that change
                     // both require the same declaration and structural type.
@@ -629,20 +797,28 @@ impl Runtime {
                 } else if schema.is_none()
                     && !from_owner
                     && vm.layers.owner(g.at).is_none()
-                    && let Some(value) = fields.get(g.name.as_ref())
+                    && let Some(value) = fields.get(name)
                 {
                     assign(vm, i, value)?;
                 }
             }
             let tables = Tables::restore(schema);
             weight.bytes = tables.bytes;
-            Ok((timers(vm)?, saved, tables))
+            let delays = schema.and_then(|meta| meta.get("timers"));
+            let timers = timers(vm, opened, |id| {
+                let entry = delays?.get(id.to_string())?.as_array()?;
+                let [every, delay] = entry.as_slice() else { return None };
+                Some((every.as_i64()?, delay.as_i64()?))
+            })?;
+            Ok((timers, saved, tables))
         })?;
         self.removed = removed;
         self.vm.tables = tables;
         self.timers = timers;
-        self.opened = true;
-        self.tasks.clear();
+        self.opened = opened;
+        self.cancel_tasks();
+        self.wake = None;
+        self.focus = Default::default();
         self.callbacks.clear();
         self.updated = true;
         Ok(())
@@ -651,30 +827,46 @@ impl Runtime {
     /// Transfer mutable globals by their declared name and structural type.
     /// Removed values stay available if that revision is restored.
     pub fn transfer(&mut self, old: &Runtime) -> Res<()> {
-        self.transfer_values(old, true)
+        self.transfer_values(old, true, old.window_context())
     }
     /// Stage a window with current input and the candidate's settings.
     /// Call advance only after all participating windows commit.
     pub fn transfer_window(&mut self, old: &Runtime) -> Res<()> {
-        self.transfer_values(old, false)
+        self.transfer_window_in(old, old.window_context())
     }
-    fn transfer_values(&mut self, old: &Runtime, settings: bool) -> Res<()> {
+    /// The kit may have a newer palette or size than the last frame.
+    pub fn transfer_window_in(&mut self, old: &Runtime, context: WindowContext) -> Res<()> {
+        self.transfer_values(old, false, context)
+    }
+    fn transfer_values(&mut self, old: &Runtime, settings: bool, context: WindowContext) -> Res<()> {
         if self.vm.program.name != old.vm.program.name {
             return stop("These revisions belong to different apps.");
         }
-        let now = self.vm.now;
-        self.set_clock(old.vm.now);
-        if let Err(e) = self.restore_values(&old.window_state(), settings) {
-            self.set_clock(now);
-            return Err(e);
-        }
+        self.restore_in(&old.window_state(), settings, context)?;
         self.vm.rng = old.vm.rng;
-        self.vm.size = old.vm.size;
-        self.vm.dark = old.vm.dark;
-        self.vm.colors = old.vm.colors.clone();
         self.vm.visible = old.vm.visible.clone();
-        self.opened = old.opened;
         Ok(())
+    }
+
+    /// Restore a live window from another worker after the host checks access.
+    pub fn restore_window_in(&mut self, state: &J, context: WindowContext) -> Res<()> {
+        self.restore_in(state, false, context)
+    }
+    fn restore_in(&mut self, state: &J, settings: bool, context: WindowContext) -> Res<()> {
+        WindowContext::check_size(context.size)?;
+        let now = self.vm.now;
+        let size = std::mem::replace(&mut self.vm.size, context.size);
+        let dark = std::mem::replace(&mut self.vm.dark, context.dark);
+        let colors = std::mem::replace(&mut self.vm.colors, context.colors);
+        // Restored timers read the window's size and palette. Leave the old
+        // deadlines untouched until the transfer succeeds.
+        self.switch_clock(context.clock);
+        self.restore_values(state, settings, context.opened).inspect_err(|_| {
+            self.switch_clock(now);
+            self.vm.size = size;
+            self.vm.dark = dark;
+            self.vm.colors = colors;
+        })
     }
 
     /// Publish the candidate only after the new view has rendered successfully.
@@ -682,17 +874,27 @@ impl Runtime {
         if self.startup.pending() {
             return stop("Finish opening this window before applying the update.");
         }
+        if self.vm.program.name != program.name {
+            return stop("These revisions belong to different apps.");
+        }
         validate(&program, self.vm.host.as_ref())?;
+        let state = self.window_state();
         let mut candidate = Self::new_without_init(program);
         candidate.vm.limits = self.vm.limits;
         candidate.vm.cancel = self.vm.cancel.clone();
         candidate.vm.deadline = self.vm.deadline;
         candidate.zone = self.zone.clone();
         candidate.vm.now = self.vm.now;
+        candidate.vm.size = self.vm.size;
+        candidate.vm.dark = self.vm.dark;
+        candidate.vm.colors = self.vm.colors.clone();
+        let mut added = AddedState { window: &state, rng: self.vm.rng };
         std::mem::swap(&mut self.vm.host, &mut candidate.vm.host);
         let result = (|| {
-            candidate.transact("initial values", false, |vm| init(vm, false))?;
-            candidate.transfer(self)?;
+            candidate.transact("initial values", false, |vm| init_with_settings(vm, false, |vm| replacement_settings(vm, &state), Some(&mut added)))?;
+            candidate.restore_values(&state, true, self.opened)?;
+            candidate.vm.visible = self.vm.visible.clone();
+            candidate.vm.rng = added.rng;
             let (w, h) = self.vm.size;
             candidate.render(w, h)
         })();
@@ -711,6 +913,7 @@ impl Runtime {
 
     fn new_without_init(program: Arc<Program>) -> Self {
         Self {
+            part_names: parts::names(&program),
             retained: vec![0; program.globals.len()],
             vm: Vm::new(program, Box::new(Isolated)),
             revision: revision(),
@@ -727,9 +930,18 @@ impl Runtime {
             removed: BTreeMap::new(),
             offered: false,
             checking: false,
-            focus: None,
+            focus: Default::default(),
             sandbox: Default::default(),
         }
+    }
+
+    // The destination has its own clock. Preserve only the time left to
+    // the next tick, never the time that passed while the app was closed.
+    fn pending_timers(&self) -> impl Iterator<Item = (u64, (i64, i64))> {
+        self.timers.iter().filter_map(|timer| {
+            let delay = timer.at.saturating_sub(self.vm.now).max(0);
+            (delay < timer.every).then_some((timer.handler, (timer.every, delay)))
+        })
     }
 
     pub fn setting(&mut self, name: &str, value: J) -> Res<()> {
@@ -737,13 +949,12 @@ impl Runtime {
         if self.vm.program.globals[i as usize].kind != GlobalKind::Setting {
             return stop("That name does not refer to a setting.");
         }
-        let timers = self.turn("setting", |vm| {
+        let pending = self.pending_timers().collect::<HashMap<_, _>>();
+        let opened = self.opened;
+        self.timers = self.turn("setting", |vm| {
             assign(vm, i as usize, &value)?;
-            timers(vm)
+            timers(vm, opened, |id| pending.get(&id).copied())
         })?;
-        if self.opened {
-            self.timers = timers;
-        }
         Ok(())
     }
 
@@ -777,14 +988,74 @@ impl Runtime {
 }
 
 pub(crate) fn init(vm: &mut Vm, restart: bool) -> Res<()> {
+    init_with_settings(vm, restart, |_| BTreeMap::new(), None)
+}
+
+// A replacement can introduce a field whose initializer reads a setting.
+// Match the same owner and type that the full transfer will check later.
+fn replacement_settings(vm: &Vm, state: &J) -> BTreeMap<String, J> {
+    let meta = &state["$otalk"];
+    vm.program
+        .settings
+        .iter()
+        .filter_map(|s| {
+            let global = &vm.program.globals[s.global as usize];
+            let name = global.name.as_ref();
+            let (info, value) = if let Some(value) = state.get(name) {
+                (&meta["slots"][name], value)
+            } else {
+                let removed = meta["removed"].get(name)?;
+                (removed.get(0)?, removed.get(1)?)
+            };
+            (info == &slot(vm, global, None)).then(|| (name.to_owned(), value.clone()))
+        })
+        .collect()
+}
+
+// During replacement only new state can consume draws from the live
+// sequence. Transfer restores the other fields, including removed ones.
+struct AddedState<'a> {
+    window: &'a J,
+    rng: Rng,
+}
+
+impl AddedState<'_> {
+    fn is_new(&self, name: &str) -> bool {
+        self.window.get(name).is_none() && self.window["$otalk"]["removed"].get(name).is_none()
+    }
+}
+
+fn init_with_settings(vm: &mut Vm, restart: bool, settings: impl FnOnce(&Vm) -> BTreeMap<String, J>, mut added: Option<&mut AddedState<'_>>) -> Res<()> {
     let p = vm.program.clone();
     if !restart {
         vm.layers = crate::layers::Layers::new(vm.host.origins(), &p)?;
+    }
+    let settings = settings(vm);
+    let mut supplied = BTreeMap::new();
+    if !settings.is_empty() {
+        for s in &p.settings {
+            if let Some(value) = settings.get(p.globals[s.global as usize].name.as_ref()) {
+                supplied.insert(s.global, (s, value));
+            }
+        }
+        if supplied.len() != settings.len() {
+            return stop("There is no setting with that name.");
+        }
     }
     for index in &p.order {
         let i = *index as usize;
         let g = &p.globals[i];
         if restart && matches!(g.kind, GlobalKind::Keep | GlobalKind::Setting) {
+            continue;
+        }
+        if g.kind == GlobalKind::Setting
+            && let Some((setting, raw)) = supplied.get(index)
+        {
+            let value = vm.decode_saved(raw, &g.ty, 0)?;
+            if !matches!(setting.choices, Choices::List(_)) {
+                check_setting(vm, setting, &value)?;
+            }
+            vm.globals[i] = value;
             continue;
         }
         if g.kind == GlobalKind::Keep {
@@ -811,10 +1082,22 @@ pub(crate) fn init(vm: &mut Vm, restart: bool) -> Res<()> {
                 continue;
             }
         }
-        vm.globals[i] = match g.init {
-            Some(f) => vm.call_func(&mut Machine::default(), f, [])?,
-            None => empty(&p, &g.ty),
+        vm.globals[i] = match (g.init, added.as_deref_mut()) {
+            (Some(f), Some(active)) if g.kind == GlobalKind::State && active.is_new(&g.name) => {
+                std::mem::swap(&mut vm.rng, &mut active.rng);
+                let value = vm.call_func(&mut Machine::default(), f, []);
+                std::mem::swap(&mut vm.rng, &mut active.rng);
+                value?
+            }
+            (Some(f), _) => vm.call_func(&mut Machine::default(), f, [])?,
+            (None, _) => empty(&p, &g.ty),
         };
+    }
+    // A choice list can call a function that reads a later declaration.
+    for (setting, _) in supplied.into_values() {
+        if matches!(setting.choices, Choices::List(_)) {
+            check_setting(vm, setting, &vm.globals[setting.global as usize].clone())?;
+        }
     }
     Ok(())
 }
@@ -830,37 +1113,43 @@ fn convert(vm: &mut Vm, value: &J, from: &Type, f: u32, name: &str) -> Res {
     vm.call_func(&mut Machine::default(), f, [old])
 }
 
-fn slot(vm: &Vm, g: &otalk_lang::check::Global) -> J {
-    json!({"owner":vm.layers.owner(g.at),"shape":vm.program.types.shape(&g.ty),"storage":match g.kind {
+fn slot(vm: &Vm, g: &otalk_lang::check::Global, part: Option<&parts::Local>) -> J {
+    let mut info = json!({"owner":vm.layers.owner(g.at),"shape":vm.program.types.shape(&g.ty),"storage":match g.kind {
         GlobalKind::State=>"state", GlobalKind::Keep=>"keep",GlobalKind::Setting=>"setting",GlobalKind::Let=>"let"
-    }})
+    }});
+    if let Some(scope) = part.and_then(|p| p.scope) {
+        info["scope"] = scope.into();
+    }
+    info
 }
 
 fn assign(vm: &mut Vm, i: usize, value: &J) -> Res<()> {
     let p = vm.program.clone();
     let g = &p.globals[i];
     let candidate = vm.decode_saved(value, &g.ty, 0)?;
-    if let Some(s) = p.settings.iter().find(|s| s.global as usize == i)
-        && !legal(vm, s, &candidate)?
-    {
-        return stop(format!("Choose a permitted value for {}.", g.name));
+    if let Some(s) = p.settings.iter().find(|s| s.global as usize == i) {
+        check_setting(vm, s, &candidate)?;
     }
     vm.globals[i] = candidate;
     Ok(())
 }
-fn legal(vm: &mut Vm, s: &Setting, v: &Value) -> Res<bool> {
+fn check_setting(vm: &mut Vm, s: &Setting, v: &Value) -> Res<()> {
     let fits = |n: f64, start: f64| {
         s.step.is_none_or(|step| {
             let offset = (n - start) / step;
             (offset - offset.round()).abs() < 1e-7
         })
     };
-    Ok(match &s.choices {
+    let legal = match &s.choices {
         Choices::Ints(a, b) | Choices::Durations(a, b) => (*a..=*b).contains(&v.as_int()) && fits(v.as_num(), *a as f64),
         Choices::Nums(a, b) => (*a..=*b).contains(&v.as_num()) && fits(v.as_num(), *a),
         Choices::List(f) => vm.call_func(&mut Machine::default(), *f, [])?.as_list().contains(v),
         Choices::Any => true,
-    })
+    };
+    if !legal {
+        return stop(format!("Choose a permitted value for {}.", vm.program.globals[s.global as usize].name));
+    }
+    Ok(())
 }
 
 fn arguments(vm: &mut Vm, f: u32, args: &[J], files: bool) -> Res<Vec<Value>> {
@@ -892,14 +1181,10 @@ fn arguments(vm: &mut Vm, f: u32, args: &[J], files: bool) -> Res<Vec<Value>> {
 
 fn dispatch(vm: &mut Vm, event: &str, kind: Option<&str>, args: &[J]) -> Res<()> {
     let p = vm.program.clone();
-    if matches!(event, "key" | "key_up")
+    if event == "key"
         && let Some(key) = args.first().and_then(|j| j["name"].as_str())
     {
-        if event == "key" {
-            vm.keys.insert(key.to_owned());
-        } else {
-            vm.keys.remove(key);
-        }
+        vm.keys.insert(key.to_owned());
     }
     for on in &p.ons {
         if &*on.event != event || on.kind.map(|i| p.types.records[i as usize].name.as_ref()) != kind {
@@ -915,14 +1200,30 @@ fn dispatch(vm: &mut Vm, event: &str, kind: Option<&str>, args: &[J]) -> Res<()>
     }
     Ok(())
 }
-fn timers(vm: &mut Vm) -> Res<Vec<Timer>> {
+fn timers(vm: &mut Vm, opened: bool, pending: impl Fn(u64) -> Option<(i64, i64)>) -> Res<Vec<Timer>> {
+    use otalk_lang::facts::fingerprint;
+    if !opened {
+        return Ok(Vec::new());
+    }
+    let mut occurrences = HashMap::new();
     let p = vm.program.clone();
     let mut result = Vec::new();
     for (index, on) in p.ons.iter().enumerate() {
         if let Some(f) = on.every {
             let every = vm.call_func(&mut Machine::default(), f, [])?.as_int().max(16);
-            if let Some(at) = vm.now.checked_add(every) {
-                result.push(Timer { index, every, at });
+            // Inserting another handler can change its index. Count only
+            // matching declarations in the same layer to distinguish copies.
+            let span = p.funcs[on.body as usize].at;
+            let signature = fingerprint([vm.layers.owner(span).unwrap_or_default(), span.of(&p.source)]);
+            let count = occurrences.entry(signature).or_insert(0u64);
+            let handler = fingerprint([signature.to_le_bytes(), count.to_le_bytes()]);
+            *count += 1;
+            let delay = match pending(handler) {
+                Some((interval, delay)) if interval == every && (0..=every).contains(&delay) => delay,
+                _ => every,
+            };
+            if let Some(at) = vm.now.checked_add(delay) {
+                result.push(Timer { index, every, at, handler });
             }
         }
     }

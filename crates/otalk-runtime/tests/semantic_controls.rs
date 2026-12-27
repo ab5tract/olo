@@ -130,3 +130,55 @@ fn simulated_input_uses_the_label_unless_the_field_has_its_own_name() {
     }"#;
     runtime(app, checks).run_check(0).unwrap();
 }
+
+#[test]
+fn a_new_number_replaces_a_readout_result_and_an_operator_extends_it() {
+    let app = include_str!("../../../data/otalk/apps/calculator/app.otalk");
+    let checks = r#"check calculator.keys "Start a new number or continue an answer" {
+        fill("Expression", with: "8/2")
+        press("Enter")
+        expect screen.text("Expression") == "4"
+        type("3")
+        type(".5")
+        expect screen.text("Expression") == "3.5"
+        press("Enter")
+        type("+")
+        type("2")
+        expect screen.text("Expression") == "3.5+2"
+        click("key-=")
+        type(".25")
+        expect screen.text("Expression") == ".25"
+        click("key-=")
+        type("(2+")
+        type("3)")
+        expect screen.text("Expression") == "(2+3)"
+        press("Enter")
+        fill("Expression", with: "+8")
+        expect screen.text("Expression") == "+8"
+    }"#;
+    runtime(app, checks).run_check(0).unwrap();
+}
+
+#[test]
+fn ordinary_fields_and_unselected_readouts_keep_the_existing_text() {
+    let app = r#"app Ledger {
+        state line = "12"
+        state note = "A"
+        view {
+            Readout(selected: false) {
+                Field(line, name: "Line", focus: true, change: text => line = text)
+            }
+            Column(selected: true) {
+                Field(note, name: "Note", change: text => note = text)
+            }
+        }
+    }"#;
+    let checks = r#"check ledger "Add digits to an unfinished line and a note" {
+        type("3")
+        expect screen.text("Line") == "123"
+        click("Note")
+        type("4")
+        expect screen.text("Note") == "A4"
+    }"#;
+    runtime(app, checks).run_check(0).unwrap();
+}

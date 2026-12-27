@@ -31,10 +31,28 @@ const DEFER_EMPTY_CHECKS: u32 = 128;
 const DESKTOP_TASKS: u32 = 256;
 const DESKTOP_CLOCK: u32 = 512;
 const TONES: u32 = 1024;
+const INITIAL_SETTINGS: u32 = 2048;
+const WINDOW_CONTEXT: u32 = 4096;
+const INITIAL_DISPLAY: u32 = 8192;
+const KEY_RELEASE: u32 = 1 << 15;
+const RENDER_WINDOW: u32 = 1 << 16;
+const ADVANCE_CLOCK: u32 = 1 << 17;
 const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
 
 pub fn announce(w: &mut impl Write, prepare_window: bool, defer_empty_checks: bool) -> Result<()> {
-    let mut flags = REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS | DESKTOP_TASKS | DESKTOP_CLOCK | TONES;
+    let mut flags = REQUIRED
+        | CHECK_RESET
+        | WINDOW_IMPORT
+        | TASK_TIMINGS
+        | DESKTOP_TASKS
+        | DESKTOP_CLOCK
+        | TONES
+        | INITIAL_SETTINGS
+        | WINDOW_CONTEXT
+        | INITIAL_DISPLAY
+        | KEY_RELEASE
+        | RENDER_WINDOW
+        | ADVANCE_CLOCK;
     if prepare_window {
         flags |= PREPARE_WINDOW;
     }
@@ -54,6 +72,12 @@ pub struct Capabilities {
     pub desktop_tasks: bool,
     pub desktop_clock: bool,
     pub tones: bool,
+    pub initial_settings: bool,
+    pub window_context: bool,
+    pub initial_display: bool,
+    pub key_release: bool,
+    pub render_window: bool,
+    pub advance_clock: bool,
 }
 
 pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
@@ -71,6 +95,12 @@ pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
         desktop_tasks: word(12) & DESKTOP_TASKS != 0,
         desktop_clock: word(12) & DESKTOP_CLOCK != 0,
         tones: word(12) & TONES != 0,
+        initial_settings: word(12) & INITIAL_SETTINGS != 0,
+        window_context: word(12) & WINDOW_CONTEXT != 0,
+        initial_display: word(12) & INITIAL_DISPLAY != 0,
+        key_release: word(12) & KEY_RELEASE != 0,
+        render_window: word(12) & RENDER_WINDOW != 0,
+        advance_clock: word(12) & ADVANCE_CLOCK != 0,
     })
 }
 
@@ -150,6 +180,10 @@ pub struct Start {
     pub zone: String,
     pub isolated: bool,
     pub origins: Vec<(Span, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, J>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<otalk_runtime::WindowDisplay>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,6 +206,10 @@ pub struct Initialize {
     pub seed: u64,
     pub zone: String,
     pub origins: Vec<(Span, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, J>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<otalk_runtime::WindowDisplay>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -179,6 +217,8 @@ pub struct Initialize {
 pub struct Options {
     pub clock: Option<i64>,
     pub theme: Option<(bool, BTreeMap<String, u32>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<(f64, f64)>,
     pub visible: Vec<(String, Range<usize>, Range<usize>)>,
     pub limits: Option<Limits>,
 }
@@ -200,14 +240,23 @@ pub enum Operation {
     Advance(i64),
     AdvanceTimed(i64),
     Key(String, bool),
+    ReleaseKeys(Option<String>),
     Setting(String, J),
     Settings,
     Offer(String, Vec<J>),
     Render(f64, f64),
+    RenderWindow(f64, f64),
     Restore(J, bool),
+    Transfer(J, otalk_runtime::WindowContext),
     ImportWindow(J),
     Check(usize),
-    ResetCheck { clock: i64, seed: u64, zone: String },
+    ResetCheck {
+        clock: i64,
+        seed: u64,
+        zone: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        settings: BTreeMap<String, J>,
+    },
 }
 
 impl Operation {
@@ -221,6 +270,8 @@ impl Operation {
 pub struct Answer {
     pub result: Result<Output, Stop>,
     pub wake: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<i64>,
     pub trace: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "read_tones")]
     pub tones: Vec<Tone>,
@@ -327,6 +378,12 @@ mod tests {
                 && current.desktop_tasks
                 && current.desktop_clock
                 && current.tones
+                && current.initial_settings
+                && current.window_context
+                && current.initial_display
+                && current.key_release
+                && current.render_window
+                && current.advance_clock
         );
         let mut ordinary = Vec::new();
         announce(&mut ordinary, false, false).unwrap();
@@ -335,7 +392,20 @@ mod tests {
         let original = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat();
         let prior = agree(&mut original.as_slice()).unwrap();
         assert!(
-            !prior.check_reset && !prior.window_import && !prior.task_timings && !prior.prepare_window && !prior.defer_empty_checks && !prior.desktop_tasks && !prior.desktop_clock && !prior.tones
+            !prior.check_reset
+                && !prior.window_import
+                && !prior.task_timings
+                && !prior.prepare_window
+                && !prior.defer_empty_checks
+                && !prior.desktop_tasks
+                && !prior.desktop_clock
+                && !prior.tones
+                && !prior.initial_settings
+                && !prior.window_context
+                && !prior.initial_display
+                && !prior.key_release
+                && !prior.render_window
+                && !prior.advance_clock
         );
         let files = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | DESKTOP_TASKS).to_be_bytes()].concat();
         let files = agree(&mut files.as_slice()).unwrap();
@@ -349,8 +419,24 @@ mod tests {
         assert!(!peer(VERSION, VERSION, REQUIRED & !SCOPED_CALLS));
         assert!(!peer(VERSION, VERSION, REQUIRED & !WINDOW_STATE));
         assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
-        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x800));
+        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x4000));
         assert!(agree(&mut &greeting[..15]).is_err());
+    }
+
+    #[test]
+    fn startup_packets_without_settings_match_earlier_workers() {
+        let start = br#"{"source":"app A {}","ends":8,"imports":[],"clock":1,"seed":2,"zone":"UTC","isolated":true,"origins":[]}"#;
+        let window = br#"{"clock":1,"seed":2,"zone":"UTC","origins":[]}"#;
+        let reset = br#"{"ResetCheck":{"clock":1,"seed":2,"zone":"UTC"}}"#;
+        let app: Start = serde_json::from_slice(start).unwrap();
+        let init: Initialize = serde_json::from_slice(window).unwrap();
+        let next: Operation = serde_json::from_slice(reset).unwrap();
+        assert!(app.settings.is_empty() && init.settings.is_empty());
+        assert!(app.display.is_none() && init.display.is_none());
+        assert!(matches!(&next, Operation::ResetCheck { settings, .. } if settings.is_empty()));
+        assert_eq!(serde_json::to_vec(&app).unwrap(), start);
+        assert_eq!(serde_json::to_vec(&init).unwrap(), window);
+        assert_eq!(serde_json::to_vec(&next).unwrap(), reset);
     }
 
     #[test]

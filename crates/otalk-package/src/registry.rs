@@ -556,6 +556,12 @@ impl Registry {
         Ok(draft)
     }
 
+    /// The publication immediately before a saved revision, including an
+    /// Undo or Redo. Older drafts can refer to declarations in that source.
+    pub fn parent_revision(&self, id: &str, revision: &str) -> Result<Option<String>> {
+        Ok(self.read_revision(id, revision)?.parent)
+    }
+
     pub fn rollback(&self, id: &str) -> Result<Draft> {
         let status = self.status(id)?;
         let previous = status.previous.as_deref().context("This app has no earlier revision.")?;

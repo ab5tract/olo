@@ -46,12 +46,11 @@ fn matches_binding(parts: &otalk_store::Parts, title: &str, revision: &str, sour
 }
 
 pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mode, updates: Option<offers::Updates>, start: otalk_kit::WindowStart) -> Result<Runtime> {
-    let otalk_kit::WindowStart { cancel, pending } = start;
+    let otalk_kit::WindowStart { cancel, pending, display } = start;
     let draft = broker::load(profile, id, safe)?;
     let source = draft.effective()?;
     let imports = otalk_tools::interfaces(&profile.registry(), &draft)?;
     let program = Arc::new(source.compile(&imports)?);
-    let settings = source.settings.clone();
     let bind = |compiled: &[otalk_lang::Interface]| -> Result<WindowBinding> {
         let revision = draft.expected.as_deref().context("Install the calling app first.")?;
         let mut data = broker.connect(&draft, safe)?;
@@ -81,6 +80,7 @@ pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mod
         let window_reads = if mode == Mode::Window { data.window_reads().ok() } else { None };
         let host = Live {
             safe,
+            display: if mode == Mode::Probe { None } else { display },
             window_reads,
             owners,
             mode,
@@ -100,7 +100,7 @@ pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mod
         };
         Ok(WindowBinding { host: Box::new(host), clock: time, seed: if demo { otalk_examples::SEED } else { time as u64 }, zone: zone.into() })
     };
-    let mut runtime = if mode == Mode::Probe {
+    let runtime = if mode == Mode::Probe {
         let WindowBinding { host, clock, seed, zone } = bind(&imports)?;
         Runtime::launch_with_cancel(program, imports, host, clock, seed, &zone, cancel)?
     } else if let Some(child) = pending {
@@ -108,9 +108,6 @@ pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mod
     } else {
         Runtime::launch_window(program.clone(), imports, cancel, bind)?
     };
-    for (name, value) in settings {
-        runtime.setting(&name, value)?;
-    }
     Ok(runtime)
 }
 
@@ -184,6 +181,7 @@ enum Outside {
 
 struct Live {
     safe: bool,
+    display: Option<otalk_runtime::WindowDisplay>,
     window_reads: Option<Value>,
     owners: BTreeMap<Arc<str>, String>,
     mode: Mode,
@@ -257,6 +255,14 @@ impl Live {
 }
 
 impl Host for Live {
+    fn take_initial_display(&mut self) -> Option<otalk_runtime::WindowDisplay> {
+        self.display.take()
+    }
+
+    fn take_initial_settings(&mut self) -> BTreeMap<String, Value> {
+        std::mem::take(&mut self.source.settings)
+    }
+
     fn window_reads(&self) -> Option<Value> {
         self.window_reads.clone()
     }

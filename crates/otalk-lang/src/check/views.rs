@@ -85,11 +85,15 @@ impl Checker<'_> {
         if given("context") != given("choose") {
             self.say(n.at, "A context menu needs both `context` for its labels and `choose` to handle a selection.");
         }
+        if el.name.as_ref() == "Stepper" && given("edit") && given("change") {
+            self.say(n.at, "Choose one Stepper handler. Use `edit` while typing or `change` on Enter or when the field loses focus.");
+        }
         // Require an accessible `label` on icon-only interactive controls.
         let silent = match &*el.name {
             "Icon" => given("press") || given("context") || given("drag") || given("drop"),
             "Button" | "Check" | "Switch" => !given("label"),
             "Slider" => true,
+            "Stepper" => !self.cx().labeled,
             "Field" | "Editor" => !given("hint") && !self.cx().labeled,
             _ => false,
         };

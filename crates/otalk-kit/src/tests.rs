@@ -5,8 +5,14 @@
 mod automatic_layout;
 #[path = "tests/components.rs"]
 mod components;
+#[path = "tests/forms.rs"]
+mod forms;
+#[path = "tests/grid.rs"]
+mod grid;
 #[path = "tests/ime.rs"]
 mod ime;
+#[path = "tests/multiline.rs"]
+mod multiline;
 #[path = "tests/pointer.rs"]
 mod pointer;
 
@@ -61,7 +67,8 @@ fn press(window: &WindowHandle<Window>, command: &'static str) {
 }
 
 fn read(window: &WindowHandle<Window>, name: &str) -> String {
-    let nodes = lint::nodes(window);
+    // A command such as Undo can finish while the tree still shows the previous frame.
+    let nodes = lint::drawn(window, |cx| olo_kit::agent::tree(cx).nodes);
     nodes.iter().find(|n| n.name.as_deref() == Some(name)).and_then(|n| n.value.clone()).unwrap_or_else(|| panic!("Missing {name} in {nodes:?}"))
 }
 
@@ -553,6 +560,114 @@ impl Participant {
 }
 
 #[test]
+fn a_draft_loss_warning_outlasts_an_edit_error_and_a_successful_refresh() {
+    let _lint = Lint::new();
+    let hub = sample(
+        r#"app Notes {
+        state note = "Private draft"
+        view { Field(note, name: "Note", focus: true, change: s => note = s) }
+    }"#,
+    );
+    let window = &hub.windows[&1];
+    let alerts = || lint::drawn(window, |cx| olo_kit::agent::tree(cx).nodes.into_iter().filter(|n| n.role == "Alert").collect::<Vec<_>>());
+    on(window, |w, cx| {
+        w.error = Some("The edit failed.".into());
+        w.draft_loss = true;
+        cx.invalidate();
+    });
+    let first = alerts();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].value.as_deref(), Some("The edit failed."));
+    on(window, |w, cx| w.enqueue(Task::Refresh, None, cx));
+    wait(window);
+    let warning = alerts();
+    assert_eq!(warning.len(), 1);
+    assert_eq!(warning[0].name.as_deref(), Some("Some unsaved text was lost"));
+    assert!(!warning[0].value.as_deref().unwrap().contains("Private draft"));
+    assert!(on(window, |w, cx| w.controls.inputs.editing(cx)));
+    for action in ["Retry", "Dismiss"] {
+        on(window, |w, cx| {
+            w.error = Some("The edit failed.".into());
+            cx.invalidate();
+        });
+        assert_eq!(alerts()[0].value.as_deref(), Some("The edit failed."));
+        let at = center(window, action);
+        for down in [true, false] {
+            click_at(window, at, olo_kit::MouseButton::Left, down);
+        }
+        wait(window);
+        assert_eq!(alerts()[0].name.as_deref(), Some("Some unsaved text was lost"));
+        assert!(on(window, |w, cx| w.controls.inputs.editing(cx)));
+        // Retry and the next warning's Dismiss occupy the same spot.
+        let at = center(window, "Dismiss");
+        for down in [true, false] {
+            on(window, move |_, cx| cx.headless_clicks(at, olo_kit::MouseButton::Left, down, Default::default(), 2)).recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert_eq!(alerts()[0].name.as_deref(), Some("Some unsaved text was lost"));
+    }
+    let at = center(window, "Dismiss");
+    for down in [true, false] {
+        click_at(window, at, olo_kit::MouseButton::Left, down);
+    }
+    assert!(alerts().is_empty());
+    assert!(on(window, |w, cx| w.controls.inputs.editing(cx)));
+    window.close();
+}
+
+#[test]
+fn a_failed_calculation_explains_the_operation_in_the_window() {
+    let _lint = Lint::new();
+    let hub = sample(
+        r#"app Shares {
+            state riders = 0
+            state each = 0
+            view { Button("Split fare", press: () => each = 75 / riders) }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    let at = center(w, "Split fare");
+    for down in [true, false] {
+        click_at(w, at, olo_kit::MouseButton::Left, down);
+    }
+    lint::until_drawn(w, "the failed calculation", |w, _| w.error.is_some());
+    let alert = lint::nodes(w).into_iter().find(|n| n.role == "Alert").unwrap();
+    assert_eq!(alert.value.as_deref(), Some("The app tried to divide by zero."));
+    w.close();
+}
+
+#[test]
+fn a_queued_edit_cannot_land_in_a_different_field_in_the_same_slot() {
+    let _lint = Lint::new();
+    fn routes() -> anyhow::Result<otalk_runtime::Runtime> {
+        let app = r#"app Routes {
+            state outbound = false
+            state source = "Warehouse"
+            state destination = "Dock"
+            view { Column {
+                if outbound { Field(destination, name: "To", focus: true, change: t => destination = t) }
+                else { Field(source, name: "From", focus: true, change: t => source = t) }
+                Button("Next", id: "next", press: () => outbound = true)
+                Text(destination, name: "Delivery")
+            } }
+        }"#;
+        let program = compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+        Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Participant::pause(Desktop::new("olo.otalk-routes", "Routes", routes).revisions(dir.path().join("active"), routes), 1);
+    let window = host.hub.windows[&1].clone();
+    press(&window, "otalk:next");
+    on(&window, |_, cx| cx.headless_text_input(TextInputEvent::Insert("Store".into())));
+    assert!(on(&window, |w, _| w.queue.iter().any(|q| matches!(q.task, Task::Edit { text: Some(_), .. }))));
+    host.stage().unwrap();
+    host.release(Ok(()));
+    lint::until_drawn(&window, "the queued change", |w, _| w.running.is_none() && w.queue.is_empty() && w.revision.is_none());
+    assert_eq!(read(&window, "Delivery"), "Dock");
+    assert!(on(&window, |w, _| w.error.is_some()));
+    window.close();
+}
+
+#[test]
 fn folder_launches_wait_for_the_revision_decision() {
     let _lint = Lint::new();
     let dir = tempfile::tempdir().unwrap();
@@ -997,7 +1112,8 @@ fn only_a_fresh_authorized_window_can_import_prior_app_data() {
             if id != 1 {
                 return Ok(());
             }
-            let mut old = vm.state();
+            assert!(vm.state().is_null());
+            let mut old = counter(1)?.window_state();
             old["count"] = json!(42);
             old["note"] = json!("Legacy text");
             for slot in old["$otalk"]["slots"].as_object_mut().unwrap().values_mut() {
@@ -1217,6 +1333,120 @@ fn command_palette_reads_and_rechecks_the_active_window() {
 fn type_key(window: &WindowHandle<Window>, key: &'static str) {
     on(window, move |_, cx| cx.headless_key(key)).recv_timeout(Duration::from_secs(5)).unwrap();
     wait(window);
+}
+
+#[test]
+fn the_window_does_not_receive_the_release_of_an_arrow_used_by_a_control() {
+    let _lint = Lint::new();
+    let hub = sample(
+        r#"app Mixer {
+            state level = 2.0
+            state mode = 0
+            state down = 0
+            state released = 0
+            on key(k) { if k.name == "Right" { down += 1 } }
+            on key_up(k) { if k.name == "Right" { released += 1 } }
+            view { Column {
+                Slider(level,name:"Level",from:0,to:10,step:1,change:n=>level=n)
+                Choices(["A","B"],mode,presentation:.segments,change:n=>mode=n)
+                Text("{level.round()}/{mode}/{down}/{released}",name:"Events")
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for key in ["tab", "right", "tab", "right"] {
+        type_key(w, key);
+    }
+    assert_eq!(read(w, "Events"), "3/1/0/0");
+    w.close();
+}
+
+#[test]
+fn release_only_listeners_distinguish_window_and_slider_keys() {
+    let _lint = Lint::new();
+    let hub = sample(
+        r#"app Mixer {
+            state level = 2.0
+            state released = 0
+            on key_up(k) { if k.name == "Right" { released += 1 } }
+            view { Column {
+                Slider(level,name:"Level",from:0,to:10,step:1,change:n=>level=n)
+                Text("{level.round()}/{released}",name:"Events")
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    type_key(w, "right");
+    assert_eq!(read(w, "Events"), "2/1");
+    type_key(w, "tab");
+    type_key(w, "right");
+    assert_eq!(read(w, "Events"), "3/1");
+    w.close();
+}
+
+#[test]
+fn keys_down_observes_press_release_and_blur_without_explicit_handlers() {
+    let _lint = Lint::new();
+    let desktop = Desktop::new("olo.otalk-held-keys", "Compass", || {
+        let app = r#"app Compass {
+            view { Text(if keys.down("Right") { "Held" } else { "Released" }, name: "Right arrow") }
+        }"#;
+        let program = compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+        Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+    });
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let window = &hub.windows[&1];
+    wait(window);
+    let down = || {
+        on(window, |_, cx| cx.headless_key_event(KeyDownEvent { keystroke: olo_kit::Keystroke::parse("right").unwrap(), is_held: false })).recv_timeout(Duration::from_secs(5)).unwrap();
+        wait(window);
+        assert_eq!(read(window, "Right arrow"), "Held");
+    };
+    down();
+    on(window, |_, cx| cx.headless_key_event(olo_kit::KeyUpEvent { keystroke: olo_kit::Keystroke::parse("right").unwrap() })).recv_timeout(Duration::from_secs(5)).unwrap();
+    wait(window);
+    assert_eq!(read(window, "Right arrow"), "Released");
+    down();
+    on(window, |w, cx| w.window_activated(false, cx));
+    wait(window);
+    assert_eq!(read(window, "Right arrow"), "Released");
+    window.close();
+}
+
+#[test]
+fn a_field_taking_focus_keeps_the_release_of_an_app_key() {
+    let _lint = Lint::new();
+    let hub = sample(
+        r#"app Compass {
+        state note = ""
+        state releases = 0
+        on key_up(k) { releases += 1 }
+        view { Column {
+            Text(if keys.down("Right") { "Held" } else { "Released" }, name: "Right arrow")
+            Field(note, id: "note", name: "Note", change: s => note = s)
+            Text("{releases}", name: "Releases")
+        } }
+    }"#,
+    );
+    let window = &hub.windows[&1];
+    assert!(!on(window, |w, cx| w.controls.inputs.editing(cx)));
+    on(window, |_, cx| cx.headless_key_event(KeyDownEvent { keystroke: olo_kit::Keystroke::parse("right").unwrap(), is_held: false })).recv_timeout(Duration::from_secs(5)).unwrap();
+    wait(window);
+    assert_eq!(read(window, "Right arrow"), "Held");
+    let field = lint::nodes(window).into_iter().find(|n| n.name.as_deref() == Some("Note")).unwrap();
+    let at = olo_kit::point(px(field.x + field.width * 0.5), px(field.y + field.height * 0.5));
+    for down in [true, false] {
+        click_at(window, at, olo_kit::MouseButton::Left, down);
+    }
+    assert!(on(window, |w, cx| w.controls.inputs.editing(cx)));
+    for key in ["right", "a"] {
+        on(window, move |_, cx| cx.headless_key_event(olo_kit::KeyUpEvent { keystroke: olo_kit::Keystroke::parse(key).unwrap() })).recv_timeout(Duration::from_secs(5)).unwrap();
+        wait(window);
+    }
+    assert_eq!(read(window, "Right arrow"), "Released");
+    assert_eq!(read(window, "Releases"), "1");
+    window.close();
 }
 
 #[test]
@@ -1596,7 +1826,8 @@ fn an_access_panel_neither_acknowledges_startup_nor_consumes_first_import() {
     .import_window(move |id, vm| {
         assert_eq!(id, 1);
         assert!(!imported.swap(true, Ordering::SeqCst));
-        let mut old = vm.state();
+        assert!(vm.state().is_null());
+        let mut old = counter(1)?.window_state();
         old["note"] = json!("Previous keep");
         for slot in old["$otalk"]["slots"].as_object_mut().unwrap().values_mut() {
             slot["storage"] = json!("keep");
@@ -2092,6 +2323,36 @@ fn a_discarded_candidate_secret_view_cannot_remove_the_live_draft() {
 }
 
 #[test]
+fn dismissing_a_failed_wake_resumes_the_other_timers() {
+    let _lint = Lint::new();
+    let desktop = Desktop::new("olo.otalk-resume", "Wait", || {
+        let app = r#"app Wait {
+            state ticks = 0
+            state zero = 0
+            task later() { wait(100ms)
+                zero = 1 / zero }
+            on open { start later() }
+            on every 1500ms { ticks += 1 }
+            view { Text("{ticks}", name:"Ticks") }
+        }"#;
+        let program = compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+        Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+    });
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let w = &hub.windows[&1];
+    lint::until_drawn(w, "the task failure", |w, _| w.error.is_some() && w.running.is_none());
+    assert_eq!(read(w, "Ticks"), "0");
+    let dismiss = center(w, "Dismiss");
+    click_at(w, dismiss, olo_kit::MouseButton::Left, true);
+    click_at(w, dismiss, olo_kit::MouseButton::Left, false);
+    assert!(on(w, |w, _| w.wake.is_some() || w.running.is_some() || w.picture.as_ref().is_some_and(|p| p.state["ticks"] != 0)));
+    lint::until_drawn(w, "the next timer without further input", |w, _| w.picture.as_ref().is_some_and(|p| p.state["ticks"] != 0));
+    assert_ne!(read(w, "Ticks"), "0");
+    w.close();
+}
+
+#[test]
 fn a_failed_action_does_not_disarm_a_waiting_task() {
     use std::sync::atomic::AtomicBool;
     struct Failing(Arc<AtomicBool>);
@@ -2340,6 +2601,7 @@ fn app_focus_callbacks_never_pass_a_deferred_change() {
                 Editor(text,id:"draft",name:"Draft",focus:true,grow:1,change:t=>text=t)
                 Text(saved,name:"Saved")
                 Text(focused,name:"Focused")
+                Text(if keys.down("Right") { "Held" } else { "Released" }, name:"Arrow")
             }}
         }"#;
         let program = compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
@@ -2358,6 +2620,10 @@ fn app_focus_callbacks_never_pass_a_deferred_change() {
         })
     };
     let before = observations();
+    on(&w, |w, cx| {
+        w.send_key("key", &olo_kit::Keystroke::parse("right").unwrap(), false, cx);
+        assert!(w.sent_keys.contains_key("Right"));
+    });
     on(&w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("abc".into())));
     on(&w, |w, cx| w.window_activated(false, cx));
     on(&w, |w, cx| w.window_activated(true, cx));
@@ -2368,5 +2634,6 @@ fn app_focus_callbacks_never_pass_a_deferred_change() {
     assert_eq!(read(&w, "Draft"), "abcd");
     assert_eq!(observations(), before);
     assert!(on(&w, |w, _| w.error.as_ref().unwrap().contains("focus")));
+    assert_eq!(read(&w, "Arrow"), "Released");
     w.close();
 }

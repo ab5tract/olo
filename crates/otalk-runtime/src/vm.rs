@@ -131,7 +131,7 @@ pub struct Vm {
     known: &'static [Known],
     pub globals: Vec<Value>,
     pub loaded_keeps: HashSet<usize>,
-    pub parts: HashSet<(u16, i64)>,
+    pub parts: crate::runtime::Instances,
     pub now: i64,
     pub rng: Rng,
     pub size: (f64, f64),
@@ -187,7 +187,7 @@ impl Vm {
             consts: constants(&program),
             program,
             host,
-            parts: HashSet::new(),
+            parts: Default::default(),
             now: 0,
             rng: Rng::new(0),
             size: (800.0, 600.0),
@@ -855,13 +855,7 @@ impl Vm {
                         }
                         let first = m.stack.pop().expect("its first value");
                         let part = self.build.as_mut().map_or(0, |b| b.part(own));
-                        let key = Key(Value::int(part));
-                        self.parts.insert((own, part));
-                        if let Value::Map(_, all) = &mut self.globals[own as usize]
-                            && !all.contains_key(&key)
-                        {
-                            Arc::make_mut(all).insert(key, first);
-                        }
+                        self.parts.begin(own, part, &mut self.globals[own as usize], first);
                         m.stack.push(Value::int(part));
                     }
                     Op::Element(n) => {
@@ -1363,7 +1357,7 @@ pub fn calculate(op: Bin, x: Value, y: Value, made: &mut usize) -> Res {
         Bin::AddI => int(a.as_int().checked_add(b.as_int()))?,
         Bin::SubI => int(a.as_int().checked_sub(b.as_int()))?,
         Bin::MulI => int(a.as_int().checked_mul(b.as_int()))?,
-        Bin::DivI | Bin::RemI if b.as_int() == 0 => return stop("It divided a number by zero."),
+        Bin::DivI | Bin::RemI if b.as_int() == 0 => return stop("The app tried to divide by zero."),
         // Use Euclidean division so negative values divide consistently with positive ones.
         Bin::DivI => int(a.as_int().checked_div_euclid(b.as_int()))?,
         Bin::RemI => int(a.as_int().checked_rem_euclid(b.as_int()))?,

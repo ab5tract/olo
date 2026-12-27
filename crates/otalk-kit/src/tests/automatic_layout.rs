@@ -2,6 +2,11 @@
 //! handled a resize. The desktop tests also turn on Night Light, which
 //! app_server applies after the kit paints the dark palette.
 
+#[path = "automatic_layout/breakdown.rs"]
+mod breakdown;
+#[path = "automatic_layout/item_list.rs"]
+mod item_list;
+
 use super::*;
 use olo_kit::{
     commands::UiNode,
@@ -111,6 +116,62 @@ fn absent(nodes: &[UiNode], names: &[&str]) {
 
 fn encloses(group: &UiNode, child: &UiNode) {
     assert!(group.x <= child.x + 1. && group.y <= child.y + 1. && right(group) + 1. >= right(child) && bottom(group) + 1. >= bottom(child), "{child:?} outside {group:?}");
+}
+
+#[test]
+fn decorative_columns_hide_native_controls_without_changing_their_input() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Mixer {
+            state decorative = false
+            state draft = "Morning"
+            state visible = "Main"
+            state level = 0.5
+            state count = 0
+            view {
+                Column(grow: 1, gap: 8, pad: 12) {
+                    Column(gap: 8, hidden: decorative) {
+                        Text("Rehearsal in the north studio", width: 100)
+                        Field(draft, id: "note", name: "Studio note", change: s => draft = s)
+                        Slider(level, name: "Volume", from: 0.0, to: 1.0, change: n => level = n)
+                        Button("Add marker", press: () => count += 1)
+                    }
+                    Field(visible, id: "track", name: "Track", change: s => visible = s)
+                    Text("{count}", name: "Markers")
+                }
+                Commands("View") { Button("Toggle details", id: "toggle", press: () => decorative = !decorative) }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    let details = ["Studio note", "Volume", "Add marker", "Rehearsal in the north studio"];
+    let initial = room(w, 540, 410, 1.5);
+    for name in details {
+        assert!(initial.iter().any(|n| n.name.as_deref() == Some(name)), "{name}");
+    }
+    let marker = center(w, "Add marker");
+    press(w, "otalk:toggle");
+    wait(w);
+    let nodes = lint::nodes(w);
+    absent(&nodes, &details);
+    assert!(!nodes.iter().any(|n| n.value.as_deref() == Some("Morning")));
+    lint::drawn(w, |cx| {
+        assert!(cx.cut_texts().iter().any(|(_, text)| text.as_ref() == "Rehearsal in the north studio"));
+        let controls = cx.agent_nodes();
+        assert_eq!(controls.len(), cx.agent_lineages().len());
+        let track = controls.iter().position(|n| n.name.as_ref().is_some_and(|s| s.as_ref() == "Track")).unwrap();
+        assert!(cx.focus_agent_node(track));
+    });
+    assert!(named(&lint::nodes(w), "Track").focused);
+    click_at(w, marker, olo_kit::MouseButton::Left, true);
+    click_at(w, marker, olo_kit::MouseButton::Left, false);
+    wait(w);
+    assert_eq!(read(w, "Markers"), "1");
+    press(w, "otalk:toggle");
+    wait(w);
+    assert_eq!(read(w, "Studio note"), "Morning");
+    assert_eq!(center(w, "Add marker"), marker);
+    w.close();
 }
 
 const FORM: &str = r#"app Shipping {
@@ -233,6 +294,126 @@ fn form_reflow_keeps_selection_composition_and_undo_and_removes_hidden_pairs() {
 }
 
 // Keep the same checked source as a window crosses each layout boundary.
+#[test]
+fn review_waits_for_the_worker_to_choose_the_panes_for_this_width() {
+    let _lint = Lint::new();
+    let build = || {
+        let source = r#"app Orders {
+            view { Panel { Text(if window.narrow { "List" } else { "List and detail" }, name: "Mode") } }
+        }"#;
+        let program = compile(Inputs { app: source, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+        Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Desktop::new("olo.otalk-resize", "Orders", build).size(840., 560.).revisions(dir.path().join("active"), build);
+    let mut host = Participant::pause(desktop, 1);
+    let w = host.hub.windows[&1].clone();
+    let pending = || lint::drawn(&w, |cx| cx.window_state::<review::LayoutPending>().0);
+    assert_eq!(read(&w, "Mode"), "List and detail");
+    assert!(!pending());
+    lint::drawn(&w, |cx| cx.resize_window(olo_kit::size(px(330.), px(207.))));
+    lint::until_drawn(&w, "narrow window with the preceding view", |w, cx| !cx.resize_pending() && w.viewport.0 == 330.);
+    assert!(pending());
+    host.stage().unwrap();
+    host.release(Ok(()));
+    wait(&w);
+    assert_eq!(read(&w, "Mode"), "List");
+    assert!(!pending());
+    w.close();
+}
+
+#[test]
+fn wrapped_toolbars_give_choices_the_width_of_the_longest_option() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Log {
+        state page = 0
+        view { Panel {
+            Toolbar {
+                Button("Exkursionen", press:()=>page=0)
+                Text("Cedar Landing", style:.heading)
+                Text("29. Feb. 2028")
+                Text("2 Vögel")
+                Choices(["Sichtungen","Summen"], page, name:"Ansicht", change:i=>page=i)
+                Button("Fortsetzen", press:()=>page=0)
+                Button("Neue Sichtung", short:"Neu", press:()=>page=0)
+            }
+            ItemList(name:"Log") { ListItem { Text("Marsh wren") } }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let nodes = room(w, 330, 207, scale);
+        let choice = named(&nodes, "Ansicht");
+        let needed = olo_kit::widgets::MenuField::new("choices", vec!["Sichtungen".into(), "Summen".into()], 0).natural_width();
+        assert!(choice.width >= needed, "The menu needs {needed} points, got {} at {scale}×", choice.width);
+        near(choice.y, named(&nodes, "Neue Sichtung").y, "last action and folded choices");
+        inside(named(&nodes, "Marsh wren"), 330, 207);
+    }
+    w.close();
+}
+
+const PORTIONS: &str = r#"app Portions {
+    state count = 9
+    state saved = 0
+    view {
+        Panel {
+            Form {
+                Labeled("Guests") {
+                    Stepper(count, id: "portions", name: "Portions", from: -10, to: 999,
+                        step: 2, change: n => count = n, focus: true, enter: () => saved = count)
+                }
+            }
+            ListItem { Text("Soup", style: .heading); Text("Quantity", style: .heading) }
+            ItemList(name: "Order") {
+                ListItem {
+                    Check(true, label: "Butternut squash and red lentil soup", change: b => saved = 1)
+                    Stepper(count, name: "Bowls", from: -10, to: 999, edit: n => { if let value = n { count = value } })
+                }
+            }
+        }
+    }
+}"#;
+
+#[test]
+fn steppers_keep_the_whole_field_and_both_buttons_on_one_line() {
+    let _lint = Lint::new();
+    let _restore = RestoreLook(theme::palette().mode);
+    let hub = open_source(PORTIONS);
+    let w = &hub.windows[&1];
+    for look in [ThemeMode::Light, ThemeMode::Dark] {
+        theme::set_standalone_mode(look);
+        for scale in SCALES {
+            for (width, height) in [(330, 207), (480, 320), (840, 560)] {
+                let nodes = room(w, width, height, scale);
+                for name in ["Portions", "Bowls"] {
+                    let (less, more) = (format!("Decrease {name}"), format!("Increase {name}"));
+                    inspect(&nodes, &[&less, name, &more], width, height);
+                    let (a, field, b) = (named(&nodes, &less), named(&nodes, name), named(&nodes, &more));
+                    let over = style::text_width("1000", style::PLAIN_SIZE, style::mono_font(olo_kit::FontWeight::NORMAL));
+                    assert!(field.width >= f32::from(over), "A count one past the limit is clipped at {scale}×");
+                    for button in [a, b] {
+                        near(button.width, m::CONTROL_HEIGHT, "square step button");
+                        near(button.y + button.height / 2., field.y + field.height / 2., "step button center");
+                    }
+                    // The native input reports the typing area inside the well.
+                    let inset = (m::TEXT_INSET * scale).round() / scale;
+                    near(field.x - right(a) - inset, m::TIGHT, "left step gap");
+                    near(b.x - right(field) - inset, m::TIGHT, "right step gap");
+                }
+                near(named(&nodes, "Portions").width, named(&nodes, "Bowls").width, "field width");
+                let soup = named(&nodes, "Butternut squash and red lentil soup");
+                let less = named(&nodes, "Decrease Bowls");
+                separate(soup, less);
+                near(less.x - right(soup), m::TIGHT, "stepper group gap");
+                near(right(named(&nodes, "Quantity")), right(named(&nodes, "Increase Bowls")), "value heading");
+            }
+        }
+    }
+    w.close();
+}
+
 const BAR: &str = r#"app Dispatch {
     state clicks = 0
     view {
@@ -605,6 +786,35 @@ fn open_source(source: &str) -> Hub {
 }
 
 #[test]
+fn a_stepper_draft_survives_a_resize_that_temporarily_hides_its_pane() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Inventory {
+            state trays = 2
+            state edits = 0
+            view {
+                if window.width > 500 {
+                    Stepper(trays, to: 30, name: "Trays", id: "trays", focus: true, change: n => { trays = n; edits += 1 })
+                }
+                Text("{trays}/{edits}", name: "Saved")
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("13".into())));
+    wait(w);
+    assert_eq!(read(w, "Trays"), "13");
+    absent(&room(w, 330, 320, 1.), &["Trays"]);
+    assert_eq!(read(w, "Saved"), "2/0");
+    room(w, 840, 560, 1.5);
+    assert_eq!(read(w, "Trays"), "13");
+    assert_eq!(read(w, "Saved"), "2/0");
+    type_key(w, "enter");
+    assert_eq!(read(w, "Saved"), "13/1");
+    w.close();
+}
+
+#[test]
 fn split_balance_only_changes_the_widths_of_parallel_panes() {
     let _lint = Lint::new();
     for balance in ["even", "leading", "trailing"] {
@@ -757,6 +967,7 @@ fn weekday_tracks_share_an_axis_and_larger_outputs_share_their_labels_baseline()
             Panel {
                 Toolbar(subject: .time) {
                     Text("This week", style: .heading)
+                    Text("Total", style: .caption)
                     Text("17 h 30", style: .figure)
                 }
                 ItemList {
@@ -787,7 +998,7 @@ fn weekday_tracks_share_an_axis_and_larger_outputs_share_their_labels_baseline()
             near(right(a), right(b), "end of day");
             assert!(a.width >= m::BUTTON_MIN_WIDTH - 1., "{a:?}");
             let lines = lint::drawn(w, review::drawn_lines);
-            for (left, right) in [("This week", "17 h 30"), ("Miles", "6.214 mi")] {
+            for (left, right) in [("This week", "17 h 30"), ("Total", "17 h 30"), ("Miles", "6.214 mi")] {
                 assert!((baseline(&lines, left) - baseline(&lines, right)).abs() < 0.51, "{scale}× at {width}: {lines:?}");
             }
         }
@@ -851,6 +1062,62 @@ fn empty_guidance_fits_the_well_when_an_editor_takes_most_of_the_window() {
                 near(list.y + list.height / 2., title.y + title.height / 2., "compact empty list");
             } else {
                 assert!(title.y > list.y + 48. && bottom(title) < bottom(list) - m::SECTION);
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_short_list_centres_a_line_of_text_and_keeps_stepper_buttons_full_size() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Charges {
+            state marked = true
+            state count = 6
+            view {
+                Panel(density: .compact) {
+                    ItemList(height: 22, name: "Entries") {
+                        ListItem(selected: true) {
+                            Check(marked, label: "21 Dec 2026 09:00", change: b => marked = b)
+                            Text("120 min", digits: true)
+                        }
+                        ListItem { Text("23 Dec 2026 09:00") }
+                        ListItem { Stepper(count, name: "Guests", from: 1, to: 99, change: n => count = n) }
+                    }
+                    ItemList(height: 22, name: "Rates") {
+                        ListItem {
+                            Switch(marked, label: "Billable", change: b => marked = b)
+                            Text("90 per hour", digits: true)
+                        }
+                    }
+                    ItemList(height: 22, name: "Total") {
+                        ListItem { Text("Time"); Space(); Text("2 h", digits: true) }
+                    }
+                    ItemList(height: 28, name: "Meals") {
+                        ListItem {
+                            Check(marked, label: "Soup", change: b => marked = b)
+                            Stepper(count, name: "Bowls", from: 1, to: 99, change: n => count = n)
+                        }
+                    }
+                }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for (width, height) in [(408, 204), (330, 207), (840, 560)] {
+            let nodes = room(w, width, height, scale);
+            let ink = lint::drawn(w, review::drawn_text);
+            for (name, labels) in [("Entries", ["21 Dec 2026 09:00", "120 min"]), ("Rates", ["Billable", "90 per hour"]), ("Total", ["Time", "2 h"])] {
+                let list = named(&nodes, name);
+                for label in labels {
+                    let text = ink.iter().find(|t| t.label == label).unwrap_or_else(|| panic!("{label} missing at {width} and {scale}×"));
+                    near(text.middle, list.y + list.height / 2., label);
+                }
+            }
+            for label in ["Decrease Bowls", "Bowls", "Increase Bowls"] {
+                near(named(&nodes, label).height, m::CONTROL_HEIGHT, label);
             }
         }
     }
@@ -1663,7 +1930,9 @@ fn observe(seen: &mut BTreeSet<String>, view: &otalk_runtime::View) {
         let element = lib.elements.iter().find(|e| e.name.as_ref() == node.kind).expect("Published control missing from the compiler registry");
         seen.insert(node.kind.clone());
         for key in node.props.keys().chain(node.callbacks.keys()) {
-            let Some(index) = element.arg(key) else { continue };
+            // Both Stepper handlers reach the native entry through change.
+            let argument = if node.kind == "Stepper" && key == "change" && node.props.get("live") == Some(&Value::Bool(true)) { "edit" } else { key };
+            let Some(index) = element.arg(argument) else { continue };
             if node.kind == "DataTable" && key == "selected" && node.props.get("selected_record") != node.props.get(key) {
                 continue;
             }
@@ -1853,6 +2122,8 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
         (CARGO, "Shipments"),
         (DOWNLOAD, "Transfer"),
         (UTILITIES, "Keys"),
+        (breakdown::SCORES, "Scores"),
+        (PORTIONS, "Portions"),
         (ARCADE, "Coin"),
         (COMPONENTS, "Heading"),
         (MANIFEST, "Totals"),
@@ -1884,4 +2155,173 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
     }
     let gaps = expected().difference(&seen).cloned().collect::<Vec<_>>();
     assert!(gaps.is_empty(), "Add native gallery examples for {}", gaps.join(", "));
+}
+
+#[test]
+fn virtual_rows_use_their_height_for_each_row_and_fill_the_pane() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Visits {
+        view {
+            Workspace(balance: .even) {
+                Pane(.list) {
+                    ItemList(name: "Jobs") { ListItem { Text("Filter") } }
+                }
+                Pane(.detail, name: "Detail") {
+                    Rows(1000, height: 24, name: "History", row: i => Text("Visit {i}", name: "Entry {i}"))
+                }
+                ActionBar { Button("Done", press: () => {}) }
+            }
+        }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for (width, height) in [(840, 560), (360, 432), (330, 207)] {
+            let nodes = room(w, width, height, scale);
+            inspect(&nodes, &["History", "Done"], width, height);
+            let history = named(&nodes, "History");
+            near(history.height, named(&nodes, "Detail").height, "history pane height");
+            near(named(&nodes, "Entry 1").y - named(&nodes, "Entry 0").y, 24., "row height");
+            if height == 207 {
+                absent(&nodes, &["Jobs"]);
+            } else {
+                let jobs = named(&nodes, "Jobs");
+                separate(jobs, history);
+                near(jobs.height, history.height, "equal pane heights");
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn list_items_leave_control_enter_to_the_window() {
+    let _lint = Lint::new();
+    let source = r#"app Jobs {
+        state opened = 0
+        state logged = 0
+        on key(k) {
+            if k.ctrl && k.name == "Enter" { logged += 1 }
+        }
+        view job(i: Int) {
+            ListItem(id: "job-{i}", name: "Job {i}", press: () => opened += 1) {
+                Text("Job {i}")
+            }
+        }
+        view {
+            Panel {
+                INSERT_LIST
+                Text("{opened}/{logged}", name: "Events")
+            }
+        }
+    }"#;
+    for list in ["ItemList { job(0) }", "Rows(100, height: 26, row: i => job(i))"] {
+        let hub = open_source(&source.replace("INSERT_LIST", list));
+        let w = &hub.windows[&1];
+        type_key(w, "tab");
+        type_key(w, "enter");
+        assert_eq!(read(w, "Events"), "1/0", "{list}");
+        type_key(w, "ctrl-enter");
+        assert_eq!(read(w, "Events"), "1/1", "{list}");
+        type_key(w, "space");
+        assert_eq!(read(w, "Events"), "2/1", "{list}");
+        for key in ["enter", "space"] {
+            on(w, move |_, cx| cx.headless_key_event(KeyDownEvent { keystroke: olo_kit::Keystroke::parse(key).unwrap(), is_held: true })).recv_timeout(Duration::from_secs(5)).unwrap();
+            wait(w);
+            assert_eq!(read(w, "Events"), "2/1", "{list}");
+        }
+        w.close();
+    }
+}
+
+#[test]
+fn a_list_caption_shares_the_baseline_of_its_name_and_value() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Visits {
+            view {
+                ItemList {
+                    ListItem {
+                        Text("Wetlands")
+                        Text("Sample", style: .caption)
+                        Text("24 Dec 2026", digits: true)
+                    }
+                    ListItem {
+                        Text("Hill", style: .body)
+                        Text("Draft", style: .caption)
+                        Text("25 Dec 2026", style: .body, digits: true)
+                    }
+                }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for width in [840, 330] {
+            room(w, width, 320, scale);
+            let lines = lint::drawn(w, review::drawn_lines);
+            for name in ["Wetlands", "24 Dec 2026"] {
+                assert!((baseline(&lines, "Sample") - baseline(&lines, name)).abs() < 0.51, "{scale}× at {width}: {lines:?}");
+            }
+            for name in ["Hill", "25 Dec 2026"] {
+                assert!((baseline(&lines, "Draft") - baseline(&lines, name)).abs() < 0.51, "{scale}× at {width}: {lines:?}");
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn scrolling_forms_leave_room_between_their_values_and_the_bar() {
+    let _lint = Lint::new();
+    let list = r#"app Channels {
+        state gain = 80.0
+        view {
+            Panel(density: .compact) {
+                ItemList {
+                    Form {
+                        for i in [1, 2, 3, 4, 5, 6] {
+                            Toolbar {
+                                Slider(gain, name: "Voice {i}", from: 0.0, to: 100.0, step: 1.0, change: n => gain = n)
+                                Text("80%", name: "Level {i}", digits: true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }"#;
+    let split = list.replace("ItemList {", r#"Split { Preview("", name: "Preview")"#);
+    let headed = list.replace("ItemList {", r#"ListItem { Text("Source", style: .heading); Text("Gain", name: "Gain heading", style: .heading) }; ItemList {"#);
+    let mixed = headed.replace(
+        "ItemList {",
+        r#"ItemList {
+        ListItem { Text("Speakers"); Stepper(1, name: "Count", from: 1, to: 9) }
+    "#,
+    );
+    for source in [list, split.as_str(), headed.as_str(), mixed.as_str()] {
+        let hub = open_source(source);
+        let w = &hub.windows[&1];
+        for scale in SCALES {
+            for (height, scrolls) in [(560, false), (207, true), (560, false)] {
+                let nodes = room(w, 840, height, scale);
+                let bar = nodes.iter().find(|n| n.role == "ScrollBar" && !n.offscreen);
+                assert_eq!(bar.is_some(), scrolls, "{height} at {scale}×");
+                let edge = bar.map_or(840. - m::WINDOW_INSET, |b| b.x - m::TIGHT);
+                near(right(named(&nodes, "Voice 1")), edge, "slider end");
+                near(right(named(&nodes, "Level 1")), edge, "reading end");
+                if source == headed || source == mixed {
+                    let heading = right(named(&nodes, "Gain heading"));
+                    near(heading, right(named(&nodes, "Level 1")), "heading and value cells");
+                    // The right-aligned ink rounds inward to a device pixel.
+                    let ink = lint::drawn(w, review::drawn_text);
+                    let title = ink.iter().find(|t| t.label == "Gain").unwrap();
+                    let gap = (heading - title.rect.right()) * scale;
+                    assert!((-0.02..=1.02).contains(&gap), "{gap} pixels between the heading and its right edge at {scale}×");
+                }
+            }
+        }
+        w.close();
+    }
 }

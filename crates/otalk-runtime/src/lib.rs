@@ -35,12 +35,13 @@ mod view;
 mod vm;
 mod window;
 
+pub use checks::{InputAction, InputFocus};
 pub use host::{Cause, DesktopRequest, Edit, Effect, Files, Host, Query, Thing};
-pub use runtime::Runtime;
+pub use runtime::{Runtime, WindowContext, WindowDisplay, WindowFrame, WindowMigration};
 pub use tasks::{TaskTiming, TaskTimings};
 pub use theme::theme_colors;
 pub use tone::{MAX_TONES, Tone};
-pub use view::{Node, View};
+pub use view::{Node, View, rows::RowViewports};
 pub use vm::{Limits, Stop};
 pub use window::{WindowReads, WindowStart};
 

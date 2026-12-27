@@ -144,10 +144,11 @@ impl PopupButton {
 // which record a drag source represents. Check again at delivery.
 pub(crate) enum Guard {
     Other,
+    Stepper(Option<(u32, u32)>),
     Choice(String),
     Source(String),
     Table(u64),
-    Breakdown(String, u64),
+    Breakdown(BreakdownPick),
     Picker(Arc<Picker>),
     Button(Box<PopupButton>),
 }
@@ -156,9 +157,10 @@ impl Guard {
     pub(crate) fn current(&self, target: &Node, args: &[Value], view: &View) -> bool {
         match self {
             Self::Other => true,
+            Self::Stepper(origin) => target.kind == "Stepper" && crate::worker::input_origin(target) == *origin,
             Self::Choice(label) => option(target, args) == Some(label),
             Self::Source(key) => args.first().and_then(Value::as_str).is_some_and(|text| view.walk().any(|n| n.key == *key && source(n) == Some(text))),
-            Self::Breakdown(label, amount) => breakdown_row(target, args).is_some_and(|(s, v)| label == s && *amount == v),
+            Self::Breakdown(pick) => args.first().is_some_and(|argument| pick.current(target, argument)),
             Self::Table(order) => target.kind == "DataTable" && target.props.get("order_revision").and_then(Value::as_u64) == Some(*order),
             Self::Picker(picker) => args.first().and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).is_some_and(|i| picker.matches(target, i)),
             Self::Button(item) => target.kind == "Button" && view.walk().any(|parent| item.matches(parent, &target.key)),
@@ -166,9 +168,41 @@ impl Guard {
     }
 }
 
-fn breakdown_row<'a>(n: &'a Node, args: &[Value]) -> Option<(&'a str, u64)> {
-    let i = usize::try_from(args.first()?.as_u64()?).ok()?;
-    Some((n.props.get("labels")?.get(i)?.as_str()?, n.props.get("amounts")?.get(i)?.as_u64()?))
+#[derive(Clone)]
+pub(crate) enum BreakdownPick {
+    Key,
+    Index { label: String, amount: u64, group: Option<String>, key: Option<String> },
+}
+
+impl BreakdownPick {
+    pub(crate) fn new(n: &Node, argument: &Value) -> Option<Self> {
+        if argument.is_string() {
+            return Some(Self::Key);
+        }
+        let i = usize::try_from(argument.as_u64()?).ok()?;
+        let text = |name: &str| n.props.get(name)?.get(i)?.as_str().map(str::to_owned);
+        let amount = n.props.get("amounts")?.get(i)?.as_u64()?;
+        Some(Self::Index { label: text("labels")?, amount, group: text("groups"), key: text("keys") })
+    }
+
+    fn current(&self, n: &Node, argument: &Value) -> bool {
+        if n.kind != "Breakdown" {
+            return false;
+        }
+        // A pick by key can follow a row that moved while its event
+        // waited. An index is safe only while it still names that row.
+        match self {
+            Self::Key => n.props.get("keys").and_then(Value::as_array).is_some_and(|keys| keys.contains(argument)),
+            Self::Index { label, amount, group, key } => {
+                let Some(i) = argument.as_u64().and_then(|i| usize::try_from(i).ok()) else { return false };
+                let text = |name: &str| n.props.get(name)?.get(i)?.as_str();
+                text("labels") == Some(label.as_str())
+                    && n.props.get("amounts").and_then(|a| a.get(i)).and_then(Value::as_u64) == Some(*amount)
+                    && text("groups") == group.as_deref()
+                    && text("keys") == key.as_deref()
+            }
+        }
+    }
 }
 
 fn option<'a>(target: &'a Node, args: &[Value]) -> Option<&'a str> {
@@ -181,10 +215,8 @@ impl Gestures {
         Some(match name {
             "choose" => Guard::Choice(option(target, args)?.to_owned()),
             "drop" => Guard::Source(self.held.as_ref()?.key.clone()),
-            "select" if target.kind == "Breakdown" => {
-                let (label, amount) = breakdown_row(target, args)?;
-                Guard::Breakdown(label.to_owned(), amount)
-            }
+            "change" | "enter" if target.kind == "Stepper" => Guard::Stepper(crate::worker::input_origin(target)),
+            "select" | "select_key" if target.kind == "Breakdown" => Guard::Breakdown(BreakdownPick::new(target, args.first()?)?),
             "pick" if target.kind == "DataTable" => Guard::Table(target.props.get("order_revision")?.as_u64()?),
             _ => Guard::Other,
         })

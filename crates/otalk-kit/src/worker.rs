@@ -5,7 +5,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -48,13 +52,21 @@ fn prepare_sample(nodes: &mut [otalk_runtime::Node]) {
     }
 }
 
+// Explicit keys can follow an input through source edits. Two conditional
+// fields at the same position share a generated key, so keep their spans.
+pub(crate) fn input_origin(n: &otalk_runtime::Node) -> Option<(u32, u32)> {
+    let named = n.props.get("id").or_else(|| n.props.get("key")).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    (!named).then_some((n.start, n.end))
+}
+
 pub(crate) enum Task {
     Open,
     Refresh,
     CheckAccess,
     Disconnected,
+    ReleaseKeys,
     Action { key: String, kind: String, name: &'static str, args: Vec<Value>, guard: gestures::Guard, owner: Option<Arc<()>> },
-    Edit { key: String, kind: String, secret: bool, deferred: bool, text: Option<String> },
+    Edit { key: String, kind: String, origin: Option<(u32, u32)>, secret: bool, deferred: bool, text: Option<String> },
     Event(&'static str, Vec<Value>),
     Native { host: crate::Foundation, owner: Arc<()>, binding: std::sync::Weak<()>, event: String },
     Offer(Offer),
@@ -71,7 +83,7 @@ impl Task {
             Self::CheckAccess => "access",
             Self::Disconnected => "disconnected",
             Self::Action { .. } | Self::Edit { .. } => "action",
-            Self::Event(..) | Self::Native { .. } => "event",
+            Self::Event(..) | Self::Native { .. } | Self::ReleaseKeys => "event",
             Self::Offer(_) => "offer",
             Self::Files { .. } => "files",
             Self::Visible { .. } => "visible",
@@ -98,6 +110,7 @@ impl Task {
 
 #[derive(Clone)]
 pub(crate) struct Picture {
+    pub(crate) viewport: (f32, f32),
     pub(crate) owner: Arc<()>,
     pub(crate) app_icon: Arc<str>,
     pub(crate) transient: bool,
@@ -112,12 +125,14 @@ pub(crate) struct Picture {
 
 pub(crate) struct Worker {
     identity: Arc<()>,
+    cancel: Arc<AtomicBool>,
     vm: Runtime,
     files: Option<Choices>,
     assets: Option<Assets>,
     revision: String,
     events: Arc<BTreeSet<String>>,
     shown: Arc<View>,
+    shown_size: (f32, f32),
     clock: i64,
     inspector: Option<Inspector>,
     catalog: Catalog,
@@ -205,6 +220,7 @@ impl Request {
         let mut denied = None;
         let mut opening = false;
         let disconnected = matches!(self.task, Task::Disconnected);
+        let editing_source = self.task.turn().is_some();
         let mut check = |vm: &Worker| -> Result<()> {
             denied = if disconnected { Some(Denied::disconnected(&vm.revision)) } else { Denied::check(self.options.access.as_deref(), &vm.revision) };
             ensure!(denied.is_none(), "Access required.");
@@ -213,6 +229,8 @@ impl Request {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Picture> {
             let task = self.task;
             let (w, h) = self.size;
+            let viewport = (f64::from(w), f64::from(h));
+            let opening_or_staging = matches!(task, Task::Open | Task::Stage(..));
             let mut start = |vm: &mut Worker| -> Result<()> {
                 initial = match &self.pending {
                     Some(s) => Some(s.clone()),
@@ -232,7 +250,8 @@ impl Request {
                     import(self.id, &mut vm.vm)?;
                 }
                 opening = initial.is_none() && !self.options.preview;
-                vm.start(&self.palette, initial.as_deref(), opening)
+                vm.vm.set_viewport(viewport)?;
+                vm.start(&self.options, &self.palette, initial.as_deref(), opening)
             };
             let (vm, switching) = match task {
                 Task::Open => {
@@ -240,7 +259,8 @@ impl Request {
                     // A first launch binds the app to its store in build().
                     // Check that binding before reading a saved window.
                     let before = self.options.revision()?;
-                    let vm = self.worker.insert(Worker::build(&self.options, self.id, Opening::Window, before, &self.stop, self.notify)?);
+                    let display = Worker::display(self.size, &self.palette);
+                    let vm = self.worker.insert(Worker::build(&self.options, self.id, Opening::Window, before, &self.stop, self.notify, display)?);
                     check(vm)?;
                     ensure!(!self.stop.stop.load(Ordering::Relaxed), "Opening the window was cancelled.");
                     start(vm)?;
@@ -259,8 +279,16 @@ impl Request {
                         {
                             files.used_desktop.store(true, Ordering::Relaxed);
                         }
-                        vm.vm.transfer_window(&old.vm)?;
-                        vm.clock = old.clock;
+                        let frame = old.vm.frame().context("The window has no saved frame.")?;
+                        let context = otalk_runtime::WindowContext {
+                            clock: frame.clock,
+                            opened: frame.opened,
+                            size: viewport,
+                            dark: self.palette.mode == palette::ThemeMode::Dark,
+                            colors: otalk_runtime::theme_colors(&self.palette),
+                        };
+                        vm.vm.transfer_window_in(&old.vm, context)?;
+                        vm.clock = vm.vm.clock();
                     } else {
                         start(vm)?;
                     }
@@ -288,12 +316,30 @@ impl Request {
                     }
                     (vm, false)
                 }
+                Task::ReleaseKeys => {
+                    let vm = self.worker.as_mut().context("The window worker stopped.")?;
+                    vm.vm.release_keys(None)?;
+                    (vm, false)
+                }
                 task => {
                     let vm = self.worker.as_mut().context("The window worker stopped.")?;
                     if matches!(task, Task::CheckAccess | Task::Disconnected) {
                         check(vm)?;
                     }
-                    advance(&mut vm.vm, &mut vm.clock, self.options.now(), probe.as_mut())?;
+                    if let Err(error) = advance(&mut vm.vm, &mut vm.clock, self.options.now(), probe.as_mut()) {
+                        // A timer can fail before the worker reaches the
+                        // physical release. The window won't send it twice.
+                        match &task {
+                            Task::Event("blur" | "close", _) => vm.vm.release_keys(None)?,
+                            Task::Event("key_up", args) => {
+                                if let Some(name) = args.first().and_then(|k| k["name"].as_str()) {
+                                    vm.vm.release_keys(Some(name))?;
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Err(error);
+                    }
                     // A timer and a key press can both complete before this
                     // frame. Drain each command before sending the next one.
                     sounds[0] = vm.vm.take_tones();
@@ -311,8 +357,10 @@ impl Request {
             if let Some(p) = &mut probe {
                 p.operated();
             }
-            vm.theme(&self.palette);
-            let mut view = vm.vm.render(f64::from(w), f64::from(h))?;
+            if !opening_or_staging {
+                vm.theme(&self.palette);
+            }
+            let mut view = vm.vm.render_window(f64::from(w), f64::from(h))?;
             if let Some(p) = &mut probe {
                 p.rendered();
             }
@@ -321,7 +369,6 @@ impl Request {
                 prepare_sample(&mut view.nodes);
             }
             gestures::prepare(&mut view.nodes, true);
-            ensure!(view.nodes.iter().any(|node| node.kind != "Title" && node.props.get("away") != Some(&Value::Bool(true))), "This revision produced an empty window.");
             if opening {
                 vm.vm.commit_window()?;
             }
@@ -334,6 +381,7 @@ impl Request {
                 probe = None;
             }
             vm.shown = Arc::new(view);
+            vm.shown_size = (w, h);
             if !switching {
                 vm.inspect();
             }
@@ -341,7 +389,11 @@ impl Request {
         }));
         let result = match outcome {
             Ok(Ok(picture)) => Ok(picture),
-            Ok(Err(e)) => Err(format!("{e:#}")),
+            Ok(Err(e)) => {
+                // Source diagnostics keep the function and byte offset. In
+                // the running app explain what prevented the action instead.
+                if !editing_source && let Some(stop) = e.chain().next().and_then(|cause| cause.downcast_ref::<otalk_runtime::Stop>()) { Err(stop.say.clone()) } else { Err(format!("{e:#}")) }
+            }
             Err(_) => {
                 if candidate.is_none() {
                     self.worker = None;
@@ -381,7 +433,11 @@ impl Request {
 }
 
 impl Worker {
-    pub(crate) fn build(options: &Options, id: u64, opening: Opening, before: Option<String>, stop: &Cancellation, notify: Notify) -> Result<Box<Self>> {
+    pub(crate) fn display((w, h): (f32, f32), palette: &palette::Palette) -> otalk_runtime::WindowDisplay {
+        otalk_runtime::WindowDisplay { size: (f64::from(w), f64::from(h)), dark: palette.mode == palette::ThemeMode::Dark, colors: otalk_runtime::theme_colors(palette) }
+    }
+
+    pub(crate) fn build(options: &Options, id: u64, opening: Opening, before: Option<String>, stop: &Cancellation, notify: Notify, display: otalk_runtime::WindowDisplay) -> Result<Box<Self>> {
         let build = if matches!(opening, Opening::Window) { &options.build } else { &options.revisions.as_ref().context("No revision source is configured.")?.1 };
         let catalog =
             if let (Some((profile, app)), Some(revision)) = (&options.authoring, &before) { Catalog::load(profile, app, revision, olo_kit::words::current().code)? } else { Catalog::default() };
@@ -392,7 +448,7 @@ impl Worker {
             _ => None,
         };
         let used_pending = pending.is_some();
-        let mut vm = match build(WindowStart { cancel: stop.stop.clone(), pending }) {
+        let mut vm = match build(WindowStart { cancel: stop.stop.clone(), pending, display: Some(display) }) {
             Ok(vm) => vm,
             Err(error) => {
                 if !coordinated
@@ -427,16 +483,21 @@ impl Worker {
                 notify();
             }
         }));
-        let events = Arc::new(vm.program().ons.iter().map(|on| on.event.to_string()).collect());
+        let mut events: BTreeSet<_> = vm.program().ons.iter().map(|on| on.event.to_string()).collect();
+        // A view can read keys.down without declaring any key handlers.
+        if vm.program().calls("keys.down") {
+            events.extend(["key", "key_up", "blur"].map(str::to_owned));
+        }
         let inspector = options.inspection_path(id).map(|path| Inspector { path, app: options.app().to_owned(), id, previous: None, ids: Default::default() });
         Ok(Box::new(Self {
             identity: Arc::new(()),
+            cancel: stop.stop.clone(),
             vm,
             revision,
             files,
             assets,
             clock: options.now(),
-            events,
+            events: Arc::new(events),
             inspector,
             catalog,
             build_span,
@@ -444,6 +505,7 @@ impl Worker {
             used_pending,
             sensitive: false,
             shown: Arc::default(),
+            shown_size: (0., 0.),
         }))
     }
 
@@ -453,6 +515,10 @@ impl Worker {
 
     pub(crate) fn stopped(&self) -> bool {
         self.vm.stopped()
+    }
+
+    pub(crate) fn next_wake(&self) -> Option<i64> {
+        if self.stopped() { None } else { self.vm.next_wake() }
     }
 
     fn used_desktop(&self) -> bool {
@@ -465,7 +531,7 @@ impl Worker {
     }
 
     fn picture(&mut self) -> Picture {
-        let state = if self.sensitive { Value::Null } else { self.vm.state() };
+        let state = if self.sensitive { Arc::new(Value::Null) } else { self.vm.frame().map(|frame| frame.state.clone()).unwrap_or_default() };
         // Never hand the UI file access. Send only the predecoded image
         // requested by a visible Preview in this window's current view.
         let mut previews = std::collections::HashMap::new();
@@ -475,24 +541,74 @@ impl Worker {
             crate::assets::collect(&self.shown.nodes, &mut self.assets, capture, &mut previews);
         }
         Picture {
+            viewport: self.shown_size,
             owner: self.identity.clone(),
             app_icon: self.vm.program().about.icon.clone(),
             transient,
             previews: Arc::new(previews),
             view: self.shown.clone(),
             sensitive: self.sensitive,
-            state: Arc::new(state),
+            state,
             events: self.events.clone(),
             revision: self.revision.clone(),
             next_wake: self.vm.next_wake(),
         }
     }
 
-    fn start(&mut self, p: &palette::Palette, saved: Option<&Snapshot>, opening: bool) -> Result<()> {
+    // Cancelling a staged replacement leaves the current window running.
+    fn check_opening(&self) -> Result<()> {
+        ensure!(!self.cancel.load(Ordering::Relaxed), "Opening the window was cancelled.");
+        Ok(())
+    }
+
+    fn start(&mut self, options: &Options, p: &palette::Palette, saved: Option<&Snapshot>, opening: bool) -> Result<()> {
+        self.check_opening()?;
         self.theme(p);
         self.vm.set_clock(self.clock);
         if let Some(saved) = saved {
-            self.vm.restore_window(&saved.state).context("Couldn’t restore the previous window")?;
+            let migrated;
+            let state = if otalk_runtime::Runtime::has_numbered_parts(&saved.state) {
+                let revision = saved.revision.as_deref().context("The saved window does not identify the app revision that wrote its fields.")?;
+                let archive = options.installation.clone().or_else(|| options.authoring.as_ref().map(|(profile, id)| (Registry::new(profile), id.clone())));
+                let history = || archive.as_ref().context("Reopen this saved window with its original app revision.");
+                // Compile declarations without running old initializers. Use
+                // the source map from the same revision to identify each layer.
+                let load = |revision: &str| -> Result<_> {
+                    self.check_opening()?;
+                    let (registry, id) = history()?;
+                    let draft = registry.revision(id, revision)?;
+                    self.check_opening()?;
+                    let effective = draft.effective()?;
+                    let origins = effective.origins().map(|(span, owner)| (span, owner.to_owned())).collect();
+                    let program = if revision == self.revision {
+                        self.vm.program().clone()
+                    } else {
+                        let imports = otalk_tools::interfaces(registry, &draft)?;
+                        self.check_opening()?;
+                        Arc::new(effective.compile(&imports)?)
+                    };
+                    Ok((program, origins))
+                };
+                let (original, origins) = if archive.is_none() && revision == self.revision { (self.vm.program().clone(), vec![]) } else { load(revision)? };
+                let mut migration = otalk_runtime::WindowMigration::new(&original, &saved.state, origins)?;
+                if migration.needs_history() {
+                    let (registry, id) = history()?;
+                    let mut head = revision.to_owned();
+                    loop {
+                        self.check_opening()?;
+                        let Some(parent) = registry.parent_revision(id, &head)? else { break };
+                        let (program, origins) = load(&parent)?;
+                        migration.consider(&program, origins)?;
+                        head = parent;
+                    }
+                }
+                self.check_opening()?;
+                migrated = migration.finish()?;
+                &migrated
+            } else {
+                saved.state.as_ref()
+            };
+            self.vm.restore_window(state).context("Couldn’t restore the previous window")?;
         } else if opening {
             self.vm.open_window()?;
         } else {
@@ -520,9 +636,9 @@ impl Worker {
                     self.vm.invoke(*callback, &[Value::String(event)])?;
                 }
             }
-            Task::Edit { key, kind, secret, text, .. } => {
+            Task::Edit { key, kind, origin, secret, text, .. } => {
                 let text = text.context("The field changed before its draft could be sent. Check the draft before continuing.")?;
-                let current = self.shown.walk().find(|n| n.key == key && n.kind == kind && n.props.get("secret").and_then(Value::as_bool).unwrap_or(false) == secret);
+                let current = self.shown.walk().find(|n| n.key == key && n.kind == kind && input_origin(n) == origin && n.props.get("secret").and_then(Value::as_bool).unwrap_or(false) == secret);
                 let callback = current.and_then(|n| n.callbacks.get("change")).context("This field no longer accepts changes.")?;
                 self.vm.invoke(*callback, &[Value::String(text)])?;
             }
@@ -553,7 +669,7 @@ impl Worker {
                     return Ok(batch);
                 }
             }
-            Task::Offer(_) | Task::Stage(..) | Task::Open | Task::CheckAccess | Task::Disconnected => unreachable!(),
+            Task::Offer(_) | Task::Stage(..) | Task::Open | Task::CheckAccess | Task::Disconnected | Task::ReleaseKeys => unreachable!(),
         }
         Ok(self.vm.take_tones())
     }
@@ -766,6 +882,150 @@ mod tests {
     use otalk_lang::{Inputs, compile};
 
     #[test]
+    fn the_first_window_supplies_its_size_and_palette_before_declarations_run() -> Result<()> {
+        struct Live(Option<otalk_runtime::WindowDisplay>);
+        impl otalk_runtime::Host for Live {
+            fn take_initial_display(&mut self) -> Option<otalk_runtime::WindowDisplay> {
+                self.0.take()
+            }
+        }
+
+        let app = r#"app Clock {
+            state width = window.width
+            state dark = theme.dark
+            state accent = theme.accent
+            state opens = 0
+            on open { opens += 1 }
+            view { Text("{opens}") }
+        }"#;
+        let program = Arc::new(compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow!(e.show()))?);
+        let desktop = crate::Desktop::with_start("olo.otalk-clock", "Clock", move |start| Ok(otalk_runtime::Runtime::with_host(program.clone(), Box::new(Live(start.display)))?));
+        let palette = Arc::new(palette::Palette::dark());
+        let result = Request {
+            worker: None,
+            task: Task::Open,
+            options: Arc::new(desktop.options),
+            id: 1,
+            stop: Cancellation::default(),
+            size: (320., 200.),
+            palette: palette.clone(),
+            probe: None,
+            notify: Arc::new(|| {}),
+            first_open: true,
+            sensitive: false,
+            pending: None,
+        }
+        .run();
+        let picture = result.result.map_err(anyhow::Error::msg)?;
+        assert_eq!(picture.state["width"].as_f64(), Some(320.));
+        assert_eq!(picture.state["dark"], true);
+        assert_eq!(picture.state["opens"], 1);
+        let accent = otalk_runtime::theme_colors(&palette)["accent"];
+        assert_eq!(picture.state["accent"], format!("#{:06x}", accent >> 8));
+        Ok(())
+    }
+
+    #[test]
+    fn numbered_drafts_use_the_source_revision_that_saved_them() -> Result<()> {
+        use otalk_package::{Effective, Package, Proof, Proposal};
+
+        let root = tempfile::tempdir()?;
+        let registry = Registry::new(root.path());
+        let check = |source: &Effective| Ok(Proof::new(&source.compile(&[])?));
+        let mut package = Package::create("notes", "Notes", "local")?;
+        let starter = String::from_utf8(package.files.remove("app.otalk").unwrap())?;
+        let source = starter.replace(
+            "// @anchor buttons",
+            r#"state draft = ""
+            Field(draft, id: "note", name: "Note", change: s => draft = s)"#,
+        );
+        package.files.insert("app.otalk".into(), source.clone().into_bytes());
+        let first = registry.activate(&registry.propose(package.clone())?, "person", check)?;
+        registry.rendered("notes", &first.revision, true)?;
+        let program = Arc::new(registry.launch("notes", false)?.compile(&[])?);
+        let mut old = otalk_runtime::Runtime::new(program.clone())?;
+        let view = old.render(480., 300.)?;
+        let field = view.walk().find(|n| n.key == "note").unwrap();
+        old.invoke(field.callbacks["change"], &[json!("Ferry at noon")])?;
+        let mut state = old.state();
+        let slots = program.globals.iter().map(|g| (g.name.to_string(), json!({"owner":null, "storage":"state", "shape":program.types.shape(&g.ty)}))).collect::<serde_json::Map<_, _>>();
+        state["$otalk"] = json!({"version":1, "app":"Notes", "slots":slots});
+        let mut saved = Snapshot {
+            version: 1,
+            app: "notes".into(),
+            window: 1,
+            access_epoch: 0,
+            revision: None,
+            size: (480., 300.),
+            native: Value::Null,
+            state: Arc::new(state),
+            inputs: Default::default(),
+            scroll: Default::default(),
+        };
+        let active = registry.clone();
+        let mut desktop = crate::Desktop::new("olo.otalk-saved", "Notes", move || Ok(otalk_runtime::Runtime::new(Arc::new(active.launch("notes", false)?.compile(&[])?))?));
+        desktop.options.installation = Some((registry.clone(), "notes".into()));
+        let options = &desktop.options;
+        let restore = |saved: &Snapshot| -> Result<String> {
+            let mut worker = Worker::build(options, 1, Opening::Window, options.revision()?, &Cancellation::default(), Arc::new(|| {}), Worker::display(saved.size, &palette::Palette::light()))?;
+            worker.start(options, &palette::Palette::light(), Some(saved), false)?;
+            let view = worker.vm.render(480., 300.)?;
+            Ok(view.walk().find(|n| n.key == "note").unwrap().text().to_owned())
+        };
+        assert!(restore(&saved).is_err());
+        saved.revision = Some(first.revision);
+        assert_eq!(restore(&saved)?, "Ferry at noon");
+
+        // In the old client, removing the field kept its numbered value
+        // in the snapshot. The revision that saved it has no such field.
+        package.manifest.version += 1;
+        package.files.insert("app.otalk".into(), starter.into_bytes());
+        let Proposal::Ready(hidden) = registry.update(package.clone(), &BTreeMap::new())? else { panic!("Unexpected conflict") };
+        let hidden = registry.activate(&hidden, "person", check)?;
+        registry.rendered("notes", &hidden.revision, true)?;
+        let mut removed: Snapshot = serde_json::from_value(json!(saved))?;
+        removed.revision = Some(hidden.revision);
+        let name = program.globals.iter().find(|g| g.own).unwrap().name.as_ref();
+        let state = Arc::make_mut(&mut removed.state);
+        let info = state["$otalk"]["slots"].as_object_mut().unwrap().remove(name).unwrap();
+        let value = state.as_object_mut().unwrap().remove(name).unwrap();
+        state["$otalk"]["removed"][name] = json!([info, value]);
+
+        package.manifest.version += 1;
+        package.files.insert("app.otalk".into(), source.replace("state count = 0", "state count = 0\n    state cursor = 0").into_bytes());
+        let Proposal::Ready(next) = registry.update(package, &BTreeMap::new())? else { panic!("Unexpected conflict") };
+        registry.activate(&next, "person", check)?;
+        assert_eq!(restore(&saved)?, "Ferry at noon");
+        assert_eq!(restore(&removed)?, "Ferry at noon");
+
+        // A replacement can be cancelled while the original window
+        // is still waiting for a revision that can open this draft.
+        let palette = Arc::new(palette::Palette::light());
+        let staged = Cancellation::default();
+        let active = Cancellation::default();
+        let next = Worker::build(options, 1, Opening::Window, options.revision()?, &staged, Arc::new(|| {}), Worker::display(removed.size, &palette))?;
+        staged.cancel();
+        let done = Request {
+            worker: None,
+            task: Task::Stage(1, next),
+            options: Arc::new(desktop.options),
+            id: 1,
+            stop: active.clone(),
+            size: removed.size,
+            palette,
+            probe: None,
+            notify: Arc::new(|| {}),
+            first_open: false,
+            sensitive: false,
+            pending: Some(Arc::new(removed)),
+        }
+        .run();
+        assert_eq!(done.result.err().as_deref(), Some("Opening the window was cancelled."));
+        assert!(!active.stop.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[test]
     fn a_sample_cannot_claim_focus_return_or_secret_input() {
         use otalk_runtime::Node;
         let mut nodes = vec![Node {
@@ -818,6 +1078,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_timer_does_not_keep_a_released_key_down() -> Result<()> {
+        let app = r#"app Keys {
+            state zero = 0
+            on every 1s { zero = 1 / zero }
+            view { Text("{keys.down("Right")}/{keys.down("Left")}") }
+        }"#;
+        let program = Arc::new(compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow!(e.show()))?);
+        let palette = Arc::new(palette::Palette::light());
+        let desktop = crate::Desktop::new("olo.otalk-keys", "Keys", move || Ok(otalk_runtime::Runtime::new(program.clone())?)).clock(1000);
+        let options = Arc::new(desktop.options);
+        for (event, expected) in [("key_up", "no/yes"), ("blur", "no/no")] {
+            let mut worker = Worker::build(&options, 1, Opening::Window, None, &Cancellation::default(), Arc::new(|| {}), Worker::display((480., 320.), &palette))?;
+            worker.clock = 0;
+            worker.vm.set_clock(0);
+            worker.vm.open()?;
+            worker.vm.key("Right", true)?;
+            worker.vm.key("Left", true)?;
+            assert_eq!(worker.vm.render(480., 320.)?.nodes[0].text(), "yes/yes");
+            let args = if event == "blur" { vec![] } else { vec![json!({"name":"Right"})] };
+            let result = Request {
+                worker: Some(worker),
+                task: Task::Event(event, args),
+                options: options.clone(),
+                id: 1,
+                stop: Cancellation::default(),
+                size: (480., 320.),
+                palette: palette.clone(),
+                probe: None,
+                notify: Arc::new(|| {}),
+                first_open: false,
+                sensitive: false,
+                pending: None,
+            }
+            .run();
+            assert_eq!(result.result.err().as_deref(), Some("The app tried to divide by zero."));
+            let mut worker = result.worker.unwrap();
+            assert_eq!(worker.vm.render(480., 320.)?.nodes[0].text(), expected, "{event}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_late_wake_returns_to_the_input_queue_before_the_next_wait() -> Result<()> {
         let source = r#"app Search {
             state stopped = false
@@ -840,10 +1142,11 @@ mod tests {
         advance(&mut runtime, &mut clock, 0, None)?;
         assert_eq!(runtime.next_wake(), Some(80));
         advance(&mut runtime, &mut clock, 300, None)?;
-        assert_eq!(runtime.state()["matches"], 1);
         let view = runtime.render(480., 300.)?;
+        assert_eq!(runtime.state()["matches"], 1);
         runtime.invoke(view.nodes[0].callbacks["press"], &[])?;
         advance(&mut runtime, &mut clock, 300, None)?;
+        runtime.render(480., 300.)?;
         assert_eq!(runtime.state()["matches"], 1);
         assert_eq!(runtime.next_wake(), None);
         Ok(())

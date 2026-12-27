@@ -6,9 +6,15 @@ fn main() -> anyhow::Result<()> {
         return constrained_worker();
     }
     prepared_windows()?;
+    prepared_revision()?;
     incompatible_hosts()?;
     inherited_limit()?;
     task_timings()?;
+    timer_context()?;
+    failed_advance_clock()?;
+    published_window()?;
+    visible_window()?;
+    physical_key_release()?;
     sound_cues()?;
     opening_actions()?;
     host_observers()?;
@@ -17,8 +23,12 @@ fn main() -> anyhow::Result<()> {
     import_window()?;
     authorize_window()?;
     fresh_checks()?;
+    tracker_settings()?;
     large_frame_and_failed_task()?;
     scrolled_window()?;
+    reordered_list()?;
+    transferred_table()?;
+    transferred_table_size()?;
     sortable_records()?;
     desktop_requests()?;
     selected_files()
@@ -48,6 +58,11 @@ fn prepared_windows() -> Result<()> {
         state minutes = Hours.minutes() ?? 0
         state local = now().hour
         state roll = 0
+        state initial = size
+        state width = window.width
+        state height = window.height
+        state dark = theme.dark
+        state accent = theme.accent
         setting size: Int in 1...5 = 1 { for line size
             effect "Add {size}"
         }
@@ -61,6 +76,14 @@ fn prepared_windows() -> Result<()> {
     let reads = Arc::new(Mutex::new(Vec::new()));
     struct Live(Arc<Mutex<Vec<&'static str>>>, Span);
     impl Host for Live {
+        fn take_initial_display(&mut self) -> Option<otalk_runtime::WindowDisplay> {
+            Some(otalk_runtime::WindowDisplay { size: (320., 200.), dark: true, colors: [("accent".into(), 0x234567ff)].into() })
+        }
+
+        fn take_initial_settings(&mut self) -> std::collections::BTreeMap<String, serde_json::Value> {
+            [("size".into(), json!(4))].into()
+        }
+
         fn origins(&self) -> Vec<(Span, String)> {
             vec![(self.1, "personal".into())]
         }
@@ -140,15 +163,67 @@ fn prepared_windows() -> Result<()> {
     let WindowBinding { host, clock, seed, zone } = bind();
     let mut ordinary = Runtime::launch(program, imports, host, clock, seed, &zone)?;
     for vm in [&mut ordinary, &mut prepared, &mut early] {
-        vm.setting("size", json!(4))?;
         vm.open_window()?;
         vm.render(320., 180.)?;
         vm.commit_window()?;
         let state = vm.state();
+        ensure!(state["width"].as_f64() == Some(320.) && state["height"].as_f64() == Some(200.));
+        ensure!(state["dark"] == true && state["accent"] == "#234567");
         ensure!(state["title"] == "Saved" && state["$otalk"]["slots"]["title"]["owner"] == "personal");
-        ensure!(state["minutes"] == 45 && state["local"] == 17 && state["size"] == 4 && state["roll"] != 0, "{state}");
+        ensure!(state["minutes"] == 45 && state["local"] == 17 && state["size"] == 4 && state["initial"] == 4 && state["roll"] != 0, "{state}");
+        vm.setting("size", json!(2))?;
+        vm.render(320., 180.)?;
+        ensure!(vm.state()["size"] == 2 && vm.state()["initial"] == 4);
     }
+    ensure!(reads.lock().unwrap().len() == 6);
     ensure!(ordinary.state() == prepared.state() && ordinary.state() == early.state());
+    Ok(())
+}
+
+fn prepared_revision() -> Result<()> {
+    struct Display(Option<otalk_runtime::WindowDisplay>);
+    impl Host for Display {
+        fn take_initial_display(&mut self) -> Option<otalk_runtime::WindowDisplay> {
+            self.0.take()
+        }
+    }
+    let notes = |extra: &str| -> Result<_> {
+        let app = format!(
+            r#"app Notes {{
+            state draft = ""
+            state opens = 0
+            {extra}
+            on open {{ opens += 1; draft = "Groceries" }}
+            view {{ Text(draft) }}
+        }}"#
+        );
+        Ok(Arc::new(otalk_lang::compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?))
+    };
+    let next = notes("state width = window.width\nstate dark = theme.dark")?;
+    let mut old = Runtime::local(otalk_runtime::Runtime::new(notes("")?)?);
+    old.open()?;
+    for local in [true, false] {
+        old.set_theme(true, Default::default());
+        old.render(320., 200.)?;
+        let display = otalk_runtime::WindowDisplay { size: (320., 200.), dark: true, colors: Default::default() };
+        let host = Box::new(Display(Some(display)));
+        let mut vm = if local {
+            Runtime::local(otalk_runtime::Runtime::with_host(next.clone(), host)?)
+        } else {
+            Runtime::launch_window(next.clone(), vec![], Arc::default(), |_| Ok(WindowBinding { host, clock: 0, seed: 1, zone: "UTC".into() }))?
+        };
+        old.set_theme(false, Default::default());
+        old.render(740., 430.)?;
+        vm.transfer_window(&old)?;
+        vm.render(740., 430.)?;
+        let state = vm.state();
+        ensure!(state["draft"] == "Groceries" && state["opens"] == 1);
+        ensure!(state["width"].as_f64() == Some(320.) && state["dark"] == true);
+        let host = Box::new(Display(None));
+        let mut preview = if local { Runtime::local(otalk_runtime::Runtime::with_host(next.clone(), host)?) } else { Runtime::launch(next.clone(), vec![], host, 0, 1, "UTC")? };
+        preview.render(320., 200.)?;
+        ensure!(preview.state()["width"].as_f64() == Some(800.) && preview.state()["dark"] == false);
+    }
     Ok(())
 }
 
@@ -297,6 +372,7 @@ fn opening_actions() -> Result<()> {
                 ensure!(vm.render(400.0, 200.0)?.nodes[0].text() == "imported 1");
             }
             ensure!(log.lock().unwrap().released.is_empty());
+            ensure!(vm.state().is_null(), "The opening transaction has not committed.");
             match case {
                 "cancel" => cancel.store(true, Ordering::Release),
                 "write_error" => log.lock().unwrap().fail = true,
@@ -305,6 +381,7 @@ fn opening_actions() -> Result<()> {
             }
             if case != "drop" {
                 ensure!(vm.commit_window().is_ok() == (case == "success"), "{case}");
+                ensure!(vm.state().is_null() == (case != "success"), "{case}");
             }
             drop(vm);
             let all = log.lock().unwrap();
@@ -442,6 +519,315 @@ fn task_timings() -> Result<()> {
         ensure!(vm.advance_timed(-1).is_err());
         vm.advance(1)?;
         ensure!(vm.render(400., 200.)?.nodes[0].text() == "4");
+    }
+    Ok(())
+}
+
+fn physical_key_release() -> Result<()> {
+    struct Keyboard;
+    impl Host for Keyboard {}
+    let app = r#"app Piano {
+        state calls = 0
+        on key_up(k) { calls += 1 }
+        on blur { calls += 1 }
+        view { Text("{keys.down("Left")}/{keys.down("Right")}/{calls}") }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    for mut vm in [Runtime::local(otalk_runtime::Runtime::new(program.clone())?), Runtime::launch(program, vec![], Box::new(Keyboard), 0, 1, "UTC")?] {
+        vm.open()?;
+        vm.key("Left", true)?;
+        vm.key("Right", true)?;
+        vm.release_keys(Some("Left"))?;
+        ensure!(vm.render(480., 320.)?.nodes[0].text() == "no/yes/0");
+        vm.release_keys(None)?;
+        ensure!(vm.render(480., 320.)?.nodes[0].text() == "no/no/0");
+    }
+    Ok(())
+}
+
+fn visible_window() -> Result<()> {
+    struct Notes;
+    impl Host for Notes {}
+    let launch = |local, blank, content| -> Result<Runtime> {
+        let app = format!(
+            r#"app Notebook {{
+            state blank = {blank}
+            view {{
+                if blank {{ {content} }}
+                else {{ Button("Toggle", press: () => blank = !blank) }}
+            }}
+        }}"#
+        );
+        let p = Arc::new(otalk_lang::compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+        Ok(if local { Runtime::local(otalk_runtime::Runtime::new(p)?) } else { Runtime::launch(p, vec![], Box::new(Notes), 0, 0, "UTC")? })
+    };
+    for local in [true, false] {
+        for content in ["", r#"Title("Notes")"#, r#"Text("Hidden", away: true)"#] {
+            let mut old = launch(local, false, content)?;
+            old.open_window()?;
+            let shown = old.render_window(330., 207.)?;
+            old.commit_window()?;
+            let published = old.frame().unwrap().state.clone();
+            let button = shown.nodes[0].callbacks["press"];
+            old.invoke(button, &[])?;
+            ensure!(old.render_window(330., 207.).is_err());
+            ensure!(Arc::ptr_eq(&published, &old.frame().unwrap().state), "The empty window replaced the published state.");
+            let mut next = launch(!local, false, content)?;
+            next.transfer_window(&old)?;
+            ensure!(next.render_window(330., 207.)?.nodes[0].kind == "Button");
+            old.invoke(button, &[])?;
+            ensure!(old.render_window(330., 207.)?.nodes[0].kind == "Button");
+            let mut opening = launch(local, true, content)?;
+            opening.open_window()?;
+            ensure!(opening.render_window(330., 207.).is_err());
+            ensure!(opening.commit_window().is_err());
+            ensure!(opening.state().is_null());
+            // A check or a preview can still describe an empty view.
+            let mut preview = launch(local, true, content)?;
+            preview.open()?;
+            preview.render(330., 207.)?;
+            ensure!(preview.state()["blank"] == true);
+        }
+    }
+    Ok(())
+}
+
+fn published_window() -> Result<()> {
+    struct Notes;
+    impl Host for Notes {
+        fn isolated(&self) -> bool {
+            true
+        }
+    }
+    let app = r#"app Notebook {
+        state target = "Bay"
+        state invalid = false
+        state ticks = 0
+        on every 1s { ticks += 1 }
+        view {
+            Field(target, name: "Site", change: t => target = t)
+            Button("Toggle", press: () => invalid = !invalid)
+            ItemList(name: "Sites") {
+                ListItem(id: "site") { Text(target) }
+                if invalid { ListItem(id: "site") { Text("Other") } }
+            }
+        }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let launch =
+        |local| -> Result<Runtime> { Ok(if local { Runtime::local(otalk_runtime::Runtime::new(program.clone())?) } else { Runtime::launch(program.clone(), vec![], Box::new(Notes), 0, 0, "UTC")? }) };
+    for from in [true, false] {
+        let mut old = launch(from)?;
+        old.open()?;
+        old.advance(200)?;
+        let before = old.render(330., 207.)?;
+        let published = old.state();
+        let edit = before.nodes[0].callbacks["change"];
+        let toggle = before.nodes[1].callbacks["press"];
+        old.advance(300)?;
+        old.invoke(edit, &[json!("Marsh")])?;
+        for to in [true, false] {
+            let mut pending = launch(to)?;
+            pending.transfer_window(&old)?;
+            let displayed = pending.render(330., 207.)?;
+            ensure!(displayed.nodes[0].text() == "Bay", "An edit transferred before rendering.");
+            ensure!(pending.clock() == 200 && pending.next_wake() == Some(1000));
+        }
+        old.invoke(toggle, &[])?;
+        ensure!(old.render(330., 207.).unwrap_err().say.contains("same ID"));
+        ensure!(old.state() == published, "The failed frame replaced the published state.");
+        ensure!(old.clock() == 500 && old.next_wake() == Some(1000));
+        for to in [true, false] {
+            let mut next = launch(to)?;
+            let context = otalk_runtime::WindowContext { clock: old.clock(), opened: true, size: (740., 430.), dark: true, colors: Default::default() };
+            next.transfer_window_in(&old, context)?;
+            ensure!(next.clock() == 200 && next.next_wake() == Some(1000), "The saved timer moved on transfer.");
+            ensure!(next.render(740., 430.)?.nodes[0].text() == "Bay");
+            ensure!(next.state()["invalid"] == false);
+            next.advance(799)?;
+            next.render(740., 430.)?;
+            ensure!(next.state()["ticks"] == 0);
+            next.advance(1)?;
+            next.render(740., 430.)?;
+            ensure!(next.state()["ticks"] == 1);
+        }
+        // The previous buttons still reach the live draft.
+        old.invoke(toggle, &[])?;
+        old.advance(490)?;
+        ensure!(old.render(330., 207.)?.nodes[0].text() == "Marsh");
+        old.advance(10)?;
+        ensure!(old.state()["ticks"] == 0);
+        old.set_clock(60_000);
+        for to in [true, false] {
+            let mut next = launch(to)?;
+            next.transfer_window(&old)?;
+            ensure!(next.clock() == 60_000 && next.next_wake() == Some(60_010));
+            ensure!(next.render(330., 207.)?.nodes[0].text() == "Marsh");
+        }
+    }
+    Ok(())
+}
+
+fn failed_advance_clock() -> Result<()> {
+    use std::sync::atomic::AtomicI64;
+    struct Clock(Arc<AtomicI64>);
+    impl Host for Clock {
+        fn clock(&mut self, ms: i64) {
+            self.0.store(ms, Ordering::Relaxed);
+        }
+    }
+    for (body, failed, next) in [
+        ("on every 1s { zero = 1 / zero }", 1000, Some(2000)),
+        ("state ticks = 0\non every 1s { if ticks == 1 { zero = 1 / zero }; ticks += 1 }", 2000, Some(3000)),
+        ("task later() { wait(1370ms); zero = 1 / zero }\non open { start later() }", 1370, None),
+        ("state report = \"\"\ntask sample() { report = activity_snapshot(); zero = 1 / zero }\non open { start sample() }", 30_000, None),
+    ] {
+        let app = format!("app Clock {{\nstate zero = 0\n{body}\nview {{ Text(\"{{zero}}\") }}\n}}");
+        let program = Arc::new(otalk_lang::compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+        let launch = |local| -> Result<_> {
+            let at = Arc::new(AtomicI64::new(-1));
+            let host = Box::new(Clock(at.clone()));
+            let vm = if local { Runtime::local(otalk_runtime::Runtime::with_host(program.clone(), host)?) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC")? };
+            Ok((vm, at))
+        };
+        for local in [true, false] {
+            for timed in [false, true] {
+                let (mut old, host) = launch(local)?;
+                old.set_files(Box::new(Documents(Default::default())));
+                old.open()?;
+                old.render_window(330., 207.)?;
+                if timed {
+                    ensure!(old.advance_timed(2500).is_err());
+                } else {
+                    ensure!(old.advance(2500).is_err());
+                }
+                ensure!(old.clock() == failed, "The advance stopped at {failed} but the window clock is {}.", old.clock());
+                ensure!(host.load(Ordering::Relaxed) == failed && old.next_wake() == next);
+                ensure!(old.frame().unwrap().clock == 0);
+                old.render_window(330., 207.)?;
+                ensure!(old.frame().unwrap().clock == failed);
+                for to in [true, false] {
+                    let (mut candidate, _) = launch(to)?;
+                    candidate.transfer_window(&old)?;
+                    ensure!(candidate.clock() == failed && candidate.next_wake() == next);
+                    ensure!(candidate.render_window(330., 207.)?.nodes[0].text() == "0");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn timer_context() -> Result<()> {
+    struct Clock;
+    impl Host for Clock {
+        fn isolated(&self) -> bool {
+            true
+        }
+    }
+    let clock = |local, condition: &str, incompatible| -> Result<Runtime> {
+        let counter = if incompatible { r#"state ticks = "" "# } else { "state ticks = 0" };
+        let open = if incompatible { "on open { start later() }" } else { "" };
+        let tick = if incompatible { r#"ticks += "!""# } else { "ticks += 1" };
+        let app = format!(
+            r#"app Clock {{
+            {counter}
+            state finished = false
+            state held = false
+            state width = 0.0
+            state dark = false
+            state accent = #000000
+            task later() {{ wait(800ms); finished = true }}
+            {open}
+            fn period() -> Duration {{ if {condition} {{ 1s }} else {{ 2s }} }}
+            on every period() {{ {tick} }}
+            on focus {{
+                held = keys.down("Right")
+                width = window.width
+                dark = theme.dark
+                accent = theme.accent
+            }}
+            view {{ Text("Clock") }}
+        }}"#
+        );
+        let program = Arc::new(otalk_lang::compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+        Ok(if local { Runtime::local(otalk_runtime::Runtime::new(program)?) } else { Runtime::launch(program, vec![], Box::new(Clock), 0, 1, "UTC")? })
+    };
+    for from in [true, false] {
+        for condition in ["theme.dark", "window.narrow", "theme.accent == #234567"] {
+            let mut old = clock(from, condition, false)?;
+            old.set_viewport((320., 200.))?;
+            old.set_theme(true, [("accent".into(), 0x234567ff)].into());
+            old.open()?;
+            old.key("Right", true)?;
+            old.advance(990)?;
+            old.render(320., 200.)?;
+            ensure!(old.next_wake() == Some(1000));
+            for to in [true, false] {
+                let mut next = clock(to, condition, false)?;
+                next.transfer_window(&old)?;
+                ensure!(next.next_wake() == Some(1000), "{condition}, local source {from}, local target {to}");
+                next.event("focus", &[])?;
+                next.advance(10)?;
+                next.render(320., 200.)?;
+                let state = next.state();
+                ensure!(state["ticks"] == 1 && state["held"] == false);
+                ensure!(state["width"].as_f64() == Some(320.) && state["dark"] == true && state["accent"] == "#234567");
+
+                let changed = otalk_runtime::WindowContext { clock: old.clock(), opened: true, size: (740., 430.), dark: false, colors: [("accent".into(), 0xaabbccff)].into() };
+                next.transfer_window_in(&old, changed)?;
+                ensure!(next.next_wake() == Some(2990));
+
+                next.set_viewport((320., 200.))?;
+                next.set_theme(true, [("accent".into(), 0x234567ff)].into());
+                next.set_clock(60_000);
+                next.restore_window(&old.state())?;
+                ensure!(next.next_wake() == Some(60_010));
+            }
+        }
+        let mut paused = clock(from, "theme.dark", false)?;
+        paused.render(740., 430.)?;
+        paused.set_viewport((320., 200.))?;
+        paused.set_theme(true, [("accent".into(), 0x234567ff)].into());
+        paused.set_clock(900);
+        for to in [true, false] {
+            let mut next = clock(to, "theme.dark", false)?;
+            next.transfer_window(&paused)?;
+            ensure!(!next.is_open() && next.next_wake().is_none());
+            next.open()?;
+            next.event("focus", &[])?;
+            next.render(320., 200.)?;
+            ensure!(next.next_wake() == Some(1900) && next.state()["width"].as_f64() == Some(320.));
+        }
+        let mut old = clock(from, "theme.dark", false)?;
+        old.set_theme(true, [("accent".into(), 0x234567ff)].into());
+        old.open()?;
+        old.advance(990)?;
+        old.render(320., 200.)?;
+        for to in [true, false] {
+            let mut next = clock(to, "theme.dark", true)?;
+            next.set_theme(false, [("accent".into(), 0xaabbccff)].into());
+            next.open()?;
+            next.key("Right", true)?;
+            next.advance(0)?;
+            next.advance(500)?;
+            next.render(740., 430.)?;
+            ensure!(next.next_wake() == Some(800));
+            ensure!(next.transfer_window(&old).is_err());
+            ensure!(next.clock() == 500 && next.next_wake() == Some(800));
+            next.event("focus", &[])?;
+            next.advance(300)?;
+            next.render(740., 430.)?;
+            let state = next.state();
+            ensure!(state["finished"] == true && state["held"] == true);
+            ensure!(state["width"].as_f64() == Some(740.) && state["dark"] == false && state["accent"] == "#aabbcc");
+            ensure!(next.next_wake() == Some(2000));
+            next.key("Right", false)?;
+            next.event("focus", &[])?;
+            next.advance(1200)?;
+            next.render(740., 430.)?;
+            ensure!(next.state()["ticks"] == "!" && next.state()["held"] == false);
+        }
     }
     Ok(())
 }
@@ -671,6 +1057,33 @@ fn authorize_window() -> Result<()> {
     target.restore_window(&snapshot)?;
     target.render(240.0, 120.0)?;
     ensure!(target.state()["draft"] == "A private event");
+    Ok(())
+}
+
+fn tracker_settings() -> Result<()> {
+    struct Layout(Option<&'static str>);
+    impl Host for Layout {
+        fn isolated(&self) -> bool {
+            true
+        }
+        fn take_initial_settings(&mut self) -> std::collections::BTreeMap<String, serde_json::Value> {
+            self.0.take().map(|mode| ("initialView".into(), json!(mode))).into_iter().collect()
+        }
+    }
+    let app = include_str!("../../../data/otalk/apps/tracker/app.otalk");
+    let checks = r#"check tracker.view "Icons" { expect screen.text("folder") == "Icon View with Navigator" }
+        check tracker.view "List" { expect screen.text("folder") == "List View with Navigator" }
+        check tracker.view "Columns" { expect screen.text("folder") == "Column View with Navigator" }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    for local in [true, false] {
+        let host = Box::new(Layout(Some("icons")));
+        let mut worker = if local { Runtime::local(otalk_runtime::Runtime::with_host(program.clone(), host)?) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC")? };
+        worker.run_check(0)?;
+        for (index, mode) in [(1, Some("list")), (2, None)] {
+            worker = worker.reset_check(Box::new(Layout(mode)), 0, 1, "UTC", Arc::default())?;
+            worker.run_check(index)?;
+        }
+    }
     Ok(())
 }
 
@@ -908,6 +1321,136 @@ fn scrolled_window() -> Result<()> {
     let mut next = launch()?;
     next.transfer_window(&old)?;
     ensure!(next.render(360.0, 180.0)?.nodes == before.nodes, "The visible cells changed across a window transfer.");
+    Ok(())
+}
+
+fn reordered_list() -> Result<()> {
+    let app = r#"app Jobs {
+        state target = 77
+        state count = 100
+        state invalid = false
+        view {
+            Rows(count, height: 26, id: "jobs", bring: target, row: i => Text("Job {i}"))
+            Button("Rename", press: () => target = 1)
+            Button("Clear", press: () => { target = 0; count = 0 })
+            Button("Add", press: () => count = 3)
+            Button("Toggle", press: () => invalid = !invalid)
+            if invalid { Text("Duplicate ID", id: "jobs") }
+        }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let launch = || Runtime::launch(program.clone(), vec![], Box::new(Authority(Default::default())), 0, 2, "UTC");
+    let mut old = launch()?;
+    old.set_visible("jobs", 72..80, 0..1);
+    let before = old.render(330., 207.)?;
+    ensure!(before.walk().any(|n| n.text() == "Job 77"));
+    old.invoke(before.nodes[1].callbacks["press"], &[])?;
+    old.invoke(before.nodes[4].callbacks["press"], &[])?;
+    ensure!(old.render(330., 207.).is_err());
+    ensure!(old.state()["target"] == 77, "The failed frame replaced the previous state.");
+    old.invoke(before.nodes[4].callbacks["press"], &[])?;
+    let reordered = old.render(330., 207.)?;
+    ensure!(reordered.walk().any(|n| n.text() == "Job 1"), "The first frame omitted the new target.");
+    let mut next = launch()?;
+    next.transfer_window(&old)?;
+    let after = next.render(330., 207.)?;
+    ensure!(after.nodes[0] == reordered.nodes[0], "The parent copied the old scroll range.");
+    next.set_visible("jobs", 72..80, 0..1);
+    let scrolled = next.render(330., 207.)?;
+    ensure!(scrolled.walk().any(|n| n.text() == "Job 77"));
+    let mut last = launch()?;
+    last.transfer_window(&next)?;
+    let manual = last.render(330., 207.)?;
+    ensure!(manual.nodes[0] == scrolled.nodes[0], "Reopening reset a manual scroll.");
+    last.invoke(manual.nodes[2].callbacks["press"], &[])?;
+    let empty = last.render(330., 207.)?;
+    ensure!(empty.nodes[0].children.is_empty());
+    last.invoke(empty.nodes[3].callbacks["press"], &[])?;
+    let refill = last.render(330., 207.)?;
+    ensure!(refill.nodes[0].children.len() == 3, "The refilled list stayed blank.");
+    Ok(())
+}
+
+fn transferred_table() -> Result<()> {
+    let app = r#"app Jobs {
+        state target = 2
+        view {
+            DataTable(["Name"], [["A"], ["B"], ["C"]], id: "jobs", selected: target)
+            Button("First", press: () => target = 0)
+        }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let launch = || Runtime::launch(program.clone(), vec![], Box::new(Authority(Default::default())), 0, 2, "UTC");
+    let check = |v: &otalk_runtime::View, selected: i64, row: i64, name: &str| -> Result<()> {
+        let table = &v.nodes[0];
+        let shown = table.children.iter().find(|n| n.kind == "Row").unwrap();
+        let text = shown.children[0].children[0].text();
+        ensure!(
+            table.props["selected_row"] == selected && shown.props["row"] == row && text == name,
+            "Selected row {} showing row {} ({text}). Expected selection {selected} showing row {row} ({name}).",
+            table.props["selected_row"],
+            shown.props["row"]
+        );
+        Ok(())
+    };
+    let mut old = launch()?;
+    old.set_visible("jobs", 2..3, 0..1);
+    let start = old.render(330., 207.)?;
+    check(&start, 2, 2, "C")?;
+    old.invoke(start.nodes[1].callbacks["press"], &[])?;
+    check(&old.render(330., 207.)?, 0, 0, "A")?;
+    let mut moved = launch()?;
+    moved.transfer_window(&old)?;
+    let mut view = moved.render(330., 207.)?;
+    check(&view, 0, 0, "A")?;
+
+    let heading = json!({"row": -1, "column": 0, "phase":"end", "from_row":-1, "from_column":0, "right":false});
+    for _ in 0..2 {
+        moved.invoke(view.nodes[0].callbacks["pick"], std::slice::from_ref(&heading))?;
+        view = moved.render(330., 207.)?;
+    }
+    check(&view, 2, 2, "A")?;
+    let mut sorted = launch()?;
+    sorted.transfer_window(&moved)?;
+    check(&sorted.render(330., 207.)?, 2, 2, "A")?;
+
+    sorted.set_visible("jobs", 0..1, 0..1);
+    check(&sorted.render(330., 207.)?, 2, 0, "C")?;
+    let mut scrolled = launch()?;
+    scrolled.transfer_window(&sorted)?;
+    check(&scrolled.render(330., 207.)?, 2, 0, "C")?;
+    Ok(())
+}
+
+fn transferred_table_size() -> Result<()> {
+    let app = r#"app Jobs {
+        state short = false
+        view {
+            if short {
+                DataTable(["Name"], [["A"]], id: "jobs", selected: -1)
+            } else {
+                DataTable(["Name", "Room", "Owner"], [["A","a","1"],["B","b","2"],["C","c","3"]], id: "jobs", selected: -1)
+            }
+            Button("Resize", press: () => short = !short)
+        }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let launch = || Runtime::launch(program.clone(), vec![], Box::new(Authority(Default::default())), 0, 2, "UTC");
+    let mut old = launch()?;
+    old.set_visible("jobs", 2..4, 2..4);
+    let start = old.render(330., 207.)?;
+    ensure!(start.walk().any(|n| n.text() == "3"));
+    old.invoke(start.nodes[1].callbacks["press"], &[])?;
+    let short = old.render(330., 207.)?;
+    ensure!(short.walk().any(|n| n.text() == "A"));
+    old.invoke(short.nodes[1].callbacks["press"], &[])?;
+    let full = old.render(330., 207.)?;
+    ensure!(full.nodes[0].children.len() == 4);
+    ensure!(full.walk().any(|n| n.text() == "b"));
+    let mut next = launch()?;
+    next.transfer_window(&old)?;
+    let transferred = next.render(330., 207.)?;
+    ensure!(transferred.nodes[0].children == full.nodes[0].children, "Transfer changed the visible rows or columns.");
     Ok(())
 }
 

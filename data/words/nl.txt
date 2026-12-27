@@ -37879,3 +37879,15 @@ other: Ze konden daar niet worden gelezen.
 They changed while they were read.
 one: Het is tijdens het lezen gewijzigd.
 other: Ze zijn tijdens het lezen gewijzigd.
+
+Decrease {}
+{} verlagen
+
+Increase {}
+{} verhogen
+
+Some unsaved text was lost
+Een deel van de niet-opgeslagen tekst is verloren gegaan
+
+OTalk couldn’t keep every draft while the app was changing.
+OTalk kon tijdens het wijzigen van de app niet alle concepten bewaren.

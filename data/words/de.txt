@@ -37879,3 +37879,15 @@ other: Sie konnten dort nicht gelesen werden.
 They changed while they were read.
 one: Es hat sich beim Lesen geändert.
 other: Sie haben sich beim Lesen geändert.
+
+Decrease {}
+{} verringern
+
+Increase {}
+{} erhöhen
+
+Some unsaved text was lost
+Ungesicherter Text ging teilweise verloren
+
+OTalk couldn’t keep every draft while the app was changing.
+OTalk konnte beim Ändern der App nicht alle Entwürfe behalten.

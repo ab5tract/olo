@@ -37515,3 +37515,15 @@ other: ホスト上で読み取れませんでした。
 
 They changed while they were read.
 other: 読み取り中に変更されました。
+
+Decrease {}
+{}を減らす
+
+Increase {}
+{}を増やす
+
+Some unsaved text was lost
+未保存のテキストの一部が失われました
+
+OTalk couldn’t keep every draft while the app was changing.
+アプリの変更中に、OTalk が一部の下書きを保持できませんでした。

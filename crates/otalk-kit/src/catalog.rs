@@ -15,6 +15,7 @@ use olo_kit::{
 use otalk_lang::{
     Program, Span,
     ast::{Block, Expr, ExprKind, Part, StmtKind},
+    bindings::Control,
     emit::{Const, Op},
     library::library,
     parse::parse_expr,
@@ -33,6 +34,7 @@ pub(crate) struct Catalog {
     composed: Option<String>,
     layers: Vec<Span>,
     bindings: HashMap<(u32, u32), Vec<Binding>>,
+    generated: Option<bool>,
 }
 
 enum Binding {
@@ -120,7 +122,7 @@ impl Binding {
 // read each row's value from the fresh view, even for repeated IDs.
 enum Message {
     Literal { source: String, target: String },
-    Number { before: String, after: String, integer: bool, target: String },
+    Number { before: String, after: String, integer: bool, second: Option<(String, bool)>, target: String },
     Count { one: String, other: String, forms: HashMap<Form, String> },
     Date { iso: bool, target: String },
     Weekday { short: bool, target: String },
@@ -137,10 +139,10 @@ fn caption(text: &str) -> Option<&str> {
     (!text.is_empty() && !text.contains(char::is_control)).then_some(text)
 }
 
-fn template(text: &str, slot: &str) -> Option<String> {
+fn template(text: &str, slots: &[&str]) -> Option<String> {
     let text = caption(text)?;
-    let (before, after) = text.split_once(slot)?;
-    (!before.contains(['{', '}']) && !after.contains(['{', '}'])).then(|| text.to_owned())
+    // Each slot must occur once. Translations may change their order.
+    (text.matches(['{', '}']).count() == 2 * slots.len() && slots.iter().all(|slot| text.contains(slot))).then(|| text.to_owned())
 }
 
 impl Message {
@@ -164,7 +166,7 @@ impl Message {
             let mut forms = HashMap::new();
             for (name, form) in [("one", Form::One), ("other", Form::Other), ("few", Form::Few), ("many", Form::Many)] {
                 if let Some(text) = language.get(&format!("{key}.{name}")) {
-                    forms.insert(form, template(text, "{n}")?);
+                    forms.insert(form, template(text, &["{n}"])?);
                 }
             }
             forms.get(&Form::Other)?;
@@ -180,20 +182,25 @@ impl Message {
                 [Part::Plain(text), rest @ ..] => (text.as_str(), rest),
                 rest => ("", rest),
             };
-            let (code, after) = match parts {
-                [Part::Code(e)] => (e, ""),
-                [Part::Code(e), Part::Plain(text)] => (e, text.as_str()),
+            let (parts, after) = match parts {
+                [rest @ .., Part::Plain(text)] => (rest, text.as_str()),
+                rest => (rest, ""),
+            };
+            let integer = |code: &Expr| match program.expression_type(span(code))? {
+                Type::Int => Some(true),
+                Type::Num => Some(false),
+                _ => None,
+            };
+            let [Part::Code(first), rest @ ..] = parts else { return None };
+            let (second, target) = match rest {
+                [] if source == &format!("{before}{{n}}{after}") => (None, template(target, &["{n}"])?),
+                // The separator must contain a character outside either number.
+                [Part::Plain(sep), Part::Code(next)] if sep.contains(|c: char| !matches!(c, '0'..='9' | '-' | '+' | '.' | 'e' | 'E')) && source == &format!("{before}{{n}}{sep}{{m}}{after}") => {
+                    (Some((sep.clone(), integer(next)?)), template(target, &["{n}", "{m}"])?)
+                }
                 _ => return None,
             };
-            let integer = match program.expression_type(span(code))? {
-                Type::Int => true,
-                Type::Num => false,
-                _ => return None,
-            };
-            if source != &format!("{before}{{n}}{after}") {
-                return None;
-            }
-            return Some(Self::Number { before: before.to_owned(), after: after.to_owned(), integer, target: template(target, "{n}")? });
+            return Some(Self::Number { before: before.to_owned(), after: after.to_owned(), integer: integer(first)?, second, target });
         }
         if source == "{weekday}" {
             let format = match &expr.kind {
@@ -206,7 +213,7 @@ impl Message {
                 "%A" => false,
                 _ => return None,
             };
-            return Some(Self::Weekday { short, target: template(target, "{weekday}")? });
+            return Some(Self::Weekday { short, target: template(target, &["{weekday}"])? });
         }
         if source != "{date}" {
             return None;
@@ -216,25 +223,19 @@ impl Message {
             ExprKind::Call(_, args, _) if builtin("Date.show") && matches!(args.as_slice(), [format] if date_format(&format.value)) => false,
             _ => return None,
         };
-        Some(Self::Date { iso, target: template(target, "{date}")? })
+        Some(Self::Date { iso, target: template(target, &["{date}"])? })
     }
 
     fn render(&self, value: &str) -> Option<String> {
         match self {
             Self::Literal { source, target } => (value == source).then(|| target.clone()),
-            Self::Number { before, after, integer, target } => {
+            Self::Number { before, after, integer, second, target } => {
                 let raw = value.strip_prefix(before)?.strip_suffix(after)?;
-                let n = if *integer {
-                    signed(raw.parse().ok()?)
-                } else {
-                    let places = raw.split_once('.').map_or(0, |(_, tail)| tail.len());
-                    let n: f64 = raw.parse().ok()?;
-                    if !n.is_finite() || places > 6 {
-                        return None;
-                    }
-                    style::fixed(n, places)
-                };
-                Some(target.replace("{n}", &n))
+                if let Some((between, second_integer)) = second {
+                    let (left, right) = raw.split_once(between)?;
+                    return Some(target.replace("{n}", &number(left, *integer)?).replace("{m}", &number(right, *second_integer)?));
+                }
+                Some(target.replace("{n}", &number(raw, *integer)?))
             }
             Self::Count { one, other, forms } => {
                 let (raw, noun) = value.split_once(' ')?;
@@ -272,6 +273,15 @@ fn weekday_format<'a>(program: &'a Program, at: Span, layers: &[Span]) -> Option
     let [Op::Load(0), Op::Const(text), Op::Lib(id, 2), Op::Return] = called.ops.as_slice() else { return None };
     let Const::Text(format) = program.tables.consts.get(*text as usize)? else { return None };
     (library().entries.get(*id as usize)?.key == "Date.show").then_some(format.as_ref())
+}
+
+fn number(raw: &str, integer: bool) -> Option<String> {
+    if integer {
+        return Some(signed(raw.parse().ok()?));
+    }
+    let places = raw.split_once('.').map_or(0, |(_, tail)| tail.len());
+    let n: f64 = raw.parse().ok()?;
+    (n.is_finite() && places <= 6).then(|| style::fixed(n, places))
 }
 
 fn signed(n: i64) -> String {
@@ -325,15 +335,24 @@ impl Catalog {
         {
             self.language.clear();
         }
-        if !self.language.is_empty() {
-            for node in &mut view.nodes {
-                self.visit(node, program);
+        // The kit supplies the step buttons and the default empty message
+        // even in apps without a catalog. Skip the walk in other apps.
+        if self.language.is_empty() {
+            let generated = self.generated.get_or_insert_with(|| {
+                let elements = &library().elements;
+                program.tables.elements.iter().any(|e| matches!(elements[e.element as usize].control, Control::Stepper | Control::Breakdown))
+            });
+            if !*generated || words::current().code == "en" {
+                return;
             }
+        }
+        for node in &mut view.nodes {
+            self.visit(node, program);
         }
     }
 
     fn visit(&mut self, node: &mut Node, program: &Program) {
-        if node.props.contains_key("id") && node.start < node.end {
+        if !self.language.is_empty() && node.props.contains_key("id") && node.start < node.end {
             let bindings = self.bindings.entry((node.start, node.end)).or_insert_with(|| {
                 let at = self.layers.partition_point(|s| s.end <= node.start);
                 if self.layers.get(at).is_some_and(|s| s.start <= node.start) {
@@ -346,12 +365,53 @@ impl Catalog {
                 binding.apply(node);
             }
         }
-        if matches!(node.kind.as_str(), "Confirmation" | "Metric" | "Property" | "Progress" | "DataTable") {
-            return;
+        match node.kind.as_str() {
+            "Stepper" => {
+                let name = node.label();
+                let actions = [olo_kit::tr!("Decrease {}", name), olo_kit::tr!("Increase {}", name)];
+                for (part, title) in node.children.iter_mut().zip(actions) {
+                    part.props.insert("name".into(), title.into());
+                }
+                return;
+            }
+            "Breakdown" => {
+                if node.children.is_empty() || !self.language.is_empty() {
+                    translate_amounts(node);
+                }
+                return;
+            }
+            "Confirmation" | "Metric" | "Property" | "Progress" | "DataTable" => return,
+            _ => {}
         }
         for child in &mut node.children {
             self.visit(child, program);
         }
+    }
+}
+
+// The worker has already computed each subtotal. Translate only its
+// unit, leaving the names and the exact integer readings intact.
+fn translate_amounts(node: &mut Node) {
+    if node.children.is_empty() && node.props.contains_key("sum") {
+        let message = node.props.get("empty").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| olo_kit::tr!("No items")).to_owned();
+        if !node.props.contains_key("has_custom_value") {
+            node.props.insert("value".into(), message.clone().into());
+        }
+        node.props.insert("empty".into(), message.into());
+        return;
+    }
+    let Some(sum) = node.props.get("sum").and_then(Value::as_str) else { return };
+    let unit = node.props.get("unit").and_then(Value::as_str).unwrap_or("B");
+    let reading = |n: &str| if unit.is_empty() { n.to_owned() } else { format!("{n} {unit}") };
+    for row in &mut node.children {
+        if let Some(amount) = row.props.get("amount").and_then(Value::as_str) {
+            let value = reading(amount);
+            row.props.insert("value".into(), value.into());
+        }
+    }
+    if !node.props.contains_key("has_custom_value") {
+        let value = reading(sum);
+        node.props.insert("value".into(), value.into());
     }
 }
 
@@ -386,7 +446,7 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
                     .collect();
                 return Some(if property == "options" { Binding::Choices(labels) } else { Binding::Headings(labels) });
             }
-            if !matches!(property, "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "action" | "cancel_label" | "detail" | "empty") {
+            if !matches!(property, "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "action" | "cancel_label" | "detail" | "empty" | "unit") {
                 return None;
             }
             let key = format!("{prefix}.{property}");
@@ -451,15 +511,18 @@ mod tests {
                 Metric("Close", record, id: "metric")
                 Choices(["Close", record], 0, id: "mode", change: i => record = "{i}")
                 DataTable(["Close", record], [[record, record]], id: "table", empty: "No records")
+                Breakdown([record], [4], id: "stock", unit: "crates", empty: "No shipments", name: "Stock")
             }
         }"#,
         );
         let mut words = catalog(
             "de",
             json!({"ask.question":"Close now?", "ask.action":"Close", "ask.detail":"You have edits.", "ask.cancel_label":"Keep",
-                   "mode.options.0":"Close", "mode.options.1":"Close", "metric.label":"Close", "table.headings.0":"Close", "table.headings.1":"Close", "table.empty":"No records"}),
+                   "mode.options.0":"Close", "mode.options.1":"Close", "metric.label":"Close", "table.headings.0":"Close", "table.headings.1":"Close", "table.empty":"No records",
+                   "stock.unit":"crates", "stock.empty":"No shipments"}),
             json!({"ask.question":"Jetzt schließen?", "ask.action":"Schließen", "ask.detail":"Sie haben Änderungen.", "ask.cancel_label":"Behalten",
-                   "mode.options.0":"Schließen", "mode.options.1":"Schließen", "metric.label":"Schließen", "table.headings.0":"Schließen", "table.headings.1":"Schließen", "table.empty":"Keine Einträge"}),
+                   "mode.options.0":"Schließen", "mode.options.1":"Schließen", "metric.label":"Schließen", "table.headings.0":"Schließen", "table.headings.1":"Schließen", "table.empty":"Keine Einträge",
+                   "stock.unit":"Kisten", "stock.empty":"Keine Lieferungen"}),
         );
         let mut view = vm.render(640., 480.).unwrap();
         words.translate(&mut view, vm.program());
@@ -476,8 +539,56 @@ mod tests {
         assert_eq!(part("table/cell:0:0").children[0].text(), "Close");
         assert_eq!(part("table").props["empty"], "Keine Einträge");
         assert_eq!(part("table").props["widest"][0], 9);
+        assert_eq!(part("stock").props["unit"], "Kisten");
+        assert_eq!(part("stock").props["empty"], "Keine Lieferungen");
+        assert_eq!(part("stock").props["labels"], json!(["Close"]));
+        assert_eq!(part("stock").text(), "4 Kisten");
+        assert_eq!(part("stock").children[0].text(), "4 Kisten");
         vm.invoke(part("ask/cancel").callbacks["press"], &[]).unwrap();
         assert_eq!(vm.state()["record"], "Kept");
+    }
+
+    #[test]
+    fn generated_captions_use_the_desktop_language_without_an_app_catalog() {
+        test_language::in_language("de", || {
+            let mut vm = runtime(
+                r#"app Stock {
+                    view {
+                        Stepper(1, name: "Pins", to: 10)
+                        Breakdown([], [], unit: "", name: "Quantity")
+                        Breakdown([], [], unit: "", name: "Notes", empty: "No notes today", value: "0 of 6")
+                    }
+                }"#,
+            );
+            let mut view = vm.render(640., 480.).unwrap();
+            Catalog::default().translate(&mut view, vm.program());
+            assert_eq!(view.nodes[0].label(), "Pins");
+            assert_eq!(view.nodes[0].children[0].label(), "Pins verringern");
+            assert_eq!(view.nodes[0].children[1].label(), "Pins erhöhen");
+            assert_eq!(view.nodes[1].text(), "Keine Objekte");
+            assert_eq!(view.nodes[1].props["empty"], "Keine Objekte");
+            assert_eq!(view.nodes[2].text(), "0 of 6");
+            assert_eq!(view.nodes[2].props["empty"], "No notes today");
+        });
+    }
+
+    #[test]
+    fn a_translated_stepper_uses_the_same_name_on_the_field_and_its_buttons() {
+        test_language::in_language("de", || {
+            let mut vm = runtime(
+                r#"app Birds {
+                state count = 1
+                view { Labeled("Count", id: "caption") { Stepper(count, to: 99, change: n => count = n) } }
+            }"#,
+            );
+            let mut words = catalog("de", json!({"caption.label":"Count"}), json!({"caption.label":"Anzahl"}));
+            let mut view = vm.render(640., 480.).unwrap();
+            words.translate(&mut view, vm.program());
+            let field = &view.nodes[0].children[0];
+            assert_eq!(field.label(), "Anzahl");
+            assert_eq!(field.children[0].label(), "Anzahl verringern");
+            assert_eq!(field.children[1].label(), "Anzahl erhöhen");
+        });
     }
 
     #[test]
@@ -547,6 +658,45 @@ mod tests {
                 assert_eq!(rows[6], format!("Am {}", monday.written(true, true)));
             }
             assert_eq!(words.bindings.len(), 5);
+        });
+    }
+
+    #[test]
+    fn two_numbers_keep_their_types_and_can_change_places() {
+        test_language::in_language("de", || {
+            for invalid in ["{n}", "{n} {n}", "{m} {n} {m}", "{n} {m} {other}", "{{n}} {m}"] {
+                assert!(template(invalid, &["{n}", "{m}"]).is_none());
+            }
+            let mut vm = runtime(
+                r#"app Counts {
+                    state note = "1234"
+                    view {
+                        for n in [1, 18] { Text("{n} of {18} checked", id: "progress-{n}") }
+                        Text("Packed {-1234} of {2345.5} g", id: "mass")
+                        Text("{note} of {18} checked", id: "left")
+                        Text("{1} of {note} checked", id: "right")
+                        Text("{1} of {18} checked", id: "old")
+                        Text("{2}.{3}", id: "ambiguous")
+                    }
+                }"#,
+            );
+            let mut words = catalog(
+                "de",
+                json!({
+                    "progress.content":"{n} of {m} checked", "mass.content":"Packed {n} of {m} g",
+                    "left.content":"{n} of {m} checked", "right.content":"{n} of {m} checked",
+                    "old.content":"{n} of {m}", "ambiguous.content":"{n}.{m}"
+                }),
+                json!({
+                    "progress.content":"{n} von {m}", "mass.content":"Von {m} g sind {n} verpackt",
+                    "left.content":"{n} von {m}", "right.content":"{n} von {m}",
+                    "old.content":"{n} von {m}", "ambiguous.content":"{n} von {m}"
+                }),
+            );
+            let mut view = vm.render(330., 207.).unwrap();
+            words.translate(&mut view, vm.program());
+            let rows: Vec<_> = view.walk().map(Node::text).collect();
+            assert_eq!(rows, ["1 von 18", "18 von 18", "Von 2.345,5 g sind -1.234 verpackt", "1234 of 18 checked", "1 of 1234 checked", "1 of 18 checked", "2.3"]);
         });
     }
 

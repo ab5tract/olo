@@ -1,5 +1,6 @@
 //! The trusted adapter owns the transaction and all external resources.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
 
 use otalk_lang::{Span, ast::BinOp};
@@ -66,6 +67,16 @@ pub trait Host: Send {
     /// package composer before the runtime evaluates any initializers.
     fn origins(&self) -> Vec<(Span, String)> {
         Vec::new()
+    }
+    /// Supply the saved settings once for this window or isolated check.
+    /// Initializers can read them when computing a field's starting value.
+    fn take_initial_settings(&mut self) -> BTreeMap<String, J> {
+        BTreeMap::new()
+    }
+    /// Supply the measured window once, before declarations run.
+    /// Headless checks and previews use the VM's defaults.
+    fn take_initial_display(&mut self) -> Option<crate::WindowDisplay> {
+        None
     }
     /// The data owner identifies the original fields, layers and filters
     /// behind the app's aliases. Keep this with the private window state.

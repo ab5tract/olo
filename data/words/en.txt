@@ -12504,3 +12504,7 @@ No items
 “{}” can’t be moved to the Trash: its path is too long.
 They couldn’t be read there.
 They changed while they were read.
+Decrease {}
+Increase {}
+Some unsaved text was lost
+OTalk couldn’t keep every draft while the app was changing.

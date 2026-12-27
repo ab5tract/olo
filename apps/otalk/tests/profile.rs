@@ -54,6 +54,19 @@ impl Pilot {
 }
 
 #[test]
+fn tracker_applies_the_saved_view_to_each_new_window() {
+    let pilot = Pilot::new();
+    pilot.ok("folders", &["demo", "tracker", "--no-open"]);
+    let layout = || pilot.ok("folders", &["preview", "tracker"])["preview"]["view"]["nodes"][0]["props"]["mode"].clone();
+    assert_eq!(layout(), "columns");
+    pilot.ok("folders", &["setting", "tracker", "initialView", r#""icons""#]);
+    assert_eq!(layout(), "icons");
+    pilot.ok("folders", &["probe", "tracker"]);
+    pilot.ok("folders", &["rollback", "tracker"]);
+    assert_eq!(layout(), "columns");
+}
+
+#[test]
 fn version_does_not_open_or_upgrade_a_profile() {
     let pilot = Pilot::new();
     let versions = pilot.ok("unused", &["version"]);
