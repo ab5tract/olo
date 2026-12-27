@@ -2949,18 +2949,17 @@ file systems they copy, ⌥ copies anyway; Tracker knows which before the
 drop from `application/x-olo-device-N` in its own drags, and only its
 own drags are moved (another program might delete what it was told was
 moved). Text dropped on a folder becomes a clipping file named after
-its first words. The desktop keeps icons where they are dropped
-(`~/.config/olo/desktop.json`, `icons`: name or path → offset of the
-cell from the screen's top-right, in logical px; things dropped onto it
-from elsewhere land where they fell; a rename carries the place over);
-the rest fill the grid around them, the disks and Home first, then the
-desktop's items by name. With Snap to Grid on (in the desktop's menu,
-off by default), a dropped icon goes to the free cell nearest to where
-it was let go, and holding the command key at the drop reverses that
-for one drop. The desktop's menu also has Clean Up, which moves each
-icon placed by hand to its nearest free cell, and with ⇧ held Clean
-Up All, which puts every icon back on the grid ("The desktop's grid"
-under Tracker). Terminal types dropped files as their
+its first words. Tracker keeps desktop icon positions in
+`~/.config/olo/desktop.json` as offsets from the top right of the screen
+in logical pixels. A rename carries the position over. Disks and Home
+come first on the grid. Desktop folders follow, then files. Tracker
+sorts each group by the names it shows. Snap to Grid is off by default.
+Turn it on in the desktop menu to drop icons in nearby free cells.
+Hold the command key to reverse the setting for one drag within the
+desktop. Clean Up moves icons you placed to the nearest free cells.
+Hold Shift as you open the menu for Clean Up All, which restores the
+default order (see "The desktop's grid" under Tracker).
+Terminal types dropped files as their
 shell-quoted paths (and text as if pasted), bracketed when the program
 asked for it: drag an image into Claude Code there.
 
@@ -35208,61 +35207,49 @@ deferred so the Tracker can update the window back):
   again only when its cell, name, selection or the scale changes
   (`laid`); the band is a drawing over them. So a band's sweep draws
   the band and the icons it takes in or lets go.
-- **The desktop's grid** (desktop.rs, issue #257). Its cells are 96 ×
-  100 points (`ICON_CELL`), in columns from the top right of the room
-  beside Deskbar's column (`grid_slot`). Icons that were never moved
-  fill it in the desktop's order (`in_order`): the disks and Home as
-  they come, then the items in ~/Desktop by name as Tracker's lists
-  sort them, a launcher by its application's name. An item added later
-  takes its place by name at once. Icons placed by hand keep their
-  place, and the others go around them. `Grid::nearest_free` is the one
-  function that puts icons on cells. It gives each icon the free cell
-  nearest to where its cell would go. An icon covers a cell when it
-  overlaps it by more than 4 points (`inner`). The icons nearest a cell
-  choose first, so an icon already on a cell keeps it and a group keeps
-  its arrangement while there are free cells. The Trash can also go
-  back to its corner. It runs once for each drop or Clean Up, never
-  while nothing happens.
-  - *Snap to Grid*, a checked item in the desktop's menu, is off by
-    default. It is kept as `snap_to_grid` in `desktop.json`, and the
-    file leaves it out while it's off, so a file from before reads the
-    same. With it on, icons dragged on the desktop and files dropped
-    there from elsewhere go to the free cells nearest to where they
-    were let go (`Places::put`). Turning it on moves nothing.
-  - The command key held at the drop (the keyboard profile's, which
-    apps get as Ctrl: ⌘ on a Mac, Alt on BeOS) reverses the setting
-    for that drop. It snaps the icons while the setting is off,
-    as Tracker's Alt pins icons to the grid, and lets them stay where
-    they fall while it's on, as Finder's ⌘ does. The desktop reads the
-    key from its own keyboard state, so the key counts only for its own
-    icons, which it has the keyboard for while they're dragged. A file
-    dropped from a folder window follows the setting alone.
-  - *Clean Up* moves each icon placed by hand to its nearest free cell
-    (`Places::tidied`), so icons kept on the left stay on the left. It
-    is dimmed when every icon is already on a cell. *Clean Up All*
-    takes its place in the menu while ⇧ is held as the menu opens, as
-    in Tracker, and forgets every place, so the icons fill the grid
-    again from the top right in the desktop's order. Each is one step
-    in Edit ▸ Undo.
-  - Places are kept as offsets from the screen's top right. When
-    Deskbar moves to another corner and the grid moves with it, a
-    snapped icon stays where it is until the next Clean Up.
-  - Deskbar's column is kept free down the whole screen, because an
-    unfolded Deskbar grows down it as it lists running applications;
-    only the Trash goes in it. While Deskbar is folded away
-    (`DeskbarSettings::is_folded`), it keeps no column (`room`): the
-    icons never moved start at the screen's edge, and Snap to Grid and
-    Clean Up use that column too, as windows get Deskbar's room when it
-    folds. The 22 × 20 point button that unfolds it sits in the corner,
-    10 points clear of the first cell's icon. Unfolding moves the icons
-    never moved back beside the column. An icon placed in the column
-    stays there, under Deskbar if it reaches that far, until Clean Up
-    moves it to the nearest free cell. The two grids are 20 points
-    apart, because Deskbar's 172-point column isn't a whole number of
-    cells, so an icon snapped with Deskbar folded lines up with the
-    unfolded grid only after a Clean Up, and the other way round.
-    Tracker hears of a fold through the settings it watches
-    (`set_deskbar`), as it hears Deskbar move.
+- **The desktop's grid** (desktop.rs, issue #257). Tracker fills
+  96 × 100 point cells down the screen in columns, starting at the
+  top right of the space beside Deskbar. Disks and Home come first,
+  then folders in `~/Desktop`, then files. Tracker sorts folders and
+  files separately by name, counting numbers by value. Launchers sort
+  as files by the application name Tracker shows. When a new item
+  appears, `in_order` puts it in that order. The grid fills around
+  icons you placed by hand.
+  - **Deskbar.** Tracker reserves two whole columns (192 points) for
+    Deskbar on the right. On the left, Deskbar takes 172 points.
+    Either way the grid counts columns from the right. Folding Deskbar
+    at the top right frees two columns without shifting the others
+    (`room`). The first icon starts 36 points in from the right edge,
+    14 points clear of the 22 × 20 point button.
+  - When Deskbar opens again, Tracker moves automatic icons out of
+    those columns. Icons you put there stay until you move them or
+    choose Clean Up, even if Deskbar covers them. Tracker watches
+    these changes through `set_deskbar`. Moving Deskbar between
+    corners keeps the columns in line. Only a Deskbar row along
+    the top shifts the grid's rows.
+  - *Snap to Grid* is off by default. Tracker stores `snap_to_grid`
+    in `desktop.json` only when it's on. Turning it on moves nothing.
+    From then on, icons you drop on the desktop go to the nearest
+    free cells (`Places::put`). Hold the command key as you let go
+    to reverse the setting for one drag within the desktop. Files
+    dropped from a folder window always follow the setting.
+  - *Clean Up* moves each icon you placed by hand to its nearest
+    free cell (`Places::tidied`). The command is dimmed when no icon
+    would move. Hold Shift as you open the menu for *Clean Up All*.
+    It forgets every saved position, so the icons fill the grid again
+    in the desktop's order. Edit ▸ Undo reverses either command in
+    one step.
+  - Snap to Grid and Clean Up use `Grid::nearest_free`. Icons closest
+    to a cell choose first, so an icon already on a cell keeps it.
+    At the edge of the screen or near occupied cells a group can
+    spread out. An icon covers a cell when it overlaps by more than
+    4 points on both axes (`inner`). The same rule applies to Trash,
+    which can also return to its corner.
+  - Tracker saves offsets from the screen's top right. If a panel or
+    Trash covers an icon after a resize, Tracker finds a temporary
+    cell until the saved position fits again. In `desktop.json`,
+    `Trash` identifies the system Trash. A file or folder named
+    `~/Desktop/Trash` uses its full path.
 - Drops come through the kit's (`View::takes_drops`, `drop_over`,
   `dropped`): each part says whether it takes what's dragged
   over it (`items::take_drop`, BeOS's rules: move within a
@@ -38095,15 +38082,15 @@ corner-to-row switch cannot clobber the display width.
   older clients and `load_settings` normalizes saved files on load
   (`normalize_loaded_settings`). Notifications move to the top right
   while Deskbar is in the bottom right (`follow_deskbar`, through
-  `olo_kit_base::settings::watch`). Tracker routes Deskbar moves from
-  its `settings::watch` through `Hub` (`ToHub::Deskbar`,
-  `desktop::set_deskbar_spot`) so recreated desktop windows update too;
-  the grid fits beside Deskbar's column (`desktop::room`). Trash starts
-  at the bottom right of the free area, to the left of a bottom-right
-  Deskbar. Tracker subscribes when it opens the first desktop, even
-  when another instance forwarded the request. Icons displaced by a
-  panel or by Deskbar's column use temporary grid cells. Their saved
-  places in `desktop.json` stay intact.
+  `olo_kit_base::settings::watch`). Tracker watches Deskbar's position
+  and whether it is folded (`settings::watch`). The Hub passes both to
+  `desktop::set_deskbar` so the grid fits beside Deskbar even when
+  Tracker recreates the desktop window. Trash starts at the bottom
+  right of the free area, in line with the first column of icons if
+  Deskbar takes that corner. Tracker subscribes when it opens the
+  first desktop, even when another instance forwarded the request.
+  Icons displaced by a panel or by Trash use temporary grid cells.
+  Their saved positions in `desktop.json` stay intact.
 
 **Which displays have one** (Preferences ▸ Deskbar ▸ Layout ▸ Position ▸
 Displays). By default each display has a bar. A row along the top or
