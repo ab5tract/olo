@@ -570,6 +570,11 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield from value(text("Species"), "Gadwall", "TextInput")
             yield from stepper_errors(nodes, content, text, "Count", count, 999)
             yield from enabled("Save Changes", app in ("fieldbook-limit", "fieldbook-corrected"))
+            if app == "fieldbook-selected":
+                log = next((n for n in nodes if n["role"] == "List" and n.get("name") == text("Sightings")
+                            and n.get("focused") and visible(n, content)), {})
+                if log.get("row") != 2 or not pressed(control(nodes, "ListItem", "Gadwall")):
+                    yield "Down should move the cursor to American coot and leave Gadwall selected."
             errors = [n.get("name") for n in nodes if n["role"] == "Error" and visible(n, content)]
             if errors != ([text("Enter 1 to 999.")] if invalid else []):
                 yield "Fieldbook should show the Count error only for a blank or out-of-range value."
@@ -1054,7 +1059,15 @@ class Layouts(otalk["Session"]):
         self.activate("Gadwall", "ListItem")
         self.reading("Species", "Gadwall", "TextInput")
         changed("Save Changes", False)
+        # Browse one sighting past the open record. Only Return opens it.
+        self.kit("key", 42, 15)  # Shift+Tab from Species to Sightings.
+        self.kit("key", 108)  # Down
         capture("fieldbook-selected", ["840x560"])
+        self.kit("key", 28)
+        self.reading("Species", "American coot", "TextInput")
+        self.reading("Count", "5", "TextInput")
+        self.activate("Gadwall", "ListItem")
+        self.reading("Species", "Gadwall", "TextInput")
         sizes = ["330x207", "840x560"]
         field("Count", "999")
         changed("Save Changes", True)

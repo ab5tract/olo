@@ -834,11 +834,16 @@ impl Window {
                             *press = KeyPress::Cancelled;
                         }
                     }
-                    // A rejected count must not let Return or Save submit the old value.
+                    // Return can queue two actions behind an edit. If the
+                    // edit or the first action fails, drop its dependants.
+                    let mut rejected = vec![running.serial];
                     self.queue.retain_mut(|queued| {
-                        if !queued.after_counts.contains(&running.serial) {
+                        let follows = matches!(&queued.task, Task::Action { guard: gestures::Guard::Item(item), .. }
+                            if item.after_press.is_some_and(|serial| rejected.contains(&serial)));
+                        if !follows && !queued.after_counts.contains(&running.serial) {
                             return true;
                         }
+                        rejected.push(queued.serial);
                         if let Some(reply) = queued.reply.take() {
                             let _ = reply.send(false);
                         }
@@ -1020,7 +1025,7 @@ impl Window {
             }
         }
         self.controls.previews = picture.previews.clone();
-        self.controls.sync(&picture.view, saved.as_deref(), serial, cx);
+        self.controls.sync(&picture.view, &picture.owner, saved.as_deref(), serial, cx);
         self.draft_loss |= self.controls.inputs.take_draft_loss();
         self.sync_capture_edits(cx);
         self.gestures.sync(&picture.view);
@@ -1161,11 +1166,15 @@ impl Window {
         self.invoke_control(key, name, args, Some(guard), cx);
     }
 
-    fn invoke_control(&mut self, key: &str, name: &'static str, args: Vec<Value>, expected: Option<gestures::Guard>, cx: &mut Cx<Self>) {
+    pub(crate) fn invoke_item(&mut self, key: &str, action: &'static str, guard: gestures::Guard, cx: &mut Cx<Self>) -> Option<u64> {
+        self.invoke_control(key, action, vec![], Some(guard), cx)
+    }
+
+    fn invoke_control(&mut self, key: &str, name: &'static str, args: Vec<Value>, expected: Option<gestures::Guard>, cx: &mut Cx<Self>) -> Option<u64> {
         if self.gestures.moved() && matches!(name, "press" | "double_press") {
-            return;
+            return None;
         }
-        let Some(picture) = &self.picture else { return };
+        let picture = self.picture.as_ref()?;
         let guarded = expected.is_some();
         let target = picture.view.walk().find(|n| n.key == key && n.callbacks.contains_key(name));
         if let Some(n) = target
@@ -1184,12 +1193,15 @@ impl Window {
                         if let Some(reply) = reply {
                             let _ = reply.send(false);
                         }
-                        return;
+                        return None;
                     }
                 }
             };
+            let before = self.serial;
             self.enqueue_after(task, reply, after_counts, cx);
+            return (self.serial != before).then_some(self.serial);
         }
+        None
     }
 
     pub(crate) fn visible(&mut self, key: &str, rows: Range<usize>, columns: Range<usize>, cx: &mut Cx<Self>) {

@@ -14,6 +14,14 @@ At 1.75×, each row of pixels in the sky meets the next. The dark blue of the pl
 
 ![Kite Hollow in a small window](2026-12-27/064900-kite-hollow-in-a-small-window.png)
 
+### Browse an OTalk list with the keyboard
+
+*06:05*
+
+In Fieldbook, Down moves the outline to American coot. The blue stripe still marks Gadwall, the sighting open in the editor. Return opens the outlined sighting.
+
+![Browse an OTalk list with the keyboard](2026-12-27/060539-browse-an-otalk-list-with-the-keyboard.png)
+
 ### Review saved items in DiskUsage
 
 *04:15*

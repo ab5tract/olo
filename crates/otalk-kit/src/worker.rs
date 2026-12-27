@@ -647,6 +647,11 @@ impl Worker {
                 // that issued it. A replacement VM can reuse its numbers.
                 ensure!(owner.is_none_or(|worker| Arc::ptr_eq(&worker, &self.identity)), "This control is no longer available.");
                 let target = self.shown.walk().find(|node| node.key == key && node.kind == kind && guard.current(node, &args, &self.shown));
+                // Return sends both halves of a double-click. The first
+                // may have removed the row or navigated out of its slice.
+                if target.is_none() && matches!(&guard,gestures::Guard::Item(item) if item.retired(&self.shown)) {
+                    return Ok(self.vm.take_tones());
+                }
                 let callback = target.and_then(|n| n.callbacks.get(name)).context("This control is no longer available.")?;
                 self.vm.invoke(*callback, &args)?;
             }

@@ -128,6 +128,8 @@ pub(super) struct Flow<'a> {
     pub(super) right: bool,
     pub(super) center: bool,
     pub(super) heading: bool,
+    pub(super) list_row: bool,
+    pub(super) row_label: bool,
     pub(super) headline: bool,
     pub(super) featured: bool,
     pub(super) beside_plain: bool,
@@ -210,6 +212,27 @@ fn natural(n: &Node) -> f32 {
         "Space" => 0.,
         _ => words(n.string("content"), font_size(n), bold(n), n.flag("mono") || numeric(n)),
     })
+}
+
+// An unstyled line of push buttons in a panel uses the panel gap.
+// Leave grouped buttons, custom layouts and explicit zero gaps alone.
+fn button_gap(row: &Node, width: f32, gap: f32) -> Option<f32> {
+    let label = |key: &str| matches!(key, "id" | "key" | "name" | "role" | "tip" | "disabled");
+    if row.kind != "Row" || row.children.len() < 2 || !row.callbacks.is_empty() || !row.props.keys().all(|k| label(k)) {
+        return None;
+    }
+    let mut room = width;
+    for button in &row.children {
+        if button.kind != "Button" || !matches!(button.string("kind"), "" | "plain" | "main") || !button.props.keys().all(|k| label(k) || matches!(k.as_str(), "label" | "kind" | "short")) {
+            return None;
+        }
+        room -= natural(button);
+        if button.string("kind") == "main" {
+            room -= 2. * olo_kit::widgets::DEFAULT_RING;
+        }
+    }
+    let space = room / (row.children.len() - 1) as f32;
+    (space >= m::TIGHT).then(|| if space >= gap { gap } else { m::TIGHT })
 }
 
 fn children(n: &Node) -> impl DoubleEndedIterator<Item = &Node> {
@@ -488,13 +511,15 @@ impl Controls {
         if measure {
             let key = n.key.clone();
             let list = kind == "ItemList";
+            // Only reveal a cursor that was in sight before the tile changed.
+            let keep = if list { self.scroll[&key].item_to_keep(cx) } else { None };
             let measure_height = list;
             root = root.on_bounds_changed(cx.listener(move |w: &mut Window, b: &Bounds<Pixels>, cx| {
                 let next = Room { width: f32::from(b.size.width).round(), list_height: measure_height.then(|| f32::from(b.size.height)) };
                 if next.width > 0. && w.controls.rooms.insert(key.clone(), next) != Some(next) {
                     if list
                         && let Some(scroll) = w.controls.scroll.get(&key)
-                        && let Some(row) = scroll.bring
+                        && let Some(row) = keep
                     {
                         if row == 0 {
                             scroll.handle.set_offset_once_laid_out(cx, point(px(0.), px(0.)));
@@ -618,7 +643,12 @@ impl Controls {
                             && children(c).all(|text| text.kind == "Text" && text.string("style") == "heading")
                             && visible.peek().is_some_and(|next| next.kind == "ItemList");
                         cell.column_heading = heading;
-                        let child = draw(c, false, cell);
+                        let mut child = draw(c, false, cell);
+                        if kind == "Panel"
+                            && let Some(space) = button_gap(c, inside.width, gap)
+                        {
+                            child = child.gap(px(space));
+                        }
                         let child = if heading && let Some(list) = visible.peek() {
                             let (left, right) = if form_list(list) {
                                 (0., self.form_scroll(list).vertical_bar_space())
@@ -928,9 +958,12 @@ impl Controls {
                 }
             }
             "ItemList" => {
+                let scroller = &self.scroll[&n.key];
+                let navigation = scroller.navigation();
+                let focused = navigation.is_some_and(|nav| nav.focused(cx));
                 let available = (width - 2. * m::CELL_INSET - m::CONTROL_HEIGHT).max(1.);
                 let aligned = columns(n, available);
-                let inside = Flow { columns: Some(&aligned), ..flow.inside(available) };
+                let inside = Flow { columns: Some(&aligned), list_row: navigation.is_some(), ..flow.inside(available) };
                 // A 22-point well leaves 18 points inside its frame.
                 // A line of plain text and a checkbox still fit there.
                 let frame = 2. * style::line_pixels(scale) / scale;
@@ -969,7 +1002,12 @@ impl Controls {
                     }
                     let edge = if row.line_height.is_some() { 0. } else { edge };
                     let space = if adjacent { 0. } else { row_gap };
-                    let item = draw(c, false, row);
+                    let mut item = self.element(c, false, selected, gestures, row, cx);
+                    if navigation.is_none()
+                        && let Some(list) = scroller.list.as_deref()
+                    {
+                        item = list.track_item(item, n, c, cx);
+                    }
                     // The highlight and hit area extend to the well. Only the
                     // row's contents sit in from its edges.
                     let (item, left, right) = if lines.is_some() {
@@ -978,18 +1016,20 @@ impl Controls {
                     } else {
                         (if let Some(h) = compact { item.h(px(h)) } else { item }, left, right)
                     };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .pl(px(left))
-                        .pr(px(right))
-                        .pt(px(if index == 0 { edge } else { space }))
-                        .pb(px(if index + 1 == count { edge } else { 0. }))
-                        .child(item)
+                    let line = div().flex().flex_col().min_w_0().flex_shrink_0().pl(px(left)).pr(px(right)).child(item);
+                    let Some(nav) = navigation else {
+                        return line.pt(px(if index == 0 { edge } else { space })).pb(px(if index + 1 == count { edge } else { 0. }));
+                    };
+                    let line = nav.row(line.id(c.key.clone()).relative(), &n.key, index, c, gestures, cx);
+                    if lines.is_none() && c.kind == "ListItem" && (plain_list || n.props.contains_key("density")) {
+                        // Keep the app's gaps outside a custom row. Report its
+                        // visible content even when the sides also take clicks.
+                        return line.agent_inset(left, right).mt(px(if index == 0 { edge } else { space })).mb(px(if index + 1 == count { edge } else { 0. }));
+                    }
+                    let half = if !plain_list && compact.is_none() { (space / 2.).floor() } else { 0. };
+                    line.pt(px(if index == 0 { edge } else { space - half })).pb(px(if index + 1 == count { edge } else { half }))
                 });
-                let scroll = if form { self.form_scroll(n) } else { ScrollView::new(&self.scroll[&n.key].handle).background(theme::palette().list_background) };
+                let scroll = if form { self.form_scroll(n) } else { ScrollView::new(&scroller.handle).focused(focused).background(theme::palette().list_background) };
                 root = root.relative().flex_col().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()).child(scroll.children(items));
                 if automatic(n) {
                     root = stretch(root, 1.);
@@ -1054,6 +1094,7 @@ impl Controls {
                         root = root.child(div().flex_1());
                     }
                     let mut cell = flow.inside(width);
+                    cell.row_label = flow.list_row && (n.flag("hidden") || n.flag("secret") || (i == 0 && (n.label().is_empty() || n.label() == c.label())));
                     cell.beside_plain = beside_plain && c.string("style") == "caption" && c.number("size").is_none();
                     let heading = flow.column_heading && i + 1 == count && c.kind == "Text";
                     cell.right = heading || (i >= value_start && flow.columns.is_some());

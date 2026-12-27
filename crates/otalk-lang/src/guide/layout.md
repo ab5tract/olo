@@ -232,6 +232,44 @@ in a `Column(grow: 1)`, then put the count in a `Text` with
 Omit the caption when there’s no note. Disable the pane while an action
 needs confirmation so the selection stays visible and cannot change.
 
+## Navigate a list
+
+Give each record a stable `ListItem` ID. A position works for numbered
+bins that stay in order. If records can move, use a key from the record.
+Use `Rows` when the items share one height and only a few fit on screen.
+The host calls `row` for a slice of the list. Change `bring` to reveal
+a row by its index, starting at zero.
+
+```otalk
+app Bins {
+    state chosen = 0
+    view bin(i: Int) {
+        ListItem(id: "bin-{i}", selected: i == chosen, press: () => chosen = i) {
+            Text("Bin {i + 1}")
+        }
+    }
+    view {
+        Panel {
+            Rows(200, name: "Bins", height: 26, bring: chosen, row: i => bin(i))
+            Text("Selected bin {chosen + 1}", id: "selection")
+        }
+    }
+}
+```
+
+An `ItemList` or `Rows` with actions on the items takes one Tab stop.
+Up, Down, Home and End move the cursor past headings and disabled items.
+In a window, Page Up and Page Down move the cursor by page.
+The selection stays put until your app changes it. Buttons and fields
+inside items keep their own Tab stops.
+
+Space runs `press`. Enter runs `press` and then `double_press` if the
+same item remains. If the item has only one action, either key runs it.
+After scrolling the cursor out of view, the first press reveals it.
+
+In a check, try `press("Tab")`, `press("End")` and `press("Space")`.
+The text at `selection` should read “Selected bin 200”.
+
 ## Icons and project colors
 
 Use an Olo icon name such as `otalk-invoice` in the manifest and

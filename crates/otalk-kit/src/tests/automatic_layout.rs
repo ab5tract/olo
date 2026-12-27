@@ -6,6 +6,8 @@
 mod breakdown;
 #[path = "automatic_layout/item_list.rs"]
 mod item_list;
+#[path = "automatic_layout/list_navigation.rs"]
+mod list_navigation;
 #[path = "automatic_layout/toolbar.rs"]
 mod toolbar;
 
@@ -39,15 +41,18 @@ fn room(window: &Native, width: u32, height: u32, scale: f32) -> Vec<UiNode> {
     });
     lint::until_drawn(window, "the new viewport and scale", move |w, cx| {
         let size = cx.viewport_size();
+        // The window gets its new size before the worker chooses the
+        // panes for it. An empty queue can still belong to the old size.
         !cx.resize_pending()
             && (f32::from(size.width) - width as f32).abs() <= 0.5
             && (f32::from(size.height) - height as f32).abs() <= 0.5
             && cx.scale_factor() == scale
             && w.running.is_none()
             && w.queue.is_empty()
+            && (w.error.is_some() || w.picture.as_ref().is_some_and(|p| p.viewport == viewport(cx, w.options.foundation)))
     });
     wait(window);
-    let nodes = lint::nodes(window);
+    let nodes = lint::drawn(window, |cx| olo_kit::agent::tree(cx).nodes);
     assert!(!nodes.is_empty(), "{width}×{height} at {scale}×");
     nodes
 }

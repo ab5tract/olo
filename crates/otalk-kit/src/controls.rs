@@ -6,6 +6,7 @@ mod components;
 mod game;
 pub(crate) mod keypad;
 mod layout;
+pub(crate) mod lists;
 pub(crate) mod platform;
 mod readings;
 mod stepper;
@@ -80,6 +81,7 @@ pub(crate) struct Controls {
 
 struct Scroller {
     handle: ScrollHandle,
+    list: Option<Box<lists::Navigation>>,
     cursor: readings::Cursor,
     selection: table::Selection,
     bring: Option<usize>,
@@ -107,7 +109,7 @@ impl Controls {
         }
     }
 
-    pub(crate) fn sync(&mut self, view: &View, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
+    pub(crate) fn sync(&mut self, view: &View, owner: &std::sync::Arc<()>, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
         self.inputs.update(view, saved, serial, cx);
         if !self.rooms.is_empty() {
             let live: HashSet<_> = view.walk().map(|n| n.key.as_str()).collect();
@@ -119,6 +121,7 @@ impl Controls {
         for node in scrolling() {
             let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller {
                 handle: ScrollHandle::new(),
+                list: None,
                 cursor: Default::default(),
                 selection: Default::default(),
                 bring: None,
@@ -133,6 +136,23 @@ impl Controls {
             let bring = index("bring").or_else(|| index("bring_row"));
             let across = index("bring_column");
             let query = index("query_revision");
+            let saved_offset = saved.and_then(|state| state.scroll.get(&node.key));
+            if node.kind == "Rows" || (node.kind == "ItemList" && (scroll.list.is_some() || lists::actionable(node))) {
+                let nav = scroll.list.get_or_insert_with(Default::default);
+                let reveal = nav.sync(node, owner, bring, serial, cx);
+                if nav.enabled() {
+                    if let Some(&(x, y)) = saved_offset {
+                        scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
+                        nav.cancel();
+                    } else if let Some(index) = reveal {
+                        nav.reveal(&scroll.handle, index, true, cx);
+                    }
+                    scroll.bring = if node.kind == "ItemList" { layout::selected_item(node) } else { bring };
+                    continue;
+                }
+            } else {
+                scroll.list = None;
+            }
             if matches!(node.kind.as_str(), "ItemList" | "Breakdown") {
                 let selected = if node.kind == "ItemList" {
                     layout::selected_item(node)
@@ -145,7 +165,7 @@ impl Controls {
                 if node.kind == "Breakdown" {
                     reveal = scroll.cursor.sync(node, reveal, cx);
                 }
-                if let Some(&(x, y)) = saved.and_then(|state| state.scroll.get(&node.key)) {
+                if let Some(&(x, y)) = saved_offset {
                     scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
                 } else if let Some(row) = reveal {
                     scroll.handle.scroll_to_item(cx, row);
@@ -153,7 +173,7 @@ impl Controls {
                 scroll.bring = selected;
                 continue;
             }
-            if let Some(&(x, y)) = saved.and_then(|state| state.scroll.get(&node.key)) {
+            if let Some(&(x, y)) = saved_offset {
                 scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
             } else {
                 table::reveal(node, &scroll.handle, bring.filter(|_| bring != scroll.bring || query != scroll.query), across.filter(|_| across != scroll.across), cx);
@@ -267,7 +287,16 @@ impl Controls {
             }
             Control::Rows | Control::Table | Control::DataTable => {
                 let scroll = &self.scroll[&key];
-                table::list(n, &scroll.handle, &scroll.selection, flow.width, cx, |cell, cx| self.element(cell, true, false, gestures, flow.unstyled(), cx))
+                let list = scroll.navigation().map(|nav| (nav, gestures));
+                let mut row = flow.unstyled();
+                row.list_row = list.is_some();
+                table::list(n, &scroll.handle, &scroll.selection, list, flow.width, cx, |cell, cx| {
+                    let element = self.element(cell, true, false, gestures, row, cx);
+                    if let Some(nav) = scroll.list.as_deref() {
+                        return nav.track_item(element, n, cell, cx);
+                    }
+                    element
+                })
             }
             Control::Text | Control::Span => {
                 let label = text(n, row, selected, flow);
@@ -405,7 +434,19 @@ impl Controls {
         if platform::component(n) || matches!(kind, "Readout" | "Playfield") {
             return element;
         }
+        if kind == "ListItem" {
+            element = lists::row_contents(n, element);
+        }
+        if flow.list_row && (kind == "ListItem" || lists::heading(n)) {
+            // The full-width row owns the label, pointer and keyboard handlers.
+            return element;
+        }
         element = describe(element, n);
+        if matches!(kind, "ItemList" | "Rows")
+            && let Some(list) = self.scroll[&key].list.as_deref()
+        {
+            element = list.attach(element, n, &self.scroll[&key].handle, cx);
+        }
         if kind == "ListItem" && n.flag("inactive_row") {
             if selected {
                 element = element.bg(style::c(theme::palette().list_selected_background));
@@ -418,6 +459,13 @@ impl Controls {
             element = if kind == "ListItem" { tip::on_row(element, key.clone(), hint.to_owned()) } else { tip::on(element, key.clone(), hint.to_owned()) };
         }
         if !matches!(kind, "Button" | "CommandMenu") && (presses || twice) {
+            let list_item = kind == "ListItem";
+            let click_key = key.clone();
+            // Return in a child can pass through the row on its way to the default button.
+            let row_focus = (matches!(kind, "ListItem" | "Row") && lists::has_control(n)).then(olo_kit::FocusHandle::new);
+            if let Some(focus) = &row_focus {
+                element = element.with_focus_handle(focus);
+            }
             let target = key.clone();
             let p = theme::palette();
             let hover = n.color("hover").unwrap_or_else(|| style::c(p.shade(p.list_background, 1.08)));
@@ -433,6 +481,9 @@ impl Controls {
                         return;
                     }
                     cx.stop_propagation();
+                    if list_item && lists::mixed_click(w, &click_key, e, cx) {
+                        return;
+                    }
                     if twice && e.click_count() == 2 {
                         w.invoke(&target, "double_press", vec![], cx);
                     } else if presses {
@@ -441,9 +492,12 @@ impl Controls {
                 }))
                 .on_key_down(cx.listener(move |w: &mut Window, e: &KeyDownEvent, cx| {
                     let k = &e.keystroke;
-                    if !k.composing && !k.modifiers.modified() && matches!(k.key.as_str(), "enter" | "space") {
+                    if !k.composing && !k.modifiers.modified() && matches!(k.key.as_str(), "enter" | "space") && row_focus.as_ref().is_none_or(|f| f.is_focused(cx)) {
                         cx.stop_propagation();
                         if e.is_held {
+                            return;
+                        }
+                        if list_item && lists::mixed_action(w, &key, k.key == "enter", cx) {
                             return;
                         }
                         let action = if twice && (k.key == "enter" || !presses) { "double_press" } else { "press" };
@@ -714,7 +768,15 @@ fn text(n: &Node, row: bool, selected: bool, flow: Flow<'_>) -> Element {
     } else if let Some(color) = n.color("color") {
         label = label.color(color);
     }
-    if n.flag("hidden") || !n.string("name").is_empty() || !n.string("role").is_empty() || n.props.contains_key("value") || gestures::enabled(n) || !n.callbacks.is_empty() {
+    if n.flag("hidden")
+        || flow.row_label
+        || (flow.list_row && lists::heading(n))
+        || !n.string("name").is_empty()
+        || !n.string("role").is_empty()
+        || n.props.contains_key("value")
+        || gestures::enabled(n)
+        || !n.callbacks.is_empty()
+    {
         label = label.unlabelled();
     }
     // The string view paints a canvas. Apply padding to its container

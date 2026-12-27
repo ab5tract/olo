@@ -18,6 +18,10 @@ Let the host decide when to stack a form, fold tabs or switch panes.
 For the full catalog run `otalk guide views`. The `complete` request
 returns argument types and the allowed `choices` for enum arguments.
 
+A preview of `Rows` contains one slice of the list. Use `press` steps
+to reach the list with Tab. End moves the cursor to the last available
+item, even outside that slice. Space activates it.
+
 For games, run `otalk guide games`. It includes a playable example
 and a checked layer for Sam with a new course and a different jump.
 

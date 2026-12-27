@@ -149,6 +149,7 @@ pub(crate) enum Guard {
     Source(String),
     Table(u64),
     Breakdown(BreakdownPick),
+    Item(Box<crate::controls::lists::Target>),
     Picker(Arc<Picker>),
     Button(Box<PopupButton>),
 }
@@ -161,6 +162,7 @@ impl Guard {
             Self::Choice(label) => option(target, args) == Some(label),
             Self::Source(key) => args.first().and_then(Value::as_str).is_some_and(|text| view.walk().any(|n| n.key == *key && source(n) == Some(text))),
             Self::Breakdown(pick) => args.first().is_some_and(|argument| pick.current(target, argument)),
+            Self::Item(item) => args.is_empty() && item.current(target, view),
             Self::Table(order) => target.kind == "DataTable" && target.props.get("order_revision").and_then(Value::as_u64) == Some(*order),
             Self::Picker(picker) => args.first().and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).is_some_and(|i| picker.matches(target, i)),
             Self::Button(item) => target.kind == "Button" && view.walk().any(|parent| item.matches(parent, &target.key)),
@@ -323,7 +325,7 @@ impl Gestures {
 }
 
 impl Window {
-    fn popup_actions(&self, key: &str, at: Point<Pixels>, cx: &mut Cx<Self>) {
+    pub(crate) fn popup_actions(&self, key: &str, at: Point<Pixels>, cx: &mut Cx<Self>) {
         let Some(node) = self.picture.as_ref().and_then(|p| p.view.walk().find(|n| n.key == key)) else { return };
         if let Some(menu) = self.gestures.menu(node, self.options.private || self.sensitive) {
             menu::context_menu(cx, menu, at, |command, cx| {

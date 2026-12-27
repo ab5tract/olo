@@ -74,6 +74,10 @@ layout, keep its structure and the IDs of controls the person uses.
   Group a title and optional caption in a `Column(grow: 1)` before
   the figures. Disable the pane during confirmation to keep the
   selection in view. See Fieldbook’s Sightings list.
+  If rows can move, use the record’s key as the `ListItem` `id`.
+  Set `selected` from app state and update it in `press`. Tab enters
+  the list once. Down moves the cursor and Space runs the action.
+  Switches and other controls inside items keep their own Tab stops.
   Use `EmptyState` for an empty list. Use `Rows` or `Table` for large
   collections so only the visible range is requested.
 * When replacing Counter, change the icon in both the app and its

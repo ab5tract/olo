@@ -253,6 +253,12 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
                 check_identity("DaySpan", span.get("identity"))?;
             }
         }
+        "Rows" | "ItemList" if builder(vm)?.inactive() => {
+            // A disabled parent rules out the whole list, including
+            // actions on rows the worker hasn't rendered yet.
+            vm.charge(64)?;
+            node.props.insert("disabled".into(), true.into());
+        }
         "ListItem" => {
             check_identity("ListItem", node.props.get("identity"))?;
             // A confirmation can disable an entire pane. Remember the

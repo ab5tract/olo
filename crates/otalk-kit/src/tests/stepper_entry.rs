@@ -925,3 +925,64 @@ fn stepper_edit_reopens_an_uncommitted_composition_without_submitting_the_previo
         w.close();
     }
 }
+
+#[test]
+fn both_halves_of_return_wait_for_the_count_and_the_first_press() {
+    let _lint = Lint::new();
+    let source = r#"app Orders {
+        state count = 3
+        state log = ""
+        view { Panel {
+            Stepper(count, to: 20, name: "Count", focus: true, change: n => count = n)
+            ItemList(id: "jobs") {
+                ListItem(id: "send", name: "Send", press: () => log += "a", double_press: () => log += "b") { Text("Send order") }
+            }
+            Text("{count}/{log}", name: "Result")
+        } }
+    }"#;
+    for (reject, expected) in [(&[true][..], "3/"), (&[false, true], "9/"), (&[false, false], "9/ab")] {
+        let hub = queued_counts(source, reject, |w| {
+            on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("9".into())));
+            for key in ["tab", "enter"] {
+                on(w, move |_, cx| cx.headless_key(key)).recv_timeout(lint::DRAWN_GUARD).unwrap();
+            }
+        });
+        let w = &hub.windows[&1];
+        assert_eq!(
+            on(w, |w, _| {
+                let state = &w.picture.as_ref().unwrap().state;
+                format!("{}/{}", state["count"], state["log"].as_str().unwrap())
+            }),
+            expected
+        );
+        assert_eq!(on(w, |w, _| w.error.is_some()), reject.contains(&true));
+        w.close();
+    }
+}
+
+#[test]
+fn a_mixed_list_click_checks_the_job_again_after_a_count_change() {
+    let _lint = Lint::new();
+    let source = r#"app Orders {
+        state count = 3
+        state sent = 0
+        view { Panel {
+            Stepper(count, to: 20, name: "Count", focus: true, change: n => count = n)
+            ItemList(id: "jobs") {
+                ListItem(id: "send", name: "Send {count}", press: () => sent = count) { Text("Send order") }
+                ListItem { Button("Reset", press: () => sent = 0) }
+            }
+        } }
+    }"#;
+    let hub = queued_counts(source, &[false], |w| {
+        let at = center(w, "Send 3");
+        on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("9".into())));
+        click_at(w, at, olo_kit::MouseButton::Left, true);
+        click_at(w, at, olo_kit::MouseButton::Left, false);
+    });
+    let w = &hub.windows[&1];
+    let state = on(w, |w, _| w.picture.as_ref().unwrap().state.clone());
+    assert_eq!(state["count"], 9);
+    assert_eq!(state["sent"], 0);
+    w.close();
+}

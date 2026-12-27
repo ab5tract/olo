@@ -14,8 +14,11 @@ use otalk_runtime::Node;
 use serde_json::json;
 
 use crate::{
-    bridge::{Window, gestures::Guard},
-    controls::{Props as _, title},
+    bridge::{
+        Window,
+        gestures::{Gestures, Guard},
+    },
+    controls::{Props as _, lists, title},
 };
 
 const DOT: f32 = metrics::TIGHT;
@@ -324,6 +327,10 @@ impl Grid {
     }
 }
 
+pub(crate) fn row_range(step: f32, offset: f32, room: f32) -> Range<usize> {
+    Axis { ends: Vec::new(), step, count: 0 }.visible(offset, room)
+}
+
 pub(crate) fn height(n: &Node) -> f32 {
     n.number(if n.kind != "Rows" { "row_height" } else { "height" }).unwrap_or(metrics::CONTROL_HEIGHT).max(1.0)
 }
@@ -449,7 +456,15 @@ fn footer(n: &Node, row: Option<usize>, count: usize, cx: &mut Cx<Window>) -> El
         .child(jump("Last", true))
 }
 
-pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width: f32, cx: &mut Cx<Window>, render: impl Fn(&Node, &mut Cx<Window>) -> Element) -> Element {
+pub(crate) fn list(
+    n: &Node,
+    handle: &ScrollHandle,
+    selection: &Selection,
+    list: Option<(&lists::Navigation, &Gestures)>,
+    width: f32,
+    cx: &mut Cx<Window>,
+    render: impl Fn(&Node, &mut Cx<Window>) -> Element,
+) -> Element {
     let data = n.kind == "DataTable";
     let table = n.kind != "Rows";
     let frame = style::line_pixels(cx.scale_factor()) * 2. / cx.scale_factor();
@@ -545,6 +560,15 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
                     line = line.child(element.flex_1());
                 }
             }
+            if !table && let [item] = child.children.as_slice() {
+                // Keep the same inset when an editor enters the page.
+                if list.is_some() || item.kind == "ListItem" || lists::heading(item) {
+                    line = line.px(px(metrics::CELL_INSET));
+                }
+                if let Some((nav, gestures)) = list {
+                    line = nav.row(line, &n.key, index, item, gestures, cx);
+                }
+            }
             content = content.child(line);
         } else {
             header = true;
@@ -558,11 +582,14 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
     }
     if cells {
         content = grid.picks(content, cx);
+    } else if list.is_some() {
+        content = lists::placeholders(content, &n.key, cx);
     }
     let scrolled = grid.clone();
     let horizontal = handle.offset().x;
     let heading_height = if header { grid.heading_height } else { 0.0 };
     let scroller = ScrollView::new(handle)
+        .focused(list.is_some_and(|(nav, _)| nav.focused(cx)))
         .horizontal(scroll_x)
         .margin(heading_height, 0.)
         .background(theme::palette().list_background)
@@ -570,15 +597,18 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
             if header && horizontal != at.x {
                 cx.invalidate();
             }
+            if !table {
+                w.controls.list_scrolled(&scrolled.key, at.y, cx);
+            }
             scrolled.visible(scrolled.handle.bounds().size, w, cx);
         }))
         .child(content);
     let laid_out = grid.clone();
-    let row = grid.rows.brought(n, "bring_row", 0.);
+    let row = list.and_then(|(nav, _)| nav.span(handle)).or_else(|| grid.rows.brought(n, "bring_row", 0.));
     let column = grid.cols.brought(n, "bring_column", grid.side);
     let previous = Cell::new(handle.bounds().size);
     let mut result = div().relative().flex().flex_col().min_h_0().child(div().flex_1().min_h_0().child(scroller).on_bounds_changed(cx.listener(move |w: &mut Window, b: &Bounds<Pixels>, cx| {
-        if table && (row.is_some() || column.is_some()) {
+        if row.is_some() || column.is_some() {
             // The handle excludes the headings, frame and scroll bars.
             // Adjust it now so a pending restore still wins after layout.
             let handle = &laid_out.handle;

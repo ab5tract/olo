@@ -139,7 +139,9 @@ impl WindowCore {
         if node.style.visibility == crate::Visibility::Hidden {
             return;
         }
-        if node.inter.as_ref().is_some_and(|i| i.tab_stop && !i.disabled) {
+        // A control can disable itself while it has focus. Keep its
+        // place for the Tab that leaves it, then skip it on later passes.
+        if node.inter.as_ref().is_some_and(|i| i.tab_stop && (!i.disabled || self.focus == Some(id))) {
             stops.push(id);
         }
         for child in &node.children {
@@ -322,9 +324,9 @@ impl WindowCx<'_> {
         // moved over it) isn't under the pointer.
         match &input {
             PlatformInput::MouseMove(_) | PlatformInput::PointerArrived(_) | PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::ScrollWheel(_) => self.core.pointer_in = true,
-            PlatformInput::FileDrop(
-                crate::FileDropEvent::Offered { .. } | crate::FileDropEvent::Entered { .. } | crate::FileDropEvent::Pending { .. } | crate::FileDropEvent::Submit { .. },
-            ) => self.core.pointer_in = true,
+            PlatformInput::FileDrop(crate::FileDropEvent::Offered { .. } | crate::FileDropEvent::Entered { .. } | crate::FileDropEvent::Pending { .. } | crate::FileDropEvent::Submit { .. }) => {
+                self.core.pointer_in = true
+            }
             PlatformInput::MouseExited(_) | PlatformInput::FileDrop(crate::FileDropEvent::Exited) => self.core.pointer_in = false,
             _ => {}
         }
