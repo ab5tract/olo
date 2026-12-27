@@ -63,6 +63,11 @@ impl Kept {
         Credentials::from_line(&self.credentials).map(Proof::HomeKit).or_else(older)
     }
 
+    /// This pairing needs an explicit `--at older:HOST:PORT`.
+    pub fn address_only(&self) -> bool {
+        olo_protocol::airplay::address_only(self.speaks, &self.device_id, &self.credentials)
+    }
+
     /// Whether one that answers has to prove it's this one. A Chromecast
     /// never does, nor does a receiver from before AirPlay 2 that kept its
     /// key to itself as it was paired with: any other could be let in for
@@ -124,7 +129,7 @@ pub fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
 /// A menu key must name one saved receiver. The prefix `cast:` marks
 /// a whole Chromecast name, even if an id happens to look like one.
 pub fn under<'a>(all: &'a [Kept], key: &str) -> Option<&'a Kept> {
-    let mut these = all.iter().filter(|k| if k.device_id.is_empty() { key_of(k.speaks, "", &k.name) == key } else { k.device_id.eq_ignore_ascii_case(key) });
+    let mut these = all.iter().filter(|k| !k.address_only()).filter(|k| if k.device_id.is_empty() { key_of(k.speaks, "", &k.name) == key } else { k.device_id.eq_ignore_ascii_case(key) });
     let one = these.next()?;
     if key.starts_with(CAST_NAME) && (!one.device_id.is_empty() || one.speaks != Speaks::Cast) {
         return None;
@@ -150,7 +155,7 @@ pub fn of(speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
 
 /// The same among `all`.
 pub fn known(mut all: Vec<Kept>, speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
-    all.retain(|k| k.speaks == speaks);
+    all.retain(|k| k.speaks == speaks && !k.address_only());
     let by_name = |k: &&Kept| k.name == name && (k.device_id.is_empty() || k.proves());
     all.iter().find(|k| !device_id.is_empty() && k.device_id.eq_ignore_ascii_case(device_id)).or_else(|| all.iter().find(by_name)).cloned()
 }
@@ -217,11 +222,17 @@ fn alone() -> io::Result<std::fs::File> {
 fn write(all: &[Kept]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let path = path();
-    // (Whole or not at all, and never readable by another on its way.)
+    // The lock covers the temporary file too. Discard a leftover file
+    // before creating the private one, since mode() only applies on creation.
     let tmp = path.with_extension("json.new");
+    if let Err(e) = std::fs::remove_file(&tmp)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
     {
         use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(serde_json::to_string_pretty(all).unwrap_or_else(|_| "[]".into()).as_bytes())?;
     }
     std::fs::rename(tmp, path)
@@ -233,6 +244,17 @@ mod tests {
 
     fn kept(id: &str, name: &str) -> Kept {
         Kept { device_id: id.into(), name: name.into(), credentials: "aa:bb".into(), speaks: Speaks::AirPlay }
+    }
+
+    #[test]
+    fn only_an_explicit_address_can_use_an_older_pairing_without_a_key_or_id() {
+        let mut k = kept("", "Screen");
+        k.credentials = format!("older::{}:30343531", "ab".repeat(32));
+        let all = vec![k.clone()];
+        assert!(under(&all, "Screen").is_none());
+        assert!(known(all.clone(), Speaks::AirPlay, "12", "Screen").is_none());
+        assert!(known(all.clone(), Speaks::AirPlay, "", "Screen").is_none());
+        assert_eq!(among(all, "Screen"), [k]);
     }
 
     #[test]

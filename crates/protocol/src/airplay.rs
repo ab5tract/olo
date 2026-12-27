@@ -189,7 +189,7 @@ pub fn key_of(speaks: Speaks, device_id: &str, name: &str) -> String {
 /// as a menu names it. Its keys aren't kept here: they're only looked at
 /// to tell which it speaks, where the file doesn't say.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(from = "Written")]
+#[serde(try_from = "Written")]
 pub struct Paired {
     /// Its id as it announces it: the same whatever it's renamed to.
     pub device_id: String,
@@ -224,9 +224,21 @@ impl Written {
     }
 }
 
-impl From<Written> for Paired {
-    fn from(w: Written) -> Paired {
-        Paired { speaks: w.speaks(), name: legible(&w.name), device_id: w.device_id }
+/// Without a receiver key or an advertised ID, only an explicit
+/// address can select this older pairing. A name can belong to any TV.
+pub fn address_only(speaks: Speaks, device_id: &str, credentials: &str) -> bool {
+    speaks.is_airplay() && device_id.is_empty() && credentials.trim_start().starts_with("older::")
+}
+
+impl TryFrom<Written> for Paired {
+    type Error = &'static str;
+
+    fn try_from(w: Written) -> Result<Paired, Self::Error> {
+        let speaks = w.speaks();
+        if address_only(speaks, &w.device_id, w.credentials.as_deref().unwrap_or_default()) {
+            return Err("this pairing needs a receiver address");
+        }
+        Ok(Paired { speaks, name: legible(&w.name), device_id: w.device_id })
     }
 }
 
@@ -236,8 +248,8 @@ impl Paired {
         key_of(self.speaks, &self.device_id, &self.name)
     }
 
-    /// Whether it's the receiver with this id, or (it was kept without
-    /// one) of this name.
+    /// Match an ID first. The name alone works for pairings without
+    /// an ID because [`paired`] leaves out address-only entries.
     pub fn is(&self, speaks: Speaks, device_id: &str, name: &str) -> bool {
         self.speaks == speaks && if self.device_id.is_empty() { self.name == name } else { self.device_id.eq_ignore_ascii_case(device_id) }
     }
@@ -276,7 +288,12 @@ pub fn legible(said: &str) -> String {
 /// speak, then by id): what "Play On" lists. Read from the file as it is
 /// (a small one), no network asked.
 pub fn paired() -> Vec<Paired> {
-    let mut all: Vec<Paired> = std::fs::read(pairings_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    std::fs::read(pairings_path()).map(|bytes| for_menus(&bytes)).unwrap_or_default()
+}
+
+fn for_menus(bytes: &[u8]) -> Vec<Paired> {
+    let written: Vec<Written> = serde_json::from_slice(bytes).unwrap_or_default();
+    let mut all: Vec<_> = written.into_iter().filter_map(|w| Paired::try_from(w).ok()).collect();
     all.sort_by_cached_key(|p| (p.name.to_lowercase(), !p.speaks.is_airplay(), p.device_id.clone()));
     all
 }
@@ -386,6 +403,24 @@ pub fn open_settings() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_on_omits_only_the_address_only_pairing() {
+        assert!(serde_json::from_str::<Paired>(r#"{"device_id":"","name":"Den","credentials":"older::00:00"}"#).is_err());
+        let menus = for_menus(
+            br#"[
+            {"device_id":"","name":"Den","credentials":"older::00:00"},
+            {"device_id":"AA","name":"Hall","credentials":"older::00:00"},
+            {"device_id":"","name":"TV","credentials":"older:01:00:00"},
+            {"device_id":"","name":"Study","credentials":"aa:bb:cc:dd"},
+            {"device_id":"","name":"Cast","credentials":""}
+        ]"#,
+        );
+        assert_eq!(menus.iter().map(Paired::key).collect::<Vec<_>>(), ["cast:Cast", "AA", "Study", "TV"]);
+        assert!(menus[1].is(Speaks::AirPlay, "aa", "New name"));
+        assert!(!menus[1].is(Speaks::AirPlay, "bb", "Hall"));
+        assert!(menus[2].is(Speaks::AirPlay, "bb", "Study"));
+    }
 
     #[test]
     fn a_play_asked_for_in_words_a_shell_takes() {

@@ -988,3 +988,38 @@ fn a_screen_gone_on_with_is_as_it_is_now() {
     says("stopped");
     assert!(show.wait().unwrap().success());
 }
+
+#[test]
+fn an_older_pairing_without_a_key_or_id_needs_an_explicit_address() {
+    use olo_airplay::older::fake;
+    let dir = own_dir();
+    let state = dir.path();
+    let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
+    tv.lock().unwrap().gives_its_key = false;
+    let at = fake::serve(tv.clone());
+    let address = format!("older:{at}");
+    let found = format!("Den={at} 0x5A7FFFF7,0xE");
+    assert!(run(state, &["pair", "Den", "--code", "0451", "--at", &address]).0);
+    assert!(run(state, &["check", "Den", "--at", &address]).0);
+    tv.lock().unwrap().asked.clear();
+    assert!(!run_among(state, &found, &["check", "Den"]).0);
+    assert!(!run(state, &["check", "Den", "--at", &at.to_string()]).0);
+    assert!(!run_among(state, &found, &["play", "--on", "Den", "http://127.0.0.1:9/film.mp4"]).0);
+    assert!(tv.lock().unwrap().asked.is_empty());
+    assert!(run(state, &["unpair", "Den"]).0);
+}
+
+#[test]
+fn a_leftover_pairings_file_is_private_before_it_is_reused() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = own_dir();
+    let path = dir.path().join("olo/airplay/pairings.json");
+    let tmp = path.with_extension("json.new");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&tmp, "").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let at = cast::fake::serve(Arc::new(Mutex::new(cast::fake::Tv::default())));
+    let (ok, said) = run_among(dir.path(), &format!("Kitchen=cast:{at}"), &["pair", "Kitchen"]);
+    assert!(ok, "{said}");
+    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+}

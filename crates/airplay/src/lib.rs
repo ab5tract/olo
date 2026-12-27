@@ -134,6 +134,16 @@ impl Pairing {
     /// the receiver signed for its key as HomeKit says (one that didn't
     /// is paired with all the same). Blocks: off a looper.
     pub fn finish(self, code: &str) -> Result<bool, String> {
+        self.finish_with(code, true)
+    }
+
+    /// Preferences and discovery must be able to identify the receiver
+    /// again. Only the command with an explicit address can skip that.
+    pub fn finish_for_menu(self, code: &str) -> Result<bool, String> {
+        self.finish_with(code, false)
+    }
+
+    fn finish_with(self, code: &str, allow_address_only: bool) -> Result<bool, String> {
         let (proof, line, theirs, signed) = match self.way {
             Way::HomeKit(mut http, setup) => {
                 let paired = setup.finish(&mut http, code, &our_name()).map_err(|e| e.to_string())?;
@@ -151,13 +161,17 @@ impl Pairing {
         // (One that announced no id, or was found by its address: the one
         // it gave in pairing, and what it's kept as by that.)
         let device_id = if self.device_id.is_empty() { kept::id_of(&proof).unwrap_or(theirs) } else { self.device_id };
-        kept::keep(kept::Kept { device_id, name: self.name, credentials: line, speaks: Speaks::AirPlay }).map_err(|e| format!("paired, but the pairing couldn't be kept: {e}"))?;
+        let pairing = kept::Kept { device_id, name: self.name, credentials: line, speaks: Speaks::AirPlay };
+        if !allow_address_only && pairing.address_only() {
+            return Err("the receiver gave no ID or key. Pair by address with olo-airplay pair NAME --at older:HOST:PORT".into());
+        }
+        kept::keep(pairing).map_err(|e| format!("paired, but the pairing couldn't be kept: {e}"))?;
         Ok(signed)
     }
 }
 
-/// Whether the receiver at `at`, paired with (`kept`), still knows this
-/// computer and is the one that was paired with. Blocks: off a looper.
+/// Ask the receiver whether it still knows this computer. Verify its
+/// identity if it gave a key at pairing. Call this off the looper.
 pub fn check(at: std::net::SocketAddr, kept: &kept::Kept, wait: std::time::Duration) -> Result<(), String> {
     match kept.proof().ok_or("its pairing here can't be read: pair with it again")? {
         kept::Proof::HomeKit(credentials) => {

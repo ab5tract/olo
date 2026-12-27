@@ -316,7 +316,10 @@ impl Found {
 /// ([`typed`]). (Those kept here are read once: all of what this decides
 /// is by one list.)
 fn find(name: &str, target: &Target<'_>, pairing: bool) -> Result<Found, String> {
-    let all = kept_here()?;
+    let mut all = kept_here()?;
+    if target.at.is_none_or(|at| !at.starts_with("older:")) {
+        all.retain(|k| !k.address_only());
+    }
     if let Some(at) = target.at {
         let (speaks, host) = at.strip_prefix("cast:").map_or((Speaks::AirPlay, at), |host| (Speaks::Cast, host));
         let (older, host) = host.strip_prefix("older:").map_or((false, host), |host| (true, host));
@@ -326,9 +329,8 @@ fn find(name: &str, target: &Target<'_>, pairing: bool) -> Result<Found, String>
             addrs = (host.trim_matches(['[', ']']), cast::PORT).to_socket_addrs().ok();
         }
         let addr = addrs.and_then(|mut a| a.next()).ok_or_else(|| format!("{at} isn't an address (HOST:PORT, older:HOST:PORT or cast:HOST)"))?;
-        // Whose address it is isn't known by a name: a Chromecast's never
-        // is. An AirPlay receiver has to prove it's the one kept by it,
-        // so that has to be one; and it says who it is when it's paired.
+        // The person chose the address. Use the name to find a single
+        // pairing. Only a receiver that gave a key can prove its identity.
         let meant: Vec<Kept> = kept::among(all, name).into_iter().filter(|k| k.speaks == speaks && speaks.is_airplay() && !pairing).collect();
         if meant.len() > 1 {
             return Err(which_one(name, &meant));
@@ -510,7 +512,8 @@ fn said(e: Error) -> String {
 
 fn pair(args: &[String]) -> Result<(), String> {
     let name = name_in(args).ok_or(USAGE)?;
-    let Found { at, device_id, name, speaks, older, .. } = find(&name, &target(args)?, true)?;
+    let target = target(args)?;
+    let Found { at, device_id, name, speaks, older, .. } = find(&name, &target, true)?;
     if speaks == Speaks::Cast {
         // (That it's there, and speaks Cast: nothing else is to be proved.)
         cast::check(at, WAIT).map_err(|e| e.to_string())?;
@@ -532,13 +535,17 @@ fn pair(args: &[String]) -> Result<(), String> {
     if code.is_empty() {
         return Err("no code given: nothing paired".into());
     }
-    let signed = pairing.finish(&code)?;
+    let by_address = target.at.is_some();
+    let signed = if by_address { pairing.finish(&code) } else { pairing.finish_for_menu(&code) }?;
     println!("Paired with {name}.");
     if older {
         println!("(It has an older AirPlay: a screen shown on it is a few seconds behind, and nothing sent to it is enciphered on the network.)");
     }
     if older && !signed {
         println!("(It gave no key of its own. The code was proved both ways, so the pairing stands, but another receiver at its address couldn't be told from it.)");
+        if by_address {
+            println!("Use --at older:HOST:PORT each time. A name alone cannot identify this receiver.");
+        }
     } else if !signed {
         println!("(It didn't sign for its key as HomeKit's pairing says it does. The code was proved both ways, so the pairing stands; worth telling Olo's makers which receiver this is.)");
     }

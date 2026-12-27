@@ -272,7 +272,7 @@ fn answer(link: &'static Link, prompt: &Arc<Prompt>, code: Option<String>) -> bo
     drop(s);
     let name = prompt.name.clone();
     act(link, prompt.key.clone(), Some(prompt), "Pairing…", move || {
-        p.finish(code.trim()).map_err(|e| olo_kit::tr!("Pairing with {} didn't work: {}.", name, e))?;
+        p.finish_for_menu(code.trim()).map_err(|e| olo_kit::tr!("Pairing with {} didn't work: {}.", name, e))?;
         Ok(Done::Message(olo_kit::tr!("Paired with {}.", name)))
     });
     true
