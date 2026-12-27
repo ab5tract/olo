@@ -88,6 +88,15 @@ class PilotTest(unittest.TestCase):
         self.assertTrue(errors(bar, dict(value, y=60)))
         self.assertTrue(errors(dict(bar, x=19, width=805), value))
 
+        # The toolbar and list share the smaller inset in a short tile.
+        for height, inset in ((204, 12), (207, 12), (270, 12), (271, 16)):
+            area = dict(width=330, height=height)
+            track = dict(bar, x=inset, width=330 - 2 * inset)
+            status = dict(value, x=330 - inset - value["width"])
+            self.assertFalse(errors(track, status), height)
+            self.assertTrue(errors(dict(track, width=track["width"] - 4), dict(status, x=status["x"] - 4)))
+            self.assertTrue(errors(dict(track, x=inset + 4, width=track["width"] - 4), status))
+
     def test_form_scrollbars_leave_room_for_the_field_frame_and_readings(self):
         check = script("otalk-layouts")["form_gap_errors"]
         area = dict(width=330, height=207)

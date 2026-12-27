@@ -321,8 +321,12 @@ def track_errors(nodes, content, label, reading, *, full=False):
         yield f"The {label} track must reach the right edge of {reading}."
     if not 0 <= bar["y"] - (text["y"] + text["height"]) <= 4:
         yield f"{reading} should sit immediately above the {label} track."
-    if full and (abs(bar["x"] - 16) > 1 or abs(content["width"] - right - 16) > 1):
-        yield f"The {label} track should fill the window between the insets."
+    if full:
+        # A shallow panel with a toolbar and list uses SPACING on both
+        # sides. The renderer measures the room below the menu bar.
+        inset = 12 if content["height"] - 26 < 245 else 16
+        if abs(bar["x"] - inset) > 1 or abs(content["width"] - right - inset) > 1:
+            yield f"The {label} track should fill the window between the {inset}-point insets."
 
 
 def form_gap_errors(nodes, content):
