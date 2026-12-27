@@ -3671,7 +3671,10 @@ Claude Code and Codex use their own sign-ins while it’s off. Nothing is resta
 Пока он выключен, Claude Code и Codex используют собственные входы. Ничего не перезапускается.
 
 Clean Up
-Очистить
+Упорядочить
+
+Clean Up All
+Упорядочить все
 
 Clean Up Microphone Sound
 Очистить звук микрофона
@@ -11394,6 +11397,12 @@ Move Group to Window
 
 Move Here
 Переместить сюда
+
+Move Icon
+Переместить значок
+
+Move Icons
+Переместить значки
 
 Move Tab Left
 Переместить вкладку влево
@@ -34734,6 +34743,9 @@ Skip spacing for a single auto-tiled window
 
 Snap at screen edges
 Привязывать окна к краям экрана
+
+Snap to Grid
+Привязывать к сетке
 
 Spacing
 Отступы

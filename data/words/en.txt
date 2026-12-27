@@ -1203,6 +1203,7 @@ Claude Code and Codex there go back to their own sign-ins.
 Claude Code and Codex there go back to their own sign-ins. The accounts’ latest sign-ins are copied back here first.
 Claude Code and Codex use their own sign-ins while it’s off. Nothing is restarted.
 Clean Up
+Clean Up All
 Clean Up Microphone Sound
 Clean Up Now
 Clean up the microphone's sound
@@ -3726,6 +3727,8 @@ Move Down
 Move Group to New Window
 Move Group to Window
 Move Here
+Move Icon
+Move Icons
 Move Tab Left
 Move Tab Right
 Move Tab to New Window
@@ -11259,6 +11262,7 @@ Restore Mode Defaults
 Show the placement guide when dragging a tab
 Skip spacing for a single auto-tiled window
 Snap at screen edges
+Snap to Grid
 Spacing
 Unread notifications stay in the list.
 While sharing or recording the screen

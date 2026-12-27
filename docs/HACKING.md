@@ -2904,8 +2904,14 @@ its first words. The desktop keeps icons where they are dropped
 (`~/.config/olo/desktop.json`, `icons`: name or path → offset of the
 cell from the screen's top-right, in logical px; things dropped onto it
 from elsewhere land where they fell; a rename carries the place over);
-the rest fill the grid around them, and Clean Up in its menu puts every
-icon back on the grid. Terminal types dropped files as their
+the rest fill the grid around them, the disks and Home first, then the
+desktop's items by name. With Snap to Grid on (in the desktop's menu,
+off by default), a dropped icon goes to the free cell nearest to where
+it was let go, and holding the command key at the drop reverses that
+for one drop. The desktop's menu also has Clean Up, which moves each
+icon placed by hand to its nearest free cell, and with ⇧ held Clean
+Up All, which puts every icon back on the grid ("The desktop's grid"
+under Tracker). Terminal types dropped files as their
 shell-quoted paths (and text as if pasted), bracketed when the program
 asked for it: drag an image into Claude Code there.
 
@@ -34946,6 +34952,45 @@ deferred so the Tracker can update the window back):
   again only when its cell, name, selection or the scale changes
   (`laid`); the band is a drawing over them. So a band's sweep draws
   the band and the icons it takes in or lets go.
+- **The desktop's grid** (desktop.rs, issue #257). Its cells are 96 ×
+  100 points (`ICON_CELL`), in columns from the top right of the room
+  beside Deskbar's column (`grid_slot`). Icons that were never moved
+  fill it in the desktop's order (`in_order`): the disks and Home as
+  they come, then the items in ~/Desktop by name as Tracker's lists
+  sort them, a launcher by its application's name. An item added later
+  takes its place by name at once. Icons placed by hand keep their
+  place, and the others go around them. `Grid::nearest_free` is the one
+  function that puts icons on cells. It gives each icon the free cell
+  nearest to where its cell would go. An icon covers a cell when it
+  overlaps it by more than 4 points (`inner`). The icons nearest a cell
+  choose first, so an icon already on a cell keeps it and a group keeps
+  its arrangement while there are free cells. The Trash can also go
+  back to its corner. It runs once for each drop or Clean Up, never
+  while nothing happens.
+  - *Snap to Grid*, a checked item in the desktop's menu, is off by
+    default. It is kept as `snap_to_grid` in `desktop.json`, and the
+    file leaves it out while it's off, so a file from before reads the
+    same. With it on, icons dragged on the desktop and files dropped
+    there from elsewhere go to the free cells nearest to where they
+    were let go (`Places::put`). Turning it on moves nothing.
+  - The command key held at the drop (the keyboard profile's, which
+    apps get as Ctrl: ⌘ on a Mac, Alt on BeOS) reverses the setting
+    for that drop. It snaps the icons while the setting is off,
+    as Tracker's Alt pins icons to the grid, and lets them stay where
+    they fall while it's on, as Finder's ⌘ does. The desktop reads the
+    key from its own keyboard state, so the key counts only for its own
+    icons, which it has the keyboard for while they're dragged. A file
+    dropped from a folder window follows the setting alone.
+  - *Clean Up* moves each icon placed by hand to its nearest free cell
+    (`Places::tidied`), so icons kept on the left stay on the left. It
+    is dimmed when every icon is already on a cell. *Clean Up All*
+    takes its place in the menu while ⇧ is held as the menu opens, as
+    in Tracker, and forgets every place, so the icons fill the grid
+    again from the top right in the desktop's order. Each is one step
+    in Edit ▸ Undo.
+  - Places are kept as offsets from the screen's top right. When
+    Deskbar moves to another corner and the grid moves with it, a
+    snapped icon stays where it is until the next Clean Up.
 - Drops come through the kit's (`View::takes_drops`, `drop_over`,
   `dropped`): each part says whether it takes what's dragged
   over it (`items::take_drop`, BeOS's rules: move within a
@@ -34966,8 +35011,8 @@ deferred so the Tracker can update the window back):
   done, as done: items moved from where to where (rename, move, put
   back), put in the Trash or restored from it (from where, to where in
   it), or made (copy, duplicate, new folder, links, a paste or drop of
-  text or a picture), or desktop icons placed (dragged, Clean Up: each
-  one's place before and after, put back at once, no job). Each job reports that (`ops::Outcome::moved`,
+  text or a picture), or desktop icons placed (dragged, Clean Up, Clean
+  Up All: each one's place before and after, put back at once, no job). Each job reports that (`ops::Outcome::moved`,
   `created`); a rename or a new folder records it at once. Undoing runs
   what takes it back as a job like any other (on a worker, progress,
   Stop): moved items go back to exactly where they were

@@ -3616,6 +3616,9 @@ Claude Code and Codex use their own sign-ins while it’s off. Nothing is resta
 Clean Up
 整理
 
+Clean Up All
+すべて整理
+
 Clean Up Microphone Sound
 マイクの音を整える
 
@@ -11184,6 +11187,12 @@ Move Group to Window
 
 Move Here
 ここに移動
+
+Move Icon
+アイコンを移動
+
+Move Icons
+アイコンを移動
 
 Move Tab Left
 タブを左へ移動
@@ -33780,6 +33789,9 @@ Skip spacing for a single auto-tiled window
 
 Snap at screen edges
 画面の端でスナップ
+
+Snap to Grid
+グリッドにスナップ
 
 Spacing
 間隔

@@ -3635,6 +3635,9 @@ Claude Code y Codex usan sus propios inicios de sesión mientras está apagado. 
 Clean Up
 Ordenar
 
+Clean Up All
+Ordenar todo
+
 Clean Up Microphone Sound
 Limpiar el sonido del micrófono
 
@@ -11254,6 +11257,12 @@ Mover el grupo a la ventana
 
 Move Here
 Mover aquí
+
+Move Icon
+Mover icono
+
+Move Icons
+Mover iconos
 
 Move Tab Left
 Mover pestaña a la izquierda
@@ -34102,6 +34111,9 @@ Omitir el espacio si solo hay una ventana en mosaico automático
 
 Snap at screen edges
 Acoplar en los bordes de la pantalla
+
+Snap to Grid
+Acoplar a la cuadrícula
 
 Spacing
 Espaciado

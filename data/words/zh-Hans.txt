@@ -3614,7 +3614,10 @@ Claude Code and Codex use their own sign-ins while it’s off. Nothing is resta
 关闭期间，Claude Code 和 Codex 使用各自的登录。不会重启任何东西。
 
 Clean Up
-清理
+整理
+
+Clean Up All
+全部整理
 
 Clean Up Microphone Sound
 净化麦克风声音
@@ -11184,6 +11187,12 @@ Move Group to Window
 
 Move Here
 移动到此处
+
+Move Icon
+移动图标
+
+Move Icons
+移动图标
 
 Move Tab Left
 将标签页左移
@@ -33780,6 +33789,9 @@ Skip spacing for a single auto-tiled window
 
 Snap at screen edges
 在屏幕边缘吸附
+
+Snap to Grid
+吸附到网格
 
 Spacing
 间距

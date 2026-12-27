@@ -3633,7 +3633,10 @@ Claude Code and Codex use their own sign-ins while it’s off. Nothing is resta
 O Claude Code e o Codex usam seus próprios logins enquanto ele está desligado. Nada é reiniciado.
 
 Clean Up
-Limpar
+Organizar
+
+Clean Up All
+Organizar tudo
 
 Clean Up Microphone Sound
 Limpar áudio do microfone
@@ -11254,6 +11257,12 @@ Mover grupo para janela
 
 Move Here
 Mover aqui
+
+Move Icon
+Mover ícone
+
+Move Icons
+Mover ícones
 
 Move Tab Left
 Mover aba para a esquerda
@@ -34102,6 +34111,9 @@ Remover o espaço para uma só janela em mosaico automático
 
 Snap at screen edges
 Encaixar nas bordas da tela
+
+Snap to Grid
+Encaixar na grade
 
 Spacing
 Espaçamento

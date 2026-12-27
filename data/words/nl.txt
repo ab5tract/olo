@@ -3635,6 +3635,9 @@ Claude Code en Codex gebruiken hun eigen aanmeldingen zolang hij uit staat. Er w
 Clean Up
 Opruimen
 
+Clean Up All
+Alles opruimen
+
 Clean Up Microphone Sound
 Microfoongeluid opschonen
 
@@ -11254,6 +11257,12 @@ Groep naar venster verplaatsen
 
 Move Here
 Hierheen verplaatsen
+
+Move Icon
+Pictogram verplaatsen
+
+Move Icons
+Pictogrammen verplaatsen
 
 Move Tab Left
 Tabblad naar links verplaatsen
@@ -34097,6 +34106,9 @@ Geen tussenruimte bij één automatisch getegeld venster
 
 Snap at screen edges
 Vastklikken aan schermranden
+
+Snap to Grid
+Vastklikken aan raster
 
 Spacing
 Tussenruimte

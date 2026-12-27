@@ -47,6 +47,10 @@ pub fn set_deskbar_spot(spot: Spot) -> bool {
     true
 }
 
+fn deskbar_spot() -> Spot {
+    *DESKBAR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Older servers report no free area. Allow for Deskbar's row here
 /// only in that case.
 fn free_part(screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot) -> Bounds<Pixels> {
@@ -116,8 +120,7 @@ fn top_hit(hits: impl DoubleEndedIterator<Item = Bounds<Pixels>> + ExactSizeIter
 /// so an icon is never put where nothing could reach it (there's no
 /// scrolling the desktop).
 fn grid_slot(k: usize, screen: Bounds<Pixels>) -> Bounds<Pixels> {
-    let fit = |room: f32, step: f32| ((room / step).floor() as usize).max(1);
-    let (rows, cols) = (fit(f32::from(screen.size.height) - 2.0 * EDGE, ICON_CELL.1), fit(f32::from(screen.size.width) - 2.0 * EDGE, ICON_CELL.0));
+    let (rows, cols) = grid_size(screen);
     let (k, rows, half) = if k < rows * cols {
         (k, rows, (0.0, 0.0))
     } else {
@@ -131,8 +134,83 @@ fn grid_slot(k: usize, screen: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds { origin: point((right - px(ICON_CELL.0)).max(screen.left()), screen.top() + px(EDGE + (row as f32 + half.1) * ICON_CELL.1)), size: size(px(ICON_CELL.0), px(ICON_CELL.1)) }
 }
 
+/// How many whole cells of the grid fit in `room`: its rows, then its
+/// columns, at least one of each.
+fn grid_size(room: Bounds<Pixels>) -> (usize, usize) {
+    let fit = |space: Pixels, step: f32| (((f32::from(space) - 2.0 * EDGE) / step).floor() as usize).max(1);
+    (fit(room.size.height, ICON_CELL.1), fit(room.size.width, ICON_CELL.0))
+}
+
+/// A cell made smaller by 4 points on each side. An icon covers a cell
+/// of the grid only when it overlaps it by more than that, so an icon
+/// placed by hand a few points off a cell leaves its neighbours free.
+fn inner(b: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds { origin: point(b.left() + px(4.0), b.top() + px(4.0)), size: size(b.size.width - px(8.0), b.size.height - px(8.0)) }
+}
+
+/// The whole cells of the desktop's grid as laid out on a screen, and
+/// the Trash's own corner. Snap to Grid and Clean Up put icons on these
+/// cells. The cells past the last whole column, where the grid goes
+/// round again between its cells, are left out.
+struct Grid {
+    cells: Vec<Bounds<Pixels>>,
+    corner: Bounds<Pixels>,
+}
+
+impl Grid {
+    fn new(screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot) -> Grid {
+        let free = free_part(screen, free, spot);
+        let room = room(free, spot);
+        let (rows, cols) = grid_size(room);
+        Grid { cells: (0..rows * cols).map(|k| grid_slot(k, room)).collect(), corner: trash_cell(free, spot) }
+    }
+
+    /// Where each icon of `wanted` goes: the free cell nearest to the
+    /// top left of its cell (`at`), or None when no cell is free. A cell
+    /// is free when no icon of `taken` covers it, and no icon of
+    /// `wanted` was given it first. The Trash (`true`) can also go back
+    /// to its corner. The icons nearest a cell choose first, so an icon
+    /// already on a cell keeps it, and icons dropped together keep
+    /// their arrangement as far as the free cells allow.
+    fn nearest_free(&self, taken: &[Bounds<Pixels>], wanted: &[(Point<Pixels>, bool)]) -> Vec<Option<Bounds<Pixels>>> {
+        let covers = |icon: &Bounds<Pixels>, cell: &Bounds<Pixels>| inner(*icon).intersects(cell);
+        let far = |cell: &Bounds<Pixels>, at: Point<Pixels>| {
+            let (x, y) = (f32::from(cell.left() - at.x), f32::from(cell.top() - at.y));
+            x * x + y * y
+        };
+        let mut open: Vec<bool> = self.cells.iter().map(|c| !taken.iter().any(|t| covers(t, c))).collect();
+        let mut corner_open = !taken.iter().any(|t| covers(t, &self.corner));
+        // (How far each is from the nearest cell, free or not.)
+        let near: Vec<f32> = wanted.iter().map(|&(at, trash)| self.cells.iter().chain(trash.then_some(&self.corner)).map(|c| far(c, at)).fold(f32::INFINITY, f32::min)).collect();
+        let mut order: Vec<usize> = (0..wanted.len()).collect();
+        order.sort_by(|&a, &b| near[a].total_cmp(&near[b]));
+        let mut got = vec![None; wanted.len()];
+        for i in order {
+            let (at, trash) = wanted[i];
+            // (Of cells equally near, the one the grid fills first.)
+            let cell = self.cells.iter().zip(&open).filter(|(_, open)| **open).map(|(c, _)| *c).min_by(|a, b| far(a, at).total_cmp(&far(b, at)));
+            let corner = (trash && corner_open).then_some(self.corner);
+            let Some(cell) = (match (cell, corner) {
+                (Some(cell), Some(corner)) => Some(if far(&corner, at) < far(&cell, at) { corner } else { cell }),
+                (cell, corner) => cell.or(corner),
+            }) else {
+                continue;
+            };
+            for (c, open) in self.cells.iter().zip(open.iter_mut()) {
+                *open &= !covers(&cell, c);
+            }
+            corner_open &= !covers(&cell, &self.corner);
+            got[i] = Some(cell);
+        }
+        got
+    }
+}
+
 /// Icons being moved, by [`place_key`], and where each cell was.
 type Dragged = Vec<(String, Point<Pixels>)>;
+
+/// An icon on the desktop, by [`place_key`], and its cell as laid out.
+type Shown = (String, Bounds<Pixels>);
 
 struct Item {
     entry: Entry,
@@ -178,6 +256,11 @@ pub struct Desktop {
     places: Places,
     /// The screen, as last laid out.
     screen: Bounds<Pixels>,
+    /// The part of the screen no panel takes, as last laid out (None
+    /// from a server that doesn't say).
+    free: Option<Bounds<Pixels>>,
+    /// Each item's cell as last laid out, by index, the Trash's last.
+    cells: Vec<Bounds<Pixels>>,
     /// A drag of icons started here: where the button went down, and
     /// where they were then (to put them where they are dropped).
     dragging: Option<(Point<Pixels>, Dragged)>,
@@ -221,12 +304,31 @@ struct Press {
 /// Icons placed by hand, by [`place_key`], as the top-left of each one's
 /// cell from the screen's top-right corner (where the grid starts, so
 /// they keep their place beside the Deskbar when the screen size
-/// changes). Kept in `~/.config/olo/desktop.json`, which agents can read
-/// too.
+/// changes), and the Snap to Grid setting. Kept in
+/// `~/.config/olo/desktop.json`, which agents can read too.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Places {
     #[serde(default)]
     icons: BTreeMap<String, [f32; 2]>,
+    /// Snap to Grid: an icon dropped on the desktop goes to the free
+    /// cell of the grid nearest to where it was let go. Off by default,
+    /// and left out of the file while off, so a file written before the
+    /// setting reads the same and a desktop without it is laid out as
+    /// before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    snap_to_grid: bool,
+}
+
+/// What the Trash's place is kept under ([`place_key`]).
+const TRASH_KEY: &str = "Trash";
+
+/// Two places count as one when they are less than half a point apart
+/// each way (a drop at a fractional scale lands between points).
+fn same_place(a: Option<[f32; 2]>, b: Option<[f32; 2]>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5,
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 fn places_path() -> PathBuf {
@@ -269,7 +371,6 @@ impl Places {
         // Trash, not the grid's own, which past the last column that
         // shows are stacked over the first round.)
         let fixed: Vec<_> = icons.iter().flatten().copied().chain([*corner]).collect();
-        let shrink = |b: Bounds<Pixels>| Bounds { origin: point(b.left() + px(4.0), b.top() + px(4.0)), size: size(b.size.width - px(8.0), b.size.height - px(8.0)) };
         let mut k = 0;
         for slot in icons {
             if slot.is_some() {
@@ -277,13 +378,73 @@ impl Places {
             }
             // The next grid slot no placed icon covers (a few thousand
             // slots at most).
-            while k < 4096 && fixed.iter().any(|c| shrink(*c).intersects(&grid_slot(k, room))) {
+            while k < 4096 && fixed.iter().any(|c| inner(*c).intersects(&grid_slot(k, room))) {
                 k += 1;
             }
             *slot = Some(grid_slot(k, room));
             k += 1;
         }
         cells.into_iter().map(|c| c.unwrap_or_default()).collect()
+    }
+
+    /// The place kept for an icon whose cell has its top left at `at`.
+    fn offset(screen: Bounds<Pixels>, at: Point<Pixels>) -> [f32; 2] {
+        [f32::from(screen.right() - at.x), f32::from(at.y - screen.top())]
+    }
+
+    /// Puts each icon of `wanted` (its key, and where the top left of its
+    /// cell goes) there, or with `snap` in the free cell of the grid
+    /// nearest to that point. The icons `shown` that aren't in `wanted`
+    /// stay where they are, and the cells they cover aren't free. An icon
+    /// that finds no free cell goes where it was let go. Returns each icon
+    /// whose place changed, with its place before and after.
+    fn put(&mut self, screen: Bounds<Pixels>, wanted: Vec<(String, Point<Pixels>)>, snap: Option<(&Grid, &[Shown])>) -> Placed {
+        let mut at: Vec<Point<Pixels>> = wanted.iter().map(|(_, p)| *p).collect();
+        if let Some((grid, shown)) = snap {
+            let moving: BTreeSet<&str> = wanted.iter().map(|(k, _)| k.as_str()).collect();
+            let taken: Vec<Bounds<Pixels>> = shown.iter().filter(|(k, _)| !moving.contains(k.as_str())).map(|(_, c)| *c).collect();
+            let asks: Vec<(Point<Pixels>, bool)> = wanted.iter().map(|(k, p)| (*p, k == TRASH_KEY)).collect();
+            for (p, cell) in at.iter_mut().zip(grid.nearest_free(&taken, &asks)) {
+                if let Some(cell) = cell {
+                    *p = cell.origin;
+                }
+            }
+        }
+        let mut moved = Vec::new();
+        for ((key, _), p) in wanted.into_iter().zip(at) {
+            let (before, to) = (self.icons.get(&key).copied(), Places::offset(screen, p));
+            if !same_place(before, Some(to)) {
+                self.icons.insert(key.clone(), to);
+                moved.push((key, before, Some(to)));
+            }
+        }
+        moved
+    }
+
+    /// Clean Up: each icon placed by hand goes to the free cell of the
+    /// grid nearest to it, so a group of icons stays where it was put.
+    /// The icons that were never moved stay on the grid, and fill it
+    /// around the others as before. Returns what would move, with each
+    /// icon's place before and after, and changes nothing.
+    fn tidied(&self, screen: Bounds<Pixels>, grid: &Grid, shown: &[Shown]) -> Placed {
+        let (placed, others): (Vec<_>, Vec<_>) = shown.iter().partition(|(k, _)| self.icons.contains_key(k));
+        let taken: Vec<Bounds<Pixels>> = others.iter().map(|(_, c)| *c).collect();
+        let asks: Vec<(Point<Pixels>, bool)> = placed.iter().map(|(k, c)| (c.origin, k == TRASH_KEY)).collect();
+        grid.nearest_free(&taken, &asks)
+            .into_iter()
+            .zip(placed)
+            .filter_map(|(cell, (key, _))| {
+                let (before, to) = (self.icons.get(key).copied(), Places::offset(screen, cell?.origin));
+                (!same_place(before, Some(to))).then(|| (key.clone(), before, Some(to)))
+            })
+            .collect()
+    }
+
+    /// Clean Up All: every icon back on the grid, which fills from the
+    /// top right in the desktop's order (the disks, Home, then the
+    /// desktop's items by name). Returns where each one was.
+    fn forget_all(&mut self) -> Placed {
+        std::mem::take(&mut self.icons).into_iter().map(|(k, at)| (k, Some(at), None)).collect()
     }
 
     fn load() -> Places {
@@ -308,7 +469,7 @@ fn place_key(path: &Path) -> String {
     static DIRS: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
     let (trash, desktop) = DIRS.get_or_init(|| (fs::trash_files(), desktop_dir()));
     if path == trash {
-        return "Trash".into();
+        return TRASH_KEY.into();
     }
     match path.strip_prefix(desktop) {
         Ok(name) if !name.as_os_str().is_empty() => name.to_string_lossy().into_owned(),
@@ -341,6 +502,20 @@ fn pressed(k: &Keystroke, command: &str) -> bool {
     olo_kit_base::keys::shortcut(command).is_some_and(|s| olo_kit::keys::pressed(&s, k))
 }
 
+/// The desktop's order, which the grid fills: the disks and Home as they
+/// came, then the items in ~/Desktop by name as Tracker's lists sort
+/// them (a launcher by its application's name). An item added later
+/// takes its place by name at once, as it does when the folder is read
+/// again.
+fn in_order(items: &mut [Item]) {
+    let desk = desktop_dir();
+    let on_desk = |it: &Item| it.entry.path.parent() == Some(desk.as_path());
+    items.sort_by(|a, b| match (on_desk(a), on_desk(b)) {
+        (true, true) => olo_kit_base::files::natural_cmp(&a.label, &b.label).then_with(|| a.entry.name.cmp(&b.entry.name)),
+        (a, b) => a.cmp(&b),
+    });
+}
+
 // A reload can hide a changed launcher before either the watch or the
 // worker supplies its new label. Keep its path until it has an index again.
 fn desktop_selection<'a>(visible: impl Iterator<Item = &'a PathBuf>, selected: &[PathBuf], reading: &BTreeSet<PathBuf>, waiting: &mut BTreeSet<PathBuf>) -> BTreeSet<usize> {
@@ -369,6 +544,8 @@ impl Desktop {
             focus_after_edit: false,
             places: Places::load(),
             screen: Bounds::default(),
+            free: None,
+            cells: Vec::new(),
             dragging: None,
             press: None,
             layouts: RefCell::default(),
@@ -413,6 +590,7 @@ impl Desktop {
         // UI thread so a menu finds it at once.
         let kinds: std::collections::BTreeSet<String> = items.iter().map(|it| olo_xdg::open::kind_of(&it.entry.name, it.entry.is_dir)).collect();
         std::thread::spawn(move || olo_xdg::open::warm(kinds));
+        in_order(&mut items);
         self.items = items;
         self.trash = trash_item();
         self.restore_selection(&selected);
@@ -544,6 +722,7 @@ impl Desktop {
             }
         }
         if changed {
+            in_order(&mut self.items);
             self.restore_selection(&selected);
         }
         changed
@@ -612,19 +791,27 @@ impl Desktop {
         self.selected_paths().into_iter().filter(|p| p.parent() == Some(dir.as_path())).collect()
     }
 
+    /// The grid as last laid out.
+    fn grid(&self) -> Grid {
+        Grid::new(self.screen, self.free, deskbar_spot())
+    }
+
+    /// Each icon shown, by its key, with its cell as last laid out.
+    fn shown(&self) -> Vec<Shown> {
+        (0..=self.items.len()).filter_map(|i| Some((place_key(&self.item(i)?.entry.path), *self.cells.get(i)?))).collect()
+    }
+
     /// Put the icons that were dragged from here where they were dropped
-    /// (`at`, the pointer); where each was and is now (Edit ▸ Undo).
-    pub fn place_dragged(&mut self, at: Point<Pixels>) -> Placed {
+    /// (`at`, the pointer), or with `snap` in the free cells of the grid
+    /// nearest to there; where each was and is now (Edit ▸ Undo).
+    pub fn place_dragged(&mut self, at: Point<Pixels>, snap: bool) -> Placed {
         let Some((from, icons)) = self.dragging.take() else { return Vec::new() };
-        let screen = self.screen;
-        let mut moved = Vec::new();
-        for (key, was) in icons {
-            let to = point(was.x + (at.x - from.x), was.y + (at.y - from.y));
-            let to = [f32::from(screen.right() - to.x), f32::from(to.y - screen.top())];
-            let before = self.places.icons.insert(key.clone(), to);
-            moved.push((key, before, Some(to)));
+        let wanted = icons.into_iter().map(|(key, was)| (key, point(was.x + (at.x - from.x), was.y + (at.y - from.y)))).collect();
+        let (grid, shown) = (self.grid(), self.shown());
+        let moved = self.places.put(self.screen, wanted, snap.then_some((&grid, shown.as_slice())));
+        if !moved.is_empty() {
+            self.places.save();
         }
-        self.places.save();
         moved
     }
 
@@ -641,13 +828,13 @@ impl Desktop {
     }
 
     /// Put the things just dropped here from elsewhere (now in ~/Desktop,
-    /// as `names`) where they were dropped, side by side.
+    /// as `names`) where they were dropped, side by side, or with Snap
+    /// to Grid on in the free cells nearest to there.
     pub fn place_new(&mut self, names: &[String], at: Point<Pixels>) {
-        let screen = self.screen;
-        for (k, name) in names.iter().enumerate() {
-            let min = point(at.x - px(ICON_CELL.0 / 2.0) + px(k as f32 * ICON_CELL.0), at.y - px(ICON_CELL.1 / 2.0));
-            self.places.icons.insert(name.clone(), [f32::from(screen.right() - min.x), f32::from(min.y - screen.top())]);
-        }
+        let wanted = names.iter().enumerate().map(|(k, name)| (name.clone(), point(at.x - px(ICON_CELL.0 / 2.0) + px(k as f32 * ICON_CELL.0), at.y - px(ICON_CELL.1 / 2.0)))).collect();
+        let (grid, shown) = (self.grid(), self.shown());
+        let snap = self.places.snap_to_grid.then_some((&grid, shown.as_slice()));
+        self.places.put(self.screen, wanted, snap);
         self.places.save();
     }
 
@@ -659,9 +846,30 @@ impl Desktop {
         }
     }
 
-    /// BeOS's Clean Up: every icon back on the grid; where each was.
+    /// What Clean Up would move ([`Places::tidied`]).
+    fn tidied(&self) -> Placed {
+        self.places.tidied(self.screen, &self.grid(), &self.shown())
+    }
+
+    /// Clean Up, as in Tracker: each icon placed by hand to the free cell
+    /// of the grid nearest to it; where each was and is now.
     pub fn clean_up(&mut self) -> Placed {
-        let moved = std::mem::take(&mut self.places.icons).into_iter().map(|(k, at)| (k, Some(at), None)).collect();
+        let moved = self.tidied();
+        for (key, _, to) in &moved {
+            if let Some(to) = to {
+                self.places.icons.insert(key.clone(), *to);
+            }
+        }
+        if !moved.is_empty() {
+            self.places.save();
+        }
+        moved
+    }
+
+    /// Clean Up All: every icon back on the grid from the top right, in
+    /// the desktop's order; where each was.
+    pub fn clean_up_all(&mut self) -> Placed {
+        let moved = self.places.forget_all();
         self.places.save();
         moved
     }
@@ -702,6 +910,15 @@ impl Desktop {
             "clean-up" => {
                 let moved = self.clean_up();
                 to_hub(ToHub::Done(olo_kit::words::tr("Clean Up").into(), undo::Change::Placed(moved)));
+            }
+            "clean-up-all" => {
+                let moved = self.clean_up_all();
+                to_hub(ToHub::Done(olo_kit::words::tr("Clean Up All").into(), undo::Change::Placed(moved)));
+            }
+            // (A setting, not a step to undo. It moves no icon.)
+            "snap-to-grid" => {
+                self.places.snap_to_grid = !self.places.snap_to_grid;
+                self.places.save();
             }
             // (Files together, so links that can't be opened are said once.)
             "open" => {
@@ -767,7 +984,10 @@ impl Desktop {
         cx.invalidate();
     }
 
-    fn menu(&self, hit: Option<usize>) -> Menu {
+    /// The menu of the item at `hit`, or the desktop's own. With Shift
+    /// held as it opens, the desktop's has Clean Up All in place of
+    /// Clean Up, as Tracker's does.
+    fn menu(&self, hit: Option<usize>, shift: bool) -> Menu {
         match hit {
             Some(i) if i == self.items.len() => Menu::new("").item("Open", "open").key("o").item("Empty Trash", "empty-trash").enabled(!fs::trash_is_empty()),
             Some(i) => {
@@ -792,16 +1012,11 @@ impl Desktop {
                 }
                 m.separator().item("Move to Trash", "trash").key("t").enabled(!self.movable().is_empty())
             }
-            None => Menu::new("")
-                .item("New Window", "new")
-                .item("New Folder", "new-folder")
-                .item("Open in Terminal", "terminal")
-                .item("Open in Olo Rex Client", "rex")
-                .separator()
-                .item("Clean Up", "clean-up")
-                .enabled(!self.places.icons.is_empty())
-                .separator()
-                .item("Change Background…", "backgrounds"),
+            None => {
+                let m = Menu::new("").item("New Window", "new").item("New Folder", "new-folder").item("Open in Terminal", "terminal").item("Open in Olo Rex Client", "rex").separator();
+                let m = if shift { m.item("Clean Up All", "clean-up-all").enabled(!self.places.icons.is_empty()) } else { m.item("Clean Up", "clean-up").enabled(!self.tidied().is_empty()) };
+                m.item("Snap to Grid", "snap-to-grid").checked(self.places.snap_to_grid).separator().item("Change Background…", "backgrounds")
+            }
         }
     }
 
@@ -927,7 +1142,7 @@ impl Desktop {
             }
             (MouseButton::Right, hit) => {
                 let me = cx.view_ref();
-                menu::context_menu(cx, self.menu(hit), e.position, move |cmd, cx| {
+                menu::context_menu(cx, self.menu(hit, e.modifiers.shift), e.position, move |cmd, cx| {
                     let cmd = cmd.to_owned();
                     me.update(cx, move |d, cx| d.command(&cmd, cx));
                 });
@@ -1098,7 +1313,12 @@ impl View for Desktop {
                 return;
             }
             DropTarget::Place => {
-                let moved = self.place_dragged(drop.position);
+                // The command key held as they're let go turns Snap to
+                // Grid around for this drop: on, as Tracker's Alt pins
+                // icons to the grid, or off, as Finder's ⌘ does. (The
+                // desktop has the keyboard: its own icons are dragged.)
+                let held = cx.modifiers();
+                let moved = self.place_dragged(drop.position, self.places.snap_to_grid != (held.control || held.platform));
                 to_hub(ToHub::Done(if moved.len() == 1 { "Move Icon" } else { "Move Icons" }.into(), undo::Change::Placed(moved)));
                 return cx.invalidate();
             }
@@ -1129,9 +1349,10 @@ impl View for Desktop {
         let screen = Bounds { origin: point(px(0.0), px(0.0)), size: cx.viewport_size() };
         self.screen = screen;
         let free = cx.display_bounds().and_then(olo_kit::theme::free_area_in);
-        let spot = *DESKBAR.lock().unwrap_or_else(|e| e.into_inner());
+        self.free = free;
         let paths = self.items.iter().chain([&self.trash]).map(|item| item.entry.path.as_path());
-        let cells = self.places.cells(screen, free, spot, paths);
+        let cells = self.places.cells(screen, free, deskbar_spot(), paths);
+        self.cells.clone_from(&cells);
         let n = self.items.len() + 1;
         let bits = |r: Bounds<Pixels>| [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|v| f32::from(v).to_bits());
         let scale = olo_kit::scale_factor().to_bits();
@@ -1347,6 +1568,158 @@ mod tests {
             assert!(during[i + 1..].iter().all(|other| !icon.intersects(other)));
         }
         assert_eq!(layout(screen), before);
+    }
+
+    /// A 1280 × 800 screen with Deskbar at the top right: the grid's
+    /// column `col` (0 at the right) and row `row`, as the top left of a
+    /// cell, and the place kept for an icon there.
+    fn cell_at(col: usize, row: usize) -> Point<Pixels> {
+        point(px(1280.0 - DESKBAR_WIDTH - EDGE - (col as f32 + 1.0) * ICON_CELL.0), px(EDGE + row as f32 * ICON_CELL.1))
+    }
+
+    fn kept(p: Point<Pixels>) -> [f32; 2] {
+        Places::offset(Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0))), p)
+    }
+
+    /// The icons as the desktop shows them: each key with its cell.
+    fn shown(places: &Places, screen: Bounds<Pixels>, names: &[&str]) -> Vec<Shown> {
+        let mut paths: Vec<PathBuf> = names.iter().map(|n| desktop_dir().join(n)).collect();
+        paths.push(fs::trash_files());
+        let cells = places.cells(screen, Some(screen), Spot::TopRight, paths.iter().map(PathBuf::as_path));
+        paths.iter().map(|p| place_key(p)).zip(cells).collect()
+    }
+
+    /// Clean Up moves each icon placed by hand to the free cell nearest
+    /// to it, so icons kept on the left stay there. An icon already on a
+    /// cell, the icons on the grid of their own and the Trash in its
+    /// corner stay where they are, and a second Clean Up has nothing
+    /// left to do (its item is dimmed).
+    #[test]
+    fn clean_up_keeps_icons_where_they_were_put() {
+        let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
+        let grid = Grid::new(screen, Some(screen), Spot::TopRight);
+        let mut places = Places::default();
+        let off = |p: Point<Pixels>, x: f32, y: f32| kept(point(p.x + px(x), p.y + px(y)));
+        // Two near the same cell on the far left, one beside them, and
+        // one already on a cell.
+        places.icons.insert("Amber".into(), off(cell_at(10, 1), 6.0, 7.0));
+        places.icons.insert("Coral".into(), off(cell_at(10, 1), 16.0, 22.0));
+        places.icons.insert("Blue".into(), off(cell_at(9, 1), 10.0, 12.0));
+        places.icons.insert("Dot".into(), kept(cell_at(5, 3)));
+        // The Trash, a little out of its corner.
+        let corner = trash_cell(screen, Spot::TopRight);
+        places.icons.insert(TRASH_KEY.into(), off(corner.origin, -6.0, -2.0));
+        let names = ["Amber", "Blue", "Coral", "Dot", "Never Moved"];
+        let before = shown(&places, screen, &names);
+        let moved = places.tidied(screen, &grid, &before);
+        let to = |key: &str| moved.iter().find(|(k, ..)| k == key).and_then(|(_, _, to)| *to);
+        assert_eq!(to("Amber"), Some(kept(cell_at(10, 1))));
+        assert_eq!(to("Blue"), Some(kept(cell_at(9, 1))));
+        // (Amber was nearer the cell both wanted: Coral takes the free
+        // cell nearest to it after that one.)
+        assert_eq!(to("Coral"), Some(kept(cell_at(10, 2))));
+        assert_eq!(to(TRASH_KEY), Some(kept(corner.origin)));
+        assert_eq!(moved.len(), 4, "only those off the grid move: {moved:?}");
+        // Each step keeps where the icon was, for Undo.
+        assert!(moved.iter().all(|(k, was, _)| *was == places.icons.get(k).copied()));
+        for (key, _, at) in &moved {
+            places.icons.insert(key.clone(), at.unwrap());
+        }
+        let after = shown(&places, screen, &names);
+        assert_eq!(after.iter().find(|(k, _)| k == "Never Moved").map(|(_, c)| c.origin), Some(cell_at(0, 0)));
+        assert!(places.tidied(screen, &grid, &after).is_empty());
+    }
+
+    /// With Snap to Grid, icons dragged together land on the cells
+    /// nearest to where they were let go, side by side as they were. One
+    /// whose cell is taken goes to the free cell nearest to it, never
+    /// over another icon, and a drop that ends on the cells the icons
+    /// came from changes nothing (no step to undo).
+    #[test]
+    fn a_snapped_drop_keeps_the_icons_arrangement() {
+        let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
+        let grid = Grid::new(screen, Some(screen), Spot::TopRight);
+        let mut places = Places::default();
+        places.icons.insert("Left".into(), kept(cell_at(3, 2)));
+        places.icons.insert("Right".into(), kept(cell_at(2, 2)));
+        places.icons.insert("Rock".into(), kept(cell_at(4, 4)));
+        let names = ["Left", "Right", "Rock"];
+        let drag = |places: &mut Places, by: (f32, f32)| {
+            let shown = shown(places, screen, &names);
+            let wanted = ["Left", "Right"].map(|k| (k.to_owned(), shown.iter().find(|(n, _)| n == k).unwrap().1.origin)).map(|(k, p)| (k, point(p.x + px(by.0), p.y + px(by.1)))).to_vec();
+            places.put(screen, wanted, Some((&grid, shown.as_slice())))
+        };
+        // A little left and down: one column over, one row down.
+        assert_eq!(drag(&mut places, (-110.0, 60.0)).len(), 2);
+        assert_eq!((places.icons["Left"], places.icons["Right"]), (kept(cell_at(4, 3)), kept(cell_at(3, 3))));
+        // Down again, onto the row of Rock. Left can't have Rock's cell,
+        // so it takes the free one nearest to it, the next to the right,
+        // and Right goes one further: they stay side by side.
+        drag(&mut places, (10.0, 95.0));
+        assert_eq!((places.icons["Left"], places.icons["Right"]), (kept(cell_at(3, 4)), kept(cell_at(2, 4))));
+        assert_eq!(places.icons["Rock"], kept(cell_at(4, 4)));
+        // Nudged less than half a cell: back on their own cells.
+        let before = (places.icons["Left"], places.icons["Right"]);
+        assert!(drag(&mut places, (30.0, -20.0)).is_empty());
+        assert_eq!((places.icons["Left"], places.icons["Right"]), before);
+    }
+
+    /// The setting is kept in desktop.json beside the places. A file from
+    /// before it reads with it off and its places kept, and while it's
+    /// off the file is written as before.
+    #[test]
+    fn snap_to_grid_reads_and_writes_beside_the_places() {
+        let old: Places = serde_json::from_str(r#"{"icons":{"Amber":[104.0,280.0]}}"#).unwrap();
+        assert!(!old.snap_to_grid);
+        assert_eq!(old.icons["Amber"], [104.0, 280.0]);
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"icons":{"Amber":[104.0,280.0]}}"#);
+        let on = Places { snap_to_grid: true, ..old };
+        let back: Places = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.snap_to_grid);
+        assert_eq!(back.icons["Amber"], [104.0, 280.0]);
+    }
+
+    /// The grid fills in the desktop's order: the disks and Home first,
+    /// then the desktop's items by name, numbers by their value and a
+    /// launcher by the name it shows. A file added later takes its place
+    /// by name, as it does when the folder is read again.
+    #[test]
+    fn the_grid_fills_by_name_after_the_disks_and_home() {
+        let item = |path: PathBuf, label: &str| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let entry = Entry {
+                path,
+                name,
+                is_dir: false,
+                is_link: false,
+                broken: false,
+                size: 0,
+                modified: None,
+                mode: 0o100644,
+                kind: fs::Kind::Folder,
+                app_icon: None,
+                downloading: None,
+                leads_out: None,
+                ident: None,
+                launcher: None,
+                shown: Default::default(),
+            };
+            Item { entry, label: label.into(), icon: String::new() }
+        };
+        let desk = desktop_dir();
+        let mut items = vec![
+            item(PathBuf::from("/run/media/olo/Zebra"), "Zebra"),
+            item(fs::home(), "Home"),
+            item(desk.join("notes 10.txt"), "notes 10.txt"),
+            item(desk.join("zed.desktop"), "Calculator"),
+            item(desk.join("Notes 2.txt"), "Notes 2.txt"),
+        ];
+        in_order(&mut items);
+        let order = |items: &[Item]| items.iter().map(|it| it.label.clone()).collect::<Vec<_>>();
+        assert_eq!(order(&items), ["Zebra", "Home", "Calculator", "Notes 2.txt", "notes 10.txt"]);
+        items.push(item(desk.join("Apple"), "Apple"));
+        in_order(&mut items);
+        assert_eq!(order(&items), ["Zebra", "Home", "Apple", "Calculator", "Notes 2.txt", "notes 10.txt"]);
     }
 
     #[test]
