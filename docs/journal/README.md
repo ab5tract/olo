@@ -58,6 +58,11 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *09:57* — Turn on Snap to Grid in the desktop menu to drop icons in the nearest free cells. Clean Up moves icons you placed to nearby cells. A group can spread out at an edge or around other icons. Hold Shift as you open the menu for Clean Up All, which puts every icon back on the grid: the disks and Home, then folders, then files, by name.
 
 ![Snap to Grid and Clean Up on the desktop](2026-12-27/095752-snap-to-grid-and-clean-up-on-the-desktop.png)
+### Preferences warns about sharing with older AirPlay receivers
+
+*13:32*
+
+![Preferences warns about sharing with older AirPlay receivers](2026-12-27/133204-preferences-warns-about-sharing-with-older-airpl.png)
 
 ### Window text with the kit’s stroke weight and contrast
 

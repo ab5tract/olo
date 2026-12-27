@@ -25622,59 +25622,77 @@ here from that.
   AirPlay's decibels. The receiver is told from a thread that says only
   the latest, as `Shows::set_volume` may not wait.
 
-**Receivers from before AirPlay 2** (`older`) are paired with, played on
-and shown a screen the older way, in the clear:
+**Receivers from before AirPlay 2** (`older`) play films and live
+screens over plain HTTP. Preferences and `olo-airplay pair` warn that
+others on the network could see what Olo sends. Use a trusted network.
 
-- **Pairing** (`older::Setup`, pyatv's "legacy" one): `POST
-  /pair-pin-start` has the code shown; three messages to
-  `/pair-setup-pin` prove it both ways by SRP (`srp::OLDER`: the
-  2048-bit group, SHA-1, a key of two hashes) and swap long-term
-  Ed25519 keys under AES-128-GCM. At every connection `/pair-verify`
-  has each side sign for the connection. `older::Credentials` keeps the
-  two keys *and the code* in the same `pairings.json`, as a line that
-  begins with `older:`; `Kept::proof` says which way a pairing is. One
-  that gave no key of its own can't prove later that it's the one that
-  was paired with (`Kept::proves`), so what's kept for it goes to its id
-  alone, as a Chromecast's does, and never to another of its name.
-- **The code is a password too.** AirScreen answers `/playback-info`,
-  `/rate`, `/scrub` and `/stop` only with HTTP's Digest (user "AirPlay",
-  the code), which `Link::ask` gives when asked. Unsigned, `/stop` gets
-  a 200 and does nothing. When the receiver shows another code by now,
-  that's said ("pair with it again"). Every request names a session
-  (`X-Apple-Session-ID`); one that doesn't is never answered.
-- **A film** (`older::play`) is `POST /play` with its address, the file
-  served as for any receiver. It says nothing by itself, so it's asked
-  how it goes once a second, while a film plays. AirScreen says a film
-  that has ended is at its end and still playing. A phone with its
-  screen off, or with another app in front, takes the film and never
-  comes for it, which is said as that (`NEVER_CAME`).
-- **A screen** (`older::live`, behind `mirror::Shows` as the others) is
-  a film still being made: HTTP Live Streaming. Mirroring as Apple's
-  senders do it to these wants FairPlay, whose code is Apple's. So
-  the encoder's pictures and the computer's sound go into MPEG-TS
-  segments of a second (`older::ts`), kept in memory, ten at most, and
-  served with their list from the film server's unguessable folder
-  (`serve::Gives`). `Shows::wants_key` asks for a key frame each second
-  to cut at, and `Shows::again` sends a still screen's picture four
-  times a second, as a segment must come of it too. The sound is AAC by
-  `olo_video::aac` (the system's `libfdk-aac`, opened at run time as for
-  a recording; without it the screen is shown without sound, and that
-  said), with silence where the computer plays nothing, as a player
-  waits for sound it was told of.
-  - **It's about four seconds behind**: a player begins three segments
-    from the end. For a film or a talk, too late to work by.
-  - **`/stop` doesn't stop it.** AirScreen goes to a film's end when
-    it's told to stop, and a live one has none: it played on after the
-    sender had gone. So stopping ends the list first
-    (`#EXT-X-ENDLIST`), waits up to three seconds for the receiver to
-    have it, and then says `/stop`.
-  - The receiver was stopped there when it hasn't come for the list in
-    12 seconds.
-- **Nothing sent this way is enciphered**, film or screen, and SHA-1,
-  MD5 and a code of four digits are what the older AirPlay has. The
-  code isn't sent, but who records a Digest answer on the network can
-  try all ten thousand. Preferences and `olo-airplay pair` say that
-  others on the network could see what's sent.
+- **Pairing** (`older::Setup`, called "legacy" in pyatv).
+  `POST /pair-pin-start` asks the receiver to show a code. In three
+  messages to `/pair-setup-pin`, both sides prove they know the code
+  using SRP (`srp::OLDER`, the 2048-bit group, SHA-1 and a key made
+  from two hashes). They exchange long-term Ed25519 keys under
+  AES-128-GCM. An empty final reply means the receiver gave no key.
+  If the reply contains data, Olo verifies the key or ends pairing.
+  On each connection, `/pair-verify` checks the receiver's signature
+  if Olo has its key.
+  Olo keeps the keys and code in `pairings.json` as a line beginning
+  with `older:`. It creates the temporary file with mode 0600.
+- **Choosing a receiver.** A receiver that gave no key cannot prove
+  its identity. Discovery and Play On can use that pairing only by its
+  advertised ID. If it also has no ID, pair by address with
+  `olo-airplay pair NAME --at older:HOST:PORT` and pass the same option
+  to check, play or show. Preferences and Play On omit that pairing.
+  `olo-airplay unpair NAME` can still forget it. Existing HomeKit and
+  Chromecast entries kept by name still work.
+- **The code is also a password.** AirScreen uses HTTP Digest with the
+  user "AirPlay" and the pairing code on `/playback-info`, `/rate`,
+  `/scrub` and `/stop`. Without a signed request, `/stop` may return
+  200 and keep playing. `Link::ask` supplies the Digest response when
+  asked. If the code has changed, Olo asks you to pair again. The
+  receiver expects `X-Apple-Session-ID` on every request. The older
+  protocol uses MD5 with a short code, so keep the network private.
+- **Films** (`older::play`). Olo sends the film's address in
+  `POST /play` and checks progress once a second. If the receiver
+  refuses the playback check or initial seek, Olo reports the failure.
+  AirScreen may still report "playing" at the end of the film. A phone
+  with the screen off or another app in front can accept the address
+  without fetching the film (`NEVER_CAME`).
+- **Live screens** (`older::live`, through `mirror::Shows`). Apple's
+  mirroring protocol for these receivers requires FairPlay. Olo uses
+  HTTP Live Streaming. The encoder sends the picture and sound in
+  MPEG-TS segments of about a second (`older::ts`). The media server
+  serves them and their playlist under a random path (`serve::Gives`).
+  - `Shows::wants_key` asks for a key frame each second to start the
+    next segment. On a still screen `Shows::again` repeats the picture
+    four times a second so the receiver keeps playing.
+  - Olo starts playback after three segments. The screen arrives about
+    four seconds late. Once the playlist has six segments, Olo keeps
+    at least that many. Removing one must leave at least six seconds,
+    three times the fixed two-second target. Olo stops if a segment
+    would round above the target ([RFC 8216, section 4.3.3.1](https://www.rfc-editor.org/rfc/rfc8216.html#section-4.3.3.1)).
+  - After a segment leaves the playlist, Olo still serves it for its
+    duration plus that of the longest playlist that included it. A
+    one-second segment from a six-second list stays available for
+    seven more seconds ([RFC 8216, section 6.2.2](https://www.rfc-editor.org/rfc/rfc8216.html#section-6.2.2)).
+    The segment in progress can use 8 MiB. Completed segments, including
+    any still being sent, share 64 MiB and 64 slots. Olo stops if it
+    runs out of room.
+  - `olo_video::aac` loads the system's `libfdk-aac` at run time. If
+    the library is missing, Olo explains why the screen has no sound.
+    A receiver expecting audio waits for it, so Olo fills gaps with
+    silence four AAC frames at a time. Each ADTS frame fits in 8,191
+    bytes including its header. A PES packet carries up to 65,527
+    bytes of whole audio frames. An encoder error ends the stream.
+  - AirScreen treats `/stop` as a seek to the end. Olo first adds
+    `#EXT-X-ENDLIST` to the playlist and waits up to three seconds
+    for the receiver to read it, then sends `/stop`. After playback
+    starts, 12 seconds without a playlist request means the receiver
+    stopped.
+- **HTTP limits.** The media server accepts up to 16 connections.
+  Each request has 30 seconds to send a header of at most 16 KiB.
+  A request with a body closes the connection. Stopping the server
+  closes its sockets and joins its workers. Control replies have a
+  separate 8 MiB body limit.
 
 **From the desktop.** Preferences ▸ AirPlay & Chromecast
 (`apps/preferences/src/airplay.rs`) lists the receivers that answer
