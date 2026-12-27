@@ -34079,13 +34079,13 @@ When not active
 アクティブでないとき
 
 For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
-{} に適用します。フルスクリーンのウインドウや、単一のウインドウのスクリーンショットと収録には適用されません。
+{} に適用します。フルスクリーンのウィンドウや、単一のウィンドウのスクリーンショットと収録には適用されません。
 
 Add or select an app to choose how opaque its windows are.
-アプリを追加または選択して、ウインドウの不透明度を設定します。
+アプリを追加または選択して、ウィンドウの不透明度を設定します。
 
 Update Olo to choose how opaque an app’s windows are.
-アプリのウインドウの不透明度を設定するには、Olo をアップデートしてください。
+アプリのウィンドウの不透明度を設定するには、Olo をアップデートしてください。
 
 Current workspace
 現在のワークスペース

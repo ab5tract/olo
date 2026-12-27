@@ -191,10 +191,92 @@ fn window_opacity_is_uniform_across_an_opaque_page_and_its_edges() {
             tracker.render_output(&mut renderer, &mut fb, 0, &parts, [1.0; 4]).unwrap();
             let copy = renderer.copy_framebuffer(&fb, Rectangle::from_size(size.into()), Fourcc::Abgr8888).unwrap();
             let bytes = renderer.map_texture(&copy).unwrap();
-            for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+            for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 assert!(pixel[0].abs_diff(102) <= 1 && pixel[3] == 255, "at {}x{} at {scale}x: {pixel:?}", i % 480, i / 480);
             }
         }
+    });
+}
+
+#[test]
+fn window_opacity_follows_the_fitted_and_cropped_page() {
+    use smithay::{
+        backend::{
+            allocator::Fourcc,
+            renderer::{Bind, ExportMem, Offscreen, damage::OutputDamageTracker, element::utils::CropRenderElement},
+        },
+        utils::{Rectangle, Transform},
+    };
+    isolated("input_handler::opacity_tests::window_opacity_follows_the_fitted_and_cropped_page", || {
+        let mut rig = Rig::start();
+        let mut app = Window::on_panel(&mut rig, 0, false);
+        app.add_page(&mut rig);
+        let w = rig.state.all_windows().into_iter().find(|w| w.app_id() == "olo.test.touch-0").unwrap();
+        set(&mut rig, &w.app_id(), Some((60, 60)));
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let mut failures = Vec::new();
+        for (factor, offset, size) in [(2.0, (0, 0), (480, 400)), (0.5, (0, 0), (320, 240)), (1.0, (-87, -65), (480, 400)), (1.25, (-33, -27), (480, 400))] {
+            let area = Rectangle::from_size(size.into());
+            let mut image = renderer.create_buffer(Fourcc::Abgr8888, size.into()).unwrap();
+            let mut fb = renderer.bind(&mut image).unwrap();
+            let parts: Vec<crate::shell::WindowRenderElement<_>> = w.render_parts(&mut renderer, (0, 0).into(), 1.0.into(), w.opacity(), false);
+            let fitted: Vec<_> = parts.into_iter().filter_map(|e| CropRenderElement::from_element(crate::render::place(e, factor, offset.into()), 1.0, area)).collect();
+            assert!(fitted.len() >= 2);
+            OutputDamageTracker::new(size, 1.0, Transform::Normal).render_output(&mut renderer, &mut fb, 0, &fitted, [1.0; 4]).unwrap();
+            let copy = renderer.copy_framebuffer(&fb, Rectangle::from_size(size.into()), Fourcc::Abgr8888).unwrap();
+            let pixels = renderer.map_texture(&copy).unwrap().as_chunks::<4>().0;
+            let wrong = pixels.iter().filter(|p| p[0].abs_diff(102) > 1 || p[3] != 255).count();
+            if wrong != 0 {
+                let at = |x: usize, y: usize| pixels[y * size.0 as usize + x][0];
+                failures.push((factor, offset, wrong, at(80, 80), at(200, 180)));
+            }
+        }
+        assert!(failures.is_empty(), "expected 102 throughout (factor, offset, wrong pixels, samples at 80/80 and 200/180): {failures:?}");
+    });
+}
+
+#[test]
+fn window_opacity_repaints_when_the_page_changes_coverage() {
+    use smithay::{
+        backend::{
+            allocator::Fourcc,
+            renderer::{Bind, ExportMem, Offscreen, damage::OutputDamageTracker},
+        },
+        utils::{Rectangle, Transform},
+    };
+    isolated("input_handler::opacity_tests::window_opacity_repaints_when_the_page_changes_coverage", || {
+        let mut rig = Rig::start();
+        let mut app = Window::on_panel(&mut rig, 0, false);
+        let page = app.add_page(&mut rig);
+        let w = rig.state.all_windows().into_iter().find(|w| w.app_id() == "olo.test.touch-0").unwrap();
+        set(&mut rig, &w.app_id(), Some((60, 60)));
+        let size = (240, 200);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let mut image = renderer.create_buffer(Fourcc::Abgr8888, size.into()).unwrap();
+        let mut fb = renderer.bind(&mut image).unwrap();
+        let tracker = || OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut aged = tracker();
+        let mut failures = Vec::new();
+        // Change the hint in each direction, first with one damaged corner,
+        // then without a new buffer. Only drop the hint on an all-black page.
+        for (opaque, attach) in [(false, true), (true, true), (false, true), (true, true), (false, false), (true, false)] {
+            app.update_page(&mut rig, &page, opaque, attach);
+            let parts: Vec<crate::shell::WindowRenderElement<_>> = w.render_parts(&mut renderer, (0, 0).into(), 1.0.into(), w.opacity(), false);
+            let mut draw = |tracker: &mut OutputDamageTracker, age| {
+                tracker.render_output(&mut renderer, &mut fb, age, &parts, [1.0; 4]).unwrap();
+                let copy = renderer.copy_framebuffer(&fb, Rectangle::from_size(size.into()), Fourcc::Abgr8888).unwrap();
+                renderer.map_texture(&copy).unwrap().to_vec()
+            };
+            let partial = draw(&mut aged, 1);
+            let fresh = draw(&mut tracker(), 0);
+            let expected = if opaque { 102 } else { 41 };
+            let interior = (80 * 240 + 80) * 4;
+            if partial != fresh || fresh[interior].abs_diff(expected) > 1 {
+                failures.push((opaque, attach, partial[interior], fresh[interior], expected));
+            }
+            assert!(aged.render_output(&mut renderer, &mut fb, 1, &parts, [1.0; 4]).unwrap().damage.is_none(), "unchanged page repainted");
+        }
+        assert!(failures.is_empty(), "(opaque, new buffer, partial, fresh, expected): {failures:?}");
     });
 }
 

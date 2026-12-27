@@ -222,8 +222,10 @@ impl RendererSurfaceState {
             self.damage.add([Rectangle::from_size(buffer_dimensions)]);
         }
 
-        // if the buffer or our view changed rebuild our opaque regions
-        if new_buffer || surface_view_changed {
+        // A commit can change or clear an opaque hint without attaching
+        // a buffer. XRGB stays opaque regardless of the hint.
+        let has_hint = attrs.opaque_region.is_some() || !self.opaque_regions.is_empty();
+        if new_buffer || surface_view_changed || (self.buffer_has_alpha.unwrap_or(true) && has_hint) {
             self.opaque_regions.clear();
             if !self.buffer_has_alpha.unwrap_or(true) {
                 self.opaque_regions.push(Rectangle::from_size(surface_view.dst))
@@ -674,17 +676,19 @@ where
         return Ok(None);
     }
 
-    for element in render_elements.iter() {
+    for (index, element) in render_elements.iter().enumerate() {
         let element_geometry = element.geometry(scale);
 
-        let element_damage = damage
+        let mut element_damage: Vec<_> = damage
             .iter()
             .filter_map(|d| d.intersection(element_geometry))
-            .map(|mut d| {
-                d.loc -= element_geometry.loc;
-                d
-            })
-            .collect::<Vec<_>>();
+            .collect();
+        if let Some(group) = element.opacity_group() {
+            element_damage = group.clip(element_damage, render_elements[index + 1..].iter(), scale);
+        }
+        for rect in &mut element_damage {
+            rect.loc -= element_geometry.loc;
+        }
 
         if element_damage.is_empty() {
             continue;

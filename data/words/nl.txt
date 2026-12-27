@@ -34397,7 +34397,7 @@ When not active
 Indien niet actief
 
 For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
-Voor {}. Deze instelling geldt niet voor vensters op volledig scherm en voor schermafbeeldingen of opnamen van één venster.
+Voor {}. Deze instelling geldt niet voor vensters op volledig scherm en ook niet voor schermafbeeldingen of opnamen van één venster.
 
 Add or select an app to choose how opaque its windows are.
 Voeg een app toe of kies een app om de dekking van de vensters in te stellen.

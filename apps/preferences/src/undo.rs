@@ -7,7 +7,9 @@
 //! in is one step (`olo_kit::undo::History::done_merging`). Named for the
 //! control: Edit ▸ Undo “Play a sound when Olo starts”.
 
-use olo_protocol::Settings;
+use std::collections::BTreeMap;
+
+use olo_protocol::{AppOpacity, Settings};
 use serde_json::Value;
 
 /// One setting changed: where (its keys from the top), and what it was and
@@ -15,8 +17,15 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diff {
     pub path: Vec<String>,
-    pub before: Option<Value>,
-    pub after: Option<Value>,
+    before: Setting,
+    after: Setting,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Setting {
+    Json(Option<Value>),
+    // Keep the positions so Undo can put a removed row back where it was.
+    Opacity(Vec<(usize, AppOpacity)>),
 }
 
 /// What changed from `a` to `b`, setting by setting.
@@ -34,11 +43,34 @@ pub fn diff(a: &Settings, b: &Settings) -> Vec<Diff> {
     }
     let mut out = Vec::new();
     walk(&mut Vec::new(), Some(&va), Some(&vb), &mut out);
+    if let (Some(old), Some(new)) = (&a.tiling.app_opacity, &b.tiling.app_opacity)
+        && old != new
+    {
+        opacity_changes(old, new, &mut out);
+    }
     out
 }
 
+// One app's slider run can span a settings update from another client.
+// Only the IDs whose rules changed belong to this step. Moving down a
+// row when another app disappears doesn't count as a change.
+fn opacity_changes(old: &[AppOpacity], new: &[AppOpacity], out: &mut Vec<Diff>) {
+    let mut by_app = BTreeMap::<&str, [Vec<(usize, &AppOpacity)>; 2]>::new();
+    for (side, rules) in [old, new].into_iter().enumerate() {
+        for (i, rule) in rules.iter().enumerate() {
+            by_app.entry(&rule.app_id).or_default()[side].push((i, rule));
+        }
+    }
+    let snapshot = |rows: Vec<(usize, &AppOpacity)>| Setting::Opacity(rows.into_iter().map(|(i, r)| (i, r.clone())).collect());
+    for (id, [before, after]) in by_app {
+        if before.iter().map(|(_, rule)| rule).ne(after.iter().map(|(_, rule)| rule)) {
+            out.push(Diff { path: vec!["tiling".into(), "app_opacity".into(), id.into()], before: snapshot(before), after: snapshot(after) });
+        }
+    }
+}
+
 fn walk(path: &mut Vec<String>, a: Option<&Value>, b: Option<&Value>, out: &mut Vec<Diff>) {
-    if a == b {
+    if a == b || path.as_slice() == ["tiling", "app_opacity"] {
         return;
     }
     match (a, b) {
@@ -52,7 +84,7 @@ fn walk(path: &mut Vec<String>, a: Option<&Value>, b: Option<&Value>, out: &mut 
                 path.pop();
             }
         }
-        _ => out.push(Diff { path: path.clone(), before: a.cloned(), after: b.cloned() }),
+        _ => out.push(Diff { path: path.clone(), before: Setting::Json(a.cloned()), after: Setting::Json(b.cloned()) }),
     }
 }
 
@@ -70,10 +102,34 @@ pub fn merge(step: &mut Vec<Diff>, next: Vec<Diff>) {
 /// `s` with the step's settings as they were (`redo` false) or became.
 pub fn apply(s: &Settings, step: &[Diff], redo: bool) -> Option<Settings> {
     let mut v = serde_json::to_value(s).ok()?;
+    let mut changes = BTreeMap::new();
     for d in step {
-        set_at(&mut v, &d.path, if redo { d.after.clone() } else { d.before.clone() });
+        match if redo { &d.after } else { &d.before } {
+            Setting::Json(value) => set_at(&mut v, &d.path, value.clone()),
+            Setting::Opacity(rows) => {
+                changes.insert(d.path.last()?.as_str(), rows.iter());
+            }
+        }
     }
-    serde_json::from_value(v).ok()
+    let mut settings: Settings = serde_json::from_value(v).ok()?;
+    if let Some(rules) = &mut settings.tiling.app_opacity
+        && !changes.is_empty()
+    {
+        // Update existing rows in their current positions. An empty
+        // snapshot removes that app, including any duplicate entries.
+        rules.retain_mut(|rule| {
+            let Some(rows) = changes.get_mut(rule.app_id.as_str()) else { return true };
+            let Some((_, saved)) = rows.next() else { return false };
+            rule.clone_from(saved);
+            true
+        });
+        let mut missing: Vec<_> = changes.into_values().flatten().collect();
+        missing.sort_unstable_by_key(|(i, _)| *i);
+        for (i, rule) in missing {
+            rules.insert((*i).min(rules.len()), rule.clone());
+        }
+    }
+    Some(settings)
 }
 
 fn set_at(v: &mut Value, path: &[String], to: Option<Value>) {
@@ -150,6 +206,64 @@ mod tests {
         let redone = apply(&later, &step, true).unwrap();
         assert_eq!(chosen(&redone, "olo-styled-edit").as_deref(), Some(Path::new("/home/ada/Scratch")));
         assert_eq!(chosen(&redone, "olo-viewer").as_deref(), Some(Path::new("/home/ada/Pictures")));
+    }
+
+    #[test]
+    fn window_opacity_undo_and_redo_keep_later_rules() {
+        let start = Settings::default();
+        let mut mail = start.clone();
+        mail.tiling.set_app_opacity("olo.mail", Some((90, 60)));
+        let step = diff(&start, &mail);
+        let mut now = mail.clone();
+        now.tiling.set_app_opacity("olo.browser", Some((80, 50)));
+        let mut undone = apply(&now, &step, false).unwrap();
+        assert_eq!(undone.tiling.app_opacities(), &now.tiling.app_opacities()[1..]);
+
+        // An agent adds another rule between Undo and Redo.
+        undone.tiling.set_app_opacity("olo.calendar", Some((100, 100)));
+        let redone = apply(&undone, &step, true).unwrap();
+        now.tiling.set_app_opacity("olo.calendar", Some((100, 100)));
+        assert_eq!(redone.tiling.app_opacities(), now.tiling.app_opacities());
+    }
+
+    #[test]
+    fn window_opacity_undo_restores_the_row_in_place_and_respects_older_servers() {
+        let mut start = Settings::default();
+        for id in ["olo.browser", "olo.mail", "olo.calendar"] {
+            start.tiling.set_app_opacity(id, Some((100, 100)));
+        }
+        let mut removed = start.clone();
+        removed.tiling.set_app_opacity("olo.mail", None);
+        let step = diff(&start, &removed);
+        removed.tiling.set_app_opacity("olo.calendar", Some((80, 50)));
+        start.tiling.set_app_opacity("olo.calendar", Some((80, 50)));
+        let undone = apply(&removed, &step, false).unwrap();
+        assert_eq!(undone.tiling.app_opacities(), start.tiling.app_opacities());
+        assert_eq!(apply(&undone, &step, true).unwrap().tiling.app_opacities(), removed.tiling.app_opacities());
+        removed.tiling.app_opacity = None;
+        for redo in [false, true] {
+            assert_eq!(apply(&removed, &step, redo).unwrap().tiling.app_opacity, None);
+        }
+    }
+
+    #[test]
+    fn window_opacity_slider_run_keeps_another_apps_change() {
+        let mut start = Settings::default();
+        start.tiling.set_app_opacity("olo.mail", Some((100, 100)));
+        let mut a = start.clone();
+        a.tiling.set_app_opacity("olo.mail", Some((95, 100)));
+        let mut step = diff(&start, &a);
+        a.tiling.set_app_opacity("olo.browser", Some((80, 50)));
+        let mut b = a.clone();
+        b.tiling.set_app_opacity("olo.mail", Some((90, 100)));
+        merge(&mut step, diff(&a, &b));
+        let undone = apply(&b, &step, false).unwrap();
+        start.tiling.set_app_opacity("olo.browser", Some((80, 50)));
+        assert_eq!(undone.tiling.app_opacities(), start.tiling.app_opacities());
+        let mut later = undone;
+        later.tiling.set_app_opacity("olo.browser", Some((70, 40)));
+        b.tiling.set_app_opacity("olo.browser", Some((70, 40)));
+        assert_eq!(apply(&later, &step, true).unwrap().tiling.app_opacities(), b.tiling.app_opacities());
     }
 
     /// A run (a slider dragged) is one step: from where it started to where

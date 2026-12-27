@@ -34079,7 +34079,7 @@ When not active
 非活动窗口
 
 For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
-适用于{}。全屏窗口以及单个窗口的截图和录屏不使用此设置。
+适用于 {}。全屏窗口以及单个窗口的截图和录屏不使用此设置。
 
 Add or select an app to choose how opaque its windows are.
 添加或选择应用以设置其窗口的不透明度。

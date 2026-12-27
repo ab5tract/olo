@@ -425,6 +425,7 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for Client {
 }
 
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(Client: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
 delegate_noop!(Client: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
@@ -674,7 +675,7 @@ impl Window {
 
     /// An opaque black page over the window's black background, like Browser's
     /// page surface. Odd edges exercise rounding at fractional scales.
-    pub(super) fn add_page(&mut self, rig: &mut Rig) {
+    pub(super) fn add_page(&mut self, rig: &mut Rig) -> wl_surface::WlSurface {
         let qh = self.queue.handle();
         let surface = self.client.compositor.as_ref().unwrap().create_surface(&qh, ());
         let sub = self.client.subcompositor.as_ref().unwrap().get_subsurface(&surface, &self._surface, &qh, ());
@@ -686,6 +687,37 @@ impl Window {
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &qh, ());
         surface.attach(Some(&buffer), 0, 0);
         surface.commit();
+        self._surface.commit();
+        self.sync(rig);
+        surface
+    }
+
+    /// An ARGB page can change one corner pixel and its opaque region
+    /// together, or update the region alone while keeping the same buffer.
+    pub(super) fn update_page(&mut self, rig: &mut Rig, page: &wl_surface::WlSurface, opaque: bool, attach: bool) {
+        let qh = self.queue.handle();
+        let (w, h) = (121, 107);
+        if attach {
+            let mut file = tempfile::tempfile().unwrap();
+            let mut pixels = 0xff000000u32.to_ne_bytes().repeat((w * h) as usize);
+            if !opaque {
+                pixels[..4].fill(0);
+            }
+            file.write_all(&pixels).unwrap();
+            let pool = self.client.shm.as_ref().unwrap().create_pool(file.as_fd(), w * h * 4, &qh, ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+            page.attach(Some(&buffer), 0, 0);
+            page.damage(0, 0, 1, 1);
+        }
+        if opaque {
+            let region = self.client.compositor.as_ref().unwrap().create_region(&qh, ());
+            region.add(0, 0, w, h);
+            page.set_opaque_region(Some(&region));
+            region.destroy();
+        } else {
+            page.set_opaque_region(None);
+        }
+        page.commit();
         self._surface.commit();
         self.sync(rig);
     }

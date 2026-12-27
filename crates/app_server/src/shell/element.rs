@@ -523,7 +523,7 @@ impl WindowElement {
         }
         let Some(surface) = self.0.wl_surface() else { return Vec::new() };
         let mut surfaces = smithay::backend::renderer::element::surface::render_elements_from_surface_tree(renderer, &surface, location, scale, alpha, Kind::ScanoutCandidate);
-        WaylandSurfaceRenderElement::<R>::clip_opaque_subsurfaces(&mut surfaces, scale, alpha);
+        WaylandSurfaceRenderElement::<R>::clip_opaque_subsurfaces(&mut surfaces, alpha);
         surfaces.into_iter().map(WindowRenderElement::Window).collect()
     }
 

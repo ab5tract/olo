@@ -34079,7 +34079,7 @@ When not active
 非作用中視窗
 
 For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
-適用於{}。全螢幕視窗以及單一視窗的截圖和錄影不使用這項設定。
+適用於 {}。全螢幕視窗以及單一視窗的截圖和錄影不使用這項設定。
 
 Add or select an app to choose how opaque its windows are.
 加入或選取 App 來設定視窗的不透明度。

@@ -132,25 +132,23 @@ struct ElementInstanceState {
     last_alpha: f32,
     last_z_index: usize,
     last_is_framebuffer_effect: bool,
+    // Changing an opaque hint can expose or hide the whole background
+    // under this layer even if the client damaged only one pixel.
+    last_covers_group: bool,
 }
 
 impl ElementInstanceState {
     #[inline]
-    fn matches(
-        &self,
-        src: Rectangle<f64, BufferCoords>,
-        geometry: Rectangle<i32, Physical>,
-        transform: Transform,
-        alpha: f32,
-        z_index: usize,
-        is_framebuffer_effect: bool,
-    ) -> bool {
-        self.last_src == src
-            && self.last_geometry == geometry
-            && self.last_transform == transform
-            && self.last_alpha == alpha
-            && self.last_z_index == z_index
-            && self.last_is_framebuffer_effect == is_framebuffer_effect
+    fn new(element: &impl Element, scale: Scale<f64>, z_index: usize) -> Self {
+        Self {
+            last_src: element.src(),
+            last_geometry: element.geometry(scale),
+            last_transform: element.transform(),
+            last_alpha: element.alpha(),
+            last_z_index: z_index,
+            last_is_framebuffer_effect: element.is_framebuffer_effect(),
+            last_covers_group: element.opacity_group().is_some_and(|g| g.opaque),
+        }
     }
 }
 
@@ -158,23 +156,6 @@ impl ElementInstanceState {
 struct ElementState {
     last_commit: CommitCounter,
     last_instances: SmallVec<[ElementInstanceState; 1]>,
-}
-
-impl ElementState {
-    #[inline]
-    fn instance_matches(
-        &self,
-        src: Rectangle<f64, BufferCoords>,
-        geometry: Rectangle<i32, Physical>,
-        transform: Transform,
-        alpha: f32,
-        z_index: usize,
-        is_framebuffer_effect: bool,
-    ) -> bool {
-        self.last_instances
-            .iter()
-            .any(|instance| instance.matches(src, geometry, transform, alpha, z_index, is_framebuffer_effect))
-    }
 }
 
 #[derive(Debug, Default)]
@@ -562,28 +543,14 @@ impl OutputDamageTracker {
                 continue;
             }
 
-            let element_src = element.src();
-            let element_geometry = element.geometry(output_scale);
-            let element_transform = element.transform();
-            let element_alpha = element.alpha();
+            let instance = ElementInstanceState::new(element, output_scale, render_element_z_index);
+            let element_geometry = instance.last_geometry;
             let element_last_state = self.last_state.elements.get(element.id());
-            let element_is_framebuffer_effect = element.is_framebuffer_effect();
+            let element_is_framebuffer_effect = instance.last_is_framebuffer_effect;
 
             has_effect |= element_is_framebuffer_effect;
             self.element_damage_index.push(self.damage.len());
-            if element_last_state
-                .map(|s| {
-                    !s.instance_matches(
-                        element_src,
-                        element_geometry,
-                        element_transform,
-                        element_alpha,
-                        render_element_z_index,
-                        element_is_framebuffer_effect,
-                    )
-                })
-                .unwrap_or(true)
-            {
+            if element_last_state.is_none_or(|s| !s.last_instances.contains(&instance)) {
                 if let Some(intersection) = element_geometry.intersection(output_geo) {
                     self.damage.push(intersection);
                 }
@@ -840,35 +807,15 @@ impl OutputDamageTracker {
                 .enumerate()
                 .fold(new_elements_state, |mut map, (z_index, elem)| {
                     let id = elem.id();
-                    let elem_src = elem.src();
-                    let elem_alpha = elem.alpha();
-                    let elem_geometry = elem.geometry(output_scale);
-                    let elem_transform = elem.transform();
-                    let element_is_framebuffer_effect = elem.is_framebuffer_effect();
-
+                    let instance = ElementInstanceState::new(*elem, output_scale, z_index);
                     if let Some(state) = map.get_mut(id) {
-                        state.last_instances.push(ElementInstanceState {
-                            last_src: elem_src,
-                            last_geometry: elem_geometry,
-                            last_transform: elem_transform,
-                            last_alpha: elem_alpha,
-                            last_z_index: z_index,
-                            last_is_framebuffer_effect: element_is_framebuffer_effect,
-                        });
+                        state.last_instances.push(instance);
                     } else {
-                        let current_commit = elem.current_commit();
                         map.insert(
                             id.clone(),
                             ElementState {
-                                last_commit: current_commit,
-                                last_instances: smallvec![ElementInstanceState {
-                                    last_src: elem_src,
-                                    last_geometry: elem_geometry,
-                                    last_transform: elem_transform,
-                                    last_alpha: elem_alpha,
-                                    last_z_index: z_index,
-                                    last_is_framebuffer_effect: element_is_framebuffer_effect,
-                                }],
+                                last_commit: elem.current_commit(),
+                                last_instances: smallvec![instance],
                             },
                         );
                     }
@@ -963,6 +910,14 @@ impl OutputDamageTracker {
                         .iter()
                         .copied(),
                 );
+                if !element_damage.is_empty()
+                    && let Some(group) = element.opacity_group()
+                {
+                    let above = render_elements[..render_elements.len() - 1 - z_index]
+                        .iter()
+                        .rev();
+                    element_damage = group.clip(element_damage, above, output_scale);
+                }
                 element_damage.iter_mut().for_each(|d| {
                     d.loc -= element_geometry.loc;
                 });
