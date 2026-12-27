@@ -99,10 +99,20 @@ When the current screen has no visible `Playfield`, choose
   `// @extend levels`, `// @extend leap` and `// @after scenery`.
   Check existing layers before appending a course. An earlier check
   may assume that a specific level is the last one.
+* In Sam 2, `binding` maps keys, `prowl` and `scamper` move enemies
+  and `labColors` sets Sam’s coat and collar. The game guide includes
+  a checked layer that adds an echo and changes the collar and keys.
+  If an edit needs a window’s private state, edit its owning module
+  in the proposed draft. Keep the player’s other changes and grants.
+* Use `tone` for short sounds. Offer mute, honor it on every cue and
+  use `quiet()` to stop delayed notes. Check `sounds.count()` in a
+  silent replay. For a custom File > About, use `on about` and test it
+  with `about_app()`. A `Preview` can display a declared PNG asset.
 * Track held keys with `on key` and `on key_up`. Let one task advance
   the game while it runs. Pause on blur and on a live update. Clear
   stale input and stop any old task before starting a new run.
-  Use the same positions for collision checks and drawing.
+  Use the same positions for collision checks and drawing. After a
+  window switch, test the first press and release without a click.
 * Check a playable route with `press`, `hold` and `wait`. Include
   a missed landing, a second pass over a pickup, pause, restart
   and the last level where relevant. Check the score, available

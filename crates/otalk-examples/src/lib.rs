@@ -34,13 +34,13 @@ pub fn embedded() -> Result<Vec<Package>> {
 }
 
 macro_rules! standalone {
-    ($($id:literal),+ $(,)?) => {
+    ($($id:literal $(=> [$($extra:literal),+ $(,)?])?),+ $(,)?) => {
         pub const DEMOS: &[&str] = &[$($id),+];
 
         /// Each demo runs in its own empty profile without grants.
         pub fn demo(id: &str) -> Result<Package> {
             let package = match id {
-                $($id => package!($id, "app.otalk", "checks.otalk", "spec.md"),)+
+                $($id => package!($id, "app.otalk", "checks.otalk", "spec.md" $(, $($extra),+)?),)+
                 _ => anyhow::bail!("Choose a demo from {}.", DEMOS.join(", ")),
             };
             let m = &package.manifest;
@@ -50,7 +50,14 @@ macro_rules! standalone {
     };
 }
 
-standalone!("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam");
+standalone!(
+    "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
+    "sam" => [
+        "about.otalk", "animals.otalk", "beach.otalk", "encounters.otalk", "finish.otalk",
+        "lab.otalk", "lab-poses.otalk", "treats.otalk", "levels.otalk", "motion.otalk", "sound.otalk", "trail.otalk",
+        "treasures.otalk", "assets/sir-samwise.png",
+    ],
+);
 
 /// The samples command exports both the shared profile and the standalone demos.
 pub fn samples() -> Result<Vec<Package>> {

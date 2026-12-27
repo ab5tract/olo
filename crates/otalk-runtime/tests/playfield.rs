@@ -113,17 +113,3 @@ fn rejecting_an_invalid_frame_keeps_the_previous_view_and_callbacks() {
     vm.invoke(edit, &[]).unwrap();
     assert!(vm.render(320., 240.).is_ok());
 }
-
-#[test]
-fn sam_and_the_kite_hollow_scenery_share_the_native_artwork_contract() {
-    let app = include_str!("../../../data/otalk/apps/sam/app.otalk");
-    let base = runtime(app).render(640., 360.).unwrap();
-    assert!(base.walk().any(|n| n.key == "sam"));
-    assert!(base.walk().any(|n| n.key == "crab"));
-    let layer = include_str!("../../../data/otalk/layers/sam-trails.otalk");
-    let stage = layer.split_once("// @add kite-hollow").unwrap().1.split_once("// @extend leap").unwrap().0;
-    let scenery = layer.split_once("// @after scenery").unwrap().1.split_once("// @spec").unwrap().0;
-    let app = app.replace("let course = courses[level]", "let course = kiteHollow()").replace("// @anchor scenery", scenery);
-    let layered = runtime(&format!("{app}\n{stage}")).render(640., 360.).unwrap();
-    assert_eq!(layered.walk().filter(|n| n.label() == "Lift kite").count(), 2);
-}

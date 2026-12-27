@@ -35,7 +35,12 @@ fn packed_apps_match_the_editable_sources() -> Result<()> {
     for package in samples()? {
         let id = &package.manifest.id;
         let disk = Package::open(root.join(id))?;
-        assert_eq!(disk, package);
+        // A failed assertion must not print the contents of a photograph.
+        assert_eq!(disk.manifest, package.manifest);
+        assert!(disk.files.keys().eq(package.files.keys()), "Check the file list for {id}.");
+        for (path, bytes) in &disk.files {
+            assert!(bytes == &package.files[path], "The embedded {id}/{path} differs from the source.");
+        }
         let catalog = |locale: &str| serde_json::from_slice::<std::collections::BTreeMap<String, String>>(&disk.files[&format!("catalogs/{locale}.json")]);
         let en = catalog("en")?;
         let de = catalog("de")?;
@@ -43,7 +48,7 @@ fn packed_apps_match_the_editable_sources() -> Result<()> {
         assert!(de.values().all(|s| !s.trim().is_empty() && !s.contains(char::is_control)));
         let path = temp.path().join(id);
         package.pack(&path)?;
-        assert_eq!(Package::open(&path)?, disk);
+        assert!(Package::open(&path)? == disk, "Packing changed the {id} package.");
     }
     Ok(())
 }
@@ -67,15 +72,185 @@ fn standalone_demos_run_without_dependencies_or_requests() -> Result<()> {
 }
 
 #[test]
+fn sam_and_kite_hollow_paint_their_packaged_art_in_the_same_window() -> Result<()> {
+    let sam = demo("sam")?;
+    let base = sam.effective(&[])?;
+    let mut game = otalk_runtime::Runtime::new(Arc::new(base.compile(&[])?))?;
+    game.open()?;
+    let first = game.render(640., 360.)?;
+    for key in ["sam", "crab", "ring-0", "land-0", "toaster-0"] {
+        assert!(first.walk().any(|node| node.key == key && node.props["pixels"].is_array()), "{key}");
+    }
+    game.key("Right", true)?;
+    game.advance(80)?;
+    let layer = Layer::parse(otalk_examples::demo_layers()[0].1)?;
+    let next = sam.effective(&[layer])?;
+    let mut updated = otalk_runtime::Runtime::new(Arc::new(next.compile(&[])?))?;
+    updated.restore_window(&game.window_state())?;
+    assert!(updated.render(640., 360.)?.walk().any(|node| node.key == "resume"));
+    updated.key("4", true)?;
+    let layered = updated.render(640., 360.)?;
+    assert_eq!(layered.walk().filter(|n| n.label() == "Lift kite").count(), 2);
+    assert!(layered.walk().all(|n| n.kind != "Sprite" || n.props["pixels"].is_array()));
+    Ok(())
+}
+
+#[test]
 fn a_game_layer_adds_art_levels_and_movement_without_host_changes() -> Result<()> {
     let sam = demo("sam")?;
     let guide = include_str!("../../otalk-lang/src/guide/games.md");
-    let sandbar = guide.split_once("```otalk-layer\n").unwrap().1.split_once("```").unwrap().0;
-    for (name, source) in otalk_examples::demo_layers().into_iter().chain([("sandbar", sandbar)]) {
+    let examples = guide.split("```otalk-layer\n").skip(1).map(|part| part.split_once("```").unwrap().0);
+    let mut checked = Vec::new();
+    for source in otalk_examples::demo_layers().into_iter().map(|(_, text)| text).chain(examples) {
         let layer = Layer::parse(source)?;
         let base = verify(&sam, &[], &Options::default())?;
         let layered = verify(&sam, &[layer], &Options::default())?;
-        assert_eq!(layered.checks.len(), base.checks.len() + 1, "{name}");
+        assert_eq!(layered.checks.len(), base.checks.len() + 1);
+        checked.push(Layer::parse(source)?);
+    }
+    assert_eq!(checked.len(), 3);
+    let both = verify(&sam, &[checked.remove(0), checked.pop().unwrap()], &Options::default())?;
+    let mut game = otalk_runtime::Runtime::new(both)?;
+    game.open()?;
+    game.key("x", true)?;
+    game.advance(16)?;
+    let view = game.render(840., 560.)?;
+    assert!(view.walk().any(|n| n.key == "bark"));
+    let collar = &view.walk().find(|n| n.key == "sam").unwrap().props["palette"][9];
+    assert!(collar.as_str().unwrap().starts_with("#146b70"));
+    Ok(())
+}
+
+#[test]
+fn each_sam_layer_target_contains_one_whole_declaration() -> Result<()> {
+    let package = demo("sam")?;
+    for (name, bytes) in &package.files {
+        if !name.ends_with(".otalk") {
+            continue;
+        }
+        for definition in str::from_utf8(bytes)?.split("// @id ").skip(1) {
+            let (id, code) = definition.split_once('\n').context("Missing definition")?;
+            let (body, _) = code.split_once("// @end").context("Missing end marker")?;
+            let (file, errors) = otalk_lang::parse::parse(body);
+            assert!(errors.is_empty(), "{name} {id}: {errors:?}");
+            assert_eq!(file.fns.len(), 1, "{name} {id}");
+        }
+    }
+    let extension = Layer::parse(
+        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @extend opponent
+fn opponent(c: Critter, clock: Int) -> Animal { base(c, clock) }
+"#,
+    )?;
+    package.effective(&[extension])?.compile(&[])?;
+    Ok(())
+}
+
+#[test]
+fn a_window_saved_with_whole_hearts_reopens_and_can_gain_a_half() -> Result<()> {
+    let source = r#"app Sam {
+        state hearts = 2
+        state rings: List<Int> = [0]
+        state lost = false
+        action hurt() {
+            hearts -= 1
+            if hearts == 0 { lost = true }
+        }
+        view { Text("{hearts}") }
+    }"#;
+    let old = otalk_lang::compile(Inputs { app: source, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+    let mut before = otalk_runtime::Runtime::new(Arc::new(old))?;
+    before.open()?;
+    let program = Arc::new(demo("sam")?.effective(&[])?.compile(&[])?);
+    let mut game = otalk_runtime::Runtime::new(program.clone())?;
+    game.restore_window(&before.window_state())?;
+    game.render(640., 360.)?;
+    assert_eq!(game.state()["rings"], serde_json::json!([0]));
+    assert_eq!(game.state()["hearts"], 2);
+    assert_eq!(game.state()["halfHeart"], false);
+    game.call("setHealth", &[2.5.into()])?;
+    let mut restored = otalk_runtime::Runtime::new(program)?;
+    restored.restore_window(&game.window_state())?;
+    assert_eq!(restored.call("health", &[])?, 2.5);
+
+    // Version 1 subtracts a whole heart and ends the game at exactly zero.
+    restored.call("setHealth", &[0.5.into()])?;
+    before.restore_window(&restored.window_state())?;
+    assert_eq!(before.state()["hearts"], 1);
+    before.call("hurt", &[])?;
+    assert_eq!(before.state()["lost"], true);
+    restored.restore_window(&before.window_state())?;
+    assert_eq!(restored.call("health", &[])?, 0.0);
+    Ok(())
+}
+
+#[test]
+fn splash_drops_land_while_sam_slides_down_the_pole() -> Result<()> {
+    let mut game = otalk_runtime::Runtime::new(Arc::new(demo("sam")?.effective(&[])?.compile(&[])?))?;
+    game.open()?;
+    game.key("2", true)?;
+    let mut state = game.window_state();
+    state["bowls"] = serde_json::json!([{"x":238,"y":298}, {"x":2314,"y":200}]);
+    state["dog"]["x"] = 2284.into();
+    state["dog"]["y"] = 200.into();
+    state["dog"]["vx"] = 4.into();
+    game.restore_window(&state)?;
+    game.render(840., 560.)?;
+    game.key("Right", true)?;
+    game.advance(192)?;
+    assert!(game.render(840., 560.)?.walk().any(|n| n.key == "drop-3"));
+    game.advance(368)?;
+    assert!(game.state()["goal"]["time"].as_i64().unwrap() > 0);
+    assert!(!game.render(840., 560.)?.walk().any(|n| n.key.starts_with("drop-")));
+    Ok(())
+}
+
+#[test]
+fn escape_after_switching_back_cancels_arrow_repeat() -> Result<()> {
+    let mut game = otalk_runtime::Runtime::new(Arc::new(demo("sam")?.effective(&[])?.compile(&[])?))?;
+    game.open()?;
+    game.key("Right", true)?;
+    game.advance(160)?;
+    game.event("blur", &[])?;
+    game.event("focus", &[])?;
+    game.key("Escape", true)?;
+    let dog = game.state()["dog"].clone();
+    game.event("key", &[serde_json::json!({"name":"Right","again":true,"text":"","shift":false,"ctrl":false,"alt":false,"super":false})])?;
+    game.advance(160)?;
+    assert_eq!(game.state()["dog"], dog);
+    game.key("Right", true)?;
+    game.advance(160)?;
+    assert_ne!(game.state()["dog"], dog);
+    Ok(())
+}
+
+#[test]
+fn a_run_keeps_two_different_water_bowls_until_restart() -> Result<()> {
+    let sam = demo("sam")?;
+    let sandbar = include_str!("../../otalk-lang/src/guide/games.md").split_once("```otalk-layer\n").unwrap().1.split_once("```").unwrap().0;
+    let kite = Layer::parse(otalk_examples::demo_layers()[0].1)?;
+    let p = Arc::new(sam.effective(&[kite, Layer::parse(sandbar)?])?.compile(&[])?);
+    let mut game = otalk_runtime::Runtime::new(p)?;
+    game.set_seed(517);
+    game.open()?;
+    for course in ["1", "2", "3", "4", "5"] {
+        let mut positions = std::collections::BTreeSet::new();
+        for _ in 0..10 {
+            game.key(course, true)?;
+            let bowls = game.state()["bowls"].clone();
+            let pair = bowls.as_array().unwrap();
+            assert_eq!(pair.len(), 2);
+            assert_ne!(pair[0], pair[1]);
+            positions.insert(bowls.to_string());
+            game.render(640., 360.)?;
+            game.key("Right", true)?;
+            game.advance(128)?;
+            game.event("blur", &[])?;
+            game.event("focus", &[])?;
+            assert_eq!(bowls, game.state()["bowls"]);
+            game.key("r", true)?;
+        }
+        assert!(positions.len() > 1, "course {course}");
     }
     Ok(())
 }

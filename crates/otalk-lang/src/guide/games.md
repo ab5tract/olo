@@ -175,6 +175,37 @@ Playfield(world_width: 320, world_height: 180, camera: start, name: "Harbor") {
   selects poses in built-in art. For instance, a turning ring can use
   `frame: floor(tick / 9) % 4`.
 
+Set `landscape: false` when the game supplies its own sky. Use
+`framed: false` with it to draw a small, unframed image on a panel.
+In Sam, the three hearts in `lives` share a tiny playfield. The half
+heart fills one side of a heart sprite. Its group still reports the
+number of hearts to checks and agents.
+
+## Sound and About
+
+Use `tone("triangle", 330, 520, 90ms, 0.26)` in an action or task.
+It slides from 330 to 520 Hz. Choose `sine`, `triangle`, `square`,
+`noise` or `reed`. Frequencies range from 35 to 8,000 Hz. Volume
+ranges from 0 to 1. A tone lasts 1 to 1,200 ms. Use `delay: 90ms`
+to start a second note after the first one. Delay can range from
+0 to 1,200 ms. Up to 16 voices can start in one turn.
+
+Use `quiet()` to stop the window’s sounds and cancel delayed notes.
+Keep the player’s mute choice outside the sound definitions so a
+replacement tune respects it. The active window plays only after
+a successful action and render. Losing focus stops playback.
+Use `sounds.count()` in a silent check to test the requested voices.
+Previews, failed changes and saved checks never open a sound device.
+
+File > About runs `on about` when the app defines it. Sam pauses, shows
+`dedication()` and returns to the same run on Back or Escape. Test
+the command with `about_app()`. The portrait uses
+`Preview(token: "assets/sir-samwise.png", name: "Portrait of Sir Samwise")`.
+List the PNG in the manifest’s `assets` array. The path names a file in
+the current package or its active layers. A preview cannot use this
+path to read the computer’s files. Keep each dimension within 4,096
+pixels and decoded pixels within 16 MiB per image and 32 MiB per window.
+
 ## Move while a key is held
 
 Use `on key(k)` and `on key_up(k)` to set and clear direction flags.
@@ -184,8 +215,8 @@ and landings in the movement action, then draw the resulting state.
 
 Sam uses a task that takes one step after `wait(16ms)`. Start one task
 when play begins. A generation counter distinguishes the current run
-from a task still waiting when the player paused or restarted. These
-are Sam’s task and the action that invalidates it.
+from a task still waiting when the player paused or restarted. This example
+shows the timer and the key state it clears.
 
 ```otalk-fragment
 task run(turn: Int) for line sam.pause {
@@ -205,7 +236,9 @@ action stopMoving() {
 ```
 
 `play()` increments `generation`, sets `mode = .running` and calls
-`start run(generation)`. On blur, pause and clear held keys. On
+`start run(generation)`. On blur, pause and clear held keys. Handle a fresh arrow when the
+player returns. Super+Tab back to the game and test both the press and
+the release before clicking. On
 `updated`, pause and check that the current level still exists before
 looking it up. If you reorder collectibles, migrate or reset the list
 of collected indexes. A restart should clear temporary effects too.
@@ -236,8 +269,8 @@ fresh absolute profile path for `$demo`.
 "$otalk" --profile "$demo" preview sam "$work/examples/layers/sam-trails.otalk"
 ```
 
-Read `apps/sam/app.otalk`, `apps/sam/checks.otalk` and
-`layers/sam-trails.otalk` under the exported directory. The layer
+Read `apps/sam/levels.otalk`, `apps/sam/motion.otalk`,
+`apps/sam/checks.otalk` and `layers/sam-trails.otalk` in the export. The layer
 adds Kite Hollow. Its kites are painted at the `scenery` anchor. Its
 `leap` extension gives a jump extra lift only near those kites.
 A picture of a kite alone would leave the jump unchanged.
@@ -247,18 +280,24 @@ Use `dune(x, top, width)` for ground, `shelf(x, top, width)` for
 platforms, `at(x, y)` for rings or toast and `flyer(x, y, reach)` for
 a toaster patrol. Start the first dune under x 62. End on a solid
 dune under the flag. Sam’s position is the center of his paws.
+Use `prowler` and `scout` for the cat and squirrel positions, ground
+height and reach. List safe bowl sites in `water`. Sam picks one of
+the first two and another later site on each run. A course with no
+sites gets a search for room on the dunes. Put `pizza` on an optional
+route. The finish needs room for Sam to slide and trot past the pole.
+Wait for the landing and his tail wag before checking the result.
 
-Here is a separate layer for an unmodified Sam version 1. Save it as
+Here is a separate layer for an unmodified Sam version 2. Save it as
 `$work/sandbar.otalk`. It appends a short course and changes the jump
 only there. Smaller vertical velocities lift Sam higher because the
 y axis points down.
 
 ```otalk-layer
-// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,2]}
 // @extend levels
 fn levels() -> List<Stage> for lines sam.levels, sam.sandbar {
-    base().with(Stage(title: "Sandbar", finish: 500,
-        land: [dune(-20, 298, 680)], rings: [at(380, 273)]))
+    base().with(Stage(title: "Sandbar", finish: 820,
+        land: [dune(-20, 298, 960)], rings: [at(380, 273)]))
 }
 // @extend leap
 fn leap(course: Stage, pup: Dog) -> Num for lines sam.jump, sam.sandbar {
@@ -275,7 +314,8 @@ check sam.sandbar "Cross Sandbar" {
     press("Space")
     hold("Right", 256ms)
     expect screen.text("Sam") == "118, 142"
-    hold("Right", 2s)
+    hold("Right", 3200ms)
+    wait(1500ms)
     expect screen.text("Rings") == "1"
     expect screen.has("You won!")
 }
@@ -307,6 +347,52 @@ Choose **Sandbar** from the level menu or press **4**, then
 choose **Start**. Jump with **Space** and hold **Right**. The level
 menu starts a fresh run with three hearts and no collected rings.
 Use **Next Level** after a finish to carry your score forward.
+
+## Change the controls, art and sound together
+
+On Sam version 2 this layer gives X the same action as B, adds an
+echo to the bark and changes the collar. The player’s mute setting
+still applies. Save the following as `$work/trail-call.otalk`.
+
+```otalk-layer
+// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @extend binding
+fn binding(key: Text) -> Text for lines sam.keys, sam.call {
+    if key == "x" { "b" } else { base(key) }
+}
+// @extend bark-sound
+action woof() for lines sam.sound, sam.bark, sam.call {
+    base()
+    tone("reed", 280, 140, 90ms, 0.28, delay: 245ms)
+}
+// @extend lab-colors
+fn labColors() -> List<Color> for lines sam.move, sam.call {
+    base().map(c => if c == #354358 { #146b70 } else { c })
+}
+// @spec
+- Sam wears a teal collar. X also barks and adds a low echo. {sam.call}
+// @checks
+check sam.call "Call across the dunes" {
+    press("x")
+    wait(16ms)
+    expect screen.has("Bark")
+    expect sounds.count() == 5
+}
+```
+
+Run `"$otalk" --profile "$demo" preview sam "$work/trail-call.otalk"`.
+Check the rendered collar as well as the key and sound assertions.
+The named functions in `lab.otalk` and `lab-poses.otalk` draw Sam.
+See `beach.otalk` for the sky, windmill and dunes, `encounters.otalk`
+for motion and collisions, `animals.otalk` for their art and
+`finish.otalk` for the pole. In `treats.otalk` the bowl, spray,
+hearts and pizza use the same state as the collision rules.
+
+A layer can use explicit arguments and its own state. If the change
+needs the game’s private state, send a checked `replace` edit for
+the owning module in the draft. For a new mechanic, add a helper that
+receives the particular values it needs. Keep the other layers active
+during the checks and leave approval to the player.
 
 ## Reply to a player
 
@@ -343,7 +429,7 @@ continuous motion.
 ```
 
 Compare `result.before.view` and `result.after.view`. Find the
-`level` and `sam` nodes by key. On Sam version 1, the original game
+`level` and `sam` nodes by key. On Sam version 2, the original game
 stays on Biscuit Bay and reports `62, 211` for Sam’s position after
 160 ms. The draft starts Sandbar and reports `62, 186`. His paws
 are 25 world units higher. Compare the proposed effects too.

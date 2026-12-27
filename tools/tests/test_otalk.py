@@ -24,12 +24,12 @@ class PilotTest(unittest.TestCase):
         shutdown = script("otalk-game")["check_shutdown"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            sam, quiz = root / "otalk.log", root / "otalk-quiz.log"
+            sam, calculator = root / "otalk.log", root / "otalk-calculator.log"
             sam.touch()
             with self.assertRaises(FileNotFoundError):
                 shutdown(root)
-            quiz.touch()
-            for path in (sam, quiz):
+            calculator.touch()
+            for path in (sam, calculator):
                 path.write_bytes(b"Memory block wasn't deallocated\n" * 2)
                 with self.assertRaisesRegex(RuntimeError, f"{path.name} reported 2"):
                     shutdown(root)

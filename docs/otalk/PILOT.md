@@ -166,14 +166,26 @@ existing profiles alone. Use a fresh profile to see the new layouts.
 In the extracted pilot folder, choose a fresh profile for Sam.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-demo-sam"
+sam="$HOME/.local/share/olo/otalk-sam-2"
 bin/otalk --profile "$sam" demo sam
 ```
 
-Press Left or Right to move. Space or Up jumps, P pauses and R
-restarts. Collect O rings, jump on top of flying toasters and pick up
-toast to recover a heart. Choose a course by name or press its number.
-Use `bin/otalk --profile "$sam" open sam` to return to the game.
+Run in either direction with Left and Right. Space or Up jumps.
+Press B to bark at a cat or squirrel, even in midair. Bounce on
+toasters. M turns sound off or on. P pauses and R restarts. After
+Super+Tab, press an arrow to resume moving. Choose a course by name
+or press its number. Use `bin/otalk --profile "$sam" open sam`
+on later visits.
+
+Water bowls restore half a heart and toast restores a whole one.
+On a high route in Windmill Pass, look for a slice of pizza. It
+restores all three hearts or banks a 1UP if you already have three.
+The 1UP returns Sam to his last checkpoint with his rings. Run or
+jump to the flag and wait for Sam to slide down and sit.
+
+Choose **File > About Sam and the O Rings** for Sir Samwise’s
+portrait and dedication. Back and Escape return you to the game.
+The original photo travels with the game in `assets/sir-samwise.png`.
 
 Right-click the title tab or Sam’s Deskbar button. Choose **Change
 Game** and then **Ask for a Change…**. Try “Add a fourth beach with a
@@ -184,7 +196,7 @@ The pilot includes a worked version. Keep Sam open and run these
 commands from the pilot folder in a second terminal.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-demo-sam"
+sam="$HOME/.local/share/olo/otalk-sam-2"
 bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
 bin/otalk --profile "$sam" check sam
 ```
@@ -193,6 +205,28 @@ Press 4 to play Kite Hollow. A live change pauses play. Disable the
 layer with `bin/otalk --profile "$sam" layer sam disable sam-trails`
 and the course picker returns to the first three courses. Change
 `disable` to `enable` to bring it back. Read the game guide with `bin/otalk guide games`.
+
+### Bring an existing Sam profile forward
+
+Close the old game and set `sam` to its profile. Use the new pilot’s
+`bin/otalk` for these commands. If you installed the original,
+unmodified Kite Hollow, add its new version first. The new layer
+accepts both versions of Sam. Skip this step if you never added it.
+Keep any custom layer edits and review their base versions first.
+
+```sh
+bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
+```
+
+Review the comparison. To install the update and run the saved checks,
+use the remaining commands.
+
+```sh
+bin/otalk --profile "$sam" compare-update share/olo/otalk/apps/sam
+bin/otalk --profile "$sam" update share/olo/otalk/apps/sam
+bin/otalk --profile "$sam" check sam
+bin/otalk --profile "$sam" open sam
+```
 
 ## Ask an agent
 

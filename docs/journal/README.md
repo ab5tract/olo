@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### For Sir Samwise
+
+*19:22* — Sam slides down the pole, trots past it and sits in the sand. File > About Sam and the O Rings shows his photograph and dedication.
+
+![For Sir Samwise](2026-12-26/192245-for-sir-samwise.png)
+
+### Sam splashes in Biscuit Bay
+
+*19:22* — A bowl restores half a heart. When Sam has all three, he can still splash with his front paws and leave the water for later.
+
+![Sam splashes in Biscuit Bay](2026-12-26/192245-sam-splashes-in-biscuit-bay.png)
+
 ### Review the grouping change in Hours
 
 *16:38* — The Results tab shows the current and proposed setting above the checks. The week stays grouped by project until you choose Apply.

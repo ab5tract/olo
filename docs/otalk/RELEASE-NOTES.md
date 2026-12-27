@@ -4,6 +4,24 @@ This is a draft for a separate Linux x86_64 pilot. Extracting it leaves
 Olo's installed programs, startup and default handlers alone.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
+## Ninth pilot build (r9)
+
+[Sam and the O Rings](PILOT.md#play-sam-and-change-the-course) is
+dedicated to Sir Samwise. Choose File > About Sam and the O Rings
+to see his photograph. The package includes the original PNG.
+
+Run back across the dunes, bark with B and listen for the ring chime.
+M toggles sound. Sam can bounce on a cat, dodge a squirrel’s acorn,
+splash in a water bowl or find a 1UP on Windmill Pass. When he reaches
+the pole he slides down and the pennant rises. After Super+Tab the first
+arrow resumes play. A key release works before the first mouse click.
+
+The editable files include Sam’s poses, the other sprites and scenery,
+the courses, the sound cues and the rules for each encounter. Try
+`bin/otalk guide games` to change a key, the bark and Sam’s collar in
+one layer. Other apps can use the new `on about` handler, packaged
+PNG previews and sound actions. Agent previews and checks stay silent.
+
 ## Eighth pilot build (r8)
 
 This pilot uses the release build of otalk and the matching Activity
