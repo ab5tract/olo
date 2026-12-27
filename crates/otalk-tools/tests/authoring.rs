@@ -103,6 +103,77 @@ fn a_new_author_can_follow_the_installed_guide_offline() {
 }
 
 #[test]
+fn an_author_can_repair_a_new_date_check_and_preview_invalid_input() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"version":1,"id":"make","op":"create","name":"Duty Rota","publisher":"local"}));
+    let app = &made.result["id"];
+    let source = r#"app Rota {
+        state day: Date? = none
+        state saved = ""
+        view for line duty.day {
+            DatePicker(day, id: "day", name: "Day", change: d => day = d)
+            Button("Save", id: "save", disabled: day == none, press: () => { if let due = day { saved = "{due.iso} · 1 shift" } })
+            Text(saved, id: "status", name: "Status")
+        }
+    }"#;
+    let check = r#"check duty.day "Show the saved date and count" {
+        fill("Day", with: "2028-02-29")
+        click("Save")
+        expect screen.text("Status") == "2028-02-29 · 1 shift"
+    }"#;
+    let edit = success(
+        &client,
+        json!({"version":1,"id":"edit","op":"batch","app":app,"base":made.revision,"edits":[
+            {"edit":"write","path":"app.otalk","text":source},
+            {"edit":"write","path":"spec.md","text":"# Duty Rota\nPlan a shift.\n\n## Controls\n- Save the date and count. {duty.day}\n"},
+            {"edit":"write","path":"checks.otalk","text":check}
+        ]}),
+    )
+    .result;
+    assert_eq!(edit["valid"], false);
+    assert_eq!(edit["before"]["evidence"][0]["status"], "inconclusive");
+    assert_eq!(edit["report"]["evidence"][0]["status"], "passed");
+    let read = success(&client, json!({"version":1,"id":"read","op":"read","app":app,"draft":edit["draft"],"path":"checks.otalk"}));
+    assert_eq!(read.result["text"], check);
+
+    let guide = guide("start");
+    let expected = guide.lines().filter_map(|s| serde_json::from_str::<Value>(s).ok()).find(|v| v["rule"] == "duty.day").expect("Missing duty.day expectation");
+    let repaired = success(
+        &client,
+        json!({"version":1,"id":"fix","op":"repair","app":app,"base":made.revision,"draft":edit["draft"],
+        "edits":[{"edit":"replace","path":"checks.otalk","old":"fill(","new":"expect screen.has(\"Day\")\n        fill("}],
+        "expect":[expected]}),
+    )
+    .result;
+    assert_eq!(repaired["valid"], true, "{repaired:#}");
+    assert_eq!(repaired["before"]["evidence"][0]["status"], "failed");
+    assert_eq!(repaired["before"]["evidence"][0]["assertion"], expected["assertion"]);
+    assert_eq!(repaired["report"]["evidence"][0]["status"], "passed");
+
+    let fill = guide.split('`').filter_map(|s| serde_json::from_str::<Value>(s).ok()).find(|v| v["op"] == "fill" && v["key"] == "day").expect("Missing day preview step");
+    let preview = |id, steps: Value| {
+        let result = success(
+            &client,
+            json!({"version":1,"id":id,"op":"preview","app":app,"base":made.revision,
+            "draft":repaired["draft"],"steps":[],"draft_steps":steps}),
+        )
+        .result;
+        let nodes = result["after"]["view"]["nodes"].as_array().unwrap();
+        let props = |key: &str| nodes.iter().find(|n| n["key"] == key).unwrap()["props"].clone();
+        (props("day"), props("save"))
+    };
+    let bad = json!({"op":"fill","key":"day","text":"2028-02-30"});
+    let (day, save) = preview("invalid", json!([fill, bad]));
+    assert_eq!(day["reading"], "2028-02-30");
+    assert_eq!(day.get("value"), Some(&Value::Null));
+    assert_eq!(save["disabled"], true);
+    let (day, save) = preview("correct", json!([bad,fill,{"op":"click","key":"save"},{"op":"expect","key":"status","text":"2028-02-29 · 1 shift"}]));
+    assert_eq!(day["value"], "2028-02-29");
+    assert_eq!(save["disabled"], false);
+}
+
+#[test]
 fn preview_can_try_a_new_calculator_button_after_the_common_steps() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let registry = otalk_package::Registry::new(profile.path());

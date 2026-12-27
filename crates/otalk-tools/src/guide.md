@@ -39,6 +39,10 @@ current `base` and `at.file` as `path`. App modules and `spec.md` include
 the enabled layers' edits. A path under `layers/` gives the original layer file.
 UTF-8 byte offsets start at zero. Line and column numbers start at one.
 
+If a control appears only after a preview step, `locate` may miss it.
+Find the control in the active app’s preview tree. For each ID in its
+`rules`, the `discover` reply lists source ranges in `result.implementations`.
+
 If a diagnostic's `at.revision` matches the draft ID, include that ID
 as `draft` in `read_effective`. Keep the active revision in `base`.
 You can read the composed module even if it fails to compile.
@@ -94,6 +98,13 @@ confirm the result. Check the current revision and history before
 sending a new write. After a `conflict`, read the new source before
 making another draft.
 
+The `base` in a layer header gives the range of app versions the layer
+supports. Send `discover` with the app ID. Its `result.manifest.version`
+is the installed app version. Its `result.version` is the client protocol
+version. For a layer tested only with version 2 of the app, use
+`"base":[2,2]` in the header. Keep the active revision in the request’s
+`base`.
+
 This layer adds a hint at the counter's `buttons` anchor. Its new example
 must fail at the stated assertion on the old app and pass on the new
 one. Without `expect`, the same examples must pass on both versions.
@@ -129,16 +140,28 @@ Both lists together can contain up to 1024 steps.
 
 For a `DatePicker`, use an ISO date in a preview step such as
 `{"op":"fill","key":"day","text":"2028-02-29"}`. Try an invalid
-date too. If a date is required, check that Save stays disabled.
+date too. For `2028-02-30`, the preview keeps the typed date in the
+field’s `props.reading` and sets `props.value` to `null`. If the date is
+required, check that the Save button’s `props.disabled` is `true`.
 
-The preview shows both view trees at the same size. Each `effects` list
-describes proposed writes on synthetic data. Code changes cannot grant
-access. If a change needs more access, the person who owns the profile
-must review it. A passing assertion says nothing about the appearance
-of the window. Review that separately on an isolated Olo screen.
+The preview shows both view trees at the same size. The `effects` lists
+include proposed record edits and file saves. They omit changes to
+`keep` values. To check a new Fieldbook outing, reopen it in a later
+step of the same preview. A separate preview starts over.
 
-Each `ToggleMatrix` in a preview has all its cells in `values`.
-Use a cell ID such as `shifts/cell/jo/mon` for `click` and `expect`.
+Code changes cannot grant access. If a change needs more access, the
+person who owns the profile must review it. A passing assertion says
+nothing about the appearance of the window. Review that separately on
+an isolated Olo screen.
+
+In the Shifts example from `otalk guide layout`, use the matrix’s literal
+ID with `locate` to find its source in `app.otalk`. Use a cell ID with
+`click` and `expect` to check Jo’s Monday box in a preview.
+
+    {"version":1,"id":"locate-shifts","op":"locate","app":"$app","control":"shifts"}
+    {"version":1,"id":"monday","op":"preview","app":"$app","base":"$base","steps":[{"op":"click","key":"shifts/cell/jo/mon"},{"op":"expect","key":"shifts/cell/jo/mon","text":"true"}]}
+
+Each `ToggleMatrix` in a preview has all its cells in `props.values`.
 After `cell/`, give the row key and then the column key. Without keys,
 use `@0` for the first entry. Escape `%`, `/` and `@` in a supplied key
 as `%25`, `%2F` and `%40`. Keep the full ID within 2,048 UTF-8 bytes.
@@ -208,11 +231,21 @@ the two kinds separate, discard the draft.
 
 ## Repair a check
 
-Use `read` with the draft ID and a path such as `checks.otalk`. Read
-the failing expression and actual result in `report.evidence`.
-An inconclusive check can mean that a target control was missing
-during setup. Correct the fixture or target before changing the assertion.
-Send `repair` with the draft ID, active base and corrected edits.
+In the `batch` or `repair` reply, compare `result.before.evidence` for
+the previous revision with `result.report.evidence` for the draft.
+To see the check itself, send `read` with the draft ID and a path
+such as `checks.otalk`. The reply gives the source in `result.text`.
+
+If a new check starts by filling a field you added, the previous
+revision cannot find it. The check stops before its first assertion.
+For example, put `expect screen.has("Day")` before
+`fill("Day", with: "2028-02-29")`. Include that assertion in the
+`expect` list for `batch` or `repair`, with the check’s rule and name.
+
+    {"rule":"duty.day","name":"Show the saved date and count","assertion":"screen.has(\"Day\")"}
+
+For a field that should exist on both revisions, check the fixture
+and target. Send `repair` with the draft ID, active base and corrected edits.
 If a layer name or order was rejected, send a corrected `rename` for the
 same layer or a corrected `reorder`. The correction replaces that action
 in the batch. List the layers present at that point in the edits.
