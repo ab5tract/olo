@@ -5580,6 +5580,9 @@ it.
   Use `ScrollView::clip_bottom(points)` to hide a partial last row from
   drawing and hit testing. The scroll range and thumb size stay the same.
   Pass zero between stops to show the full view and keep its wrapper.
+  To measure rows in a nested scroller, compare `on_layout_bounds_changed`
+  with `ScrollHandle::bounds()`. Both report positions before scrolling.
+  For an overlay that follows a row in the window, use `on_bounds_changed`.
   `auto_hide(true)` shows the vertical bar only while what it holds
   overflows (panes side by side); its content scrolls (clipped to the
   view, measured) with the bar hidden too, so the bar comes as soon as

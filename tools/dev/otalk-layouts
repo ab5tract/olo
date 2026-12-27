@@ -16,7 +16,7 @@ helper = Path(__file__).with_name("otalk")
 otalk = runpy.run_path(str(helper if helper.is_file() else Path.cwd() / "tools/dev/otalk"))
 DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
          "pantry", "fieldbook", "sam")
-GERMAN = ("hours", "billing", "pantry", "fieldbook", "roster")
+GERMAN = ("hours", "billing", "pantry", "fieldbook", "roster", "quiz", "mixer")
 APPS = ("hours", "billing", "notebook", "planner", "availability", "starter", "roster", *DEMOS)
 THEMES = ("light", "dark", "night")
 SCALES = (1, 1.25, 1.5, 1.75, 2)
@@ -182,6 +182,8 @@ def captions(app, language):
     translated = json.loads((folder / f"{language}.json").read_text())
     labels = {caption: translated[key] for key, caption in english.items() if key in translated and (
         key.endswith((".name", ".label", ".content", ".content.other", ".cancel_label", ".action", ".question", ".detail")) or ".options." in key)}
+    if app == "quiz" and language == "de":
+        labels["All six remembered"] = "Alle sechs gewusst"
     if app in ("pantry", "fieldbook"):
         # The kit names the two step buttons after translating the field.
         words = (otalk["ROOT"] / "data/words" / f"{language}.txt").read_text().splitlines()
@@ -192,6 +194,10 @@ def captions(app, language):
 
 def pantry_progress(text, checked, total):
     return text("{n} of {m} checked").format(n=checked, m=total)
+
+
+def quiz_progress(text, remembered):
+    return text("{n} of {m} remembered").format(n=remembered, m=6)
 
 
 def control(nodes, role, *names):
@@ -391,6 +397,59 @@ def departure_errors(nodes, content, position, clock, station, order=None, query
                     yield "The 23:25 departure should show +5 min under Status."
 
 
+def quiz_cards(nodes, content, text):
+    return next((n for n in nodes if n["role"] == "List" and n.get("name") == text("Study cards")
+                 and visible(n, content)), None)
+
+
+def list_label_widths(nodes, content, well):
+    # A shortened label still reports its full name. Its painted width
+    # changes even when the row and the reading order stay the same.
+    return {n["name"]: n["width"] for n in nodes if n["role"] in ("Label", "Heading")
+            and n.get("name") and visible(n, content)
+            and all(well[a] <= n[a] and n[a] + n[d] <= well[a] + well[d] + .01
+                    for a, d in (("x", "width"), ("y", "height")))}
+
+
+def shortened_labels(full, current):
+    for name, width in current.items():
+        if width + .01 < full.get(name, 0):
+            yield f"“{name}” shrank from {full[name]:.1f} to {width:.1f} points."
+
+
+def quiz_card_errors(nodes, content, text, *, first, reviewed):
+    cards = quiz_cards(nodes, content, text)
+    if not cards:
+        yield "Quiz should show the Study cards list."
+        return
+    names = ((text("Reviewed"), "Good morning", "Buenos días") if reviewed
+             else (text("Up next"), "Please" if first else "Thank you"))
+    # Passive cards expose separate labels. A partly clipped label keeps
+    # its full name but only the visible height. Progress uses the same font.
+    line = max((n["height"] for n in nodes if n["role"] == "Label"
+                and n.get("name") in (*names, text("Progress"))), default=0)
+    labels = {n.get("name"): n for n in nodes if n["role"] in ("Label", "Heading") and visible(n, content)
+              and n["height"] + 1 >= line and all(cards[a] <= n[a] and n[a] + n[d] <= cards[a] + cards[d] + .01
+                                                   for a, d in (("x", "width"), ("y", "height")))}
+    for name in names:
+        if name not in labels:
+            yield f"Study cards should show “{name}” at full height."
+            return
+    group, phrase = (labels[name] for name in names[:2])
+
+    def beside(a, b, gap):
+        return abs(a["y"] + a["height"] / 2 - b["y"] - b["height"] / 2) <= 1 and a["x"] + a["width"] + gap <= b["x"] + 1
+
+    # Even the outer box is too short for two 30-point rows.
+    stacked = cards["height"] >= 60 and group["y"] + group["height"] <= phrase["y"] + 1
+    if group.get("clickable"):
+        yield f"The heading “{names[0]}” should ignore clicks."
+    if not (stacked or beside(group, phrase, 12)):
+        yield f"Study cards should show “{names[1]}” with its heading “{names[0]}”."
+    if reviewed and not beside(phrase, labels["Buenos días"], 6):
+        yield "Good morning and Buenos días should share a row without overlapping."
+
+
 def track_errors(nodes, content, label, reading, *, full=False):
     bar = next((n for n in nodes if n["role"] == "ProgressBar" and n.get("name") == label), None)
     text = next((n for n in nodes if n["role"] == "Label" and n.get("name") == reading), None)
@@ -418,6 +477,9 @@ def form_gap_errors(nodes, content):
     for n in nodes:
         if n["role"] not in ("Slider", "TextInput", "ComboBox", "Label") or not visible(n, content):
             continue
+        # A slider needs the whole thumb row, even below a wrapped toolbar.
+        if n["role"] == "Slider" and n["height"] < 19.5:
+            yield f"The {n.get('name') or 'slider'} thumb is clipped."
         for bar in parts:
             if not visible(bar, content) or abs(bar["width"] - 14) > 1:
                 continue
@@ -886,30 +948,32 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield from require("Slider", "Music", "Effects")
             if any(n["role"] == "ScrollBar" and visible(n, content) for n in nodes):
                 yield "The initial window should fit the whole channel group without a scrollbar."
-        for slider in (n for n in nodes if n["role"] == "Slider" and not n.get("offscreen")):
+        levels = {text(channel): text(channel + " level") for channel in ("Voice", "Music", "Effects")}
+        for slider in (n for n in nodes if n["role"] == "Slider" and visible(n, content)):
             label = slider.get("name")
-            if not label:
-                yield "A channel has an extra slider without a label."
+            if label not in levels:
+                yield f"Unexpected channel slider “{label or ''}”."
                 continue
-            amount = next((n for n in nodes if n.get("name") == label + " level"), None)
-            if visible(amount, content) and visible(slider, content):
-                if abs(slider["x"] + slider["width"] - amount["x"] - amount["width"]) > 1:
-                    yield f"The {label} slider does not reach the reading’s right edge."
-        if not (control(nodes, "Segment", "Speech") or {}).get("selected"):
+            amount = next((n for n in nodes if n.get("name") == levels[label]), None)
+            if not visible(amount, content):
+                yield f"The {label} slider needs a visible reading."
+            elif abs(slider["x"] + slider["width"] - amount["x"] - amount["width"]) > 1:
+                yield f"The {label} slider does not reach the reading’s right edge."
+        if not (control(nodes, "Segment", text("Speech")) or {}).get("selected"):
             yield "Muting should preserve the Speech preset."
-        if (control(nodes, "CheckBox", "Mute") or {}).get("checked") != (not opening):
+        if (control(nodes, "CheckBox", text("Mute")) or {}).get("checked") != (not opening):
             yield "Mute should be off at launch and on after the click."
         if not opening:
             yield from require("Button", "Save")
         for side, level in (("Left", "46%"), ("Right", "42%")):
             expected = level if opening else "0%"
-            yield from value(side, expected, "ProgressBar")
-            yield from value(side + " output", expected)
-            yield from track_errors(nodes, content, side, side + " output")
+            yield from value(text(side), expected, "ProgressBar")
+            yield from value(text(side + " output"), expected)
+            yield from track_errors(nodes, content, text(side), text(side + " output"))
         bars = [n for n in nodes if n["role"] == "ProgressBar" and visible(n, content)]
         if len(bars) == 2:
             left, right = sorted(bars, key=lambda n: n["x"])
-            caption = next((n for n in nodes if n.get("name") == "Simulated mix"), None)
+            caption = next((n for n in nodes if n.get("name") == text("Simulated mix")), None)
             if visible(caption, content) and abs(caption["x"] - left["x"]) > 1:
                 yield "The channel status and the first meter should share a left edge."
             if abs(left["width"] - right["width"]) > 1 or abs(right["x"] - left["x"] - left["width"] - 24) > 1:
@@ -919,15 +983,25 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield from departure_errors(nodes, content, 1, "06:00", "Harbor")
         else:
             yield from departure_errors(nodes, content, 216, "23:55", "Summit", "ascending")
-    elif app in ("quiz", "quiz-answer"):
+    elif app == "quiz-complete":
+        yield from require("Button", "Restart")
+        if any(shown("Button", text(name)) for name in ("Reveal", "Again", "Remembered")):
+            yield "Only Restart should remain after the final card."
+        yield from value(text("Completion"), text("All six remembered"))
+        yield from value(text("Progress"), quiz_progress(text, 6))
+        yield from value(text("Spanish phrases"), "100%", "ProgressBar")
+        yield from track_errors(nodes, content, text("Spanish phrases"), text("Progress"), full=True)
+        yield from quiz_card_errors(nodes, content, text, first=False, reviewed=True)
+    elif app in ("quiz", "quiz-answer", "quiz-reviewed"):
         first_card = opening or app == "quiz-answer"
-        yield from value("Prompt", "Good morning" if first_card else "Please")
-        yield from value("Progress", "0 of 6 remembered" if first_card else "1 of 6 remembered")
-        yield from value("Spanish phrases", "0%" if first_card else "17%", "ProgressBar")
-        yield from track_errors(nodes, content, "Spanish phrases", "Progress", full=True)
+        yield from value(text("Prompt"), "Good morning" if first_card else "Please")
+        yield from value(text("Progress"), quiz_progress(text, 0 if first_card else 1))
+        yield from value(text("Spanish phrases"), "0%" if first_card else "17%", "ProgressBar")
+        yield from track_errors(nodes, content, text("Spanish phrases"), text("Progress"), full=True)
+        yield from quiz_card_errors(nodes, content, text, first=first_card, reviewed=app == "quiz-reviewed")
         yield from require("Button", "Restart")
         if app == "quiz-answer":
-            yield from value("Answer", "Buenos días")
+            yield from value(text("Answer"), "Buenos días")
             yield from require("Button", "Again", "Remembered")
         else:
             yield from require("Button", "Reveal")
@@ -1058,6 +1132,9 @@ class Layouts(otalk["Session"]):
     def place(self, layout):
         window, _ = self.wait_for("the front window", lambda w, n: True)
         frame, content = window["frame"], window["content"]
+        if layout.startswith("reviewed-"):
+            width, height = dimensions(layout.removeprefix("reviewed-"))
+            return "content", dict(width=width, height=height)
         if layout in ("opening", "answer", "preview", "processes"):
             return "content", dict(width=content["width"], height=content["height"])
         if layout in TILES:
@@ -1116,6 +1193,33 @@ class Layouts(otalk["Session"]):
             return True
 
         return self.wait_for(f"{layout} in {mode} at {scale:g}×", ready, seconds=25)
+
+    def quiz_reviewed(self, window, nodes, layout, mode):
+        cards = quiz_cards(nodes, window["content"], self.text)
+        if not cards:
+            return  # The first capture reports the missing list.
+
+        def at_end(bottom):
+            label = "Good morning" if bottom else "Thank you"
+
+            def ready(w, tree):
+                # The track reports its position even without arrow buttons.
+                # If it has no reading, wait for the destination phrase.
+                value = next((n.get("value") for n in tree if n["role"] == "ScrollBar" and visible(n, w["content"])), None)
+                if value is not None:
+                    return value == ("1.00" if bottom else "0.00")
+                return any(n["role"] == "Label" and n.get("name") == label and visible(n, w["content"]) for n in tree)
+
+            self.wait_for(f"Study cards to reach “{label}”", ready)
+
+        self.kit("move", *disk_point(window, cards))
+        self.kit("wheel", 30)
+        try:
+            at_end(True)
+            self.record("quiz-reviewed", f"reviewed-{layout}", mode, self.scale, True)
+        finally:
+            self.kit("wheel", -30)
+            at_end(False)
 
     def departures(self, nodes, click):
         def expect(stage, position, clock, station, order, query=""):
@@ -1785,16 +1889,16 @@ class Layouts(otalk["Session"]):
             click(control(nodes, "Button", *ADD))
             wait_value("total", "1")
         elif app == "mixer":
-            click(control(nodes, "CheckBox", "Mute"))
-            wait_value("Left output", "0%")
+            click(control(nodes, "CheckBox", self.text("Mute")))
+            wait_value(self.text("Left output"), "0%")
         elif app == "departures":
             self.departures(nodes, click)
         elif app == "quiz":
-            click(control(nodes, "Button", "Reveal"))
-            wait_value("Answer", "Buenos días")
+            click(control(nodes, "Button", self.text("Reveal")))
+            wait_value(self.text("Answer"), "Buenos días")
             window, nodes = self.record("quiz-answer", "answer", mode, self.scale, True)
-            click(control(nodes, "Button", "Remembered"))
-            wait_value("Progress", "1 of 6 remembered")
+            click(control(nodes, "Button", self.text("Remembered")))
+            wait_value(self.text("Progress"), quiz_progress(self.text, 1))
         elif app == "activity":
             click(control(nodes, "ListItem", "Processes"))
             current, tree = self.wait_for("the process list", lambda w, n:
@@ -1850,6 +1954,8 @@ class Layouts(otalk["Session"]):
             name = app.split("-", 1)[1] + "-" + name
         if app == "notebook-search":
             name = "search-" + name
+        if app == "quiz-complete":
+            name = "complete-" + name
         window, nodes = self.settled(layout, mode, scale)
         review = self.review
         save(self.out / f"{name}.review.json", review)
@@ -1858,6 +1964,13 @@ class Layouts(otalk["Session"]):
         # for its controls. At 1.25× a 330 point tile spans 413 pixels.
         content = next((n for n in nodes if n["role"] == "Window"), window["content"])
         errors = self.geometry + list(check_controls(app, nodes, content, self.text, opening=layout == "opening"))
+        if app in ("quiz", "quiz-reviewed", "quiz-complete"):
+            cards = quiz_cards(nodes, content, self.text)
+            widths = list_label_widths(nodes, content, cards) if cards else {}
+            if layout == "840x560":
+                self.card_widths = widths
+            elif layout.startswith("reviewed-") or layout in ("330x207", "408x204"):
+                errors.extend(shortened_labels(getattr(self, "card_widths", {}), widths))
         for f in review["findings"]:
             if f["level"] == "error":
                 errors.append(f"{f['kind']} at ({f['x']:.1f}, {f['y']:.1f}) {f['text']}")
@@ -1951,7 +2064,9 @@ class Layouts(otalk["Session"]):
                     print(f"{state}  {mode}  {scale:g}×", flush=True)
                     self.appearance(mode)
                     for layout in sizes:
-                        self.record(state, layout, mode, scale, args.all_sizes or layout == requested or len(sizes) == 1)
+                        window, nodes = self.record(state, layout, mode, scale, args.all_sizes or layout == requested or len(sizes) == 1)
+                        if state == "quiz" and layout in ("330x207", "408x204"):
+                            self.quiz_reviewed(window, nodes, layout, mode)
                         if state == "roster-date" and layout == "330x207":
                             self.roster_popup(mode)
 
@@ -1975,6 +2090,15 @@ class Layouts(otalk["Session"]):
                     self.calculator(mode)
             return
         capture_cases(app, layouts)
+        if app == "quiz":
+            self.settled("840x560", modes[-1], self.scale)
+            for count in range(2, 7):
+                self.activate("Reveal")
+                self.activate("Remembered")
+                self.reading("Progress", quiz_progress(self.text, count))
+            capture_cases("quiz-complete", ["840x560", "330x207", "408x204"] if self.small else ["840x560"])
+            self.activate("Restart")
+            self.reading("Progress", quiz_progress(self.text, 0))
         if app == "fieldbook":
             self.save_sighting(modes[-1], capture_cases)
             self.fieldbook_changes(capture_cases)

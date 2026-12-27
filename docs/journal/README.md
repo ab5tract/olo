@@ -6,6 +6,54 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Mixer returns to the last row
+
+*11:37*
+
+The form restores its scroll position after measuring the rows and the space below them. The saved status is back at the top of the channel list.
+
+![Mixer returns to the last row](2026-12-27/113744-mixer-returns-to-the-last-row.png)
+
+### Mixer reopened partway through Effects
+
+*11:37*
+
+The short channel list was at the bottom when the window closed. On reopening, half of the Effects slider appeared above the saved status.
+
+![Mixer reopened partway through Effects](2026-12-27/113744-mixer-reopened-partway-through-effects.png)
+
+### Tab brings the whole channel into view
+
+*11:22*
+
+The form measures its rows before either pane scrolls. The Music label, reading and slider stay together while the heading stays put.
+
+![Tab brings the whole channel into view](2026-12-27/112239-tab-brings-the-whole-channel-into-view.png)
+
+### Tab left two channels cut off
+
+*11:22*
+
+After the outer pane scrolled, resizing the window shifted the inner list’s row positions. Tab left part of Voice above Music and hid the Music slider.
+
+![Tab left two channels cut off](2026-12-27/112239-tab-left-two-channels-cut-off.png)
+
+### The reading stays in view
+
+*11:22*
+
+The list shortens the timestamp and reserves room for 42 beside the scrollbar. The full timestamp is available in a tip.
+
+![The reading stays in view](2026-12-27/112239-the-reading-stays-in-view.png)
+
+### The timestamp crowded out the reading
+
+*11:22*
+
+In a one-row list, the timestamp and the reading both used fixed-width digits. The timestamp took all the space after the group name.
+
+![The timestamp crowded out the reading](2026-12-27/112239-the-timestamp-crowded-out-the-reading.png)
+
 ### Sam starts Tidepools at the first dune
 
 *11:14*
@@ -21,6 +69,70 @@ When a different course takes that spot, Sam starts at the beginning and keeps t
 After Sam finished Shell Row, turning off that layer put Tidepools in the same spot on the menu. Sam appeared at its flag with the game already over.
 
 ![Sam won a course he had never played](2026-12-27/111414-sam-won-a-course-he-had-never-played.png)
+
+### The presets line up with Settings
+
+*10:49*
+
+Both columns start at the top. The text shares a baseline even when the first column has a taller icon.
+
+![The presets line up with Settings](2026-12-27/104911-the-presets-line-up-with-settings.png)
+
+### The toolbar sat halfway down its pane
+
+*10:49*
+
+The split view stretched the first column and centred the presets in the extra height. Settings stayed at the top.
+
+![The toolbar sat halfway down its pane](2026-12-27/104911-the-toolbar-sat-halfway-down-its-pane.png)
+
+### Mixer keeps the slider and its reading together
+
+*10:49*
+
+The action bar fits on one line. The form shows a complete channel and keeps its scrollbar at full height.
+
+![Mixer keeps the slider and its reading together](2026-12-27/104911-mixer-keeps-the-slider-and-its-reading-together.png)
+
+### Mixer clipped the Voice slider
+
+*10:49*
+
+In German the Save button wrapped onto a second line. Only half the slider remained visible.
+
+![Mixer clipped the Voice slider](2026-12-27/104911-mixer-clipped-the-voice-slider.png)
+
+### Quiz shows the whole answer
+
+*10:49*
+
+The heading gives up its spare width so the check mark, prompt and answer all fit.
+
+![Quiz shows the whole answer](2026-12-27/104911-quiz-shows-the-whole-answer.png)
+
+### A short answer still lost its ending
+
+*10:49*
+
+The empty space after Geübt matched a longer heading in another group. The Spanish answer ended in an ellipsis.
+
+![A short answer still lost its ending](2026-12-27/104910-a-short-answer-still-lost-its-ending.png)
+
+### The next phrase fits beside its heading
+
+*10:49*
+
+With space for one row, the list puts the group name and its first item on the same line.
+
+![The next phrase fits beside its heading](2026-12-27/104910-the-next-phrase-fits-beside-its-heading.png)
+
+### Quiz had room for the heading alone
+
+*10:49*
+
+In a short tile the heading filled the list. You had to scroll to see which phrase came next.
+
+![Quiz had room for the heading alone](2026-12-27/104910-quiz-had-room-for-the-heading-alone.png)
 
 ### One wheel turn leaves four whole shifts in view
 

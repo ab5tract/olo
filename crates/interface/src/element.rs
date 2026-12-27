@@ -1066,6 +1066,17 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Report the element's layout bounds before any ancestor scrolls.
+    /// These coordinates match `ScrollHandle::bounds`, even inside a
+    /// second scroller. Use `on_bounds_changed` for window coordinates.
+    fn on_layout_bounds_changed(self, listener: impl Fn(&Bounds<Pixels>, &mut WindowCx) + 'static) -> Self {
+        self.on_bounds_changed(move |_, cx| {
+            if let Some(bounds) = cx.core.current.and_then(|id| cx.core.nodes.get(id)).map(|n| n.bounds) {
+                listener(&bounds, cx);
+            }
+        })
+    }
+
     /// It's drawn again whenever `handle`'s scroller moves or its ends
     /// do (a scroll bar's knob follows its view).
     fn watch_scroll(mut self, handle: &crate::ScrollHandle) -> Self {

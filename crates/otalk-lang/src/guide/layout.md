@@ -291,6 +291,16 @@ app Bins {
 }
 ```
 
+In a short `ItemList`, keep each section heading and its rows together.
+Quiz uses `Text` with `style: .heading`, then one `ListItem` per card
+with the prompt and optional answer. When a single row fits, Olo puts
+the heading beside the card. One wheel notch shows the next card.
+
+Mixer puts its channel controls in a `Form` inside an `ItemList`. Each
+channel has a `Toolbar` containing a named `Slider` and a `Text` reading.
+The label and reading stay with the slider as Tab moves between channels.
+Dragging the scrollbar still lets you stop between rows.
+
 An `ItemList` or `Rows` with actions on the items takes one Tab stop.
 Up, Down, Home and End move the cursor past headings and disabled items.
 In a window, Page Up and Page Down move the cursor by page.

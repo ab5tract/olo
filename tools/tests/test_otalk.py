@@ -106,12 +106,134 @@ class PilotTest(unittest.TestCase):
         label = dict(role="Label", name="Level", x=272, y=16, width=22, height=16)
         slider = dict(role="Slider", x=16, y=36, width=278, height=20)
         self.assertFalse(list(check([bar, down, field, label, slider], area)))
+        clipped = dict(slider, name="Sprache", y=86, height=7.33)
+        self.assertTrue(list(check([bar, clipped], area)))
+        self.assertFalse(list(check([bar, dict(clipped, offscreen=True)], area)))
         for item in [field, label, slider, dict(slider, role="ComboBox", y=170)]:
             flush = dict(item, width=item["width"] + 6)
             self.assertEqual(len(list(check([bar, down, flush], area))), 1)
             self.assertFalse(list(check([bar, down, dict(flush, offscreen=True)], area)))
             self.assertFalse(list(check([dict(bar, offscreen=True), dict(down, offscreen=True), flush], area)))
             self.assertFalse(list(check([bar, down, dict(flush, y=180)], area)))
+
+    def test_quiz_cards_need_a_whole_phrase_beside_the_correct_group(self):
+        check = script("otalk-layouts")["check_controls"]
+        area = dict(width=330, height=207)
+        label = dict(role="Label", x=20, y=167, width=47, height=16.34, enabled=True)
+        group = dict(label, name="Up next")
+        phrase = dict(label, name="Thank you", x=115, width=59)
+        reviewed = dict(group, name="Reviewed", width=57)
+        front = dict(phrase, name="Good morning", width=83)
+        back = dict(label, name="Buenos días", x=222, width=72)
+        study = dict(label, role="List", name="Study cards", x=12, y=156, width=306, height=39)
+        button = dict(role="Button", x=12, y=126, width=80, height=24, enabled=True, clickable=True)
+        fixed = [dict(button, name="Restart"), dict(button, name="Reveal", x=235),
+                 dict(label, name="Prompt", value="Please", y=76),
+                 dict(label, name="Progress", value="1 of 6 remembered", x=209, y=38, width=109, height=16),
+                 dict(label, role="ProgressBar", name="Spanish phrases", value="17%", x=12, y=56, width=306, height=14)]
+
+        def errors(*labels, app="quiz", well=study):
+            return list(check(app, [*fixed, well, *labels], area, str))
+
+        self.assertFalse(errors(group, phrase, dict(reviewed, offscreen=True)))
+        # The old 330×207 tree still called this 1.83-point fragment visible.
+        self.assertTrue(errors(dict(group, y=161.17), dict(phrase, x=38, y=191.17, height=1.83)))
+        self.assertTrue(errors(group, dict(phrase, height=2)))
+        self.assertTrue(errors(group, dict(phrase, offscreen=True)))
+        self.assertTrue(errors(reviewed, phrase))
+        self.assertTrue(errors(dict(group, clickable=True), phrase))
+        self.assertTrue(errors(group, dict(phrase, x=22)))
+        self.assertTrue(errors(group, dict(phrase, y=100)))
+        self.assertFalse(errors(dict(group, y=130), phrase, well=dict(study, y=120, height=75)))
+        self.assertFalse(errors(reviewed, front, back, app="quiz-reviewed"))
+        self.assertTrue(errors(group, front, back, app="quiz-reviewed"))
+        self.assertTrue(errors(reviewed, front, app="quiz-reviewed"))
+        self.assertTrue(errors(reviewed, front, dict(back, x=180), app="quiz-reviewed"))
+        self.assertTrue(errors(reviewed, front, dict(back, y=174), app="quiz-reviewed"))
+
+        german = script("otalk-layouts")["captions"]("quiz", "de")
+        def translate(s):
+            return german.get(s, s)
+
+        nodes = [dict(item, name=translate(item["name"])) for item in [*fixed, study, reviewed, front, back]]
+        self.assertEqual(nodes[-1]["name"], "Buenos días")
+        self.assertEqual(nodes[-3]["name"], "Geübt")
+        self.assertTrue(list(check("quiz-reviewed", nodes, area, translate)))
+        next(n for n in nodes if n["name"] == "Fortschritt")["value"] = "1 von 6 gewusst"
+        self.assertFalse(list(check("quiz-reviewed", nodes, area, translate)))
+
+        finished = [fixed[0], dict(fixed[2], name="Completion", value="All six remembered"),
+                    dict(fixed[3], value="6 of 6 remembered"), dict(fixed[4], value="100%"),
+                    study, reviewed, front, back]
+        self.assertFalse(list(check("quiz-complete", finished, area, str)))
+        self.assertTrue(list(check("quiz-complete", finished + [fixed[1]], area, str)))
+        self.assertTrue(list(check("quiz-complete", finished[1:], area, str)))
+        self.assertTrue(list(check("quiz-complete", [*finished[:1], fixed[2], *finished[2:]], area, str)))
+
+    def test_german_sweeps_include_the_compact_controls(self):
+        tools = script("otalk-layouts")
+        with patch.object(sys, "argv", ["otalk-layouts", "quiz", "mixer", "--language", "de", "--small"]):
+            self.assertEqual(tools["options"]().apps, ["quiz", "mixer"])
+        captions = tools["captions"]("mixer", "de")
+        self.assertEqual(captions["Left output"], "Ausgang links")
+        self.assertEqual(captions["Speech"], "Sprache")
+        self.assertEqual(captions["Voice"], "Stimme")
+
+    def test_compare_painted_answers_even_when_the_agent_name_survives_a_cut(self):
+        tools = script("otalk-layouts")
+        area = dict(width=330, height=207)
+        cards = dict(role="List", name="Lernkarten", x=12, y=156, width=306, height=39)
+        answer = dict(role="Label", name="Buenos días", x=224, y=167, width=71.77, height=16)
+        heading = dict(answer, name="Geübt", x=20, width=36)
+        widths = tools["list_label_widths"]
+        full = widths([cards, heading, answer], area, cards)
+        self.assertEqual(full, {"Buenos días": 71.77, "Geübt": 36})
+
+        def errors(*nodes):
+            return list(tools["shortened_labels"](full, widths(nodes, area, cards)))
+
+        self.assertFalse(errors(heading, dict(answer, x=214)))
+        self.assertFalse(errors(dict(answer, offscreen=True), dict(answer, y=100, width=41)))
+        self.assertTrue(errors(heading, dict(answer, width=68.82)))
+
+    def test_quiz_wheels_to_the_reviewed_card_and_returns_to_the_top(self):
+        tools = script("otalk-layouts")
+        layouts = tools["Layouts"]
+        driver = layouts.__new__(layouts)
+        driver.scale, driver.profile = 1.5, Path("private")
+        window = dict(content=dict(x=52, y=75, width=330, height=207))
+        cards = dict(role="List", name="Study cards", x=12, y=156, width=306, height=39)
+        bar = dict(role="ScrollBar", x=302, y=158, width=14, height=35)
+        driver.cli = Mock(return_value={"installed": [{"id": "quiz"}]})
+        driver.kit = Mock(return_value="started 12")
+        driver.appearance = Mock()
+        driver.prepare = Mock()
+        driver.settled = Mock()
+        driver.activate = Mock()
+        driver.reading = Mock()
+        driver.record = Mock(return_value=(window, [cards, bar]))
+
+        def wait(what, ready, **kwargs):
+            if what != "quiz":
+                bottom = driver.kit.call_args.args == ("wheel", 30)
+                for value in ("0.00", "1.00"):
+                    self.assertEqual(ready(window, [cards, dict(bar, value=value)]), (value == "1.00") == bottom)
+                label = dict(role="Label", name="Good morning" if bottom else "Thank you", x=108, y=165, width=83, height=16)
+                self.assertTrue(ready(window, [cards, bar, label]))
+                self.assertFalse(ready(window, [cards, bar, dict(label, offscreen=True)]))
+            return window, [cards, bar]
+
+        driver.wait_for = wait
+        with patch.object(sys, "argv", ["otalk-layouts", "quiz", "--small", "--theme", "dark", "--scale", "1.5"]):
+            driver.sweep("quiz", tools["options"]())
+        self.assertEqual([c.args for c in driver.kit.call_args_list if c.args[0] in ("move", "wheel")],
+                         [("move", 217, 250), ("wheel", 30), ("wheel", -30)] * 2)
+        self.assertEqual([c.args for c in driver.record.call_args_list if c.args[0] == "quiz-reviewed"],
+                         [("quiz-reviewed", f"reviewed-{size}", "dark", 1.5, True) for size in ("330x207", "408x204")])
+        self.assertEqual([c.args[0] for c in driver.activate.call_args_list],
+                         ["Reveal", "Remembered"] * 5 + ["Restart"])
+        self.assertEqual([c.args[1] for c in driver.reading.call_args_list],
+                         [f"{i} of 6 remembered" for i in (2, 3, 4, 5, 6, 0)])
 
     def test_tracker_forward_must_reach_a_visible_disabled_arrow(self):
         check = script("otalk-layouts")["check_controls"]

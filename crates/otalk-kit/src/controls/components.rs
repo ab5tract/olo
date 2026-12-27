@@ -97,19 +97,30 @@ pub(super) enum Compact {
 
 // Use the same precedence as dimensions() and padding(). A Space still
 // reserves its margins when its flexible width reaches zero.
-fn horizontal(n: &Node, all: &str, both: &str, left: &str, right: &str) -> (f32, f32) {
-    let x = n.number(both).or_else(|| n.number(all)).unwrap_or(0.);
+fn sides(n: &Node, all: &str, both: &str, left: &str, right: &str, default: f32) -> (f32, f32) {
+    let x = n.number(both).or_else(|| n.number(all)).unwrap_or(default);
     (n.number(left).unwrap_or(x), n.number(right).unwrap_or(x))
 }
 
-pub(super) fn margins(n: &Node) -> (f32, f32) {
-    horizontal(n, "margin", "margin_x", "margin_left", "margin_right")
+pub(super) fn explicit_width(child: &Node) -> bool {
+    ["width", "min_width", "max_width", "fill_width", "grow", "shrink"].iter().any(|key| child.props.contains_key(*key))
+}
+
+pub(super) fn margins(n: &Node, default: f32) -> (f32, f32) {
+    sides(n, "margin", "margin_x", "margin_left", "margin_right", default)
+}
+
+fn inset_pair(n: &Node, (first, last): (f32, f32)) -> f32 {
+    let border = if n.color("border").is_some() { n.number("border_width").unwrap_or(1.) } else { 0. };
+    first + last + 2. * border
 }
 
 pub(super) fn inset(n: &Node) -> f32 {
-    let (left, right) = horizontal(n, "pad", "pad_x", "pad_left", "pad_right");
-    let border = if n.color("border").is_some() { n.number("border_width").unwrap_or(1.) } else { 0. };
-    left + right + 2. * border
+    inset_pair(n, sides(n, "pad", "pad_x", "pad_left", "pad_right", 0.))
+}
+
+pub(super) fn vertical_inset(n: &Node) -> f32 {
+    inset_pair(n, sides(n, "pad", "pad_y", "pad_top", "pad_bottom", 0.))
 }
 
 pub(super) fn compact_toolbar(n: &Node, width: f32, gap: f32, short: bool) -> Option<Compact> {
@@ -123,10 +134,10 @@ pub(super) fn compact_toolbar(n: &Node, width: f32, gap: f32, short: bool) -> Op
     let mut overflow = short;
     let more = Button::new("More").menu().natural_width();
     for child in n.children.iter().filter(|child| !child.flag("away") && !matches!(child.kind.as_str(), "Title" | "Commands")) {
-        if ["width", "min_width", "max_width", "fill_width", "grow", "shrink"].iter().any(|key| child.props.contains_key(*key)) || inset(child) > 0. {
+        if explicit_width(child) || inset(child) > 0. {
             return None;
         }
-        let (left, right) = margins(child);
+        let (left, right) = margins(child, 0.);
         full += left + right;
         small += left + right;
         if child.kind == "Space" {

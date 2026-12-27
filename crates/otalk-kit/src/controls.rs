@@ -4,6 +4,7 @@
 mod art;
 mod components;
 mod date_picker;
+mod form;
 mod game;
 pub(crate) mod keypad;
 mod layout;
@@ -83,8 +84,16 @@ pub(crate) struct Controls {
     month: date_picker::Layout,
 }
 
+#[derive(Clone, Copy)]
+enum ListPosition {
+    Row(usize),
+    Saved(f32),
+}
+
 struct Scroller {
     handle: ScrollHandle,
+    pending: std::cell::Cell<Option<ListPosition>>,
+    form: Option<Box<form::Form>>,
     list: Option<Box<lists::Navigation>>,
     cursor: readings::Cursor,
     selection: table::Selection,
@@ -135,6 +144,8 @@ impl Controls {
             }
             let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller {
                 handle: ScrollHandle::new(),
+                pending: Default::default(),
+                form: None,
                 list: None,
                 cursor: Default::default(),
                 selection: Default::default(),
@@ -143,6 +154,11 @@ impl Controls {
                 query: None,
                 visible: None,
             });
+            if layout::control_form(node) {
+                scroll.form.get_or_insert_with(Default::default).sync(node);
+            } else if scroll.form.take().is_some() || node.kind != "ItemList" {
+                scroll.handle.wheel_row_pitch(0);
+            }
             if !node.callbacks.contains_key("pick") || node.usize("rows") == 0 || node.usize("columns") == 0 {
                 scroll.selection.release();
             }
@@ -151,6 +167,9 @@ impl Controls {
             let across = index("bring_column");
             let query = index("query_revision");
             let saved_offset = saved.and_then(|state| state.scroll.get(&node.key));
+            if saved.is_some() || node.kind != "ItemList" {
+                scroll.pending.set(saved_offset.filter(|_| node.kind == "ItemList").map(|&(_, y)| ListPosition::Saved(y)));
+            }
             if node.kind == "Rows" || (node.kind == "ItemList" && (scroll.list.is_some() || lists::actionable(node))) {
                 let nav = scroll.list.get_or_insert_with(Default::default);
                 let reveal = nav.sync(node, owner, bring, serial, cx);
@@ -159,7 +178,11 @@ impl Controls {
                         scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
                         nav.cancel();
                     } else if let Some(index) = reveal {
-                        nav.reveal(&scroll.handle, index, true, cx);
+                        if node.kind == "ItemList" {
+                            scroll.pending.set(Some(ListPosition::Row(index)));
+                        } else {
+                            nav.reveal(&scroll.handle, index, true, cx);
+                        }
                     }
                     scroll.bring = if node.kind == "ItemList" { layout::selected_item(node) } else { bring };
                     continue;
@@ -182,7 +205,11 @@ impl Controls {
                 if let Some(&(x, y)) = saved_offset {
                     scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
                 } else if let Some(row) = reveal {
-                    scroll.handle.scroll_to_item(cx, row);
+                    if node.kind == "ItemList" {
+                        scroll.pending.set(Some(ListPosition::Row(row)));
+                    } else {
+                        scroll.handle.scroll_to_item(cx, row);
+                    }
                 }
                 scroll.bring = selected;
                 continue;
@@ -218,7 +245,9 @@ impl Controls {
     }
 
     pub(crate) fn resized(&mut self) {
-        self.rooms.clear();
+        // A list or toolbar can keep its bounds while its neighbours
+        // change size. Layout reports only the bounds that changed.
+        self.rooms.retain(|_, room| room.height.is_some());
     }
 
     pub(crate) fn draw(&self, view: &View, gestures: &gestures::Gestures, viewport: (f32, f32), cx: &mut Cx<Window>) -> Element {

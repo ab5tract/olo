@@ -492,6 +492,413 @@ fn a_shorter_tile_keeps_a_visible_cursor_and_home_reveals_its_heading() {
 }
 
 #[test]
+fn a_one_row_list_shows_the_first_card_and_its_heading_before_scrolling() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Cards {
+        view { Panel {
+            ItemList(height: 36, name: "Cards") {
+                Text("Up next", style: .heading)
+                ListItem(state: .normal) { Text("Thank you") }
+                Text("Reviewed", style: .heading)
+                ListItem(state: .complete) { Text("Good morning"); Text("Buenos días", emphasis: true) }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for height in [207, 208, 207] {
+            room(w, 330, height, scale);
+            let lines = lint::drawn(w, review::drawn_lines);
+            near(baseline(&lines, "Up next"), baseline(&lines, "Thank you"), "the first card and its heading");
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_grouped_list_reserves_its_padding_before_fitting_a_row() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Cards {
+        view { Panel {
+            ItemList(height:52, pad_y:10, pad_x:8, name:"Cards", id:"cards") {
+                Text("Up next", style:.heading)
+                ListItem { Text("Thank you",name:"Phrase") }
+                ListItem { Text("Good evening") }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let nodes = room(w, 330, 207, scale);
+        let phrase = named(&nodes, "Phrase");
+        assert!(phrase.height + 0.5 >= m::LABEL_ROW, "The phrase is clipped at {scale}×: {phrase:?}");
+        let lines = lint::drawn(w, review::drawn_lines);
+        near(baseline(&lines, "Up next"), baseline(&lines, "Thank you"), "the card inside the padding");
+        let well = named(&nodes, "Cards");
+        let at = olo_kit::point(px(well.x + well.width / 2.), px(well.y + well.height / 2.));
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(48.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+        let lines = lint::drawn(w, review::drawn_lines);
+        near(baseline(&lines, "Up next"), baseline(&lines, "Good evening"), "the next card");
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(-48.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+    }
+    w.close();
+}
+
+#[test]
+fn a_padded_empty_list_centres_its_hint_inside_the_well() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Journal {
+        view { Panel {
+            ItemList(height:136, pad_y:20, pad_top:12, name:"Entries") {
+                EmptyState(subject:.time) { Text("No entries", style:.heading) }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let nodes = room(w, 330, 207, scale);
+        let bar = part(&nodes, "ScrollBar", "Scroll Bar");
+        let title = named(&nodes, "No entries");
+        near(bar.y + bar.height / 2., title.y + title.height / 2., "empty list after top and bottom padding");
+        assert!(!bar.enabled, "The empty list scrolls at {scale}×");
+    }
+    w.close();
+}
+
+#[test]
+fn a_grouped_list_keeps_the_selected_card_then_allows_manual_scrolling() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Cards {
+        view { Panel {
+            ItemList(height:36, name:"Cards", id:"cards") {
+                Text("Up next", style:.heading)
+                ListItem(selected:true) { Text("First") }
+                ListItem { Text("Second") }
+                ListItem { Text("Third") }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    let nodes = room(w, 330, 207, 1.);
+    let at = on(w, |w, _| w.controls.offsets()["cards"].1);
+    near(at, 0., "the selected first row");
+    let well = named(&nodes, "Cards");
+    let at = olo_kit::point(px(well.x + well.width / 2.), px(well.y + well.height / 2.));
+    on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(48.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+    let lines = lint::drawn(w, review::drawn_lines);
+    near(baseline(&lines, "Up next"), baseline(&lines, "Second"), "the next card after scrolling");
+    room(w, 331, 207, 1.);
+    let lines = lint::drawn(w, review::drawn_lines);
+    near(baseline(&lines, "Up next"), baseline(&lines, "Second"), "the same card after widening the list");
+    let saved = on(w, |w, cx| w.save_state(cx)).unwrap();
+    w.close();
+
+    let mut restored = Hub::new(hub.options.clone(), Proxy::new(|_| {}));
+    restored.open(Some(serde_json::from_str(&saved).unwrap()));
+    let w = &restored.windows[&1];
+    wait(w);
+    let lines = lint::drawn(w, review::drawn_lines);
+    near(baseline(&lines, "Up next"), baseline(&lines, "Second"), "the same card after reopening the list");
+    w.close();
+}
+
+#[test]
+fn a_grouped_list_fits_a_reading_beside_a_long_numeric_label() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Measurements {
+        view { Panel(pad:12) {
+            ItemList(height:36, name:"Samples") {
+                Text("Measurements by location",style:.heading)
+                ListItem { Text("2026-12-27 09:30:00 UTC",digits:true); Text("42",digits:true,name:"Reading") }
+                ListItem { Text("2026-12-27 10:30:00 UTC",digits:true); Text("40",digits:true) }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let nodes = room(w, 330, 207, scale);
+        let ink = lint::drawn(w, review::drawn_text);
+        let reading = ink.iter().find(|t| t.label == "42").unwrap_or_else(|| panic!("Missing reading at {scale}× in {ink:?}"));
+        let bar = part(&nodes, "ScrollBar", "Scroll Bar");
+        let cell = named(&nodes, "Reading");
+        let edge = cell.x + cell.width;
+        let gap = (bar.x - edge) * scale;
+        let inset = m::CELL_INSET * scale;
+        assert!((inset.floor() - 0.01..=inset.ceil() + 0.01).contains(&gap), "{gap}px between the cell and scrollbar at {scale}×");
+        // Right-aligned ink ends on or just inside the cell's last pixel.
+        let slack = (edge - reading.rect.right()) * scale;
+        assert!((-0.011..1.).contains(&slack), "{slack}px after the reading at {scale}×");
+    }
+    w.close();
+}
+
+#[test]
+fn a_short_list_reveals_the_selected_row_at_its_measured_height() {
+    let _lint = Lint::new();
+    for action in ["", ", press:()=>marked = !marked"] {
+        let hub = open_source(
+            &r#"app Charges {
+                state marked = true
+                view { Panel(density:.compact) {
+                    ItemList(height:22, name:"Entries") {
+                        ListItem { Check(marked,label:"Monday",change:b=>marked=b); Text("120 min",digits:true) }
+                        ListItem(selected:trueACTION) { Text("Wednesday") }
+                        ListItem { Stepper(6, name:"Guests", from:1, to:99) }
+                    }
+                } }
+            }"#
+            .replace("ACTION", action),
+        );
+        let w = &hub.windows[&1];
+        for scale in SCALES {
+            for (width, height) in [(408, 204), (330, 207), (840, 560)] {
+                let nodes = room(w, width, height, scale);
+                let list = named(&nodes, "Entries");
+                let ink = lint::drawn(w, review::drawn_text);
+                let day = ink.iter().find(|t| t.label == "Wednesday").unwrap_or_else(|| panic!("Wednesday missing at {width} and {scale}× in {ink:?}"));
+                near(day.middle, list.y + list.height / 2., "selected second entry");
+            }
+        }
+        w.close();
+    }
+}
+
+#[test]
+fn a_list_can_shrink_and_change_selection_in_the_same_update() {
+    let _lint = Lint::new();
+    for action in ["", ", press:()=>small = !small"] {
+        let hub = open_source(
+            &r#"app Schedule {
+                state small = false
+                view { Panel(density:.compact) {
+                    ItemList(height:if small { 22 } else { 90 }, density:.compact, name:"Entries") {
+                        ListItem(selected:!smallACTION) { Text("Monday") }
+                        ListItem(selected:smallACTION) { Text("Wednesday") }
+                        ListItem(selected:falseACTION) { Text("Friday") }
+                    }
+                    Button("Change day", id:"switch", press:()=>small = !small)
+                } }
+            }"#
+            .replace("ACTION", action),
+        );
+        let w = &hub.windows[&1];
+        for scale in SCALES {
+            room(w, 330, 207, scale);
+            press(w, "otalk:switch");
+            wait(w);
+            let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+            let list = named(&nodes, "Entries");
+            near(list.height, 22., "short list");
+            let ink = lint::drawn(w, review::drawn_text);
+            let day = ink.iter().find(|t| t.label == "Wednesday").unwrap_or_else(|| panic!("Wednesday missing at {scale}× in {ink:?}"));
+            near(day.middle, list.y + list.height / 2., "new selection after folding");
+            press(w, "otalk:switch");
+            wait(w);
+        }
+        w.close();
+    }
+}
+
+#[test]
+fn a_short_label_leaves_the_rest_of_the_row_for_a_long_reading() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Measurements {
+        view { Panel(pad:12) {
+            ItemList(height:36, name:"Samples") {
+                Text("Now",style:.heading)
+                ListItem { Text("At"); Text("2026-12-27 09:30:00 UTC",digits:true) }
+                ListItem { Text("At"); Text("2026-12-27 10:30:00 UTC",digits:true) }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        room(w, 330, 207, scale);
+        let ink = lint::drawn(w, review::drawn_text);
+        for text in ["Now", "At", "2026-12-27 09:30:00 UTC"] {
+            assert!(ink.iter().any(|t| t.label == text), "Missing {text} at {scale}× in {ink:?}");
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_one_row_list_fits_the_whole_answer_beside_a_shorter_heading() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Cards {
+        state picked = 0
+        view { Panel(density: .compact, pad: 12) {
+            ItemList(height: 39, name: "Cards") {
+                Text("Als Nächstes", style: .heading)
+                ListItem(state: .normal, name: "First", press: () => picked = 1) { Text("Thank you") }
+                Text("Geübt", style: .heading)
+                ListItem(state: .complete, name: "Greeting", press: () => picked = 2) {
+                    Text("Good morning"); Text("Buenos días", emphasis: true)
+                }
+                ListItem(state: .complete, name: "Request", press: () => picked = 3) {
+                    Text("Please"); Text("Por favor", emphasis: true)
+                }
+            }
+            Text("{picked}", name: "Picked")
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    type_key(w, "tab");
+    for scale in SCALES {
+        for width in [330, 408] {
+            room(w, width, 207, scale);
+            type_key(w, "home");
+            let next = part(&lint::nodes(w), "ListItem", "First").x;
+            type_key(w, "down");
+            let ink = lint::drawn(w, review::drawn_text);
+            let find = |label: &str| ink.iter().find(|t| t.label == label).unwrap_or_else(|| panic!("Missing {label} at {scale}× in {width} points, {ink:?}"));
+            let [heading, prompt, answer] = ["Geübt", "Good morning", "Buenos días"].map(find);
+            near(heading.baseline, prompt.baseline, "heading and prompt");
+            near(prompt.baseline, answer.baseline, "prompt and answer");
+            let nodes = lint::nodes(w);
+            let row = part(&nodes, "ListItem", "Greeting");
+            near(prompt.rect.left() - row.x, m::CELL_INSET + 14. + m::TIGHT, "the checkmark and its gap");
+            if width == 408 {
+                near(row.x, next, "the two groups have room to align");
+            }
+            type_key(w, "down");
+            near(part(&lint::nodes(w), "ListItem", "Request").x, row.x, "rows under the same heading");
+        }
+    }
+    type_key(w, "up");
+    type_key(w, "enter");
+    assert_eq!(read(w, "Picked"), "2");
+    w.close();
+}
+
+#[test]
+fn a_one_row_list_turns_one_card_per_notch_and_keeps_the_thumb_free() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Cards {
+        view { Panel {
+            ItemList(height: 36, id: "cards", name: "Cards") {
+                Text("Up next", style: .heading)
+                ListItem { Text("Please") }
+                ListItem { Text("Thank you") }
+                Text("Reviewed", style: .heading)
+                ListItem { Text("Good morning") }
+                ListItem { Text("Good night") }
+            }
+        } }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    let nodes = room(w, 330, 207, 1.5);
+    let list = part(&nodes, "List", "Cards");
+    let at = olo_kit::point(px(list.x + list.width * 0.5), px(list.y + list.height * 0.5));
+    for (turn, heading, card) in [(48., "Up next", "Thank you"), (48., "Reviewed", "Good morning"), (48., "Reviewed", "Good night"), (-48., "Reviewed", "Good morning")] {
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(turn)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+        let lines = lint::drawn(w, review::drawn_lines);
+        near(baseline(&lines, heading), baseline(&lines, card), "the heading and its card");
+    }
+    let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+    let track = part(&nodes, "ScrollBar", "Scroll Bar");
+    let from = olo_kit::point(px(track.x + track.width * 0.5), px(track.y + track.height * 0.6));
+    let to = olo_kit::point(from.x, from.y + px(1.));
+    let left = olo_kit::MouseButton::Left;
+    click_at(w, from, left, true);
+    on(w, move |_, cx| cx.headless_move(to, Some(left), Default::default())).recv_timeout(lint::DRAWN_GUARD).unwrap();
+    click_at(w, to, left, false);
+    let y = on(w, |w, _| -w.controls.offsets()["cards"].1);
+    assert!(y > 60. && y < 90., "thumb stopped at {y}");
+    w.close();
+}
+
+#[test]
+fn a_one_row_list_keeps_focus_in_view_when_a_heading_becomes_a_job() {
+    let _lint = Lint::new();
+    let list = r#"ItemList(id: "jobs", name: "Jobs", height: 36) {
+        job(0); job(1)
+        if reversed { job(4) } else { job(2) }
+        job(6); job(3)
+    }"#;
+    let hub = open_source(&JOBS.replace("INSERT_LIST", list));
+    let w = &hub.windows[&1];
+    room(w, 330, 207, 1.5);
+    type_key(w, "tab");
+    type_key(w, "down");
+    let visible = |group: &str| {
+        let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+        let list = part(&nodes, "List", "Jobs");
+        assert!(list.focused);
+        assert_eq!(list.row, Some(3));
+        near(part(&nodes, "Heading", group).y, part(&nodes, "ListItem", "Open 6").y, "heading and focused job");
+    };
+    visible("Group 2");
+    press(w, "otalk:reorder");
+    wait(w);
+    visible("Group 0");
+    type_key(w, "enter");
+    assert_eq!(read(w, "Events"), "1/6/0/0");
+    w.close();
+}
+
+#[test]
+fn a_one_row_list_keeps_the_group_beside_the_visible_job() {
+    let _lint = Lint::new();
+    let list = r#"ItemList(id: "jobs", name: "Jobs", height: if window.height < 300 { 36 } else { 280 }) { for i in 0..<7 { job(i) } }"#;
+    let hub = open_source(&JOBS.replace("INSERT_LIST", list));
+    let w = &hub.windows[&1];
+    let visible = |group, job| {
+        let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+        let list = part(&nodes, "List", "Jobs");
+        let heading = part(&nodes, "Heading", &format!("Group {group}"));
+        let row = part(&nodes, "ListItem", &format!("Open {job}"));
+        assert_eq!((list.row, list.rows), (Some(job), Some(7)));
+        let order: Vec<_> = nodes.iter().filter(|n| matches!(n.role.as_str(), "Heading" | "ListItem")).filter_map(|n| n.row).collect();
+        assert_eq!(order, [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!((heading.row, row.row, row.selected), (Some(group), Some(job), Some(job == 1)));
+        assert!(list.focused && !heading.clickable && row.clickable);
+        assert!(right(heading) <= row.x + 0.5 && row.height >= style::line_row(style::PLAIN_SIZE) + 2. * m::TIGHT - 1., "{heading:?} {row:?}");
+        let lines = lint::drawn(w, review::drawn_lines);
+        near(baseline(&lines, &format!("Group {group}")), baseline(&lines, &format!("Job {job}")), "group and job baselines");
+        olo_kit::point(px(heading.x + heading.width * 0.5), px(heading.y + heading.height * 0.5))
+    };
+    let nodes = room(w, 330, 207, 1.5);
+    near(part(&nodes, "Heading", "Group 0").y, part(&nodes, "ListItem", "Open 1").y, "the selected job before Tab");
+    type_key(w, "tab");
+    visible(0, 1);
+    // Down skips the heading at 2 and the disabled job at 3.
+    type_key(w, "down");
+    let label = visible(2, 4);
+    for down in [true, false] {
+        click_at(w, label, olo_kit::MouseButton::Left, down);
+    }
+    wait(w);
+    assert_eq!(read(w, "Events"), "1/-1/0/0");
+    click_button(w, "Open 4");
+    assert_eq!(read(w, "Events"), "1/4/0/0");
+    let nodes = room(w, 840, 560, 1.5);
+    assert!(bottom(part(&nodes, "Heading", "Group 0")) <= part(&nodes, "ListItem", "Open 1").y);
+    type_key(w, "end");
+    room(w, 408, 204, 1.5);
+    visible(2, 6);
+    type_key(w, "enter");
+    assert_eq!(read(w, "Events"), "1/6/0/0");
+    w.close();
+}
+
+#[test]
 fn tab_searches_an_inactive_page_without_activating_the_footer() {
     let _lint = Lint::new();
     let source = LONG.replace("i == 199", "i < 160").replace("bring: selected,", "");

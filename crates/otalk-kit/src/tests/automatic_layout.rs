@@ -6,6 +6,8 @@
 mod breakdown;
 #[path = "automatic_layout/date_picker.rs"]
 mod date_picker;
+#[path = "automatic_layout/form_stops.rs"]
+mod form_stops;
 #[path = "automatic_layout/item_list.rs"]
 mod item_list;
 #[path = "automatic_layout/list_navigation.rs"]
@@ -2338,4 +2340,42 @@ fn scrolling_forms_leave_room_between_their_values_and_the_bar() {
         }
         w.close();
     }
+}
+
+#[test]
+fn a_scrolling_form_keeps_a_whole_reading_and_the_full_scroll_track() {
+    let _lint = Lint::new();
+    // The first channel can fill a short pane on its own. Hide the rest
+    // to check that a previous cut leaves no bar on the smaller form.
+    let source = include_str!("../../../../data/otalk/apps/mixer/app.otalk")
+        .replace("Toolbar(subject: .music)", "Toolbar(subject: .music, away:current.muted)")
+        .replace("Toolbar(subject: .effects)", "Toolbar(subject: .effects, away:current.muted)")
+        .replace("ListItem()", "ListItem(away:current.muted)");
+    let hub = open_source(&source);
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for (width, height) in [(330, 207), (408, 204), (840, 560)] {
+            let nodes = room(w, width, height, scale);
+            let channels = named(&nodes, "Channels");
+            let voice = named(&nodes, "Voice");
+            let bar = nodes.iter().find(|n| n.role == "ScrollBar" && !n.offscreen);
+            assert!(bottom(voice) <= bottom(channels));
+            if height == 560 {
+                assert!(bar.is_none());
+                named(&nodes, "Music level");
+                named(&nodes, "Effects");
+                continue;
+            }
+            let track = bar.expect("a short form needs a vertical bar");
+            near(track.y - channels.y, SCROLL_BAR, "space above the track");
+            near(bottom(channels) - bottom(track), SCROLL_BAR, "space below the track");
+            let next = nodes.iter().find(|n| n.name.as_deref() == Some("Music level")).unwrap();
+            assert!(next.offscreen, "{width}×{height} at {scale}× exposed {} points of the next reading", next.height);
+            click_button(w, "Mute");
+            let reduced = room(w, width, height, scale);
+            assert!(!reduced.iter().any(|n| n.role == "ScrollBar" && !n.offscreen));
+            click_button(w, "Mute");
+        }
+    }
+    w.close();
 }

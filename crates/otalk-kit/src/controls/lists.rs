@@ -48,13 +48,38 @@ pub(crate) struct Navigation {
     last_click: Option<(Key, bool)>,
 }
 
+fn in_view(scroll: &ScrollHandle, top: Pixels, bottom: Pixels, cx: &Cx<Window>) -> bool {
+    let y = -scroll.visual_offset().y;
+    let room = scroll.bounds().size.height;
+    let slack = px(0.5 / cx.scale_factor() + 0.01);
+    if bottom - top > room + slack {
+        return top < y + room && bottom > y;
+    }
+    top >= y - slack && bottom <= y + room + slack
+}
+
 impl Scroller {
+    pub(super) fn position_list(&self, at: ListPosition, cx: &mut Cx<Window>) {
+        match at {
+            // A tall first row starts at the top even when its bottom
+            // extends past the well during a resize.
+            ListPosition::Row(0) => self.handle.set_offset_once_laid_out(cx, point(px(0.), px(0.))),
+            ListPosition::Row(row) => self.handle.scroll_to_item(cx, row),
+            ListPosition::Saved(y) => self.handle.set_offset_once_laid_out(cx, point(self.handle.offset().x, px(y))),
+        }
+    }
+
     pub(super) fn navigation(&self) -> Option<&Navigation> {
         self.list.as_deref().filter(|list| list.enabled)
     }
 
     pub(super) fn item_to_keep(&self, cx: &Cx<Window>) -> Option<usize> {
-        let Some(list) = self.navigation() else { return self.bring };
+        if self.pending.get().is_some() {
+            return None;
+        }
+        let Some(list) = self.navigation() else {
+            return self.bring.filter(|&index| self.handle.bounds_for_item(index).is_some_and(|row| in_view(&self.handle, row.top(), row.bottom(), cx)));
+        };
         let index = if list.focused(cx) { list.model.at() } else { self.bring }?;
         list.in_view(&self.handle, index, cx).then_some(index)
     }
@@ -158,13 +183,7 @@ impl Navigation {
 
     fn in_view(&self, scroll: &ScrollHandle, index: usize, cx: &Cx<Window>) -> bool {
         let Some((top, bottom)) = self.bounds(scroll, index) else { return false };
-        let y = -scroll.visual_offset().y;
-        let room = scroll.bounds().size.height;
-        let slack = px(0.5 / cx.scale_factor() + 0.01);
-        if bottom - top > room + slack {
-            return top < y + room && bottom > y;
-        }
-        top >= y - slack && bottom <= y + room + slack
+        in_view(scroll, top, bottom, cx)
     }
 
     pub(super) fn reveal(&mut self, scroll: &ScrollHandle, index: usize, reflow: bool, cx: &mut Cx<Window>) {
