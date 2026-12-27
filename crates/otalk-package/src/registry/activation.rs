@@ -72,6 +72,7 @@ impl Registry {
             rollback: false,
             safe: false,
             from_editor: false,
+            movement: None,
         })))
     }
 
@@ -172,6 +173,7 @@ impl Registry {
     fn checked(&self, draft: &Draft, actor: &str, pending: &Pending, check: impl FnOnce(&Effective, Option<&LiveInputs>) -> Result<Proof>) -> Result<Candidate> {
         let m = &draft.base.manifest;
         let live = self.check_current(&m.id, draft.expected.as_deref(), draft.generation)?;
+        let navigation = self.checked_links(draft, &pending.snapshot)?;
         // Verify the saved bytes before invoking the checker. A layer-only
         // edit already read the publisher's exact object as its base.
         {
@@ -209,6 +211,7 @@ impl Registry {
             inputs: observed.unwrap_or(proof.inputs),
             dependencies,
             from_editor: draft.from_editor,
+            navigation,
         };
         let id = archive::digest(&serde_json::to_vec(&revision)?);
         let mut versions = Vec::new();
@@ -223,7 +226,10 @@ impl Registry {
         if let Some(current) = &live {
             ensure!(m.publisher == current.publisher, "This app has a different publisher.");
             let prior = self.read_revision(&m.id, &current.revision)?;
-            if prior.snapshot == revision.snapshot
+            // Reinstalling an app can leave the same source in adjacent
+            // revisions. Undo and Redo still need to publish their links.
+            if revision.navigation.is_none()
+                && prior.snapshot == revision.snapshot
                 && current.installed
                 && prior.offers == revision.offers
                 && prior.imports == revision.imports

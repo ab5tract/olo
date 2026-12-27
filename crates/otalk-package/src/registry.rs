@@ -2,6 +2,7 @@
 //! is the one decision a reader needs after a crash.
 
 mod activation;
+mod navigation;
 mod offers;
 pub use offers::Consumer;
 mod repair;
@@ -198,13 +199,14 @@ pub struct Draft {
     // Only an activation taken directly from read_layers follows the
     // working files. Reopening a saved draft is a separate edit.
     from_editor: bool,
+    movement: Option<navigation::Movement>,
     observed: Observed,
     pub(crate) layer_origins: BTreeMap<String, String>,
     pub(crate) shipped: Arc<BTreeMap<String, String>>,
 }
 
 // Approval compares source, settings and revision. The draft file's
-// save token and the choice to follow working files are local to a save.
+// save token, editor watch and Undo or Redo request belong to the caller.
 impl PartialEq for Draft {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -267,6 +269,10 @@ struct Revision {
     // this revision back before its first successful frame.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     from_editor: bool,
+    // These links participate in the ID of a new Undo or Redo. Omitting
+    // them keeps the serialized bytes of ordinary and older revisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    navigation: Option<navigation::Links>,
 }
 
 impl Revision {

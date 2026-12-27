@@ -91,6 +91,7 @@ impl Registry {
             rollback: false,
             safe,
             from_editor: false,
+            movement: None,
         };
         if safe {
             return Ok(draft);
@@ -116,7 +117,11 @@ impl Registry {
 
     pub(super) fn restore(&self, live: &Receipt, revision: &str, safe: bool) -> Result<Draft> {
         let version = self.read_revision(&live.id, revision)?;
-        let mut draft = self.unpack(&live.id, version.snapshot, safe)?;
+        self.restore_snapshot(live, version.snapshot, safe)
+    }
+
+    pub(super) fn restore_snapshot(&self, live: &Receipt, snapshot: Snapshot, safe: bool) -> Result<Draft> {
+        let mut draft = self.unpack(&live.id, snapshot, safe)?;
         draft.expected = Some(live.revision.clone());
         draft.layer_origins.clone_from(&live.layer_origins);
         draft.generation = live.generation;

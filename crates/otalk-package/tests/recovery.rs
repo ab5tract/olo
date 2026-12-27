@@ -387,3 +387,202 @@ fn a_verified_editor_copy_recovers_a_corrupted_layer_without_erasing_the_bad_byt
     assert_eq!(fs::read(damaged.path())?, b"damaged");
     Ok(())
 }
+
+#[test]
+fn an_older_profile_keeps_undo_and_redo_across_a_skipped_release() -> Result<()> {
+    for last in [None, Some("authoring undo"), Some("authoring redo")] {
+        let tmp = tempfile::tempdir()?;
+        let reg = Registry::new(tmp.path());
+        let pristine = reg.activate(&reg.propose(release(1)?)?, "install", checked)?;
+        let mut draft = reg.edit("counter")?;
+        draft.put(badge()?)?;
+        let edited = reg.activate(&draft, "editor", checked)?;
+        let upgraded = reg.activate(&reg.propose(release(3)?)?, "install", checked)?;
+        assert_eq!(upgraded.versions, [1, 3]);
+
+        // The old client used rollback for both commands. Its second
+        // Undo restored release 3, exactly as Redo did.
+        let mut active = reg.activate(&reg.rollback("counter")?, "authoring undo", checked)?;
+        if let Some(actor) = last {
+            active = reg.activate(&reg.rollback("counter")?, actor, checked)?;
+        }
+        let mut original = BTreeMap::new();
+        let app = tmp.path().join("counter");
+        for entry in fs::read_dir(app.join("revisions"))? {
+            let path = entry?.path();
+            let bytes = fs::read(&path)?;
+            let revision: serde_json::Value = serde_json::from_slice(&bytes)?;
+            assert!(revision.get("navigation").is_none());
+            original.insert(path, bytes);
+        }
+        // Go directly from profiles that predate draft save tokens.
+        for entry in fs::read_dir(app.join("drafts"))? {
+            let path = entry?.path();
+            let mut draft: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            for name in ["stamp", "attempt"] {
+                draft.as_object_mut().unwrap().remove(name);
+            }
+            fs::write(path, serde_json::to_vec(&draft)?)?;
+        }
+        drop(reg);
+        let reg = Registry::new(tmp.path());
+        assert_eq!(reg.status("counter")?, active);
+        let apply = |draft| reg.activate(&draft, "author", checked);
+        if last.is_some() {
+            assert!(reg.redo("counter").is_err());
+            assert_eq!(apply(reg.undo("counter")?)?.layer_sha256, edited.layer_sha256);
+        }
+        let back = apply(reg.undo("counter")?)?;
+        assert_eq!(back.layer_sha256, pristine.layer_sha256);
+        assert_eq!(back.version, 1);
+        assert!(reg.undo("counter").is_err());
+        let forward = apply(reg.redo("counter")?)?;
+        assert_eq!(forward.layer_sha256, edited.layer_sha256);
+        assert_eq!(forward.version, 1);
+        assert_eq!(apply(reg.redo("counter")?)?.version, 3);
+        assert!(reg.redo("counter").is_err());
+        for (path, bytes) in original {
+            assert_eq!(fs::read(path)?, bytes);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_or_mismatched_history_cannot_replace_the_active_revision() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let reg = Registry::new(tmp.path());
+    let first = reg.activate(&reg.propose(release(1)?)?, "install", checked)?;
+    let mut draft = reg.edit("counter")?;
+    draft.put(badge()?)?;
+    let saved = reg.activate(&draft, "editor", checked)?;
+    let mut changed = reg.undo("counter")?;
+    changed.base.manifest.name = "Different".into();
+    assert!(reg.activate(&changed, "author", checked).is_err());
+    assert_eq!(reg.status("counter")?, saved);
+
+    let target = tmp.path().join("counter/revisions").join(format!("{}.json", first.revision));
+    let good = fs::read(&target)?;
+    fs::remove_file(&target)?;
+    assert!(reg.undo("counter").is_err());
+    fs::write(&target, b"unfinished")?;
+    assert!(reg.undo("counter").is_err());
+    assert_eq!(reg.status("counter")?, saved);
+    fs::write(&target, good)?;
+
+    let old = reg.activate(&reg.rollback("counter")?, "authoring undo", checked)?;
+    let path = tmp.path().join("counter/drafts").join(format!("{}.json", old.decision.draft));
+    let mut draft: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    draft["expected"] = json!(first.revision);
+    fs::write(&path, serde_json::to_vec(&draft)?)?;
+    assert!(reg.redo("counter").is_err());
+    fs::remove_file(path)?;
+    assert!(reg.redo("counter").is_err());
+    assert_eq!(reg.status("counter")?, old);
+    Ok(())
+}
+
+#[test]
+fn published_links_survive_pruning_and_reject_a_mismatched_legacy_source() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let reg = Registry::new(tmp.path());
+    reg.activate(&reg.propose(release(1)?)?, "install", checked)?;
+    let mut edit = reg.edit("counter")?;
+    edit.put(badge()?)?;
+    let saved = reg.activate(&edit, "editor", checked)?;
+    let back = reg.activate(&reg.undo("counter")?, "author", checked)?;
+    let app = tmp.path().join("counter");
+    let bytes = fs::read(app.join("revisions").join(format!("{}.json", back.revision)))?;
+    let row: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(row["parent"], saved.revision);
+    assert_eq!(row["navigation"], json!({"undo": null,"redo":saved.revision}));
+    for entry in fs::read_dir(app.join("drafts"))? {
+        fs::remove_file(entry?.path())?;
+    }
+    let reopened = Registry::new(tmp.path());
+    let restored = reopened.activate(&reopened.redo("counter")?, "author", checked)?;
+    assert_eq!(restored.layer_sha256, saved.layer_sha256);
+
+    // A rollback draft with a matching author can still contain a later edit.
+    let mut altered = reopened.rollback("counter")?;
+    altered.base.manifest.name = "Changed".into();
+    let ambiguous = reopened.activate(&altered, "authoring undo", checked)?;
+    assert!(reopened.redo("counter").is_err());
+    assert_eq!(reopened.status("counter")?, ambiguous);
+    Ok(())
+}
+
+#[test]
+fn navigation_passes_identical_source_after_reinstallation_or_an_input_change() -> Result<()> {
+    for reinstall in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let reg = Registry::new(tmp.path());
+        reg.activate(&reg.propose(release(1)?)?, "install", checked)?;
+        let mut edit = reg.edit("counter")?;
+        edit.put(badge()?)?;
+        let saved = reg.activate(&edit, "editor", checked)?;
+        let check = |app: &Effective| {
+            let mut proof = checked(app)?;
+            if !reinstall {
+                proof.inputs.records = "2".into();
+            }
+            Ok(proof)
+        };
+        let next = if reinstall {
+            reg.remove("counter")?;
+            reg.propose(release(1)?)?
+        } else {
+            reg.edit("counter")?
+        };
+        let current = reg.activate(&next, "install", check)?;
+        assert_ne!(current.revision, saved.revision);
+        assert_eq!(current.layer_sha256, saved.layer_sha256);
+        let back = reg.activate(&reg.undo("counter")?, "authoring undo", check)?;
+        assert_ne!(back.revision, current.revision);
+        assert_eq!(back.layer_sha256, saved.layer_sha256);
+        assert!(reg.activate(&reg.undo("counter")?, "authoring undo", check)?.layers.is_empty());
+        for _ in 0..2 {
+            let prior = reg.status("counter")?;
+            let forward = reg.activate(&reg.redo("counter")?, "authoring redo", check)?;
+            assert_ne!(prior.revision, forward.revision);
+            assert_eq!(forward.layer_sha256, saved.layer_sha256);
+        }
+        assert!(reg.redo("counter").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn navigation_keeps_both_directions_after_an_older_client_redoes_an_undo() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let reg = Registry::new(tmp.path());
+    reg.activate(&reg.propose(release(1)?)?, "install", checked)?;
+    let mut edit = reg.edit("counter")?;
+    edit.put(badge()?)?;
+    reg.activate(&edit, "editor", checked)?;
+    let mut edit = reg.edit("counter")?;
+    edit.put(layer("detail", "", "// @after buttons\nText(\"More\")")?)?;
+    reg.activate(&edit, "editor", checked)?;
+    let undo = || reg.activate(&reg.undo("counter")?, "authoring undo", checked);
+    let redo = || reg.activate(&reg.redo("counter")?, "authoring redo", checked);
+    assert_eq!(undo()?.layers, ["badge"]);
+    assert!(undo()?.layers.is_empty());
+
+    // The older client has only the previous publication to roll back to.
+    let old = Registry::new(tmp.path());
+    let restored = old.activate(&old.rollback("counter")?, "authoring redo", checked)?;
+    assert_eq!(restored.layers, ["badge"]);
+    assert!(reg.undo("counter")?.layers.is_empty());
+    assert_eq!(redo()?.layers, ["badge", "detail"]);
+    assert!(reg.redo("counter").is_err());
+    assert_eq!(undo()?.layers, ["badge"]);
+    assert!(undo()?.layers.is_empty());
+
+    assert_eq!(redo()?.layers, ["badge"]);
+    let reversed = old.activate(&old.rollback("counter")?, "authoring undo", checked)?;
+    assert!(reversed.layers.is_empty());
+    assert!(reg.undo("counter").is_err());
+    assert_eq!(redo()?.layers, ["badge"]);
+    assert_eq!(redo()?.layers, ["badge", "detail"]);
+    Ok(())
+}

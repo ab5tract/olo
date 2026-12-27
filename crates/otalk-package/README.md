@@ -235,8 +235,17 @@ It compares settings individually. Header conflicts use keys such as
 `header:setting:grouping` and `header:requires`. Choose `Take`, `Skip` or
 `Merge(body)` by key. For a header field, pass a JSON value as the
 merged text. A skipped operation stays local.
-Undo uses a new checked revision. It leaves later
-record edits alone.
+
+`Registry::undo` and `Registry::redo` prepare a draft for the usual checks.
+Publishing the draft leaves record edits alone. A new edit clears Redo.
+`Registry::rollback` still selects the previous publication.
+
+The revision ID covers the serialized revision, including its parent.
+Undo and Redo add an optional `navigation` field with the IDs to visit
+next. Ordinary edits omit that field. To follow an older Undo or Redo,
+the registry compares the saved rollback drafts with the earlier revisions.
+It checks at most 128 entries per lookup and preserves the original bytes
+and IDs. If it cannot identify the source, the active revision stays in place.
 
 Export to a new file. The packer leaves an existing destination untouched.
 An exported rule includes locally edited helpers with stable IDs. Unchanged

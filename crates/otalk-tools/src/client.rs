@@ -383,10 +383,7 @@ impl Client {
                 }
                 Operation::Undo | Operation::Redo => {
                     let redo = matches!(req.operation, Operation::Redo);
-                    if redo {
-                        ensure!(self.registry.history(app)?.iter().any(|e| e.revision == live.expected && e.actor == "authoring undo"), "There is no undone edit to redo.");
-                    }
-                    let draft = self.registry.rollback(app)?;
+                    let draft = if redo { self.registry.redo(app)? } else { self.registry.undo(app)? };
                     ensure!(draft.expected == live.expected, "The revision changed. Try again.");
                     let actor = if redo { "authoring redo" } else { "authoring undo" };
                     let old = Inspection::new(&self.registry, app, &live)?;
