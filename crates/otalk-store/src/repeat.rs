@@ -2,6 +2,8 @@
 //!
 //! Applies to any kind with `start`, `end`, and `repeat` fields.
 
+use std::collections::BTreeSet;
+
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -39,12 +41,18 @@ pub fn repeats(body: &J) -> bool {
 
 /// Expands all occurrences overlapping `[from, to)`, sorted chronologically.
 pub fn times(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Once> {
+    times_with(body, from, to, zone, |s| s.parse().ok())
+}
+
+fn times_with(body: &J, from: i64, to: i64, zone: &TimeZone, mut parse: impl FnMut(&str) -> Option<Date>) -> Vec<Once> {
     let (Some(start), Some(end)) = (body["start"].as_i64(), body["end"].as_i64()) else { return Vec::new() };
     let length = end.saturating_sub(start).max(0);
     let moved = body.get(MOVED).and_then(J::as_object);
     let touches = |s: i64, e: i64| s < to && (e > from || (s == e && s >= from));
     let mut out = Vec::new();
-    for day in days(body, from.saturating_sub(length), to, zone) {
+    let mut dates = None;
+    let mut skipped = |day| dates.get_or_insert_with(|| skipped_dates(body, &mut parse)).contains(&day);
+    for day in days(body, from.saturating_sub(length), to, zone, &mut skipped) {
         if moved.is_some_and(|m| m.contains_key(&day.to_string())) {
             continue;
         }
@@ -56,13 +64,20 @@ pub fn times(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Once> {
     // Scan `@moved` entries separately because a moved occurrence can land outside the rule's date
     // range.
     for (day, at) in moved.into_iter().flatten() {
-        let (Ok(day), Some(s), Some(e)) = (day.parse::<Date>(), at[0].as_i64(), at[1].as_i64()) else { continue };
-        if touches(s, e) && !excepted(body, day) {
+        let (Some(s), Some(e)) = (at[0].as_i64(), at[1].as_i64()) else { continue };
+        if touches(s, e)
+            && let Ok(day) = day.parse::<Date>()
+            && !skipped(day)
+        {
             out.push(Once { day, start: s, end: e });
         }
     }
     out.sort_by_key(|o| (o.start, o.day));
     out
+}
+
+fn skipped_dates(body: &J, parse: &mut impl FnMut(&str) -> Option<Date>) -> BTreeSet<Date> {
+    body["repeat"]["except"].as_array().into_iter().flatten().filter_map(|d| parse(d.as_str()?)).collect()
 }
 
 fn excepted(body: &J, day: Date) -> bool {
@@ -86,13 +101,13 @@ fn overrides_with<'a>(body: &'a J, mut parse: impl FnMut(&str) -> Option<Date> +
         if *key != day.to_string() {
             return None;
         }
-        let skipped = skipped.get_or_insert_with(|| body["repeat"]["except"].as_array().into_iter().flatten().filter_map(|d| parse(d.as_str()?)).collect::<std::collections::BTreeSet<_>>());
+        let skipped = skipped.get_or_insert_with(|| skipped_dates(body, &mut parse));
         (!skipped.contains(&day)).then_some((key.as_str(), fields))
     })
 }
 
 /// Computes unmoved occurrence dates from the recurrence rule that could overlap `[from, to)`.
-fn days(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Date> {
+fn days(body: &J, from: i64, to: i64, zone: &TimeZone, mut skipped: impl FnMut(Date) -> bool) -> Vec<Date> {
     let r = &body["repeat"];
     let first = local(body["start"].as_i64().unwrap_or(0), zone).0;
     let (low, high) = (local(from, zone).0, local(to, zone).0);
@@ -101,7 +116,7 @@ fn days(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Date> {
     let every = r["interval"].as_i64().unwrap_or(1).clamp(1, 1000);
     let mut out = Vec::new();
     let mut add = |d: Date| {
-        if d >= low && d <= until && !excepted(body, d) {
+        if d >= low && d <= until && !skipped(d) {
             out.push(d);
         }
         d <= until && out.len() < MOST
@@ -194,7 +209,8 @@ pub fn on_day(body: &J, day: Date, zone: &TimeZone) -> Option<Once> {
         return Some(Once { day, start: at[0].as_i64()?, end: at[1].as_i64()? });
     }
     let s = moment(day, local(start, zone).1, zone);
-    days(body, s, s, zone).contains(&day).then_some(Once { day, start: s, end: s + end.saturating_sub(start).max(0) })
+    // This single date already passed the exception check above.
+    days(body, s, s, zone, |_| false).contains(&day).then_some(Once { day, start: s, end: s + end.saturating_sub(start).max(0) })
 }
 
 /// Records a single-occurrence time or field override for `day` without altering the recurrence
@@ -267,6 +283,30 @@ mod tests {
         body[MOVED][day(2020, 0)] = json!([0, 1, {"project":"skipped"}]);
         body[MOVED][day(2026, 0)] = json!([0, 1, {"project":"active"}]);
         assert_eq!(count(&body), (1, 1002));
+    }
+
+    #[test]
+    fn a_range_parses_skipped_dates_once_for_scheduled_and_moved_meetings() {
+        let day = |year, offset| Date::constant(year, 1, 1).checked_add(Span::new().days(offset)).unwrap().to_string();
+        let mut moved = serde_json::Map::new();
+        let mut except = Vec::new();
+        for n in 0..1000i64 {
+            let start = n * 86_400_000;
+            moved.insert(day(1970, n), json!([start, start + 1]));
+            except.push(day(2020, n));
+        }
+        let mut body = json!({"start":0,"end":1,"repeat":{"every":"day","except":except},"@moved":moved});
+        let mut parses = 0;
+        let rows = times_with(&body, 0, 1000 * 86_400_000, &TimeZone::UTC, |s| {
+            parses += 1;
+            s.parse().ok()
+        });
+        assert_eq!(rows.len(), 1000);
+        assert_eq!(parses, 1000);
+        body["repeat"]["except"][0] = json!("1970-01-01");
+        let shown = times(&body, 0, 1000 * 86_400_000, &TimeZone::UTC);
+        assert_eq!(shown, rows[1..]);
+        assert!(on_day(&body, rows[0].day, &TimeZone::UTC).is_none());
     }
 
     #[test]
