@@ -1823,3 +1823,45 @@ fn a_bad_control_in_a_draft_layer_gets_one_editable_runtime_diagnostic() -> anyh
     }
     Ok(())
 }
+
+#[test]
+fn a_private_read_points_to_the_editable_layer_after_base_expands() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut app = otalk_package::Package::create("meter", "Meter", "local")?;
+    app.files.get_mut("app.otalk").unwrap().extend_from_slice(b"\n// @id step\nfn step() -> Int for line countUp { 1 }\n// @end\n");
+    let live = otalk_tools::activate(&registry, &registry.propose(app)?, "test")?;
+    let client = Client::new(profile.path());
+    let path = "layers/extra.otalk";
+    let layer = r#"// @layer {"id":"extra","name":"Vérifier","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]}
+// @extend step
+fn step() -> Int for line countUp { base() + count }
+"#;
+    let bad = success(
+        &client,
+        json!({"version":1,"id":"write","op":"batch","app":"meter","base":live.revision,
+        "edits":[{"edit":"write","path":path,"text":layer}]}),
+    )
+    .result;
+    assert_eq!(bad["valid"], false);
+    let problem = &bad["diagnostics"][0];
+    assert!(problem["message"].as_str().unwrap().contains("private state"), "{problem}");
+    let at = &problem["at"];
+    assert_eq!(at["file"], path, "{problem}");
+    assert_eq!(at["revision"], bad["draft"]);
+    let start = layer.rfind("count").unwrap();
+    assert_eq!(at["start"]["byte"], start);
+    assert_eq!(at["end"]["byte"], start + "count".len());
+    assert!(problem["help"].is_string());
+    assert!(!problem["message"].as_str().unwrap().contains("otalk_base_"));
+
+    let fixed = success(
+        &client,
+        json!({"version":1,"id":"repair","op":"repair","app":"meter","base":live.revision,
+        "draft":bad["draft"],"edits":[{"edit":"replace","path":path,"old":" + count","new":""}]}),
+    )
+    .result;
+    assert_eq!(fixed["valid"], true, "{fixed}");
+    assert_eq!(registry.status("meter")?.revision, live.revision);
+    Ok(())
+}

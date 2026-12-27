@@ -64,6 +64,21 @@ pub struct Change {
     pub sha256: String,
 }
 
+/// Keep the compiler span for editors and the source excerpt for plain text callers.
+#[derive(Debug)]
+pub struct LayerProblem {
+    pub problem: otalk_lang::Problem,
+    rendered: String,
+}
+
+impl std::fmt::Display for LayerProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.rendered)
+    }
+}
+
+impl std::error::Error for LayerProblem {}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Effective {
     pub source: String,
@@ -592,7 +607,7 @@ impl Effective {
     /// An override can call a helper that ends up calling the override again.
     pub fn verify(&self, program: &Program) -> Result<()> {
         ensure!(self.matches(&program.source, program.ends), "The checked program belongs to a different revision. Run the checks again.");
-        program.audit_layers(|span| self.layer_at(span.start as usize).map(str::to_owned)).map_err(|p| anyhow::anyhow!("{}", p.show(&program.source)))?;
+        program.audit_layers(|span| self.layer_at(span.start as usize).map(str::to_owned)).map_err(|problem| LayerProblem { rendered: problem.show(&program.source), problem })?;
         for (i, func) in program.funcs.iter().enumerate() {
             if !self.overrides.contains(&*func.name) {
                 continue;

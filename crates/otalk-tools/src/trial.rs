@@ -76,8 +76,11 @@ impl Trial<'_> {
                 return Ok(ResultSet::invalid(json!(failed.diagnostics(&locations))));
             }
         };
-        effective.verify(&program)?;
         let locations = map(app, &draft.id, &program.source, program.ends, effective);
+        if let Err(error) = effective.verify(&program) {
+            let Some(issue) = error.downcast_ref::<otalk_package::LayerProblem>() else { return Err(error) };
+            return Ok(ResultSet::invalid(json!([issue.problem.diagnostic(&locations)])));
+        }
         let index = SourceIndex::new(&program, &locations);
         let mut diagnostics = crate::inspect::spec_diagnostics(&index, effective);
         if diagnostics.iter().any(|d| d.severity == "error") {
