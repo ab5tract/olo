@@ -34,9 +34,10 @@
 #
 # The daemon keeps its state under $HOME/.armada-lint (the lint's made-up home, or any
 # scratch home: never the person's own daemon, whose socket is elsewhere); its agents are
-# shells that print a line now and then. The programs (olo-armada, olo-armadad and oa:
-# `jato build -p olo-armada -p olo-armadad`) are ARMADA_BIN's (a build's folder), else
-# those beside the `olo-armada` on the PATH. The daemon and oa are the ones the app
+# shells that print a line now and then. Build olo-armada, olo-armadad and oa with
+# `jato dev build --cargo-profile -p olo-armada -p olo-armadad`. The lint looks in
+# ARMADA_BIN, then in CARGO_TARGET_DIR's selected profile if set. Otherwise it looks
+# beside the `olo-armada` on PATH. The daemon and oa are the ones the app
 # carries for this machine where the build made them (crates/armadad-carried: static,
 # what a host is given; with this computer's own build the app offers "Daemon update
 # ready" in every picture, as it does for a host set up by an earlier release). What runs the app gives it
@@ -142,7 +143,14 @@ if ! made_up_home; then
   fi
   exit 1
 fi
-bin=${ARMADA_BIN:-$(dirname "$(command -v olo-armada)")}
+if [ -n "${ARMADA_BIN:-}" ]; then
+  bin=$ARMADA_BIN
+elif [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  bin=$CARGO_TARGET_DIR/${TSESSION_PROFILE:-debug}
+  case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+else
+  bin=$(dirname "$(command -v olo-armada)")
+fi
 host="$bin"
 carried="$bin/../armadad/$(uname -m)-unknown-linux-musl/$(uname -m)-unknown-linux-musl/release"
 [ -x "$carried/olo-armadad" ] && [ -x "$carried/oa" ] && host="$carried"
@@ -166,7 +174,7 @@ if [ "${ARMADA_LINT_SEED:-full}" = screens ]; then
   unset OLO_SCREENS_STATE OLO_SCREENS_STATE_FOR
 fi
 ended() {
-  # (Run by hand with no ARMADA_BIN, its oa is the one beside the PATH's olo-armada, which
+  # (Run by hand with neither build path set, its oa is the one beside the PATH's olo-armada, which
   # an installed desktop may not have: said, not left silent with the jobs running.)
   [ -x "$host/oa" ] || echo "armada-lint: no oa in $host: its jobs aren't cancelled (ARMADA_BIN names a build's folder)" >&2
   "$host/oa" stop website lead --tree >/dev/null 2>&1

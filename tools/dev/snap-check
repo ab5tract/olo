@@ -4,7 +4,7 @@ and `shell::glide`): every way a drag can end, in a headless session.
 
   snap-check [--release] [--keep]
 
-Dev builds (`jato build -p app_server -p olo-kache -p olo-weather`), or
+Dev builds (`jato dev build --cargo-profile -p app_server -p olo-kache -p olo-weather`), or
 with --release the release ones. In a session of its own (a new name each
 run, a scratch home under $TMPDIR or /var/tmp, removed after; --keep
 leaves both for a look), Kache and Weather with made-up data. A window
@@ -40,6 +40,7 @@ import sys
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+TARGET = os.path.abspath(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")))
 TSESSION = ["/usr/bin/python3", os.path.join(ROOT, "tools/dev/tsession")]
 NAME = f"snapc{random.randrange(10000)}"
 HOME = os.path.join(os.environ.get("TMPDIR", "/var/tmp"), f"olo-snap-check-{NAME}")
@@ -146,7 +147,7 @@ def main():
     try:
         print(ts("start", NAME, "2560x1600", "--home", HOME, "--owner", os.getpid()).strip().splitlines()[-1])
         for app, var in (("olo-kache", "OLO_KACHE_DEMO"), ("olo-weather", "OLO_WEATHER_DEMO")):
-            ts("run", NAME, f"{var}=1", os.path.join(ROOT, "target", PROFILE, app))
+            ts("run", NAME, f"{var}=1", os.path.join(TARGET, PROFILE, app))
         end = time.time() + 30
         while len(wins()) < 2 and time.time() < end:
             time.sleep(0.3)

@@ -23,9 +23,13 @@ crop of it), lossless. Apps that would show this computer's own
 (the journal, processes, devices, accounts) are left out or run on their
 demo data. Look at every picture before committing it.
 
-Build first: `jato build --release --workspace`, or picture a release's
-own build (OLO_SHOTS_BUILD, below). Run with /usr/bin/python3 (it has
-PIL).
+Use an existing release build (`OLO_SHOTS_BUILD` below) or build the
+screen and the apps in the scenes you select. For the Tracker scene,
+run the following command.
+
+  jato dev build --release -p olo-screen -p olo-session -p app_server -p olo-wlproxy -p olo-bus -p olo-portal -p olo-notifications -p olo-deskbar -p olo-tracker
+
+Run the script with /usr/bin/python3 (it has PIL).
 
 What the pictures show is nobody's: each app runs on its demo (Rex's
 hosts and agents, Token Manager's accounts, Calendar's and To-Do's month,
@@ -76,12 +80,13 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TARGET = os.path.abspath(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")))
 # The build the pictures are of: this tree's release build, or another
 # (OLO_SHOTS_BUILD: a release's own, `/var/tmp/olo-release/target/release`
 # where tools/publish-release.sh built it, so no second workspace build
 # is made for pictures). Where they go: docs/img, or OLO_SHOTS_OUT (to
 # look at them before any replaces one that is there).
-RELEASE = os.environ.get("OLO_SHOTS_BUILD") or os.path.join(ROOT, "target/release")
+RELEASE = os.environ.get("OLO_SHOTS_BUILD") or os.path.join(TARGET, "release")
 OUT = os.environ.get("OLO_SHOTS_OUT") or os.path.join(ROOT, "docs/img")
 # Each scene in its other mode (the website's pictures in both), never
 # over docs/img's own.

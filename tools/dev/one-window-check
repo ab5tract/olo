@@ -4,7 +4,7 @@ while its other window stays behind (SCREEN-ONE-WINDOW, 2026-12-02).
 
   one-window-check [--keep] [--shots DIR]
 
-Uses dev builds (`jato build -p app_server -p olo-wlproxy -p olo-session
+Uses dev builds (`jato dev build --cargo-profile -p app_server -p olo-wlproxy -p olo-session
 -p olo-chrome`). Starts two headless sessions under olo-session (`A` at
 2× scale for the person's display, `B` at 1× scale for an agent screen),
 opens two windows of one Chrome process on `A` pointing at local pages
@@ -37,6 +37,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+TARGET = os.path.abspath(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")))
 PID = os.getpid()
 A = f"onewin-a-{PID}"
 B = f"onewin-b-{PID}"
@@ -203,7 +204,7 @@ def main():
         a_proxied = proxied_socket(A)
         b_proxied = proxied_socket(B)
         rdir = session_env(A).get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-        chrome_bin = os.path.join(ROOT, "target/debug/olo-chrome")
+        chrome_bin = os.path.join(TARGET, "debug/olo-chrome")
         common_args = [
             "GTK_A11Y=none",
             "NO_AT_BRIDGE=1",

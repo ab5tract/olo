@@ -3,7 +3,7 @@
 
   back-check [--keep] [--shot FILE.png] [PATH-TO-olo-rex]
 
-(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato build -p olo-rex
+(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato dev build --cargo-profile -p olo-rex
 -p app_server`.)
 
 ⌘[ in Olo Rex Client was Previous Tab (its key was ⇧⌘[, which a terminal's
@@ -37,6 +37,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).absolute()
 spec = importlib.util.spec_from_loader("tsession", importlib.machinery.SourceFileLoader("tsession", str(HERE / "tsession")))
 ts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ts)
@@ -46,7 +47,7 @@ SCRATCH = Path(f"/var/tmp/olo-back-check-{os.getpid()}")
 ARGS = sys.argv[1:]
 # (--shot FILE.png: the screen once the tabs are up.)
 SHOT = Path(ARGS[ARGS.index("--shot") + 1]).resolve() if "--shot" in ARGS else None
-PROGRAM = Path(next((a for i, a in enumerate(ARGS) if not a.startswith("--") and (i == 0 or ARGS[i - 1] != "--shot")), ROOT / "target/debug/olo-rex")).resolve()
+PROGRAM = Path(next((a for i, a in enumerate(ARGS) if not a.startswith("--") and (i == 0 or ARGS[i - 1] != "--shot")), TARGET / "debug/olo-rex")).resolve()
 SHELL = "com.superlogical.terminal.shell"
 # evdev's codes: the command key (the keyboard profile a session starts
 # with is a Mac's), 1 and 3, [ and ]; the mouse's side buttons.

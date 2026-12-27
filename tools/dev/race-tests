@@ -13,12 +13,12 @@ code, and its reviewer asks. A deterministic sibling — the same race
 forced by channels, a barrier, a held callback — stays in the default
 run, and a hang is fixed, never moved here.
 
-Each marked test is run through `jato test -p PACKAGE NAME -- --ignored`,
-so a failure names its test as usual (the names are long and are what
-tells which code each guards). Nothing else ignored is
-run: the measurements stay in `docs/IGNORED-TESTS.md`.
+Run each marked test with `jato dev test --cargo-profile -p PACKAGE NAME
+-- --ignored --nocapture`. A race needs a fresh run, so let the test
+write its output directly. Without Jato, use Cargo.
 """
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -54,10 +54,11 @@ if not found:
     sys.exit("race-tests: no test is marked race: here" + (f" in {', '.join(sorted(wanted))}" if wanted else ""))
 
 print(f"race-tests: {len(found)} marked", flush=True)
+runner = ["jato", "dev", "test", "--cargo-profile"] if shutil.which("jato") else ["cargo", "test"]
 failed = []
 for package, name, why, path in found:
     print(f"  {package} {name}  ({why})", flush=True)
-    began = subprocess.run(["jato", "test", "-p", package, name, "--", "--ignored"], cwd=repo)
+    began = subprocess.run([*runner, "-p", package, name, "--", "--ignored", "--nocapture"], cwd=repo)
     if began.returncode:
         failed.append((package, name, path))
 if failed:

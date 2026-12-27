@@ -13,11 +13,11 @@ The default mode works as follows.
 
 Each test must make and remove its own folder. Anything it writes to
 the account's home, its XDG folders (config, cache, data, state) or its
-runtime folder reaches the person's files under `jato cargo test -p PKG`. Two of
+runtime folder can reach the person's files under `jato dev test -p PKG`. Two of
 Rex's tests replaced the account's palette index with an empty one
 (found-8, 2026-12-09).
 
-Build the test programs with `jato cargo test --no-run`, or `cargo test
+Build the test programs with `jato dev test --cargo-profile --no-run`, or `cargo test
 --no-run` without Jato. Run each program in its package folder with HOME,
 XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME and
 XDG_RUNTIME_DIR set to empty folders under TMPDIR (default /var/tmp).
@@ -75,8 +75,8 @@ MAX_TMPDIR_BYTES = 107 - 15 - 36
 
 def programs(packages, repo, manifest=None, workspace=False):
     """(label, package folder, executable) of each test program of `packages`."""
-    runner = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
-    args = [*runner, "test", "--no-run", "--message-format=json"]
+    runner = ["jato", "dev", "test", "--cargo-profile"] if shutil.which("jato") else ["cargo", "test"]
+    args = [*runner, "--no-run", "--message-format=json"]
     if manifest:
         args.extend(["--manifest-path", manifest])
     if workspace:
@@ -149,7 +149,15 @@ def populated(repo, folder, exe, root):
     uid, gid = os.getuid(), os.getgid()
     (root / "passwd").write_text(f"sam:x:{uid}:{gid}:Sam:{HOME}:/bin/bash\n")
     (root / "group").write_text(f"sam:x:{gid}:sam\n")
-    target = (repo / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+    # The test has Cargo's target/tmp path compiled into it. Jato dev
+    # picks its own target even when the caller sets CARGO_TARGET_DIR.
+    binary = Path(exe)
+    if binary.match("debug/deps/*"):
+        target = binary.parents[2]
+    elif binary.match("debug/build/*/*/out/*"):
+        target = binary.parents[5]
+    else:
+        target = (repo / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     for name in ("run", "tmp", "var", "cargo", "long"):
         (root / name).mkdir(mode=0o700)
     env = dict(HOME=HOME, USER="sam", LOGNAME="sam", SHELL="/bin/bash", LANG="C.UTF-8",
@@ -163,8 +171,7 @@ def populated(repo, folder, exe, root):
                "--bind", root / "tmp", "/tmp", "--bind", root / "var", "/var/tmp",
                "--ro-bind", root / "passwd", "/etc/passwd", "--ro-bind", root / "group", "/etc/group",
                "--ro-bind", repo, repo, "--chdir", folder]
-    # Cargo puts this path in integration tests at compile time. The
-    # bus tests bind sockets there and wired.rs builds a network fixture.
+    # The bus tests bind sockets there and wired.rs builds a network fixture.
     if (target / "tmp").is_dir():
         command.extend(["--bind", root / "cargo", target / "tmp"])
         env["CARGO_TARGET_TMPDIR"] = str(target / "tmp")

@@ -11,6 +11,11 @@
 #   BUSD=$(tools/dev/busd-lenient)
 #   $BUSD --address unix:path=/var/tmp/olo-dev/NAME/bus.sock &
 set -e
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo "tools/dev/busd-lenient builds busd with relaxed match rules for tests and prints its path."
+    echo "It uses jato dev build --release or, without Jato, cargo build --release."
+    exit 0
+fi
 DIR=$HOME/.cache/olo-dev/busd-lenient
 BIN=$DIR/busd-0.5.0/target/release/busd
 if [ -x "$BIN" ]; then echo "$BIN"; exit 0; fi
@@ -25,7 +30,9 @@ mkdir -p "$DIR"
 cd "$DIR"
 [ -d busd-0.5.0 ] || curl -sSfL https://static.crates.io/crates/busd/busd-0.5.0.crate | tar xz
 [ -d zbus-5.13.1 ] || curl -sSfL https://static.crates.io/crates/zbus/zbus-5.13.1.crate | tar xz
-python3 - <<'PY'
+python3 - "$BIN" <<'PY'
+import json, os, shutil, subprocess, sys, tempfile
+
 p = "zbus-5.13.1/src/match_rule/mod.rs"
 s = open(p).read()
 old = "            let (key, value) = component.split_once('=').ok_or(Error::InvalidMatchRule)?;\n"
@@ -38,8 +45,25 @@ p = "busd-0.5.0/Cargo.toml"
 s = open(p).read()
 if "[patch.crates-io]" not in s:
     open(p, "a").write('\n[patch.crates-io]\nzbus = { path = "../zbus-5.13.1" }\n')
+
+# Jato chooses its own target directory. Keep a copy beside the patched source
+# so callers can reuse the helper without rebuilding it.
+runner = ["jato", "dev"] if shutil.which("jato") else ["cargo"]
+build = subprocess.run([*runner, "build", "--release", "--quiet", "--message-format=json-render-diagnostics"],
+                       cwd="busd-0.5.0", env=dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="false"),
+                       stdout=subprocess.PIPE, text=True)
+if build.returncode:
+    sys.exit(build.returncode)
+dest = sys.argv[1]
+for line in build.stdout.splitlines():
+    unit = json.loads(line)
+    if unit.get("reason") == "compiler-artifact" and unit.get("executable") and unit["target"]["name"] == "busd":
+        if os.path.realpath(unit["executable"]) != os.path.realpath(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(dest)) as temp:
+                os.replace(shutil.copy2(unit["executable"], temp), dest)
+        break
+if not os.access(dest, os.X_OK):
+    sys.exit(f"busd-lenient: no executable at {dest}")
 PY
-BUILD=cargo
-command -v jato >/dev/null 2>&1 && BUILD=jato
-(cd busd-0.5.0 && CARGO_PROFILE_RELEASE_DEBUG=false "$BUILD" build --release --quiet >&2)
 echo "$BIN"

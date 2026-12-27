@@ -5,7 +5,7 @@ progress, from its start to its end.
   download-note-check [--shots DIR] [--scale N] [--dark] [PATH-TO-olo-chrome]
 
 (PATH-TO-olo-chrome defaults to target/debug/olo-chrome, with the
-olo-notifications beside it: `jato build -p olo-chrome -p
+olo-notifications beside it: `jato dev build --cargo-profile -p olo-chrome -p
 olo-notifications -p app_server`.)
 
 Slack's window is an app's, with no Chrome toolbar, so Chrome's own
@@ -46,6 +46,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).absolute()
 spec = importlib.util.spec_from_loader("tsession", importlib.machinery.SourceFileLoader("tsession", str(HERE / "tsession")))
 ts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ts)
@@ -57,7 +58,7 @@ VALUED = ("--shots", "--scale")
 SHOTS = Path(ARGS[ARGS.index("--shots") + 1]).resolve() if "--shots" in ARGS else None
 SCALE = ARGS[ARGS.index("--scale") + 1] if "--scale" in ARGS else "1"
 THEME = "dark" if "--dark" in ARGS else "light"
-PROGRAM = Path(next((a for i, a in enumerate(ARGS) if not a.startswith("--") and (i == 0 or ARGS[i - 1] not in VALUED)), ROOT / "target/debug/olo-chrome")).resolve()
+PROGRAM = Path(next((a for i, a in enumerate(ARGS) if not a.startswith("--") and (i == 0 or ARGS[i - 1] not in VALUED)), TARGET / "debug/olo-chrome")).resolve()
 SCREEN = (1400, 900)
 # The banners' surface: at the screen's bottom right, this far from its
 # edges (apps/notifications: `open_banners`, `GAP`).

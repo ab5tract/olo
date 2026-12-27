@@ -62,8 +62,10 @@ Shells in a session keep their history in its bash_history, not yours.
 the desktop ID. It sends SIGKILL to survivors after 3 s, waits for
 them to exit and clears the session's files in the runtime directory.
 Runs as the repo owner when invoked as root. Programs come from
-target/debug; TSESSION_PROFILE=release runs target/release's (measuring
-speed: tools/dev/bench).
+target/debug by default. TSESSION_PROFILE=release selects target/release.
+For Jato dev builds, add --message-format=json-render-diagnostics to the
+build command. Set CARGO_TARGET_DIR to the directory above debug or
+release in the reported executable path.
 """
 import fcntl, glob, json, math, os, pwd, re, runpy, select, shlex, shutil, signal, socket, stat, subprocess, sys, time
 from contextlib import ExitStack, contextmanager, suppress
@@ -93,10 +95,7 @@ START_HANG_GUARD = 75
 KILL_HANG_GUARD = 75
 
 def build_command(package):
-    # The program must land in the target directory tsession reads.
-    runner = "jato cargo" if shutil.which("jato") else "cargo"
-    release = " --release" if PROFILE == "release" else ""
-    return f"{runner} build{release} -p {package}"
+    return PATHS["build_hint"]([package], PROFILE)
 
 
 # A D-Bus daemon for each session's own session bus (busd, `cargo install

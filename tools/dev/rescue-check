@@ -3,7 +3,7 @@
 
   rescue-check
 
-Release builds (`cargo build --release -p app_server -p olo-rescue -p
+Release builds (`jato dev build --release -p app_server -p olo-rescue -p
 olo-session -p olo-styled-edit`). Checks, exiting 1 on a mismatch:
 
   the keys    Ctrl+Shift+Super+Delete (and Backspace) from a window that

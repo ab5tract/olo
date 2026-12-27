@@ -1,5 +1,6 @@
-"""The desktop files and sockets that tsession and ui-lint share."""
+"""The desktop folders and build paths that tsession and ui-lint share."""
 import os
+import shutil
 import stat
 import sys
 
@@ -13,6 +14,17 @@ def paths(uid):
     if PRIVATE:
         return os.path.join(PRIVATE, "desks"), os.path.join(PRIVATE, "run")
     return "/var/tmp/olo-dev", f"/run/user/{uid}"
+
+
+def build_hint(packages, profile):
+    """Show how to build the missing programs and point both tools at them."""
+    selection = " ".join(f"-p {package}" for package in packages)
+    if not shutil.which("jato"):
+        release = " --release" if profile == "release" else ""
+        return f"cargo build{release} {selection}"
+    flags = "--profile release" if profile == "release" else "--cargo-profile"
+    return (f"jato dev build {flags} {selection} --message-format=json-render-diagnostics. "
+            f"Set CARGO_TARGET_DIR to the directory above {profile} in the reported executable path")
 
 
 def prepare():

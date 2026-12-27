@@ -18,16 +18,15 @@ a vertical half, a horizontal half, a quarter, a vertical third and a
 horizontal third (CLAUDE.md, "Every tiling layout"). One whose least size
 is bigger than a layout's tile is an error there. Run it on the smallest
 screen (`--screen 2560x1600 --scales 2`, 1280 × 800 points) and on the
-person's. --layouts L,... runs those layouts alone ("a vertical half,a
-quarter,a vertical third": the pre-push hook's narrow ones at 1.5×).
+person's. --layouts L,... limits the check to the named layouts, for
+example --layouts "a vertical half,a quarter,a vertical third".
 --shots DIR keeps a picture of each window in each layout and tab
 (DIR/APP-LAYOUT[-TAB].png, under DIR/WxH@S/ with --screens), to look at,
 each once the app confirms that its drawing reached app_server.
 
---screens WxH@S,...: each app on each of those screens in turn, each at
-its own scale (in place of --screen and --scales), light and dark: what
-the pre-push hook runs with --tiles, on the smallest screen and the
-person's. --person-screens prints the person's screens so (each one's
+--screens WxH@S,...: each app on those screens in turn, each at
+its own scale (in place of --screen and --scales), light and dark.
+--person-screens prints the person's screens so (each one's
 size in pixels as it's turned, and its scale), read from their session
 (app_server's `outputs`, $OLO_SOCKET: nothing else is asked of it, and
 nothing is run there); nothing without a session.
@@ -65,19 +64,16 @@ which cargo changes whenever it links them again; this script's,
 tsession's and fixture-home's text; the screen, scales and --review). An
 app that had errors always runs. --no-cache runs every one.
 
-APP picks some (by name, as listed with --list, or its directory in apps/
-as "disk-usage", or "prefs:PANEL"; case and spaces don't count), an
-app's name its other looks too ("armada": "Armada", "Armada's Hosts" and
-the rest, as the pre-push names an app that changed). It
-runs release builds: `cargo build --release --workspace` first. Run by
-the pre-push hook when UI code changed (tools/hooks), and by
-tools/install-session.sh. See "The layout lint" in docs/HACKING.md.
+APP selects an app by its --list name, its directory under apps/ or
+"prefs:PANEL". Case and spaces don't count. An app's name includes
+its other windows. For example, "armada" includes "Armada's Hosts".
 
---dev runs the dev profile's builds (target/debug, optimized too) while
-you work (CLAUDE.md, "Build what you change"): build the packages you
-lint and what the lint runs beside them, `cargo build -p app_server -p
-olo-preview -p olo-fakesound -p PACKAGE` (and `-p olo-dnf-fake` for OS
-Updates' fake package service), not the whole workspace in release.
+While editing, use --dev. Build the selected apps and the programs
+they need with `jato dev build --cargo-profile -p app_server -p
+olo-preview -p olo-fakesound -p PACKAGE --message-format=json-render-diagnostics`.
+Add `-p olo-dnf-fake` for OS Updates. Set CARGO_TARGET_DIR to the directory
+above debug in the app's executable path. Without --dev the lint reads
+release builds. See "The layout lint" in docs/HACKING.md.
 """
 import hashlib, json, os, runpy, secrets, signal, socket, struct, subprocess, sys, threading, time
 from typing import NamedTuple
@@ -90,12 +86,8 @@ BASE, RUNTIME = PATHS["paths"](os.getuid())
 # lints in PID namespaces of their own had the same name, and one removed the other's
 # folder.)
 RUN = secrets.token_hex(4)
-# Which builds it runs: release (the pre-push hook's, and what's ready),
-# or with --dev the dev profile's (target/debug), as it's being worked on.
 PROFILE = "debug" if "--dev" in sys.argv[1:] else "release"
-# Where the builds are: CARGO_TARGET_DIR's, as tsession takes it (a
-# subagent builds in a folder of its own, tools/dev/agents), else the
-# repository's.
+# Read the same programs as tsession.
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
 
 # Preferences' panels (Bluetooth stays out of test runs; AirPods needs
@@ -1392,10 +1384,12 @@ def build_line(programs):
     import tomllib
 
     owner = {}
-    members = tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))["workspace"]["members"]
+    with open(os.path.join(ROOT, "Cargo.toml"), "rb") as workspace:
+        members = tomllib.load(workspace)["workspace"]["members"]
     for manifest in (m for pattern in members for m in glob.glob(os.path.join(ROOT, pattern, "Cargo.toml"))):
         try:
-            t = tomllib.load(open(manifest, "rb"))
+            with open(manifest, "rb") as source:
+                t = tomllib.load(source)
         except (OSError, ValueError):
             continue
         package = t.get("package", {}).get("name")
@@ -1406,7 +1400,7 @@ def build_line(programs):
         for n in names:
             owner.setdefault(n, package)
     packages = list(dict.fromkeys(owner.get(p, p) for p in programs))
-    return "jato cargo build " + " ".join(f"-p {p}" for p in packages) + (" --release" if PROFILE == "release" else "")
+    return PATHS["build_hint"](packages, PROFILE)
 
 
 def signature(exe, screen, scales, show_review, tiles=False, language=None):
@@ -1446,10 +1440,7 @@ def tiles_said(tiles):
 
 
 def cache_key(app, screen, scales, show_review, tiles, language=None):
-    """An app's results for one way of running it: each kept apart (one
-    entry an app, the pre-push hook's runs on five screens put each
-    other's out, and every app was run again every time); another
-    language's too, so an English run never stands for a German one."""
+    """Keep each screen, layout, language and build profile separate."""
     return f"{app}|{screen}@{scales}|{tiles_said(tiles)}|{'review' if show_review else ''}|{PROFILE}" + (f"|{language}" if language else "") + ("|words" if CHECK_WORDS else "")
 
 
@@ -2835,7 +2826,7 @@ def self_test():
     holds; and Armada as the tree built it, seeded with a person of this computer's
     account's name: an error the lint finds on its windows and says without the name (or,
     where that name is a word of the seed's, the run's one line saying it isn't looked
-    for). Armada is built in the profile asked first (jato cargo build -p olo-armada -p
+    for). Armada is built in the profile asked first (jato dev build --cargo-profile -p olo-armada -p
     app_server -p olo-fakesound -p olo-armadad, then ui-lint --dev --self-test); where it
     isn't, that case fails in words, with the line that builds it."""
     import tempfile
@@ -2852,12 +2843,16 @@ def self_test():
         with open(os.path.join(path, program), "w") as f:
             f.write(f"#!/bin/sh\ntouch {mark}\nexec sleep 30\n")
         os.chmod(os.path.join(path, program), 0o755)
+        os.symlink(program, os.path.join(path, "jato"))
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET")}
         env.update(HOME=home, CARGO_TARGET_DIR=target, PATH=f"{path}:/usr/bin:/bin")
         lint = lambda: subprocess.run(["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if PROFILE == "debug" else []), name], env=env, capture_output=True, text=True, timeout=300)
         checks = []
         first = lint()
-        said = f"{name}: not linted: {program}, olo-app-server, olo-fakesound aren’t built in {os.path.join(target, PROFILE)} (jato cargo build -p {program} -p app_server -p olo-fakesound{' --release' if PROFILE == 'release' else ''}), and never run from the PATH"
+        build = "jato dev build " + ("--profile release" if PROFILE == "release" else "--cargo-profile")
+        hint = (f"{build} -p {program} -p app_server -p olo-fakesound --message-format=json-render-diagnostics. "
+                f"Set CARGO_TARGET_DIR to the directory above {PROFILE} in the reported executable path")
+        said = f"{name}: not linted: {program}, olo-app-server, olo-fakesound aren’t built in {os.path.join(target, PROFILE)} ({hint}), and never run from the PATH"
         lines = first.stdout.splitlines()
         checks.append((f"an app the tree hasn't built, with a program of its name on the PATH: {lines}, exit {first.returncode}", first.returncode == 1 and lines == [said, "ui-lint: 1 errors"] and not os.path.exists(mark)))
         # (A cache from before the refusal, saying the entry was clean, as the lint's run of
@@ -4045,8 +4040,6 @@ def main():
     use_cache = "--no-cache" not in a
     scales = [float(s) for s in (a[a.index("--scales") + 1].split(",") if "--scales" in a else ["1", "1.5", "2"])]
     tiles = "--tiles" in a
-    # (--layouts NAMES: those of the tiled layouts alone, comma-separated, "a vertical
-    # third,a quarter": the pre-push hook's narrow layouts at 1.5×.)
     if "--layouts" in a:
         named = tuple(n.strip() for n in a[a.index("--layouts") + 1].split(",") if n.strip())
         unknown = [n for n in named if n not in ALL_LAYOUTS]
@@ -4095,13 +4088,8 @@ def main():
                 runs.append(run)
     where = lambda run: (f" on {run[0]} at {run[1][0]:g}×" if len(runs) > 1 else "") + (f" in {language}" if language else "")
     jobs = int(a[a.index("--jobs") + 1]) if "--jobs" in a else max(2, min(4, (os.cpu_count() or 4) // 4))
-    # Background work beside the person's desktop: the lint and every
-    # session it starts at idle priority (they inherit it), so they take
-    # only the processor time nothing else wants. Run by the pre-push
-    # hook, a dozen sessions at once loaded the computer while the person
-    # worked (2026-11-15: app_server was ended mid-lint, its realtime
-    # loop past rtkit's hard limit, the likeliest cause; HACKING, "Fast
-    # and light").
+    # The lint and its test desktops share the computer with the user.
+    # Keep them at idle priority.
     try:
         os.nice(19)
         os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
@@ -4124,15 +4112,13 @@ def main():
         want = {norm(p) for p in picked}
         # (Each name names an entry, or the run fails at once, saying which named none: one
         # of several that matched nothing was dropped without a word, and the run passed on
-        # the rest, builders 2 and 8, 2026-12-09. The pre-push passes only names --list has.)
+        # the rest, builders 2 and 8, 2026-12-09.)
         known = {norm(s[0]) for s in specs} | {norm(s[0].split("'s ", 1)[0]) for s in specs}
         unknown = [p for p in picked if norm(p) not in known]
         if unknown:
             print(f"ui-lint: no entry named {', '.join(f'“{p}”' for p in unknown)} (`tools/dev/ui-lint --list` names them): nothing linted", flush=True)
             return 1
-        # (An app's other looks with it, "Armada's Hosts" with "armada": the pre-push
-        # names an app by its folder, and an Armada change linted "Armada" alone, its
-        # dialogs and the Activity tab's own look never, 2026-12-08.)
+        # A folder name like "armada" also selects windows such as "Armada's Hosts".
         specs = [s for s in specs if norm(s[0]) in want or norm(s[0].split("'s ", 1)[0]) in want]
     # Those whose build and lint are as when they came out clean: not again.
     all_themes = "--all-themes" in a

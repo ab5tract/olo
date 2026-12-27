@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -608,21 +609,72 @@ class PilotTest(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         audit()
 
-    def test_build_selects_the_requested_profile(self):
-        for runner in ("jato", "cargo"):
+    def test_build_uses_the_reported_target_for_cli_and_desktop(self):
+        for runner, target in (("jato", "shared"), ("jato", "managed target"), ("cargo", "shared")):
             for profile in ("debug", "release"):
-                with self.subTest(runner=runner, profile=profile), tempfile.TemporaryDirectory() as tmp:
-                    module = script("otalk", TSESSION_PROFILE=profile, CARGO_TARGET_DIR=tmp)
-                    with patch.object(sys, "argv", ["otalk", "--build"]), patch("subprocess.run") as run, \
-                            patch("shutil.which", return_value=runner if runner == "jato" else None):
-                        with self.assertRaises(SystemExit) as stop:
-                            module["main"]()
-                    self.assertIn(str(Path(tmp) / profile / "otalk"), str(stop.exception))
-                    command = run.call_args.args[0]
-                    prefix = ["jato", "cargo", "build"] if runner == "jato" else ["cargo", "build"]
-                    self.assertEqual(command[:len(prefix)], prefix)
-                    self.assertIn("olo-otalk", command)
-                    self.assertEqual("--release" in command, profile == "release")
+                with self.subTest(runner=runner, target=target, profile=profile), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp).resolve()
+                    shared = root / "shared"
+                    program = root / target / profile / "otalk"
+                    for path in (shared / profile / "otalk", program):
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.touch(mode=0o700)
+                    module = script("otalk", TSESSION_PROFILE=profile, CARGO_TARGET_DIR=str(shared))
+                    messages = [
+                        {"reason": "compiler-artifact", "target": {"name": "otalk", "kind": ["lib"]}, "executable": None},
+                        {"reason": "compiler-artifact", "target": {"name": "otalk", "kind": ["bin"]}, "executable": str(program)},
+                        {"reason": "compiler-artifact", "target": {"name": "olo-preview", "kind": ["bin"]},
+                         "executable": str(program.parent / "olo-preview")},
+                        {"reason": "build-finished", "success": True},
+                    ]
+                    with patch.object(sys, "argv", ["otalk", "--build", "--out", str(root / "out")]), \
+                            patch("shutil.which", return_value=runner if runner == "jato" else None), \
+                            patch("tempfile.TemporaryDirectory", return_value=tempfile.TemporaryDirectory(dir=tmp)), \
+                            patch("subprocess.run") as run, patch.object(module["Session"], "exercise", autospec=True) as exercise:
+                        run.return_value.stdout = "\n".join(map(json.dumps, messages))
+                        module["main"]()
+                    command = ["jato", "dev", "build"] if runner == "jato" else ["cargo", "build"]
+                    if profile == "release":
+                        command.append("--release")
+                    elif runner == "jato":
+                        command.append("--cargo-profile")
+                    command += ["--message-format=json-render-diagnostics", "-p", "olo-otalk", "-p", "app_server",
+                                "-p", "olo-session", "-p", "olo-bus", "-p", "olo-fakesound", "-p", "olo-preview"]
+                    run.assert_called_once_with(command, cwd=module["ROOT"], check=True, stdout=subprocess.PIPE, text=True)
+                    session = exercise.call_args.args[0]
+                    with patch("subprocess.run", return_value=Mock(returncode=0, stdout="{}")) as launch:
+                        session.cli("status", "hours")
+                        session.kit("run", "otalk")
+                    cli, desktop = launch.call_args_list
+                    self.assertEqual(cli.args[0][0], program)
+                    self.assertEqual(desktop.kwargs["env"]["CARGO_TARGET_DIR"], str(root / target))
+                    self.assertEqual(desktop.kwargs["env"]["TSESSION_PROFILE"], profile)
+
+    def test_build_never_uses_an_old_binary_when_the_executable_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "debug" / "otalk"
+            old.parent.mkdir()
+            old.touch(mode=0o700)
+            module = script("otalk", TSESSION_PROFILE="debug", CARGO_TARGET_DIR=tmp)
+            with patch.object(sys, "argv", ["otalk", "--build"]), patch("shutil.which", return_value="jato"), \
+                    patch("subprocess.run") as run, patch.object(module["Session"], "exercise") as exercise:
+                for path, message in ((None, "did not report"), (Path(tmp) / "release" / "otalk", "did not report"),
+                                      (Path(tmp) / "missing" / "debug" / "otalk", "file is missing")):
+                    run.return_value.stdout = json.dumps({"reason": "compiler-artifact", "target": {"name": "otalk", "kind": ["bin"]},
+                                                          "executable": str(path) if path else None})
+                    with self.subTest(path=path), self.assertRaisesRegex(SystemExit, message):
+                        module["main"]()
+                exercise.assert_not_called()
+
+    def test_failed_jato_build_does_not_retry_with_cargo(self):
+        module = script("otalk", TSESSION_PROFILE="debug")
+        with patch.object(sys, "argv", ["otalk", "--build"]), patch("shutil.which", return_value="jato"), \
+                patch("subprocess.run", side_effect=subprocess.CalledProcessError(101, "jato")) as run, \
+                patch.object(module["Session"], "exercise") as exercise:
+            with self.assertRaises(subprocess.CalledProcessError):
+                module["main"]()
+            run.assert_called_once()
+            exercise.assert_not_called()
 
     def test_pilot_checks_art_before_an_archive_is_requested(self):
         pilot = script("otalk-pilot")
