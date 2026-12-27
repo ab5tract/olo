@@ -80,27 +80,34 @@ fn put_layer(draft: &mut Draft, path: &str, text: &str) -> Result<()> {
 
 // Older editors stored layers in the files map. Replay those files
 // first, then each operation in the order requested.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
     File(String),
     Operation(usize),
 }
 
-impl Changes {
-    fn layer_text(&self, path: &str) -> Option<(Slot, &str)> {
-        let last = self.operations.iter().enumerate().rev().find_map(|(i, edit)| match edit {
-            Edit::Write { path: name, text } if name == path => Some((Slot::Operation(i), text.as_str())),
-            _ => None,
-        });
-        last.or_else(|| self.files.get(path).map(|text| (Slot::File(path.to_owned()), text.as_str())))
-    }
+enum Target {
+    Current,
+    Rejected(Slot),
+    Pending,
+}
 
-    // Stop at the same edit as Apply. Earlier layers already include
-    // renames and copies. The rejected layer and later writes still have
-    // their original text, even when the package cannot be previewed.
-    fn pending_layer(&self, prefix: &mut Draft, path: &str) -> Option<(Slot, &str)> {
-        let (stopped, _) = self.replay(prefix).err()?;
-        self.layer_text(path).filter(|(slot, _)| *slot >= stopped)
+fn edits_source(edit: &Edit, path: &str) -> bool {
+    matches!(edit, Edit::Write { path: target, .. } | Edit::Replace { path: target, .. } if path == target)
+}
+
+fn replace_once(text: &mut String, old: &str, new: &str) -> Option<()> {
+    // `match_indices` skips overlapping matches.
+    let at = text.find(old).filter(|&start| !old.is_empty() && text.rfind(old) == Some(start))?;
+    text.replace_range(at..at + old.len(), new);
+    Some(())
+}
+
+impl Changes {
+    fn rejected(&self, slot: &Slot, path: &str) -> bool {
+        match slot {
+            Slot::File(name) => name == path,
+            Slot::Operation(i) => edits_source(&self.operations[*i], path),
+        }
     }
 
     fn write(&mut self, path: String, text: String, slot: Option<Slot>) -> Result<()> {
@@ -123,47 +130,172 @@ impl Changes {
         Ok(())
     }
 
-    fn editable(&self, draft: &Draft, path: &str) -> Result<(String, Option<Slot>)> {
-        if layer_name(path).is_some() || path == "manifest.json" {
-            let mut prefix = draft.clone();
-            if let Some((slot, text)) = self.pending_layer(&mut prefix, path) {
-                return Ok((text.to_owned(), Some(slot)));
-            }
-            return Ok((read(&prefix, path)?, None));
+    fn editable(&self, draft: &Draft, path: &str) -> Result<(String, Target)> {
+        if layer_name(path).is_none() && path != "manifest.json" {
+            let text = self.files.get(path).cloned().map_or_else(|| read(draft, path), Ok)?;
+            return Ok((text, Target::Current));
         }
-        let text = self.files.get(path).cloned().map_or_else(|| read(draft, path), Ok)?;
-        Ok((text, None))
+        let mut prefix = draft.clone();
+        let Err((stopped, _)) = self.replay(&mut prefix) else {
+            return Ok((read(&prefix, path)?, Target::Current));
+        };
+
+        // At the failed edit, show exactly what needs fixing. For other
+        // layers, show their raw text until renames and copies can run.
+        let rejected = self.rejected(&stopped, path);
+        let mut text = read(&prefix, path);
+        let edits = match &stopped {
+            Slot::File(name) => {
+                if path >= name.as_str()
+                    && let Some(source) = self.files.get(path)
+                {
+                    text = Ok(source.clone());
+                }
+                if rejected { &[] } else { &self.operations[..] }
+            }
+            Slot::Operation(i) if rejected => &self.operations[*i..=*i],
+            Slot::Operation(i) => &self.operations[*i + 1..],
+        };
+        for edit in edits {
+            match edit {
+                Edit::Write { path: name, text: source } if name == path => text = Ok(source.clone()),
+                Edit::Replace { path: name, old, new } if name == path => {
+                    if let Ok(raw) = &mut text {
+                        // Keep a bad header editable. If the old text no
+                        // longer matches, leave the source as it was.
+                        let _ = replace_once(raw, old, new);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((text?, if rejected { Target::Rejected(stopped) } else { Target::Pending }))
     }
 
     pub fn read(&self, draft: &Draft, path: &str) -> Result<String> {
         self.editable(draft, path).map(|(text, _)| text)
     }
 
+    // Only a write that actually failed can be replaced in place. The
+    // rest must retain their order until the preceding edits can run.
+    fn rejected_write(&self, draft: &Draft, path: &str) -> Option<Slot> {
+        if !self.files.contains_key(path) && !self.operations.iter().any(|edit| edits_source(edit, path)) {
+            return None;
+        }
+        let (stopped, _) = self.replay(&mut draft.clone()).err()?;
+        self.rejected(&stopped, path).then_some(stopped)
+    }
+
+    // A repair can expose another rejected write further down the log.
+    // Resolve it against the first later write to the same path. A failed
+    // rename or order can only take a correction from the repair request.
+    fn prepare_correction(&mut self, prefix: &Draft, slot: &Slot, previous: usize) -> Option<usize> {
+        let mut replaced;
+        let (start, path, source) = match slot {
+            Slot::File(path) => (0, path, &self.files[path]),
+            Slot::Operation(i) => match &self.operations[*i] {
+                Edit::Write { path, text } => (*i + 1, path, text),
+                Edit::Replace { path, old, new } => {
+                    // A replacement that matched can leave an unfinished
+                    // header. An unmatched one needs the author's decision.
+                    replaced = read(prefix, path).ok()?;
+                    replace_once(&mut replaced, old, new)?;
+                    (*i + 1, path, &replaced)
+                }
+                failed if *i < previous => {
+                    return (previous..self.operations.len()).find(|&n| match (failed, &self.operations[n]) {
+                        (Edit::Rename { layer, .. }, Edit::Rename { layer: target, .. }) => layer == target,
+                        (Edit::Reorder { .. }, Edit::Reorder { .. }) => true,
+                        _ => false,
+                    });
+                }
+                _ => return None,
+            },
+        };
+        let n = (start..self.operations.len()).find(|&n| edits_source(&self.operations[n], path))?;
+        if let Edit::Replace { old, new, .. } = &self.operations[n] {
+            let mut text = source.clone();
+            replace_once(&mut text, old, new)?;
+            self.operations[n] = Edit::Write { path: path.clone(), text };
+        }
+        Some(n)
+    }
+
+    fn correct_actions(&mut self, draft: &Draft, previous: &mut usize) -> usize {
+        let count = self.operations.len();
+        let mut prefix = draft.clone();
+        let mut progress = self.replay(&mut prefix);
+        while let Err((slot, _)) = progress {
+            let Some(n) = self.prepare_correction(&prefix, &slot, *previous) else { break };
+            let next = self.operations.remove(n);
+            if n < *previous {
+                *previous -= 1;
+            }
+            progress = match slot {
+                Slot::Operation(i) => {
+                    self.operations[i] = next;
+                    self.replay_operations(&mut prefix, i)
+                }
+                Slot::File(path) => {
+                    let Edit::Write { text, .. } = next else { unreachable!() };
+                    self.files.insert(path, text);
+                    prefix = draft.clone();
+                    self.replay(&mut prefix)
+                }
+            };
+        }
+        count - self.operations.len()
+    }
+
     pub fn extend(&mut self, draft: &Draft, edits: &[Edit]) -> Result<()> {
         ensure!(!self.mapping, "Send another mapping proposal to revise this lens.");
-        ensure!(!edits.is_empty() && self.operations.len() + edits.len() <= 256, "Use 1 to 256 edits per draft.");
+        ensure!(!edits.is_empty() && edits.len() <= 256, "Use 1 to 256 edits per draft.");
+        let mut previous = self.operations.len();
+        let mut count = previous + edits.len();
+        let mut retry = false;
         for edit in edits {
+            if retry && (matches!(edit, Edit::Check { .. }) || matches!(edit, Edit::Write { path, .. } | Edit::Replace { path, .. } if layer_name(path).is_some())) {
+                count -= self.correct_actions(draft, &mut previous);
+                retry = false;
+            }
             match edit {
                 Edit::Write { path, text } => {
                     check_path(path)?;
-                    let slot = if layer_name(path).is_some() && self.layer_text(path).is_some() { self.pending_layer(&mut draft.clone(), path).map(|(slot, _)| slot) } else { None };
+                    let slot = if layer_name(path).is_some() { self.rejected_write(draft, path) } else { None };
+                    if slot.is_some() {
+                        count -= 1;
+                        retry = true;
+                    }
                     self.write(path.clone(), text.clone(), slot)?;
                 }
                 Edit::Replace { path, old, new } => {
                     check_path(path)?;
-                    let (mut text, slot) = self.editable(draft, path)?;
-                    // `match_indices` skips overlapping matches.
-                    let at = text.find(old).filter(|&start| !old.is_empty() && text.rfind(old) == Some(start)).with_context(|| format!("The old text must match exactly once in {path}."))?;
-                    text.replace_range(at..at + old.len(), new);
-                    self.write(path.clone(), text, slot)?;
+                    let (mut text, target) = self.editable(draft, path)?;
+                    replace_once(&mut text, old, new).with_context(|| format!("The old text must match exactly once in {path}."))?;
+                    match target {
+                        Target::Pending => self.operations.push(edit.clone()),
+                        Target::Current => self.write(path.clone(), text, None)?,
+                        Target::Rejected(slot) => {
+                            count -= 1;
+                            retry = true;
+                            self.write(path.clone(), text, Some(slot))?;
+                        }
+                    }
                 }
                 Edit::Check { rule, name, steps } => {
                     let (path, text) = put_check(self, draft, rule, name, steps)?;
                     self.write(path, text, None)?;
                 }
-                _ => self.operations.push(edit.clone()),
+                _ => {
+                    retry |= previous > 0 && matches!(edit, Edit::Rename { .. } | Edit::Reorder { .. });
+                    self.operations.push(edit.clone());
+                }
             }
         }
+        if retry {
+            count -= self.correct_actions(draft, &mut previous);
+        }
+        ensure!(count <= 256, "Use 1 to 256 edits per draft.");
         Ok(())
     }
 
@@ -184,8 +316,18 @@ impl Changes {
             };
             result.map_err(|error| (Slot::File(path.clone()), error))?;
         }
-        for (i, edit) in self.operations.iter().enumerate() {
-            apply_edit(draft, edit).map_err(|error| (Slot::Operation(i), error))?;
+        self.replay_operations(draft, 0)
+    }
+
+    fn replay_operations(&self, draft: &mut Draft, start: usize) -> Result<(), (Slot, anyhow::Error)> {
+        for (i, edit) in self.operations.iter().enumerate().skip(start) {
+            apply_edit(draft, edit).map_err(|error| {
+                let message = match edit {
+                    Edit::Replace { path, .. } => anyhow::anyhow!("Saved operation {} could not replace text in {path}. {error}", i + 1),
+                    _ => error,
+                };
+                (Slot::Operation(i), message)
+            })?;
         }
         Ok(())
     }
@@ -217,7 +359,12 @@ fn apply_edit(draft: &mut Draft, edit: &Edit) -> Result<()> {
         }
         Edit::Toggle { .. } | Edit::Remove { .. } | Edit::Reorder { .. } | Edit::Duplicate { .. } | Edit::Rename { .. } => draft.apply_layer(&layer_action(edit)?)?,
         Edit::Write { path, text } => put_layer(draft, path, text)?,
-        Edit::Replace { .. } | Edit::Check { .. } => bail!("The saved draft contains an invalid edit."),
+        Edit::Replace { path, old, new } => {
+            let mut text = read(draft, path)?;
+            replace_once(&mut text, old, new).context("The old text must match exactly once.")?;
+            put_layer(draft, path, &text)?;
+        }
+        Edit::Check { .. } => bail!("The saved draft contains an invalid edit."),
     }
     Ok(())
 }
@@ -244,8 +391,9 @@ fn put_check(changes: &Changes, draft: &Draft, line: &str, how: &str, steps: &st
 
     // A duplicate can become active earlier in this batch or in the
     // draft being repaired. Use the same layer order as preview and apply.
-    let pending = changes.operations.iter().any(|edit| matches!(edit, Edit::Duplicate { .. } | Edit::Rename { .. } | Edit::Remove { .. } | Edit::Toggle { .. } | Edit::Write { .. }))
-        || changes.files.keys().any(|path| layer_name(path).is_some());
+    let pending =
+        changes.operations.iter().any(|edit| matches!(edit, Edit::Duplicate { .. } | Edit::Rename { .. } | Edit::Remove { .. } | Edit::Toggle { .. } | Edit::Write { .. } | Edit::Replace { .. }))
+            || changes.files.keys().any(|path| layer_name(path).is_some());
     let projected = pending.then(|| changes.apply(draft.clone())).transpose()?;
     let active = projected.as_ref().unwrap_or(draft);
     for layer in &active.layers {

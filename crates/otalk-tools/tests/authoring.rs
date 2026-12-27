@@ -300,7 +300,8 @@ fn repairing_an_unfinished_layer_preserves_later_actions() -> anyhow::Result<()>
         ("toggle", json!({"edit":"toggle","layer":"hint","enabled":false}), "Hint"),
         ("rename", rename.clone(), "Tip"),
         ("duplicate", json!({"edit":"duplicate","layer":"hint","id":"copy","name":"Copy"}), "Copy"),
-        ("legacy", rename, "Tip"),
+        ("invalid-name", json!({"edit":"rename","layer":"hint","name":""}), "Tip"),
+        ("legacy", rename.clone(), "Tip"),
     ] {
         let draft = success(
             &client,
@@ -318,7 +319,13 @@ fn repairing_an_unfinished_layer_preserves_later_actions() -> anyhow::Result<()>
         let read = |draft: &Value, path: &str| success(&client, json!({"version":1,"id":"read","app":app,"op":"read","draft":draft,"path":path})).result;
         assert_eq!(read(&draft["draft"], path)["text"], body);
         for edit in [json!({"edit":"replace","path":path,"old":"{","new":header.to_string()}), json!({"edit":"write","path":path,"text":body.replace('{', &header.to_string())})] {
-            let repaired = success(&client, json!({"version":1,"id":format!("{id}-{}",edit["edit"]),"app":app,"base":made.revision,"op":"repair","draft":draft["draft"],"edits":[edit]})).result;
+            let request = format!("{id}-{}", edit["edit"]);
+            let mut edits = vec![edit];
+            if id == "invalid-name" {
+                edits.push(rename.clone());
+                edits.push(json!({"edit":"check","rule":"countUp","name":"Opening","steps":"expect screen.number(\"total\") == 0"}));
+            }
+            let repaired = success(&client, json!({"version":1,"id":request,"app":app,"base":made.revision,"op":"repair","draft":draft["draft"],"edits":edits})).result;
             assert_eq!(repaired["valid"], true, "{repaired:#}");
             let saved = read(&repaired["draft"], if id == "duplicate" { "layers/copy.otalk" } else { path });
             assert_eq!(otalk_package::Layer::parse(saved["text"].as_str().unwrap())?.info().name, title);
@@ -326,6 +333,221 @@ fn repairing_an_unfinished_layer_preserves_later_actions() -> anyhow::Result<()>
                 assert_eq!(repaired["summary"]["layers_plan"]["disabled"], json!(["hint"]));
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn repairing_a_rejected_name_or_order_keeps_the_other_notebook_edits() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let notebook = otalk_examples::embedded()?.into_iter().find(|app| app.manifest.id == "notebook").unwrap();
+    let mut app = registry.propose(notebook)?;
+    let (_, counts) = otalk_examples::layers().into_iter().find(|(id, _)| *id == "section-counts").unwrap();
+    app.put(otalk_package::Layer::parse(counts)?)?;
+    app.duplicate_layer("section-counts", "spare", "Spare")?;
+    let live = otalk_tools::activate(&registry, &app, "install")?;
+    let client = Client::new(profile.path());
+    let broken = success(
+        &client,
+        json!({"version":1,"app":"notebook","base":live.revision,"op":"batch","id":"edit","edits":[
+            {"edit":"replace","path":"search.otalk","old":"Start of document","new":"Préface"},
+            {"edit":"rename","layer":"section-counts","name":""},
+            {"edit":"reorder","layers":["spare"]},
+            {"edit":"duplicate","layer":"section-counts","id":"copy","name":"Copie"}
+        ]}),
+    )
+    .result;
+    let repair =
+        |id: &str, previous: &Value, edits: Value| success(&client, json!({"version":1,"app":"notebook","base":live.revision,"op":"repair","draft":previous["draft"],"id":id,"edits":edits})).result;
+    assert_eq!(broken["valid"], false);
+    let other = repair("different", &broken, json!([{"edit":"rename","layer":"spare","name":"Réserve"}]));
+    assert_eq!(other["valid"], false);
+    let fixed = repair(
+        "correct",
+        &other,
+        json!([
+            {"edit":"rename","layer":"section-counts","name":"Words"},
+            {"edit":"reorder","layers":["spare","section-counts"]}
+        ]),
+    );
+    assert_eq!(fixed["valid"], true, "{fixed:#}");
+    assert_eq!(fixed["summary"]["layers_plan"]["new_order"], json!(["spare", "section-counts", "copy"]));
+    let saved = registry.load("notebook", fixed["draft"].as_str().unwrap())?;
+    assert_eq!(saved.layers.iter().map(|layer| layer.info().name.as_str()).collect::<Vec<_>>(), ["Réserve", "Words", "Copie"]);
+    assert!(str::from_utf8(&saved.base.files["search.otalk"])?.contains("Préface"));
+    let reordered = repair("after-copy", &fixed, json!([{"edit":"reorder","layers":["copy","spare","section-counts"]}]));
+    assert_eq!(reordered["valid"], true, "{reordered:#}");
+    assert_eq!(reordered["summary"]["layers_plan"]["new_order"], json!(["copy", "spare", "section-counts"]));
+    assert_eq!(registry.status("notebook")?, live);
+    Ok(())
+}
+
+fn meter_layer(id: &str, name: &str, label: &str, broken: bool) -> Value {
+    let info = json!({"app":"meter","id":id,"name":name,"origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let header = if broken { "{".to_owned() } else { info.to_string() };
+    json!({"edit":"write","path":format!("layers/{id}.otalk"),"text":format!("// @layer {header}\n// @after buttons\nText(\"{label}\")\n")})
+}
+
+#[test]
+fn a_broken_header_does_not_move_an_unrelated_edit_before_a_copy() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let app = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    let live = otalk_tools::activate(&registry, &app, "install")?;
+    let client = Client::new(profile.path());
+    let path = "layers/b.otalk";
+    let final_text = meter_layer("b", "Final", "After", false);
+    for (id, broken, edit, title) in [
+        ("write", false, final_text.clone(), "Final"),
+        ("replace", false, json!({"edit":"replace","path":path,"old":"Before","new":"Après"}), "Interim"),
+        ("fix-write", true, final_text.clone(), "Interim"),
+        ("fix-replace", true, json!({"edit":"replace","path":path,"old":meter_layer("b","First","Before",true)["text"],"new":final_text["text"]}), "Interim"),
+    ] {
+        let request = success(
+            &client,
+            json!({"version":1,"app":"meter","base":live.revision,"id":id,"op":"batch","edits":[
+                meter_layer("a","Notes","Comment",true),
+                meter_layer("b","First","Before",broken),
+                {"edit":"rename","layer":"b","name":"Interim"},
+                {"edit":"duplicate","layer":"b","id":"copy","name":"Copy"},
+                edit
+            ]}),
+        )
+        .result;
+        assert_eq!(request["valid"], false);
+        let label = if id == "replace" { "Après" } else { "After" };
+        let raw = success(&client, json!({"version":1,"app":"meter","id":"read","op":"read","path":path,"draft":request["draft"]})).result;
+        assert!(raw["text"].as_str().unwrap().contains(label));
+        let fixed = success(
+            &client,
+            json!({"version":1,"app":"meter","base":live.revision,"id":format!("resume-{id}"),"op":"repair","draft":request["draft"],
+            "edits":[meter_layer("a","Notes","Comment",false)]}),
+        )
+        .result;
+        assert_eq!(fixed["valid"], true, "{id} {fixed:#}");
+        let draft = registry.load("meter", fixed["draft"].as_str().unwrap())?;
+        assert_eq!(draft.layers[1].info().name, title, "{id}");
+        assert!(draft.layers[1].source().contains(label), "{id}");
+        assert!(draft.layers[2].source().contains(if broken { label } else { "Before" }), "{id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_queued_replacement_can_repair_another_queued_replacement() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let app = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    let live = otalk_tools::activate(&registry, &app, "install")?;
+    let client = Client::new(profile.path());
+    let path = "layers/b.otalk";
+    let request = success(
+        &client,
+        json!({"version":1,"app":"meter","base":live.revision,"id":"edit","op":"batch","edits":[
+            meter_layer("a","Notes","Comment",true),
+            meter_layer("b","First","Before",false),
+            {"edit":"replace","path":path,"old":"meter","new":"other"},
+            {"edit":"rename","layer":"b","name":"Interim"},
+            {"edit":"replace","path":path,"old":"other","new":"meter"}
+        ]}),
+    )
+    .result;
+    assert_eq!(request["valid"], false);
+    let fixed = success(
+        &client,
+        json!({"version":1,"app":"meter","base":live.revision,"id":"header","op":"repair","draft":request["draft"],
+        "edits":[meter_layer("a","Notes","Comment",false)]}),
+    )
+    .result;
+    assert_eq!(fixed["valid"], true, "{}", fixed["diagnostics"]);
+    let saved = registry.load("meter", fixed["draft"].as_str().unwrap())?;
+    assert_eq!(saved.layers[1].info().name, "Interim");
+    Ok(())
+}
+
+#[test]
+fn a_replacement_that_no_longer_matches_can_be_repaired_or_discarded() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let app = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    let live = otalk_tools::activate(&registry, &app, "install")?;
+    let client = Client::new(profile.path());
+    let path = "layers/b.otalk";
+    let mut edits = vec![
+        meter_layer("a", "Notes", "Comment", true),
+        meter_layer("b", "First", "Before", false),
+        json!({"edit":"rename","layer":"b","name":"Interim"}),
+        json!({"edit":"replace","path":path,"old":"First","new":"Final"}),
+        json!({"edit":"duplicate","layer":"b","id":"copy","name":"Copy"}),
+    ];
+    // A correction must fit even when the saved log is full.
+    edits.resize(256, json!({"edit":"setting","name":"compact","value":null}));
+    let request = success(&client, json!({"version":1,"app":"meter","base":live.revision,"id":"edit","op":"batch","edits":edits})).result;
+    assert_eq!(request["valid"], false);
+    let repair = |id: &str, draft: &Value, edit: Value| success(&client, json!({"version":1,"app":"meter","base":live.revision,"id":id,"op":"repair","draft":draft,"edits":[edit]})).result;
+    let rejected = repair("header", &request["draft"], meter_layer("a", "Notes", "Comment", false));
+    assert_eq!(rejected["valid"], false, "{}", rejected["diagnostics"]);
+    let message = rejected["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains(path) && message.contains("replace") && message.contains("operation 4"), "{message}");
+    let draft = &rejected["draft"];
+    let read = json!({"version":1,"app":"meter","id":"read","op":"read","path":path,"draft":draft});
+    let raw = success(&client, read.clone()).result;
+    assert!(raw["text"].as_str().unwrap().contains("Interim"));
+    for edit in [json!({"edit":"replace","path":path,"old":"Before","new":"After"}), meter_layer("b", "Interim", "After", false)] {
+        let fixed = repair(edit["edit"].as_str().unwrap(), draft, edit.clone());
+        assert_eq!(fixed["valid"], true, "{}", fixed["diagnostics"]);
+        let saved = registry.load("meter", fixed["draft"].as_str().unwrap())?;
+        assert!(saved.layers[1].source().contains("After"));
+        assert!(saved.layers[2].source().contains("After"));
+        let extra = call(
+            &client,
+            json!({"version":1,"app":"meter","base":live.revision,"id":format!("extra-{}",edit["edit"]),"op":"repair","draft":fixed["draft"],
+            "edits":[{"edit":"rename","layer":"b","name":"Extra"}]}),
+        );
+        assert_eq!(extra.error.unwrap().code, "invalid_request");
+    }
+    success(&client, json!({"version":1,"app":"meter","base":live.revision,"id":"discard","op":"discard","draft":draft}));
+    assert!(!call(&client, read).ok);
+    assert_eq!(registry.status("meter")?, live);
+    Ok(())
+}
+
+#[test]
+fn writing_after_a_name_repair_preserves_an_earlier_notebook_copy() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let notebook = otalk_examples::embedded()?.into_iter().find(|app| app.manifest.id == "notebook").unwrap();
+    let mut app = registry.propose(notebook)?;
+    let (_, counts) = otalk_examples::layers().into_iter().find(|(id, _)| *id == "section-counts").unwrap();
+    app.put(otalk_package::Layer::parse(counts)?)?;
+    app.duplicate_layer("section-counts", "spare", "Spare")?;
+    let live = otalk_tools::activate(&registry, &app, "install")?;
+    let client = Client::new(profile.path());
+    let path = "layers/section-counts.otalk";
+    let broken = success(
+        &client,
+        json!({"version":1,"app":"notebook","base":live.revision,"id":"make","op":"batch","edits":[
+            {"edit":"rename","layer":"spare","name":""},
+            {"edit":"write","path":path,"text":counts},
+            {"edit":"duplicate","layer":"section-counts","id":"copy","name":"Copy"}
+        ]}),
+    )
+    .result;
+    assert_eq!(broken["valid"], false);
+    for action in [json!({"edit":"replace","path":path,"old":"1 word","new":"One word"}), json!({"edit":"write","path":path,"text":counts.replace("1 word","One word")})] {
+        let fixed = success(
+            &client,
+            json!({"version":1,"app":"notebook","base":live.revision,"id":action["edit"],"op":"repair","draft":broken["draft"],"edits":[
+                {"edit":"rename","layer":"spare","name":"Backup"},action
+            ]}),
+        )
+        .result;
+        assert_eq!(fixed["valid"], true, "{fixed:#}");
+        let draft = registry.load("notebook", fixed["draft"].as_str().unwrap())?;
+        assert!(draft.layers[0].source().contains("One word"));
+        assert_eq!(draft.layers[1].info().name, "Backup");
+        assert!(draft.layers[2].source().contains("1 word"));
     }
     Ok(())
 }

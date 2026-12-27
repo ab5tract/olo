@@ -191,7 +191,16 @@ the failing expression and actual result in `report.evidence`.
 An inconclusive check can mean that a target control was missing
 during setup. Correct the fixture or target before changing the assertion.
 Send `repair` with the draft ID, active base and corrected edits.
+If a layer name or order was rejected, send a corrected `rename` for the
+same layer or a corrected `reorder`. The correction replaces that action
+in the batch. List the layers present at that point in the edits.
 The reply names a new draft. Use `discard` to remove a saved draft.
+
+While an earlier edit blocks a layer, `read` shows its raw text. A
+pending rename can change that text when the earlier edit is fixed.
+If a `replace` then fails, the diagnostic names the file and the saved
+operation. Read the file again and send a corrected `replace` or `write`
+for that path in `repair`.
 
 If another editor saves the same draft, `read` returns the latest text.
 `preview` and `repair` report a conflict if the recorded edits would
