@@ -203,6 +203,9 @@ pub fn tree(cx: &mut WindowCx) -> WindowTree {
             focused: n.focused,
             checked: n.checked,
             selected: n.selected,
+            row: n.row,
+            rows: n.rows,
+            busy: n.busy,
             minimized: n.minimized,
             ..Default::default()
         });
@@ -679,6 +682,48 @@ mod tests {
                 assert_eq!(tree(cx).nodes.iter().any(|n| n.name.as_deref() == Some("Track")), !decorative);
             });
         }
+        window.close();
+    }
+
+    #[test]
+    fn an_active_row_can_differ_from_the_selection_or_still_be_loading() {
+        use crate::{Cx, Element, InteractiveElement as _, ParentElement as _, Styled as _, View, WindowOptions, div, lint};
+
+        struct Results;
+        impl View for Results {
+            type Message = ();
+
+            fn body(&mut self, _: &mut Cx<Self>) -> Element {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(80.))
+                            .agent("List", "Jobs")
+                            .agent_position(Some(7), 200)
+                            .child(div().h(px(24.)).agent("ListItem", "Pump").agent_position(Some(6), 200).agent_selected(Some(true)))
+                            .child(div().h(px(24.)).agent("ListItem", "Filter").agent_position(Some(7), 200).agent_selected(Some(false))),
+                    )
+                    .child(div().h(px(40.)).agent("List", "Parts").agent_position(Some(20), 20).agent_busy(true))
+                    .child(div().h(px(24.)).agent("Label", "Ready"))
+            }
+        }
+        let _lint = lint::Lint::new();
+        let window = crate::open_window(WindowOptions::new("Work", 320., 200.), |_| Results);
+        lint::settle(&window);
+        let nodes = lint::nodes(&window);
+        let named = |name| nodes.iter().find(|n| n.name.as_deref() == Some(name)).unwrap();
+        let jobs = named("Jobs");
+        assert_eq!((jobs.row, jobs.rows, jobs.busy), (Some(7), Some(200), false));
+        let pump = named("Pump");
+        assert_eq!((pump.row, pump.rows, pump.selected), (Some(6), Some(200), Some(true)));
+        let filter = named("Filter");
+        assert_eq!((filter.row, filter.rows, filter.selected), (Some(7), Some(200), Some(false)));
+        let parts = named("Parts");
+        assert_eq!((parts.row, parts.rows, parts.busy), (None, Some(20), true));
+        let ready = named("Ready");
+        assert_eq!((ready.row, ready.rows, ready.busy), (None, None, false));
         window.close();
     }
 

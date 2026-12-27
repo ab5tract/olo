@@ -241,6 +241,9 @@ pub(crate) struct AgentSpec {
     pub(crate) value: Option<SharedString>,
     pub(crate) checked: Option<bool>,
     pub(crate) selected: Option<bool>,
+    pub(crate) row: Option<usize>,
+    pub(crate) rows: Option<usize>,
+    pub(crate) busy: bool,
     /// Whether it takes clicks, if that isn't to be read off its
     /// handlers.
     pub(crate) clickable: Option<bool>,
@@ -1177,6 +1180,21 @@ pub trait InteractiveElement: Sized {
     /// Whether agents read it as selected (a list's row, a tab).
     fn agent_selected(mut self, selected: Option<bool>) -> Self {
         self.interactivity().agent.get_or_insert_with(Default::default).selected = selected;
+        self
+    }
+
+    /// Give a row its position in the whole list, starting at zero.
+    /// On the list itself, report the active row while it has focus.
+    fn agent_position(mut self, row: Option<usize>, rows: usize) -> Self {
+        let info = self.interactivity().agent.get_or_insert_with(Default::default);
+        info.row = row.filter(|&i| i < rows);
+        info.rows = Some(rows);
+        self
+    }
+
+    /// Tell agents that a control is still loading its contents.
+    fn agent_busy(mut self, busy: bool) -> Self {
+        self.interactivity().agent.get_or_insert_with(Default::default).busy = busy;
         self
     }
 

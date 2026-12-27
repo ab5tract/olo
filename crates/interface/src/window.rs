@@ -1364,6 +1364,9 @@ impl WindowCore {
                 focused: node.focused,
                 checked: agent.checked,
                 selected: agent.selected,
+                row: agent.row,
+                rows: agent.rows,
+                busy: agent.busy,
                 minimized: false,
                 clip: Some(clip),
             });
