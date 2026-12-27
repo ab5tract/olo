@@ -477,7 +477,7 @@ fn answered(all: &[Kept], name: &str) -> Result<(Receiver, By), String> {
     let r = match (by_id.as_slice(), exact.as_slice(), begins.as_slice()) {
         ([one], ..) => {
             // A discovered ID must not take the name reserved for an address-only pairing.
-            if let Some(saved) = all.iter().find(|k| k.address_only() && k.name.to_lowercase() == wanted) {
+            if let Some(saved) = all.iter().find(|k| k.address_only() && k.name.to_lowercase().starts_with(&wanted)) {
                 return Err(format!("{} is paired by address. Use --at older:HOST:PORT to reach it.", saved.name));
             }
             return Ok(((*one).clone(), By::Id));

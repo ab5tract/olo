@@ -1012,6 +1012,8 @@ fn an_older_pairing_without_a_key_or_id_needs_an_explicit_address() {
     let other = Arc::new(Mutex::new(cast::fake::Tv::default()));
     let only = format!("Den=cast:{}", cast::fake::serve(other.clone()));
     let collision = format!("{only} id=Den");
+    let prefix = format!("{only} id=de");
+    let longer = format!("{only} id=den1234");
     let film = state.join("film.mp4");
     std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
     let film = film.to_str().unwrap();
@@ -1022,15 +1024,16 @@ fn an_older_pairing_without_a_key_or_id_needs_an_explicit_address() {
             assert!(other.lock().unwrap().asked.is_empty());
         }
     }
-    for name in ["Den", "dEN"] {
-        for args in [&["play", name, film][..], &["show", name]] {
-            let (ok, said) = run_among(state, &collision, args);
-            assert!(other.lock().unwrap().asked.is_empty(), "{said}");
+    for (there, name) in [(&collision, "Den"), (&collision, "dEN"), (&prefix, "de"), (&prefix, "DE")] {
+        let play = run_among(state, there, &["play", name, film]);
+        let show = run_among(state, there, &["show", name]);
+        assert!(other.lock().unwrap().asked.is_empty(), "{play:?} {show:?}");
+        for (ok, said) in [play, show] {
             assert!(!ok && said.contains("Den") && said.contains("--at"), "{said}");
         }
     }
     let listed: serde_json::Value = serde_json::from_str(&run_among(state, &only, &["list", "--json"]).1).unwrap();
-    for (there, selected) in [(&collision, "cast:Den"), (&only, listed[0]["device_id"].as_str().unwrap())] {
+    for (there, selected) in [(&collision, "cast:Den"), (&prefix, "cast:Den"), (&longer, "den1234"), (&only, listed[0]["device_id"].as_str().unwrap())] {
         let (ok, said) = run_among(state, there, &["play", selected, film]);
         assert!(ok, "{said}");
         assert_eq!(cast::fake::asked(&other), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
