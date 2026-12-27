@@ -125,14 +125,20 @@ impl Edit {
             Edit::Delete { .. } => match (day, body) {
                 (Some(day), Some(b)) => {
                     let mut b = b.clone();
-                    repeat::leave_out(&mut b, day);
+                    if repeat::on_day(&b, day, zone).is_some() {
+                        repeat::leave_out(&mut b, day);
+                    }
                     Ok(Some(b))
                 }
                 _ => Ok(None),
             },
             Edit::Change { fields, .. } => {
-                let mut b = body.ok_or_else(|| anyhow!("That no longer exists."))?.clone();
-                let once = day.and_then(|d| repeat::on_day(&b, d, zone));
+                let body = body.ok_or_else(|| anyhow!("That no longer exists."))?;
+                let once = match day {
+                    Some(day) => Some(repeat::on_day(body, day, zone).ok_or_else(|| anyhow!("That occurrence no longer exists."))?),
+                    None => None,
+                };
+                let mut b = body.clone();
                 let (mut start, mut end, mut own) = (None, None, serde_json::Map::new());
                 for (f, v) in fields {
                     // Edits to a single occurrence (`id@date`) apply only to that day; `repeat`
@@ -780,6 +786,39 @@ mod tests {
         s.edit(&[Edit::Delete { kind: "Event".into(), id: "yoga@2026-12-15".into() }], &who("you")).expect("left out");
         assert_eq!(s.get("Event", "yoga@2026-12-15").expect("asked"), None);
         assert!(s.get("Event", "yoga@2026-12-22").expect("asked").is_some());
+    }
+
+    #[test]
+    fn a_missing_occurrence_cannot_change_the_series_or_a_single_event() -> Result<()> {
+        let (_dir, s) = store();
+        let start = repeat::moment("2026-12-01".parse()?, jiff::civil::Time::constant(18, 0, 0, 0), &s.zone());
+        for id in ["weekly", "single"] {
+            let mut body = json!({"title":"Planning","start":start,"end":start+3_600_000});
+            if id == "weekly" {
+                body["repeat"] = json!({"every":"week"});
+            }
+            s.edit(&[Edit::Add { kind: "Event".into(), id: id.into(), body }], &who("you"))?;
+            let occurrence = format!("{id}@2026-12-01");
+            let delete = Edit::Delete { kind: "Event".into(), id: occurrence.as_str().into() };
+            if id == "weekly" {
+                s.edit(std::slice::from_ref(&delete), &who("you"))?;
+            }
+            let expected = s.revision("Event", id)?;
+            let submit = |edit| s.apply(&[crate::Proposed { expected, edit }], &who("you"), &crate::Request::new("person"));
+            assert!(s.get("Event", &occurrence)?.is_none());
+            assert!(submit(change("Event", &occurrence, json!({"title":"Kickoff"}))).is_err());
+            assert_eq!(submit(delete)?.first, 0);
+            assert_eq!(s.revision("Event", id)?, expected);
+            assert_eq!(s.get("Event", id)?.unwrap()["title"], "Planning");
+
+            submit(change("Event", id, json!({"title":"Review"})))?;
+            assert_eq!(s.get("Event", id)?.unwrap()["title"], "Review");
+            if id == "weekly" {
+                s.apply_inverse(&s.plan_inverse(expected)?, 1001)?;
+                assert_eq!(s.get("Event", &occurrence)?.unwrap()["title"], "Review");
+            }
+        }
+        Ok(())
     }
 
     #[test]

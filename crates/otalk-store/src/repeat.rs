@@ -162,12 +162,12 @@ pub fn as_once(body: &J, o: &Once) -> J {
     b
 }
 
-/// Returns the occurrence identified by `day` (including if it was moved), or `None` if excluded.
+/// Only a repeating record has dated occurrences. A moved occurrence keeps its original day.
 pub fn on_day(body: &J, day: Date, zone: &TimeZone) -> Option<Once> {
-    let (start, end) = (body["start"].as_i64()?, body["end"].as_i64()?);
-    if excepted(body, day) {
+    if !repeats(body) || excepted(body, day) {
         return None;
     }
+    let (start, end) = (body["start"].as_i64()?, body["end"].as_i64()?);
     if let Some(at) = body.get(MOVED).and_then(|m| m.get(day.to_string())) {
         return Some(Once { day, start: at[0].as_i64()?, end: at[1].as_i64()? });
     }
