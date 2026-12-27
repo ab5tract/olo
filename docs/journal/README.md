@@ -39,6 +39,11 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *12:54* — App Rules could keep an app’s windows floating or open them on a chosen workspace. It had no control for opacity.
 
 ![App Rules before window opacity](2026-12-27/125404-app-rules-before-window-opacity.png)
+### Security: choose how many touches type a security key’s code
+
+*12:44* — A security key can type its code after one touch, two or three in a row, or never. It was three touches or never. The note above the menu says what a touch of a key that is set up does, and the note below it says where the key types. One touch adds a warning, as an accidental touch then types the code too.
+
+![Security: choose how many touches type a security key’s code](2026-12-27/124421-security-choose-how-many-touches-type-a-security.png)
 
 ### Window text with the kit’s stroke weight and contrast
 

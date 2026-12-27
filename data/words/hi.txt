@@ -20192,9 +20192,6 @@ Three fingers
 Three months
 तीन महीने
 
-Three touches in a row
-लगातार तीन बार छूने पर
-
 Throttled
 गति सीमित हुई
 
@@ -34577,8 +34574,8 @@ History…
 Keep for:
 इतने समय तक रखें:
 
-Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.
-साइन इन के बाद ऐप और व्यवस्थापक के अनुरोधों में कुंजियाँ काम करती हैं। इनसे साइन इन या स्क्रीन अनलॉक नहीं कर सकते।
+A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.
+सेट अप की गई कुंजी को छूना ऐप और व्यवस्थापक के अनुरोधों में आपके पासवर्ड की जगह काम करता है। इससे साइन इन या स्क्रीन अनलॉक नहीं कर सकते।
 
 Look for one-time codes in
 एक बार इस्तेमाल होने वाले कोड यहाँ खोजें
@@ -34625,17 +34622,23 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 सिंक, क्लिपबोर्ड और op कमांड
 
-The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
-कोड सक्रिय ऐप या लॉक स्क्रीन में दर्ज होता है। कुंजी में पूरा पासवर्ड न रखें: जिसे कुंजी मिले, वह उसे दर्ज कर सकता है।
+Type the key’s code:
+कुंजी का कोड दर्ज करें:
 
-One touch
+After one touch
 एक बार छूने पर
 
-Two touches in a row
+After two touches in a row
 लगातार दो बार छूने पर
 
-Type the key’s code after:
-कुंजी का कोड दर्ज करें:
+After three touches in a row
+लगातार तीन बार छूने पर
+
+The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+कुंजी कीबोर्ड की तरह सक्रिय ऐप या लॉक स्क्रीन में अपना कोड दर्ज करती है। कुंजी में पूरा पासवर्ड न रखें: जिसे कुंजी मिले, वह उसे दर्ज कर सकता है।
+
+With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.
+यह विकल्प चुनने पर, गलती से छूने पर भी कोड दर्ज हो जाता है। लॉक स्क्रीन पर इसे गलत पासवर्ड गिना जा सकता है।
 
 Use for
 इस्तेमाल

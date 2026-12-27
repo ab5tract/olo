@@ -619,9 +619,10 @@ fn ui_lint_screen_lock_reset_follows_the_lock_delay() {
     }
 }
 
-/// With an app_server from before the lock's delay in seconds, Defaults and
-/// Revert on both pages with the password lock are there only for what it
-/// can put back. They stayed enabled, and a click changed nothing.
+/// With an app_server from before the lock's delay in seconds and the
+/// number of a security key's touches, Defaults and Revert on their pages
+/// are there only for what it can put back. They stayed enabled, and a
+/// click changed nothing.
 #[ignore = "live: rendering, headless windows"]
 #[test]
 fn ui_lint_an_older_server_offers_no_reset_that_changes_nothing() {
@@ -629,14 +630,19 @@ fn ui_lint_an_older_server_offers_no_reset_that_changes_nothing() {
     let mut settings = Settings::default();
     settings.security.never_lock_by_itself = None;
     settings.screen_saver.lock_delay_seconds = None;
+    settings.security.keys.touches = None;
     // Its lock can be set to come before the saver starts, and then comes
     // as the saver does.
     let mut early = settings.clone();
     early.screen_saver.lock_minutes = 1;
     let mut locks = settings.clone();
     locks.screen_saver.lock = true;
-    for (panel, tab) in [(Panel::ScreenSaver, "Fade"), (Panel::Security, "Screen Lock")] {
-        for (case, settings, defaults) in [("defaults", &settings, Some(false)), ("an early lock", &early, None), ("password lock on", &locks, Some(true))] {
+    let mut never = settings.clone();
+    never.security.keys.three_touches_type = false;
+    let lock = [("defaults", &settings, Some(false)), ("an early lock", &early, None), ("password lock on", &locks, Some(true))];
+    let keys = [("defaults", &settings, Some(false)), ("no touch types", &never, Some(true))];
+    for (panel, tab, cases) in [(Panel::ScreenSaver, "Fade", &lock[..]), (Panel::Security, "Screen Lock", &lock[..]), (Panel::Security, "Sign In", &keys[..])] {
+        for &(case, settings, defaults) in cases {
             crate::set_for_tests(Prefs { settings: Some(settings.clone()), ..fresh_prefs() });
             let (w, h) = panel.design();
             let options = WindowOptions::new(panel.window_title(), w, h).fits_content();
@@ -696,6 +702,56 @@ fn ui_lint_bluetooth_points_to_the_airpods_panel_for_airpods_alone() {
     link.shared.lock().unwrap().status = was.clone();
     assert_eq!(unpaired, (false, h, buttons), "AirPods near by, but another person's");
     assert_eq!(none, (false, h, buttons), "other headphones alone");
+}
+
+/// The menu of a security key's touches offers what app_server knows: one
+/// from before the number of them, three or never. That stays so after a
+/// choice, its Undo and Reset, which all write the number. (Fault: “After
+/// one touch” chosen there, which that app_server takes for three.)
+#[ignore = "live: rendering, headless windows"]
+#[test]
+fn ui_lint_an_older_server_is_offered_the_touches_it_knows() {
+    use olo_kit::{lint::drawn, menu};
+
+    let _lint = Lint::new();
+    if olo_kit::words::current().code != "en" {
+        return;
+    }
+    let every = ["After one touch", "After two touches in a row", "After three touches in a row", "Never"];
+    for (touches, offered) in [(None, &every[2..]), (Some(3), &every[..])] {
+        let mut settings = Settings::default();
+        settings.security.keys.touches = touches;
+        crate::set_for_tests(Prefs { settings: Some(settings.clone()), ..fresh_prefs() });
+        let panel = Panel::Security;
+        let (w, h) = panel.design();
+        let window = olo_kit::open_window(WindowOptions::new(panel.window_title(), w, h).fits_content(), move |cx| PanelView::new(panel, settings, cx));
+        click(&window, "Tab", "Sign In");
+        // The menu opened: what it offers, and the one chosen.
+        let open = || {
+            click(&window, "ComboBox", "Type the key’s code");
+            let items = drawn(&window, menu::shown).expect("the menu opens").items;
+            let actions = items.into_iter().filter_map(|item| if let menu::MenuItem::Action(a) = item { Some((a.label.to_string(), a.checked)) } else { None });
+            let (offered, checked): (Vec<_>, Vec<_>) = actions.unzip();
+            let chosen = offered[checked.iter().position(|checked| *checked).expect("one is chosen")].clone();
+            (offered, chosen)
+        };
+        let choose = |i: usize| assert!(drawn(&window, move |cx| menu::choose_shown(cx, &i.to_string())), "choice {i}");
+        let typed = || {
+            let keys = crate::prefs().settings.as_ref().unwrap().security.keys.clone();
+            (keys.three_touches_type, keys.touches.is_some())
+        };
+        let is = |chosen: &str| (offered.iter().map(|o| o.to_string()).collect::<Vec<_>>(), chosen.to_owned());
+        assert_eq!(open(), is(every[2]), "as it opens");
+        choose(offered.len() - 1);
+        assert_eq!((open(), typed()), (is("Never"), (false, touches.is_some())), "Never chosen");
+        choose(offered.len() - 1);
+        click(&window, "Button", "Reset");
+        assert_eq!((open(), typed()), (is(every[2]), (true, touches.is_some())), "after Reset");
+        choose(offered.len() - 2);
+        crate::prefs().undo_redo(false);
+        assert_eq!((open(), typed()), (is("Never"), (false, touches.is_some())), "after Undo");
+        window.close();
+    }
 }
 
 #[ignore = "live: rendering, headless windows"]

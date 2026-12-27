@@ -58,7 +58,7 @@ struct Doing {
 const WHERE: &str = "its gold contact (on a YubiKey Nano, the gold edge at its end)";
 
 /// How many touches in a row type a key's code (0: none ever do).
-const TOUCHES: [(u8, &str); 4] = [(1, "One touch"), (2, "Two touches in a row"), (3, "Three touches in a row"), (0, "Never")];
+const TOUCHES: [(u8, &str); 4] = [(1, "After one touch"), (2, "After two touches in a row"), (3, "After three touches in a row"), (0, "Never")];
 
 /// What setting up says as the key waits for touch `a`.
 fn asking(a: olo_fido::Asked) -> String {
@@ -410,9 +410,16 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         } else if let Some(n) = note {
             ui.note(n);
         }
-        ui.note("Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.");
-        ui.choose("key-touches", &TOUCHES, &k.touches(), |f| f.label("Type the key’s code after:"), |s, touches| s.security.keys.set_touches(touches));
-        ui.note("The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.");
+        ui.note("A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.");
+        // (An app_server from before the number knows three or never.)
+        let choices = if k.touches.is_some() { &TOUCHES[..] } else { &TOUCHES[2..] };
+        ui.choose("key-touches", choices, &k.touches(), |f| f.label("Type the key’s code:"), |s, touches| s.security.keys.set_touches(touches));
+        if k.touches() > 0 {
+            ui.note("The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.");
+        }
+        if k.touches() == 1 {
+            ui.note("With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.");
+        }
         if k.touches() != olo_protocol::SecurityKeySettings::default().touches() {
             ui.section_reset("Security Keys", |s| s.security.keys = olo_protocol::SecurityKeySettings::default());
         }

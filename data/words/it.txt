@@ -20192,9 +20192,6 @@ Tre dita
 Three months
 Tre mesi
 
-Three touches in a row
-Tre tocchi di seguito
-
 Throttled
 Limitato
 
@@ -34581,8 +34578,8 @@ Cronologia…
 Keep for:
 Conserva per:
 
-Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.
-Dopo l’accesso le chiavi funzionano per le app e le richieste di amministratore. Non consentono l’accesso né lo sblocco dello schermo.
+A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.
+Un tocco di una chiave configurata sostituisce la password nelle app e nelle richieste di amministratore. Non consente l’accesso né lo sblocco dello schermo.
 
 Look for one-time codes in
 Cerca i codici monouso in
@@ -34629,17 +34626,23 @@ Accesso, blocco schermo e richieste di password
 Sync, clipboard and the op command
 Sincronizzazione, appunti e comando op
 
-The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
-Il codice va all’app attiva o alla schermata di blocco. Non tenere una password intera sulla chiave: chi trova la chiave potrebbe inserirla.
+Type the key’s code:
+Inserisci il codice della chiave:
 
-One touch
-Un tocco
+After one touch
+Dopo un tocco
 
-Two touches in a row
-Due tocchi di seguito
+After two touches in a row
+Dopo due tocchi di seguito
 
-Type the key’s code after:
-Inserisci il codice della chiave dopo:
+After three touches in a row
+Dopo tre tocchi di seguito
+
+The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+La chiave inserisce il codice come una tastiera, nell’app attiva o nella schermata di blocco. Non tenere una password intera sulla chiave: chi trova la chiave potrebbe inserirla.
+
+With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.
+Con questa opzione, anche un tocco accidentale inserisce il codice. Nella schermata di blocco può contare come password errata.
 
 Use for
 Uso

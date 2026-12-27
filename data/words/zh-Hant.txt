@@ -20092,9 +20092,6 @@ Three fingers
 Three months
 三個月
 
-Three touches in a row
-連續觸碰三次後
-
 Throttled
 已限速
 
@@ -34258,8 +34255,8 @@ History…
 Keep for:
 保留時間：
 
-Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.
-登入後，金鑰可用於 App 和管理員權限要求。不能用來登入或解鎖螢幕。
+A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.
+觸碰已設定的金鑰，可在 App 和管理員權限要求中代替密碼。不能用來登入或解鎖螢幕。
 
 Look for one-time codes in
 尋找一次性驗證碼的位置
@@ -34306,17 +34303,23 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 同步、剪貼簿和 op 指令
 
-The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
-驗證碼會輸入到目前的 App 或鎖定畫面。請勿將完整密碼存放在金鑰上：撿到金鑰的人可能會輸入它。
+Type the key’s code:
+輸入金鑰內容：
 
-One touch
+After one touch
 觸碰一次後
 
-Two touches in a row
+After two touches in a row
 連續觸碰兩次後
 
-Type the key’s code after:
-輸入金鑰的驗證碼：
+After three touches in a row
+連續觸碰三次後
+
+The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+金鑰會像鍵盤一樣，將其中的內容輸入到目前的 App 或鎖定畫面。請勿將完整密碼存放在金鑰上：撿到金鑰的人可能會輸入它。
+
+With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.
+選擇此項時，誤觸也會輸入金鑰內容。在鎖定畫面上，這可能會計為一次密碼錯誤。
 
 Use for
 用途

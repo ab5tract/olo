@@ -131,12 +131,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // A security key's typing goes to nobody until enough touches come
         // in a row (security_key.rs).
         if !self.security_key_ids.is_empty() && evt.device().usb_id().is_some_and(|id| self.security_key_ids.contains(&id)) {
-            self.security_key_typed(key, evt.state() == KeyState::Pressed);
+            let (pressed, time) = (evt.state() == KeyState::Pressed, Event::time(&evt));
+            if self.security_key_taps.feed(key, pressed, time, self.settings.security.keys.touches()) {
+                let _ = self.physical_key(key, pressed, time);
+            }
             return KeyAction::None;
+        }
+        let pressed = evt.state() == KeyState::Pressed;
+        // (Not a program's virtual keyboard: an agent at work may type
+        // through one between the person's touches.)
+        if pressed && !self.virtual_keyboard_typing() {
+            self.security_key_taps.interrupted();
         }
         // An ASUS laptop's own keyboard: its display, camera and ASUS keys
         // (asus_keys.rs).
-        let pressed = evt.state() == KeyState::Pressed;
         let swap = &self.settings.keyboard.swap_alt_super;
         let key = match self.asus_rows.route(|| evt.device().id(), key, pressed, Event::time(&evt).micros(), self.settings.keyboard.asus_display_key(), |key| as_swapped(swap, || evt.device().name(), key)) {
             crate::asus_keys::Route::Pass => key,
@@ -288,7 +296,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// A key from a device (or a test, or `PressKeys`): through the Hyper
     /// key first (`hyper`), whose keys then go where a keyboard's go
     /// (`typed_key`).
-    pub(crate) fn physical_key(&mut self, key: u32, pressed: bool, time: InputTime) -> KeyAction {
+    fn physical_key(&mut self, key: u32, pressed: bool, time: InputTime) -> KeyAction {
         let setting = self.settings.keyboard.profile.hyper;
         if pressed && !self.hyper.held() && setting.key.code() == Some(key) {
             // The keymap hears nothing of the Hyper key alone: Super or
@@ -1343,6 +1351,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     fn on_pointer_button<B: InputBackend>(&mut self, evt: B::PointerButtonEvent) {
+        if evt.state() == smithay::backend::input::ButtonState::Pressed {
+            self.security_key_taps.interrupted();
+        }
         self.pointer_button(&evt.device().id(), evt.button_code(), wl_pointer::ButtonState::from(evt.state()), evt.time());
     }
 
@@ -1998,6 +2009,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     fn on_touch_down<B: InputBackend>(&mut self, device: &str, evt: B::TouchDownEvent) {
+        self.security_key_taps.interrupted();
         let Some((source, Some(output))) = self.touch_screens.device(device) else { return };
         if !self.touch_on(output) {
             return;
@@ -2291,6 +2303,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let pen = (evt.device().id(), evt.tool());
         self.pens_down.retain(|down| *down != pen);
         if evt.tip_state() == TabletToolTipState::Down {
+            self.security_key_taps.interrupted();
             self.held_keys_used();
             self.snap_put_away();
             self.pens_down.push(pen);
@@ -3297,6 +3310,7 @@ impl AnvilState<UdevData> {
 
     fn on_tablet_button<B: InputBackend>(&mut self, evt: B::TabletToolButtonEvent) {
         if evt.button_state() == smithay::backend::input::ButtonState::Pressed {
+            self.security_key_taps.interrupted();
             self.held_keys_used();
         }
         let tool = self.seat.tablet_seat().get_tool(&evt.tool());

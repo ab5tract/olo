@@ -236,6 +236,9 @@ fn keep_server_support(new: &mut Settings, before: &Settings) {
     if before.security.never_lock_by_itself.is_none() {
         new.security.never_lock_by_itself = None;
     }
+    if before.security.keys.touches.is_none() {
+        new.security.keys.touches = None;
+    }
     // (It locks at the next whole minute, `lock_minutes`: that is shown.)
     if before.screen_saver.lock_delay_seconds.is_none() {
         new.screen_saver.lock_delay_seconds = None;

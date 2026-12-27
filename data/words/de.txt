@@ -20192,9 +20192,6 @@ Drei Finger
 Three months
 Drei Monate
 
-Three touches in a row
-Drei Berührungen in Folge
-
 Throttled
 Gedrosselt
 
@@ -34576,8 +34573,8 @@ Verlauf…
 Keep for:
 Aufbewahren für:
 
-Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.
-Nach der Anmeldung funktionieren Schlüssel für Apps und Administratoranfragen. Sie können sich damit weder anmelden noch den Bildschirm entsperren.
+A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.
+Eine Berührung eines eingerichteten Schlüssels ersetzt in Apps und bei Administratoranfragen Ihr Passwort. Damit können Sie sich weder anmelden noch den Bildschirm entsperren.
 
 Look for one-time codes in
 Einmalcodes suchen in
@@ -34624,17 +34621,23 @@ Anmeldung, Bildschirmsperre und Passwortabfragen
 Sync, clipboard and the op command
 Synchronisierung, Zwischenablage und der Befehl op
 
-The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
-Der Code geht an die aktive App oder den Sperrbildschirm. Bewahren Sie kein ganzes Passwort auf dem Schlüssel auf: Wer den Schlüssel findet, könnte es eingeben.
+Type the key’s code:
+Code des Schlüssels eingeben:
 
-One touch
-Einer Berührung
+After one touch
+Nach einer Berührung
 
-Two touches in a row
-Zwei Berührungen in Folge
+After two touches in a row
+Nach zwei Berührungen in Folge
 
-Type the key’s code after:
-Code des Schlüssels eingeben nach:
+After three touches in a row
+Nach drei Berührungen in Folge
+
+The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+Der Schlüssel gibt seinen Code wie eine Tastatur in die aktive App oder auf dem Sperrbildschirm ein. Bewahren Sie kein ganzes Passwort auf dem Schlüssel auf: Wer den Schlüssel findet, könnte es eingeben.
+
+With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.
+Bei dieser Einstellung gibt auch eine versehentliche Berührung den Code ein. Auf dem Sperrbildschirm kann das als falsches Passwort zählen.
 
 Use for
 Verwendung

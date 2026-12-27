@@ -20192,9 +20192,6 @@ Trois doigts
 Three months
 Trois mois
 
-Three touches in a row
-Trois contacts de suite
-
 Throttled
 Bridé
 
@@ -34580,8 +34577,8 @@ Historique…
 Keep for:
 Conserver pendant :
 
-Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.
-Après connexion, les clés fonctionnent pour les apps et les demandes d’administration. Elles ne permettent ni de se connecter ni de déverrouiller l’écran.
+A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.
+Un contact avec une clé configurée remplace votre mot de passe dans les apps et les demandes d’administration. Il ne permet ni de se connecter ni de déverrouiller l’écran.
 
 Look for one-time codes in
 Rechercher les codes à usage unique dans
@@ -34628,17 +34625,23 @@ Connexion, verrouillage et mots de passe
 Sync, clipboard and the op command
 Synchronisation, presse-papiers et commande op
 
-The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
-Le code va à l’app active ou à l’écran de verrouillage. Ne gardez pas un mot de passe entier sur la clé : toute personne qui trouve la clé pourrait le saisir.
+Type the key’s code:
+Saisir le code de la clé :
 
-One touch
-Un contact
+After one touch
+Après un contact
 
-Two touches in a row
-Deux contacts de suite
+After two touches in a row
+Après deux contacts de suite
 
-Type the key’s code after:
-Saisir le code de la clé après :
+After three touches in a row
+Après trois contacts de suite
+
+The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+La clé saisit son code comme un clavier, dans l’app active ou sur l’écran de verrouillage. Ne gardez pas un mot de passe entier sur la clé : toute personne qui trouve la clé pourrait le saisir.
+
+With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.
+Avec ce choix, un contact accidentel saisit aussi le code. Sur l’écran de verrouillage, cela peut compter comme un mot de passe incorrect.
 
 Use for
 Utilisation

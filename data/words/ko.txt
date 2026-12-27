@@ -20092,9 +20092,6 @@ Three fingers
 Three months
 3개월
 
-Three touches in a row
-연속 세 번 터치하면
-
 Throttled
 속도 제한됨
 
@@ -34258,8 +34255,8 @@ History…
 Keep for:
 보관 기간:
 
-Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.
-로그인 후 앱과 관리자 권한 요청에 키를 사용할 수 있습니다. 로그인하거나 화면 잠금을 해제할 수는 없습니다.
+A touch of a key you set up stands for your password in apps and administrator prompts. It can’t sign you in or unlock the screen.
+설정한 키를 터치하면 앱과 관리자 권한 요청에서 암호를 대신합니다. 로그인하거나 화면 잠금을 해제할 수는 없습니다.
 
 Look for one-time codes in
 일회용 코드를 찾을 위치
@@ -34306,17 +34303,23 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 동기화, 클립보드 및 op 명령
 
-The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
-코드는 활성 앱이나 잠금 화면에 입력됩니다. 키에 암호 전체를 저장하지 마세요. 키를 주운 사람이 입력할 수 있습니다.
+Type the key’s code:
+키의 코드 입력:
 
-One touch
+After one touch
 한 번 터치하면
 
-Two touches in a row
+After two touches in a row
 연속 두 번 터치하면
 
-Type the key’s code after:
-키의 코드 입력:
+After three touches in a row
+연속 세 번 터치하면
+
+The key types its code like a keyboard, into the active app or on the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+키는 활성 앱이나 잠금 화면에 키보드처럼 코드를 입력합니다. 키에 암호 전체를 저장하지 마세요. 키를 주운 사람이 입력할 수 있습니다.
+
+With one touch, an accidental touch types the code too. On the lock screen, that can count as a wrong password.
+이 설정에서는 실수로 터치해도 코드가 입력됩니다. 잠금 화면에서는 잘못된 암호로 계산될 수 있습니다.
 
 Use for
 용도

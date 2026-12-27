@@ -146,6 +146,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.lock.locked = true;
         self.saver_locking();
         self.swipe_interrupted();
+        // The rest of a security key's code isn't typed over the cover.
+        self.security_key_taps.stopped();
         // Cancel any two-key shortcut group waiting for its second key so the
         // first key typed into the password box starts nothing, and clear any
         // window-owned group whose first key was forwarded to it.
@@ -450,6 +452,7 @@ impl<B: Backend + 'static> SessionLockHandler for AnvilState<B> {
     fn unlock(&mut self) {
         info!("unlocked");
         self.lock.locked = false;
+        self.security_key_taps.stopped();
         self.screen_opened();
         self.lock.surfaces.clear();
         // (Its lock screen leaves now: the next lock starts another,

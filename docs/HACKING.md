@@ -19834,10 +19834,18 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   within three seconds of the last): the last of them then types into the
   focused window or the lock screen as the key would have
   (`SecurityKeySettings::touches`, one, two, three or never, three by
-  default: Preferences ▸ Security ▸ Sign In ▸ Type the key's code after).
-  A touch ends at Enter, or 400 ms after its last character for a key set
-  to type none: a timer sees to that, as no other key may come. An Olo from
-  before `touches` reads `three_touches_type`, still written beside it.
+  default: Preferences ▸ Security ▸ Sign In ▸ Type the key's code).
+  Whether a touch types is settled at its first key, and each key of one
+  that does goes on as it comes. Nothing waits for its end: a key set to
+  type no Enter doesn't say when that is, and an Enter typed by hand would
+  get ahead of a code still held back. A touch ends as its Enter is let go
+  of, or at the key's next press more than 400 ms after its last key, by
+  the events' own times. A key on another keyboard, a click, or a finger or
+  pen put down between touches starts the count again. An agent's keys and
+  clicks don't. Locking or unlocking the screen starts it again too, and
+  drops the rest of a touch that is typing. An Olo from before `touches`
+  reads `three_touches_type`, still written beside it, and with an app_server
+  from before it the menu has three touches and Never alone.
   While a window waits for the key a touch answers that instead (FIDO),
   typing nothing at all.
 * **Testing**: never with the person's key or password. Debug builds take
