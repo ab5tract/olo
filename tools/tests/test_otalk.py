@@ -1051,6 +1051,22 @@ else:
             child.wait.assert_called_once()
             self.assertTrue(child.stdout.closed)
 
+    def test_hours_keeps_the_selected_entry_visible_beside_and_above_the_editor(self):
+        check = script("otalk-layouts")["check_controls"]
+        log = dict(role="List", name="Entries", x=16, y=128, width=300, height=138)
+        other = dict(role="ListItem", x=20, y=140, width=272, height=24, name="Wed 09:00 Atlas")
+        row = dict(other, y=234, selected=True, name="Thu 09:00 Ferry")
+
+        def findings(width, item):
+            errors = check("hours", [log, other, item], dict(width=width, height=560), lambda name: name)
+            return [error for error in errors if "Ferry" in error]
+
+        for width in (360, 480, 720, 840):
+            self.assertFalse(findings(width, row))
+            self.assertTrue(findings(width, dict(row, y=246, height=18)))
+            self.assertTrue(findings(width, dict(row, y=343, offscreen=True)))
+            self.assertTrue(findings(width, dict(row, selected=False)))
+
     def test_timed_changes_check_the_threshold_and_project_order_in_both_windows(self):
         verify = script("otalk-cost")["verify_behavior"]
         nodes = [{"name": "Week total", "value": "6 h 45"}, {"name": "Ferry total", "value": "3 h 15"},

@@ -303,10 +303,10 @@ def disk_errors(nodes, content, *, picker=False, inside=False):
         yield "The expanded Collector lost the Music chip."
 
 
-def stacked_entry_errors(nodes, content, text):
+def selected_entry_errors(nodes, content, text):
     log = next((n for n in nodes if n["role"] == "List" and n.get("name") == text("Entries")), None)
     if not visible(log, content):
-        yield "The stacked log is missing."
+        yield "The time log is missing."
         return
     rows = [n for n in nodes if n["role"] == "ListItem"]
     # A partially clipped row only reports the height still in view.
@@ -320,7 +320,7 @@ def stacked_entry_errors(nodes, content, text):
     row = selected[0]
     if (not visible(row, content) or row["height"] + .01 < height
             or row["y"] < log["y"] or row["y"] + row["height"] > log["y"] + log["height"] + .01):
-        yield "The stacked log clips or hides Thursday’s selected Ferry entry."
+        yield "The time log clips or hides Thursday’s selected Ferry entry."
 
 
 def notebook_errors(nodes, content, searching, compact):
@@ -757,8 +757,9 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield from labels("Week of", "Week total")
             if not opening and not shown("Button", text("New Entry")):
                 yield "New Entry should remain visible while editing."
-            if content["width"] < 720:
-                yield from stacked_entry_errors(nodes, content, text)
+            # A short tile can clip the selected row even with the editor
+            # beside the list. After a resize it can go offscreen entirely.
+            yield from selected_entry_errors(nodes, content, text)
     elif app == "billing":
         yield from labels("Project", "Rate (¢/h)", "Draft minutes", "Draft total")
         yield from require("TextInput", "Hourly rate")
