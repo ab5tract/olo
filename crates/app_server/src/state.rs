@@ -2307,6 +2307,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
     }
 }
 
+// Flushing events can reveal a disconnect before the next dispatch
+// removes the surfaces. Signal their barriers even when there is no
+// client left to notify.
+#[allow(clippy::mutable_key_type)]
+fn collect_blocked_client(surface: &WlSurface, clients: &mut HashMap<ClientId, Client>) {
+    if let Some(client) = surface.client() {
+        clients.insert(client.id(), client);
+    }
+}
+
 impl<BackendData: Backend + 'static> AnvilState<BackendData> {
     pub fn pre_repaint(&mut self, output: &Output, frame_target: impl Into<Time<Monotonic>>) {
         let frame_target = frame_target.into();
@@ -2323,8 +2333,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             window.with_surfaces(|surface, states| {
                 if let Some(mut commit_timer_state) = states.data_map.get::<CommitTimerBarrierStateUserData>().map(|commit_timer| commit_timer.lock().unwrap()) {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    collect_blocked_client(surface, &mut clients);
                 }
             });
         });
@@ -2334,8 +2343,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             layer_surface.with_surfaces(|surface, states| {
                 if let Some(mut commit_timer_state) = states.data_map.get::<CommitTimerBarrierStateUserData>().map(|commit_timer| commit_timer.lock().unwrap()) {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    collect_blocked_client(surface, &mut clients);
                 }
             });
         }
@@ -2347,8 +2355,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             with_surfaces_surface_tree(surface, |surface, states| {
                 if let Some(mut commit_timer_state) = states.data_map.get::<CommitTimerBarrierStateUserData>().map(|commit_timer| commit_timer.lock().unwrap()) {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    collect_blocked_client(surface, &mut clients);
                 }
             });
         }
@@ -2357,8 +2364,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             with_surfaces_surface_tree(surface, |surface, states| {
                 if let Some(mut commit_timer_state) = states.data_map.get::<CommitTimerBarrierStateUserData>().map(|commit_timer| commit_timer.lock().unwrap()) {
                     commit_timer_state.signal_until(frame_target);
-                    let client = surface.client().unwrap();
-                    clients.insert(client.id(), client);
+                    collect_blocked_client(surface, &mut clients);
                 }
             });
         }
@@ -2451,8 +2457,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        collect_blocked_client(surface, &mut clients);
                     }
                 }
             });
@@ -2481,8 +2486,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        collect_blocked_client(surface, &mut clients);
                     }
                 }
             });
@@ -2512,8 +2516,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        collect_blocked_client(surface, &mut clients);
                     }
                 }
             });
@@ -2534,8 +2537,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
                     if let Some(fifo_barrier) = fifo_barrier {
                         fifo_barrier.signal();
-                        let client = surface.client().unwrap();
-                        clients.insert(client.id(), client);
+                        collect_blocked_client(surface, &mut clients);
                     }
                 }
             });
@@ -2545,6 +2547,62 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         for client in clients.into_values() {
             self.client_compositor_state(&client).blocker_cleared(self, &dh);
         }
+    }
+}
+
+#[cfg(all(test, feature = "egl", feature = "udev"))]
+mod repaint_tests {
+    use super::*;
+    use crate::{
+        input_handler::touch_input_tests::Window,
+        test_panels::{Rig, isolated},
+    };
+    use smithay::wayland::compositor::Barrier;
+
+    // libwayland can discover the closed socket when flushing events.
+    // Smithay keeps the surface in the tree until the next dispatch.
+    fn disconnect_on_flush(rig: &mut Rig, peer: Window) {
+        let window = rig.state.space.elements().next().unwrap();
+        let surface = window.wl_surface().unwrap();
+        window.0.toplevel().unwrap().send_close();
+        drop(peer);
+        assert!(surface.client().is_some());
+        rig.state.display_handle.flush_clients().unwrap();
+        assert!(surface.client().is_none());
+    }
+
+    #[test]
+    fn a_flush_can_lose_the_client_before_its_fifo_barrier_is_signaled() {
+        isolated("state::repaint_tests::a_flush_can_lose_the_client_before_its_fifo_barrier_is_signaled", || {
+            let mut rig = Rig::start();
+            let peer = Window::framed(&mut rig, 0);
+            let barrier = Barrier::new(false);
+            let surface = rig.state.space.elements().next().unwrap().wl_surface().unwrap();
+            with_states(&surface, |states| {
+                states.cached_state.get::<FifoBarrierCachedState>().current().barrier = Some(barrier.clone());
+            });
+            rig.state.pre_repaint(&rig.panels[0], rig.state.clock.now());
+            disconnect_on_flush(&mut rig, peer);
+            rig.state.post_repaint(&rig.panels[0], None, &RenderElementStates::default());
+            assert!(barrier.is_signaled());
+        });
+    }
+
+    #[test]
+    fn the_next_display_reaches_a_disconnected_clients_commit_timer() {
+        isolated("state::repaint_tests::the_next_display_reaches_a_disconnected_clients_commit_timer", || {
+            let mut rig = Rig::start();
+            let peer = Window::framed(&mut rig, 0);
+            let first = rig.state.clock.now();
+            let second = first + Duration::from_millis(1);
+            let surface = rig.state.space.elements().next().unwrap().wl_surface().unwrap();
+            let barrier = with_states(&surface, |states| states.data_map.get_or_insert(CommitTimerBarrierStateUserData::default).lock().unwrap().register(second.into()));
+            rig.state.pre_repaint(&rig.panels[0], first);
+            assert!(!barrier.is_signaled());
+            disconnect_on_flush(&mut rig, peer);
+            rig.state.pre_repaint(&rig.panels[1], second);
+            assert!(barrier.is_signaled());
+        });
     }
 }
 
