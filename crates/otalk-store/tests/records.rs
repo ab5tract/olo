@@ -73,6 +73,61 @@ fn isolated_checks_reuse_ids_and_commit_their_own_private_state() -> Result<()> 
 }
 
 #[test]
+fn new_records_reserve_dated_occurrence_ids_in_live_and_isolated_batches() -> Result<()> {
+    let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+    let db = Store::open(dir.path())?;
+    let ready = db.bind("log", log(), 0)?;
+    let mut check = Store::for_checks(ready.program.clone())?;
+    let add = |id: &str| Proposed { expected: 0, edit: Edit::Add { kind: "Project".into(), id: id.into(), body: json!({"name":id}) } };
+    let fixture = |ids: &[&str]| [("Project".into(), ids.iter().map(|id| json!({"id":id, "name":id})).collect())].into_iter().collect();
+    let valid = "atlas@work";
+    let dated = "atlas@2026-12-24";
+    let live = db.apply(&[add(valid), add(dated)], &who(), &Request::new("person"));
+    let isolated = check.seed(&fixture(&[valid, dated]), 0);
+    assert!(live.is_err());
+    assert!(isolated.is_err());
+    assert_eq!(db.how_many("Project")?, 0);
+    assert!(check.things(&Find { kind: "Project".into(), ..Default::default() }, 0)?.is_empty());
+
+    db.apply(&[add(valid)], &who(), &Request::new("person"))?;
+    check.seed(&fixture(&[valid]), 0)?;
+    let nested = "atlas@work@2026-12-24";
+    assert!(db.apply(&[add(nested)], &who(), &Request::new("person")).is_err());
+    assert!(check.seed(&fixture(&[nested]), 0).is_err());
+    for store in [&db, &check.store] {
+        assert_eq!(store.get("Project", valid)?, Some(json!({"name":valid})));
+        assert!(store.get("Project", "atlas")?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn older_archives_keep_a_literal_id_that_looks_like_an_occurrence() -> Result<()> {
+    let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+    let store = dir.path().join("records");
+    let base = "atlas@work";
+    let literal = "atlas@work@2026-12-24";
+    let start = "2026-12-24T12:00:00Z".parse::<jiff::Timestamp>()?.as_millisecond();
+    let series = json!({"title":"Weekly","start":start,"end":start+3_600_000,"repeat":{"every":"week"}});
+    let single = json!({"title":"Independent","start":start,"end":start+3_600_000});
+    let record = |id: &str, body| Archived { kind: "Event".into(), id: id.into(), body: Arc::new(body), revision: 1 };
+    let old = Archive { format: 1, records: vec![record(base, series.clone()), record(literal, single.clone())], excluded: vec![], retained_by_source: vec![] };
+    Store::open(&store)?.import(&old, &who())?;
+    let db = Store::open(&store)?;
+    db.set_zone(jiff::tz::TimeZone::UTC);
+    assert_eq!(db.get("Event", literal)?, Some(single));
+    let edit = Edit::Change { kind: "Event".into(), id: literal.into(), fields: [("title".into(), json!("Edited"))].into_iter().collect() };
+    db.apply(&[Proposed { expected: db.revision("Event", literal)?, edit }], &who(), &Request::new("person"))?;
+    let restored = Store::open(&dir.path().join("restored"))?;
+    restored.import(&db.export(&["Event"])?, &who())?;
+    for records in [&db, &restored] {
+        assert_eq!(records.get("Event", literal)?.unwrap()["title"], "Edited");
+        assert_eq!(records.get("Event", base)?.as_ref(), Some(&series));
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_and_private_edits_commit_together_or_both_fail() -> Result<()> {
     let dir = tempfile::tempdir_in("/var/tmp")?;
     let db = Store::open(dir.path())?;

@@ -104,6 +104,13 @@ pub enum Edit {
     Delete { kind: Arc<str>, id: Arc<str> },
 }
 
+/// Reserve the final date suffix even when the new ID contains an earlier “@”.
+/// Older archives can already contain literal IDs with that spelling.
+pub(crate) fn check_new_id(id: &str) -> Result<()> {
+    anyhow::ensure!(!id.rsplit_once('@').is_some_and(|(_, suffix)| suffix.parse::<jiff::civil::Date>().is_ok()), "A new record ID cannot end in “@” followed by a date.");
+    Ok(())
+}
+
 impl Edit {
     pub fn kind(&self) -> &Arc<str> {
         match self {
@@ -119,10 +126,12 @@ impl Edit {
     /// Applies this edit to `body` and returns the resulting JSON, handling `@YYYY-MM-DD`
     /// occurrence IDs for repeating records.
     pub fn apply(&self, body: Option<&J>, zone: &TimeZone) -> Result<Option<J>> {
-        let day = repeat::split_id(self.id()).1;
         match self {
-            Edit::Add { body, .. } => Ok(Some(body.clone())),
-            Edit::Delete { .. } => match (day, body) {
+            Edit::Add { id, body, .. } => {
+                check_new_id(id)?;
+                Ok(Some(body.clone()))
+            }
+            Edit::Delete { id, .. } => match (repeat::split_id(id).1, body) {
                 (Some(day), Some(b)) => {
                     let mut b = b.clone();
                     if repeat::on_day(&b, day, zone).is_some() {
@@ -132,9 +141,9 @@ impl Edit {
                 }
                 _ => Ok(None),
             },
-            Edit::Change { fields, .. } => {
+            Edit::Change { id, fields, .. } => {
                 let body = body.ok_or_else(|| anyhow!("That no longer exists."))?;
-                let once = match day {
+                let once = match repeat::split_id(id).1 {
                     Some(day) => Some(repeat::on_day(body, day, zone).ok_or_else(|| anyhow!("That occurrence no longer exists."))?),
                     None => None,
                 };

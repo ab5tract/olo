@@ -140,6 +140,7 @@ impl Door {
                     Some(id) => Arc::from(id.as_str().filter(|s| !s.is_empty()).context("A fixture needs a text ID.")?),
                     None => self.store.new_id(),
                 };
+                crate::data::check_new_id(&id)?;
                 let name = if let Some(via) = self.ready.vias.get(&**kind) {
                     for lens in &via.lenses {
                         body = crate::lens::Glass { lens, zone: &self.store.zone() }.save(None, body.as_object().context("Expected a fixture record.")?).map_err(anyhow::Error::msg)?;
