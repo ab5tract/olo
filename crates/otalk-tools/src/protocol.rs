@@ -98,8 +98,12 @@ pub enum Operation {
         draft: Option<String>,
         #[serde(default)]
         fixture: Fixture,
+        /// Replay these steps on both versions.
         #[serde(default)]
         steps: Vec<Step>,
+        /// Continue on the draft to try controls the active app lacks.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        draft_steps: Vec<Step>,
     },
     Check {
         #[serde(default)]

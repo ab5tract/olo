@@ -114,11 +114,16 @@ the draft for repair. Use `result.draft` for `$draft`.
 
 ```jsonl
 {"version":1,"id":"edit","op":"batch","app":"$app","base":"$base","edits":[{"edit":"write","path":"layers/hint.otalk","text":"$layer"}],"expect":[{"rule":"countHint","name":"Read the hint","assertion":"screen.has(\"Each press adds one.\")"}]}
-{"version":1,"id":"try","op":"preview","app":"$app","base":"$base","draft":"$draft","steps":[]}
+{"version":1,"id":"try","op":"preview","app":"$app","base":"$base","draft":"$draft","steps":[],"draft_steps":[{"op":"expect","key":"counter-hint","text":"Each press adds one."}]}
 {"version":1,"id":"keep","op":"apply","app":"$app","base":"$base","draft":"$draft"}
 ```
 
-The preview shows both view trees at the same size. Its `effects` list
+The preview runs `steps` on the active app and the draft. To try a new
+control, put its steps in `draft_steps`. They run on the draft after
+the shared steps. Here the draft alone has the `counter-hint` label.
+Both lists together can contain up to 1024 steps.
+
+The preview shows both view trees at the same size. Each `effects` list
 describes proposed writes on synthetic data. Code changes cannot grant
 access. If a change needs more access, the person who owns the profile
 must review it. A passing assertion says nothing about the appearance

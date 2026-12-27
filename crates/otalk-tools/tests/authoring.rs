@@ -45,6 +45,8 @@ fn a_new_author_can_follow_the_installed_guide_offline() {
                     assert_eq!(result["report"]["evidence"][2]["status"], "passed");
                 }
                 "try" => {
+                    assert_eq!(result["before"]["steps"], json!([]));
+                    assert_eq!(result["after"]["steps"], request["draft_steps"]);
                     assert!(!result["before"]["view"].to_string().contains("Each press adds one."));
                     assert!(result["after"]["view"].to_string().contains("Each press adds one."));
                 }
@@ -98,6 +100,56 @@ fn a_new_author_can_follow_the_installed_guide_offline() {
     let after = success(&client, json!({"id":"reports","version":1,"app":app,"op":"rule","rule":"countHint"}));
     assert_eq!(after.result["reports"][0]["kind"], "visual");
     assert_eq!(after.result["replay"], "passed");
+}
+
+#[test]
+fn preview_can_try_a_new_calculator_button_after_the_common_steps() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let live = otalk_tools::activate(&registry, &registry.propose(otalk_examples::demo("calculator")?)?, "install")?;
+    let client = Client::new(profile.path());
+    let keypad = "if keypad != .compact { keys() }";
+    let added = format!("Button(\"Another seven\", id: \"extra-seven\", press: () => hit(\"7\"))\n            {keypad}");
+    let edited = success(
+        &client,
+        json!({"version":1,"id":"edit","op":"batch","app":"calculator","base":live.revision,
+        "edits":[{"edit":"replace","path":"app.otalk","old":keypad,"new":added}]}),
+    )
+    .result;
+    assert_eq!(edited["valid"], true, "{edited:#}");
+    let common = json!([{"op":"click","key":"key-2"},{"op":"expect","key":"entry","text":"2"}]);
+    let extra = json!([{"op":"click","key":"extra-seven"},{"op":"expect","key":"entry","text":"27"}]);
+    let mut preview = json!({"version":1,"id":"show","op":"preview","app":"calculator","base":live.revision,"steps":common});
+    let old: otalk_tools::Request = serde_json::from_value(preview.clone())?;
+    assert!(serde_json::to_value(old)?.get("draft_steps").is_none());
+    let active = success(&client, preview.clone()).result;
+    assert_eq!(active["before"]["steps"], common);
+    assert!(active["after"].is_null());
+    preview["draft"] = edited["draft"].clone();
+    let both = success(&client, preview.clone()).result;
+    assert_eq!(both["before"]["steps"], common);
+    assert_eq!(both["after"]["steps"], common);
+    preview["steps"] = extra.clone();
+    assert!(call(&client, preview.clone()).error.unwrap().message.contains("extra-seven"));
+    preview["steps"] = common.clone();
+    preview["draft_steps"] = extra.clone();
+    let tried = success(&client, preview.clone()).result;
+    assert_eq!(tried["before"]["steps"], common);
+    assert!(!tried["before"]["view"].to_string().contains("extra-seven"));
+    assert!(tried["after"]["view"].to_string().contains("extra-seven"));
+    assert_eq!(tried["after"]["steps"], json!([common[0], common[1], extra[0], extra[1]]));
+    preview["draft_steps"][1]["text"] = json!("28");
+    assert!(call(&client, preview.clone()).error.unwrap().message.contains("28"));
+    preview["draft_steps"] = json!(vec![common[1].clone(); 1023]);
+    assert!(call(&client, preview.clone()).error.unwrap().message.contains("1024"));
+    preview["draft_steps"] = extra;
+    preview["base"] = json!("stale");
+    assert_eq!(call(&client, preview.clone()).error.unwrap().code, "conflict");
+    preview["base"] = json!(live.revision);
+    preview["draft"] = Value::Null;
+    assert_eq!(call(&client, preview).error.unwrap().code, "invalid_request");
+    assert_eq!(registry.status("calculator")?, live);
+    Ok(())
 }
 
 #[test]

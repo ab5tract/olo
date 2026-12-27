@@ -649,7 +649,7 @@ impl Author {
                 let op = if edits.is_empty() { Operation::Check { rules: vec![] } } else { Operation::Batch { edits, expect } };
                 self.ask(op, Kind::Check, cx);
             }
-            "preview" if !self.dirty() || self.valid => self.ask(Operation::Preview { draft: self.draft.clone(), fixture: Default::default(), steps: vec![] }, Kind::Preview, cx),
+            "preview" if !self.dirty() || self.valid => self.ask(Operation::Preview { draft: self.draft.clone(), fixture: Default::default(), steps: vec![], draft_steps: vec![] }, Kind::Preview, cx),
             "apply" if self.valid => {
                 let Some(draft) = self.draft.clone() else { return false };
                 self.ask(Operation::Apply { draft }, Kind::Apply, cx);

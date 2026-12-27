@@ -174,7 +174,7 @@ impl Client {
         ensure!(live.expected.as_deref() == Some(base), "The app changed. Read its current revision.");
         let trial = Trial { id: draft, registry: &self.registry, cancel: cancel.clone(), notify: &|_| {}, catalog: &self.catalog };
         let (candidate, changes, checked) = self.inspect_saved(&live, draft, &trial)?;
-        let preview = if checked.verified.is_some() { Some(self.preview(&live, Some(&candidate), example, &[], cancel)?) } else { None };
+        let preview = if checked.verified.is_some() { Some(self.preview(&live, Some(&candidate), example, &[], &[], cancel)?) } else { None };
         let files = crate::requests::changed_files(&live, &candidate);
         let token = crate::requests::review_token(&candidate, &changes)?;
         self.registry.with_saved(&candidate, || Ok(()))?;
@@ -347,7 +347,7 @@ impl Client {
                     changes.extend(&live, edits)?;
                     self.batch(&live, &changes, &trial)
                 }
-                Operation::Preview { fixture, steps, .. } => self.preview(&live, proposed.as_ref(), fixture, steps, token.clone()),
+                Operation::Preview { fixture, steps, draft_steps, .. } => self.preview(&live, proposed.as_ref(), fixture, steps, draft_steps, token.clone()),
                 Operation::Discard { draft } => {
                     let changes = self.changes(app, draft)?;
                     let [edits, source] = self.review_paths(app, draft)?;
@@ -489,14 +489,27 @@ impl Client {
         Ok(result)
     }
 
-    fn preview(&self, live: &Draft, proposed: Option<&Draft>, fixture: &Fixture, steps: &[Step], cancel: StopFlag) -> Result<Value> {
-        let render = |draft: &Draft| -> Result<_> {
+    fn preview(&self, live: &Draft, proposed: Option<&Draft>, fixture: &Fixture, steps: &[Step], draft_steps: &[Step], cancel: StopFlag) -> Result<Value> {
+        ensure!(draft_steps.is_empty() || proposed.is_some(), "Supply a draft to use draft_steps.");
+        let render = |draft: &Draft, steps: &[Step]| -> Result<_> {
             let mut inputs = fixture.clone();
             let (program, dependencies) = validation::prepare_preview(&self.registry, draft, &mut inputs)?;
             preview_with(program, &inputs, steps, &dependencies, cancel.clone())
         };
-        let before = render(live)?;
-        let after = proposed.map(render).transpose()?;
+        let before = render(live, steps)?;
+        let after = proposed
+            .map(|draft| {
+                if draft_steps.is_empty() {
+                    render(draft, steps)
+                } else if steps.is_empty() {
+                    render(draft, draft_steps)
+                } else {
+                    // One replay keeps the draft's state and checks the step
+                    // and input limits across the entire sequence.
+                    render(draft, &[steps, draft_steps].concat())
+                }
+            })
+            .transpose()?;
         Ok(json!({"before":before,"after":after}))
     }
 }
