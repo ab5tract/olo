@@ -83,8 +83,6 @@ impl Server {
 
     /// How many pictures app_server has drawn since the last call.
     fn draws(&self) -> u32 {
-        // (The end of a turn of its loop counts what the turn before drew.)
-        self.request(&Request::Ping);
         let Reply::Timings { timings } = self.request(&Request::Timings { quiet: true }) else { panic!("no timings") };
         timings.phases.iter().find(|p| p.name == "draws").map_or(0, |p| p.count)
     }
