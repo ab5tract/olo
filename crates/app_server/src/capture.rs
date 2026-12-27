@@ -8,8 +8,8 @@
 //! loop. A shared-memory frame is drawn into the session's own texture
 //! and read back as BGRA rows. The software renderer can put them straight
 //! into a pool sealed against shrinking. Otherwise we map and copy them.
-//! When the client returns the last buffer, read only the bounds of
-//! what changed and what the client damaged. Outside
+//! When the client returns one of its last three buffers, read only the
+//! bounds of what that buffer missed and what the client damaged. Outside
 //! programs never see the protocol (wlproxy hides it); Olo's portal reaches
 //! it on the direct socket. A source is a screen, a window, or (Olo's own
 //! protocol, `protocol`) one of a screen's workspaces, live though the
@@ -390,10 +390,13 @@ struct Targets {
     /// Its shared-memory frames, drawn here first (only where they
     /// changed) and read back.
     target: Option<ShmTarget>,
-    /// The last shared-memory buffer, and what the other two missed
-    /// while a viewer rotated through a pair or a triple. Keep only the
-    /// identities so a discarded pool can go away.
+    /// The shared-memory buffer that received the texture's last frame,
+    /// until another session draws into it (`drawn_by_another`).
+    /// Keep its identity alone so a discarded pool can go away.
     last_shm: Option<ObjectId>,
+    /// The two buffers used before that one, the one unused longest
+    /// first, and the bounds of what each has missed since its own last
+    /// frame (`rotate`).
     older: Vec<(ObjectId, Rectangle<i32, BufferCoords>)>,
     /// The dmabuf it was last drawn into, which holds that frame unless the
     /// client damages it: drawn into again, only what changed is.
@@ -1018,7 +1021,8 @@ where
     }
 }
 
-/// Add this update to the damage waiting for each other buffer. The
+/// Add this update to the damage waiting for each other buffer, and
+/// give the bounds of what `next` has missed (None: copy all of it). The
 /// caller records the new front buffer only on success. A failed copy,
 /// a different renderer or a new target starts the next frame afresh.
 fn rotate(older: &mut Vec<(ObjectId, Rectangle<i32, BufferCoords>)>, previous: Option<ObjectId>, next: &ObjectId, changed: Rectangle<i32, BufferCoords>) -> Option<Rectangle<i32, BufferCoords>> {

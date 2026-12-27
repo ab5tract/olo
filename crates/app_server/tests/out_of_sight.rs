@@ -362,9 +362,11 @@ impl App {
 
     /// A buffer for a frame of a share, and its pixels' file.
     fn buffer(&self, server: &Server, w: i32, h: i32) -> (wl_buffer::WlBuffer, File) {
+        self.buffer_in(pixels(server, w * h * 4, false), w, h)
+    }
+
+    fn buffer_in(&self, file: File, w: i32, h: i32) -> (wl_buffer::WlBuffer, File) {
         let qh = self.queue.handle();
-        let file = tempfile::tempfile_in(server.dir.path()).unwrap();
-        file.set_len((w * h * 4) as u64).unwrap();
         let pool = self.client.shm.as_ref().unwrap().create_pool(file.as_fd(), w * h * 4, &qh, ());
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &qh, ());
         pool.destroy();
@@ -552,6 +554,18 @@ fn sharing_a_minimized_window_keeps_its_picture_live() {
     app.told(a, true, "the direct share to end");
 }
 
+/// A file for a buffer's pixels. The software renderer reads frames
+/// straight into a sealed one. app_server copies them into an ordinary one.
+fn pixels(server: &Server, len: i32, sealed: bool) -> File {
+    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+    let file = if sealed { File::from(memfd_create(c"capture", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap()) } else { tempfile::tempfile_in(server.dir.path()).unwrap() };
+    file.set_len(len as u64).unwrap();
+    if sealed {
+        fcntl_add_seals(&file, SealFlags::SHRINK).unwrap();
+    }
+    file
+}
+
 /// The viewer keeps a padded buffer. A small update near the top
 /// and a repair requested elsewhere must both land in the right row.
 /// The renderer reads straight into a sealed pool. The ordinary one comes
@@ -576,15 +590,7 @@ fn check_padded_capture(server: &Server, sealed: bool, app_id: &str) {
     assert_eq!((w, h), (SIZE.0 * app.scale, SIZE.1 * app.scale));
     let stride = w * 4 + 16;
     let len = 32 + h * stride;
-    let file = if sealed {
-        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-        let file = File::from(memfd_create(c"capture", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap());
-        file.set_len(len as u64).unwrap();
-        fcntl_add_seals(&file, SealFlags::SHRINK).unwrap();
-        file
-    } else {
-        tempfile::tempfile_in(server.dir.path()).unwrap()
-    };
+    let file = pixels(server, len, sealed);
     file.write_all_at(&vec![0xaa; len as usize], 0).unwrap();
     let pool = app.client.shm.as_ref().unwrap().create_pool(file.as_fd(), len, &qh, ());
     let buffer = pool.create_buffer(32, w, h, stride, wl_shm::Format::Xrgb8888, &qh, ());
@@ -645,14 +651,22 @@ fn check_padded_capture(server: &Server, sealed: bool, app_id: &str) {
 
 /// Three rotating buffers each need the changes since their own last
 /// frame. A repair the viewer requested for one belongs to that one alone.
+/// Sealed and ordinary buffers alternate, so a direct read must pass the
+/// changes on to a copy and the other way round. They then swap places.
 #[test]
 fn returning_an_older_buffer_catches_up_on_the_changes_it_missed() {
     let server = Server::start();
-    let mut app = App::connect(&server, 6);
-    let id = app.open("olo.test.rotate");
-    let share = app.share_window(&server, "olo.test.rotate");
+    check_rotation(&server, 0, "olo.test.rotate.even");
+    check_rotation(&server, 1, "olo.test.rotate.odd");
+}
+
+/// Every second buffer from `first_sealed` on is sealed.
+fn check_rotation(server: &Server, first_sealed: usize, app_id: &str) {
+    let mut app = App::connect(server, 6);
+    let id = app.open(app_id);
+    let share = app.share_window(server, app_id);
     let (w, h) = app.client.size.unwrap();
-    let buffers = (0..4).map(|_| app.buffer(&server, w, h)).collect::<Vec<_>>();
+    let buffers = (0..4).map(|i| app.buffer_in(pixels(server, w * h * 4, i % 2 == first_sealed), w, h)).collect::<Vec<_>>();
     let at = |x, y| ((y * w + x) * 4) as u64;
     let pixel = |i: usize, x, y| {
         let mut bgr = [0; 3];

@@ -22994,10 +22994,13 @@ olo-portal doesn't wait for it then.
   When the client returns the last buffer, one read
   covers the bounds of the redraw, the damage reported to the client and
   the repairs it asks for with `damage_buffer`. A viewer can also rotate
-  through two or three buffers. Each picks up the changes since its own
-  last frame. Older buffers get a full copy, as do new buffers, new
-  textures, the frame after a failed read and any buffer another session
-  has drawn into since. A frame the client destroys while it waits
+  through two or three buffers. app_server remembers the last three a
+  session used, and one that comes back gets everything that changed
+  since its own last frame. A repair counts only for the buffer it was
+  asked for. A fourth buffer pushes out the one unused longest. A buffer
+  that app_server doesn't remember gets a full copy, as does one that
+  another session has drawn into since. A new texture or a failed read
+  makes it forget them all. A frame the client destroys while it waits
   is not drawn (`Captures::take_back`).
   A session's first frame, and the one after a failed draw, comes at
   once and reports the whole picture as damage. A session stays until
