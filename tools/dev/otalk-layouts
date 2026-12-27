@@ -303,6 +303,16 @@ def disk_errors(nodes, content, *, picker=False, inside=False):
         yield "The expanded Collector lost the Music chip."
 
 
+def collapsed_collection_errors(nodes):
+    # A collapsed list may have no visible rows for the kit to review.
+    for node in nodes:
+        if node["role"] not in ("List", "Table") or node.get("offscreen") or node.get("covered"):
+            continue
+        if node["width"] <= 0 or node["height"] <= 0:
+            name = node.get("name") or node["role"]
+            yield f"“{name}” has no room for rows ({node['width']:g} × {node['height']:g})."
+
+
 def selected_entry_errors(nodes, content, text):
     log = next((n for n in nodes if n["role"] == "List" and n.get("name") == text("Entries")), None)
     if not visible(log, content):
@@ -1956,6 +1966,7 @@ class Layouts(otalk["Session"]):
         # for its controls. At 1.25× a 330 point tile spans 413 pixels.
         content = next((n for n in nodes if n["role"] == "Window"), window["content"])
         errors = self.geometry + list(check_controls(app, nodes, content, self.text, opening=layout == "opening"))
+        errors.extend(collapsed_collection_errors(nodes))
         if app in ("quiz", "quiz-reviewed", "quiz-complete"):
             cards = quiz_cards(nodes, content, self.text)
             widths = list_label_widths(nodes, content, cards) if cards else {}

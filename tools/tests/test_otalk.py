@@ -1051,6 +1051,17 @@ else:
             child.wait.assert_called_once()
             self.assertTrue(child.stdout.closed)
 
+    def test_a_collapsed_list_is_a_failure_even_if_no_rows_were_drawn(self):
+        check = script("otalk-layouts")["collapsed_collection_errors"]
+        stops = dict(role="List", name="Stops", width=180, height=120)
+        jobs = dict(role="Table", name="Jobs", width=120, height=0)
+        failures = list(check([dict(stops, width=0), jobs]))
+        self.assertEqual(len(failures), 2)
+        self.assertIn("Stops", failures[0])
+        self.assertIn("Jobs", failures[1])
+        self.assertFalse(list(check([stops, dict(stops, offscreen=True, width=0),
+                                     dict(jobs, covered=True), dict(jobs, role="ColumnHeader")])))
+
     def test_hours_keeps_the_selected_entry_visible_beside_and_above_the_editor(self):
         check = script("otalk-layouts")["check_controls"]
         log = dict(role="List", name="Entries", x=16, y=128, width=300, height=138)
