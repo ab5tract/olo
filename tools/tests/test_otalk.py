@@ -309,6 +309,42 @@ else:
                                       [("old", "presented"), ("new", "submitted"), ("new", "hidden"), ("new", "presented")]]
         self.assertEqual(cost["presentation"](path, "new")["status"], "presented")
 
+    def test_waiting_for_a_tile_does_not_start_another_paint(self):
+        layouts = script("otalk-layouts")["Layouts"]
+        driver = layouts.__new__(layouts)
+        driver.place = lambda _: ("frame", {"width": 1200})
+        review = dict(width=1190, height=710, scale=1, dark=False, findings=[])
+        calls = []
+
+        def menu(**request):
+            calls.append(request)
+            if request == {"review": True}:
+                return [dict(review, surface=1), dict(review, surface=2)]
+            # A busy display acknowledges a picture on the second query.
+            # Asking for another review would start a different drawing.
+            return {"ready": calls[-2] == request}
+
+        def wait_for(_, ready, seconds):
+            for turn in range(8):
+                window = dict(surface=1 if turn == 0 else 2, frame={"width": 1200}, content=review)
+                nodes = [dict(name="Start" if turn < 2 else "Resume")]
+                if ready(window, nodes):
+                    return window, nodes
+            self.fail("Each retry started another drawing.")
+
+        driver.menu = menu
+        driver.wait_for = wait_for
+        window, nodes = driver.settled("zoomed", "light", 1)
+        self.assertEqual(window["surface"], 2)
+        self.assertEqual(nodes[0]["name"], "Resume")
+        self.assertEqual(driver.review["surface"], 2)
+        self.assertEqual(calls, [
+            {"review": True}, {"window_picture": 1},
+            {"review": True}, {"window_picture": 2},
+            {"review": True}, {"window_picture": 2}, {"window_picture": 2},
+            {"review": True}, {"window_picture": 2}, {"window_picture": 2},
+        ])
+
     def test_picture_waits_for_the_requested_surface_scale_and_look(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = script("otalk")["Session"](Path(tmp), Path(tmp))
@@ -336,7 +372,7 @@ else:
             session.kit, session.menu = kit, menu
             with patch("time.sleep"):
                 session.capture("dark-1.5", window, [], 1.5, True)
-            self.assertEqual(events, ["review"] * 6 + ["picture", "review", "picture", "shot"])
+            self.assertEqual(events, ["review"] * 6 + ["picture", "picture", "shot"])
             self.assertEqual(json.loads((Path(tmp) / "dark-1.5.review.json").read_text()), review)
 
     def test_refresh_requires_the_output_to_report_120_hz(self):

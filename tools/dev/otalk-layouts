@@ -551,24 +551,39 @@ class Layouts(otalk["Session"]):
 
     def settled(self, layout, mode, scale):
         box, target = self.place(layout)
-        previous = None
+        previous = pending = None
         started = time.monotonic()
 
         def ready(window, nodes):
-            nonlocal previous
+            nonlocal previous, pending
             actual = {axis: window[box][axis] for axis in target}
             fits = actual == target
             if not fits and time.monotonic() - started < 1:
+                previous = pending = None
                 return False
-            review = next((r for r in self.menu(review=True) if r.get("surface") == window["surface"]
-                           and r["scale"] == scale and r["dark"] == (mode != "light") and not r.get("resizing")
-                           and all(abs(r[d] - window["content"][d]) <= 1 for d in ("width", "height"))), None)
-            if not review or not self.menu(window_picture=window["surface"]).get("ready"):
+            # Review requests repaint the whole window. On a large tile the
+            # display may still be drawing when the first picture query ends.
+            # Wait for that drawing while the surface and its controls match.
+            surface = window["surface"]
+            frame = (surface, window["content"], actual, nodes)
+            if previous is not None and previous[0] != frame:
+                previous = None
+            if pending is None or pending[0] != frame:
+                pending = None
+                review = next((r for r in self.menu(review=True) if r.get("surface") == surface
+                               and r["scale"] == scale and r["dark"] == (mode != "light") and not r.get("resizing")
+                               and all(abs(r[d] - window["content"][d]) <= 1 for d in ("width", "height"))), None)
+                if not review:
+                    return False
+                pending = frame, review
+            if not self.menu(window_picture=surface).get("ready"):
                 return False
-            # An app can publish a new tree just after the compositor settles.
-            if previous != (actual, nodes, review):
-                previous = actual, nodes, review
+            # Require two independent reviews with matching trees and geometry.
+            completed, pending = pending, None
+            if previous != completed:
+                previous = completed
                 return False
+            _, review = completed
             self.review = review
             self.geometry = [] if fits else [f"Requested {box} {target}, got {actual}."]
             least = window.get("least")
@@ -974,6 +989,7 @@ class Layouts(otalk["Session"]):
                         f"{len(review['findings'])} findings")
             if expected not in report.splitlines():
                 errors.append("tsession review did not match the settled window.")
+            self.wait_for_picture(window["surface"], time.monotonic() + 25, name)
             self.frame_picture(name, window, mode, scale)
         self.summary.append(dict(app=self.out.name, case=name, language=self.env["OLO_LANGUAGE"], content=window["content"], frame=window["frame"],
                                  findings=len(review["findings"]), errors=errors))

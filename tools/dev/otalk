@@ -155,6 +155,14 @@ class Session:
         (self.out / "last-tree.json").write_text(json.dumps(seen, indent=2))
         raise TimeoutError(f"Window did not reach the expected state. See {self.out}.")
 
+    def wait_for_picture(self, surface, deadline, name):
+        # Review forces a repaint. Retry only the compositor acknowledgement
+        # so a busy display can catch up without drawing another frame.
+        while not self.menu(window_picture=surface).get("ready"):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"No picture for {name}, surface {surface}.")
+            time.sleep(0.05)
+
     def capture(self, name, window, nodes, scale=2, dark=False):
         surface = window.get("surface")
         if surface is None:
@@ -169,7 +177,8 @@ class Session:
                 report = self.kit("review")
                 expected = (f"{review['title']} ({review['width']}×{review['height']} at {scale:g}×): "
                             f"{len(review['findings'])} findings")
-                if expected in report.splitlines() and self.menu(window_picture=surface).get("ready"):
+                if expected in report.splitlines():
+                    self.wait_for_picture(surface, deadline, name)
                     break
             time.sleep(0.05)
         else:
