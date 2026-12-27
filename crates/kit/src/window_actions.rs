@@ -93,7 +93,8 @@ impl Authoring {
             }
             menu
         };
-        let mut changes = group(Menu::new("Change App"), &FIRST);
+        let game = self.entries.iter().any(|e| e.command == "otalk-source" && e.path.first().is_some_and(|s| s == "Game"));
+        let mut changes = group(Menu::new(if game { "Change Game" } else { "Change App" }), &FIRST);
         let mut rules = Menu::new("Rule for Control");
         // Several controls can refer to the same rule. A menu row
         // identifies the control as well as the shared rule.
@@ -137,6 +138,14 @@ mod tests {
         Entry { path: vec!["Source".into()], label: command.into(), command: command.into(), keys: None, enabled: true, checked: false }
     }
 
+    #[test]
+    fn game_authoring_uses_the_same_scoped_actions() {
+        let source = Entry { path: vec!["Game".into()], ..entry("otalk-source") };
+        let changes = Authoring::from_entries(14, 5, APP, &[source, entry("otalk-ask")]).unwrap();
+        let menu = changes.append(Menu::new("Window"), None).entries(APP);
+        assert_eq!(menu.entries[0].command, "authoring:otalk-ask");
+        assert!(menu.entries.iter().all(|e| e.path.iter().any(|s| s == "Change Game")));
+    }
     #[test]
     fn two_controls_for_a_rule_recheck_the_chosen_label() {
         let mut previous = entry("otalk-rule:hours.week");

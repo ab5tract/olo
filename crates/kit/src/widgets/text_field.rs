@@ -103,6 +103,7 @@ pub struct TextField {
     /// A run of typing (when, and where it got to): one undo step, as the
     /// kit's runs are (`undo::History::done_merging`).
     typed: Option<(std::time::Instant, usize)>,
+    replace_next_typed: Option<fn(char) -> bool>,
     /// The line as last drawn, and where (its left, the line's top and
     /// height): what the pointer and the keys are worked out from.
     line: RefCell<Option<ShapedLine>>,
@@ -192,6 +193,7 @@ impl TextField {
             may_shorten: false,
             undo: Vec::new(),
             typed: None,
+            replace_next_typed: None,
             redo: Vec::new(),
             line: RefCell::new(None),
             drawn: Cell::new(None),
@@ -488,6 +490,7 @@ impl TextField {
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Cx<Self>) {
         let text = text.into();
         if text != self.text {
+            self.replace_next_typed = None;
             self.text = text;
             self.marked = None;
             self.forget_before_marked();
@@ -503,6 +506,28 @@ impl TextField {
             self.typed = None;
             self.replace(0..self.text.len(), text, cx);
         }
+    }
+
+    /// Record an edit the owner has already made, such as a calculator
+    /// result. Undo and Redo report changes as usual. The replacement
+    /// itself sends no event back to the owner.
+    pub fn set_text_undoable(&mut self, text: &str, cx: &mut Cx<Self>) {
+        if text != self.text && !self.password && !self.secret && !self.is_composing() {
+            self.typed = None;
+            self.replace_range(0..self.text.len(), text, false, cx);
+            self.typed = None;
+        }
+    }
+
+    /// When the next keystroke starts with a matching character, type
+    /// over the whole line as one edit. A calculator uses this for a
+    /// digit after a result. Pasting still replaces only the selection.
+    pub fn replace_next_typed(&mut self, test: Option<fn(char) -> bool>) {
+        self.replace_next_typed = test;
+    }
+
+    fn typing_range(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
+        if !self.password && !self.secret && self.replace_next_typed.take().is_some_and(|test| text.starts_with(test)) { 0..self.text.len() } else { range }
     }
 
     /// Its own Undo and Redo, for an app's menus (the palette, agents):
@@ -626,6 +651,10 @@ impl TextField {
 
     /// Replaces `range` with `new`, as an undo step, the caret after it.
     fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut Cx<Self>) -> bool {
+        self.replace_range(range, new, true, cx)
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, new: &str, report: bool, cx: &mut Cx<Self>) -> bool {
         if !self.enabled {
             return false;
         }
@@ -663,6 +692,7 @@ impl TextField {
             }
         }
         self.redo.clear();
+        self.replace_next_typed = None;
         self.text.replace_range(range.clone(), new);
         let at = range.start + new.len();
         self.selected = at..at;
@@ -670,7 +700,9 @@ impl TextField {
         self.marked = None;
         self.before_marked = None;
         self.show_caret(cx);
-        cx.emit(TextFieldEvent::Changed);
+        if report {
+            cx.emit(TextFieldEvent::Changed);
+        }
         cx.notify();
         true
     }
@@ -1024,6 +1056,7 @@ impl TextField {
         }
         self.typed = None;
         if let Some((text, selected)) = self.undo.pop() {
+            self.replace_next_typed = None;
             self.redo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
@@ -1036,6 +1069,7 @@ impl TextField {
             return;
         }
         if let Some((text, selected)) = self.redo.pop() {
+            self.replace_next_typed = None;
             self.undo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
@@ -1228,6 +1262,7 @@ impl TextField {
     /// letters typed just before or after it never join it.
     fn commit(&mut self, range: Range<usize>, text: &str, cx: &mut Cx<Self>) {
         self.typed = None;
+        let range = self.typing_range(range, text);
         if !self.replace(range, text, cx) {
             // The restored text still has to replace the painted preedit.
             self.show_caret(cx);
@@ -1268,7 +1303,8 @@ impl TextInput for TextField {
             let range = self.end_marked();
             self.commit(range, text, cx);
         } else {
-            self.replace(self.selected.clone(), text, cx);
+            let range = self.typing_range(self.selected.clone(), text);
+            self.replace(range, text, cx);
         }
         if !text.is_empty() {
             cx.emit(TextFieldEvent::Typed(text.to_string().into()));
@@ -1330,7 +1366,8 @@ impl TextInput for TextField {
         }
         let cleaned = self.input_text(text);
         let text: &str = &cleaned;
-        self.replace(start..end, text, cx);
+        let range = self.typing_range(start..end, text);
+        self.replace(range, text, cx);
         if !text.is_empty() {
             cx.emit(TextFieldEvent::Typed(text.to_string().into()));
         }

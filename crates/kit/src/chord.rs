@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub(crate) fn local() -> bool {
-    app_keys::LOCAL_CHORDS.contains(&keys::app_id())
+    keys::has_command_profile() || app_keys::LOCAL_CHORDS.contains(&keys::app_id())
 }
 
 struct Item {

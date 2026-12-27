@@ -67,12 +67,9 @@ pub fn size_width() -> f32 {
     {
         return width;
     }
-    let width = [1020, 1021, 1022, 1023, 1023 << 20]
-        .into_iter()
-        .map(|n| f32::from(style::text_width(files::format_size(n), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))))
-        .fold(0.0, f32::max)
-        .ceil()
-        + 2.0 * m::CELL_INSET;
+    let width =
+        [1020, 1021, 1022, 1023, 1023 << 20].into_iter().map(|n| f32::from(style::text_width(files::format_size(n), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL)))).fold(0.0, f32::max).ceil()
+            + 2.0 * m::CELL_INSET;
     SAVED.set(Some((language, width)));
     width
 }
@@ -572,7 +569,7 @@ impl Drop for Unanswered {
 }
 
 /// `panel` cancelled as it was asked, before its window opened.
-fn cancelled(panel: &FilePanel) -> Answer {
+pub fn cancelled(panel: &FilePanel) -> Answer {
     Answer {
         result: PanelResult::Cancelled,
         filter: (!panel.filters.is_empty()).then_some(panel.filter),

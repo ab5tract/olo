@@ -1219,7 +1219,15 @@ pub const SHORTCUTS: &[ShortcutInfo] = &[
     s(Shortcut::SwapInOrder(false), "swap-previous-tile", FOCUS, "Swap with the previous tile", &["Ctrl+Alt+Shift+Cmd+P"], &["Ctrl+Alt+Shift+Cmd+P"], &["Ctrl+Alt+Shift+Cmd+P"]),
     s(Shortcut::ColumnWidth, "column-width", EDGES, "Next column width (Scrolling)", &["Ctrl+Alt+Cmd+W"], &["Ctrl+Alt+Cmd+W"], &["Ctrl+Alt+Cmd+W"]),
     s(Shortcut::RotateWindows(true), "rotate-windows", REARRANGE, "Move every tile's window on one", &["Ctrl+Alt+Shift+Cmd+Period"], &["Ctrl+Alt+Shift+Cmd+Period"], &["Ctrl+Alt+Shift+Cmd+Period"]),
-    s(Shortcut::RotateWindows(false), "rotate-windows-back", REARRANGE, "Move every tile's window back one", &["Ctrl+Alt+Shift+Cmd+Comma"], &["Ctrl+Alt+Shift+Cmd+Comma"], &["Ctrl+Alt+Shift+Cmd+Comma"]),
+    s(
+        Shortcut::RotateWindows(false),
+        "rotate-windows-back",
+        REARRANGE,
+        "Move every tile's window back one",
+        &["Ctrl+Alt+Shift+Cmd+Comma"],
+        &["Ctrl+Alt+Shift+Cmd+Comma"],
+        &["Ctrl+Alt+Shift+Cmd+Comma"],
+    ),
     s(Shortcut::ToScratchpad, "to-scratchpad", FLOATING, "Move to the scratchpad", &["Ctrl+Alt+Shift+Cmd+Minus"], &["Ctrl+Alt+Shift+Cmd+Minus"], &["Ctrl+Alt+Shift+Cmd+Minus"]),
     s(Shortcut::Scratchpad, "scratchpad", ARRANGE, "Show or hide the scratchpad", &["Ctrl+Alt+Cmd+Minus"], &["Ctrl+Alt+Cmd+Minus"], &["Ctrl+Alt+Cmd+Minus"]),
     s(Shortcut::Hide, "hide-window", WINDOWS, "Hide window", &["Cmd+M"], &[], &["Ctrl+Alt+M"]),
@@ -1516,8 +1524,7 @@ fn kept_chord(chord: Chord) -> Option<&'static str> {
 /// of shortcuts waiting for its second key: Lock, the Palette or
 /// Activity Monitor in `bindings`, or a key kept whatever the profile.
 pub fn desktop_keeps(chord: Chord, bindings: &[(Keys, Shortcut)]) -> bool {
-    (!MODIFIER_KEYS.contains(&chord.key) && chord.key != 1 && kept_chord(chord).is_some())
-        || bindings.iter().any(|(k, s)| KEPT_FROM_COMMANDS.contains(s) && k.first == chord)
+    (!MODIFIER_KEYS.contains(&chord.key) && chord.key != 1 && kept_chord(chord).is_some()) || bindings.iter().any(|(k, s)| KEPT_FROM_COMMANDS.contains(s) && k.first == chord)
 }
 
 /// [`bindings`], with the person's own programs ([`CommandShortcut`])
@@ -1770,6 +1777,24 @@ pub fn working_keys(id: &str, profile: &KeyboardProfile) -> Vec<Keys> {
     let lost = kept.as_ref().map_or(&[][..], |(.., lost)| lost);
     let works = |keys: &Keys| letters.settled(*keys).is_some() && !lost.iter().any(|l| l.keys == *keys && l.whose == Whose::Entry(entry.id));
     entry.keys(profile).into_iter().filter(works).collect()
+}
+
+/// Which of another app’s shortcuts a host can handle locally.
+/// The server knows the host by its own ID. If it takes the first
+/// press for a desktop or shared group, the borrowed command cannot
+/// receive the second press.
+pub fn hosted_keys(id: &str, profile: &KeyboardProfile) -> Vec<Keys> {
+    let mut keys = working_keys(id, profile);
+    if !keys.iter().any(|k| k.then.is_some()) {
+        return keys;
+    }
+    let letters = letters::current();
+    let commands = COMMAND_KEYS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let commands = commands.iter().flat_map(|c| &c.keys).filter_map(|k| k.parse().ok());
+    let shared = entries().filter(|e| e.scope.flatten().is_none()).flat_map(|e| working_keys(e.id, profile));
+    let reserved: Vec<_> = shared.chain(commands).filter(|k| k.then.is_some()).filter_map(|k| Some(letters.settled(k)?.first)).collect();
+    keys.retain(|k| k.then.is_none() || letters.settled(*k).is_some_and(|k| !reserved.contains(&k.first)));
+    keys
 }
 
 /// The submenu of the window menu a shortcut is in (by its id): what a
@@ -2562,6 +2587,17 @@ impl TilingSettings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn borrowed_groups_need_their_own_first_press() {
+        use super::*;
+        let mut p = KeyboardProfile::default();
+        p.shortcuts.insert("app.find".into(), vec!["Key183 F".into()]);
+        p.shortcuts.insert("overview".into(), vec!["Key184 O".into()]);
+        p.shortcuts.insert("tracker.info".into(), vec!["Key183 I".into(), "Key184 I".into(), "Key185 I".into(), "Cmd+I".into()]);
+        assert_eq!(working_keys("tracker.info", &p).len(), 4);
+        assert_eq!(hosted_keys("tracker.info", &p), ["Key185 I", "Cmd+I"].map(|s| s.parse::<Keys>().unwrap()));
+    }
+
     /// Keys that get the person out of trouble, or
     /// type, can't start a command, and a change of profile that gives a
     /// command's keys to Lock gives them to Lock.
@@ -2570,7 +2606,9 @@ mod tests {
         use super::*;
         let mac = KeyboardProfile::builtin(Platform::Mac);
         let refused = |keys: &str, p: &KeyboardProfile| refuse_command_keys(&keys.parse().unwrap(), p);
-        for keys in ["Ctrl+Cmd+Q", "Cmd+Space", "Alt+Cmd+Escape", "Ctrl+Shift+Cmd+Delete", "Ctrl+Shift+Cmd+Backspace", "Ctrl+Alt+Backspace", "Ctrl+Alt+F2", "Escape", "Q", "Shift+Q", "Ctrl+Alt+Y Escape"] {
+        for keys in
+            ["Ctrl+Cmd+Q", "Cmd+Space", "Alt+Cmd+Escape", "Ctrl+Shift+Cmd+Delete", "Ctrl+Shift+Cmd+Backspace", "Ctrl+Alt+Backspace", "Ctrl+Alt+F2", "Escape", "Q", "Shift+Q", "Ctrl+Alt+Y Escape"]
+        {
             assert!(refused(keys, &mac).is_some(), "{keys} was let start a command");
         }
         // A modifier alone (Alt, written by its code), with or without others.
