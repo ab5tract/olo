@@ -34,7 +34,7 @@ const SECOND: (&str, u64) = ("HEADLESS-2", 1440);
 fn the_password_box_and_the_keyboard_go_to_the_main_display() {
     let app_server = Path::new(env!("CARGO_BIN_EXE_olo-greeter")).with_file_name("olo-app-server");
     if !app_server.is_file() {
-        println!("not tried: olo-app-server is missing beside olo-greeter. Run jato build -p app_server");
+        println!("not tried: olo-app-server is missing beside olo-greeter. Run jato dev build --cargo-profile -p app_server");
         return;
     }
     let deadline = Instant::now() + HANG;

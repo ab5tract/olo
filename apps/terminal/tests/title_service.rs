@@ -34,7 +34,7 @@ fn ping(port: u16, id: u64) -> Result<(), String> {
 
 /// The service this test started, ended with the test however it ends:
 /// one left running on a failed check kept the test's output open, and
-/// `jato test` reading it, for seven hours of a release's run
+/// `jato dev test` reading it, for seven hours of a release's run
 /// (2026-12-01).
 struct Service(std::process::Child);
 

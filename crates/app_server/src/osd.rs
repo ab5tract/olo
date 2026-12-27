@@ -943,7 +943,7 @@ mod tests {
     /// The camera key's indicator in each of its states, failures too, in
     /// light, dark and night at 1×, 1.5× and 2×, written to a private test
     /// folder whose path it prints:
-    /// `OLO_OSD_CAMERA_SHEET=1 [OLO_LANGUAGE=de] jato test -p app_server camera_sheet -- --nocapture`
+    /// `OLO_OSD_CAMERA_SHEET=1 [OLO_LANGUAGE=de] jato dev test -p app_server camera_sheet -- --nocapture`
     #[test]
     fn camera_sheet() {
         use olo_system::camera::Outcome;

@@ -34,7 +34,7 @@ fn the_notice_shows_through_held_notifications() {
 fn run(mode: &str) {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
     for name in ["olo-app-server", "olo-bus", "olo-notifications", "olo-styled-edit"] {
-        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato build -p app_server -p olo-bus -p olo-notifications -p olo-styled-edit");
+        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato dev build --cargo-profile -p app_server -p olo-bus -p olo-notifications -p olo-styled-edit");
     }
     let scratch = test_dir::new("lo");
     let dir = scratch.path();

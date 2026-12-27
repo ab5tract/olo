@@ -659,7 +659,7 @@ mod tests {
     /// What laying out and rounding a window's worth of nodes costs (a
     /// column of 300 rows, each a row of five boxes in a box: 1,801
     /// nodes, one row changed each time, as a list does when a row's
-    /// text changes): `jato test --release -p olo-interface
+    /// text changes): `jato dev test --release -p olo-interface
     /// rounding_cost -- --ignored --nocapture`.
     #[test]
     #[ignore]

@@ -282,7 +282,7 @@ SLOTS, LOCKS AND JOBS (the skill says when to use which, with a worked line for 
                                                  Exits with CMD's code; 124 if not had in time
   oa lock exec NAME [--timeout S] -- CMD...      The same, one at a time (a landing, a live test run).
                                                  A lock's name is the host's, as a slot's is: name it
-                                                 for what it guards (`olo-main-landing`, `port-8443`)
+                                                 for what it guards (`invoice-import`, `port-8443`)
   oa slot list | oa lock list                    Who holds each, who waits
   oa slot set NAME PLACES                        A slot's size: how many may hold it at once, a place
                                                  being one heavy thing (one build, one test run, one

@@ -8412,7 +8412,7 @@ PROBE"#);
     /// somewhere under (`deps/`, or `build/<package>/<hash>/out/` as Jato lays tests out).
     /// The daemon a test host is given: the one this app carries for this machine, built
     /// with the tests themselves, as a person's host is given it. (The tree's own build
-    /// was given: `jato test -p olo-armada` builds no other package, and every host ran a
+    /// was given: `jato dev test -p olo-armada` builds no other package, and every host ran a
     /// daemon of hours before, whatever had changed in it since.) The tree's own build
     /// only where none is carried (no zig here).
     fn tree_daemon() -> PathBuf {
@@ -8427,7 +8427,7 @@ PROBE"#);
             .take(6)
             .map(|dir| dir.join("olo-armadad"))
             .find(|daemon| daemon.is_file())
-            .unwrap_or_else(|| panic!("no olo-armadad above {}: jato build -p olo-armadad", exe.display()))
+            .unwrap_or_else(|| panic!("no olo-armadad above {}: jato dev build --cargo-profile -p olo-armadad", exe.display()))
     }
 
     fn said(failure: &SetupFailure) -> String {

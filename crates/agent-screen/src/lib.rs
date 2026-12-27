@@ -5392,14 +5392,11 @@ mod tests {
         assert!(!at_prompt(Agent::Claude, &trust));
     }
 
-    /// Screens captured from the agents themselves, read as Olo reads them:
-    /// each file in `OLO_SCREENS` (`:` between), named for its agent
-    /// (`agy-…`, `claude-…`, `codex-…`), its state, whether Keep It Going
-    /// would type there and what Auto Approve would answer. For checking
-    /// what an agent's update draws against this (`tools/dev/agents peek
-    /// NAME 40 > agy-asking.txt` of a specimen asked to run a command it
-    /// needs leave for): `OLO_SCREENS=… cargo test -p olo-agent-screen
-    /// read_screens -- --ignored --nocapture`.
+    /// Check saved terminal text after an agent update. Start each filename
+    /// with `agy-`, `claude-` or `codex-` and separate paths in `OLO_SCREENS`
+    /// with `:`. Run `OLO_SCREENS=agy-asking.txt jato dev test -p olo-agent-screen
+    /// read_screens -- --ignored --nocapture` to see each screen's state,
+    /// whether Keep It Going would type and what Auto Approve would answer.
     #[test]
     #[ignore]
     fn read_screens() {
@@ -5583,7 +5580,7 @@ mod tests {
     }
 
     /// What reading a box costs (a pane's screen is read at each change
-    /// of it): `jato test --release -p olo-agent-screen -- --ignored
+    /// of it): `jato dev test --release -p olo-agent-screen -- --ignored
     /// the_cost --nocapture`, the least of twenty rounds a box. A plain
     /// box of 16 lines; one of 216, whose two "always allow" answers
     /// each quote a script of a hundred lines. (2026-11-27, when every
@@ -5591,7 +5588,7 @@ mod tests {
     /// the long box 809 µs before and 78 µs after, the plain one 13.8
     /// µs and 12.6 µs.)
     /// What telling a Codex at rest from one at work costs, on a screen of
-    /// thirty lines read at each change of it (`jato test --release -p
+    /// thirty lines read at each change of it (`jato dev test --release -p
     /// olo-agent-screen -- --ignored the_cost_of_telling --nocapture`),
     /// the same screen and the same classifier before and after the look
     /// over its field for its status line (2026-11-27): 32.7 µs a
@@ -5622,7 +5619,7 @@ mod tests {
 
     /// What reading an Antigravity's screen costs (a reading for every
     /// change of a child's screen, and again in Rex and Terminal):
-    /// `OLO_COST=1 cargo test --release -p olo-agent-screen -- --ignored
+    /// `OLO_COST=1 jato dev test --release -p olo-agent-screen -- --ignored
     /// the_cost_of_reading_an_agy --nocapture`. 2026-11-27, release, a
     /// screen of thirty lines, the least of forty rounds, a build each:
     /// see the numbers in HACKING ("Antigravity signing in is not a

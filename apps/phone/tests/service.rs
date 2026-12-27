@@ -1,8 +1,8 @@
 //! Run the Phone service tests on a private bus with stand-in phones,
 //! mail and browsers. Build the BlueZ stand-in beside olo-phone with
-//! `jato build -p olo-system --bin phone-standin`. Set `OLO_TEST_BUS`
+//! `jato dev build --cargo-profile -p olo-system --bin phone-standin`. Set `OLO_TEST_BUS`
 //! to the private bus address for this command only.
-//! `jato test -p olo-phone --test service -- --ignored --skip a_browser`.
+//! `jato dev test --cargo-profile -p olo-phone --test service -- --ignored --skip a_browser`.
 //!
 //! Each browser runs in a separate process so the service can tell
 //! which screen it belongs to from its `OLO_SCREEN` environment variable.

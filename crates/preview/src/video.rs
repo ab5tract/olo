@@ -1719,7 +1719,7 @@ mod tests {
 
     /// A small video hours long, to try the player with (its times'
     /// room, seeking far in): 120 pictures, each shown for a 120th of
-    /// the length. `OLO_LONG_VIDEO="$TMPDIR/long.mp4" jato test
+    /// the length. `OLO_LONG_VIDEO="$TMPDIR/long.mp4" jato dev test
     /// --release -p olo-preview makes_a_long_video -- --ignored`
     /// (`OLO_LONG_VIDEO_SECONDS`: how long; 2:45:18 if not said).
     #[test]

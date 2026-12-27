@@ -43,7 +43,7 @@ fn bar_returns_while_the_old_window_is_still_closing() {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
     for bin in ["olo-app-server", "olo-bus"] {
         if !target.join("debug").join(bin).try_exists().unwrap() {
-            eprintln!("not tried: {bin} is missing from the dev build. Run jato build -p app_server -p olo-bus");
+            eprintln!("not tried: {bin} is missing from the dev build. Run jato dev build --cargo-profile -p app_server -p olo-bus");
             return;
         }
     }

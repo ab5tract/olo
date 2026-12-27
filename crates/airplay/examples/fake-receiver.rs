@@ -1,7 +1,7 @@
 //! A receiver of a test's own, run by hand, for looking at what shows
 //! around AirPlay (Preferences ▸ AirPlay, "Play On" in the apps'
 //! menus, Deskbar's tray, `olo-airplay`) without a real one:
-//! `cargo run --release -p olo-airplay --example fake-receiver --
+//! `jato dev run --release -p olo-airplay --example fake-receiver --
 //! [SECONDS [NAME…]]`. It listens on the loopback only, shows nothing,
 //! pairs with the code 1234 and "plays" each film for SECONDS (600 if
 //! not said). Each NAME is a receiver ("Front Room" if none is given).

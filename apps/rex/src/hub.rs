@@ -4485,7 +4485,7 @@ fn is_minder_label(s: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// True only for a launcher-managed tab minder (`tools/dev/agents minder start`)
+/// True only for a legacy launcher-managed tab minder
 /// that watches its entire descendant subtree. Service-managed minders
 /// (`is_minder()`) return `false` because they only watch explicitly assigned
 /// agents. Any explicit non-empty `role` is authoritative (only `"tab-minder"`
@@ -17495,7 +17495,7 @@ mod tests {
         st.subagents.register(mk_test_subagent("m-shared", "win-lead", None, true, None, Some("minder"), Some("shared")));
         st.subagents.register(mk_test_subagent("b-shared", "win-m-shared", Some("m-shared"), false, None, None, Some("builder-1")));
         st.subagents.register(mk_test_subagent("g-shared", "win-b-shared", None, false, None, None, Some("grandchild")));
-        // Launcher-managed tab minder (`tools/dev/agents minder start`): strict default name AND custom `--name supervisor --role tab-minder`.
+        // Legacy launcher-managed tab minder: strict default name AND custom `--name supervisor --role tab-minder`.
         st.subagents.register(mk_test_subagent("m-agy", "win-lead", None, false, None, None, Some("minder")));
         st.subagents.register(mk_test_subagent("b-agy", "win-m-agy", None, false, None, None, Some("builder-2")));
         st.subagents.register(mk_test_subagent("m-agy-2", "win-lead", None, false, None, None, Some("minder-2")));

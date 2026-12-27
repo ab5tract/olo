@@ -41,7 +41,7 @@ fn pictures(dir: &Path) -> Vec<PathBuf> {
 fn a_picture_sent_to_a_path_goes_there_and_nowhere_else() {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
     for name in ["olo-app-server", "olo-bus"] {
-        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato build -p app_server -p olo-bus");
+        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato dev build --cargo-profile -p app_server -p olo-bus");
     }
     let scratch = test_dir::new("st");
     let dir = scratch.path();
