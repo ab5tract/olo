@@ -6034,10 +6034,13 @@ it.
   scroll view to keep in sight (`ScrollView::sticky`, Weather's: Ben,
   2026-11-15: "the timeline should be at the top and stay there as you
   scroll the data so that you always know when it is"). The
-  pointer draws a line through every plot and a readout of every
-  track's value then, kept inside what shows of the chart (its scroll
-  view's, by `WindowCx::listener_shown`, exact, where the painter's
-  visible bounds are rounded to bands); hovering draws the chart alone,
+  pointer draws a line through every plot. The readout stays inside
+  the visible part of the chart, measured by `WindowCx::listener_shown`.
+  Both `Timeline` and `Graph` shorten names before values. When the
+  readout is too tall, move the pointer up or down to see the nearest
+  readings in legend order. A single line shows the nearest value and
+  the time if it fits. In less space only the line through the plots
+  remains. Hovering draws the chart alone,
   one frame a pointer position (Weather: 0.4–0.9 ms a flush). Agents
   read each plot as a Figure: each track's first value, lowest and
   highest and when.

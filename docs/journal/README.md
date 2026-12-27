@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Read a graph in a small Activity window
+
+*06:54*
+
+In the OTalk version of Activity, both memory readings fit beside the pointer. Changing the legend order keeps graphics memory blue and system memory purple.
+
+![Read a graph in a small Activity window](2026-12-27/065458-read-a-graph-in-a-small-activity-window.png)
+
 ### Kite Hollow in a small window
 
 *06:49*
