@@ -484,6 +484,17 @@ impl SourceIndex {
     }
 
     pub fn definition_at(&self, file: &str, byte: usize) -> Option<&Definition> {
+        // A layer may add a control inside a view declared in the app.
+        let (owner, offset, _) = self.lookup.position(file, byte);
+        if owner != file
+            && let Some(found) = self.definition_in(owner, offset)
+        {
+            return Some(found);
+        }
+        self.definition_in(file, byte)
+    }
+
+    fn definition_in(&self, file: &str, byte: usize) -> Option<&Definition> {
         if let Some(local) = self.lookup.local_at(file, byte) {
             return Some(local);
         }

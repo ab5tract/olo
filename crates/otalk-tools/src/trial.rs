@@ -106,8 +106,10 @@ impl Trial<'_> {
         new_opts.revision = draft.id.clone();
         new_opts.schemas = self.catalog.hashes(&program);
         let changes = affected(old, &old_opts, &program, &new_opts);
-        let modified: Vec<_> = index.definitions.iter().filter(|d| previous.index.definition(&d.id).is_none_or(|prior| prior.fingerprint != d.fingerprint)).map(|d| &d.id).collect();
-        let removed: Vec<_> = previous.index.definitions.iter().filter(|d| index.definition(&d.id).is_none()).map(|d| &d.id).collect();
+        // An action can keep its name after an author replaces its ID.
+        let mut prior: BTreeMap<_, _> = previous.index.definitions.iter().map(|d| (&d.id, &d.fingerprint)).collect();
+        let modified: Vec<_> = index.definitions.iter().filter(|d| prior.remove(&d.id) != Some(&d.fingerprint)).map(|d| &d.id).collect();
+        let removed: Vec<_> = previous.index.definitions.iter().filter(|d| prior.contains_key(&d.id)).map(|d| &d.id).collect();
         let summary = json!({"build":reuse,"affected":changes,"affected_apps":affected_apps,"offer_changes":breaking,
             "new_access":access,"requires_approval":!access.is_empty(),"migrations":migrations(old,&program),
             "modified":modified,"removed":removed,"layers":effective.order,"settings":effective.settings,
@@ -117,13 +119,15 @@ impl Trial<'_> {
         let baseline = if effective.checks == previous.effective.checks {
             old.clone()
         } else {
-            let earlier = predecessor(&previous.effective.source, &effective.source, &effective.checks);
-            let inputs = Inputs { app: &earlier, checks: &effective.checks, others: &previous.imports.interfaces, ..Default::default() };
+            let earlier = predecessor(old, &effective.source, &effective.checks);
+            let inputs = Inputs { app: &earlier.source, checks: &effective.checks, others: &previous.imports.interfaces, ..Default::default() };
             match otalk_lang::compile(inputs) {
                 Ok(p) => Arc::new(p),
                 Err(failed) => {
-                    let locations = map(app, &old_opts.revision, &failed.source, failed.checks_from, effective);
-                    let mut result = ResultSet::invalid(json!(failed.diagnostics(&locations)));
+                    let base = map(app, &old_opts.revision, &old.source, old.ends, &previous.effective);
+                    let locate = |at| earlier.locate(at, &base, &locations, program.ends);
+                    let diagnostics: Vec<_> = failed.problems.iter().map(|problem| problem.diagnostic_with(locate)).collect();
+                    let mut result = ResultSet::invalid(json!(diagnostics));
                     result.result["summary"] = summary;
                     result.result["report"] = json!(after);
                     issues.push("The new checks could not run on the previous revision. Repair their setup.".into());

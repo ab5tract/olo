@@ -139,6 +139,8 @@ fn the_editor_preserves_incomplete_source_and_refuses_a_competing_edit() {
         &client,
         json!({"id":"repair","version":1,"op":"repair","app":app,"base":base,"draft":draft["draft"],
             "edits":[{"edit":"replace","path":"app.otalk","old":"count +=  }","new":"count += 5 }"},
+              {"edit":"replace","path":"app.otalk","old":"action increment()","new":"action increase()"},
+              {"edit":"replace","path":"app.otalk","old":"=> increment()","new":"=> increase()"},
               {"edit":"check","rule":"countUp","name":"Add one","steps":"click(\"Add one\")\nexpect screen.number(\"total\") == 5"}],
             "expect":[{"rule":"countUp","name":"Add one","assertion":"screen.number(\"total\") == 5"}]
         }),
@@ -153,6 +155,35 @@ fn the_editor_preserves_incomplete_source_and_refuses_a_competing_edit() {
     let definition = success(&client, json!({"id":"inspect","version":1,"op":"definition","app":app,"definition":"increment"})).result;
     assert!(definition["shipped"].as_str().unwrap().contains("count += 1"));
     assert!(definition["effective"].as_str().unwrap().contains("count += 5"));
+    let renamed = success(&client, json!({"id":"renamed","version":1,"op":"definition","app":app,"definition":"increase"})).result;
+    assert_eq!(renamed, definition);
+}
+
+#[test]
+fn keeping_an_action_name_does_not_preserve_the_old_id() -> anyhow::Result<()> {
+    for (old, new) in [("increment", "bump"), ("first-count", "increment")] {
+        let profile = tempfile::tempdir()?;
+        let registry = otalk_package::Registry::new(profile.path());
+        let mut package = otalk_package::Package::create("meter", "Meter", "local")?;
+        let source = package.files.get_mut("app.otalk").unwrap();
+        *source = str::from_utf8(source)?.replace("// @id increment", &format!("// @id {old}")).into_bytes();
+        let initial = otalk_tools::activate(&registry, &registry.propose(package)?, "install")?;
+        let client = Client::new(profile.path());
+        let change = success(
+            &client,
+            json!({"version":1,"app":"meter","op":"batch","id":"replace-id","base":initial.revision,
+            "edits":[{"edit":"replace","path":"app.otalk","old":format!("// @id {old}"),"new":format!("// @id {new}")}]}),
+        )
+        .result;
+        assert_eq!(change["valid"], true, "{change:#}");
+        assert_eq!(change["summary"]["removed"], json!([old]));
+        assert!(change["summary"]["modified"].as_array().unwrap().contains(&json!(new)));
+        success(&client, json!({"version":1,"app":"meter","op":"apply","id":"keep","base":initial.revision,"draft":change["draft"]}));
+        let current = success(&client, json!({"version":1,"app":"meter","id":"source","op":"definition","definition":"increment"})).result;
+        assert_eq!(current["definition"]["id"], new);
+        assert!(current["shipped"].is_null());
+    }
+    Ok(())
 }
 
 #[test]
@@ -610,6 +641,113 @@ fn a_mapping_proposal_accepts_one_lens_and_never_grants_access() -> anyhow::Resu
 }
 
 #[test]
+fn a_check_that_needs_the_new_setting_type_points_into_the_draft_layer() -> anyhow::Result<()> {
+    for prior in ["setting compact: Bool = false { for line countUp }", "state compact = false", r#"keep compact = false "Remember compact mode""#] {
+        let profile = tempfile::tempdir()?;
+        let registry = otalk_package::Registry::new(profile.path());
+        let mut package = otalk_package::Package::create("meter", "Meter", "local")?;
+        let source = str::from_utf8(&package.files["app.otalk"])?.replace("state count = 0", &format!("{prior}\n    state count = 0"));
+        package.files.insert("app.otalk".into(), source.into_bytes());
+        let initial = otalk_tools::activate(&registry, &registry.propose(package)?, "install")?;
+        let client = Client::new(profile.path());
+        let header = json!({"id":"compact","name":"Café","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+        let text = format!("// @layer {header}\n// @checks\ncheck countUp \"Compact mode\" {{ if compact == 2 {{ expect screen.has(\"Add one\") }} }}");
+        let result = success(
+            &client,
+            json!({"id":"new","version":1,"app":"meter","op":"batch","base":initial.revision,
+            "edits":[{"edit":"replace","path":"app.otalk","old":prior,"new":"setting compact: Int in 0...3 = 2 { for line countUp }"},
+                     {"edit":"write","path":"layers/compact.otalk","text":text}]}),
+        )
+        .result;
+        assert_eq!(result["valid"], false);
+        let check = result["report"]["evidence"].as_array().unwrap().iter().find(|e| e["name"] == "Compact mode").unwrap();
+        assert_eq!(check["status"], "passed");
+        let issues = result["diagnostics"].as_array().unwrap();
+        assert!(!issues.is_empty());
+        for issue in issues {
+            let at = &issue["at"];
+            assert_eq!(at["file"], "layers/compact.otalk");
+            assert_eq!(at["start"]["byte"], text.find("compact ==").unwrap());
+            assert_eq!(at["revision"], result["draft"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_comment_brace_after_the_app_name_cannot_hide_an_inserted_setting() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut package = otalk_package::Package::create("meter", "Meter", "local")?;
+    let source = package.files.get_mut("app.otalk").unwrap();
+    *source = str::from_utf8(source)?.replace("app Meter {", "app Meter /* { */ {").into_bytes();
+    let live = otalk_tools::activate(&registry, &registry.propose(package)?, "install")?;
+    let info = json!({"id":"compact","name":"Café","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let text = format!(
+        r#"// @layer {info}
+// @add compact
+setting compact: Bool = true {{ for line countUp }}
+// @checks
+check countUp "Compact mode" {{ if compact {{ expect screen.has("Add one") }} }}
+"#
+    );
+    let client = Client::new(profile.path());
+    let result = success(
+        &client,
+        json!({"version":1,"id":"compare","op":"batch","app":"meter","base":live.revision,"edits":[
+            {"edit":"write","path":"layers/compact.otalk","text":text}
+        ]}),
+    )
+    .result;
+    assert_eq!(result["valid"], true, "{:#}", result["diagnostics"]);
+    Ok(())
+}
+
+#[test]
+fn temporary_settings_point_to_the_new_layer_and_leave_old_action_offsets_intact() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut package = otalk_package::Package::create("meter", "Meter", "local")?;
+    let source = str::from_utf8(&package.files["app.otalk"])?.replace("() => increment()", "increment").replace("ActionBar() {", "Text(\"Café\")\n            ActionBar() {");
+    let source = format!("{source}\nfn usesCompact() -> Bool {{ false }}\n");
+    package.files.insert("app.otalk".into(), source.as_bytes().to_vec());
+    let live = otalk_tools::activate(&registry, &registry.propose(package)?, "install")?;
+    let info = json!({"id":"compact","name":"Café","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let text = format!(
+        r#"// @layer {info}
+// @add compact
+setting compact: Bool = useCompact() {{ for line countUp }}
+// @add compact-helper
+fn useCompact() -> Bool {{ true }}
+// @add control-mode
+setting increment: Bool = true {{ for line countUp }}
+// @checks
+check countUp "Compact mode" {{ if compact && increment {{ expect screen.has("Add one") }} }}
+"#
+    );
+    let client = Client::new(profile.path());
+    let result = success(
+        &client,
+        json!({"version":1,"id":"compare","op":"batch","app":"meter","base":live.revision,"edits":[
+            {"edit":"replace","path":"app.otalk","old":"action increment()","new":"action increase()"},
+            {"edit":"replace","path":"app.otalk","old":"press: increment","new":"press: increase"},
+            {"edit":"write","path":"layers/compact.otalk","text":text}
+        ]}),
+    )
+    .result;
+    assert_eq!(result["valid"], false);
+    let problems = result["diagnostics"].as_array().unwrap();
+    let points_to = |revision: &str, file: &str, at: usize| problems.iter().any(|p| p["at"]["revision"] == revision && p["at"]["file"] == file && p["at"]["start"]["byte"] == at);
+    let draft = result["draft"].as_str().unwrap();
+    assert!(points_to(draft, "layers/compact.otalk", text.find("useCompact()").unwrap()), "{problems:#?}");
+    let helper = problems.iter().find(|p| p["replacement"]["text"] == "usesCompact").unwrap();
+    assert_eq!(helper["replacement"]["at"], helper["at"]);
+    assert!(points_to(draft, "layers/compact.otalk", text.find("increment:").unwrap()), "{problems:#?}");
+    assert!(points_to(&live.revision, "app.otalk", source.find("increment)").unwrap()), "{problems:#?}");
+    Ok(())
+}
+
+#[test]
 fn a_layer_problem_points_into_the_editable_utf8_source() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let client = Client::new(profile.path());
@@ -719,6 +857,62 @@ fn estimate(n: Int) -> Int {
     assert_eq!(success(&client, request("expr", source.find('+').unwrap())).result["type"], "Int");
     let broken = call(&client, request("middle", source.find('é').unwrap() + 1));
     assert_eq!(broken.error.unwrap().code, "invalid_request");
+    Ok(())
+}
+
+#[test]
+fn unrelated_locals_cannot_share_shipped_source() -> anyhow::Result<()> {
+    use otalk_package::{Package, Registry};
+    use otalk_tools::activate;
+    let home = tempfile::tempdir()?;
+    let registry = Registry::new(home.path());
+    let mut package = Package::create("meter", "Meter", "local")?;
+    let source = package.files.get_mut("app.otalk").unwrap();
+    source.extend_from_slice(b"\nfn estimate(n: Int) -> Int {\n    let rounded = n + 1\n    rounded * 2\n}\n");
+    let previous = activate(&registry, &registry.propose(package)?, "install")?;
+    let mut edit = registry.edit("meter")?;
+    let next = str::from_utf8(&edit.base.files["app.otalk"])?.replace("estimate", "distance").replace("rounded", "doubled").replace("n + 1", "n * 2");
+    edit.base.files.insert("app.otalk".into(), next.as_bytes().to_vec());
+    let current = activate(&registry, &edit, "save")?;
+    assert_ne!(current.revision, previous.revision);
+    let client = Client::new(home.path());
+    let local = success(&client, json!({"version":1,"id":"inspect","op":"inspect_source","app":"meter","base":current.revision,"path":"app.otalk","byte":next.find("doubled *").unwrap()})).result;
+    assert_eq!(local["definition"]["kind"], "let");
+    let result = success(&client, json!({"version":1,"id":"source","op":"definition","app":"meter","base":current.revision,"definition":local["definition"]["id"]})).result;
+    assert_eq!(result["effective"], "doubled");
+    assert_eq!(result["shipped"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn a_composed_module_offers_only_the_inserted_layers_local_names() -> anyhow::Result<()> {
+    use otalk_package::{Layer, Package, Registry};
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let mut package = Package::create("meter", "Meter", "local")?;
+    let source = package.files.get_mut("app.otalk").unwrap();
+    *source = str::from_utf8(source)?.replace("Panel() for line countUp {", "Panel() for line countUp {\n            let captionBase = \"Counter\"").into_bytes();
+    let mut draft = registry.propose(package)?;
+    let info = json!({"id":"extra","name":"Café","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let layer = format!("// @layer {info}\n// @after buttons\nlet captionHere = \"Résumé\"\nText(captionHere)\n");
+    draft.put(Layer::parse(&layer)?)?;
+    let initial = otalk_tools::activate(&registry, &draft, "install")?;
+    let client = Client::new(profile.path());
+    let request =
+        |path: &str, byte: usize| success(&client, json!({"version":1,"id":"inspect","op":"inspect_source","app":"meter","base":initial.revision,"path":path,"byte":byte,"prefix":"caption"})).result;
+    let composed = success(&client, json!({"version":1,"id":"read","op":"read_effective","app":"meter","base":initial.revision,"path":"app.otalk"})).result;
+    let direct = request("layers/extra.otalk", layer.find("captionHere)").unwrap());
+    let embedded = request("app.otalk", composed["text"].as_str().unwrap().find("captionHere)").unwrap());
+    assert_eq!(embedded["definition"], direct["definition"]);
+    assert_eq!(embedded["definition"]["at"]["file"], "layers/extra.otalk");
+    assert_eq!(embedded["type"], "Text");
+    assert_eq!(embedded["completions"], json!(["captionHere"]));
+    assert_eq!(embedded["completions"], direct["completions"]);
+    let module = composed["text"].as_str().unwrap();
+    let panel = request("app.otalk", module.find("Panel()").unwrap());
+    let label = request("app.otalk", module.find("Text(captionHere)").unwrap());
+    assert_eq!(panel["definition"]["kind"], "view", "{panel:#}");
+    assert_eq!(label["definition"]["id"], panel["definition"]["id"], "{label:#}");
     Ok(())
 }
 

@@ -373,6 +373,7 @@ impl<'a> Inspection<'a> {
 
     pub fn definition(&self, registry: &Registry, id: &str) -> Result<Value> {
         let definition = self.index.definition(id).context("There is no definition with that ID.")?;
+        let id = definition.id.as_str();
         let base = registry.base(self.app)?;
         let published = base.effective()?;
         let original = published.compile(&self.imports.interfaces)?;
@@ -390,7 +391,7 @@ impl<'a> Inspection<'a> {
         Ok(json!({
             "definition":definition,"rules":rules,"dependencies":seen,
             "effective":snippet(&self.effective,&definition.at),
-            "shipped":shipped.definition(id).and_then(|d|snippet(&published,&d.at)),
+            "shipped":shipped.definitions.iter().find(|d| d.id == id).and_then(|d|snippet(&published,&d.at)),
             "history":self.effective.history.get(id)
         }))
     }

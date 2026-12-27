@@ -118,6 +118,10 @@ fn incremental_layer_lookup_returns_original_bytes_and_types() {
         assert_eq!(decl.references[0].start.byte, byte);
         assert_eq!(idx.type_at(path, byte + 8), Some("Int"));
         assert_eq!(idx.complete_at(path, byte, "rounde"), ["rounded"]);
+        let composed = body.find("rounded *").unwrap();
+        assert_eq!(idx.complete_at("totals.otalk", composed, "rounde"), ["rounded"]);
+        assert_eq!(idx.definition_at("totals.otalk", composed).unwrap().id, decl.id);
+        assert_eq!(idx.definition_at("totals.otalk", body.find("minutes").unwrap()).unwrap().at.file, path);
     }
 }
 

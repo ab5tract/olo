@@ -60,15 +60,13 @@ struct Editable {
     original: Range<usize>,
 }
 
-impl Editable {
-    fn offset(&self, at: u32, end: bool) -> usize {
-        if (self.span.end - self.span.start) as usize == self.original.len() {
-            self.original.start + (at - self.span.start) as usize
-        } else if end || at == self.span.end {
-            self.original.end
-        } else {
-            self.original.start
-        }
+fn original_byte(span: Span, original: &Range<usize>, at: u32, end: bool) -> usize {
+    if (span.end - span.start) as usize == original.len() {
+        original.start + (at - span.start) as usize
+    } else if end || at == span.end {
+        original.end
+    } else {
+        original.start
     }
 }
 
@@ -136,8 +134,8 @@ impl<'a> SourceMap<'a> {
             return None;
         }
         let (text, lines) = self.originals.get(&first.layer)?;
-        let a = first.offset(at.start, false);
-        let b = if point { a } else { last.offset(at.end, true) };
+        let a = original_byte(first.span, &first.original, at.start, false);
+        let b = if point { a } else { original_byte(last.span, &last.original, at.end, true) };
         if a > b {
             return None;
         }
@@ -188,13 +186,19 @@ impl Diagnostic {
 
 impl Problem {
     pub fn diagnostic(&self, map: &SourceMap<'_>) -> Diagnostic {
-        let mut d = Diagnostic::error(map.locate(self.at), &self.say);
+        self.diagnostic_with(|at| map.locate(at))
+    }
+
+    /// Map the problem and its replacement separately when the compiler
+    /// reads text from more than one revision.
+    pub fn diagnostic_with(&self, locate: impl Fn(Span) -> Location) -> Diagnostic {
+        let mut d = Diagnostic::error(locate(self.at), &self.say);
         d.help = self.help.clone();
         if let Some((actual, expected)) = self.types.as_deref() {
             d.actual = Some(actual.clone());
             d.expected = Some(expected.clone());
         }
-        d.replacement = self.fix.as_ref().map(|fix| Replacement { at: map.locate(fix.at), text: fix.put.clone(), reason: fix.say.clone() });
+        d.replacement = self.fix.as_ref().map(|fix| Replacement { at: locate(fix.at), text: fix.put.clone(), reason: fix.say.clone() });
         d
     }
 }
@@ -293,6 +297,16 @@ impl SourceMap<'_> {
 }
 
 impl Offsets {
+    // An editor can reach the same name in a layer or in the composed
+    // module. Layer fragments are ordered by their compiled offsets.
+    pub fn editable_at(&self, pos: u32) -> Option<(&str, usize)> {
+        self.0.iter().filter(|(name, _)| name.starts_with("layers/")).find_map(|(name, runs)| {
+            let n = runs.partition_point(|(_, span)| span.start <= pos);
+            let (range, span) = runs.get(n.checked_sub(1)?)?;
+            (pos < span.end).then(|| (name.as_str(), original_byte(*span, range, pos, false)))
+        })
+    }
+
     pub fn byte(&self, file: &str, byte: usize) -> Option<u32> {
         let (original, span) = self.0.get(file)?.iter().find(|(range, _)| range.contains(&byte))?;
         if original.len() == (span.end - span.start) as usize { Some(span.start + (byte - original.start) as u32) } else { Some(span.start) }

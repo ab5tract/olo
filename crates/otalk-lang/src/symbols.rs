@@ -61,6 +61,18 @@ impl Lookup {
         Self { offsets: map.offsets(), locals, expressions, types }
     }
 
+    // Definitions use editable file positions. Type and scope ranges use
+    // the compiled byte even when the editor shows a generated name.
+    pub fn position<'a>(&'a self, file: &'a str, byte: usize) -> (&'a str, usize, Option<u32>) {
+        let pos = self.offsets.byte(file, byte);
+        if !file.starts_with("layers/")
+            && let Some((layer, original)) = pos.and_then(|p| self.offsets.editable_at(p))
+        {
+            return (layer, original, pos);
+        }
+        (file, byte, pos)
+    }
+
     pub fn local_at(&self, file: &str, byte: usize) -> Option<&Definition> {
         let matches = |at: &crate::Location| at.file == file && (at.start.byte..at.end.byte).contains(&byte);
         self.locals.iter().map(|(_, def)| def).find(|d| matches(&d.at) || d.references.iter().any(matches))
@@ -71,15 +83,16 @@ impl Lookup {
     }
 
     pub fn type_at(&self, file: &str, byte: usize) -> Option<&str> {
+        let (file, byte, pos) = self.position(file, byte);
         if let Some(local) = self.local_at(file, byte) {
             return Some(&local.ty);
         }
-        let pos = self.offsets.byte(file, byte)?;
+        let pos = pos?;
         self.expressions.iter().filter(|(span, _)| (span.start..span.end).contains(&pos)).min_by_key(|(span, _)| span.end - span.start).map(|(_, i)| self.types[*i].as_str())
     }
 
     pub fn names<'a>(&'a self, file: &'a str, byte: usize, prefix: &'a str) -> impl Iterator<Item = String> + 'a {
-        let pos = self.offsets.byte(file, byte);
+        let (file, _, pos) = self.position(file, byte);
         self.locals
             .iter()
             .filter(move |(scope, d)| pos.is_some_and(|p| (scope.start..scope.end).contains(&p)) && d.name.starts_with(prefix) && (d.at.file == file || d.kind == "parameter"))

@@ -4,7 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
 use otalk_check::Expectation;
-use otalk_lang::{files, parse::parse};
+use otalk_lang::{
+    Location, Program, SourceMap, Span, files,
+    lex::{Tok, lex},
+    parse::parse,
+};
 use otalk_package::{Draft, Layer, LayerAction};
 use serde::{Deserialize, Serialize};
 
@@ -274,29 +278,76 @@ fn put_check(changes: &Changes, draft: &Draft, line: &str, how: &str, steps: &st
     Ok((files::CHECKS.into(), text))
 }
 
+pub(crate) struct Predecessor {
+    pub source: String,
+    inserted: std::ops::Range<usize>,
+    // Each copied fragment starts at this byte within the insertion.
+    copies: Vec<(usize, Span)>,
+}
+
+impl Predecessor {
+    pub fn locate(&self, span: Span, base: &SourceMap<'_>, draft: &SourceMap<'_>, draft_end: usize) -> Location {
+        let start = span.start as usize;
+        let end = span.end.max(span.start) as usize;
+        // Checks follow the app and one newline in both compilations.
+        if start > self.source.len() {
+            let project = |byte| draft_end + (byte - self.source.len());
+            return draft.locate(Span::new(project(start), project(end)));
+        }
+        if self.inserted.contains(&start) {
+            let n = self.copies.partition_point(|(from, _)| *from <= start - self.inserted.start);
+            let (from, original) = self.copies[n.saturating_sub(1)];
+            let project = |byte: usize| {
+                let offset = byte.saturating_sub(self.inserted.start + from);
+                (original.start as usize + offset).min(original.end as usize)
+            };
+            return draft.locate(Span::new(project(start), project(end)));
+        }
+        // Remove the temporary settings before looking up old app code.
+        let project = |byte: usize| byte - byte.saturating_sub(self.inserted.start).min(self.inserted.len());
+        base.locate(Span::new(project(start), project(end)))
+    }
+}
+
 /// A new check may branch on a setting the old view did not have. Add only
 /// that setting's type, range and default to the isolated old compilation.
 /// Keep every setup step so a broken fixture stays inconclusive.
-pub(crate) fn predecessor(earlier: &str, now: &str, checks: &str) -> String {
-    let (old, _) = parse(earlier);
-    let Some(old) = old.app else { return earlier.into() };
-    let names: BTreeSet<_> = old.settings.iter().map(|s| &s.name.text).collect();
+pub(crate) fn predecessor(previous: &Program, now: &str, checks: &str) -> Predecessor {
+    let earlier = &previous.source[..previous.ends];
+    let mut result = Predecessor { source: earlier.to_owned(), inserted: 0..0, copies: Vec::new() };
+    // A state or keep with the same name still belongs to the old app.
+    // Adding the setting would declare that name twice.
+    let names: BTreeSet<_> = previous.globals.iter().filter(|g| !g.own).map(|g| &g.name).collect();
     let used: BTreeSet<_> = checks.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
     let (new, _) = parse(now);
     let mut more = String::new();
     for setting in new.app.iter().flat_map(|a| &a.settings) {
         if used.contains(setting.name.text.as_ref()) && !names.contains(&setting.name.text) {
-            let lines = setting.lines.iter().map(|l| &*l.text).collect::<Vec<_>>();
-            let tag = if lines.is_empty() { String::new() } else { format!(" {{ for line {} }}", lines.join(", ")) };
-            more.push_str(&format!("\n    {}{tag}\n", &now[setting.at.start as usize..setting.default.at.end as usize]));
+            let copied = Span { start: setting.at.start, end: setting.default.at.end };
+            more.push_str("\n    ");
+            result.copies.push((more.len(), copied));
+            more.push_str(copied.of(now));
+            for (i, line) in setting.lines.iter().enumerate() {
+                more.push_str(if i == 0 { " { for line " } else { ", " });
+                result.copies.push((more.len(), line.at));
+                more.push_str(&line.text);
+            }
+            if !setting.lines.is_empty() {
+                more.push_str(" }");
+            }
+            more.push('\n');
         }
     }
-    let mut source = earlier.to_owned();
-    let end = old.at.end as usize;
+    // A comment between the app name and its body can contain braces.
     if !more.is_empty()
-        && let Some(at) = earlier[end..].find('{')
+        && let Ok(tokens) = lex(earlier)
+        && let Some(header) = tokens.windows(3).find(|header| {
+            matches!(&header[0].tok, Tok::Name(word) if word.as_ref() == "app") && matches!(&header[1].tok, Tok::Name(name) if name == &previous.name) && header[2].tok == Tok::Sign("{")
+        })
     {
-        source.insert_str(end + at + 1, &more);
+        let start = header[2].at.end as usize;
+        result.inserted = start..start + more.len();
+        result.source.insert_str(start, &more);
     }
-    source
+    result
 }
