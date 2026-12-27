@@ -191,10 +191,16 @@ in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
   before the edit list no longer hides it. It checks child sizes and
   rejects duplicate lists.
   In `src/track.rs`, `read_sample` returns the timing error when a
-  readable packet has no `stts` entry. For fragmented files,
-  `src/mp4box/mvex.rs` keeps every `trex` and writes them back in an
-  `mvex` box. The writer used to label that box `mdia`. In `src/reader.rs`,
-  each track gets its default duration, flags and sample description by ID.
+  readable packet has no `stts` entry. For flat tracks,
+  `sample_description_runs` counts the samples in all `stsc` runs in
+  64 bits and checks the total against `stsz`. `read_sample` checks
+  additions to the chunk offset for overflow. A missing chunk offset
+  or sample size inside the track is an error. Only a request past
+  the declared sample count returns end of file.
+  For fragmented files, `src/mp4box/mvex.rs` keeps every `trex` and
+  writes them back in an `mvex` box. The writer used to label that box
+  `mdia`. In `src/reader.rs`, each track gets its default duration,
+  flags and sample description by ID.
   The reader records the start of each `moof` and the byte range of
   each `mdat` payload.
   `src/track.rs` uses the packet duration from `trun`, then the

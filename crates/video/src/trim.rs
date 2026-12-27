@@ -116,18 +116,23 @@ impl Playback {
     }
 }
 
+/// A composition offset can move sound across either cut, even past
+/// the last decode time. Check the whole track before choosing packets.
+pub(crate) fn check_audio_offsets(track: &mp4::Mp4Track) -> Result<(), &'static str> {
+    let shifted = track.trak.mdia.minf.stbl.ctts.as_ref().is_some_and(|c| c.entries.iter().any(|e| e.sample_offset != 0))
+        || track.trafs.iter().filter_map(|f| f.trun.as_ref()).any(|run| run.sample_cts.iter().any(|&offset| offset != 0));
+    if shifted {
+        return Err("audio composition offsets aren't supported");
+    }
+    Ok(())
+}
+
 /// Zero-based AAC packets intersecting [from, to), plus one packet of
 /// decoder overlap when there is sound to play. Skip whole runs without
 /// reading the packets before the cut.
 fn audio_packets(track: &mp4::Mp4Track, from: u64, to: u64) -> Result<Option<std::ops::Range<u32>>, String> {
     let durations = track.sample_durations().map_err(|e| e.to_string())?;
-    // An offset can move a packet across either cut, even past the last
-    // decode time. Check the whole track before selecting by decode time.
-    let shifted = track.trak.mdia.minf.stbl.ctts.as_ref().is_some_and(|c| c.entries.iter().any(|e| e.sample_offset != 0))
-        || track.trafs.iter().filter_map(|f| f.trun.as_ref()).any(|run| run.sample_cts.iter().any(|&offset| offset != 0));
-    if shifted {
-        return Err("Trim can't keep sound with composition offsets".into());
-    }
+    check_audio_offsets(track)?;
     if from >= to {
         return Ok(None);
     }
@@ -171,7 +176,7 @@ fn trim_with(src: &Path, start: f64, end: f64, cancel: &AtomicBool, create: impl
     let mut samples = Vec::new();
     for i in 1..=vcount {
         check()?;
-        let Some(s) = r.read_sample(vt, i).map_err(|e| e.to_string())? else { break };
+        let s = r.read_sample(vt, i).map_err(|e| e.to_string())?.ok_or("missing video sample")?;
         if s.rendering_offset != 0 {
             return Err("this video's frames are reordered (B-frames): it can't be trimmed without encoding it again".into());
         }
@@ -187,6 +192,11 @@ fn trim_with(src: &Path, start: f64, end: f64, cancel: &AtomicBool, create: impl
         }
         if s.start_time >= to_ticks {
             break;
+        }
+        // A key frame at the cut can start the copy on its own. Keeping
+        // preroll at a different size would prevent a later export.
+        if s.start_time <= from_ticks && s.is_sync && samples.first().is_some_and(|(k, _)| dimensions(entry_of(*k)) != dimensions(entry_of(i))) {
+            samples.clear();
         }
         visible_end = ends.min(to_ticks);
         samples.push((i, s));
@@ -316,9 +326,15 @@ impl Movie {
         }
         let video = tracks(&reader).find(|t| t.track_type().ok() == Some(mp4::TrackType::Video)).ok_or("no video in it")?;
         video.sample_durations().map_err(|e| e.to_string())?;
+        // The writer skips empty samples. Counting one as a picture
+        // would lose its duration and could leave a key frame missing.
+        if video.trak.mdia.minf.stbl.stsz.sample_sizes.contains(&0) {
+            return Err("empty video sample".into());
+        }
         let track = video.track_id();
         let body = track_box(&moov, track).ok_or("missing video track")?;
-        let entries = entries_for(body, video).ok_or("missing or unsupported video sample description (H.264, HEVC or AV1)")?;
+        let runs = video.sample_description_runs().map_err(|e| e.to_string())?;
+        let entries = entries_for(body, runs).ok_or("missing or unsupported video sample description (H.264, HEVC or AV1)")?;
         Ok(Self { reader, track, entries, marked: marked(&moov) })
     }
 }
@@ -338,14 +354,14 @@ pub(crate) fn aac_track(reader: &Reader) -> Option<&mp4::Mp4Track> {
 
 /// Trim writes the media clock as the AAC rate and Export counts PCM
 /// samples in that clock. Refuse a different clock before doing either.
-pub(crate) fn aac_config(t: &mp4::Mp4Track) -> Result<(Vec<u8>, u32), &'static str> {
-    let runs = t.sample_description_runs().map_err(|_| "invalid AAC sample descriptions")?;
+pub(crate) fn aac_config(t: &mp4::Mp4Track) -> Result<(Vec<u8>, u32), String> {
+    let runs = t.sample_description_runs().map_err(|e| e.to_string())?;
     if runs.iter().any(|&(_, index)| index != 1) {
-        return Err("unsupported AAC sample description");
+        return Err("unsupported AAC sample description".into());
     }
     let frequency = t.sample_freq_index().map_err(|_| "unknown AAC sample rate")?;
     if frequency.freq() != t.timescale() {
-        return Err("the AAC sample rate differs from the track clock");
+        return Err("the AAC sample rate differs from the track clock".into());
     }
     let aot = t.audio_profile().map(|p| p as u8).unwrap_or(2);
     let freq = frequency as u8;
@@ -384,7 +400,7 @@ fn track_box(moov: &[u8], id: u32) -> Option<&[u8]> {
 
 /// The MP4 reader knows only the first sample description. Read the
 /// whole table and use the reader's chunk-to-sample mapping.
-fn entries_for(body: &[u8], track: &mp4::Mp4Track) -> Option<Vec<(u32, Vec<u8>)>> {
+fn entries_for(body: &[u8], runs: Vec<(u32, u32)>) -> Option<Vec<(u32, Vec<u8>)>> {
     let mdia = find(body, b"mdia")?;
     let stbl = find(mdia, b"minf").and_then(|m| find(m, b"stbl"))?;
     let stsd = find(stbl, b"stsd")?;
@@ -400,7 +416,7 @@ fn entries_for(body: &[u8], track: &mp4::Mp4Track) -> Option<Vec<(u32, Vec<u8>)>
         rest = next;
     }
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
-    for (from, index) in track.sample_description_runs().ok()? {
+    for (from, index) in runs {
         let entry = *entries.get(index.checked_sub(1)? as usize)?;
         if out.last().is_some_and(|(_, last)| last == entry) {
             continue;
@@ -668,6 +684,273 @@ mod tests {
         std::fs::write(src, bytes).unwrap();
     }
 
+    fn two_pictures(src: &Path) {
+        let mut mux = Mp4::create(src, 64, 48, 1000).unwrap();
+        let mut enc = H264::new(64, 48, 1).unwrap();
+        for shade in [60, 180] {
+            let (bits, key) = enc.encode(&[shade; 64 * 48 * 4], 256, Order::Bgra).unwrap();
+            mux.add(&bits, key, 1000).unwrap();
+        }
+        mux.finish().unwrap();
+    }
+
+    // Both pictures and their sizes and times are present. Only the
+    // second chunk offset is missing.
+    fn short_chunks(src: &Path, wide: bool) {
+        two_pictures(src);
+        let mut index = movie(src).moov;
+        let table = &mut index.traks[0].mdia.minf.stbl;
+        let offsets = &mut table.co64.as_mut().unwrap().entries;
+        assert_eq!(offsets.len(), 2);
+        offsets.pop();
+        if !wide {
+            table.stco.get_or_insert_default().entries = vec![offsets[0] as u32];
+            table.co64 = None;
+        }
+        replace_index(src, before_moov(src), &index);
+    }
+
+    #[test]
+    fn mp4_integrity_a_missing_chunk_inside_the_track_is_not_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        for wide in [false, true] {
+            short_chunks(&src, wide);
+            let mut r = movie(&src);
+            assert_eq!(r.tracks()[&1].sample_count(), 2);
+            assert!(r.read_sample(1, 1).unwrap().is_some());
+            let second = r.read_sample(1, 2);
+            assert!(second.is_err(), "second picture {second:?}");
+            assert!(r.read_sample(1, 3).unwrap().is_none());
+            assert!(r.tracks()[&1].sample_description_runs().is_err());
+        }
+    }
+
+    #[test]
+    fn mp4_integrity_chunk_capacity_covers_every_run_without_wrapping() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        recording(&src, false);
+        let mut index = movie(&src).moov;
+        let table = &mut index.traks[0].mdia.minf.stbl;
+        // Two chunks with two samples, then another two with one each.
+        table.stsc.entries[0].samples_per_chunk = 2;
+        let mut next = table.stsc.entries[0].clone();
+        next.first_chunk = 3;
+        next.samples_per_chunk = 1;
+        table.stsc.entries.push(next);
+        table.stsz.sample_size = 1;
+        table.stsz.sample_sizes.clear();
+        table.stsz.sample_count = 6;
+        replace_index(&src, before_moov(&src), &index);
+        assert_eq!(movie(&src).tracks()[&1].sample_description_runs().unwrap(), [(1, 1)]);
+        for (per_chunk, count) in [(1, 7), (1, 5), (0x8000_0001, 6)] {
+            let table = &mut index.traks[0].mdia.minf.stbl;
+            table.stsc.entries[1].samples_per_chunk = per_chunk;
+            table.stsz.sample_count = count;
+            replace_index(&src, before_moov(&src), &index);
+            assert!(movie(&src).tracks()[&1].sample_description_runs().is_err(), "{per_chunk} per chunk, {count} declared");
+        }
+    }
+
+    #[test]
+    fn mp4_integrity_trim_refuses_a_short_chunk_table_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        for wide in [false, true] {
+            short_chunks(&src, wide);
+            assert!(cut(&src, 0., 2.).unwrap_err().contains("chunk"));
+            assert!(cut(&src, 0., 0.5).is_err());
+        }
+    }
+
+    fn refused_export(src: &Path, reason: &str) {
+        let dst = src.with_extension("out");
+        std::fs::write(&dst, b"earlier export").unwrap();
+        let err = export_copy(src, &dst, false).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        assert_eq!(std::fs::read(dst).unwrap(), b"earlier export");
+    }
+
+    #[test]
+    fn mp4_integrity_export_never_holds_a_picture_over_a_missing_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        for wide in [false, true] {
+            short_chunks(&src, wide);
+            refused_export(&src, "chunk");
+            assert!(crate::read::Video::open(&src).is_err());
+        }
+    }
+
+    fn resized(src: &Path, declared: bool) {
+        let second = src.with_extension("second");
+        still(&second, 96, 1000, 1000, false);
+        let mut mux = Mp4::create(src, 64, 48, 1000).unwrap();
+        let mut enc = H264::new(64, 48, 1).unwrap();
+        let (bits, key) = enc.encode(&[32; 64 * 48 * 4], 256, Order::Bgra).unwrap();
+        mux.add(&bits, key, 1000).unwrap();
+        let mut entry = video_entry(&second).unwrap();
+        if !declared {
+            // The new SPS still decodes to 96 × 48.
+            entry[32..34].copy_from_slice(&64u16.to_be_bytes());
+        }
+        mux.next_entry(entry).unwrap();
+        mux.add_sample(&movie(&second).read_sample(1, 1).unwrap().unwrap().bytes, true, 1000).unwrap();
+        mux.finish().unwrap();
+    }
+
+    fn empty_second_sample(src: &Path) {
+        // Change only the second size. Rewriting moov would lose the
+        // second sample description in the recording that changes size.
+        let mut bytes = std::fs::read(src).unwrap();
+        let at = bytes.windows(4).rposition(|w| w == b"stsz").unwrap();
+        assert_eq!(u32_at(&bytes, at + 8), Some(0));
+        assert_eq!(u32_at(&bytes, at + 12), Some(2));
+        assert!(u32_at(&bytes, at + 20).unwrap() > 0);
+        bytes[at + 20..at + 24].fill(0);
+        std::fs::write(src, bytes).unwrap();
+    }
+
+    #[test]
+    fn mp4_empty_video_sample_at_a_resolution_change_cannot_start_a_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        resized(&src, true);
+        assert_eq!(video_entries(&src).unwrap().len(), 2);
+        empty_second_sample(&src);
+        assert!(cut(&src, 1., 2.).unwrap_err().contains("empty video sample"));
+        assert!(Movie::open(&src).is_err());
+        refused_export(&src, "empty video sample");
+    }
+
+    #[test]
+    fn mp4_empty_video_sample_cannot_shorten_a_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        two_pictures(&src);
+        empty_second_sample(&src);
+        assert!(cut(&src, 0., 2.).unwrap_err().contains("empty video sample"));
+        let dst = dir.path().join("new.mp4");
+        assert!(trim(&src, &dst, 0., 1.).is_err());
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    fn mp4_empty_video_sample_cannot_extend_a_picture_on_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        two_pictures(&src);
+        empty_second_sample(&src);
+        refused_export(&src, "empty video sample");
+        assert!(crate::read::Video::open(&src).is_err());
+    }
+
+    #[test]
+    fn mp4_integrity_export_refuses_a_second_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        resized(&src, true);
+        refused_export(&src, "resolution");
+        assert!(crate::read::Video::open(&src).is_err());
+        // A lossless cut starting at the new entry still works.
+        let (_, copy) = cut(&src, 1., 2.).unwrap();
+        let video = crate::read::Video::open(&copy).unwrap();
+        assert_eq!((video.width, video.height), (96, 48));
+    }
+
+    #[test]
+    fn mp4_integrity_the_decoded_size_must_match_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        resized(&src, false);
+        let video = crate::read::Video::open(&src).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut spans = Vec::new();
+        let result = video.each_picture(&cancel, &mut |a, b, _| {
+            spans.push((a, b));
+            Ok(())
+        });
+        assert!(result.is_err(), "displayed {spans:?}");
+        assert!(video.each_shown(1, 64, 48, &cancel, &mut |_, _| Ok(())).unwrap_err().contains("resolution"));
+        refused_export(&src, "resolution");
+    }
+
+    // The 21 ms edit selects 1008 samples of the second packet. Skipping
+    // that packet would bring the third one into the edit.
+    fn edited_aac(src: &Path, damaged: bool, shift: i32) {
+        let mut mux = Mp4::create(src, 64, 48, 1000).unwrap();
+        let mut enc = H264::new(64, 48, 1).unwrap();
+        let (bits, key) = enc.encode(&[128; 64 * 48 * 4], 256, Order::Bgra).unwrap();
+        mux.add(&bits, key, 1000).unwrap();
+        mux.with_sound(&aac::Track { config: vec![0x11, 0x90], channels: 2, delay: 1024 }, 48_000, 128_000);
+        for i in 0..3 {
+            mux.add_sound(if damaged && i == 1 { &[0x20] } else { &[0x20, 0, 0, 0, 0, 0, 0x0e] }).unwrap();
+        }
+        mux.finish().unwrap();
+        edits(src, 0, 1000, &[], &[(21, 1024, 1)]);
+        let mut index = movie(src).moov;
+        let ctts = index.traks[1].mdia.minf.stbl.ctts.get_or_insert_default();
+        ctts.version = u8::from(shift < 0);
+        ctts.entries.resize_with(1, Default::default);
+        ctts.entries[0].sample_count = 3;
+        ctts.entries[0].sample_offset = shift;
+        replace_index(src, before_moov(src), &index);
+    }
+
+    fn refused_sound(src: &Path, reason: &str) {
+        let result = crate::export::peaks(src, 4, &AtomicBool::new(false));
+        if aac::Aac::new(48_000, 2, aac::SOUND_BITRATE).is_ok() {
+            refused_export(src, reason);
+        }
+        assert!(result.unwrap_err().contains(reason));
+        assert!(!export_copy(src, &src.with_extension("muted"), true).unwrap().sound);
+    }
+
+    #[test]
+    fn mp4_integrity_a_bad_aac_packet_cannot_pull_later_sound_into_an_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        edited_aac(&src, true, 0);
+        refused_sound(&src, "AAC packet 2");
+    }
+
+    #[test]
+    fn mp4_integrity_export_refuses_shifted_aac() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        edited_aac(&src, false, 0);
+        assert!(crate::export::peaks(&src, 4, &AtomicBool::new(false)).unwrap().is_some());
+        for shift in [1024, -1024] {
+            edited_aac(&src, false, shift);
+            refused_sound(&src, "composition offsets");
+        }
+    }
+
+    #[test]
+    fn aac_padding_is_only_valid_at_the_end_of_the_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        edited_aac(&src, false, 0);
+        let mut index = movie(&src).moov;
+        let rows = &mut index.traks[1].mdia.minf.stbl.stts.entries;
+        rows[0].sample_count = 1;
+        rows.resize(3, rows[0].clone());
+        rows[2].sample_delta = 128;
+        replace_index(&src, before_moov(&src), &index);
+        let cancel = AtomicBool::new(false);
+        assert!(crate::export::peaks(&src, 4, &cancel).unwrap().is_some());
+        let table = &mut index.traks[1].mdia.minf.stbl;
+        table.stts.entries.swap(1, 2);
+        replace_index(&src, before_moov(&src), &index);
+        refused_sound(&src, "AAC packet 2");
+        let table = &mut index.traks[1].mdia.minf.stbl;
+        table.stts.entries.swap(1, 2);
+        table.co64.as_mut().unwrap().entries.pop();
+        replace_index(&src, before_moov(&src), &index);
+        refused_sound(&src, "chunk");
+    }
+
     #[test]
     fn mp4_regression_missing_packet_time_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -840,6 +1123,7 @@ mod tests {
                 assert!(cut(&src, 0., 1.).unwrap().0.sound);
             } else {
                 assert!(cut(&src, 0., 1.).is_err(), "AAC offset {shift}");
+                assert!(crate::export::peaks(&src, 4, &AtomicBool::new(false)).unwrap_err().contains("composition offsets"));
                 // A delay can move sound into a cut after the last decode time.
                 assert!(cut(&src, 0.045, 1.).is_err());
             }

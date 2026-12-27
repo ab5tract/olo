@@ -546,6 +546,7 @@ fn playback(video: &Video, include_sound: bool) -> Result<(crate::trim::Playback
         let Some(t) = include_sound.then(|| crate::trim::aac_track(reader)).flatten() else {
             return Ok((picture, None));
         };
+        crate::trim::check_audio_offsets(t)?;
         let mut sound = Sound::new(t)?;
         let edit = crate::trim::Playback::for_export(t, reader.timescale())?;
         sound.delay = edit.offset;
@@ -586,12 +587,17 @@ impl Sound {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
-            let Some(s) = r.read_sample(id, i).map_err(|e| e.to_string())? else { break };
-            let decoded = match dec.decode(&Packet::new_from_slice(0, s.start_time, u64::from(s.duration), &s.bytes)) {
-                Ok(d) => d,
-                // Skip frames the decoder can't read.
-                Err(_) => continue,
-            };
+            // Both the waveform and the edit count decoded PCM samples.
+            // Skipping a packet would pull later sound into the cut.
+            let s = r.read_sample(id, i).map_err(|e| e.to_string())?.ok_or_else(|| format!("missing AAC packet {i}"))?;
+            let packet = Packet::new_from_slice(0, s.start_time, u64::from(s.duration), &s.bytes);
+            let decoded = dec.decode(&packet).map_err(|e| format!("can't decode AAC packet {i}: {e}"))?;
+            // Only the last packet may include padding beyond its duration.
+            let frames = decoded.frames();
+            let duration = s.duration as usize;
+            if duration == 0 || frames < duration || (i < count && frames > duration) {
+                return Err(format!("AAC packet {i} doesn't match its duration"));
+            }
             let spec = *decoded.spec();
             let b = buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
             if b.capacity() < decoded.capacity() {

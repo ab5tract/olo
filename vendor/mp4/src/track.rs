@@ -439,17 +439,28 @@ impl Mp4Track {
                 .map(|c| c.entries.len())
                 .or_else(|| table.co64.as_ref().map(|c| c.entries.len()))
                 .unwrap_or(0);
-            let mut previous = 0;
-            for run in &table.stsc.entries {
+            // Olo: the last run covers every remaining chunk. Count in
+            // u64 so an oversized run cannot wrap to the declared count.
+            let end = chunks as u64 + 1;
+            let mut capacity = 0u64;
+            let entries = &table.stsc.entries;
+            for (i, run) in entries.iter().enumerate() {
+                let first = u64::from(run.first_chunk);
+                let next = entries.get(i + 1).map_or(end, |e| u64::from(e.first_chunk));
                 if run.samples_per_chunk == 0
-                    || run.first_chunk <= previous
-                    || (previous == 0 && run.first_chunk != 1)
-                    || run.first_chunk as usize > chunks
+                    || (i == 0 && first != 1)
+                    || first >= next
+                    || next > end
                 {
                     return Err(Error::InvalidData("invalid sample description run"));
                 }
                 push(run.first_sample, run.sample_description_index)?;
-                previous = run.first_chunk;
+                capacity += (next - first) * u64::from(run.samples_per_chunk);
+            }
+            if capacity != u64::from(table.stsz.sample_count) {
+                return Err(Error::InvalidData(
+                    "the chunk table doesn't match the sample count",
+                ));
             }
         } else {
             let fragments = self.fragment_index()?;
@@ -654,6 +665,9 @@ impl Mp4Track {
         let first_chunk = stsc_entry.first_chunk;
         let first_sample = stsc_entry.first_sample;
         let samples_per_chunk = stsc_entry.samples_per_chunk;
+        if first_chunk == 0 || samples_per_chunk == 0 {
+            return Err(Error::InvalidData("invalid sample chunk"));
+        }
 
         let chunk_id = sample_id
             .checked_sub(first_sample)
@@ -663,16 +677,14 @@ impl Mp4Track {
                 "attempt to calculate stsc chunk_id with overflow",
             ))?;
 
-        let chunk_offset = self.chunk_offset(chunk_id)?;
-
+        let mut offset = self.chunk_offset(chunk_id)?;
         let first_sample_in_chunk = sample_id - (sample_id - first_sample) % samples_per_chunk;
-
-        let mut sample_offset = 0;
         for i in first_sample_in_chunk..sample_id {
-            sample_offset += self.sample_size(i)?;
+            offset = offset
+                .checked_add(u64::from(self.sample_size(i)?))
+                .ok_or(Error::InvalidData("sample offset overflow"))?;
         }
-
-        Ok(chunk_offset + sample_offset as u64)
+        Ok(offset)
     }
 
     fn sample_time(&self, sample_id: u32) -> Result<(u64, u32)> {
@@ -785,20 +797,14 @@ impl Mp4Track {
             .checked_sub(1)
             .ok_or(Error::InvalidData("sample ids start at one"))?;
         let (sample_offset, sample_size, rendering_offset, is_sync) = if self.trafs.is_empty() {
-            let sample_offset = match self.sample_offset(sample_id) {
-                Ok(offset) => offset,
-                Err(Error::EntryInStblNotFound(_, _, _)) => return Ok(None),
-                Err(err) => return Err(err),
-            };
-            let sample_size = match self.sample_size(sample_id) {
-                Ok(size) => size,
-                Err(Error::EntryInStblNotFound(_, _, _)) => return Ok(None),
-                Err(err) => return Err(err),
-            };
-
+            // Olo: only a request beyond the last sample is EOF. A
+            // missing chunk or size inside the track is a broken table.
+            if sample_id > self.sample_count() {
+                return Ok(None);
+            }
             (
-                sample_offset,
-                sample_size,
+                self.sample_offset(sample_id)?,
+                self.sample_size(sample_id)?,
                 self.sample_rendering_offset(sample_id),
                 self.is_sync_sample(sample_id),
             )
