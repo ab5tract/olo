@@ -135,6 +135,24 @@ commands into **More**. The menu keeps the full names, checkmarks and
 disabled states. Keep fields, primary actions and destructive buttons
 in view. Those toolbars wrap when necessary.
 
+## Translate a caption
+
+Give a control an ID and keep it when the layout changes. For the
+`Choices` with ID `preset` in Mixer, put `"preset.options.0": "Speech"`
+in `catalogs/en.json` and `"preset.options.0": "Sprache"` in
+`catalogs/de.json`. Translate each option at its original index.
+
+Quiz leaves the English prompts and Spanish answers as written. Only
+its captions use the catalog. The `progress.content` entry uses
+`{n} of {m} remembered` in English and `{n} von {m} gewusst` in German.
+Keep both placeholders even if their order changes.
+
+For a single `Int.words` expression, use `{words}` once in each catalog.
+Quiz uses `All {total.words} remembered` and gives `complete.content`
+the templates `All {words} remembered` and `Alle {words} gewusst`.
+German spells out zero through twelve. Other numbers use digits.
+If a layer changes the surrounding words, the new caption takes priority.
+
 ## Browse a table
 
 ```otalk

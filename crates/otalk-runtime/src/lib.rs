@@ -39,6 +39,7 @@ pub use checks::{InputAction, InputFocus};
 pub use host::{Cause, DesktopRequest, Edit, Effect, Files, Host, Query, Thing};
 pub use runtime::{Runtime, WindowContext, WindowDisplay, WindowFrame, WindowMigration};
 pub use tasks::{TaskTiming, TaskTimings};
+pub use text::parse_int_words;
 pub use theme::theme_colors;
 pub use tone::{MAX_TONES, Tone};
 pub use view::{Node, View, rows::RowViewports};

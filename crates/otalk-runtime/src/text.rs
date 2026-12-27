@@ -26,6 +26,15 @@ pub fn in_words(n: i64) -> String {
     usize::try_from(n).ok().and_then(|n| WORDS.get(n)).map_or_else(|| n.to_string(), |w| w.to_string())
 }
 
+/// Decode `Int.words` output, including numbers written as digits.
+pub fn parse_int_words(text: &str) -> Option<i64> {
+    if let Some(n) = WORDS.iter().position(|&word| word == text) {
+        return Some(n as i64);
+    }
+    let n = text.parse().ok()?;
+    (in_words(n) == text).then_some(n)
+}
+
 pub fn capitalized(t: &str) -> String {
     let mut c = t.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
@@ -87,6 +96,16 @@ mod tests {
         assert_eq!(hex(0xff8800ff), "#ff8800");
         assert_eq!(read_color("ff8800"), None);
         assert_eq!(read_color("#ééé"), None);
+    }
+
+    #[test]
+    fn int_words_round_trip_only_the_original_spelling() {
+        for n in (-1..=13).chain([i64::MIN, i64::MAX]) {
+            assert_eq!(parse_int_words(&in_words(n)), Some(n));
+        }
+        for other in ["6", "Six", "six ", "013", "-0", "+14", "14.0", ""] {
+            assert_eq!(parse_int_words(other), None);
+        }
     }
 
     #[test]

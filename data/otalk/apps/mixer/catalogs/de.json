@@ -9,6 +9,9 @@
   "music.name": "Musik",
   "mute.label": "Stumm",
   "preset.name": "Voreinstellung",
+  "preset.options.0": "Sprache",
+  "preset.options.1": "Musik",
+  "preset.options.2": "Film",
   "reset.label": "Zurücksetzen",
   "restore.label": "Laden",
   "right-output.name": "Ausgang rechts",
@@ -17,6 +20,6 @@
   "saved.content": "Gesichert",
   "simulation.content": "Simulierte Mischung",
   "unsaved.content": "Ungesichert",
-  "voice-level.name": "Sprachpegel",
-  "voice.name": "Sprache"
+  "voice-level.name": "Stimmpegel",
+  "voice.name": "Stimme"
 }

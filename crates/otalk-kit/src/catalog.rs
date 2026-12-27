@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
+    sync::LazyLock,
 };
 
 use anyhow::Result;
@@ -27,10 +28,14 @@ use serde_json::Value;
 
 type Words = HashMap<String, String>;
 
+// Each list starts at zero. The app catalog and the desktop can use different languages.
+static NUMBER_WORDS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| serde_json::from_str(include_str!("../../../data/otalk/number-words.json")).unwrap_or_default());
+
 #[derive(Default)]
 pub(crate) struct Catalog {
     english: Words,
     language: Words,
+    number_words: &'static [String],
     composed: Option<String>,
     layers: Vec<Span>,
     bindings: HashMap<(u32, u32), Vec<Binding>>,
@@ -65,11 +70,11 @@ fn translate_parts(children: &mut [Node], property: &str, translated: &str) {
 }
 
 impl Binding {
-    fn apply(&self, node: &mut Node) {
+    fn apply(&self, node: &mut Node, number_words: &[String]) {
         match self {
             Self::Caption { property, message } => {
                 if let Some(Value::String(s)) = node.props.get_mut(property)
-                    && let Some(localized) = message.render(s)
+                    && let Some(localized) = message.render(s, number_words)
                 {
                     if matches!(node.kind.as_str(), "Confirmation" | "Metric" | "Property" | "Progress") {
                         translate_parts(&mut node.children, property, &localized);
@@ -124,6 +129,7 @@ impl Binding {
 enum Message {
     Literal { source: String, target: String },
     Number { before: String, after: String, integer: bool, second: Option<(String, bool)>, target: String },
+    Spelled { before: String, after: String, target: String },
     Count { one: String, other: String, forms: HashMap<Form, String> },
     Date { iso: bool, target: String },
     Weekday { short: bool, target: String },
@@ -150,14 +156,14 @@ impl Message {
     fn bind(expr: &Expr, offset: u32, program: &Program, key: &str, english: &Words, language: &Words, layers: &[Span]) -> Option<Self> {
         let span = |e: &Expr| Span { start: offset + e.at.start, end: offset + e.at.end };
         // A helper can have the same name as a library function.
-        let builtin = |name: &str| {
+        let builtin = |expr: &Expr, name: &str| {
             let at = span(expr);
             program.funcs.iter().any(|f| f.spans.iter().zip(&f.ops).any(|(s, op)| *s == at && matches!(op, Op::Lib(id, _) if library().entries[*id as usize].key == name)))
         };
         if let ExprKind::Call(f, args, _) = &expr.kind
             && matches!(&f.kind, ExprKind::Name(n) if n.text.as_ref() == "plural")
             && let [_, one, many] = args.as_slice()
-            && builtin("plural")
+            && builtin(expr, "plural")
         {
             let one = literal(&one.value)?;
             let other = literal(&many.value)?;
@@ -193,6 +199,9 @@ impl Message {
                 _ => None,
             };
             let [Part::Code(first), rest @ ..] = parts else { return None };
+            if rest.is_empty() && matches!(&first.kind, ExprKind::Field(_, name) if name.text.as_ref() == "words") && source == &format!("{before}{{words}}{after}") && builtin(first, "Int.words") {
+                return Some(Self::Spelled { before: before.to_owned(), after: after.to_owned(), target: template(target, &["{words}"])? });
+            }
             let (second, target) = match rest {
                 [] if source == &format!("{before}{{n}}{after}") => (None, template(target, &["{n}"])?),
                 // The separator must contain a character outside either number.
@@ -205,7 +214,7 @@ impl Message {
         }
         if source == "{weekday}" {
             let format = match &expr.kind {
-                ExprKind::Call(_, args, _) if builtin("Date.show") && args.len() == 1 => literal(&args[0].value)?,
+                ExprKind::Call(_, args, _) if builtin(expr, "Date.show") && args.len() == 1 => literal(&args[0].value)?,
                 ExprKind::Call(_, args, _) if args.len() == 1 => weekday_format(program, span(expr), layers)?,
                 _ => return None,
             };
@@ -220,14 +229,14 @@ impl Message {
             return None;
         }
         let iso = match &expr.kind {
-            ExprKind::Field(_, _) if builtin("Date.iso") => true,
-            ExprKind::Call(_, args, _) if builtin("Date.show") && matches!(args.as_slice(), [format] if date_format(&format.value)) => false,
+            ExprKind::Field(_, _) if builtin(expr, "Date.iso") => true,
+            ExprKind::Call(_, args, _) if builtin(expr, "Date.show") && matches!(args.as_slice(), [format] if date_format(&format.value)) => false,
             _ => return None,
         };
         Some(Self::Date { iso, target: template(target, &["{date}"])? })
     }
 
-    fn render(&self, value: &str) -> Option<String> {
+    fn render(&self, value: &str, number_words: &[String]) -> Option<String> {
         match self {
             Self::Literal { source, target } => (value == source).then(|| target.clone()),
             Self::Number { before, after, integer, second, target } => {
@@ -237,6 +246,15 @@ impl Message {
                     return Some(target.replace("{n}", &number(left, *integer)?).replace("{m}", &number(right, *second_integer)?));
                 }
                 Some(target.replace("{n}", &number(raw, *integer)?))
+            }
+            Self::Spelled { before, after, target } => {
+                let raw = value.strip_prefix(before)?.strip_suffix(after)?;
+                let n = otalk_runtime::parse_int_words(raw)?;
+                let word = usize::try_from(n).ok().and_then(|i| number_words.get(i)).and_then(|s| caption(s));
+                Some(match word {
+                    Some(text) => target.replace("{words}", text),
+                    None => target.replace("{words}", &signed(n)),
+                })
             }
             Self::Count { one, other, forms } => {
                 let (raw, noun) = value.split_once(' ')?;
@@ -340,8 +358,12 @@ impl Catalog {
     }
 
     fn read(files: &BTreeMap<String, Vec<u8>>, language: &str) -> Self {
+        if language == "en" {
+            return Self::default();
+        }
         let words = |language: &str| files.get(&format!("catalogs/{language}.json")).and_then(|data| serde_json::from_slice::<Words>(data).ok()).unwrap_or_default();
-        Self { english: words("en"), language: words(language), ..Self::default() }
+        let number_words = NUMBER_WORDS.get(language).map(Vec::as_slice).unwrap_or_default();
+        Self { english: words("en"), language: words(language), number_words, ..Self::default() }
     }
 
     pub(crate) fn translate(&mut self, view: &mut View, program: &Program) {
@@ -378,7 +400,7 @@ impl Catalog {
                 bind(text, node.start, program, &self.english, &self.language, &self.layers)
             });
             for binding in bindings {
-                binding.apply(node);
+                binding.apply(node, self.number_words);
             }
         }
         match node.kind.as_str() {
@@ -598,6 +620,130 @@ mod tests {
         assert_eq!(n.props["locked"], "Zum Bearbeiten entsperren.");
         assert_eq!(n.props["problem"], "Erneut versuchen.");
         assert_eq!(view.nodes[1].props["empty"], "Keine Aufgaben.");
+    }
+
+    fn german_demo(id: &str) -> Result<(Runtime, Catalog)> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/otalk/apps");
+        let package = otalk_package::Package::open(folder.join(id))?;
+        let mut vm = Runtime::new(Arc::new(package.effective(&[])?.compile(&[])?))?;
+        vm.open()?;
+        Ok((vm, Catalog::read(&package.files, "de")))
+    }
+
+    #[test]
+    fn mixer_translates_the_preset_choices_and_keeps_their_order() -> Result<()> {
+        let (mut vm, mut words) = german_demo("mixer")?;
+        let mut view = vm.render(840., 560.)?;
+        words.translate(&mut view, vm.program());
+        let preset = view.walk().find(|n| n.key == "preset").unwrap();
+        assert_eq!(preset.props["options"], json!(["Sprache", "Musik", "Film"]));
+        assert_eq!(preset.kind, "Choices");
+        let voice = view.walk().find(|n| n.key == "voice").unwrap();
+        assert_eq!(voice.kind, "Slider");
+        assert_eq!(voice.label(), "Stimme");
+        assert_eq!(view.walk().find(|n| n.key == "voice-level").unwrap().label(), "Stimmpegel");
+        vm.invoke(preset.callbacks["change"], &[json!(1)])?;
+        let mut view = vm.render(840., 560.)?;
+        words.translate(&mut view, vm.program());
+        assert_eq!(view.walk().find(|n| n.key == "preset").unwrap().props["chosen"], 1);
+        assert_eq!(view.walk().find(|n| n.key == "music-level").unwrap().text(), "90%");
+        Ok(())
+    }
+
+    #[test]
+    fn quiz_translates_the_running_count_and_preserves_both_sides_of_the_card() -> Result<()> {
+        let (mut vm, mut words) = german_demo("quiz")?;
+        for (progress, command) in [("0 von 6 gewusst", "reveal"), ("0 von 6 gewusst", "remembered"), ("1 von 6 gewusst", "restart")] {
+            let mut view = vm.render(840., 560.)?;
+            words.translate(&mut view, vm.program());
+            let item = |id: &str| view.walk().find(|n| n.key == id).unwrap();
+            assert_eq!(item("progress").text(), progress);
+            if command == "remembered" {
+                assert_eq!(item("prompt").text(), "Good morning");
+                assert_eq!(item("answer").text(), "Buenos días");
+            }
+            vm.invoke(item(command).callbacks["press"], &[])?;
+        }
+        let mut reset = vm.render(840., 560.)?;
+        words.translate(&mut reset, vm.program());
+        assert_eq!(reset.walk().find(|n| n.key == "progress").unwrap().text(), "0 von 6 gewusst");
+        Ok(())
+    }
+
+    #[test]
+    fn quiz_translates_the_number_of_cards_remembered() -> Result<()> {
+        use otalk_package::{Layer, Package};
+
+        let base = Package::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/otalk/apps/quiz"))?;
+        let original = str::from_utf8(&base.files["app.otalk"])?;
+        let deck = original.split_once("// @id phrases\n").unwrap().1.split_once("\n// @end").unwrap().0;
+        let extra = deck.replacen('[', "[\n        Card(prompt: \"All six remembered\", answer: \"Hasta luego\"),", 1);
+        let layer = Layer::parse(
+            &[
+                r#"// @layer {"app":"quiz","id":"extra","name":"Extra card","origin":"local","version":1,"host":[1,1],"base":[1,3]}
+// @replace phrases
+"#,
+                &extra,
+                "\n",
+            ]
+            .concat(),
+        )?;
+        for (layers, count, english, german) in [(&[][..], 6, "All six remembered", "Alle sechs gewusst"), (std::slice::from_ref(&layer), 7, "All seven remembered", "Alle sieben gewusst")] {
+            let effective = base.effective(layers)?;
+            let mut vm = Runtime::new(Arc::new(effective.compile(&[])?))?;
+            vm.open()?;
+            let mut words = Catalog::read(&base.files, "de");
+            words.layers = effective.origins().map(|(span, _)| span).collect();
+            words.composed = Some(effective.source);
+            for card in 0..count {
+                for command in ["reveal", "remembered"] {
+                    let mut view = vm.render(840., 560.)?;
+                    words.translate(&mut view, vm.program());
+                    if card == 0 && !layers.is_empty() {
+                        assert_eq!(view.walk().find(|n| n.key == "prompt").unwrap().text(), "All six remembered");
+                    }
+                    vm.invoke(view.walk().find(|n| n.key == command).unwrap().callbacks["press"], &[])?;
+                }
+            }
+            let mut view = vm.render(840., 560.)?;
+            assert_eq!(view.walk().find(|n| n.key == "complete").unwrap().text(), english);
+            words.translate(&mut view, vm.program());
+            assert_eq!(view.walk().find(|n| n.key == "complete").unwrap().text(), german);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn number_words_require_an_int_and_the_original_template() {
+        let mut vm = runtime(
+            r#"app Scores {
+                state card = Card(words: "six")
+                state score = 6
+                view {
+                    for n in [-1, 0, 7, 12, 13] { Text("Score {n.words}", id: "points-{n}") }
+                    Text("Score {card.words}", id: "card")
+                    Text("New score {score.words}", id: "changed")
+                    Text("Score {score.words}", id: "invalid")
+                }
+            }
+            record Card { words: Text }"#,
+        );
+        let mut words = catalog(
+            "de",
+            json!({"points.content":"Score {words}", "card.content":"Score {words}", "changed.content":"Score {words}", "invalid.content":"Score {words}"}),
+            json!({"points.content":"Stand {words}", "card.content":"Stand {words}", "changed.content":"Stand {words}", "invalid.content":"{words} {words}"}),
+        );
+        let mut view = vm.render(500., 500.).unwrap();
+        words.translate(&mut view, vm.program());
+        let rows: Vec<_> = view.walk().map(Node::text).collect();
+        assert_eq!(rows, ["Stand -1", "Stand null", "Stand sieben", "Stand zwölf", "Stand 13", "Score six", "New score six", "Score six"]);
+
+        for (language, translation, expected) in [("zz", "Total {words}", "Total 7"), ("en", "Score {words}", "Score seven")] {
+            let mut words = catalog(language, json!({"points.content":"Score {words}"}), json!({"points.content":translation}));
+            let mut view = vm.render(500., 500.).unwrap();
+            words.translate(&mut view, vm.program());
+            assert_eq!(view.walk().find(|n| n.key == "points-7").unwrap().text(), expected);
+        }
     }
 
     #[test]

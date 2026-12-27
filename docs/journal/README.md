@@ -6,6 +6,38 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Quiz spells out the count in German
+
+*10:20*
+
+The heading follows the deck size, including cards added by a local layer. The English prompts and Spanish answers stay as written.
+
+![Quiz spells out the count in German](2026-12-27/102004-quiz-spells-out-the-count-in-german.png)
+
+### Quiz counted six cards in two languages
+
+*10:20*
+
+The running count appeared in German, but the completion message still read “All six remembered”.
+
+![Quiz counted six cards in two languages](2026-12-27/102004-quiz-counted-six-cards-in-two-languages.png)
+
+### Mixer translates the presets too
+
+*10:20*
+
+Sprache selects the speech preset. Stimme adjusts the voice channel. Both controls keep their original positions and values.
+
+![Mixer translates the presets too](2026-12-27/102003-mixer-translates-the-presets-too.png)
+
+### Mixer showed English presets in German
+
+*10:20*
+
+The channel labels changed with the desktop language. The three preset buttons still read Speech, Music and Film.
+
+![Mixer showed English presets in German](2026-12-27/102003-mixer-showed-english-presets-in-german.png)
+
 ### Back follows the reopened folders in Tracker
 
 *10:15*
