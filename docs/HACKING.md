@@ -4752,6 +4752,10 @@ it.
   `set_menus` gives the palette and agents the app's commands;
   `set_path(cx, path)` says which file or folder a window shows
   (app_server's `{"path":ID}` for its tab's Open in Tracker).
+- Call `element.agent_hidden()` to leave a decorative element and its
+  children out of the agent tree. The window still draws them and handles
+  their input. Clipped labels still have hover tips, and layout review
+  still checks the controls.
 - `widgets::TextField`: one line, input methods, selection by keyboard
   and pointer, words, clipboard, undo; the caret a line wide on device
   pixels, blinking only while it has the keyboard in an active window,

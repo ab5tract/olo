@@ -369,11 +369,11 @@ pub(crate) fn review_parts(cx: &mut WindowCx, dark: bool, parts: &mut Parts) -> 
     // to draw.)
     let size = cx.viewport_size();
     let whole = kb(Bounds { origin: Default::default(), size });
-    let nodes = cx.agent_nodes();
+    let (nodes, lineages) = cx.review_controls();
     // Keep each control with its own lineage when skipping a grip.
     // Other Splitters, such as a folder's column lines, do draw.
     parts.controls.reserve(nodes.len());
-    for (n, lineage) in nodes.iter().zip(cx.agent_lineages()) {
+    for (n, lineage) in nodes.iter().zip(lineages) {
         if n.role == "Splitter" && lineage.first().is_some_and(|id| parts.undrawn_grips.contains(id)) {
             continue;
         }

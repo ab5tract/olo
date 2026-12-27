@@ -168,7 +168,7 @@ pub fn tree(cx: &mut WindowCx) -> WindowTree {
     // Text cut short to fit is read whole: a node named by what shows of
     // it ("Quarterly rep…") has its whole name, and one no node names is
     // a label of its own.
-    let mut cuts: Vec<(Bounds<Pixels>, SharedString, bool)> = cx.cut_texts().into_iter().map(|(b, full)| (b, full, false)).collect();
+    let mut cuts: Vec<(Bounds<Pixels>, SharedString, bool)> = cx.agent_cut_texts().into_iter().map(|(b, full)| (b, full, false)).collect();
     for (i, n) in cx.agent_nodes().into_iter().enumerate() {
         let text = |s: &Option<SharedString>| s.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         // What shows of it: its bounds in what clips it (a scroll view's,
@@ -576,6 +576,111 @@ pub(crate) fn init() {
 mod tests {
     use super::*;
     use olo_interface::{point, size};
+
+    #[test]
+    fn decorative_elements_leave_drawing_and_layout_review_intact() {
+        use crate::{
+            Child, Cx, Element, InteractiveElement as _, ParentElement as _, Styled as _, View, WindowOptions, div, lint,
+            widgets::{StringView, TextField, text_field},
+        };
+
+        const LABEL: &str = "Recording in the north studio";
+        struct Mixer {
+            field: Child<TextField>,
+            decorative: bool,
+        }
+        impl View for Mixer {
+            type Message = ();
+
+            fn body(&mut self, _: &mut Cx<Self>) -> Element {
+                let mut row = div().flex().w(px(96.)).agent("Group", "Details").child(StringView::new(LABEL).cut(true));
+                let mut field = self.field.element();
+                if self.decorative {
+                    row = row.agent_hidden();
+                    field = field.agent_hidden();
+                }
+                div().size_full().flex().flex_col().child(row).child(div().h(px(32.)).child(field))
+            }
+        }
+
+        let _lint = lint::Lint::new();
+        let window = crate::open_window(WindowOptions::new("Mixer", 320., 160.), |cx| Mixer { field: text_field(cx, |field| field.name("Track")), decorative: false });
+        for decorative in [false, true, false] {
+            window.update(move |mixer, cx| {
+                mixer.decorative = decorative;
+                mixer.field.update(cx, |field, cx| field.set_text(if decorative { "Piano" } else { "Cello" }, cx));
+                cx.invalidate();
+            });
+            lint::drawn(&window, move |cx| {
+                let (controls, ancestry) = cx.review_controls();
+                assert_eq!(controls.len(), ancestry.len());
+                assert!(cx.cut_texts().iter().any(|(_, text)| text.as_ref() == LABEL));
+                let exposed = tree(cx).nodes;
+                for name in ["Details", LABEL, "Track"] {
+                    assert!(controls.iter().any(|n| n.name.as_ref().is_some_and(|text| text.as_ref() == name)), "{name}");
+                    assert_eq!(exposed.iter().any(|n| n.name.as_deref() == Some(name)), !decorative, "{name}");
+                }
+            });
+        }
+        window.close();
+    }
+
+    #[test]
+    fn a_keyed_row_keeps_its_visibility_when_the_child_view_refreshes() {
+        use crate::{
+            Child, Cx, Element, InteractiveElement as _, ParentElement as _, Styled as _, View, WindowOptions, div, lint,
+            widgets::{TextField, text_field},
+        };
+        use std::rc::Rc;
+
+        struct Mixer {
+            field: Rc<Child<TextField>>,
+            decorative: bool,
+            nested: bool,
+        }
+        impl View for Mixer {
+            type Message = ();
+
+            fn body(&mut self, _: &mut Cx<Self>) -> Element {
+                let field = self.field.clone();
+                let decorative = self.decorative;
+                let nested = self.nested;
+                olo_interface::uniform_rows(2, px(32.), move |range| {
+                    range
+                        .map(|i| {
+                            let row = || if decorative { field.element().agent_hidden() } else { field.element() };
+                            match (nested, i) {
+                                (true, 0) => div().id(i).child(row()),
+                                (false, 1) => row().id(i),
+                                _ => div().id(i),
+                            }
+                        })
+                        .collect()
+                })
+                .row_key_by::<Mixer>(|m, _| m.decorative as u64 + 2 * m.nested as u64)
+                .w_full()
+            }
+        }
+
+        let _lint = lint::Lint::new();
+        let window = crate::open_window(WindowOptions::new("Mixer", 320., 160.), |cx| Mixer { field: Rc::new(text_field(cx, |field| field.name("Track"))), decorative: false, nested: false });
+        for (decorative, nested) in [(false, false), (true, false), (false, false), (true, true), (false, false)] {
+            window.update(move |mixer, cx| {
+                mixer.decorative = decorative;
+                mixer.nested = nested;
+                cx.invalidate();
+            });
+            lint::drawn(&window, |_| ());
+            window.update(move |mixer, cx| {
+                mixer.field.update(cx, |field, cx| field.set_text(if decorative { "Piano" } else { "Cello" }, cx));
+            });
+            lint::drawn(&window, move |cx| {
+                assert!(cx.review_controls().0.iter().any(|n| n.name.as_ref().is_some_and(|name| name.as_ref() == "Track")));
+                assert_eq!(tree(cx).nodes.iter().any(|n| n.name.as_deref() == Some("Track")), !decorative);
+            });
+        }
+        window.close();
+    }
 
     #[test]
     fn invocation_uses_the_current_window_menu() {

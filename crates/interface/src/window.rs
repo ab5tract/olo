@@ -708,6 +708,18 @@ fn flush_all(looper: &mut Looper) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TreeScope {
+    Agents,
+    Drawing,
+}
+
+impl TreeScope {
+    fn skips(self, node: &Node) -> bool {
+        node.style.visibility == crate::Visibility::Hidden || matches!(self, Self::Agents) && (node.agent_hidden || node.view_agent_hidden)
+    }
+}
+
 impl WindowCore {
     /// The looper took what it was sent and has nothing for the stage to
     /// show for it (now): a frame the stage kept back for its answer
@@ -1331,9 +1343,9 @@ impl WindowCore {
     /// What agents read under a node: `shift` is how far it shows from
     /// where it's laid out (what holds it scrolled), `clip` what can be
     /// seen there, in the window.
-    fn agent_nodes(&self, id: NodeId, clip: Bounds<Pixels>, shift: Point<Pixels>, out: &mut Vec<crate::agent::Node>) {
+    fn agent_nodes(&self, scope: TreeScope, id: NodeId, clip: Bounds<Pixels>, shift: Point<Pixels>, out: &mut Vec<crate::agent::Node>) {
         let Some(node) = self.nodes.get(id) else { return };
-        if node.style.visibility == crate::Visibility::Hidden {
+        if scope.skips(node) {
             return;
         }
         // (`agent_sources` walks as this does: keep the two in step.)
@@ -1375,16 +1387,16 @@ impl WindowCore {
             None => shift,
         };
         for child in &node.children {
-            self.agent_nodes(*child, inner, shift, out);
+            self.agent_nodes(scope, *child, inner, shift, out);
         }
     }
 
     /// The element each of `agent_nodes`' nodes comes from, in the same
     /// order: an element that says what it is, or the drawing that said
     /// it holds the thing.
-    fn agent_sources(&self, id: NodeId, out: &mut Vec<NodeId>) {
+    fn agent_sources(&self, scope: TreeScope, id: NodeId, out: &mut Vec<NodeId>) {
         let Some(node) = self.nodes.get(id) else { return };
-        if node.style.visibility == crate::Visibility::Hidden {
+        if scope.skips(node) {
             return;
         }
         if node.inter.as_ref().is_some_and(|i| i.agent.is_some()) {
@@ -1394,7 +1406,7 @@ impl WindowCore {
             out.extend(std::iter::repeat_n(id, notes.agent.len()));
         }
         for child in &node.children {
-            self.agent_sources(*child, out);
+            self.agent_sources(scope, *child, out);
         }
     }
 
@@ -1410,9 +1422,9 @@ impl WindowCore {
 
     /// The texts that don't show in full under a node, where what
     /// shows of each is in the window: `clip` is what can be seen there.
-    fn cut_texts(&self, id: NodeId, clip: Bounds<Pixels>, shift: Point<Pixels>, out: &mut Vec<(Bounds<Pixels>, SharedString)>) {
+    fn cut_texts(&self, scope: TreeScope, id: NodeId, clip: Bounds<Pixels>, shift: Point<Pixels>, out: &mut Vec<(Bounds<Pixels>, SharedString)>) {
         let Some(node) = self.nodes.get(id) else { return };
-        if node.style.visibility == crate::Visibility::Hidden {
+        if scope.skips(node) {
             return;
         }
         if let Some(notes) = &node.notes {
@@ -1441,7 +1453,7 @@ impl WindowCore {
             None => shift,
         };
         for child in &node.children {
-            self.cut_texts(*child, inner, shift, out);
+            self.cut_texts(scope, *child, inner, shift, out);
         }
     }
 
@@ -3306,10 +3318,14 @@ impl<'a> WindowCx<'a> {
     /// is, in painting order, where it is now and what shows of it.
     /// This is the window's tree itself, kept: nothing is drawn for it.
     pub fn agent_nodes(&self) -> Vec<crate::agent::Node> {
+        self.controls(TreeScope::Agents)
+    }
+
+    fn controls(&self, scope: TreeScope) -> Vec<crate::agent::Node> {
         let mut out = Vec::new();
         if let Some(root) = self.core.root {
             let window = Bounds { origin: Point::default(), size: self.core.size };
-            self.core.agent_nodes(root, window, Point::default(), &mut out);
+            self.core.agent_nodes(scope, root, window, Point::default(), &mut out);
         }
         out
     }
@@ -3320,9 +3336,18 @@ impl<'a> WindowCx<'a> {
     /// layout review (a line a tab view holds is in its pane, wherever it
     /// is laid out).
     pub fn agent_lineages(&self) -> Vec<Vec<u64>> {
+        self.control_lineages(TreeScope::Agents)
+    }
+
+    /// Layout and text review include decorative controls and their ancestry.
+    pub fn review_controls(&self) -> (Vec<crate::agent::Node>, Vec<Vec<u64>>) {
+        (self.controls(TreeScope::Drawing), self.control_lineages(TreeScope::Drawing))
+    }
+
+    fn control_lineages(&self, scope: TreeScope) -> Vec<Vec<u64>> {
         let Some(root) = self.core.root else { return Vec::new() };
         let mut sources = Vec::new();
-        self.core.agent_sources(root, &mut sources);
+        self.core.agent_sources(scope, root, &mut sources);
         sources.into_iter().map(|id| self.core.lineage(id)).collect()
     }
 
@@ -3371,7 +3396,7 @@ impl<'a> WindowCx<'a> {
     pub fn focus_agent_node(&mut self, index: usize) -> bool {
         let Some(root) = self.core.root else { return false };
         let mut sources = Vec::new();
-        self.core.agent_sources(root, &mut sources);
+        self.core.agent_sources(TreeScope::Agents, root, &mut sources);
         let mut at = sources.get(index).copied();
         while let Some(id) = at {
             let Some(node) = self.core.nodes.get(id) else { return false };
@@ -3393,10 +3418,19 @@ impl<'a> WindowCx<'a> {
     /// Every text that doesn't show in full: where what shows of it is,
     /// and the whole of it.
     pub fn cut_texts(&self) -> Vec<(Bounds<Pixels>, SharedString)> {
+        self.cuts(TreeScope::Drawing)
+    }
+
+    /// Full labels for the agent tree, excluding decorative subtrees.
+    pub fn agent_cut_texts(&self) -> Vec<(Bounds<Pixels>, SharedString)> {
+        self.cuts(TreeScope::Agents)
+    }
+
+    fn cuts(&self, scope: TreeScope) -> Vec<(Bounds<Pixels>, SharedString)> {
         let mut out = Vec::new();
         if let Some(root) = self.core.root {
             let window = Bounds { origin: Point::default(), size: self.core.size };
-            self.core.cut_texts(root, window, Point::default(), &mut out);
+            self.core.cut_texts(scope, root, window, Point::default(), &mut out);
         }
         out
     }

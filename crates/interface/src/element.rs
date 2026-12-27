@@ -419,6 +419,7 @@ pub struct Element {
     pub(crate) key: Option<ElementId>,
     pub(crate) children: Vec<Element>,
     pub(crate) inter: Option<Box<Interactivity>>,
+    pub(crate) agent_hidden: bool,
     /// What it holds is rows made as they come into view
     /// ([`uniform_rows`]).
     pub(crate) rows: Option<RowsSpec>,
@@ -540,11 +541,18 @@ pub type AnyElement = Element;
 
 impl Element {
     pub(crate) fn new(kind: Kind) -> Element {
-        Element { kind, style: StyleRefinement::default(), key: None, children: Vec::new(), inter: None, rows: None }
+        Element { kind, style: StyleRefinement::default(), key: None, children: Vec::new(), inter: None, agent_hidden: false, rows: None }
     }
 
     pub(crate) fn inter(&mut self) -> &mut Interactivity {
         self.inter.get_or_insert_with(Default::default)
+    }
+
+    /// Omit this element and its descendants from the agent tree. The
+    /// window still draws them and routes pointer and keyboard events.
+    pub fn agent_hidden(mut self) -> Self {
+        self.agent_hidden = true;
+        self
     }
 
     /// Whether a default button ([`InteractiveElement::default_key`]) is
