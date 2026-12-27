@@ -961,6 +961,9 @@ Googleアカウントを追加…
 Add a Kind
 種類を追加
 
+Add a Receiver…
+受信機を追加…
+
 Add a Second Key
 2つ目のキーを追加
 
@@ -1024,8 +1027,14 @@ Added By
 Added by a busy line
 回線混雑時の遅延増加
 
+Added to menus
+メニューに追加済み
+
 Added turned off.
 無効の状態で追加しました。
+
+Added {}.
+{}を追加しました。
 
 Added “{}” to the Vault.
 「{}」を保管庫に追加しました。
@@ -1222,11 +1231,11 @@ Agents stop being able to read it from the Vault, and an SSH key in it stops sig
 Agree
 同意する
 
-AirPlay
-AirPlay
+AirPlay & Chromecast
+AirPlayとChromecast
 
-AirPlay Preferences…
-AirPlayの環境設定…
+AirPlay & Chromecast Preferences…
+AirPlayとChromecastの環境設定…
 
 AirPlay Settings…
 AirPlay設定…
@@ -3555,6 +3564,9 @@ Chrome: タブとウィンドウ
 
 Chrome: View
 Chrome: 表示
+
+Chromecast
+Chromecast
 
 City or region
 都市または地域
@@ -6994,8 +7006,14 @@ Forget My Model
 Forget Saved Group
 保存したグループを削除
 
+Forgetting…
+登録を解除中…
+
 Forget…
 登録を解除…
+
+Forgot {}: add it again to use it.
+{}の登録を解除しました。使うにはもう一度追加してください。
 
 Forgot {}: pair with it again to use it.
 {}の登録を解除しました。使うにはもう一度ペアリングしてください。
@@ -9193,6 +9211,9 @@ other: {n} 件の新しいコメント
 {n} pins changed since you last looked
 other: 前回確認してから {n} 件のピンに変更あり
 
+{n} playing and shown on TVs. Click to pause or stop them.
+other: テレビで{n}件再生・表示中です。クリックで一時停止または停止。
+
 {n} updating
 other: {n} 件を更新中
 
@@ -10495,6 +10516,9 @@ Looking for network devices…
 Looking for phones nearby…
 近くの電話を探しています…
 
+Looking for receivers…
+受信機を検索中…
+
 Looking for releases in {}…
 {}のリリースを検索中…
 
@@ -11725,6 +11749,9 @@ No Agent Selected
 No Agent of {} Has a Screen
 {} のエージェントの画面はありません
 
+No AirPlay receivers or Chromecasts answered on this network.
+このネットワークで応答したAirPlay受信機やChromecastはありません。
+
 No Conversation Yet
 会話はまだありません
 
@@ -11827,8 +11854,8 @@ No Projects Yet
 No Pull Request
 プルリクエストなし
 
-No Receivers Paired
-ペアリング済みの受信機はありません
+No Receivers Added
+追加済みの受信機はありません
 
 No Reminders
 リマインダーなし
@@ -12258,6 +12285,9 @@ Not a due: keep the words in its title
 
 Not a number
 数値ではありません
+
+Not added
+未追加
 
 Not all of it applied: {}.
 一部を適用できませんでした：{}。
@@ -13231,9 +13261,6 @@ Oloのウィンドウにはすぐに反映されます。他のプログラム�
 On
 オン
 
-On AirPlay
-AirPlayで
-
 On All Workspaces
 すべてのワークスペースに
 
@@ -13242,6 +13269,9 @@ On Battery
 
 On Custom {}
 カスタム{}を使用中
+
+On TV
+テレビで
 
 On This Computer
 このコンピューター
@@ -13783,9 +13813,6 @@ Pair
 Pair a Device
 デバイスをペアリング
 
-Pair a Receiver…
-受信機をペアリング…
-
 Paired
 ペアリング済み
 
@@ -14247,6 +14274,9 @@ Playback
 
 Playback Speed
 再生速度
+
+Playing
+再生中
 
 Playing the original at {} s.
 元の音を再生中：{}秒。
@@ -16951,9 +16981,6 @@ Show Stopped
 Show Toolbars
 ツールバーを表示
 
-Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on AirPlay. Play a film from Viewer or Tracker: Play On.
-ウィンドウのタイトルを右クリックするかDeskbarの項目から「AirPlayで表示」を選びます。動画はViewerまたはTrackerの「再生先」で再生できます。
-
 Show banners for:
 バナーの表示時間:
 
@@ -16993,14 +17020,14 @@ Show its name
 Show its value
 値を表示
 
-Show on AirPlay
-AirPlayで表示
-
 Show on All Workspaces
 すべてのワークスペースに表示
 
 Show on Status
 状態で表示
+
+Show on TV
+テレビで表示
 
 Show on all workspaces
 すべてのワークスペースに表示
@@ -17046,6 +17073,9 @@ Show what's used, not what's left
 
 Show:
 表示:
+
+Showing
+表示中
 
 Showing its code
 コードを表示中
@@ -19498,8 +19528,8 @@ This computer has no Bluetooth.
 This computer has no battery.
 このコンピューターにバッテリーはありません。
 
-This computer is “{}” to AirPlay receivers.
-AirPlay受信機にはこのコンピューターが「{}」と表示されます。
+This computer is “{}” to receivers.
+受信機にはこのコンピューターが「{}」と表示されます。
 
 This computer is “{}”.
 このコンピューターの名前は「{}」です。
@@ -24250,8 +24280,8 @@ other: {} のフォルダーから {n} 個のファイルを削除しました�
 {n} files to copy
 other: コピー対象 {n}ファイル
 
-{n} films playing on AirPlay receivers. Click to pause or stop them.
-other: AirPlayで{n}本の動画を再生中です。クリックで一時停止または停止。
+{n} films playing on TVs. Click to pause or stop them.
+other: テレビで{n}本の動画を再生中です。クリックで一時停止または停止。
 
 {n} folder programs
 other: フォルダーのプログラム{n}個
@@ -24400,9 +24430,6 @@ other: {n} 件のピンがあなたを待っています
 {n} pins wait for your answer
 other: {n} 件のピンが回答を待っています
 
-{n} playing and shown on AirPlay receivers. Click to pause or stop them.
-other: AirPlayで{n}件再生・表示中です。クリックで一時停止または停止。
-
 {n} ports forwarded here.
 other: {n}個のポートをここに転送中。
 
@@ -24454,8 +24481,8 @@ other: 別のプロジェクトの画面 {n} 個
 {n} screens reloaded.
 other: {n} 個の画面を再読み込みしました。
 
-{n} screens shown on AirPlay receivers. Click to pause or stop them.
-other: AirPlayに{n}画面を表示中です。クリックで一時停止または停止。
+{n} screens shown on TVs. Click to pause or stop them.
+other: テレビに{n}画面を表示中です。クリックで一時停止または停止。
 
 {n} seconds
 other: {n}秒
@@ -24730,6 +24757,9 @@ other: {n} 作業中
 {} answering now
 {}件応答中
 
+{} answers.
+{}が応答しました。
+
 {} applications are keeping the display awake.
 {}個のアプリがディスプレイのスリープを妨げています。
 
@@ -24843,6 +24873,9 @@ other: {n} 作業中
 
 {} copied: 1Password doesn’t let other apps read its archive.
 {}。1Passwordはほかのアプリがアーカイブ済みの項目を読むことを許可していません。
+
+{} couldn't be added: {}.
+{}を追加できませんでした: {}。
 
 {} couldn't be found: {}
 {}が見つかりません：{}
@@ -34276,6 +34309,9 @@ Settings matching “{}”
 Show a red dot for unread items
 未読項目に赤い点を表示
 
+Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on TV. Play a film from Viewer or Tracker: Play On.
+ウィンドウのタイトルを右クリックするかDeskbarの項目から「テレビで表示」を選びます。動画はViewerまたはTrackerの「再生先」で再生できます。
+
 System tools
 システムツール
 
@@ -35043,12 +35079,6 @@ Connected, no router
 
 sign-in needed
 サインインが必要です
-
-Looking for AirPlay receivers…
-AirPlayレシーバーを検索中…
-
-No AirPlay receivers answered on this network.
-このネットワークで応答したAirPlayレシーバーはありません。
 
 Above Normal
 通常より高い

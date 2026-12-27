@@ -966,6 +966,9 @@ Google-account toevoegen…
 Add a Kind
 Type toevoegen
 
+Add a Receiver…
+Ontvanger toevoegen…
+
 Add a Second Key
 Tweede toets toevoegen
 
@@ -1029,8 +1032,14 @@ Toegevoegd door
 Added by a busy line
 Extra vertraging bij een drukke verbinding
 
+Added to menus
+In de menu’s
+
 Added turned off.
 Toegevoegd en uitgeschakeld.
+
+Added {}.
+{} is toegevoegd.
 
 Added “{}” to the Vault.
 ‘{}’ aan de kluis toegevoegd.
@@ -1229,11 +1238,11 @@ Agenten kunnen het niet meer uit de kluis lezen, en een SSH-sleutel erin onderte
 Agree
 Akkoord
 
-AirPlay
-AirPlay
+AirPlay & Chromecast
+AirPlay en Chromecast
 
-AirPlay Preferences…
-AirPlay-voorkeuren…
+AirPlay & Chromecast Preferences…
+Voorkeuren voor AirPlay en Chromecast…
 
 AirPlay Settings…
 AirPlay-instellingen…
@@ -3574,6 +3583,9 @@ Chrome: tabbladen en vensters
 
 Chrome: View
 Chrome: weergave
+
+Chromecast
+Chromecast
 
 City or region
 Stad of regio
@@ -7040,8 +7052,14 @@ Model vergeten
 Forget Saved Group
 Bewaarde groep vergeten
 
+Forgetting…
+Vergeten…
+
 Forget…
 Vergeten…
+
+Forgot {}: add it again to use it.
+{} is vergeten. Voeg het apparaat opnieuw toe om het te gebruiken.
 
 Forgot {}: pair with it again to use it.
 {} is vergeten. Koppel het apparaat opnieuw om het te gebruiken.
@@ -9257,6 +9275,10 @@ other: {n} nieuwe reacties
 one: {n} pin gewijzigd sinds u voor het laatst keek
 other: {n} pins gewijzigd sinds u voor het laatst keek
 
+{n} playing and shown on TVs. Click to pause or stop them.
+one: {n} uitzending op tv. Klik om te pauzeren of te stoppen.
+other: {n} uitzendingen op tv. Klik om te pauzeren of te stoppen.
+
 {n} updating
 one: {n} wordt bijgewerkt
 other: {n} worden bijgewerkt
@@ -10564,6 +10586,9 @@ Netwerkapparaten zoeken…
 Looking for phones nearby…
 Zoeken naar telefoons in de buurt…
 
+Looking for receivers…
+Zoeken naar ontvangers…
+
 Looking for releases in {}…
 Zoeken naar versies in {}…
 
@@ -11794,6 +11819,9 @@ Geen agent geselecteerd
 No Agent of {} Has a Screen
 Geen agent van {} heeft een scherm
 
+No AirPlay receivers or Chromecasts answered on this network.
+Geen enkele AirPlay-ontvanger of Chromecast op dit netwerk heeft gereageerd.
+
 No Conversation Yet
 Nog geen gesprek
 
@@ -11896,8 +11924,8 @@ Nog geen projecten
 No Pull Request
 Geen pull request
 
-No Receivers Paired
-Geen gekoppelde ontvangers
+No Receivers Added
+Geen toegevoegde ontvangers
 
 No Reminders
 Geen herinneringen
@@ -12327,6 +12355,9 @@ Geen datum: laat de woorden in de titel staan
 
 Not a number
 Geen getal
+
+Not added
+Niet toegevoegd
 
 Not all of it applied: {}.
 Niet alles is toegepast: {}.
@@ -13300,9 +13331,6 @@ Olo-vensters veranderen meteen van taal. Andere programma’s gebruiken de taal 
 On
 Aan
 
-On AirPlay
-Op AirPlay
-
 On All Workspaces
 Op alle werkbladen
 
@@ -13311,6 +13339,9 @@ Op accuvoeding
 
 On Custom {}
 Aangepast {}
+
+On TV
+Op tv
 
 On This Computer
 Op deze computer
@@ -13852,9 +13883,6 @@ Koppelen
 Pair a Device
 Een apparaat koppelen
 
-Pair a Receiver…
-Ontvanger koppelen…
-
 Paired
 Gekoppeld
 
@@ -14318,6 +14346,9 @@ Afspelen
 
 Playback Speed
 Afspeelsnelheid
+
+Playing
+Speelt af
 
 Playing the original at {} s.
 Origineel afspelen op {} s.
@@ -17029,9 +17060,6 @@ Gestopte tonen
 Show Toolbars
 Werkbalken tonen
 
-Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on AirPlay. Play a film from Viewer or Tracker: Play On.
-Klik met rechts op de venstertitel of open de vermelding in de Deskbar en kies Tonen op AirPlay. Kies voor een film in Viewer of Tracker Afspelen op.
-
 Show banners for:
 Banners tonen gedurende:
 
@@ -17071,14 +17099,14 @@ Naam tonen
 Show its value
 Waarde tonen
 
-Show on AirPlay
-Tonen op AirPlay
-
 Show on All Workspaces
 Op alle werkbladen tonen
 
 Show on Status
 Tonen bij Status
+
+Show on TV
+Tonen op tv
 
 Show on all workspaces
 Op alle werkbladen tonen
@@ -17124,6 +17152,9 @@ Verbruik tonen in plaats van de resterende hoeveelheid
 
 Show:
 Tonen:
+
+Showing
+Wordt getoond
 
 Showing its code
 Code zichtbaar
@@ -19585,8 +19616,8 @@ Deze computer heeft geen Bluetooth.
 This computer has no battery.
 Deze computer heeft geen accu.
 
-This computer is “{}” to AirPlay receivers.
-AirPlay-ontvangers zien deze computer als ‘{}’.
+This computer is “{}” to receivers.
+Ontvangers zien deze computer als ‘{}’.
 
 This computer is “{}”.
 Deze computer heet ‘{}’.
@@ -24420,9 +24451,9 @@ other: {n} bestanden uit de map van {} verwijderd.
 one: {n} bestand te kopiëren
 other: {n} bestanden te kopiëren
 
-{n} films playing on AirPlay receivers. Click to pause or stop them.
-one: {n} film op AirPlay. Klik om te pauzeren of te stoppen.
-other: {n} films op AirPlay. Klik om te pauzeren of te stoppen.
+{n} films playing on TVs. Click to pause or stop them.
+one: {n} film op tv. Klik om te pauzeren of te stoppen.
+other: {n} films op tv. Klik om te pauzeren of te stoppen.
 
 {n} folder programs
 one: {n} mapprogramma
@@ -24619,10 +24650,6 @@ other: {n} pins wachten op u
 one: {n} pin wacht op uw antwoord
 other: {n} pins wachten op uw antwoord
 
-{n} playing and shown on AirPlay receivers. Click to pause or stop them.
-one: {n} uitzending via AirPlay. Klik om te pauzeren of te stoppen.
-other: {n} uitzendingen via AirPlay. Klik om te pauzeren of te stoppen.
-
 {n} ports forwarded here.
 one: {n} poort hierheen doorgestuurd.
 other: {n} poorten hierheen doorgestuurd.
@@ -24691,9 +24718,9 @@ other: {n} schermen in andere projecten
 one: {n} scherm opnieuw geladen.
 other: {n} schermen opnieuw geladen.
 
-{n} screens shown on AirPlay receivers. Click to pause or stop them.
-one: {n} scherm op AirPlay. Klik om te pauzeren of te stoppen.
-other: {n} schermen op AirPlay. Klik om te pauzeren of te stoppen.
+{n} screens shown on TVs. Click to pause or stop them.
+one: {n} scherm op tv. Klik om te pauzeren of te stoppen.
+other: {n} schermen op tv. Klik om te pauzeren of te stoppen.
 
 {n} seconds
 one: {n} seconde
@@ -24992,6 +25019,9 @@ In de prullenbak gebleven: {} en {} meer.
 {} answering now
 {} antwoordt nu
 
+{} answers.
+{} reageert.
+
 {} applications are keeping the display awake.
 {} apps houden het scherm wakker.
 
@@ -25105,6 +25135,9 @@ maximaal {} cd/m², {} over het hele scherm
 
 {} copied: 1Password doesn’t let other apps read its archive.
 {}. 1Password laat andere apps geen gearchiveerde onderdelen lezen.
+
+{} couldn't be added: {}.
+{} kan niet worden toegevoegd: {}.
 
 {} couldn't be found: {}
 {} niet gevonden: {}
@@ -34594,6 +34627,9 @@ Instellingen voor ‘{}’
 Show a red dot for unread items
 Een rode stip tonen bij ongelezen items
 
+Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on TV. Play a film from Viewer or Tracker: Play On.
+Klik met rechts op de venstertitel of open de vermelding in de Deskbar en kies Tonen op tv. Kies voor een film in Viewer of Tracker Afspelen op.
+
 System tools
 Systeemhulpmiddelen
 
@@ -35362,12 +35398,6 @@ Verbonden, geen router
 
 sign-in needed
 aanmelden vereist
-
-Looking for AirPlay receivers…
-Zoeken naar AirPlay-ontvangers…
-
-No AirPlay receivers answered on this network.
-Geen enkele AirPlay-ontvanger op dit netwerk heeft gereageerd.
 
 Above Normal
 Hoger dan normaal

@@ -318,6 +318,7 @@ Add a Fastmail Account…
 Add a Folder…
 Add a Google Account…
 Add a Kind
+Add a Receiver…
 Add a Second Key
 Add a Section…
 Add a place
@@ -339,7 +340,9 @@ Add “{}” to Favorites
 Added
 Added By
 Added by a busy line
+Added to menus
 Added turned off.
+Added {}.
 Added “{}” to the Vault.
 Added “{}” to the Vault: every agent of this project can use it.
 Added “{}” to the Vault: only this project’s lead can use it until this host is set up again.
@@ -405,8 +408,8 @@ Agents run as you on this host: anything that runs as you there, an agent includ
 Agents stop being able to read it from the Vault, and an SSH key in it stops signing. An agent that has already read a password may still have it: change it where it is used.
 Agents stop being able to read it from the Vault, and an SSH key in it stops signing. An agent that has already read a password may still have it: change it where it is used. It stays in the password store it was imported from.
 Agree
-AirPlay
-AirPlay Preferences…
+AirPlay & Chromecast
+AirPlay & Chromecast Preferences…
 AirPlay Settings…
 AirPods
 AirPods (Call Quality)
@@ -1183,6 +1186,7 @@ Chrome: Developer
 Chrome: Going Places
 Chrome: Tabs and Windows
 Chrome: View
+Chromecast
 City or region
 Classic
 Claude
@@ -2329,7 +2333,9 @@ Forever
 Forget
 Forget My Model
 Forget Saved Group
+Forgetting…
 Forget…
+Forgot {}: add it again to use it.
 Forgot {}: pair with it again to use it.
 Fork created in new read-only pane.
 Fork into New Pane
@@ -3062,6 +3068,7 @@ Update the Service
 {n} new
 {n} new comments
 {n} pins changed since you last looked
+{n} playing and shown on TVs. Click to pause or stop them.
 {n} updating
 {} are in the middle of a step. Each reads this when its step ends.
 {} deleted a comment · {}
@@ -3496,6 +3503,7 @@ Looking for apps…
 Looking for its calendars…
 Looking for network devices…
 Looking for phones nearby…
+Looking for receivers…
 Looking for releases in {}…
 Looking for security keys…
 Looking for sound devices…
@@ -3906,6 +3914,7 @@ No Agent Matches
 No Agent Screens
 No Agent Selected
 No Agent of {} Has a Screen
+No AirPlay receivers or Chromecasts answered on this network.
 No Conversation Yet
 No Due Date
 No Group
@@ -3940,7 +3949,7 @@ No Project
 No Project Yet
 No Projects Yet
 No Pull Request
-No Receivers Paired
+No Receivers Added
 No Reminders
 No Rex sessions.
 No SSH hosts yet
@@ -4084,6 +4093,7 @@ Not Started Yet
 Not a compile
 Not a due: keep the words in its title
 Not a number
+Not added
 Not all of it applied: {}.
 Not answered
 Not applied yet.
@@ -4408,10 +4418,10 @@ Olo’s typing helper was added to your account on “{}”.
 Olo’s typing helper was added to “{}”. It will be used the next time you connect.
 Olo’s windows change at once. Other programs take it as they next start, in the languages they have.
 On
-On AirPlay
 On All Workspaces
 On Battery
 On Custom {}
+On TV
 On This Computer
 On a PC keyboard, Alt is where a Mac's ⌘ is: swapped, the key beside the space bar is ⌘ (with the Mac profile) and the Windows key is Option. Each keyboard keeps its own setting, so an Apple keyboard plugged in stays as it is.
 On a call
@@ -4592,7 +4602,6 @@ Page faults
 Page {} of {}
 Pair
 Pair a Device
-Pair a Receiver…
 Paired
 Paired with this computer; not yet sharing its messages
 Paired with {}.
@@ -4747,6 +4756,7 @@ Play or pause the phone's music
 Play sound through:
 Playback
 Playback Speed
+Playing
 Playing the original at {} s.
 Playing the processed sound at {} s.
 Please continue
@@ -5648,7 +5658,6 @@ Show Sidebar
 Show Source
 Show Stopped
 Show Toolbars
-Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on AirPlay. Play a film from Viewer or Tracker: Play On.
 Show banners for:
 Show hidden folders
 Show icons in the Deskbar menu
@@ -5662,9 +5671,9 @@ Show in Olo Rex Client
 Show in Tracker
 Show its name
 Show its value
-Show on AirPlay
 Show on All Workspaces
 Show on Status
+Show on TV
 Show on all workspaces
 Show or Hide All Windows
 Show or hide the assistant
@@ -5680,6 +5689,7 @@ Show typing immediately
 Show what a message says
 Show what's used, not what's left
 Show:
+Showing
 Showing its code
 Showing the first {} of {}. Save the file to read the rest.
 Showing the forecast from {}.
@@ -6497,7 +6507,7 @@ This computer
 This computer didn’t answer
 This computer has no Bluetooth.
 This computer has no battery.
-This computer is “{}” to AirPlay receivers.
+This computer is “{}” to receivers.
 This computer is “{}”.
 This computer runs Fedora {}.
 This computer's sensor sees when someone is in front of it.
@@ -8081,7 +8091,7 @@ your own picture
 {n} files removed from the host.
 {n} files removed from {}’s folder.
 {n} files to copy
-{n} films playing on AirPlay receivers. Click to pause or stop them.
+{n} films playing on TVs. Click to pause or stop them.
 {n} folder programs
 {n} folders
 {n} folders couldn’t be read
@@ -8132,7 +8142,6 @@ your own picture
 {n} pins ask you to look at them
 {n} pins wait for you
 {n} pins wait for your answer
-{n} playing and shown on AirPlay receivers. Click to pause or stop them.
 {n} ports forwarded here.
 {n} private keys in ~/.ssh
 {n} problems
@@ -8150,7 +8159,7 @@ your own picture
 {n} screens are in other projects.
 {n} screens in other projects
 {n} screens reloaded.
-{n} screens shown on AirPlay receivers. Click to pause or stop them.
+{n} screens shown on TVs. Click to pause or stop them.
 {n} seconds
 {n} secrets
 {n} selected
@@ -8242,6 +8251,7 @@ your own picture
 {} answered with a key that is revoked on this computer ({}; revoked on line {} of {}). Nothing was sent to it. The key is refused while that line is there.
 {} answered {} (not a speed test server?)
 {} answering now
+{} answers.
 {} applications are keeping the display awake.
 {} are typing…
 {} asked for, none waited for
@@ -8280,6 +8290,7 @@ your own picture
 {} cleared · kept for {} days, the last {}
 {} continued there
 {} copied: 1Password doesn’t let other apps read its archive.
+{} couldn't be added: {}.
 {} couldn't be found: {}
 {} couldn’t all be put back: {}
 {} couldn’t all be started again: {}
@@ -11424,6 +11435,7 @@ Remove all widgets from Deskbar?
 Reset Widgets…
 Settings matching “{}”
 Show a red dot for unread items
+Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on TV. Play a film from Viewer or Tracker: Play On.
 System tools
 Find an account…
 Used by
@@ -11680,8 +11692,6 @@ No address was given out.
 No adapter
 Connected, no router
 sign-in needed
-Looking for AirPlay receivers…
-No AirPlay receivers answered on this network.
 Above Normal
 Address space
 All I/O

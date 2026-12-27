@@ -125,7 +125,7 @@ pub struct Facts {
     /// program can move (`WindowInfo::kept`) and this is the person's
     /// display; None, no Move to Agent Screen.
     pub screens: Option<Vec<olo_kit::moving::RunningScreen>>,
-    /// The AirPlay receivers paired with, to show it on (Show on AirPlay).
+    /// The receivers paired with or added, to show it on (Show ▸ On TV).
     pub airplay: Vec<olo_protocol::airplay::Paired>,
     /// Whether its program may capture the keyboard, if it has asked to
     /// since it started (Keyboard Capture).
@@ -546,7 +546,7 @@ pub fn build(f: &Facts) -> Menu {
     show = show.item("Always on Top", "on-top").checked(f.on_top);
     show = keyed(show.item("On All Workspaces", "shortcut:all-workspaces").checked(f.all_workspaces), "all-workspaces", false);
     show = keyed(show.item("In the Scratchpad", "shortcut:to-scratchpad").checked(f.scratch), "to-scratchpad", false);
-    show = show.submenu(Menu::airplay("On AirPlay", &f.airplay, ""));
+    show = show.submenu(Menu::airplay("On TV", &f.airplay, ""));
     m = m.submenu(show);
     if let Some(allowed) = f.capture {
         m = m.item("Keyboard Capture", CAPTURE).checked(allowed);
@@ -906,7 +906,7 @@ impl View for Layer {
                         }
                         (_, Some(Some(receiver))) => {
                             if let Err(e) = olo_protocol::airplay::show_on(receiver, &olo_protocol::airplay::Shown::Window { id: target, title: title.clone() }) {
-                                tracing::warn!("couldn't show the window on AirPlay: {e}");
+                                tracing::warn!("couldn't show the window on the receiver: {e}");
                             }
                         }
                         (_, Some(None)) => {
@@ -1026,7 +1026,7 @@ mod tests {
                 a11y: None,
                 size: (1440, 900),
             }]),
-            airplay: vec![olo_protocol::airplay::Paired { device_id: "AA:BB:CC:DD:EE:FF".into(), name: "Front Room".into() }],
+            airplay: vec![olo_protocol::airplay::Paired { device_id: "AA:BB:CC:DD:EE:FF".into(), name: "Front Room".into(), ..Default::default() }],
             capture: Some(true),
         };
         fn commands(m: &Menu, out: &mut Vec<String>) {
@@ -1085,7 +1085,7 @@ mod tests {
                 !never.contains(&CAPTURE.to_owned())
             }
         );
-        // Each receiver paired with, and the way to pair another.
+        // Each receiver paired with, and the way to add another.
         assert!(all.contains(&"airplay-on:AA:BB:CC:DD:EE:FF".to_owned()) && all.contains(&"airplay-settings".to_owned()));
         // Remove from Group only for a window in one.
         assert!(all.windows(2).any(|items| items == ["ungroup", "bundle"]));
