@@ -299,6 +299,9 @@ struct App {
 /// Each window's size, in points.
 const SIZE: (i32, i32) = (320, 240);
 
+/// A red (blue, green, red) for the tests of colours.
+const RED: [u8; 3] = [60, 60, 200];
+
 fn centre(file: &File, (w, h): (i32, i32)) -> [u8; 3] {
     let mut bgr = [0; 3];
     file.read_exact_at(&mut bgr, ((h / 2 * w + w / 2) * 4) as u64).unwrap();
@@ -377,6 +380,29 @@ impl App {
         source.destroy();
         self.pump_until("the share's buffer size", |c| c.size.is_some());
         session
+    }
+
+    /// A window's worth of `RED`.
+    fn red(&self, server: &Server) -> wl_buffer::WlBuffer {
+        let (w, h) = (SIZE.0 * self.scale, SIZE.1 * self.scale);
+        let (buffer, file) = self.buffer(server, w, h);
+        file.write_all_at(&[RED[0], RED[1], RED[2], 255].repeat((w * h) as usize), 0).unwrap();
+        buffer
+    }
+
+    /// Draw a whole window from `buffer`.
+    fn show(&self, surface: &wl_surface::WlSurface, buffer: &wl_buffer::WlBuffer) {
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage_buffer(0, 0, SIZE.0 * self.scale, SIZE.1 * self.scale);
+        surface.commit();
+    }
+
+    fn describe(&self, transfer: TransferFunction, primaries: Primaries) -> WpImageDescriptionV1 {
+        let qh = self.queue.handle();
+        let creator = self.client.colors.as_ref().unwrap().create_parametric_creator(&qh, ());
+        creator.set_tf_named(transfer);
+        creator.set_primaries_named(primaries);
+        creator.create(&qh, ())
     }
 
     fn share_display(&mut self) -> session::ExtImageCopyCaptureSessionV1 {
@@ -721,22 +747,10 @@ fn new_colours_for_the_same_buffer_reach_the_display_and_its_shares() {
     let toplevel = app.windows[window].surface.clone();
     let child = app.client.compositor.as_ref().unwrap().create_surface(&qh, ());
     child.set_buffer_scale(app.scale);
-    let (w, h) = (SIZE.0 * app.scale, SIZE.1 * app.scale);
-    let (red, file) = app.buffer(&server, w, h);
-    file.write_all_at(&[60, 60, 200, 255].repeat((w * h) as usize), 0).unwrap();
-    let show = |surface: &wl_surface::WlSurface| {
-        surface.attach(Some(&red), 0, 0);
-        surface.damage_buffer(0, 0, w, h);
-        surface.commit();
-    };
-    show(&toplevel);
+    let red = app.red(&server);
+    app.show(&toplevel, &red);
     let colors = app.client.colors.clone().unwrap();
-    let [hdr, wide] = [(TransferFunction::St2084Pq, Primaries::Bt2020), (TransferFunction::Gamma22, Primaries::Bt2020)].map(|(transfer, primaries)| {
-        let creator = colors.create_parametric_creator(&qh, ());
-        creator.set_tf_named(transfer);
-        creator.set_primaries_named(primaries);
-        creator.create(&qh, ())
-    });
+    let [hdr, wide] = [TransferFunction::St2084Pq, TransferFunction::Gamma22].map(|transfer| app.describe(transfer, Primaries::Bt2020));
 
     let share = app.share_display();
     let (sw, sh) = app.client.size.unwrap();
@@ -745,7 +759,7 @@ fn new_colours_for_the_same_buffer_reach_the_display_and_its_shares() {
     for surface in [&toplevel, &child] {
         let _subsurface = (surface == &child).then(|| {
             let sub = app.client.subsurfaces.as_ref().unwrap().get_subsurface(&child, &toplevel, &qh, ());
-            show(&child);
+            app.show(&child, &red);
             toplevel.commit();
             sub
         });
@@ -753,7 +767,7 @@ fn new_colours_for_the_same_buffer_reach_the_display_and_its_shares() {
         server.display_picture("HEADLESS-1");
         app.capture_into(&share, &buffer, None);
         let mut before = centre(&pixels, (sw, sh));
-        assert_eq!(before, [60, 60, 200]);
+        assert_eq!(before, RED);
         let color = colors.get_surface(surface, &qh, ());
         for (says, description) in [("HDR", Some(&hdr)), ("a wide gamut", Some(&wide)), ("nothing", None)] {
             let what = format!("the {} says {says}", if surface == &child { "subsurface" } else { "window" });
@@ -794,6 +808,105 @@ fn new_colours_for_the_same_buffer_reach_the_display_and_its_shares() {
         }
         color.destroy();
     }
+}
+
+/// What a program does with a synchronized subsurface's colours.
+#[derive(Clone, Copy)]
+enum Does {
+    SaysHdr,
+    Unsets,
+    Destroys,
+    CommitsChild,
+    CommitsParent,
+}
+use Does::*;
+
+/// `RED`'s numbers taken as HDR (PQ in BT.2020), on an sRGB display: more
+/// red than it has, and less than none of the others.
+const HDR_RED: [u8; 3] = [0, 0, 255];
+
+/// After each step the display, a fresh drawing of the window and a share
+/// that waits for a change must show its colour. If that is the colour
+/// from before, the share must still wait.
+fn check_subsurface_colours(steps: &[(&[Does], [u8; 3])]) {
+    let server = Server::start_with(&[("OLO_SCREEN", "test")]);
+    let mut app = App::connect(&server, 6);
+    let window = app.open("olo.test.output");
+    server.centre_window(server.id("olo.test.output"));
+    let qh = app.queue.handle();
+    let parent = app.windows[window].surface.clone();
+    let child = app.client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    child.set_buffer_scale(app.scale);
+    let _subsurface = app.client.subsurfaces.as_ref().unwrap().get_subsurface(&child, &parent, &qh, ());
+    app.show(&child, &app.red(&server));
+    parent.commit();
+    app.sync();
+    server.display_picture("HEADLESS-1");
+    let hdr = app.describe(TransferFunction::St2084Pq, Primaries::Bt2020);
+    let color = app.client.colors.as_ref().unwrap().get_surface(&child, &qh, ());
+
+    let share = app.share_display();
+    let (w, h) = app.client.size.unwrap();
+    let (buffer, pixels) = app.buffer(&server, w, h);
+    app.capture_into(&share, &buffer, None);
+    let mut before = centre(&pixels, (w, h));
+    assert_eq!(before, RED);
+    let mut viewer = App::connect(&server, 6);
+    let mut waiting = None;
+    for (n, &(does, wanted)) in steps.iter().enumerate() {
+        let frame = waiting.take().unwrap_or_else(|| {
+            let frame = share.create_frame(&qh, ());
+            app.capture(&frame, &buffer);
+            frame
+        });
+        app.sync();
+        assert!(!app.client.ready, "step {n}: nothing has changed yet");
+        for step in does {
+            match step {
+                SaysHdr => color.set_image_description(&hdr, RenderIntent::Perceptual),
+                Unsets => color.unset_image_description(),
+                Destroys => color.destroy(),
+                CommitsChild => child.commit(),
+                CommitsParent => parent.commit(),
+            }
+        }
+        app.sync();
+        let picture = server.display_picture("HEADLESS-1");
+        let at = 8 + ((h / 2 * w + w / 2) * 4) as usize;
+        let display = [picture[at + 2], picture[at + 1], picture[at]];
+        let alone = viewer.share_window(&server, "olo.test.output");
+        let drawn = viewer.centre_pixel(&server, &alone);
+        alone.destroy();
+        assert_eq!([display, drawn], [wanted; 2], "step {n}: the display and a fresh drawing");
+        if wanted == before {
+            app.sync();
+            assert!(!app.client.ready, "step {n}: the share heard of a change");
+            waiting = Some(frame);
+        } else {
+            app.captured().unwrap();
+            frame.destroy();
+            assert_eq!(centre(&pixels, (w, h)), wanted, "step {n}: the share that waited");
+            before = wanted;
+        }
+    }
+}
+
+/// A subsurface's program is still changing it when its parent commits.
+#[test]
+fn a_subsurfaces_new_colours_wait_for_its_own_commit() {
+    check_subsurface_colours(&[(&[SaysHdr, CommitsParent], RED), (&[CommitsChild, CommitsParent], HDR_RED)]);
+}
+
+/// What a subsurface has committed shows with its parent's commit, also
+/// if its program has asked for something else since.
+#[test]
+fn a_subsurfaces_committed_colours_outlast_a_later_change_of_mind() {
+    check_subsurface_colours(&[
+        (&[SaysHdr, CommitsChild, Unsets, CommitsParent], HDR_RED),
+        (&[CommitsChild, CommitsParent], RED),
+        (&[SaysHdr, CommitsChild, Destroys, CommitsParent], HDR_RED),
+        (&[CommitsChild, CommitsParent], RED),
+    ]);
 }
 
 /// The viewer keeps a padded buffer. A small update near the top
