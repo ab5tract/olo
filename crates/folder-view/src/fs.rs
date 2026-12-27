@@ -39,8 +39,8 @@ pub struct Entry {
     /// broken link is ([`Entry::broken`] is set: nothing here to measure,
     /// follow or open), its Kind "Link to /etc".
     pub leads_out: Option<String>,
-    /// Which item of its host's it is, its disk's number and its own, where the host says
-    /// (`armada://`): what tells it from another that has its name later.
+    /// Device and file numbers from the listing, when available. A link
+    /// has its own identity even when it still points at the same file.
     pub ident: Option<(u64, u64)>,
     /// The application it starts, when it is a launcher (a `.desktop`
     /// file on this computer). Views show that application's name and
@@ -536,6 +536,7 @@ fn entry_checked(path: &Path, launchers: Option<&std::sync::OnceLock<olo_xdg::la
         Err(e) => return Err(e),
     };
     let is_link = lmeta.file_type().is_symlink();
+    let ident = Some((lmeta.dev(), lmeta.ino()));
     // A link is what it points to; one pointing to nothing is broken,
     // and has only its own (its size the length of the target's name).
     let (meta, broken) = match is_link.then(|| fs::metadata(path)) {
@@ -565,7 +566,7 @@ fn entry_checked(path: &Path, launchers: Option<&std::sync::OnceLock<olo_xdg::la
         launcher,
         downloading: downloading.map(|(_, total)| total),
         leads_out: None,
-        ident: None,
+        ident,
         shown: Shown::default(),
     }))
 }
@@ -1360,6 +1361,9 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(dir.join("does_not_exist_target.txt"), &bad).unwrap();
         let e = entry(&good).unwrap();
         assert!(e.is_link && !e.broken);
+        assert!(e.ident.is_some());
+        assert_ne!(e.ident, entry(&target).unwrap().ident);
+        assert_eq!(e.ident, entry_on_worker(&good).unwrap().ident);
         assert_eq!((e.size, e.kind, e.size_text().as_str(), e.kind_text().as_str()), (5, Kind::Text, "5 bytes", "Text"));
         assert_eq!(link_problem(&good), None);
         assert_eq!(link_problem(&target), None, "not a link");

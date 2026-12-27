@@ -38,7 +38,7 @@ use crate::{
     FolderAsk, JobKind, SavedFolder, ViewMode, WinInfo, ask, columns,
     fs::{self, Entry},
     items::{self, DropTarget, Look, Rename, Spring},
-    model::{Loader, Order, Pane, SortKey},
+    model::{Loader, Order, Pane, PendingSelection, SortKey},
     watch,
 };
 
@@ -422,6 +422,24 @@ const PANE_NEVER: &[&str] = &[
     "remote-delete",
 ];
 
+type ContextCommand = Rc<dyn Fn(&mut FolderWin, &str, &mut Cx<FolderWin>)>;
+
+/// A file and a folder can have the same path in successive listings.
+/// Some hosts also supply a device and file number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct EntryIdentity {
+    directory: bool,
+    link: bool,
+    kind: fs::Kind,
+    ident: Option<(u64, u64)>,
+}
+
+impl From<&Entry> for EntryIdentity {
+    fn from(e: &Entry) -> Self {
+        Self { directory: e.is_dir, link: e.is_link, kind: e.kind, ident: e.ident }
+    }
+}
+
 pub struct FolderWin {
     pub path: PathBuf,
     hosted: Option<Hosted>,
@@ -465,7 +483,7 @@ pub struct FolderWin {
     pub listed: Arc<AtomicU64>,
     /// Items to select once their folder's listing brings them in, by
     /// folder.
-    pub pending_select: Vec<(PathBuf, Vec<PathBuf>)>,
+    pub pending_select: Vec<(PathBuf, PendingSelection)>,
     /// Selections made in code, to scroll into view: (column, row).
     pub show: Vec<(usize, usize)>,
 
@@ -919,14 +937,18 @@ impl FolderWin {
             return;
         }
         self.show_folder(path.clone(), cx);
+        self.select_departed_folder(&from, &path);
+    }
+
+    fn select_departed_folder(&mut self, from: &Path, path: &Path) {
         // Back out of a folder inside it: that folder selected (except in
         // column view, where selecting a folder immediately opens its column
         // again and traps navigation).
         if self.view != ViewMode::Columns
-            && let Some(segs) = fs::relative_components(&from, &path)
+            && let Some(segs) = fs::relative_components(from, path)
             && let Some(first) = segs.first()
         {
-            self.pending_select.push((path.clone(), vec![fs::join_os(&path, first)]));
+            self.pending_select.push((path.to_owned(), PendingSelection::Folder(fs::join_os(path, first))));
         }
     }
 
@@ -944,9 +966,6 @@ impl FolderWin {
         let kept = self.panes.iter().zip(way.iter().skip(1)).take_while(|(p, d)| p.path == **d).count();
         self.panes.truncate(kept.min(way.len() - 1));
         self.pending_select.clear();
-        for w in way.windows(2) {
-            self.pending_select.push((w[0].clone(), vec![w[1].clone()]));
-        }
         // Nothing selected in `dir`'s own column, so no column after it:
         // the folder come back out of, selected, would open again (a
         // folder chosen in a column opens the next), as Finder's columns
@@ -961,12 +980,18 @@ impl FolderWin {
             }
         }
         self.active = way.len() - 1;
-        // Columns listed already take their selection now (and open the
-        // next); the rest as their listings land.
-        let mut k = 0;
-        while k <= self.panes.len() {
-            self.select_pending(k, false);
-            k += 1;
+        // If the parent has finished listing and no longer contains the
+        // next folder, forget the rest of this path. A new folder with
+        // the old name must not change the selection.
+        for (k, step) in way.windows(2).enumerate() {
+            self.pending_select.push((step[0].clone(), PendingSelection::History(step[1].clone())));
+            if k <= self.panes.len() {
+                self.select_pending(k, true);
+                if k == self.panes.len() && !self.pending_select.iter().any(|(dir, _)| *dir == step[0]) {
+                    self.active = k;
+                    break;
+                }
+            }
         }
     }
 
@@ -1037,7 +1062,7 @@ impl FolderWin {
         self.at = self.history.len() - 1;
         self.show_folder(path.clone(), cx);
         if let Some(select) = select {
-            self.pending_select.push((path, vec![select]));
+            self.pending_select.push((path, PendingSelection::Items(vec![select])));
         }
     }
 
@@ -1306,6 +1331,22 @@ impl FolderWin {
         // The keyboard back to the view.
         self.focus_after_edit = true;
         cx.invalidate();
+    }
+
+    // A delayed click and an open name field belong to the item in the
+    // active folder. A refresh can replace it or close its whole column.
+    pub(super) fn rename_target(&self) -> Option<EntryIdentity> {
+        let path = self.editing.as_ref().map(|r| &r.path).or_else(|| self.pending_edit.as_ref().map(|(path, _)| path))?;
+        self.current().0.iter().find(|e| &e.path == path).map(EntryIdentity::from)
+    }
+
+    pub(super) fn check_rename(&mut self, previous: Option<EntryIdentity>) {
+        if (self.editing.is_some() || self.pending_edit.is_some()) && (previous.is_none() || previous != self.rename_target()) {
+            self.pending_edit = None;
+            if self.editing.take().is_some() {
+                self.focus_after_edit = true;
+            }
+        }
     }
 
     /// The menus' and the views' items as the window shows them now.
@@ -1710,10 +1751,29 @@ impl FolderWin {
             menu::resolve(std::slice::from_mut(&mut menu), olo_kit_base::keys::terminal_app());
         }
         let me = cx.view_ref();
+        let command = self.context_command();
         menu::context_menu(cx, menu, at, move |cmd, cx| {
             let cmd = cmd.to_owned();
-            me.update(cx, move |f, cx| f.run(&cmd, cx));
+            let command = command.clone();
+            me.update(cx, move |f, cx| command(f, &cmd, cx));
         });
+    }
+
+    fn context_command(&self) -> ContextCommand {
+        let dir = self.current_dir();
+        let (entries, list) = self.current();
+        let selected: std::collections::HashMap<_, _> = list.selected.iter().filter_map(|&i| entries.get(i)).map(|e| (e.path.clone(), EntryIdentity::from(e))).collect();
+        Rc::new(move |view, cmd, cx| {
+            // A listing can change the selection or close this column
+            // while its menu is open.
+            let (entries, list) = view.current();
+            if view.current_dir() == dir
+                && list.selected.len() == selected.len()
+                && list.selected.iter().all(|&i| entries.get(i).is_some_and(|e| selected.get(&e.path) == Some(&EntryIdentity::from(e))))
+            {
+                view.run(cmd, cx);
+            }
+        })
     }
 
     // ---- keyboard --------------------------------------------------------
@@ -3415,11 +3475,11 @@ impl FolderWin {
                 return;
             }
             "select-all" => {
-                let (entries, list) = self.current_mut();
+                let (entries, list) = self.begin_active_selection();
                 list.select_all(entries.len());
             }
             "invert" => {
-                let (entries, list) = self.current_mut();
+                let (entries, list) = self.begin_active_selection();
                 list.invert(entries.len());
             }
             "view-icons" => self.set_view(ViewMode::Icons),
@@ -3560,7 +3620,7 @@ impl FolderWin {
         let mut selected = self.selected_paths();
         if selected.is_empty() {
             let dir = self.current_dir();
-            if let Some((_, paths)) = self.pending_select.iter().rev().find(|(d, _)| *d == dir) {
+            if let Some((_, PendingSelection::Items(paths))) = self.pending_select.iter().rev().find(|(d, _)| *d == dir) {
                 selected.clone_from(paths);
             }
         }
@@ -4015,7 +4075,7 @@ fn paint_remote_host_chip(g: &mut Painter, badge_rect: Bounds<Pixels>, div_x: Pi
     style::label_on_baseline(g, host_x, baseline, Align::Left, host_fit.clone(), style::SMALL_SIZE, regular, host_ink);
 }
 
-fn retain_pending_after_pop(pending_select: &mut Vec<(PathBuf, Vec<PathBuf>)>, kept: &[PathBuf], popped_parent: &Path) {
+fn retain_pending_after_pop<T>(pending_select: &mut Vec<(PathBuf, T)>, kept: &[PathBuf], popped_parent: &Path) {
     pending_select.retain(|(d, _)| d != popped_parent && kept.iter().any(|k| k == d));
 }
 
@@ -4655,6 +4715,237 @@ mod tests {
             plan_parent(ViewMode::Icons, Path::new("rex://dev-box/home/dev/src"), None),
             ParentAction::GoTo { dir: PathBuf::from("rex://dev-box/home/dev"), select: Some(PathBuf::from("rex://dev-box/home/dev/src")) }
         );
+    }
+
+    #[test]
+    fn forward_reaches_a_grandchild_after_its_root_finishes_loading() {
+        check_forward_destination(true);
+    }
+
+    #[test]
+    fn back_only_highlights_the_folder_just_left() {
+        use super::{FolderWin, fs};
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("tracker-back-");
+            let root = scratch.path().to_owned();
+            let old = root.join("Reports");
+            std::fs::write(&old, "Summary").unwrap();
+            let built = root.clone();
+            let (send, receive) = std::sync::mpsc::channel();
+            let mut lint = olo_kit::lint::Lint::new();
+            lint.tree_after(
+                &olo_kit::WindowOptions::new("Files", 820.0, 380.0),
+                move |cx| FolderWin::new(1, built.clone(), crate::ViewMode::List, false, cx),
+                move |view, _| {
+                    view.select_departed_folder(&old, &root);
+                    view.listed(&root, view.root_generation, Ok(vec![fs::entry(&old).unwrap()]), None, None, None);
+                    send.send(view.selected_paths()).unwrap();
+                },
+            );
+            assert!(receive.try_recv().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn forward_from_a_listed_root_reaches_the_third_folder() {
+        check_forward_destination(false);
+    }
+
+    fn check_forward_destination(delay_root: bool) {
+        use super::{FolderWin, fs};
+
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("tracker-route-");
+            let root = scratch.path().to_owned();
+            let reports = root.join("Reports");
+            let january = reports.join("January");
+            let invoices = january.join("Invoices");
+            std::fs::create_dir_all(&invoices).unwrap();
+            let destination = if delay_root { january.clone() } else { invoices.clone() };
+            let path = destination.clone();
+            let first = fs::entry(&reports).unwrap();
+            let rest = [fs::entry(&january).unwrap(), fs::entry(&invoices).unwrap()];
+            let built = root.clone();
+            let (saved, result) = std::sync::mpsc::channel();
+            let mut lint = olo_kit::lint::Lint::new();
+            lint.tree_after(
+                &olo_kit::WindowOptions::new("Files", 820.0, 380.0),
+                move |cx| FolderWin::new(1, built.clone(), crate::ViewMode::Columns, false, cx),
+                move |view, cx| {
+                    view.history.push(path);
+                    if delay_root {
+                        view.listed(&root, view.root_generation, Ok(vec![]), None, None, None);
+                        view.request(None);
+                        view.go(1, cx);
+                        view.listed(&root, view.root_generation, Ok(vec![first]), None, None, None);
+                    } else {
+                        view.listed(&root, view.root_generation, Ok(vec![first]), None, None, None);
+                        view.go(1, cx);
+                    }
+                    for (k, entry) in rest.into_iter().enumerate() {
+                        let Some(pane) = view.panes.get(k) else { break };
+                        let (dir, generation) = (pane.path.clone(), pane.generation);
+                        view.listed(&dir, generation, Ok(vec![entry]), None, None, None);
+                    }
+                    saved.send((view.location(), view.current_dir(), view.pending_select.is_empty())).unwrap();
+                },
+            );
+            assert_eq!(result.try_recv().unwrap(), (destination.clone(), destination, true));
+        });
+    }
+
+    #[test]
+    fn a_recreated_folder_does_not_take_over_the_selection_after_forward() {
+        check_forward_selection(false, "choose");
+    }
+
+    #[test]
+    fn a_choice_made_during_refresh_supersedes_forward() {
+        check_forward_selection(true, "choose");
+    }
+
+    #[test]
+    fn select_all_during_refresh_supersedes_forward() {
+        check_forward_selection(true, "select-all");
+    }
+
+    #[test]
+    fn invert_during_refresh_supersedes_forward() {
+        check_forward_selection(true, "invert");
+    }
+
+    #[test]
+    fn a_quick_look_arrow_during_refresh_supersedes_forward() {
+        check_forward_selection(true, "step");
+    }
+
+    #[test]
+    fn the_menu_keeps_a_multiple_selection_during_refresh() {
+        check_forward_selection(true, "menu");
+    }
+
+    fn check_forward_selection(refresh: bool, action: &'static str) {
+        use super::{FolderWin, fs, watch};
+
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("tracker-forward-");
+            let root = scratch.path().to_owned();
+            let reports = root.join("Reports");
+            let notes = root.join("Notes");
+            let archive = root.join("Archive");
+            std::fs::create_dir_all(reports.join("January")).unwrap();
+            std::fs::write(&notes, "Draft").unwrap();
+            std::fs::rename(&reports, &archive).unwrap();
+            let listing = vec![fs::entry(&archive).unwrap(), fs::entry(&notes).unwrap()];
+            std::fs::create_dir_all(reports.join("January")).unwrap();
+            let added = watch::Change::Item { dir: root.clone(), path: reports.clone(), entry: fs::entry(&reports) };
+            let (saved, result) = std::sync::mpsc::channel();
+            let built = root.clone();
+            let drive = root.clone();
+            let mut lint = olo_kit::lint::Lint::new();
+            lint.tree_after(
+                &olo_kit::WindowOptions::new("Files", 820.0, 380.0),
+                move |cx| FolderWin::new(1, built.clone(), crate::ViewMode::Columns, false, cx),
+                move |view, cx| {
+                    // Back returned to the parent before Reports moved.
+                    view.history.push(reports.join("January"));
+                    view.listed(&drive, view.root_generation, Ok(listing), None, None, None);
+                    if refresh {
+                        view.request(None);
+                    }
+                    view.go(1, cx);
+                    let waiting = !view.pending_select.is_empty();
+                    match action {
+                        "choose" => view.choose(0, 1),
+                        "step" => {
+                            view.step_selection(-1).unwrap();
+                        }
+                        "menu" => {
+                            view.list.select_all(view.entries.len());
+                            view.select_for_column_menu(0, Some(1));
+                        }
+                        "select-all" | "invert" => view.run(action, cx),
+                        _ => unreachable!(),
+                    }
+                    if matches!(action, "choose" | "menu") {
+                        view.record_location();
+                    }
+                    view.apply(&[added], cx);
+                    saved.send((view.selected_paths(), view.location(), waiting, view.pending_select.is_empty())).unwrap();
+                },
+            );
+            let selected = if matches!(action, "choose" | "step") { vec![notes] } else { vec![archive, notes] };
+            assert_eq!(result.try_recv().unwrap(), (selected, root, refresh, true), "{action}");
+        });
+    }
+
+    #[test]
+    fn clearing_a_loading_column_cancels_its_first_row_request() {
+        use super::{FolderWin, fs};
+
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("tracker-first-");
+            let root = scratch.path().to_owned();
+            let reports = root.join("Reports");
+            let notes = reports.join("Notes");
+            std::fs::create_dir(&reports).unwrap();
+            std::fs::write(&notes, "Draft").unwrap();
+            let entry = fs::entry(&notes).unwrap();
+            let (saved, result) = std::sync::mpsc::channel();
+            let mut lint = olo_kit::lint::Lint::new();
+            lint.tree_after(
+                &olo_kit::WindowOptions::new("Files", 820.0, 380.0),
+                move |cx| FolderWin::new(1, root.clone(), crate::ViewMode::Columns, false, cx),
+                move |view, _| {
+                    view.open_column(0, reports.clone(), false);
+                    view.active = 1;
+                    view.panes[0].first = true;
+                    view.select_for_column_menu(1, None);
+                    view.listed(&reports, view.panes[0].generation, Ok(vec![entry]), None, None, None);
+                    saved.send(view.selected_paths()).unwrap();
+                },
+            );
+            assert!(result.try_recv().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn closing_a_column_does_not_redirect_its_menu_to_the_parent() {
+        use super::{FolderWin, fs};
+
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("tracker-menu-");
+            let root = scratch.path().to_owned();
+            let folder = root.join("Archive");
+            let note = folder.join("Notes");
+            let other = root.join("Other");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(&note, "Draft").unwrap();
+            std::fs::write(&other, "Letter").unwrap();
+            let listing = vec![fs::entry(&folder).unwrap(), fs::entry(&other).unwrap()];
+            let entry = fs::entry(&note).unwrap();
+            let (built, child) = (root.clone(), folder.clone());
+            let (send, receive) = std::sync::mpsc::channel();
+            let mut lint = olo_kit::lint::Lint::new();
+            lint.tree_after(
+                &olo_kit::WindowOptions::new("Files", 820.0, 380.0),
+                move |cx| FolderWin::new(1, built.clone(), crate::ViewMode::Columns, false, cx),
+                move |view, cx| {
+                    view.listed(&root, view.root_generation, Ok(listing), None, None, None);
+                    view.choose(0, 0);
+                    let generation = view.panes[0].generation;
+                    view.listed(&child, generation, Ok(vec![entry]), None, None, None);
+                    view.select_for_column_menu(1, Some(0));
+                    let command = view.context_command();
+                    view.listed(&child, generation, Err("Moved".into()), None, None, None);
+                    command(view, "select-all", cx);
+                    let old = view.selected_paths();
+                    view.context_command()(view, "select-all", cx);
+                    send.send((old, view.selected_paths())).unwrap();
+                },
+            );
+            assert_eq!(receive.try_recv().unwrap(), (vec![folder.clone()], vec![folder, other]));
+        });
     }
 
     #[test]
