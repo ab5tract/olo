@@ -205,6 +205,8 @@ pub struct Calls {
     pub(super) terminal_commands: crate::terminal_work::Lane,
     pub(super) legacy_jobs: crate::terminal_work::Lane,
     ssh_picture_gate: Arc<SshPictureGate>,
+    #[cfg(test)]
+    reply_limit: std::sync::OnceLock<usize>,
 }
 
 impl Calls {
@@ -231,6 +233,8 @@ impl Default for Calls {
             terminal_commands: Default::default(),
             legacy_jobs: Default::default(),
             ssh_picture_gate: Arc::new(SshPictureGate::default()),
+            #[cfg(test)]
+            reply_limit: Default::default(),
         }
     }
 }
@@ -811,11 +815,25 @@ impl ArmadaConn {
     ) -> Result<RpcPipe, String> {
         // Charge each byte to the right head, including several replies
         // delivered together and lines split inside a UTF-8 character.
+        // Older hosts send each snapshot byte as up to three digits and a
+        // comma. Leave room for the rest of the reply and its newline.
+        let limit = 4 * olo_rex_vt::MAX_SNAPSHOT_BYTES + (1 << 20);
+        #[cfg(test)]
+        let limit = self.calls().reply_limit.get().copied().unwrap_or(limit).min(limit);
         let mut line = Vec::new();
         let on_event = Arc::new(on_event);
         let notify = on_event.clone();
         let mut receive = move |bytes: &[u8]| -> Result<(), String> {
             for part in bytes.split_inclusive(|b| *b == b'\n') {
+                let needed = line.len() + part.len();
+                if needed > limit {
+                    return Err("RPC reply line is too long".into());
+                }
+                // A final growth by doubling could allocate a gigabyte.
+                if needed > line.capacity() {
+                    let reserve = if line.capacity() > limit / 2 { line.try_reserve_exact(limit - line.len()) } else { line.try_reserve(part.len()) };
+                    reserve.map_err(|e| e.to_string())?;
+                }
                 progress(part.len());
                 line.extend_from_slice(part);
                 if part.ends_with(b"\n") {
@@ -912,12 +930,17 @@ impl ArmadaConn {
                         tokio::select! {
                             _ = &mut stop_rx => break,
                             maybe = rx.recv() => match maybe {
-                                Some(body) => {
-                                    if let Err(e) = send.write_all(body.as_bytes()).await {
+                                Some(body) => tokio::select! {
+                                    _ = &mut stop_rx => {
+                                        // Discard any partial line still waiting for stream credit.
+                                        let _ = send.reset(0u32.into());
+                                        break;
+                                    },
+                                    sent = send.write_all(body.as_bytes()) => if let Err(e) = sent {
                                         broken = Some(format!("QUIC write: {e}"));
                                         break;
-                                    }
-                                }
+                                    },
+                                },
                                 None => break,
                             },
                             read = recv.read(&mut buf) => match read {
@@ -3297,6 +3320,44 @@ pub(crate) fn cut_off() -> String {
     olo_kit::en!("the command on the host was cut off before it finished").into()
 }
 
+const HOST_COMMAND_WAIT: Duration = Duration::from_secs(120);
+
+fn upload_time(bytes: &[u8]) -> Duration {
+    Duration::from_secs(bytes.len() as u64 / 20_000)
+}
+
+/// Keep the command timeout for opening the channel and for a stalled
+/// write. Each completed chunk can renew the wait, up to the allowance
+/// for sending the whole input. Leave at most one timeout for the reply.
+async fn start_ssh_command(
+    handle: &russh::client::Handle<SshClientHandler>,
+    what: &str,
+    command: &str,
+    path: LinePath,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<(Closing, tokio::time::Instant), String> {
+    use tokio::time::{Instant, timeout_at};
+    let timed_out = |_| olo_kit::en!("remote command timed out after {}s", timeout.as_secs());
+    let mut deadline = Instant::now() + timeout;
+    let channel = timeout_at(deadline, async {
+        let channel = Closing::new(handle.channel_open_session().await.map_err(|e| format!("SSH open channel: {e}"))?);
+        exec_line(&channel, what, command, path).await?;
+        Ok::<_, String>(channel)
+    })
+    .await
+    .map_err(timed_out)??;
+    if let Some(bytes) = stdin_bytes {
+        let limit = deadline + upload_time(bytes);
+        for chunk in bytes.chunks(32 * 1024) {
+            timeout_at(deadline, channel.data(chunk)).await.map_err(timed_out)?.map_err(|e| format!("SSH stdin write: {e}"))?;
+            deadline = limit.min(Instant::now() + timeout);
+        }
+        timeout_at(deadline, channel.eof()).await.map_err(timed_out)?.map_err(|e| format!("SSH stdin eof: {e}"))?;
+    }
+    Ok((channel, deadline))
+}
+
 /// [`ssh_exec`], and whether the host said how the command ended.
 async fn ssh_run(
     handle: &russh::client::Handle<SshClientHandler>,
@@ -3307,22 +3368,11 @@ async fn ssh_run(
     timeout: Duration,
     mut on_line: impl FnMut(&str),
 ) -> Result<(ExecOutput, bool), String> {
-    let mut channel = Closing::new(handle.channel_open_session().await.map_err(|e| format!("SSH open channel: {e}"))?);
-    exec_line(&channel, what, command, path).await?;
-
-    if let Some(bytes) = stdin_bytes {
-        // Chunk writes so large uploads (e.g. olo-armadad binary) respect SSH windowing.
-        for chunk in bytes.chunks(32 * 1024) {
-            channel.data(chunk).await.map_err(|e| format!("SSH stdin write: {e}"))?;
-        }
-        channel.eof().await.map_err(|e| format!("SSH stdin eof: {e}"))?;
-    }
-
+    let (mut channel, deadline) = start_ssh_command(handle, what, command, path, stdin_bytes, timeout).await?;
     let mut stdout = ReplyLines::default();
     let mut stderr = ReplyLines::default();
     let mut exit_code: Option<u32> = None;
 
-    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -3872,7 +3922,19 @@ pub fn shell_runtime() -> &'static tokio::runtime::Runtime {
 impl olo_pool_ui::remote::Reach for HostShell {
     async fn command(&self, command: &str, input: Option<&[u8]>) -> Result<(bool, String), String> {
         // (As long as a command may take: a program's worth of bytes sent included.)
-        let within = Duration::from_secs(120 + input.map_or(0, <[u8]>::len) as u64 / 20_000);
+        let within = HOST_COMMAND_WAIT + upload_time(input.unwrap_or_default());
+        self.command_within(command, input, within).await
+    }
+
+    async fn follow(&self, command: &str, chunk: &mut (dyn FnMut(&[u8]) -> bool + Send)) -> olo_pool_ui::remote::Followed {
+        self.follow_command(command, chunk, None).await
+    }
+}
+
+impl HostShell {
+    async fn command_within(&self, command: &str, input: Option<&[u8]>, within: Duration) -> Result<(bool, String), String> {
+        let deadline = tokio::time::Instant::now() + within;
+        let timed_out = |_| olo_kit::en!("the command didn’t end in {} s", within.as_secs());
         match self {
             HostShell::Local => {
                 use tokio::io::AsyncWriteExt as _;
@@ -3886,24 +3948,22 @@ impl olo_pool_ui::remote::Reach for HostShell {
                     .kill_on_drop(true)
                     .spawn()
                     .map_err(|e| format!("sh: {e}"))?;
-                if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-                    // (A command that reads none of it has closed its end: not a failure of ours.)
-                    let _ = stdin.write_all(bytes).await;
-                }
-                let out = tokio::time::timeout(within, child.wait_with_output()).await.map_err(|_| olo_kit::en!("the command didn’t end in {} s", within.as_secs()))?.map_err(|e| e.to_string())?;
+                let stdin = child.stdin.take();
+                let upload = async move {
+                    if let (Some(bytes), Some(mut stdin)) = (input, stdin) {
+                        // A command may close its input early and still succeed.
+                        let _ = stdin.write_all(bytes).await;
+                    }
+                };
+                let (_, out) = tokio::time::timeout_at(deadline, async { tokio::join!(upload, child.wait_with_output()) }).await.map_err(timed_out)?;
+                let out = out.map_err(|e| e.to_string())?;
                 Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
             }
             HostShell::Ssh(ssh) => {
-                let mut channel = Closing::new(ssh.channel_open_session().await.map_err(|e| format!("SSH open channel: {e}"))?);
-                exec_line(&channel, "A command on the host", command, LinePath::Account).await?;
-                if let Some(bytes) = input {
-                    for chunk in bytes.chunks(32 * 1024) {
-                        channel.data(chunk).await.map_err(|e| format!("SSH stdin write: {e}"))?;
-                    }
-                }
-                channel.eof().await.map_err(|e| format!("SSH stdin eof: {e}"))?;
                 let (mut said, mut status) = (Vec::new(), None);
-                let ended = tokio::time::timeout(within, async {
+                tokio::time::timeout_at(deadline, async {
+                    let idle = within.min(HOST_COMMAND_WAIT);
+                    let (mut channel, _) = start_ssh_command(ssh, "A command on the host", command, LinePath::Account, Some(input.unwrap_or_default()), idle).await?;
                     while let Some(msg) = channel.wait().await {
                         match msg {
                             russh::ChannelMsg::Data { data } | russh::ChannelMsg::ExtendedData { data, .. } => said.extend_from_slice(&data),
@@ -3911,11 +3971,10 @@ impl olo_pool_ui::remote::Reach for HostShell {
                             _ => {}
                         }
                     }
+                    Ok::<_, String>(())
                 })
-                .await;
-                if ended.is_err() {
-                    return Err(olo_kit::en!("the command didn’t end in {} s", within.as_secs()));
-                }
+                .await
+                .map_err(timed_out)??;
                 // (No status: it ended by a signal, or the connection did.)
                 Ok((status == Some(0), String::from_utf8_lossy(&said).into_owned()))
             }
@@ -3924,12 +3983,6 @@ impl olo_pool_ui::remote::Reach for HostShell {
         }
     }
 
-    async fn follow(&self, command: &str, chunk: &mut (dyn FnMut(&[u8]) -> bool + Send)) -> olo_pool_ui::remote::Followed {
-        self.follow_command(command, chunk, None).await
-    }
-}
-
-impl HostShell {
     pub(crate) async fn follow_until(&self, command: &str, stop: &FollowStop, chunk: &mut (dyn FnMut(&[u8]) -> bool + Send)) -> olo_pool_ui::remote::Followed {
         self.follow_command(command, chunk, Some(stop)).await
     }
@@ -5118,6 +5171,7 @@ pub(crate) mod test_rpc {
         pub(crate) channels_closed: AtomicUsize,
         pub(crate) channel_eofs: AtomicUsize,
         starve_windows: AtomicBool,
+        upload_delay: std::sync::OnceLock<Duration>,
         pub(crate) sessions: std::sync::Mutex<Vec<MockSession>>,
         refusal: std::sync::Mutex<Option<&'static str>>,
         changed_mu: std::sync::Mutex<()>,
@@ -5467,7 +5521,11 @@ pub(crate) mod test_rpc {
                 Ok(())
             }
 
-            async fn channel_eof(&mut self, channel: russh::ChannelId, _session: &mut russh::server::Session) -> Result<(), Self::Error> {
+            async fn channel_eof(&mut self, channel: russh::ChannelId, session: &mut russh::server::Session) -> Result<(), Self::Error> {
+                if self.ctrl.upload_delay.get().is_some() {
+                    session.data(channel, self.channels[&channel].buf.len().to_string().into_bytes())?;
+                    session.exit_status_request(channel, 0)?;
+                }
                 self.channels.remove(&channel);
                 let _g = self.ctrl.changed_mu.lock().unwrap_or_else(|e| e.into_inner());
                 self.ctrl.channel_eofs.fetch_add(1, Ordering::SeqCst);
@@ -5478,6 +5536,13 @@ pub(crate) mod test_rpc {
             async fn data(&mut self, channel: russh::ChannelId, data: &[u8], session: &mut russh::server::Session) -> Result<(), Self::Error> {
                 let Some(ch) = self.channels.get_mut(&channel) else { return Ok(()) };
                 ch.buf.push_str(&String::from_utf8_lossy(data));
+                if let Some(delay) = self.ctrl.upload_delay.get() {
+                    // SSH can split one 32 KiB write across several packets.
+                    if ch.buf.len().is_multiple_of(32 * 1024) {
+                        tokio::time::sleep(*delay).await;
+                    }
+                    return Ok(());
+                }
                 while let Some(end) = ch.buf.find('\n') {
                     let line: String = ch.buf.drain(..=end).collect();
                     let trimmed = line.trim();
@@ -5534,6 +5599,9 @@ pub(crate) mod test_rpc {
             let host_key = russh::keys::PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&seed));
             let host_fp = host_key.public_key().fingerprint(HashAlg::Sha256).to_string();
             let mut srv_cfg = russh::server::Config::default();
+            if ctrl.upload_delay.get().is_some() {
+                srv_cfg.window_size = 64 * 1024;
+            }
             srv_cfg.keys.push(host_key);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -5642,7 +5710,12 @@ pub(crate) mod test_rpc {
                                     let _ = send.finish();
                                     return;
                                 }
-                                let stream_no = ctrl.streams_opened.fetch_add(1, Ordering::SeqCst) + 1;
+                                let stream_no = {
+                                    let _guard = ctrl.changed_mu.lock().unwrap();
+                                    let number = ctrl.streams_opened.fetch_add(1, Ordering::SeqCst) + 1;
+                                    ctrl.changed_cv.notify_all();
+                                    number
+                                };
                                 let (rep_tx, mut rep_rx) = tokio::sync::mpsc::unbounded_channel::<RpcReply>();
                                 let ctrl_rep = ctrl.clone();
                                 tokio::spawn(async move {
@@ -5847,6 +5920,100 @@ pub(crate) mod test_rpc {
     }
 
     #[test]
+    fn dropping_the_rpc_pipe_cancels_a_blocked_quic_write() {
+        let (sent, writing) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let conn = quic_files_conn_with_window(Some(4096), move |send, mut recv| {
+            let (sent, stop) = (sent.clone(), stop.clone());
+            async move {
+                // Read past the auth line, then leave the stream window full.
+                recv.read_exact(&mut [0; 128]).await.unwrap();
+                sent.send(()).unwrap();
+                let result = send.stopped().await;
+                let _ = stop.send(result);
+            }
+        });
+        let pipe = conn.open_rpc_pipe(ANSWER_WAIT, |_| {}).unwrap();
+        let RpcPipeTx::Async(tx) = &pipe.tx else { unreachable!() };
+        tx.send("x".repeat(256 * 1024)).unwrap();
+        writing.recv_timeout(ANSWER_WAIT).expect("no request bytes");
+        drop(pipe);
+        assert!(stopped.recv_timeout(ANSWER_WAIT).expect("the writer still holds the reply stream").unwrap().is_some());
+    }
+
+    #[test]
+    fn rpc_pipe_rejects_an_unterminated_reply_after_complete_replies() {
+        let reply = format!("{}\n", serde_json::to_string(&RpcReply::ok(1, ResponseData::Ok)).unwrap());
+        let limit = reply.len();
+        let conn = quic_files_conn(move |mut send, _recv| {
+            let reply = reply.clone();
+            async move {
+                send.write_all(reply.repeat(2).as_bytes()).await.unwrap();
+                send.write_all(&vec![b'x'; limit + 1]).await.unwrap();
+                let _ = send.finish();
+            }
+        });
+        conn.calls().reply_limit.set(limit).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _pipe = conn
+            .open_rpc_pipe(ANSWER_WAIT, move |event| {
+                let _ = tx.send(event);
+            })
+            .unwrap();
+        for _ in 0..2 {
+            assert!(matches!(rx.recv_timeout(ANSWER_WAIT), Ok(PipeEvent::Reply(_))));
+        }
+        let PipeEvent::Broken(why) = rx.recv_timeout(ANSWER_WAIT).expect("no reply limit error") else { panic!("expected a broken pipe") };
+        assert!(why.contains("too long"), "{why}");
+    }
+
+    #[test]
+    fn a_local_command_that_never_reads_cannot_hold_an_upload() {
+        let input = vec![0; 2 << 20];
+        shell_runtime().block_on(async {
+            let work = HostShell::Local.command_within("exec /usr/bin/sleep 60", Some(&input), Duration::from_millis(250));
+            let error = tokio::time::timeout(ANSWER_WAIT, work).await.expect("the upload ignored the command timeout").unwrap_err();
+            assert!(unanswered(&error), "{error}");
+        });
+    }
+
+    #[test]
+    fn ssh_setup_can_outlast_the_reply_timeout_while_uploading() {
+        let host = MockRpcController::new();
+        // Two 32 KiB writes fill the window. The host grants credit as it
+        // consumes each batch. All 32 batches take over four seconds.
+        host.upload_delay.set(Duration::from_millis(130)).unwrap();
+        let conn = ssh_conn(host);
+        let ArmadaConn::RemoteSshStdio { rt, ssh, .. } = &*conn else { unreachable!() };
+        let input = vec![b'x'; 1 << 20];
+        rt.block_on(async {
+            let upload = ssh_exec_to_end(ssh, "upload", "wc -c", LinePath::SystemFirst, Some(&input), Duration::from_secs(3), |_| {});
+            let result = tokio::time::timeout(ANSWER_WAIT, upload).await.expect("the host never answered").unwrap();
+            assert_eq!((result.exit_code, result.stdout), (0, input.len().to_string()));
+        });
+    }
+
+    #[test]
+    fn an_ssh_command_that_never_reads_cannot_hold_an_upload() {
+        let host = MockRpcController::new();
+        let conn = ssh_conn(host.clone());
+        let ArmadaConn::RemoteSshStdio { rt, ssh, .. } = &*conn else { unreachable!() };
+        host.set_starve_windows(true);
+        let input = vec![b'x'; 8 << 20];
+        let within = Duration::from_millis(500);
+        rt.block_on(async {
+            let shell = HostShell::Ssh(ssh.clone());
+            let command = shell.command_within("cat", Some(&input), within);
+            let upload = ssh_exec(ssh, "upload", "cat", LinePath::Account, Some(&input), within, |_| {});
+            let both = async { tokio::join!(command, upload) };
+            let (command, upload) = tokio::time::timeout(ANSWER_WAIT, both).await.expect("the SSH upload ignored the command timeout");
+            for error in [command.unwrap_err(), upload.unwrap_err()] {
+                assert!(unanswered(&error), "{error}");
+            }
+        });
+    }
+
+    #[test]
     fn call_reply_routes_bounded_rpcs_over_navigation_line_and_keeps_waits_off_line() {
         // Predicate check: fast bounded RPCs use NavigationLine; long/blocking/lifecycle RPCs stay off-line.
         assert!(ArmadaConn::use_navigation_line(&Request::TreeList));
@@ -5877,6 +6044,7 @@ pub(crate) mod test_rpc {
             assert!(reply.ok);
         }
         assert_eq!(ctrl.envelopes.load(Ordering::SeqCst), 20);
+        ctrl.wait_until("the terminal pipe to open beside the list pipe", ANSWER_WAIT, |host| host.streams_opened.load(Ordering::SeqCst) >= 2);
         assert_eq!(ctrl.streams_opened.load(Ordering::SeqCst), 2, "20 bounded RPCs must reuse the 2 NavigationLine streams");
         let off_line = conn.call_reply(Request::AgentStart { tree_id: "t".into(), handle: "a".into() }).expect("off-line RPC succeeds");
         assert!(off_line.ok);

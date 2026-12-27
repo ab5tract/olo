@@ -53,7 +53,10 @@ const FRAMES_EVERY: Duration = Duration::from_secs(1);
 /// Maximum time a synthetic input or screenshot IPC request waits on a stalled
 /// screen compositor before timing out cleanly.
 const INPUT_IPC_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(not(test))]
 const SHOT_IPC_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const SHOT_IPC_TIMEOUT: Duration = tests::LONG_ENOUGH;
 const LIVE_SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bounded wait on `release_control` so final key/button releases land on the
 /// screen before `.control` is unlinked without ever wedging teardown.
@@ -1515,6 +1518,7 @@ impl ScreenSource for LocalScreenSource {
 
 #[cfg(test)]
 mod tests {
+    use crate::screens::fixture_request as next_view_request;
     use std::{
         io::{BufRead as _, BufReader, Read as _, Write as _},
         os::unix::net::UnixListener,
@@ -1527,7 +1531,7 @@ mod tests {
     /// How long a test waits for something that must happen, where how soon isn't
     /// what it is about: a deadline so that it can't hang, far past what a busy
     /// machine takes.
-    const LONG_ENOUGH: Duration = Duration::from_secs(30);
+    pub(super) const LONG_ENOUGH: Duration = Duration::from_secs(30);
 
     struct HeldFrame {
         verified: Sender<()>,
@@ -2162,38 +2166,6 @@ mod tests {
             let _ = tx.send(event);
         };
         (source.watch_live(modifiers, Box::new(callback)), rx)
-    }
-
-    fn next_view_request(listener: &UnixListener, deadline: Instant) -> Option<(BufReader<UnixStream>, Request)> {
-        listener.set_nonblocking(true).unwrap();
-        loop {
-            match listener.accept() {
-                Ok((peer, _)) => {
-                    // A short deadline checks for a quiet socket. Once a worker connects,
-                    // let it finish writing even if it was descheduled after connect.
-                    peer.set_read_timeout(Some(LONG_ENOUGH)).unwrap();
-                    let mut peer = BufReader::new(peer);
-                    let mut line = String::new();
-                    match peer.read_line(&mut line) {
-                        Ok(0) => {}
-                        Ok(_) => {
-                            // Later reads check that pause or replacement closes the stream promptly.
-                            peer.get_ref().set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                            return Some((peer, serde_json::from_str(&line).unwrap()));
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
-                        Err(error) => panic!("fixture read: {error}"),
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => panic!("fixture accept: {error}"),
-            }
-        }
     }
 
     fn answer_view_picture(listener: &UnixListener) -> bool {

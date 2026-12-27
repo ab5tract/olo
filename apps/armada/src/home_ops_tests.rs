@@ -169,10 +169,11 @@ fn trashed_here() -> Vec<String> {
 /// own too. (The Trash on the disk the test's files are on: nothing is moved to it from
 /// another. The runtime folder where a socket's path fits.)
 fn alone(test: &str) -> bool {
-    let (run, data) = (TestDir::make("olo-armada-t.", "ops.", 107 - "/run/olo-promise/4194304-0123456789abcdef.sock".len(), None), TestDir::new("ops-data"));
-    std::fs::DirBuilder::new().mode(0o700).create(run.join("run")).unwrap();
+    // Keep the promise socket under the builder's TMPDIR even with a 50-byte path.
+    let run = TestDir::make("p.", "ops.", 107 - "/olo-promise/4194304-0123456789abcdef.sock".len(), None);
+    let data = TestDir::new("ops-data");
     crate::projects::test_host::alone_with("en", &format!("home_ops::tests::{test}"), |child| {
-        child.env("XDG_RUNTIME_DIR", run.join("run")).env("XDG_DATA_HOME", &*data);
+        child.env("XDG_RUNTIME_DIR", &*run).env("XDG_DATA_HOME", &*data);
     })
 }
 
@@ -579,9 +580,17 @@ fn a_download_still_being_listed_can_be_stopped() {
     assert_eq!(names(&into), Vec::<String>::new());
 }
 
-/// Thousands of items pasted here where all but one have their names taken, and told to
-/// skip those: the one comes. (Fault: the host was told what to leave out in one line longer
-/// than it reads, so nothing came.)
+// Only the three batch tests opt in, each in its own process. The workers
+// that send the requests run on other threads.
+static SMALL_BATCHES: AtomicBool = AtomicBool::new(false);
+pub(crate) const SKIP_ROOTS: usize = 8;
+pub(crate) const TRASH_BYTES: usize = 16 * 1024;
+
+pub(crate) fn batch_limit(wire: usize, fixture: usize) -> usize {
+    if SMALL_BATCHES.load(Ordering::Relaxed) { fixture.min(wire) } else { wire }
+}
+
+/// A Cut still copies the last file after several batches of conflicts.
 #[test]
 fn thousands_of_items_skipped_leave_the_rest_to_come() {
     use olo_armada_proto::files::home_take as wire;
@@ -602,18 +611,20 @@ fn thousands_of_items_skipped_leave_the_rest_to_come() {
         }),
     );
     let into = dir.join("here");
-    // Each path is a separate root on the wire. Links to one folder give
-    // 7,000 conflicts with only 100 files at each end.
-    let mut all: Vec<String> = (6_900..7_000).map(|n| format!("f{n}")).collect();
-    for name in &all {
-        host.put(&format!("many/files/{name}"), "theirs");
-        put(&into.join(name), "mine");
-    }
+    // The original 7,000 conflicts exceeded the host's frame limit.
+    // Check that boundary on the wire without building a directory that size.
+    assert_eq!(wire::SKIPPED_AT_ONCE, 1_000);
+    let frame = |roots| serde_json::to_vec(&wire::Ask::Skip { roots }).unwrap().len() + 1;
+    assert!(frame((0..7_000).collect()) > wire::MAX_FRAME);
+    assert!(frame(vec![wire::MAX_ITEMS - 1; wire::SKIPPED_AT_ONCE]) <= wire::MAX_FRAME);
+    SMALL_BATCHES.store(true, Ordering::Relaxed);
+    let mut all: Vec<String> = (0..2 * SKIP_ROOTS + 1).map(|n| format!("f{n:02}")).collect();
     let mut cut = Vec::new();
-    for n in 0..70 {
-        let path = format!("many/link{n}");
-        std::os::unix::fs::symlink("files", host.home.join(&path)).unwrap();
-        cut.extend(all.iter().map(|name| format!("{path}/{name}")));
+    for name in &all {
+        let path = format!("many/{name}");
+        host.put(&path, "theirs");
+        put(&into.join(name), "mine");
+        cut.push(path);
     }
     cut.push("many/new".into());
     host.put("many/new", "theirs");
@@ -622,13 +633,11 @@ fn thousands_of_items_skipped_leave_the_rest_to_come() {
     settle(&window, Choice::Skip);
     window.close();
     let frames: Vec<_> = skips.try_iter().collect();
-    assert!(frames.len() > 1 && frames.iter().all(|roots| roots.len() <= wire::SKIPPED_AT_ONCE));
-    let roots: Vec<_> = frames.into_iter().flatten().collect();
-    assert!(roots.iter().copied().eq(0..7_000), "the app should skip roots 0 through 6999");
-    assert!(serde_json::to_vec(&wire::Ask::Skip { roots }).unwrap().len() > wire::MAX_FRAME);
+    assert_eq!(frames.iter().map(Vec::len).collect::<Vec<_>>(), [SKIP_ROOTS, SKIP_ROOTS, 1]);
+    assert!(frames.into_iter().flatten().eq(0..all.len()), "a skipped root was lost or repeated");
     for name in &all {
         assert_eq!(std::fs::read_to_string(into.join(name)).unwrap(), "mine");
-        assert_eq!(host.read(&format!("many/files/{name}")).as_deref(), Some("theirs"));
+        assert_eq!(host.read(&format!("many/{name}")).as_deref(), Some("theirs"));
     }
     all.push("new".into());
     assert_eq!((names(&into), std::fs::read_to_string(into.join("new")).ok().as_deref()), (all, Some("theirs")));
@@ -1026,6 +1035,28 @@ fn a_hosts_trash_reached_by_a_link_is_shown_as_its_trash() {
     assert_eq!((host.read("note").as_deref(), host.trashed()), (Some("note"), vec![]));
 }
 
+struct RestoreMode(std::fs::File, std::fs::Permissions);
+
+impl RestoreMode {
+    fn change(path: PathBuf, mode: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = std::fs::File::open(path).unwrap();
+        let original = folder.metadata().unwrap().permissions();
+        folder.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+        Self(folder, original)
+    }
+}
+
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.set_permissions(self.1.clone())
+            && !std::thread::panicking()
+        {
+            panic!("could not restore the Trash folder permissions: {error}");
+        }
+    }
+}
+
 /// Empty Trash where the host can't look at the records of what is in it asks about that, and says why
 /// it stays. (Fault: it said that the Trash was empty.)
 #[test]
@@ -1041,8 +1072,7 @@ fn empty_trash_says_why_what_the_host_cannot_look_at_stays() {
     host.put(".local/share/Trash/files/note", "note");
     let info = host.home.join(".local/share/Trash/info");
     std::fs::create_dir(&info).unwrap();
-    let mode = |mode| std::fs::set_permissions(&info, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    mode(0);
+    let restore = RestoreMode::change(info, 0);
     let (window, _) = file_manager("ops-empty-unread", &host, "shown");
     ask(&window, |app, cx| app.command("files:empty-trash", cx));
     let asked = question(&window, "Empty the Trash");
@@ -1051,12 +1081,12 @@ fn empty_trash_says_why_what_the_host_cannot_look_at_stays() {
     settle(&window, Choice::Stop);
     let said = ask(&window, |app, _| app.toast.clone().map(|(said, _)| said));
     window.close();
-    mode(0o700);
+    drop(restore);
     assert!(asked.iter().any(|n| n.name.as_deref() == Some("The item in it is deleted for good.")), "{asked:?}");
     assert_eq!((said.as_deref(), host.trashed()), (Some("“note” couldn’t be removed: Permission denied (os error 13)."), vec!["note".to_owned()]));
 }
 
-const TRASH_COUNT: usize = 11_500;
+const TRASH_COUNT: usize = 18;
 
 /// Make the listing large enough for two real Empty Trash requests. The extra
 /// names stand for files already gone by the time the person answers. The host
@@ -1064,6 +1094,7 @@ const TRASH_COUNT: usize = 11_500;
 fn full_trash(dir: &Path) -> (Host, mpsc::Receiver<Vec<Trashed>>) {
     use fo::FolderSaid::{Items, Listed};
 
+    SMALL_BATCHES.store(true, Ordering::Relaxed);
     let (sent, asks) = mpsc::channel();
     let host = Host::start(
         dir,
@@ -1089,11 +1120,8 @@ fn full_trash(dir: &Path) -> (Host, mpsc::Receiver<Vec<Trashed>>) {
                     }));
                     items.extend(last);
                     bytes.clear();
-                    // 128 items fit under PAGE_BYTES even with six JSON bytes per control character.
-                    for page in items.chunks(128) {
-                        serde_json::to_writer(&mut *bytes, &Items { id, items: page.to_vec() }).unwrap();
-                        bytes.push(b'\n');
-                    }
+                    serde_json::to_writer(&mut *bytes, &Items { id, items }).unwrap();
+                    bytes.push(b'\n');
                 }
                 Ok(Listed { id, dir, free_bytes, .. }) if dir == fo::TRASH_FILES => {
                     *bytes = serde_json::to_vec(&Listed { id, dir, free_bytes, count: TRASH_COUNT as u64 }).unwrap();
@@ -1123,8 +1151,14 @@ fn check_empty_asks(asks: mpsc::Receiver<Vec<Trashed>>, beside_first: &str) {
     for (index, name) in padding.into_iter().enumerate() {
         assert_eq!(name, format!("{index:05}"));
     }
-    let items = batches.into_iter().flatten().collect();
-    assert!(serde_json::to_vec(&Ask::EmptyTrash { id: 0, only: Some(items) }).unwrap().len() > MAX_ASK, "one ask has room for them");
+    // The long names alone exceeded the host's full limit in the original fixture.
+    assert_eq!(MAX_ASK, 16 * 1024 * 1024);
+    let sample = batches.iter().flatten().find(|item| item.name.ends_with(&suffix)).unwrap();
+    let entry = serde_json::to_vec(sample).unwrap().len() + 1;
+    assert!((11_500 - 4) * entry > MAX_ASK);
+    let size = |items| serde_json::to_vec(&Ask::EmptyTrash { id: u64::MAX, only: Some(items) }).unwrap().len() + 1;
+    assert!(batches.iter().all(|items| size(items.clone()) <= TRASH_BYTES));
+    assert!(size(batches.into_iter().flatten().collect()) > TRASH_BYTES, "one ask has room for them");
 }
 
 /// Empty Trash of more than one ask has room to name removes all that the question said it
@@ -1149,7 +1183,7 @@ fn empty_trash_removes_more_than_one_ask_has_room_for() {
     std::fs::hard_link(files.join("first"), files.join("last")).unwrap();
     std::fs::write(files.join("tail"), "tail").unwrap();
     let asked = empty_trash(&window, &host);
-    assert!(asked.iter().any(|n| n.name.as_deref() == Some("The 11,500 items in it are deleted for good.")), "{asked:?}");
+    assert!(asked.iter().any(|n| n.name.as_deref() == Some("The 18 items in it are deleted for good.")), "{asked:?}");
     let said = ask(&window, |app, _| app.toast.clone());
     window.close();
     check_empty_asks(asks, "a.txt");
@@ -1179,16 +1213,16 @@ fn empty_trash_goes_on_after_an_ask_with_an_item_that_stays() {
     }
     // (A folder nobody may look into, with something in it.)
     let files = host.home.join(olo_armada_proto::folders::TRASH_FILES);
-    let mode = |mode| std::fs::set_permissions(files.join("locked/shut"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    std::fs::create_dir_all(files.join("locked/shut/in")).unwrap();
-    mode(0o300);
+    let shut = files.join("locked/shut");
+    std::fs::create_dir_all(shut.join("in")).unwrap();
+    let restore = RestoreMode::change(shut, 0o300);
     std::fs::write(files.join("tail"), "tail").unwrap();
     let scope = ask(&window, move |app, _| app.changing_in(win)).expect("its host");
     let items = calls::in_trash(&scope).unwrap();
     assert!(emptied_at_once(&items) < items.len(), "one ask has room for them");
     ask(&window, move |app, cx| app.empty_host_trash(win, scope, InTrash { items, coming: Vec::new(), counted: true }, cx));
     settle(&window, Choice::Stop);
-    mode(0o700);
+    drop(restore);
     let said = ask(&window, |app, _| app.toast.clone().map(|(said, _)| said));
     let slots = ask(&window, move |app, _| app.host_undo[id].next_undo().unwrap().change.trashed.iter().map(|r| r.slot.clone()).collect::<Vec<_>>());
     assert_eq!(slots, ["first"]);

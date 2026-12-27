@@ -160,11 +160,11 @@ const RESTORED: &str = "config/pool-restored.json";
 /// Token Manager's store lock (`olo_token_pool::store::lock_at`'s, an
 /// `flock`), held while its pair is read or written, so neither straddles
 /// one of the pool's saves (Astra's second review, 2026-11-28, #17).
-fn pool_lock(roots: &[(&'static str, PathBuf)], files: &dyn Files) -> io::Result<std::fs::File> {
+fn pool_lock(roots: &[(&'static str, PathBuf)], files: &dyn Files) -> io::Result<Locked> {
     let path = target(roots, Path::new("config/pool.lock")).ok_or(io::ErrorKind::InvalidInput)?;
     let lock = || {
         let held = Destination::open(&roots[0].1, &path, true)?;
-        files.lock(&held.path)
+        files.lock(&held.path).map(Locked)
     };
     lock().inspect_err(|e: &io::Error| tracing::warn!("backup: Token Manager's lock {} can't be taken: {e}", path.display()))
 }
@@ -817,6 +817,16 @@ impl Lookup for Listed<'_> {
 pub struct Destination {
     path: PathBuf,
     parent: File,
+    locked: bool,
+}
+
+impl Drop for Destination {
+    fn drop(&mut self) {
+        // A child between fork and exec can still have the directory open.
+        if self.locked {
+            let _ = self.parent.unlock();
+        }
+    }
 }
 
 impl Destination {
@@ -830,7 +840,7 @@ impl Destination {
         }
         // Keep the descriptor alive across reads, draft creation and
         // publication so those paths resolve in the checked directory.
-        Ok(Self { path: stage_contents(&directory).join(name), parent: directory })
+        Ok(Self { path: stage_contents(&directory).join(name), parent: directory, locked: false })
     }
 
     /// Whether `path` under `root` still goes into this folder. Another may
@@ -855,13 +865,14 @@ impl Destination {
 /// The import has the `state` folder locked. If that is the one there by now,
 /// this is an error: it would wait for its own lock, and for good.
 fn hold_config_folder(files: &dyn Files, root: &Path, dest: &Path, state: &File) -> io::Result<Destination> {
-    let into = Destination::open(root, dest, true)?;
+    let mut into = Destination::open(root, dest, true)?;
     if folder_id(&into.parent)? == folder_id(state)? {
         return Err(io::Error::from_raw_os_error(libc::EDEADLK));
     }
     match files.lock_folder(&into.parent, dest) {
+        Ok(()) => into.locked = true,
         Err(e) if olo_protocol::shortcuts::cannot_lock(&e) => tracing::warn!("backup: the folder of {} can't be locked: {e}", dest.display()),
-        locked => locked?,
+        Err(error) => return Err(error),
     }
     Ok(into)
 }
@@ -1691,7 +1702,7 @@ fn write_backup(
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
         }
-        file.sync_all().map_err(|e| e.to_string())?;
+        sync_file(file).map_err(|e| e.to_string())?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled.".into());
         }
@@ -3613,8 +3624,16 @@ fn sync_folder(dest: &Path, shown: &Path) {
     }
 }
 
+fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::SKIP_SYNC.get() {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
 fn sync_directory(dir: &Path) -> io::Result<()> {
-    File::options().read(true).custom_flags(libc::O_DIRECTORY).open(dir)?.sync_all()
+    sync_file(&File::options().read(true).custom_flags(libc::O_DIRECTORY).open(dir)?)
 }
 
 fn publish(draft: tempfile::NamedTempFile, dest: &Path, shown: &Path) -> io::Result<()> {
@@ -3634,7 +3653,7 @@ fn drafted(dest: &Path, bytes: &[u8], mode: u32) -> io::Result<tempfile::NamedTe
     let mut draft = partial(dest, 0o600)?;
     draft.as_file_mut().write_all(bytes)?;
     draft.as_file().set_permissions(std::fs::Permissions::from_mode(mode))?;
-    draft.as_file().sync_all()?;
+    sync_file(draft.as_file())?;
     Ok(draft)
 }
 
@@ -4028,7 +4047,7 @@ fn prune_stage(dir: &Path, directory: u64, name: &str) -> io::Result<(PathBuf, F
         }
         let record = StageRecord { directory, inode: meta.ino(), created: meta.created()?, name: name.into() };
         write_prune_attr(&file, STAGE_ATTR, &record)?;
-        file.sync_all()?;
+        sync_file(&file)?;
         sync_directory(dir)?;
         Ok(file)
     };
@@ -4115,7 +4134,7 @@ fn recover_prune(dir: &Path, display_dir: &Path, directory: u64) -> io::Result<(
         match aside.symlink_metadata() {
             Ok(_) => {
                 return_staged(&aside, &dir.join(&record.name), &stage, display_dir)?;
-                private.sync_all()?;
+                sync_file(&private)?;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -4124,7 +4143,7 @@ fn recover_prune(dir: &Path, display_dir: &Path, directory: u64) -> io::Result<(
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
                 clear_prune_attr(&private, STAGE_ATTR)?;
-                private.sync_all()?;
+                sync_file(&private)?;
             }
             Err(e) => return Err(e),
         }
@@ -4201,12 +4220,12 @@ impl PruneCandidate {
         if let Err(e) = rename_noreplace(&self.path, &aside) {
             // Nothing was staged by Backup. Leave anything another writer placed here.
             let _ = clear_prune_attr(&private, STAGE_ATTR);
-            let _ = private.sync_all();
+            let _ = sync_file(&private);
             let _ = std::fs::remove_dir(stage);
             return Err(e);
         }
         let remove = || {
-            private.sync_all()?;
+            sync_file(&private)?;
             sync_directory(dir)?;
             if !aside.symlink_metadata()?.is_file() {
                 return Err(io::Error::other("staged path is not a regular file"));
@@ -4225,7 +4244,7 @@ impl PruneCandidate {
             return_staged(&aside, &self.path, &stage, display_dir)?;
         }
         // Only release the salt after syncing the removal.
-        private.sync_all()?;
+        sync_file(&private)?;
         std::fs::remove_dir(stage)?;
         sync_directory(dir)?;
         result
@@ -5153,6 +5172,10 @@ mod tests {
         super::write_atomic(dest, dest, bytes, mode)
     }
 
+    thread_local! {
+        pub(super) static SKIP_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     // The parent keeps the directory until the kit has reaped the child,
     // even if the child hangs while holding a lock or aborts mid-write.
     fn in_own_scratch(run: impl FnOnce()) {
@@ -5163,11 +5186,14 @@ mod tests {
             child.env_clear().env("HOME", dir).env("TMPDIR", dir).current_dir(dir);
         });
         if ran.is_none() {
+            // These two child processes test locks and names. Waiting for each
+            // write to reach disk can exhaust the hang guard on a busy host.
+            SKIP_SYNC.set(true);
             run();
         }
     }
 
-    // A fresh fixture has no readers yet. Only Backup's own writes need to sync.
+    // A fresh fixture has no readers yet.
     fn fixture_file(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         File::options().create_new(true).write(true).mode(0o600).open(path).unwrap().write_all(bytes).unwrap();
@@ -6058,6 +6084,35 @@ mod tests {
             assert!(matches!(&made, Err(ImportError::Refused(why)) if why.contains("app_server.json")), "{before}: {:?}", made.map(drop));
             assert!(!state.join("olo/app_server.json").exists() && !config.join("olo/app_server.json").exists(), "{before}");
         }
+    }
+
+    #[test]
+    fn inherited_descriptors_do_not_hold_back_the_next_backup() {
+        // A duplicate shares the open file description just as it would after fork.
+        #[derive(Default)]
+        struct Inherited(Mutex<Vec<File>>);
+        impl Files for Inherited {
+            fn lock(&self, path: &Path) -> io::Result<File> {
+                let file = Disk.lock(path)?;
+                self.0.lock().unwrap().push(file.try_clone()?);
+                Ok(file)
+            }
+            fn lock_folder(&self, folder: &File, dest: &Path) -> io::Result<()> {
+                Disk.lock_folder(folder, dest)?;
+                self.0.lock().unwrap().push(folder.try_clone()?);
+                Ok(())
+            }
+        }
+        let (_base, roots) = dirs("inherited");
+        let files = Inherited::default();
+        let config = &roots[0].1;
+        let state = open_root(&roots[1].1, true).unwrap();
+        let pool = pool_lock(&roots, &files).unwrap();
+        let folder = hold_config_folder(&files, config, &config.join("commands.json"), &state).unwrap();
+        let available = || [config.join("pool.lock"), config.clone()].map(|path| File::open(path).unwrap().try_lock().is_ok());
+        assert_eq!(available(), [false, false]);
+        drop((pool, folder));
+        assert_eq!(available(), [true, true]);
     }
 
     /// Backup locks the settings folder while restoring shortcuts and
