@@ -103,14 +103,15 @@ pub fn among(all: Vec<Kept>, which: &str) -> Vec<Kept> {
     all
 }
 
-/// The one of `all` that a menu names by `key` ([`key_of`]), and that is
-/// kept under it now: by its id, or by its name where it has none here.
-/// One that's called `key` and has an id is another.
+/// A menu key must name one saved receiver. The prefix `cast:` marks
+/// a whole Chromecast name, even if an id happens to look like one.
 pub fn under<'a>(all: &'a [Kept], key: &str) -> Option<&'a Kept> {
     let mut these = all.iter().filter(|k| if k.device_id.is_empty() { key_of(k.speaks, "", &k.name) == key } else { k.device_id.eq_ignore_ascii_case(key) });
-    // (Two, one for AirPlay and one for Cast that says the same id: which
-    // of them the menu meant isn't known.)
-    these.next().filter(|_| these.next().is_none())
+    let one = these.next()?;
+    if key.starts_with(CAST_NAME) && (!one.device_id.is_empty() || one.speaks != Speaks::Cast) {
+        return None;
+    }
+    these.next().is_none().then_some(one)
 }
 
 /// Those of `all` whose name begins as `which`, in any case.

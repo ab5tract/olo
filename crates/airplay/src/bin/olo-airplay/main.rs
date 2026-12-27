@@ -116,7 +116,7 @@ fn main() -> ExitCode {
         Some("pair") => pair(&args[1..]),
         Some("check") => check(&args[1..]),
         Some("play") => play(&args[1..]),
-        Some("show") => show::show(&args[1..]),
+        Some("show") => show::show(&args[1..], tell),
         Some("playing") => playing(&args[1..]),
         Some("stop") => tell_plays(&args[1..], libc::SIGTERM),
         Some("pause") => tell_plays(&args[1..], libc::SIGUSR1),
@@ -144,9 +144,23 @@ fn main() -> ExitCode {
     }
 }
 
-/// An option's value ("--code 1234").
+/// Each word or option, with its value if it takes one. A window title
+/// like "--at" belongs to --title throughout the command.
+fn arguments(args: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let mut rest = args.iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        let word = rest.next()?;
+        let value = if takes_value(word) { rest.next() } else { None };
+        Some((word, value))
+    })
+}
+
 fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    arguments(args).find(|(word, _)| *word == name)?.1
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    arguments(args).any(|(word, _)| word == name)
 }
 
 /// The receivers kept here. A list that can't be read is an error, never
@@ -178,19 +192,7 @@ fn unpair(which: &str) -> Result<(), String> {
 
 /// What isn't an option or its value.
 fn words_in(args: &[String]) -> Vec<&str> {
-    let mut words = Vec::new();
-    let mut skip = false;
-    for a in args {
-        if std::mem::take(&mut skip) {
-            continue;
-        }
-        if a.starts_with("--") {
-            skip = takes_value(a);
-        } else {
-            words.push(a.as_str());
-        }
-    }
-    words
+    arguments(args).map(|(word, _)| word).filter(|word| !word.starts_with("--")).collect()
 }
 
 /// Whether what follows an option is its value.
@@ -198,27 +200,34 @@ fn takes_value(option: &str) -> bool {
     matches!(option, "--code" | "--at" | "--wait" | "--from" | "--pid" | "--on" | "--id" | "--window" | "--display" | "--workspace" | "--screen" | "--title" | "--fps" | "--encoder" | "--lead")
 }
 
-/// Which of those that a menu's key can be is meant (`--on KEY --id ID`;
-/// empty: the one that announces none). An error where it's there and
-/// can't be kept to: with no value, twice, with no key, or with an
-/// address, whose receiver says no id. (Another option's value can read
-/// "--id": a window's title.)
-fn id_in(args: &[String]) -> Result<Option<&str>, String> {
-    let (mut id, mut rest) = (None, args.iter());
-    while let Some(a) = rest.next() {
-        if a == "--id" {
-            match rest.next() {
-                Some(value) if id.is_none() && !value.starts_with("--") => id = Some(value.as_str()),
-                _ => return Err(USAGE.into()),
-            }
-        } else if takes_value(a) {
-            rest.next();
+/// Only a menu key can be narrowed by id. An empty id selects a
+/// receiver that announces none. An address gives us no id to check.
+#[derive(Default)]
+struct Target<'a> {
+    on: Option<&'a str>,
+    at: Option<&'a str>,
+    id: Option<&'a str>,
+}
+
+fn target(args: &[String]) -> Result<Target<'_>, String> {
+    let mut target = Target::default();
+    for (word, value) in arguments(args) {
+        let field = match word {
+            "--on" => &mut target.on,
+            "--at" => &mut target.at,
+            "--id" => &mut target.id,
+            _ => continue,
+        };
+        let value = value.ok_or(USAGE)?;
+        if field.is_some() || value.starts_with("--") || (word != "--id" && value.trim().is_empty()) {
+            return Err(USAGE.into());
         }
+        *field = Some(value);
     }
-    if id.is_some() && (option(args, "--on").is_none() || option(args, "--at").is_some()) {
+    if target.id.is_some() && (target.on.is_none() || target.at.is_some()) {
         return Err(USAGE.into());
     }
-    Ok(id)
+    Ok(target)
 }
 
 /// The receiver's name: the words that aren't options.
@@ -228,7 +237,7 @@ fn name_in(args: &[String]) -> Option<String> {
 }
 
 fn list(args: &[String]) -> Result<(), String> {
-    let json = args.iter().any(|a| a == "--json");
+    let json = flag(args, "--json");
     let wait = option(args, "--wait").and_then(|s| s.parse::<f64>().ok()).filter(|s| *s > 0.0 && *s <= 30.0).unwrap_or(2.0);
     let found = olo_airplay::receivers(Duration::from_secs_f64(wait)).map_err(|e| format!("the network couldn't be asked: {e}"))?;
     if json {
@@ -292,8 +301,8 @@ struct Found {
 
 impl Found {
     /// What a play on it says it is (`Playing::receiver_id`).
-    fn says(&self, args: &[String]) -> String {
-        if self.device_id.is_empty() { option(args, "--at").unwrap_or_default().to_owned() } else { self.device_id.clone() }
+    fn says(&self, target: &Target<'_>) -> String {
+        if self.device_id.is_empty() { target.at.unwrap_or_default().to_owned() } else { self.device_id.clone() }
     }
 }
 
@@ -302,10 +311,9 @@ impl Found {
 /// that `name` names, as a menu does (--on, [`menus`]) or typed
 /// ([`typed`]). (Those kept here are read once: all of what this decides
 /// is by one list.)
-fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
-    let id = id_in(args)?;
+fn find(name: &str, target: &Target<'_>, pairing: bool) -> Result<Found, String> {
     let all = kept_here()?;
-    if let Some(at) = option(args, "--at") {
+    if let Some(at) = target.at {
         let (speaks, host) = at.strip_prefix("cast:").map_or((Speaks::AirPlay, at), |host| (Speaks::Cast, host));
         let mut addrs = host.to_socket_addrs().ok();
         // (A Chromecast's port is nearly always the one.)
@@ -324,7 +332,7 @@ fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
         let device_id = kept.as_ref().map(|k| k.device_id.clone()).unwrap_or_default();
         return Ok(Found { at: addr, device_id, name: name.to_owned(), speaks, blind: false, features: 0, version: String::new(), older: false, kept });
     }
-    let (r, kept) = if option(args, "--on").is_some() { menus(&all, name, id).map(|(r, kept)| (r, Some(kept)))? } else { typed(&all, name, pairing)? };
+    let (r, kept) = if let Some(key) = target.on { menus(&all, key, target.id).map(|(r, kept)| (r, Some(kept)))? } else { typed(&all, name, pairing)? };
     let at = r.at().ok_or_else(|| format!("{} didn't say where it is", r.name))?;
     Ok(Found { at, blind: r.speaks == Speaks::Cast && !r.shows_screens, device_id: r.device_id, name: r.name, speaks: r.speaks, features: r.features, version: r.version, older: r.older, kept })
 }
@@ -354,7 +362,7 @@ fn menus(all: &[Kept], key: &str, id: Option<&str>) -> Result<(Receiver, Kept), 
         }
     }
     let (name, cast) = (called(all, key), key.starts_with(airplay::CAST_NAME));
-    let its = |r: &Receiver| meant.is_none() && r.device_id.eq_ignore_ascii_case(key);
+    let its = |r: &Receiver| !cast && meant.is_none() && r.device_id.eq_ignore_ascii_case(key);
     Err(match found.iter().find(|r| its(r) || (r.name == name && (!cast || r.speaks == Speaks::Cast))) {
         None => silent(&name),
         Some(r) if meant.is_none() && (its(r) || r.speaks.is_airplay()) && kept::known(all.to_vec(), r.speaks, &r.device_id, &r.name).is_none() => unpaired(&r.name),
@@ -496,7 +504,7 @@ fn said(e: Error) -> String {
 
 fn pair(args: &[String]) -> Result<(), String> {
     let name = name_in(args).ok_or(USAGE)?;
-    let Found { at, device_id, name, speaks, older, .. } = find(&name, args, true)?;
+    let Found { at, device_id, name, speaks, older, .. } = find(&name, &target(args)?, true)?;
     if older {
         return Err(format!("{name} only has an older AirPlay, which Olo can't send to"));
     }
@@ -531,7 +539,7 @@ fn pair(args: &[String]) -> Result<(), String> {
 
 fn check(args: &[String]) -> Result<(), String> {
     let name = name_in(args).ok_or(USAGE)?;
-    let found = find(&name, args, false)?;
+    let found = find(&name, &target(args)?, false)?;
     if found.speaks == Speaks::Cast {
         cast::check(found.at, WAIT).map_err(|e| e.to_string())?;
         println!("{} answers.", found.name);
@@ -593,7 +601,7 @@ fn tracer() -> Trace {
 fn play(args: &[String]) -> Result<(), String> {
     // (What is to play, for telling the person of anything that keeps it
     // from being asked for at all.)
-    let notify = args.iter().any(|a| a == "--notify");
+    let notify = flag(args, "--notify");
     let asked = play_asked(args);
     if notify && let Err(why) = &asked {
         let words = words_in(args);
@@ -605,7 +613,7 @@ fn play(args: &[String]) -> Result<(), String> {
 }
 
 fn play_asked(args: &[String]) -> Result<(), String> {
-    let (json, trace, notify) = (args.iter().any(|a| a == "--json"), args.iter().any(|a| a == "--trace"), args.iter().any(|a| a == "--notify"));
+    let (json, trace, notify) = (flag(args, "--json"), flag(args, "--trace"), flag(args, "--notify"));
     let from = match option(args, "--from") {
         Some(text) => seconds_of(text).ok_or_else(|| format!("{text} isn't a time (seconds, or 1:02:03)"))?,
         None => 0.0,
@@ -613,7 +621,8 @@ fn play_asked(args: &[String]) -> Result<(), String> {
     // The receiver by --on, the rest the film; or the last word the
     // film and the words before it the receiver's name.
     let mut words = words_in(args);
-    let (receiver, what) = match option(args, "--on") {
+    let target = target(args)?;
+    let (receiver, what) = match target.on {
         Some(on) if !words.is_empty() => (on.to_owned(), words.join(" ")),
         None if words.len() >= 2 => {
             let what = words.pop().unwrap_or_default().to_owned();
@@ -622,9 +631,9 @@ fn play_asked(args: &[String]) -> Result<(), String> {
         _ => return Err(USAGE.into()),
     };
     let what = what.as_str();
-    let found = find(&receiver, args, false)?;
+    let found = find(&receiver, &target, false)?;
     let credentials = credentials(&found)?;
-    let receiver_id = found.says(args);
+    let receiver_id = found.says(&target);
     let Found { at, name, speaks, .. } = found;
     let (what, title) = if what.starts_with("http://") || what.starts_with("https://") {
         (What::Address(what.to_owned()), what.to_owned())
@@ -786,7 +795,7 @@ fn in_a_line(p: &Playing) -> String {
 
 fn playing(args: &[String]) -> Result<(), String> {
     let all = airplay::all();
-    if args.iter().any(|a| a == "--json") {
+    if flag(args, "--json") {
         println!("{}", serde_json::to_string_pretty(&all).unwrap_or_else(|_| "[]".into()));
     } else if all.is_empty() {
         println!("Nothing is playing.");
@@ -804,16 +813,17 @@ fn tell_plays(args: &[String], signal: i32) -> Result<(), String> {
     // (With no name and no --pid it's all of them. So what could be meant
     // to say which is an error where it says nothing here: `--on Den`, a
     // --pid or a name that came out empty.)
-    let mut rest = args.iter();
-    while let Some(a) = rest.next() {
-        if a.is_empty() || (a.starts_with("--") && (a != "--pid" || rest.next().is_none())) {
-            return Err(USAGE.into());
+    let mut pid = None;
+    for (word, value) in arguments(args) {
+        match (word, value) {
+            ("--pid", Some(n)) if pid.is_none() && !n.starts_with("--") && !n.trim().is_empty() => pid = Some(n),
+            (name, _) if !name.starts_with("--") && !name.trim().is_empty() => {}
+            _ => return Err(USAGE.into()),
         }
     }
     let name = name_in(args);
     let mut plays = name.as_deref().map_or_else(airplay::all, airplay::on);
-    // (One play exactly, by its process: Deskbar's menu.)
-    if let Some(pid) = option(args, "--pid") {
+    if let Some(pid) = pid {
         let pid = pid.parse::<u32>().map_err(|_| format!("{pid} isn't a play's number"))?;
         plays.retain(|p| p.pid == pid);
     }
@@ -880,6 +890,15 @@ mod tests {
         assert_eq!(option(&args, "--from"), Some("1:30"));
         assert_eq!(name_in(&args[..2]).as_deref(), Some("Front Room"));
         assert_eq!(name_in(&args[5..]), None);
+    }
+
+    #[test]
+    fn a_window_title_can_look_like_an_option() {
+        let args = ["--on", "cast:Den", "--window", "42", "--title", "--at", "--id", "aa"].map(String::from);
+        let what = show::what_of(&args).unwrap();
+        assert!(matches!(what.source, olo_capture::Source::Window { id: 42, .. }));
+        assert_eq!(what.title, "--at");
+        assert_eq!(target(&args).unwrap().at, None);
     }
 
     #[test]

@@ -52,7 +52,7 @@ use olo_airplay::{
 use olo_capture::{Capture, Source};
 use olo_protocol::airplay::{self, Playing};
 
-use super::{called, find, option, sound, tell, tracer, words_in};
+use super::{Target, USAGE, arguments, called, find, flag, option, sound, tracer};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// The last frame came to nothing (the encoder couldn't take it from the
@@ -111,29 +111,45 @@ fn agent_screen(name: &str) -> Option<(String, bool)> {
 }
 
 pub(crate) fn what_of(args: &[String]) -> Result<What, String> {
-    let titled = option(args, "--title").map(str::to_owned);
-    if let Some(id) = option(args, "--window") {
-        let id = id.parse::<u64>().map_err(|_| format!("{id} isn't a window's number"))?;
-        return Ok(What {
-            display: None,
-            source: Source::Window { id, app_id: String::new(), title: String::new() },
-            title: titled.unwrap_or_else(|| format!("Window {id}")),
-            sound: true,
-            screen: None,
-        });
+    // Only an omitted source means the first display. A misspelled or
+    // incomplete option must never turn a window into a whole display.
+    let mut source = None;
+    let mut display = None;
+    let mut titled = None;
+    for (word, value) in arguments(args) {
+        let required = || value.filter(|v| !v.trim().is_empty() && !v.starts_with("--")).ok_or(USAGE);
+        match word {
+            "--window" | "--screen" | "--workspace" if source.is_none() => source = Some((word, required()?)),
+            "--display" if display.is_none() => display = Some(required()?.to_owned()),
+            "--title" if titled.is_none() => titled = Some(value.ok_or(USAGE)?.to_owned()),
+            "--fps" | "--encoder" | "--lead" => {
+                required()?;
+            }
+            "--on" | "--at" | "--id" | "--json" | "--trace" | "--notify" | "--no-sound" => {}
+            _ if !word.starts_with("--") => {}
+            _ => return Err(USAGE.into()),
+        }
     }
-    if let Some(name) = option(args, "--screen") {
-        let (display, sound) = agent_screen(name).ok_or_else(|| format!("no agent screen {name} is running (olo-screen list says which are)"))?;
-        return Ok(What { display: Some(display), source: Source::Output(None), title: titled.unwrap_or_else(|| format!("Agent screen {name}")), sound, screen: Some(name.to_owned()) });
+    match source {
+        Some(("--window", id)) if display.is_none() => {
+            let id = id.parse::<u64>().map_err(|_| format!("{id} isn't a window's number"))?;
+            Ok(What { display: None, source: Source::Window { id, app_id: String::new(), title: String::new() }, title: titled.unwrap_or_else(|| format!("Window {id}")), sound: true, screen: None })
+        }
+        Some(("--screen", name)) if display.is_none() => {
+            let (display, sound) = agent_screen(name).ok_or_else(|| format!("no agent screen {name} is running (olo-screen list says which are)"))?;
+            Ok(What { display: Some(display), source: Source::Output(None), title: titled.unwrap_or_else(|| format!("Agent screen {name}")), sound, screen: Some(name.to_owned()) })
+        }
+        Some(("--workspace", n)) => {
+            let n = n.parse::<u32>().ok().filter(|n| *n >= 1).ok_or("--workspace is a number from 1")?;
+            let title = titled.unwrap_or_else(|| format!("Workspace {n}"));
+            Ok(What { display: None, source: Source::Workspace { output: display, index: n - 1 }, title, sound: true, screen: None })
+        }
+        None => {
+            let title = titled.unwrap_or_else(|| display.as_ref().map_or_else(|| "The screen".to_owned(), |d| format!("Display {d}")));
+            Ok(What { display: None, source: Source::Output(display), title, sound: true, screen: None })
+        }
+        _ => Err(USAGE.into()),
     }
-    let display = option(args, "--display").map(str::to_owned);
-    if let Some(n) = option(args, "--workspace") {
-        let n = n.parse::<u32>().ok().filter(|n| *n >= 1).ok_or("--workspace is a number from 1")?;
-        let title = titled.unwrap_or_else(|| format!("Workspace {n}"));
-        return Ok(What { display: None, source: Source::Workspace { output: display, index: n - 1 }, title, sound: true, screen: None });
-    }
-    let title = titled.unwrap_or_else(|| display.as_ref().map_or_else(|| "The screen".to_owned(), |d| format!("Display {d}")));
-    Ok(What { display: None, source: Source::Output(display), title, sound: true, screen: None })
 }
 
 /// Whose sound goes with what's shown: a window's app's, an agent
@@ -270,30 +286,56 @@ struct Held {
 
 type Slot = Arc<(Mutex<Held>, Condvar)>;
 
-pub fn show(args: &[String]) -> Result<(), String> {
-    let notify = args.iter().any(|a| a == "--notify");
-    let shown = shown(args);
-    if notify && let Err(why) = &shown {
-        let receiver = option(args, "--on").map(|on| called(&kept::all(), on));
+/// Keep the words of a receiver name together. In particular, if
+/// --title takes "--window" as its text, a following 42 cannot be
+/// part of the name. That would share the first display.
+fn receiver(args: &[String]) -> Result<(Target<'_>, String), String> {
+    let target = super::target(args)?;
+    let mut words = Vec::new();
+    let mut finished = false;
+    for (word, value) in arguments(args) {
+        if word.starts_with("--") {
+            finished |= !words.is_empty() || (word == "--title" && value.is_some_and(|title| title.starts_with("--")));
+        } else if finished || word.trim().is_empty() {
+            return Err(USAGE.into());
+        } else {
+            words.push(word);
+        }
+    }
+    let name = match (target.on, words.is_empty()) {
+        (Some(key), true) => key.to_owned(),
+        (None, false) => words.join(" "),
+        _ => return Err(USAGE.into()),
+    };
+    Ok((target, name))
+}
+
+pub fn show(args: &[String], tell: impl FnOnce(&str, &str, &str)) -> Result<(), String> {
+    let (result, on) = match receiver(args) {
+        Ok((target, name)) => (shown(args, &name, &target), target.on),
+        Err(why) => (Err(why), None),
+    };
+    if flag(args, "--notify")
+        && let Err(why) = &result
+    {
+        let receiver = on.map(|key| called(&kept::all(), key));
         let title = what_of(args).map(|w| w.title).unwrap_or_else(|_| "it".into());
         tell(receiver.as_deref().unwrap_or("The receiver"), &title, why);
     }
-    shown
+    result
 }
 
-fn shown(args: &[String]) -> Result<(), String> {
-    let (trace, json) = (args.iter().any(|a| a == "--trace"), args.iter().any(|a| a == "--json"));
+fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), String> {
+    let (trace, json) = (flag(args, "--trace"), flag(args, "--json"));
     let what = what_of(args)?;
-    let with_sound = what.sound && !args.iter().any(|a| a == "--no-sound");
+    let with_sound = what.sound && !flag(args, "--no-sound");
     let fps_asked = option(args, "--fps").map(|f| f.parse::<u32>().map_err(|_| format!("{f} isn't a number of frames a second"))).transpose()?.map(|f| f.clamp(1, 120));
     let choice = match option(args, "--encoder") {
         Some(e) => olo_video::Choice::parse(e).ok_or("--encoder is auto, vaapi, nvidia or cpu")?,
         None => olo_video::Choice::Auto,
     };
     let lead = option(args, "--lead").map(|ms| ms.parse::<u64>().map(Duration::from_millis).map_err(|_| format!("{ms} isn't milliseconds"))).transpose()?;
-    let words = words_in(args);
-    let receiver = option(args, "--on").map(str::to_owned).or_else(|| (!words.is_empty()).then(|| words.join(" "))).ok_or(super::USAGE)?;
-    let found = find(&receiver, args, false)?;
+    let found = find(receiver, target, false)?;
     let name = found.name.clone();
     let credentials = super::credentials(&found)?;
     if found.blind {
@@ -397,7 +439,7 @@ fn shown(args: &[String]) -> Result<(), String> {
             pid,
             receiver: name.clone(),
             speaks: found.speaks,
-            receiver_id: found.says(args),
+            receiver_id: found.says(target),
             title: what.title.clone(),
             path: None,
             state: if paused { "paused" } else { "showing" }.into(),
@@ -841,6 +883,34 @@ fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_keeps_the_receiver_name_and_literal_title() {
+        for title in ["--at", "--id", "--window"] {
+            let args = ["--json", "Living", "Room", "--at", "cast:127.0.0.1:8009", "--title", title].map(String::from);
+            let (target, name) = receiver(&args).unwrap();
+            assert_eq!(name, "Living Room");
+            assert_eq!(target.at, Some("cast:127.0.0.1:8009"));
+            assert_eq!(what_of(&args).unwrap().title, title);
+        }
+    }
+
+    #[test]
+    fn show_notifies_on_bad_receiver_arguments() {
+        for last in ["--at", "extra"] {
+            let args = ["--notify", "--on", "cast:Den", last].map(String::from);
+            let mut notified = false;
+            let result = show(&args, |receiver, _, why| {
+                assert_eq!(receiver, "The receiver");
+                assert_eq!(why, USAGE);
+                notified = true;
+            });
+            assert_eq!(result.unwrap_err(), USAGE);
+            assert!(notified, "{args:?}");
+        }
+        let args = ["--on", "cast:Den", "--title", "--notify", "--at"].map(String::from);
+        assert_eq!(show(&args, |_, _, _| panic!("--notify is the title")).unwrap_err(), USAGE);
+    }
 
     #[test]
     fn a_picture_in_the_middle_of_a_black_one() {

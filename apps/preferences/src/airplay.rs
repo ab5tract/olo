@@ -22,7 +22,7 @@ use std::{
 
 use olo_airplay::{Kind, Pairing, Receiver, Speaks, cast, kept};
 use olo_kit::{
-    Child, Cx, ParentElement as _, Styled as _, ViewRef, WindowCx, div, metrics as m, px,
+    Child, Cx, ParentElement as _, Styled as _, WindowCx, div, metrics as m, px,
     widgets::{Button, Column, ColumnListView, EmptyState, ListModel, StringView, TextControl, TextField, TextFieldEvent, inline_warning},
 };
 use olo_protocol::airplay::{self as ap, Paired, Playing, Shown};
@@ -46,18 +46,70 @@ struct Shared {
     plays: Vec<Playing>,
     /// What's being done to which receiver, by its key ("Pairing…").
     doing: HashMap<String, &'static str>,
-    /// A receiver showing its code, waiting for it typed here (its key
-    /// and name).
-    asking: Option<(String, String)>,
+    /// Only one receiver can ask for a code at a time.
+    pairing: Option<Pending>,
     /// What last happened, said (true: it went wrong).
     said: Option<(bool, String)>,
 }
 
 struct Link {
     shared: Arc<Mutex<Shared>>,
-    /// The pairing begun (the receiver shows its code while it's held).
-    pairing: Arc<Mutex<Option<Pairing>>>,
     proxy: olo_kit::Proxy,
+}
+
+struct Pending {
+    prompt: Arc<Prompt>,
+    /// The receiver shows its code while we hold the connection here.
+    /// This is empty while a worker starts or finishes pairing.
+    connection: Option<Pairing>,
+}
+
+struct Prompt {
+    key: String,
+    name: String,
+}
+
+enum Done {
+    Code(Box<Pairing>),
+    Message(String),
+}
+
+impl Shared {
+    fn asking(&self) -> Option<&Arc<Prompt>> {
+        self.pairing.as_ref().filter(|p| p.connection.is_some()).map(|p| &p.prompt)
+    }
+
+    fn owns(&self, key: &str, prompt: Option<&Arc<Prompt>>) -> bool {
+        let active = self.pairing.as_ref().filter(|p| p.prompt.key == key);
+        match (active, prompt) {
+            (Some(p), Some(owner)) => Arc::ptr_eq(&p.prompt, owner),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    // A failed spawn takes the same path as a failed request.
+    fn finish(&mut self, key: &str, prompt: Option<&Arc<Prompt>>, result: Result<Done, String>) {
+        if !self.owns(key, prompt) {
+            return;
+        }
+        self.doing.remove(key);
+        match result {
+            Ok(Done::Code(connection)) => {
+                if prompt.is_some()
+                    && let Some(p) = &mut self.pairing
+                {
+                    p.connection = Some(*connection);
+                }
+                return;
+            }
+            Ok(Done::Message(said)) => self.said = Some((false, said)),
+            Err(e) => self.said = Some((true, e)),
+        }
+        if prompt.is_some() {
+            self.pairing = None;
+        }
+    }
 }
 
 /// The key a receiver is known by here (its id, or its name).
@@ -112,7 +164,7 @@ fn link(proxy: olo_kit::Proxy) -> &'static Link {
     static LINK: OnceLock<Link> = OnceLock::new();
     LINK.get_or_init(|| {
         if cfg!(test) {
-            return Link { shared: Arc::new(Mutex::new(test_shared())), pairing: Arc::default(), proxy };
+            return Link { shared: Arc::new(Mutex::new(test_shared())), proxy };
         }
         let shared: Arc<Mutex<Shared>> = Arc::new(Mutex::new(Shared { paired: ap::paired(), plays: ap::all(), ..Default::default() }));
         let (sh, out) = (shared.clone(), proxy.clone());
@@ -131,7 +183,7 @@ fn link(proxy: olo_kit::Proxy) -> &'static Link {
         });
         // (The app's for as long as it runs, as the link is.)
         std::mem::forget(watch);
-        Link { shared, pairing: Arc::default(), proxy }
+        Link { shared, proxy }
     })
 }
 
@@ -162,64 +214,78 @@ fn search(link: &'static Link) {
     });
 }
 
-/// Something slow done to a receiver on its own thread, said as it goes
-/// (`doing`) and when it's done (an error, or `done`'s words).
-fn act(link: &'static Link, key: String, doing: &'static str, f: impl FnOnce() -> Result<Option<String>, String> + Send + 'static) {
-    link.shared.lock().unwrap().doing.insert(key.clone(), doing);
-    link.proxy.send(Msg::Redraw);
-    let _ = std::thread::Builder::new().name("airplay-act".into()).spawn(move || {
-        let r = f();
+/// Run one action at a time for each receiver. A click from an older
+/// view must not take the key while a pairing owns it.
+fn act(link: &'static Link, key: String, prompt: Option<&Arc<Prompt>>, doing: &'static str, f: impl FnOnce() -> Result<Done, String> + Send + 'static) {
+    {
         let mut s = link.shared.lock().unwrap();
-        s.doing.remove(&key);
-        match r {
-            Ok(Some(said)) => s.said = Some((false, said)),
-            Ok(None) => {}
-            Err(e) => s.said = Some((true, e)),
+        if s.doing.contains_key(&key) || !s.owns(&key, prompt) {
+            return;
         }
-        drop(s);
+        s.doing.insert(key.clone(), doing);
+        s.said = None;
+    }
+    link.proxy.send(Msg::Redraw);
+    let worker_key = key.clone();
+    let worker_prompt = prompt.cloned();
+    let worker = std::thread::Builder::new().name("airplay-act".into()).spawn(move || {
+        let result = f();
+        link.shared.lock().unwrap().finish(&worker_key, worker_prompt.as_ref(), result);
         link.proxy.send(Msg::Redraw);
     });
+    if let Err(e) = worker {
+        link.shared.lock().unwrap().finish(&key, prompt, Err(e.to_string()));
+        link.proxy.send(Msg::Redraw);
+    }
 }
 
 /// Ask the receiver to show its code (it waits for it typed here).
 fn begin_pairing(link: &'static Link, r: Receiver) {
     let Some(at) = r.at() else { return };
     let key = key_of(&r);
-    link.shared.lock().unwrap().said = None;
-    act(link, key.clone(), "Asking…", move || {
-        let p = Pairing::begin(at, &r.device_id, &r.name, WAIT).map_err(|e| olo_kit::tr!("{} didn't start pairing: {}.", r.name, e))?;
-        *link.pairing.lock().unwrap() = Some(p);
-        link.shared.lock().unwrap().asking = Some((key, r.name.clone()));
-        Ok(None)
+    let prompt = Arc::new(Prompt { key: key.clone(), name: r.name.clone() });
+    {
+        let mut s = link.shared.lock().unwrap();
+        if s.pairing.is_some() || s.doing.contains_key(&key) {
+            return;
+        }
+        s.pairing = Some(Pending { prompt: prompt.clone(), connection: None });
+    }
+    act(link, key, Some(&prompt), "Asking…", move || {
+        let pairing = Pairing::begin(at, &r.device_id, &r.name, WAIT).map_err(|e| olo_kit::tr!("{} didn't start pairing: {}.", r.name, e))?;
+        Ok(Done::Code(Box::new(pairing)))
     });
 }
 
-/// The code typed: paired (and kept), or why not.
-fn finish_pairing(link: &'static Link, code: String) {
-    let Some((key, name)) = link.shared.lock().unwrap().asking.take() else { return };
-    let Some(p) = link.pairing.lock().unwrap().take() else { return };
-    act(link, key, "Pairing…", move || match p.finish(code.trim()) {
-        Ok(_) => Ok(Some(olo_kit::tr!("Paired with {}.", name))),
-        Err(e) => Err(olo_kit::tr!("Pairing with {} didn't work: {}.", name, e)),
+/// Pair with the code or cancel. A click from an old prompt must leave
+/// a new one alone, even if both came from the same receiver.
+fn answer(link: &'static Link, prompt: &Arc<Prompt>, code: Option<String>) -> bool {
+    let mut s = link.shared.lock().unwrap();
+    let Some(p) = s.pairing.as_mut().filter(|p| Arc::ptr_eq(&p.prompt, prompt)).and_then(|p| p.connection.take()) else { return false };
+    let Some(code) = code else {
+        s.pairing = None;
+        drop(s);
+        drop(p);
+        link.proxy.send(Msg::Redraw);
+        return true;
+    };
+    drop(s);
+    let name = prompt.name.clone();
+    act(link, prompt.key.clone(), Some(prompt), "Pairing…", move || {
+        p.finish(code.trim()).map_err(|e| olo_kit::tr!("Pairing with {} didn't work: {}.", name, e))?;
+        Ok(Done::Message(olo_kit::tr!("Paired with {}.", name)))
     });
-}
-
-/// Stop pairing: the receiver takes its code down.
-fn cancel_pairing(link: &'static Link) {
-    link.pairing.lock().unwrap().take();
-    link.shared.lock().unwrap().asking = None;
-    link.proxy.send(Msg::Redraw);
+    true
 }
 
 /// Add a Chromecast to the menus: it has no code to type, so that it
 /// answers is all there is to ask.
 fn add(link: &'static Link, r: Receiver) {
     let Some(at) = r.at() else { return };
-    link.shared.lock().unwrap().said = None;
-    act(link, key_of(&r), "Adding…", move || {
+    act(link, key_of(&r), None, "Adding…", move || {
         cast::check(at, WAIT).map_err(|e| format!("{}: {e}.", r.name))?;
         kept::keep(kept::Kept { device_id: r.device_id, name: r.name.clone(), credentials: String::new(), speaks: r.speaks }).map_err(|e| olo_kit::tr!("{} couldn't be added: {}.", r.name, e))?;
-        Ok(Some(olo_kit::tr!("Added {}.", r.name)))
+        Ok(Done::Message(olo_kit::tr!("Added {}.", r.name)))
     });
 }
 
@@ -231,6 +297,7 @@ pub struct State {
     searched: bool,
     /// The code the receiver shows, typed.
     code: Child<TextField>,
+    prompt: Option<Arc<Prompt>>,
     link: &'static Link,
 }
 
@@ -242,15 +309,19 @@ impl State {
         cx.subscribe(&code, move |v: &mut PanelView, e: &TextFieldEvent, cx| {
             if matches!(e, TextFieldEvent::Entered)
                 && let panel::State::AirPlay(st) = &v.state
+                && let Some(prompt) = &st.prompt
             {
-                let typed = st.code.read(cx).text().to_owned();
-                if !typed.trim().is_empty() {
-                    clear(st.code.downgrade(), cx);
-                    finish_pairing(link, typed);
-                }
+                st.submit(prompt, cx);
             }
         });
-        State { list: ListModel::new(false), selected: None, searched: false, code, link }
+        State { list: ListModel::new(false), selected: None, searched: false, code, prompt: None, link }
+    }
+
+    fn submit(&self, prompt: &Arc<Prompt>, cx: &mut WindowCx) {
+        let typed = self.code.read(cx).text().trim().to_owned();
+        if !typed.is_empty() {
+            answer(self.link, prompt, Some(typed));
+        }
     }
 }
 
@@ -267,12 +338,8 @@ pub fn choose(st: &mut State, name: &str) {
 pub fn list_more(st: &mut State, more: usize, cx: &mut WindowCx) {
     let mut shared = test_shared();
     shared.found.get_or_insert_default().splice(0..0, (0..more).map(|n| Receiver::of_a_test_cast(&format!("Classroom {n}"), std::net::SocketAddr::from(([127, 0, 0, 1], 8009)))));
-    st.link = Box::leak(Box::new(Link { shared: Arc::new(Mutex::new(shared)), pairing: Arc::default(), proxy: olo_kit::proxy() }));
+    st.link = Box::leak(Box::new(Link { shared: Arc::new(Mutex::new(shared)), proxy: olo_kit::proxy() }));
     st.list.scroll_to_end(cx);
-}
-
-fn clear(field: ViewRef<TextField>, cx: &mut WindowCx) {
-    field.update(cx, |f, cx| f.set_text("", cx));
 }
 
 fn state_of(v: &mut PanelView) -> Option<&mut State> {
@@ -294,8 +361,9 @@ struct Row {
     found: Option<Receiver>,
     /// Paired with (a Chromecast, added), as it's kept.
     kept: Option<Paired>,
-    /// Another row has its name and speaks the same.
-    twin: bool,
+    /// Another row has this name and protocol. Show the end of the id
+    /// beside the name, or nothing if this receiver has no id.
+    twin: Option<String>,
 }
 
 impl Row {
@@ -304,13 +372,13 @@ impl Row {
     /// that says an id, or the address it was reached by, isn't on a
     /// receiver that has only a name: several can be called that.
     fn has(&self, p: &Playing) -> bool {
-        p.speaks == self.speaks && if p.receiver_id.is_empty() { p.receiver == self.name && !self.twin } else { p.receiver_id.eq_ignore_ascii_case(&self.id) }
+        p.speaks == self.speaks && if p.receiver_id.is_empty() { p.receiver == self.name && self.twin.is_none() } else { p.receiver_id.eq_ignore_ascii_case(&self.id) }
     }
 
     /// What the list says after its name, where two have it: the end of
     /// its id (nothing for one without).
-    fn ending(&self) -> String {
-        ap::ending(&self.id).filter(|_| self.twin).map_or_else(String::new, |end| format!(" ({end})"))
+    fn ending(&self) -> &str {
+        self.twin.as_deref().unwrap_or_default()
     }
 
     /// The receiver, if it's one to pair with (a Chromecast, to add): it's
@@ -336,16 +404,25 @@ fn rows(found: &[Receiver], paired: &[Paired]) -> Vec<Row> {
         .map(|r| {
             // (By its id before one that's kept by its name alone.)
             let kept = paired.iter().filter(|p| p.is(r.speaks, &r.device_id, &r.name)).max_by_key(|p| !p.device_id.is_empty()).cloned();
-            Row { key: key_of(r), id: r.device_id.clone(), name: r.name.clone(), speaks: r.speaks, kept, found: Some(r.clone()), twin: false }
+            Row { key: key_of(r), id: r.device_id.clone(), name: r.name.clone(), speaks: r.speaks, kept, found: Some(r.clone()), twin: None }
         })
         .collect();
     for p in paired {
         if !rows.iter().any(|r| r.kept.as_ref() == Some(p)) {
-            rows.push(Row { key: p.key(), id: p.device_id.clone(), name: p.name.clone(), speaks: p.speaks, kept: Some(p.clone()), found: None, twin: false });
+            rows.push(Row { key: p.key(), id: p.device_id.clone(), name: p.name.clone(), speaks: p.speaks, kept: Some(p.clone()), found: None, twin: None });
         }
     }
+    // Compare from the end so only the ids that share a suffix grow.
+    let ids: Vec<Vec<char>> = rows.iter().map(|r| ap::legible(&r.id).to_uppercase().chars().rev().filter(|c| *c != ':').collect()).collect();
     for i in 0..rows.len() {
-        rows[i].twin = rows.iter().enumerate().any(|(n, r)| n != i && r.name == rows[i].name && r.speaks == rows[i].speaks);
+        let twins = rows.iter().enumerate().filter(|(n, r)| *n != i && r.name == rows[i].name && r.speaks == rows[i].speaks);
+        let tied = twins.clone().any(|(n, _)| ids[i] == ids[n]);
+        let shared = twins.map(|(n, _)| ids[i].iter().zip(&ids[n]).take_while(|(a, b)| a == b).count()).max();
+        if let Some(shared) = shared {
+            // Removing colons or changing case can erase the only difference.
+            let end: String = if tied { ap::legible(&rows[i].id) } else { ids[i].iter().take(4.max(shared + 1)).rev().collect() };
+            rows[i].twin = Some(if end.is_empty() { String::new() } else { format!(" ({end})") });
+        }
     }
     rows
 }
@@ -358,10 +435,16 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
             search(link);
         }
     }
-    let (found, searching, paired, plays, doing, asking, said) = {
+    let (found, searching, paired, plays, doing, pairing, asking, said) = {
         let s = link.shared.lock().unwrap();
-        (s.found.clone(), s.searching, s.paired.clone(), s.plays.clone(), s.doing.clone(), s.asking.clone(), s.said.clone())
+        (s.found.clone(), s.searching, s.paired.clone(), s.plays.clone(), s.doing.clone(), s.pairing.is_some(), s.asking().cloned(), s.said.clone())
     };
+    // The same pairing can appear in more than one window. Discard its
+    // code in each of them when that prompt closes or changes.
+    if st.prompt.as_ref().is_some_and(|old| asking.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new))) {
+        st.code.update(ui.cx, |field, cx| field.clear_secret(cx));
+    }
+    st.prompt = asking.clone();
     ui.add(StringView::new(olo_kit::tr!("This computer is “{}” to receivers.", olo_airplay::our_name())).dim(true));
 
     let rows = rows(found.as_deref().unwrap_or_default(), &paired);
@@ -404,19 +487,19 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                 {
                     if r.speaks == Speaks::Cast {
                         add(link, r.clone());
-                    } else {
+                    } else if !pairing {
                         field.focus(cx);
                         begin_pairing(link, r.clone());
                     }
                 }
             }
         };
-        let (cells, doing2, plays2, asked) = (rows.clone(), doing.clone(), plays.clone(), asking.as_ref().map(|a| a.0.clone()));
+        let (cells, doing2, plays2, asked) = (rows.clone(), doing.clone(), plays.clone(), asking.as_ref().map(|a| a.key.clone()));
         let list = ColumnListView::new(ui.cx, "airplay-receivers", &st.list, columns, rows.len(), move |_: &PanelView, cell, g| {
             let r = &cells[cell.row];
             match cell.column {
                 // (A name too long for the column is cut before its end.)
-                0 => cell.text_keeping(g, &r.name, &r.ending()),
+                0 => cell.text_keeping(g, &r.name, r.ending()),
                 1 => cell.text(g, r.found.as_ref().map_or(if r.speaks == Speaks::Cast { "Chromecast" } else { "" }, kind_said).to_owned()),
                 _ => {
                     let on: Vec<&Playing> = plays2.iter().filter(|p| r.has(p)).collect();
@@ -443,18 +526,16 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
     }
 
     // The receiver showing its code: the code, typed.
-    if let Some((_, name)) = &asking {
+    if let Some(prompt) = asking.clone() {
         let typed = st.code.read(ui.cx).text().trim().to_owned();
-        let field = st.code.downgrade();
         let code_field = &st.code;
         ui.bbox("Pairing", |ui| {
-            ui.label(olo_kit::tr!("Type the code “{}” shows on its screen.", name));
+            ui.label(olo_kit::tr!("Type the code “{}” shows on its screen.", prompt.name));
             ui.add(TextControl::new(ui.cx, code_field).label("Code:").divider(72.0));
+            let shown = prompt.clone();
             let pair = ui.on_click_view(move |v, cx| {
                 if let Some(st) = state_of(v) {
-                    let typed = st.code.read(cx).text().to_owned();
-                    clear(st.code.downgrade(), cx);
-                    finish_pairing(link, typed);
+                    st.submit(&shown, cx);
                 }
             });
             ui.add(
@@ -462,9 +543,8 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                     .flex()
                     .flex_row()
                     .gap(px(m::SPACING))
-                    .child(Button::new("Cancel").on_click(move |_, cx| {
-                        clear(field, cx);
-                        cancel_pairing(link);
+                    .child(Button::new("Cancel").on_click(move |_, _| {
+                        answer(link, &prompt, None);
                     }))
                     .child(Button::new("Pair").default(true).enabled(!typed.is_empty()).on_click(pair)),
             );
@@ -491,7 +571,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
             // (While one shows its code, its box has the buttons.)
             (Some(found), None) if asking.is_none() && r.to_pair().is_some() => {
                 let (found, field) = (found.clone(), st.code.downgrade());
-                row = row.child(Button::new("Pair…").default(true).enabled(!busy).on_click(move |_, cx| {
+                row = row.child(Button::new("Pair…").default(true).enabled(!busy && !pairing).on_click(move |_, cx| {
                     field.focus(cx);
                     begin_pairing(link, found.clone());
                 }));
@@ -514,26 +594,25 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                     let key = r.key.clone();
                     row = row.child(Button::new("Check").enabled(!busy).on_click(move |_, _| {
                         let f = f.clone();
-                        link.shared.lock().unwrap().said = None;
-                        act(link, key.clone(), "Checking…", move || {
+                        act(link, key.clone(), None, "Checking…", move || {
                             let at = f.at().ok_or_else(|| olo_kit::tr!("{} didn't say where it is.", f.name))?;
                             if f.speaks == Speaks::Cast {
                                 cast::check(at, WAIT).map_err(|e| format!("{}: {e}.", f.name))?;
-                                return Ok(Some(olo_kit::tr!("{} answers.", f.name)));
+                                return Ok(Done::Message(olo_kit::tr!("{} answers.", f.name)));
                             }
                             let k = kept::of(f.speaks, &f.device_id, &f.name).ok_or_else(|| olo_kit::tr!("{} isn't paired with.", f.name))?;
                             olo_airplay::check(at, &k, WAIT).map_err(|e| format!("{}: {e}.", f.name))?;
-                            Ok(Some(olo_kit::tr!("{} knows this computer.", f.name)))
+                            Ok(Done::Message(olo_kit::tr!("{} knows this computer.", f.name)))
                         });
                     }));
                 }
                 let (key, name, speaks) = (r.key.clone(), r.name.clone(), r.speaks);
                 row = row.child(Button::new("Forget").enabled(!busy).on_click(move |_, _| {
                     let (kept, name) = (kept.clone(), name.clone());
-                    act(link, key.clone(), "Forgetting…", move || {
+                    act(link, key.clone(), None, "Forgetting…", move || {
                         // (One that isn't kept any more is forgotten too.)
                         kept::forget(kept.speaks, &kept.device_id, &kept.name).map_err(|e| olo_kit::tr!("{} couldn't be forgotten: {}.", name, e))?;
-                        Ok(Some(match speaks {
+                        Ok(Done::Message(match speaks {
                             Speaks::Cast => olo_kit::tr!("Forgot {}: add it again to use it.", name),
                             Speaks::AirPlay => olo_kit::tr!("Forgot {}: pair with it again to use it.", name),
                         }))
@@ -559,6 +638,96 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_pair_click_cannot_replace_the_code_prompt() {
+        use olo_airplay::pairing::fake;
+        use std::sync::{Mutex, mpsc};
+
+        let (tx, rx) = mpsc::channel();
+        let proxy = olo_kit::Proxy::new(move |_| {
+            let _ = tx.send(());
+        });
+        let link = Box::leak(Box::new(Link { shared: Arc::default(), proxy }));
+        let first = Arc::new(Mutex::new(fake::Receiver::new("1234")));
+        let second = Arc::new(Mutex::new(fake::Receiver::new("5678")));
+        let den = Receiver::of_a_test("Den", fake::serve(first.clone()));
+        let studio = Receiver::of_a_test("Studio", fake::serve(second.clone()));
+        // Hold the receivers' replies until both clicks reach Preferences.
+        let hold = (first.lock().unwrap(), second.lock().unwrap());
+        begin_pairing(link, den.clone());
+        begin_pairing(link, studio.clone());
+        let asked = link.shared.lock().unwrap().doing.clone();
+        drop(hold);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked.contains_key(&key_of(&den)));
+        let prompt = || {
+            loop {
+                rx.recv_timeout(WAIT).expect("the receiver showed its code");
+                let s = link.shared.lock().unwrap();
+                if s.doing.is_empty() {
+                    return s.asking().unwrap().clone();
+                }
+            }
+        };
+        let first = prompt();
+        assert_eq!(first.name, "Den");
+        begin_pairing(link, studio.clone());
+        assert!(link.shared.lock().unwrap().doing.is_empty());
+        assert!(answer(link, &first, None));
+        begin_pairing(link, studio);
+        let second = prompt();
+        assert_eq!(second.name, "Studio");
+        assert!(!answer(link, &first, None));
+        assert!(!answer(link, &first, Some("1234".into())));
+        assert!(answer(link, &second, None));
+    }
+
+    #[test]
+    fn a_stale_action_cannot_take_the_pairing_key() {
+        use std::sync::mpsc;
+        let prompt = Arc::new(Prompt { key: "aa".into(), name: "Den".into() });
+        let shared = Shared { pairing: Some(Pending { prompt: prompt.clone(), connection: None }), ..Default::default() };
+        let link = Box::leak(Box::new(Link { shared: Arc::new(Mutex::new(shared)), proxy: olo_kit::Proxy::new(|_| {}) }));
+        let (tx, rx) = mpsc::channel();
+        act(link, prompt.key.clone(), None, "Checking…", move || {
+            tx.send(()).unwrap();
+            Ok(Done::Message(String::new()))
+        });
+        assert!(matches!(rx.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected)));
+        let s = link.shared.lock().unwrap();
+        assert!(s.doing.is_empty() && Arc::ptr_eq(&s.pairing.as_ref().unwrap().prompt, &prompt));
+    }
+
+    #[test]
+    fn a_failed_worker_can_only_close_its_own_prompt() {
+        let prompt = || Arc::new(Prompt { key: "aa".into(), name: "Den".into() });
+        let (old, current) = (prompt(), prompt());
+        let mut s = Shared { pairing: Some(Pending { prompt: current.clone(), connection: None }), ..Default::default() };
+        s.doing.insert(current.key.clone(), "Asking…");
+        s.finish(&old.key, None, Err("other action".into()));
+        s.finish(&old.key, Some(&old), Err("old request".into()));
+        assert!(Arc::ptr_eq(&s.pairing.as_ref().unwrap().prompt, &current));
+        assert!(s.doing.contains_key(&current.key) && s.said.is_none());
+        s.finish(&current.key, Some(&current), Err("current request".into()));
+        assert!(s.pairing.is_none() && s.doing.is_empty());
+        assert_eq!(s.said, Some((true, "current request".into())));
+    }
+
+    #[test]
+    fn different_ids_can_have_the_same_normalized_ending() {
+        let paired = ["AA:12:34", "AA1234", "ß1234", "SS1234"].map(|id| Paired { device_id: id.into(), name: "Den".into(), speaks: Speaks::Cast });
+        let rows = rows(&[], &paired);
+        assert_eq!(rows.iter().map(Row::ending).collect::<Vec<_>>(), [" (AA:12:34)", " (AA1234)", " (ß1234)", " (SS1234)"]);
+    }
+
+    #[test]
+    fn only_matching_receiver_endings_need_more_than_four_characters() {
+        let cast = |id: &str| Paired { device_id: id.into(), name: "Den".into(), speaks: Speaks::Cast };
+        let paired = ["30:12:34", "a01234", "00:56:78", ""].map(cast);
+        let names = rows(&[], &paired).into_iter().map(|r| r.name.clone() + r.ending()).collect::<Vec<_>>();
+        assert_eq!(names, ["Den (301234)", "Den (A01234)", "Den (5678)", "Den"]);
+    }
 
     /// Pairing is offered with a receiver that's there, isn't paired with
     /// and has the pairing for it.
@@ -586,7 +755,7 @@ mod tests {
         let both = super::rows(std::slice::from_ref(&there), &[cast("", "Living Room"), one.clone()]);
         assert_eq!(both.iter().map(|r| r.kept.as_ref().unwrap().device_id.as_str()).collect::<Vec<_>>(), [one.device_id.as_str(), ""]);
         let rows = rows(&[there], &[den, other, one]);
-        assert_eq!(rows.iter().map(|r| r.name.clone() + &r.ending()).collect::<Vec<_>>(), ["Living Room (3F2A)", "Den", "Living Room (81C0)"]);
+        assert_eq!(rows.iter().map(|r| r.name.clone() + r.ending()).collect::<Vec<_>>(), ["Living Room (3F2A)", "Den", "Living Room (81C0)"]);
         let on_any = |rows: &[Row], receiver: &str, id: &str| {
             let play = Playing { receiver: receiver.into(), receiver_id: id.into(), speaks: Speaks::Cast, ..test_shared().plays.remove(0) };
             rows.iter().map(|r| r.has(&play)).collect::<Vec<_>>()

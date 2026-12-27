@@ -525,6 +525,105 @@ fn a_menus_receiver_is_that_one_or_none() {
     }
 }
 
+#[test]
+fn a_receiver_option_needs_one_value() {
+    let dir = own_dir();
+    let run = |args: &[&str]| run(dir.path(), args);
+    for args in [
+        &["show", "--on", "cast:Den", "--id", "aa", "--at"][..],
+        &["play", "--on", "cast:Den", "film.mp4", "--at"],
+        &["show", "--on", "cast:Den", "--on", "cast:Studio"],
+        &["play", "--on", "cast:Den", "film.mp4", "--at", "--json"],
+        &["show", "Den", "--on"],
+        &["show", "Den", "--title", "--on", "--id", "aa"],
+    ] {
+        let (ok, said) = run(args);
+        assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_window_title_cannot_redirect_a_showing() {
+    let dir = own_dir();
+    for title in ["--at", "--on", "--id"] {
+        let (ok, said) = run(dir.path(), &["show", "--title", title, "--on", "cast:Den", "--id", "aa"]);
+        assert!(!ok && said.contains(": Den didn't answer"), "{title}: {said}");
+    }
+}
+
+#[test]
+fn show_rejects_extra_words_with_a_menu_key() {
+    let dir = own_dir();
+    for args in [&["show", "--on", "cast:Den", "--title", "--window", "42"][..], &["show", "--on", "cast:Den", "--title", "--at", "cast:other"], &["show", "Studio", "--on", "cast:Den"]] {
+        let (ok, said) = run(dir.path(), args);
+        assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn show_rejects_a_split_receiver_name() {
+    let dir = own_dir();
+    let socket = dir.path().join("display");
+    let _desk = desk::Desk::at(&socket, 130);
+    let tv = Arc::new(Mutex::new(cast::fake::Tv::default()));
+    let at = format!("cast:{}", cast::fake::serve(tv.clone()));
+    // If --window becomes the title, 42 must not turn Den into Den 42
+    // and send the whole display to the supplied address.
+    let mut show = command(dir.path(), "")
+        .env("WAYLAND_DISPLAY", &socket)
+        .args(["show", "Den", "--at", &at, "--title", "--window", "42", "--no-sound", "--encoder", "cpu", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let first = BufReader::new(show.stdout.take().unwrap()).lines().next();
+    if first.is_some() {
+        let _ = show.kill();
+    }
+    let out = show.wait_with_output().unwrap();
+    assert!(first.is_none(), "{first:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("usage:"), "{said}");
+    assert!(tv.lock().unwrap().asked.is_empty());
+}
+
+#[test]
+fn show_does_not_guess_the_source() {
+    let dir = own_dir();
+    for args in [
+        &["show", "Den", "--window"][..],
+        &["show", "Den", "--screen"],
+        &["show", "Den", "--workspace"],
+        &["show", "Den", "--display"],
+        &["show", "Den", "--display", ""],
+        &["show", "Den", "--display", "--window", "42"],
+        &["show", "Den", "--win", "42"],
+        &["show", "Den", "--trace", "42"],
+        &["show", "--title", "--window", "42", "Den"],
+        &["show", "Den", "--title", "--at", "cast:other"],
+        &["show", "--on", "cast:Den", "--window=42"],
+        &["show", "--on", "cast:Den", "--pid", "42"],
+        &["show", "Den", "--window", "42", "--window", "43"],
+        &["show", "Den", "--window", "42", "--workspace", "1"],
+        &["show", "Den", "--screen", "office", "--display", "eDP-1"],
+    ] {
+        let (ok, said) = run(dir.path(), args);
+        assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_stale_chromecast_name_is_never_an_id() {
+    let dir = own_dir();
+    let folder = dir.path().join("olo/airplay");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("pairings.json"), r#"[{"device_id":"cast:den","name":"Studio","credentials":""}]"#).unwrap();
+    for args in [&["play", "--on", "cast:Den", "film.mp4"][..], &["show", "--on", "cast:Den"]] {
+        let (ok, said) = run(dir.path(), args);
+        assert!(!ok && said.contains(": Den didn't answer"), "{args:?}: {said}");
+    }
+}
+
 /// Two Chromecasts there have the name that one was added by, and
 /// Preferences lists both: the display is shown on the one that was
 /// chosen there, by its id or as the one that says none. The other is
@@ -564,19 +663,22 @@ fn a_display_is_shown_on_the_one_that_was_chosen() {
         assert_eq!(cast::fake::asked(&tvs[0])[0], "LAUNCH 0F5096E8");
         assert!(tvs[1].lock().unwrap().asked.is_empty(), "{receivers}: the other was asked");
     }
-    let refused = |id: &str, receivers: &str| {
-        let mut show = show(id, receivers).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let refused = |id: &str, receivers: &str, extra: &[&str], why: &str| {
+        let mut show = show(id, receivers).args(extra).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         // (One that isn't refused says that it shows, and goes on.)
         let shows = BufReader::new(show.stdout.take().unwrap()).lines().next();
         let _ = show.kill();
         let out = show.wait_with_output().unwrap();
-        assert!(shows.is_none(), "{receivers}: {shows:?}");
+        assert!(shows.is_none(), "{receivers} {extra:?}: {shows:?}");
         let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && said.contains("Den didn't answer"), "{receivers}: {said}");
+        assert!(!out.status.success() && said.contains(why), "{receivers} {extra:?}: {said}");
         assert!(tvs.iter().all(|tv| tv.lock().unwrap().asked.is_empty()), "{receivers}: one was asked");
     };
-    refused(&id, &there[1]);
-    refused("", &there[1]);
+    refused(&id, &there[1], &[], "Den didn't answer");
+    refused("", &there[1], &[], "Den didn't answer");
+    // An empty shell variable after --title can leave --window as the title.
+    // The remaining 42 must stop the command before it shares the display.
+    refused(&id, &there[0], &["--title", "--window", "42"], "usage:");
     // An id that can't be kept to isn't passed over.
     let (on, at) = (["--on", "cast:Den"], ["--at", there[1].strip_prefix("Den=").unwrap()]);
     for more in [
@@ -597,7 +699,7 @@ fn a_display_is_shown_on_the_one_that_was_chosen() {
     let (_, said) = run_among(state, &there[1], &["show", "--on", "cast:Den", "--title", "--id"]);
     assert!(!said.contains("usage:"), "{said}");
     std::fs::write(&kept, "[]").unwrap();
-    refused(&id, &both);
+    refused(&id, &both, &[], "Den didn't answer");
 }
 
 /// Two receivers of one name, each reached by its address: neither is
@@ -662,7 +764,8 @@ fn an_address_is_not_whose_name_it_is_given() {
     assert_eq!((of(plays[0].0.id()), of(plays[1].0.id())), (first.clone(), at[1].clone()));
     // Nothing is stopped by what doesn't say which: with no name or number
     // it would be both.
-    for which in [&["--id", &first][..], &["--id"], &["--on", "cast:Den"], &["--at", &at[0]], &["--pid"], &[""]] {
+    let [one, two] = plays.each_ref().map(|(p, _)| p.id().to_string());
+    for which in [&["--id", &first][..], &["--id"], &["--on", "cast:Den"], &["--at", &at[0]], &["--pid"], &["--pid", &one, "--pid", &two], &[""], &[" "]] {
         for tell in ["stop", "pause", "resume"] {
             let (ok, said) = run(state, &[&[tell], which].concat());
             assert!(!ok && said.contains("usage:"), "{tell} {which:?}: {said}");

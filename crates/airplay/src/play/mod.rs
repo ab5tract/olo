@@ -35,6 +35,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -265,6 +266,7 @@ impl Shared {
 /// The control connection and what is said on it, by whichever way the
 /// receiver took.
 pub(crate) struct Control {
+    shared: Arc<Shared>,
     rtsp: Rtsp,
     session: String,
     /// The newer way's stream of commands; None: the older way.
@@ -298,7 +300,12 @@ pub(crate) trait Pauses: Send + Sync {
 
 impl Pauses for Mutex<Control> {
     fn pause(&self, paused: bool) -> Result<(), Error> {
-        let answer = self.lock().unwrap().rate(if paused { 0.0 } else { 1.0 })?;
+        let mut control = self.lock().unwrap();
+        // Stop may have sent TEARDOWN while we waited for the connection.
+        if control.shared.stopping() {
+            return Err(Error::CantPlay("the play has stopped"));
+        }
+        let answer = control.rate(if paused { 0.0 } else { 1.0 })?;
         if answer.status < 300 { Ok(()) } else { Err(Error::Refused(if paused { "to pause" } else { "to go on" }, answer.status)) }
     }
 }
@@ -315,8 +322,8 @@ pub struct Play {
 /// An AirPlay play's session.
 struct Session {
     shared: Arc<Shared>,
-    control: Arc<Mutex<Control>>,
-    closer: Option<Closer>,
+    teardown: mpsc::Receiver<Option<u16>>,
+    closer: Closer,
     keep: Option<JoinHandle<()>>,
     events: Option<Events>,
     timing: Option<Timing>,
@@ -373,9 +380,11 @@ impl Play {
         http.encipher(session.control());
         shared.say(|| "connected, and each side proved".to_owned());
         let (Some(local), Some(peer)) = (http.local(), http.peer()) else { return Err(Error::Unexpected("a connection without its ends")) };
+        // Timing needs a free descriptor to wake its worker on drop.
+        // Reserve the closer first so a failed clone starts no worker.
+        let closer = http.closer().ok_or(Error::Unexpected("a connection that cannot be interrupted"))?;
         let timing = Timing::start(local.ip()).map_err(|e| Error::Receiver(pairing::Error::Io(e.to_string())))?;
-        let closer = http.closer();
-        let mut control = Control { rtsp: Rtsp::new(http), session: uuid(), stream: None };
+        let mut control = Control { shared: shared.clone(), rtsp: Rtsp::new(http), session: uuid(), stream: None };
 
         // The session.
         let sender = sender_id();
@@ -498,10 +507,9 @@ impl Play {
         let older = control.stream.is_none();
         let control = Arc::new(Mutex::new(control));
         let came = served.as_ref().map(|s| Box::new(s.came()) as Box<dyn Fn() -> bool + Send>);
-        let (theirs, with, options) = (shared.clone(), control.clone(), options.clone());
-        let keep =
-            std::thread::Builder::new().name("airplay-keep".into()).spawn(move || keep(&theirs, &with, &options, older, came)).map_err(|e| Error::Receiver(pairing::Error::Io(e.to_string())))?;
-        let session = Session { shared: shared.clone(), control: control.clone(), closer, keep: Some(keep), events: Some(events), timing: Some(timing) };
+        let mut session = Session::start(shared.clone(), control.clone(), closer, options.clone(), older, came)?;
+        session.events = Some(events);
+        session.timing = Some(timing);
         Ok(Play { shared, control, session: Some(Box::new(session)), served })
     }
 
@@ -568,19 +576,33 @@ impl Drop for Play {
     }
 }
 
+impl Session {
+    fn start(shared: Arc<Shared>, control: Arc<Mutex<Control>>, closer: Closer, options: Options, older: bool, came: Option<Box<dyn Fn() -> bool + Send>>) -> Result<Self, Error> {
+        let (done, teardown) = mpsc::channel();
+        let play = shared.clone();
+        let keep = std::thread::Builder::new()
+            .name("airplay-keep".into())
+            .spawn(move || {
+                keep(&play, &control, &options, older, came);
+                // The film can end before its owner drops the play.
+                let now = play.now.lock().unwrap();
+                drop(play.changed.wait_while(now, |_| !play.stopping()).unwrap());
+                let status = control.lock().unwrap().step("TEARDOWN", None, None).ok().map(|a| a.status);
+                let _ = done.send(status);
+            })
+            .map_err(|e| Error::Receiver(pairing::Error::Io(e.to_string())))?;
+        Ok(Self { shared, teardown, closer, keep: Some(keep), events: None, timing: None })
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        // Goodbye, if the connection is free to say it on (it isn't
-        // while the receiver is being waited on: closed, then).
-        if let Ok(mut control) = self.control.try_lock() {
-            control.rtsp.http.wait(Duration::from_secs(1));
-            if let Ok(answer) = control.step("TEARDOWN", None, None) {
-                self.shared.say(|| format!("TEARDOWN: {}", answer.status));
-            }
+        // Give the worker one second for both the pending request and
+        // TEARDOWN. Closing the socket wakes it if the receiver went away.
+        if let Ok(Some(status)) = self.teardown.recv_timeout(Duration::from_secs(1)) {
+            self.shared.say(|| format!("TEARDOWN: {status}"));
         }
-        if let Some(closer) = &self.closer {
-            closer.close();
-        }
+        self.closer.close();
         if let Some(keep) = self.keep.take() {
             let _ = keep.join();
         }
@@ -729,12 +751,6 @@ fn keep(shared: &Shared, control: &Mutex<Control>, options: &Options, older: boo
         if shared.stopping() {
             return;
         }
-        // What this asking came to. Said only once the connection is let
-        // go: whoever hears that the film is over may drop the play at
-        // once, and its goodbye (`Drop`: TEARDOWN, if the connection is
-        // free) found the connection still held by this thread on its
-        // way out, so none was said (one run in some under load:
-        // `the_older_way_from_a_place_in_the_film`, 2026-11-26).
         let went = (|| {
             let lost = |e: pairing::Error| (!shared.stopping()).then(|| (State::Left, Some(format!("the session was lost: {e}"))));
             if fed.elapsed() >= options.feedback {
@@ -743,7 +759,7 @@ fn keep(shared: &Shared, control: &Mutex<Control>, options: &Options, older: boo
                     return Err(lost(e));
                 }
             }
-            if older {
+            if older && !shared.stopping() {
                 let info = match control.rtsp.http.exchange("GET /playback-info HTTP/1.1", &[("User-Agent", AGENT)], &[]) {
                     Ok(answer) if answer.status >= 400 => return Err(Some((State::Failed, Some(format!("the receiver doesn't say how the play goes ({})", answer.status))))),
                     Ok(answer) => pl::read(&answer.body),
@@ -849,13 +865,11 @@ mod tests {
         (dir, path, bytes)
     }
 
-    /// (Kept alive so often, the connection may be in use as the play is
-    /// dropped, and then no goodbye is said on it.)
     fn quick() -> Options {
         Options { name: "Olo of the test".into(), wait: HANG, feedback: Duration::from_millis(50), start: HANG, ..Options::default() }
     }
 
-    /// Never kept alive: its goodbye is always said.
+    /// No keep-alive during the test.
     fn unfed() -> Options {
         Options { feedback: HANG, ..quick() }
     }
@@ -951,6 +965,95 @@ mod tests {
         );
         assert_eq!(tv.from, 12.5);
         assert!(tv.fetched == bytes);
+    }
+
+    /// Stop while the receiver still owes an answer to /feedback.
+    fn stopping_at_feedback() -> (std::io::BufReader<std::net::TcpStream>, JoinHandle<()>) {
+        use std::{
+            io::{BufRead as _, BufReader},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = Http::connect(listener.local_addr().unwrap(), HANG).unwrap();
+        let mut tv = BufReader::new(listener.accept().unwrap().0);
+        tv.get_ref().set_read_timeout(Some(HANG)).unwrap();
+        let closer = http.closer().unwrap();
+        let options = quick();
+        let shared = Shared::new(&options);
+        let control = Arc::new(Mutex::new(Control { shared: shared.clone(), rtsp: Rtsp::new(http), session: uuid(), stream: Some("1".into()) }));
+        let session = Session::start(shared.clone(), control.clone(), closer, options, false, None).unwrap();
+        let play = Play::of(shared.clone(), control, Box::new(session), None);
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            assert_ne!(tv.read_line(&mut request).unwrap(), 0);
+        }
+        assert!(request.starts_with("POST /feedback "));
+        let stopping = std::thread::spawn(move || play.stop());
+        let wait = shared.changed.wait_timeout_while(shared.now.lock().unwrap(), HANG, |_| !shared.stopping()).unwrap().1;
+        assert!(!wait.timed_out(), "Stop never reached the play");
+        (tv, stopping)
+    }
+
+    #[test]
+    fn a_failed_socket_clone_precedes_the_timing_worker() {
+        // Limit only this test's child, after it has connected. With no
+        // spare descriptors the first socket operation fails.
+        const CHILD: &str = "OLO_TEST_AIRPLAY_NO_FILES";
+        if std::env::var_os(CHILD).is_none() {
+            let test = std::thread::current();
+            let child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test.name().unwrap()]).env(CHILD, "1").output().unwrap();
+            assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"), "{child:?}");
+            return;
+        }
+        let (tv, credentials) = paired();
+        let mut options = quick();
+        options.trace = Some(Arc::new(|step| {
+            if step == "connected, and each side proved" {
+                let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                // SAFETY: the kernel reads a valid limit. This child has no other tests.
+                assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+            }
+        }));
+        let result = Play::begin(fake::serve(tv), &credentials, &What::Address("https://example.org/film.mp4".into()), &options);
+        assert_eq!(result.err(), Some(Error::Unexpected("a connection that cannot be interrupted")));
+    }
+
+    #[test]
+    fn no_rate_change_follows_teardown() {
+        let (tv, credentials) = paired();
+        let play = Play::begin(fake::serve(tv.clone()), &credentials, &What::Address("https://example.org/film.mp4".into()), &unfed()).unwrap();
+        let remote = play.remote();
+        remote.interrupt();
+        until("the receiver got TEARDOWN", || tv.lock().unwrap().asked.iter().any(|a| a == "TEARDOWN"));
+        let resume = remote.pause(false);
+        let pause = remote.pause(true);
+        drop(play);
+        assert_eq!(tv.lock().unwrap().asked.last().map(String::as_str), Some("TEARDOWN"));
+        assert!(resume.is_err() && pause.is_err());
+    }
+
+    #[test]
+    fn stop_during_feedback_tears_down_the_session() {
+        use std::io::{BufRead as _, Write as _};
+        let (mut tv, stopping) = stopping_at_feedback();
+        let ok = b"RTSP/1.0 200 OK\r\n\r\n";
+        tv.get_mut().write_all(ok).unwrap();
+        let mut request = String::new();
+        tv.read_line(&mut request).unwrap();
+        assert!(request.starts_with("TEARDOWN "), "after /feedback: {request:?}");
+        tv.get_mut().write_all(ok).unwrap();
+        stopping.join().unwrap();
+    }
+
+    #[test]
+    fn stop_during_feedback_closes_a_silent_connection() {
+        use std::io::Read as _;
+        let (mut tv, stopping) = stopping_at_feedback();
+        // The receiver never answers. Stop must close the socket before
+        // the normal request times out.
+        tv.get_ref().set_read_timeout(Some(HANG / 2)).unwrap();
+        assert_eq!(tv.read(&mut [0]).unwrap(), 0);
+        stopping.join().unwrap();
     }
 
     /// From a place, the newer way: said both ways a receiver has been
