@@ -98,12 +98,21 @@ impl SavedRead {
     }
 }
 
+// A page of staged or preview data belongs to one reader. Keep only
+// the position of each kind's latest edit, never a copy of its values.
+struct LocalPages {
+    reader: Arc<str>,
+    indexed: usize,
+    changes: BTreeMap<Arc<str>, u64>,
+}
+
 pub struct Door {
     pub store: Store,
     pub ready: Arc<Ready>,
     space: Space,
     zone: TimeZone,
     open: Vec<Pending>,
+    pages: Option<Box<LocalPages>>,
     count: u64,
     /// Rule violation that caused the last edit to fail, if any.
     pub broken: Option<Broken>,
@@ -128,6 +137,7 @@ impl Door {
             space,
             zone,
             open: Vec::new(),
+            pages: None,
             count: 0,
             broken: None,
             observed: BTreeMap::new(),
@@ -540,9 +550,32 @@ impl Door {
         Ok(())
     }
 
+    pub(crate) fn local_page(&mut self, kind: &Arc<str>) -> Option<(Arc<str>, u64)> {
+        if self.space.is_live() && self.open.is_empty() {
+            return None;
+        }
+        let pages = self.pages.get_or_insert_with(|| Box::new(LocalPages { reader: crate::db::new_id().into(), indexed: 0, changes: BTreeMap::new() }));
+        for pending in &self.open[pages.indexed..] {
+            if !matches!(&pending.edit, Edit::Change { fields, .. } if fields.is_empty()) {
+                pages.changes.insert(pending.edit.kind().clone(), self.count);
+            }
+        }
+        pages.indexed = self.open.len();
+        let change = pages.changes.get(kind).copied().unwrap_or(0);
+        (!self.space.is_live() || change != 0).then(|| (pages.reader.clone(), change))
+    }
+
+    fn clear_page_edits(&mut self) {
+        if let Some(pages) = self.pages.as_mut() {
+            pages.indexed = 0;
+            pages.changes.clear();
+        }
+    }
+
     pub fn begin(&mut self) {
         self.request = None;
         self.open.clear();
+        self.clear_page_edits();
     }
 
     pub fn rollback(&mut self) {
@@ -550,6 +583,7 @@ impl Door {
             self.count += 1;
         }
         self.open.clear();
+        self.clear_page_edits();
     }
 
     pub fn expect_revision(&mut self, kind: &str, id: &str, expected: i64) -> Result<()> {
@@ -749,6 +783,7 @@ impl Door {
 
     pub fn commit_at(&mut self, action: i64, at: i64, now: i64, values: &[Kept]) -> Result<May> {
         let open = std::mem::take(&mut self.open);
+        self.clear_page_edits();
         if open.is_empty() && values.is_empty() {
             return Ok(May::Yes);
         }

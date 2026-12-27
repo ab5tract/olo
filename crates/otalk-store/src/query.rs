@@ -50,6 +50,14 @@ impl Door {
         Ok(page)
     }
 
+    fn page_sequence(&self) -> Result<i64> {
+        if self.store.is_live() {
+            return self.store.newest();
+        }
+        // A preview writes to its own in-memory table. Its row revisions are negative.
+        self.store.read(|c| Ok(c.query_row("select -coalesce(max(seq), 0) from mine", [], |r| r.get(0))?))
+    }
+
     pub fn unobserved_page(&mut self, query: &Query, now: i64) -> Result<Page> {
         self.refresh_binding()?;
         ensure!((1..=1024).contains(&query.limit) && query.fields.len() <= 128, "A page holds 1 to 1024 records and at most 128 selected fields.");
@@ -59,7 +67,12 @@ impl Door {
         ensure!(self.may_now(&access, now)? == May::Yes, "This app cannot read the requested records.");
         self.check_fields(&find.kind, query.fields.iter().chain(query.sort.iter()).map(String::as_str))?;
         let via = self.readable(&find.kind)?;
-        let fingerprint = crate::batch::digest(&(self.ready.version.id, &self.scope, find, &query.fields, &query.sort, query.descending, &via.fields))?;
+        let local = self.local_page(&via.kind);
+        let view = (self.ready.version.id, &self.scope, find, &query.fields, &query.sort, query.descending, &via.fields);
+        let fingerprint = match &local {
+            None => crate::batch::digest(&view)?,
+            Some(marker) => crate::batch::digest(&(view, marker))?,
+        };
         let offset = query.cursor.as_ref().map_or(0, |c| c.offset);
         let check = |sequence: i64| -> Result<()> {
             ensure!(query.cursor.as_ref().is_none_or(|c| c.sequence == sequence && c.query == fingerprint), "The result changed. Start again with the first page.");
@@ -68,7 +81,7 @@ impl Door {
         let simple = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let fields = if query.fields.is_empty() { via.fields.iter().flat_map(|f| f.iter().map(ToString::to_string)).collect::<Vec<_>>() } else { query.fields.clone() };
         let direct = self.store.space().is_live()
-            && !self.has_changes()
+            && local.is_none()
             && via.lenses.is_empty()
             && *find == (Find { kind: find.kind.clone(), ..Default::default() })
             && fields.iter().chain(query.sort.iter()).all(|f| simple(f))
@@ -85,10 +98,10 @@ impl Door {
             ensure!(generation == self.store.gate_count() && self.dispatch(&access, now)? == May::Yes, "This permission has changed.");
             (sequence, rows)
         } else {
-            let sequence = self.store.newest()?;
+            let sequence = self.page_sequence()?;
             check(sequence)?;
             let mut rows = self.unobserved(find, now)?;
-            ensure!(sequence == self.store.newest()?, "The records changed during the query.");
+            ensure!(sequence == self.page_sequence()?, "The records changed during the query.");
             if let Some(field) = &query.sort {
                 rows.sort_by(|a, b| {
                     let order = if field == "id" { a.id.cmp(&b.id) } else { cmp(&a.body[field], &b.body[field]) };
