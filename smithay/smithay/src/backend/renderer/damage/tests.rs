@@ -70,6 +70,36 @@ fn surface(x: i32, y: i32, w: i32, h: i32) -> Surface {
 }
 
 #[test]
+fn only_the_same_visible_picture_can_use_the_display_buffer() {
+    let mut scene = [surface(20, 20, 40, 30), surface(10, 10, 80, 80)];
+    let picture = |layers: &[Surface]| {
+        let mut tracker = OutputDamageTracker::new((100, 100), 1.0, Transform::Normal);
+        tracker.damage_output(1, layers).unwrap();
+        tracker
+    };
+    let mut display = picture(&scene);
+    let same = picture(&scene);
+    assert!(!display.shows_picture(&same, Color32F::BLACK));
+    display.last_state.clear_color = Some(Color32F::BLACK);
+    assert!(display.shows_picture(&same, Color32F::BLACK));
+    assert!(!display.shows_picture(&same, Color32F::TRANSPARENT));
+    // A recording control visible on screen is absent from the share.
+    assert!(!display.shows_picture(&picture(&scene[1..]), Color32F::BLACK));
+    scene[0].bounds.loc.x += 1;
+    assert!(!display.shows_picture(&picture(&scene), Color32F::BLACK));
+    scene[0].bounds.loc.x -= 1;
+    scene[0]
+        .updates
+        .get_mut()
+        .add([Rectangle::from_size((2, 2).into())]);
+    assert!(!display.shows_picture(&picture(&scene), Color32F::BLACK));
+    scene[0].effect = true;
+    let mut effect = picture(&scene);
+    effect.last_state.clear_color = Some(Color32F::BLACK);
+    assert!(!effect.shows_picture(&picture(&scene), Color32F::BLACK));
+}
+
+#[test]
 fn covered_updates_need_no_frame_until_the_cover_moves() {
     let mut scene = [surface(20, 20, 40, 30), surface(10, 10, 80, 80)];
     let mut tracker = OutputDamageTracker::new((100, 100), 1.0, Transform::Normal);
