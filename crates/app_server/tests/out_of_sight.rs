@@ -554,18 +554,20 @@ fn sharing_a_minimized_window_keeps_its_picture_live() {
 
 /// The viewer keeps a padded buffer. A small update near the top
 /// and a repair requested elsewhere must both land in the right row.
+/// The renderer reads straight into a sealed pool. The ordinary one comes
+/// after it on the same server, so its copy also shows that the direct
+/// read left the renderer's settings as they were.
 #[test]
 fn a_shared_window_repairs_the_viewers_buffer_alongside_its_own_changes() {
-    for sealed in [false, true] {
-        check_padded_capture(sealed);
-    }
+    let server = Server::start();
+    check_padded_capture(&server, true, "olo.test.share.sealed");
+    check_padded_capture(&server, false, "olo.test.share.ordinary");
 }
 
-fn check_padded_capture(sealed: bool) {
-    let server = Server::start();
-    let mut app = App::connect(&server, 6);
-    let a = app.open("olo.test.share");
-    let name = format!("olo-{}", server.id("olo.test.share"));
+fn check_padded_capture(server: &Server, sealed: bool, app_id: &str) {
+    let mut app = App::connect(server, 6);
+    let a = app.open(app_id);
+    let name = format!("olo-{}", server.id(app_id));
     app.pump_until("the window's share handle", |c| c.handles.contains_key(&name));
     let qh = app.queue.handle();
     let source = app.client.windows.as_ref().unwrap().create_source(&app.client.handles[&name], &qh, ());
@@ -602,9 +604,7 @@ fn check_padded_capture(sealed: bool) {
     let mut next = vec![0; POOL];
     for y in 16..32 {
         let start = ((y * w + 20) * 4) as usize;
-        for pixel in next[start..start + 16 * 4].chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[0x21, 0x54, 0xb7, 0xff]);
-        }
+        next[start..start + 16 * 4].as_chunks_mut().0.fill([0x21, 0x54, 0xb7, 0xff]);
     }
     app.file.write_all_at(&next, POOL as u64).unwrap();
     let paint = |app: &App, offset| {

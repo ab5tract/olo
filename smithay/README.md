@@ -187,3 +187,9 @@ What Olo changed, so far (see "Every frame on time" in
   whose client exported nothing, and `revoke` ends it. app_server hands
   one to the program that asks about keyboard capture, so the question
   opens over the window it is about (HACKING, "Keyboard capture").
+- `ExportMem::copy_framebuffer_to_shm` reads part of a framebuffer
+  straight into a client's shared-memory buffer, where upstream only
+  reads into a buffer of the driver's. The software GLES renderer does it
+  for an offscreen texture, if the pool is ordinary shared memory sealed
+  against shrinking (`Pool::sealed_len`). Everything else answers false,
+  and the caller copies the rows (HACKING, "Capture").

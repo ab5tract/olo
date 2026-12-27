@@ -22897,11 +22897,14 @@ olo-portal doesn't wait for it then.
   fence signals (`Captures::finish`), so app_server's loop spends 0.26 ms
   median, 0.57 ms p95 a frame at 5120×2880 with the pointer moving; a
   shared-memory frame is drawn into the session's own texture and read
-  back as BGRA rows. On software GLES 3 the renderer can write those
-  rows straight into the viewer's pool, using its offset and stride.
-  The file must be sealed against shrinking (`olo_capture` does this)
-  because a driver's worker threads sit outside the pool's thread-local
-  fault handler. Other pools and failed reads take the mapped copy path.
+  back as BGRA rows. A headless session that draws in software (GLES 3)
+  can write those rows straight into the viewer's pool, using its offset
+  and stride. A session on real displays draws through Smithay's
+  `MultiRenderer`, which always copies. The pool must be ordinary shared
+  memory sealed against shrinking (`olo_capture` does this), because a
+  driver's worker threads sit outside the pool's thread-local fault
+  handler. Other pools, a memfd of huge pages among them, and failed
+  reads take the mapped copy path.
   When the client returns the last buffer, one read
   covers the bounds of the redraw, the damage reported to the client and
   the repairs it asks for with `damage_buffer`. A new texture or buffer
