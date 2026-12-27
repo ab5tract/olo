@@ -303,10 +303,16 @@ impl Holds {
     /// End a hold for its caller, who is told so when this returns. Once
     /// the next process has been given the hold, it returns only if this
     /// one goes on after all. Otherwise the bus answers with an error.
-    async fn let_go(&self, conn: &Connection, cookie: u32) {
+    async fn let_go(&self, conn: &Connection, cookie: u32, owner: Option<&str>) {
         loop {
             let hold = {
                 let mut table = self.0.lock().unwrap();
+                let Some(held) = table.holds.get(&cookie) else { return };
+                // Only the connection that got the cookie can return it.
+                // Portal requests have their own Close method.
+                if held.request.is_none().then_some(held.owner.as_str()) != owner {
+                    return;
+                }
                 match &table.handed_over {
                     Some((_, goes_on)) => Err(goes_on.clone()),
                     None => Ok(table.holds.remove(&cookie)),
@@ -504,7 +510,7 @@ pub struct Held {
 #[zbus::interface(name = "org.freedesktop.impl.portal.Request")]
 impl Held {
     async fn close(&self, #[zbus(connection)] conn: &Connection) {
-        self.holds.let_go(conn, self.cookie).await;
+        self.holds.let_go(conn, self.cookie, None).await;
     }
 }
 
@@ -529,11 +535,9 @@ impl ScreenSaver {
         reply
     }
 
-    async fn un_inhibit(&self, cookie: u32, #[zbus(connection)] conn: &Connection) {
-        // (A request of the portal's has no cookie to give.)
-        let given = self.0.0.lock().unwrap().holds.get(&cookie).is_some_and(|hold| hold.request.is_none());
-        if given {
-            self.0.let_go(conn, cookie).await;
+    async fn un_inhibit(&self, cookie: u32, #[zbus(connection)] conn: &Connection, #[zbus(header)] header: Header<'_>) {
+        if let Some(owner) = header.sender() {
+            self.0.let_go(conn, cookie, Some(owner.as_str())).await;
         }
     }
 
@@ -635,6 +639,36 @@ pub(crate) mod tests {
     const INHIBIT: &str = "org.freedesktop.impl.portal.Inhibit";
     const REQUEST: &str = "org.freedesktop.impl.portal.Request";
     const SAVER: &str = "org.freedesktop.ScreenSaver";
+
+    #[test]
+    #[ignore = "live: two callers on a private olo-bus across a portal restart"]
+    fn a_reused_cookie_belongs_to_the_new_caller() {
+        on_a_private_bus(|| {
+            let display = Display::new();
+            let first = serve(Grants::default());
+            let (old, current) = (connect(), connect());
+            let cookie = ask(&old, "Player");
+            let mut previous = display.asked("Player");
+            previous.grant();
+            let cookie = cookie.join().unwrap();
+            assert_ne!(cookie, 0);
+            off_the_bus(first);
+
+            // Force the next portal to issue the same number.
+            let grants = Grants::default();
+            grants.holds.0.lock().unwrap().last = cookie - 1;
+            let _second = serve(grants);
+            let next = ask(&current, "Player");
+            let mut hold = display.asked("Player");
+            hold.grant();
+            assert_eq!(next.join().unwrap(), cookie);
+            let release = |app: &Connection| Proxy::new(app, SAVER, "/ScreenSaver", SAVER).unwrap().call::<_, _, ()>("UnInhibit", &cookie).unwrap();
+            release(&old);
+            assert!(hold.held(), "the previous caller ended the new hold");
+            release(&current);
+            hold.released();
+        });
+    }
 
     #[test]
     #[ignore = "live: wake locks on a private olo-bus"]
@@ -1137,10 +1171,10 @@ pub(crate) mod tests {
         let display = Display::new();
         let grants = Grants::default();
         let first = serve(grants.clone());
-        let (app, frontend) = (connect(), connect());
+        let mut caller = Caller::new();
+        let (app, frontend) = (caller.bus.clone(), connect());
         let let_go = |cookie: u32| Proxy::new(&app, SAVER, "/ScreenSaver", SAVER).unwrap().call::<_, _, ()>("UnInhibit", &cookie).unwrap();
         let grant = |holds: &mut [Asked]| holds.iter_mut().for_each(Asked::grant);
-        let mut caller = Caller::new();
         for i in 1..=5 {
             frontend.object_server().at(handle(i), AppRequest).unwrap();
         }
@@ -1208,6 +1242,7 @@ pub(crate) mod tests {
         for call in calls {
             assert_eq!(caller.answer(call).message_type(), Type::Error, "a caller was told that a hold had ended, and the next portal has it");
         }
+        drop(caller);
         off_the_bus(leaving);
         frontend.object_server().remove::<AppRequest, _>(handle(2)).unwrap();
         let second = serve(Grants::taken_over(left));
