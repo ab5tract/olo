@@ -58,7 +58,9 @@ fn a_vote_waits_for_a_selection_in_a_native_text_control() {
             r.paused_at.is_none() && r.deferred.is_some() && r.waiting == Some("Release the pointer to update.")
         });
         assert!(waiting, "The window voted while selecting text in {name}.");
-        let nodes = lint::nodes(window);
+        // Pause changes the menu bar at the next draw. Read the field
+        // and its Cancel button from that same frame.
+        let nodes = lint::drawn(window, |cx| olo_kit::agent::tree(cx).nodes);
         let cancel = nodes.iter().find(|n| n.name.as_deref() == Some("Cancel")).unwrap();
         assert!(cancel.y + cancel.height <= menu::BAR_HEIGHT);
         let current = nodes.iter().find(|n| n.name.as_deref() == Some(name)).unwrap();
@@ -195,7 +197,8 @@ fn only_visible_menu_titles_open_directly_during_an_update() {
         w.revision.as_mut().unwrap().waiting = Some("Release the pointer to update.");
         cx.invalidate();
     });
-    let names: Vec<_> = lint::nodes(window).into_iter().filter(|n| n.role == "MenuBarItem").filter_map(|n| n.name).collect();
+    let nodes = lint::drawn(window, |cx| olo_kit::agent::tree(cx).nodes);
+    let names: Vec<_> = nodes.into_iter().filter(|n| n.role == "MenuBarItem").filter_map(|n| n.name).collect();
     assert!(names.iter().any(|n| n == "More Menus"), "{names:?}");
     assert!(!names.iter().any(|n| n == "Actions"), "{names:?}");
     assert!(!on(window, |_, cx| menu::open_bar_menu_titled(cx, "Actions")));
