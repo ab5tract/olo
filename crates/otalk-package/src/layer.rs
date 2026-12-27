@@ -86,6 +86,8 @@ pub struct Effective {
     #[serde(skip)]
     editable: Vec<Fragment>,
     #[serde(skip)]
+    spec_editable: Vec<Fragment>,
+    #[serde(skip)]
     pub(crate) insertions: BTreeMap<usize, (usize, String)>,
     #[serde(skip)]
     pub assets: Files,
@@ -272,14 +274,16 @@ impl Layer {
     }
 }
 
-fn append(text: &mut String, extra: &str) {
+fn append(text: &mut String, extra: &str) -> usize {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
+    let start = text.len();
     text.push_str(extra);
     if !text.ends_with('\n') {
         text.push('\n');
     }
+    start
 }
 
 fn ordered<'a>(layers: &[&'a Layer]) -> Result<Vec<&'a Layer>> {
@@ -526,7 +530,17 @@ impl Effective {
 
     /// Composed span, layer ID, editable file contents and byte range in that file.
     pub fn editable_origins(&self) -> impl Iterator<Item = (otalk_lang::Span, &str, &str, Range<usize>)> {
-        self.editable.iter().map(|f| (otalk_lang::Span::new(f.composed.start, f.composed.end), f.layer.as_ref(), self.originals[&*f.layer].as_ref(), f.original.clone()))
+        self.fragments(&self.editable)
+    }
+
+    /// Map spans in the composed spec to the original `// @spec` bodies.
+    /// The tuple fields match [`Self::editable_origins`].
+    pub fn spec_origins(&self) -> impl Iterator<Item = (otalk_lang::Span, &str, &str, Range<usize>)> {
+        self.fragments(&self.spec_editable)
+    }
+
+    fn fragments<'a>(&'a self, fragments: &'a [Fragment]) -> impl Iterator<Item = (otalk_lang::Span, &'a str, &'a str, Range<usize>)> {
+        fragments.iter().map(|f| (otalk_lang::Span::new(f.composed.start, f.composed.end), f.layer.as_ref(), self.originals[&*f.layer].as_ref(), f.original.clone()))
     }
 
     /// An anchor can split a definition supplied by an earlier layer.
@@ -683,7 +697,8 @@ impl Package {
                 let kind = edit.kind.as_str();
                 let key = match kind {
                     "spec" => {
-                        append(&mut result.spec, &edit.body);
+                        let start = append(&mut result.spec, &edit.body);
+                        origin.emit(start, result.spec.len(), &mut result.spec_editable);
                         "spec".to_owned()
                     }
                     "checks" => {

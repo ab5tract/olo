@@ -548,52 +548,32 @@ impl SourceIndex {
     }
 
     pub fn validate(&self, text: &str) -> Vec<Diagnostic> {
-        let spec = otalk_spec::Spec::read(text);
-        let map = SourceMap::new(&self.package, &self.revision, text, text.len());
-        let locate = |id: &str| {
-            let mark = format!("{{{id}}}");
-            let mut at = map.locate(text.find(&mark).map(|pos| Span::new(pos, pos + mark.len())).unwrap_or_default());
-            at.file = "spec.md".to_owned();
-            at
-        };
-        let mut out = spec
-            .troubles()
-            .into_iter()
-            .map(|t| {
-                let mut at = locate("");
-                if let Some((_, rest)) = t.0.split_once('{')
-                    && let Some((id, _)) = rest.split_once('}')
-                {
-                    let mark = format!("{{{id}}}");
-                    if let Some(pos) = text.rfind(&mark) {
-                        at = map.locate(Span::new(pos, pos + mark.len()));
-                        at.file = "spec.md".into();
-                    }
-                }
-                Diagnostic::error(at, t.0)
-            })
-            .collect::<Vec<_>>();
-        for line in spec.lines() {
-            if !text.contains(&format!("{{{}}}", line.id)) {
-                let words = line.words();
-                let start = text.find(&words).unwrap_or_default();
-                let mut at = map.locate(Span::new(start, start + words.len()));
-                at.file = "spec.md".into();
-                out.push(Diagnostic::error(at, format!("End the rule with a stable ID such as `{{{}}}`.", line.id)));
+        let map = SourceMap::single_file(&self.package, &self.revision, "spec.md", text);
+        self.validate_spec(&otalk_spec::Spec::read_with_ranges(text), &map)
+    }
+
+    /// Use the spec's own source map when a layer contributes rules.
+    pub fn validate_spec(&self, parsed: &otalk_spec::ParsedSpec, map: &SourceMap<'_>) -> Vec<Diagnostic> {
+        let locate = |range: &std::ops::Range<usize>| map.locate(Span::new(range.start, range.end));
+        let mut out = parsed.troubles_with_ranges().into_iter().map(|(at, problem)| Diagnostic::error(locate(&at), problem.0)).collect::<Vec<_>>();
+        for (line, range) in parsed.rules() {
+            let Some(id) = &range.id else {
+                out.push(Diagnostic::error(locate(&range.bullet), format!("End the rule with a stable ID such as `{{{}}}`.", line.id)));
                 continue;
-            }
+            };
             if !self.rules.contains_key(&line.id) {
-                out.push(Diagnostic::error(locate(&line.id), format!("Tag a definition with `for line {}` or remove this rule.", line.id)));
+                out.push(Diagnostic::error(locate(id), format!("Tag a definition with `for line {}` or remove this rule.", line.id)));
             }
             for (_, name) in line.values() {
                 if !self.settings.get(name).is_some_and(|s| s.rules.contains(&line.id)) {
-                    out.push(Diagnostic::error(locate(&line.id), format!("Link `{name}` to `{}` in its setting declaration.", line.id)));
+                    out.push(Diagnostic::error(locate(id), format!("Link `{name}` to `{}` in its setting declaration.", line.id)));
                 }
             }
         }
+        let spec = parsed.spec();
         for (id, rule) in &self.rules {
             if spec.line(id).is_none() {
-                let at = rule.definitions.iter().find_map(|def| self.definition(def).map(|d| d.at.clone())).unwrap_or_else(|| locate(id));
+                let at = rule.definitions.iter().find_map(|def| self.definition(def).map(|d| d.at.clone())).unwrap_or_else(|| map.locate(Span::default()));
                 out.push(Diagnostic::error(at, format!("Add a rule ending in `{{{id}}}` to spec.md.")));
             }
         }

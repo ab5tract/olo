@@ -102,6 +102,76 @@ fn check_the_composed_spec_even_when_the_program_is_unchanged() -> Result<()> {
 }
 
 #[test]
+fn an_unimplemented_layer_rule_points_to_the_id_in_the_editable_file() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let mut package = Package::create("press", "Press", "local")?;
+    let spec = str::from_utf8(&package.files["spec.md"])?.trim_end().replace("## How it works", "//// notes.otalk\n## How it works");
+    package.files.insert("spec.md".into(), spec.as_bytes().to_owned());
+    let initial = activate(&registry, &registry.propose(package)?, "install")?;
+    let client = Client::new(profile.path());
+    let discovery = client.request(serde_json::from_value(json!({"version":1,"id":"inspect","app":"press","op":"discover"}))?);
+    let base = &discovery.result["specifications"]["countUp"];
+    assert_eq!(base["start"]["byte"], spec.find("- Add").unwrap(), "{base:#}");
+    assert_eq!(base["end"]["byte"], spec.len());
+    let path = "layers/copies.otalk";
+    let info = json!({"id":"copies","app":"press","name":"Copies","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let line = "- Imprimer le résumé. {printing}";
+    let text = format!("// @layer {info}\n// @spec\n### Printing\n{line}");
+    let response = client.request(serde_json::from_value(json!({
+        "version":1,"id":"edit","app":"press","base":initial.revision,"op":"batch",
+        "edits":[{"edit":"write","path":path,"text":text}]
+    }))?);
+    assert!(response.ok, "{response:?}");
+    let result = response.result;
+    assert_eq!(result["valid"], false);
+    let at = &result["diagnostics"][0]["at"];
+    assert_eq!(at["file"], path, "{result:#}");
+    assert_eq!(at["layer"], "copies");
+    assert_eq!(at["revision"], result["draft"]);
+    assert_eq!(at["start"]["byte"], text.find("{printing}").unwrap());
+    assert_eq!(at["start"]["line"], 4);
+    assert_eq!(at["start"]["column"], 1 + line.chars().position(|c| c == '{').unwrap());
+    assert_eq!(at["end"]["byte"], text.len());
+    let draft = registry.load("press", result["draft"].as_str().unwrap())?;
+    let error = validate(&registry, &draft).err().unwrap();
+    assert!(error.to_string().contains(path), "{error}");
+    Ok(())
+}
+
+#[test]
+fn layer_diagnostics_follow_the_original_bullets_through_group_sorting() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let mut package = Package::create("press", "Press", "local")?;
+    let spec = str::from_utf8(&package.files["spec.md"])?.replace("## How it works", "## How it works\n### Counter");
+    package.files.insert("spec.md".into(), spec.into_bytes());
+    let initial = activate(&registry, &registry.propose(package)?, "install")?;
+    let client = Client::new(profile.path());
+    let path = "layers/copies.otalk";
+    let info = json!({"id":"copies","app":"press","name":"Copies","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    for (id, bullet, marker) in [
+        ("wrapped", "- Imprimer le\n  résumé.", None),
+        ("setting", "* Imprimer [deux](copies) exemplaires.", None),
+        ("invalid", "- Imprimer le résumé. {print-now}", None),
+        ("duplicate", "- Imprimer le résumé. {countUp}", Some("{countUp}")),
+    ] {
+        let text = format!("// @layer {info}\n// @spec\n###\n{bullet}\n");
+        let response = client.request(serde_json::from_value(json!({
+            "version":1,"id":id,"app":"press","base":initial.revision,"op":"batch",
+            "edits":[{"edit":"write","path":path,"text":text}]
+        }))?);
+        assert!(response.ok, "{response:?}");
+        let at = &response.result["diagnostics"][0]["at"];
+        assert_eq!(at["file"], path, "{at:#}");
+        assert_eq!(at["start"]["byte"], text.find(marker.unwrap_or(bullet)).unwrap());
+        assert_eq!(at["end"]["byte"], text.trim_end().len());
+        assert_eq!(at["end"]["line"], 3 + bullet.lines().count());
+    }
+    Ok(())
+}
+
+#[test]
 fn all_embedded_apps_and_layers_pass_the_install_check() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let registry = Registry::new(profile.path());

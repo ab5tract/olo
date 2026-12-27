@@ -141,9 +141,9 @@ pub(crate) fn options(effective: &Effective, imports: &Imports, observed: Option
 
 // The runner can reuse a proof when only spec.md changed. Check the
 // composed rules first, using the same diagnostics as the editor.
-pub(crate) fn require_spec(index: &SourceIndex, spec: &str) -> Result<()> {
-    if let Some(error) = index.validate(spec).iter().find(|d| d.severity == "error") {
-        bail!("Check spec.md. {}", error.message);
+pub(crate) fn require_spec(index: &SourceIndex, effective: &Effective) -> Result<()> {
+    if let Some(error) = crate::inspect::spec_diagnostics(index, effective).iter().find(|d| d.severity == "error") {
+        bail!("Check {}. {}", error.at.file, error.message);
     }
     Ok(())
 }
@@ -152,7 +152,7 @@ fn compile_for_checks(registry: &Registry, draft: &Draft, effective: &Effective)
     let imports = Imports::resolve(registry, draft)?;
     let program = Arc::new(effective.compile(&imports.interfaces)?);
     let locations = crate::inspect::map(&draft.base.manifest.id, &draft.id, &program.source, program.ends, effective);
-    require_spec(&SourceIndex::new(&program, &locations), &effective.spec)?;
+    require_spec(&SourceIndex::new(&program, &locations), effective)?;
     Ok((program, imports))
 }
 

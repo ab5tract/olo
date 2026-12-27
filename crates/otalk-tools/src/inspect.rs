@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use otalk_check::Fixture;
-use otalk_lang::{Location, Position, Program, SourceIndex, SourceMap, Span, files};
+use otalk_lang::{Diagnostic, Location, Position, Program, SourceIndex, SourceMap, Span, files};
 use otalk_package::{Draft, Effective, Layer, Registry};
-use otalk_spec::Spec;
+use otalk_spec::{ParsedSpec, Spec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -44,56 +44,24 @@ fn index(app: &str, draft: &Draft, p: &Program, e: &Effective) -> SourceIndex {
     SourceIndex::new(p, &map(app, draft.expected.as_deref().unwrap_or(""), &p.source, p.ends, e))
 }
 
-// The composed spec has no file markers. Locate explicit rule IDs in
-// the editable bullet, including continuation lines and layer offsets.
-fn specifications(draft: &Draft, revision: &str) -> BTreeMap<String, Location> {
-    let mut locations = BTreeMap::new();
-    let mut collect = |source: &str, layer: Option<&str>| {
-        let mut in_spec = layer.is_none();
-        let mut start = None;
-        let mut offset = 0;
-        for (n, raw) in source.split_inclusive('\n').enumerate() {
-            let line = raw.trim_end();
-            let text = line.trim_start();
-            let byte = offset;
-            offset += raw.len();
-            if layer.is_some() && text.starts_with("// @") && !text.starts_with("// @anchor ") {
-                in_spec = text == "// @spec";
-                start = None;
-            } else if in_spec {
-                if text.starts_with('#') {
-                    start = None;
-                } else if text.starts_with("- ") || text.starts_with("* ") {
-                    start = Some(Position { byte, line: n + 1, column: 1 });
-                }
-                if let Some(from) = &start
-                    && text.ends_with('}')
-                {
-                    let id = otalk_spec::Line::read(text).id;
-                    if !id.is_empty() {
-                        locations.insert(
-                            id,
-                            Location {
-                                package: draft.base.manifest.id.clone(),
-                                revision: revision.into(),
-                                layer: layer.map(str::to_owned),
-                                file: layer.map_or_else(|| "spec.md".into(), |id| format!("layers/{id}.otalk")),
-                                start: from.clone(),
-                                end: Position { byte: byte + line.len(), line: n + 1, column: 1 + line.chars().count() },
-                            },
-                        );
-                        start = None;
-                    }
-                }
-            }
-        }
-    };
-    if let Some(Ok(text)) = draft.base.files.get("spec.md").map(|b| std::str::from_utf8(b)) {
-        collect(text, None);
+fn spec_map<'a>(index: &SourceIndex, effective: &'a Effective) -> SourceMap<'a> {
+    let mut map = SourceMap::single_file(&index.package, &index.revision, "spec.md", &effective.spec);
+    for (at, layer, text, original) in effective.spec_origins() {
+        map.set_editable(at, layer, text, original);
     }
-    for layer in &draft.layers {
-        if !draft.disabled.contains(&layer.info().id) {
-            collect(layer.source(), Some(&layer.info().id));
+    map
+}
+
+pub(crate) fn spec_diagnostics(index: &SourceIndex, effective: &Effective) -> Vec<Diagnostic> {
+    index.validate_spec(&Spec::read_with_ranges(&effective.spec), &spec_map(index, effective))
+}
+
+fn specifications(parsed: &ParsedSpec, map: &SourceMap<'_>) -> BTreeMap<String, Location> {
+    let mut locations = BTreeMap::new();
+    for (line, range) in parsed.rules() {
+        if range.id.is_some() {
+            let at = map.locate(Span::new(range.bullet.start, range.bullet.end));
+            locations.insert(line.id.clone(), at);
         }
     }
     locations
@@ -367,8 +335,9 @@ impl<'a> Inspection<'a> {
         let fixture = Fixture { settings: effective.settings.clone(), ..Default::default() };
         let settings = otalk_check::settings(self.program.clone(), &fixture, &self.imports.programs)?;
         let files: Vec<_> = draft.base.files.keys().collect();
-        let spec = Spec::read(&effective.spec);
-        let rules: BTreeMap<_, _> = spec.lines().map(|l| (&l.id, l.words())).collect();
+        let parsed = Spec::read_with_ranges(&effective.spec);
+        let map = spec_map(&self.index, effective);
+        let rules: BTreeMap<_, _> = parsed.spec().lines().map(|l| (&l.id, l.words())).collect();
         let access: Vec<_> = self
             .program
             .needs
@@ -378,12 +347,12 @@ impl<'a> Inspection<'a> {
         let dependencies: BTreeMap<_, _> = self.imports.programs.iter().map(|program| (program.name.as_ref(), schema_of(program))).collect();
         Ok(json!({
             "version":crate::VERSION,"capabilities":capabilities(),"manifest":draft.base.manifest,
-            "rules":self.index.rules,"text":rules,"specifications":specifications(draft,revision),"implementations":implementations(&self.program,&self.index,draft,effective),
+            "rules":self.index.rules,"text":rules,"specifications":specifications(&parsed, &map),"implementations":implementations(&self.program,&self.index,draft,effective),
             "definitions":self.index.definitions,
             "checks":self.index.checks,"settings":settings,"layers":layers,"disabled":draft.disabled,
             "dependencies":draft.base.manifest.dependencies,"files":files,"access":access,
             "history":history,"reviews":{"replay":reviews.replay,"last_verified":last_verified,"reports":reviews.reports},"schema":schema_of(&self.program),"imported_schemas":dependencies,
-            "diagnostics":self.index.validate(&effective.spec),
+            "diagnostics":self.index.validate_spec(&parsed, &map),
         }))
     }
 
@@ -393,11 +362,12 @@ impl<'a> Inspection<'a> {
         let rule = self.index.rules.get(id).context("There is no rule with that ID.")?;
         let revision = self.draft.expected.as_deref().context("The app is not installed.")?;
         let last_verified = reviews.last_verified(registry, self.app, revision, std::iter::once(id), None)?;
-        let spec = Spec::read(&self.effective.spec);
-        let text = spec.line(id).map(|line| line.words());
+        let parsed = Spec::read_with_ranges(&self.effective.spec);
+        let text = parsed.spec().line(id).map(|line| line.words());
+        let map = spec_map(&self.index, &self.effective);
         let checks: Vec<_> = rule.checks.iter().map(|&i| &self.index.checks[i]).collect();
         let example = rule.checks.iter().map(|&i| self.program.checks[i].at.of(&self.program.source)).min_by_key(|c| c.len());
-        Ok(json!({"rule":id,"text":text,"specification":specifications(self.draft,revision).get(id),"definitions":rule.definitions,"checks":checks,"accesses":rule.accesses,"example":example,
+        Ok(json!({"rule":id,"text":text,"specification":specifications(&parsed, &map).get(id),"definitions":rule.definitions,"checks":checks,"accesses":rule.accesses,"example":example,
             "replay":reviews.replay.get(id),"last_verified":last_verified.get(id),"reports":reports}))
     }
 

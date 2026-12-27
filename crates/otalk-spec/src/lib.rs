@@ -8,7 +8,7 @@ mod text;
 pub use compare::{Bit, Did, Step, compare, reword};
 pub use merge::{Conflict, Merge, merge};
 pub use pair::{Pair, alike, pair};
-pub use text::Trouble;
+pub use text::{ParsedSpec, RuleRange, Trouble};
 
 /// Sections in display order. The compiler lists storage and access separately.
 pub const SECTIONS: &[&str] = &["What you see", "How it works", "How it plays", "Controls", "Sound"];
@@ -67,14 +67,19 @@ impl Section {
     /// Places ungrouped lines first, then groups lines by group name while preserving original
     /// group and line order.
     pub(crate) fn sort(&mut self) {
-        let mut order: Vec<String> = vec![String::new()];
-        for l in &self.lines {
-            if !order.contains(&l.group) {
-                order.push(l.group.clone());
-            }
-        }
-        self.lines.sort_by_key(|l| order.iter().position(|g| *g == l.group));
+        sort_groups(&mut self.lines, |line| &line.group);
     }
+}
+
+fn sort_groups<T>(rows: &mut [T], group: fn(&T) -> &str) {
+    let mut order = vec![String::new()];
+    for row in &*rows {
+        let name = group(row);
+        if !order.iter().any(|g| g == name) {
+            order.push(name.to_owned());
+        }
+    }
+    rows.sort_by_key(|row| order.iter().position(|g| g == group(row)));
 }
 
 impl Line {

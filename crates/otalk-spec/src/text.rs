@@ -1,12 +1,44 @@
 //! A rule is a Markdown bullet ending in a stable ID such as `{hours.week.totals}`.
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::Range;
 
 use crate::{LONGEST, LONGEST_GROUP, Line, MOST, Part, SECTIONS, Section, Spec};
 
 /// An error in a spec heading, rule or value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trouble(pub String);
+
+/// UTF-8 byte ranges in the original Markdown. A bullet includes its
+/// continuation lines. Only an explicit ID has a range, including braces.
+#[derive(Clone, Debug)]
+pub struct RuleRange {
+    pub bullet: Range<usize>,
+    pub id: Option<Range<usize>>,
+}
+
+/// A spec and the ranges from the same read. Reparse after an edit.
+pub struct ParsedSpec {
+    spec: Spec,
+    ranges: Vec<RuleRange>,
+}
+
+impl ParsedSpec {
+    pub fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    pub fn rules(&self) -> impl Iterator<Item = (&Line, &RuleRange)> {
+        self.spec.lines().zip(&self.ranges)
+    }
+
+    /// Each rule error selects the explicit ID or the entire bullet if
+    /// the ID is missing. Errors about the spec as a whole use `0..0`.
+    pub fn troubles_with_ranges(&self) -> Vec<(Range<usize>, Trouble)> {
+        self.spec.check_rules(&self.ranges)
+    }
+}
 
 impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -83,32 +115,58 @@ impl Spec {
     /// Parses a spec permissively, ignoring unrecognized lines; call [`Spec::troubles`] to check
     /// for validation errors.
     pub fn read(text: &str) -> Spec {
+        Self::read_with_ranges(text).spec
+    }
+
+    /// Return the source ranges in [`Spec::lines`] order, including after
+    /// the parser gathers rules from repeated group headings.
+    pub fn read_with_ranges(text: &str) -> ParsedSpec {
         let mut spec = Spec::default();
+        let mut sections = Vec::new();
         let mut group = String::new();
-        for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut offset = 0;
+        for raw in text.split_inclusive('\n') {
+            let start = offset;
+            offset += raw.len();
+            let end = start + raw.trim_end().len();
+            let l = raw.trim();
+            if l.is_empty() {
+                continue;
+            }
             if let Some(name) = l.strip_prefix("### ").or_else(|| (l == "###").then_some("")) {
                 group = name.trim().into();
             } else if let Some(name) = l.strip_prefix("## ").or_else(|| (l == "##").then_some("")) {
-                spec.sections.push(Section { name: name.trim().into(), lines: Vec::new() });
+                sections.push((name.trim().to_owned(), Vec::<(Line, Range<usize>)>::new()));
                 group.clear();
             } else if let Some(title) = l.strip_prefix("# ").or_else(|| (l == "#").then_some("")) {
                 spec.title = title.trim().into();
             } else if let Some(line) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
-                if let Some(s) = spec.sections.last_mut() {
-                    s.lines.push(Line { group: group.clone(), ..Line::read(line) });
+                if let Some((_, rows)) = sections.last_mut() {
+                    rows.push((Line { group: group.clone(), ..Line::read(line) }, start..end));
                 }
-            } else if spec.sections.is_empty() {
+            } else if sections.is_empty() {
                 if !spec.purpose.is_empty() {
                     spec.purpose.push(' ');
                 }
                 spec.purpose.push_str(l);
-            } else if let Some(last) = spec.sections.last_mut().and_then(|s| s.lines.last_mut()) {
+            } else if let Some((last, range)) = sections.last_mut().and_then(|(_, rows)| rows.last_mut()) {
                 // Continuation line wrapped onto the next line.
                 let whole = format!("{} {l}", last.write());
                 *last = Line { group: std::mem::take(&mut last.group), ..Line::read(&whole) };
+                range.end = end;
             }
         }
-        spec.sections.iter_mut().for_each(Section::sort);
+        let mut ranges = Vec::new();
+        for (name, mut rows) in sections {
+            crate::sort_groups(&mut rows, |(line, _)| &line.group);
+            let mut lines = Vec::with_capacity(rows.len());
+            for (line, bullet) in rows {
+                let id = (!line.id.is_empty()).then(|| bullet.end - line.id.len() - 2..bullet.end);
+                ranges.push(RuleRange { bullet, id });
+                lines.push(line);
+            }
+            spec.sections.push(Section { name, lines });
+        }
         // Assign generated IDs to lines that omit an explicit `{id}`.
         for s in 0..spec.sections.len() {
             for l in 0..spec.sections[s].lines.len() {
@@ -118,7 +176,7 @@ impl Spec {
                 }
             }
         }
-        spec
+        ParsedSpec { spec, ranges }
     }
 
     pub fn write(&self) -> String {
@@ -142,8 +200,12 @@ impl Spec {
 
     /// Validates the spec and returns any rule violations.
     pub fn troubles(&self) -> Vec<Trouble> {
+        self.check_rules(&[]).into_iter().map(|(_, trouble)| trouble).collect()
+    }
+
+    fn check_rules(&self, ranges: &[RuleRange]) -> Vec<(Range<usize>, Trouble)> {
         let mut out = Vec::new();
-        let mut say = |s: String| out.push(Trouble(s));
+        let mut say = |s: String| out.push((0..0, Trouble(s)));
         if self.title.is_empty() {
             say("The spec has no title. It must start with `# Name`.".into());
         }
@@ -174,7 +236,18 @@ impl Spec {
                 say(format!("The group \"{g}\" has code in its name. Use everyday words."));
             }
         }
-        for (i, l) in self.lines().enumerate() {
+        // Grouping can move a later duplicate ahead of the original.
+        // Check the bullets in source order when we have the Markdown.
+        let mut rows = self.lines().enumerate().map(|(i, line)| (line, ranges.get(i))).collect::<Vec<_>>();
+        if !ranges.is_empty() {
+            rows.sort_unstable_by_key(|(_, range)| range.map(|r| r.bullet.start));
+        }
+        let mut seen = BTreeSet::new();
+        for (i, (l, range)) in rows.into_iter().enumerate() {
+            let mut say = |s: String| {
+                let at = range.map(|r| r.id.as_ref().unwrap_or(&r.bullet).clone()).unwrap_or_default();
+                out.push((at, Trouble(s)));
+            };
             let words = l.words();
             let long = words.chars().count();
             if long > LONGEST {
@@ -186,7 +259,7 @@ impl Spec {
             if !is_id(&l.id) || words.contains(['{', '}']) {
                 say(format!("Give line {} an ID such as {{hours.week.totals}}.", i + 1));
             }
-            if self.lines().take(i).any(|o| o.id == l.id) {
+            if !seen.insert(&l.id) {
                 say(format!("Two lines have the id {{{}}}.", l.id));
             }
             if words.contains('`') || words.contains("](") {

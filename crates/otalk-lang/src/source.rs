@@ -92,6 +92,15 @@ impl<'a> SourceMap<'a> {
                 SourceFile::new(piece)
             }));
         }
+        Self::from_files(package, revision, files)
+    }
+
+    /// In Markdown a line like `//// notes.otalk` belongs to the text.
+    pub fn single_file(package: &str, revision: &str, name: &'a str, text: &'a str) -> Self {
+        Self::from_files(package, revision, vec![SourceFile::new(files::Piece { name, text, from: 0 })])
+    }
+
+    fn from_files(package: &str, revision: &str, files: Vec<SourceFile<'a>>) -> Self {
         Self { package: package.into(), revision: revision.into(), files, origins: Vec::new(), editable: BTreeMap::new(), originals: BTreeMap::new() }
     }
 
