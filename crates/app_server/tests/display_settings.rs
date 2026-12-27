@@ -89,20 +89,23 @@ fn only_the_current_viewer_size_joins_the_headless_modes() {
     let first = Mode { width: 1371, height: 823, refresh: 60_000 };
     let fixed = Server::with_screens(screens, &[]);
     assert!(matches!(fixed.ipc().request(&change(first.clone())), Err(ClientError::Server(_))));
+    let fast = Mode { width: 1600, height: 900, refresh: 240_000 };
+    assert!(matches!(fixed.ipc().request(&change(fast.clone())), Err(ClientError::Server(_))));
     drop(fixed);
 
     let server = Server::with_screens(screens, &[("OLO_HEADLESS_RESIZE", "1")]);
     let other = screen(&server, "HEADLESS-1");
     let original = screen(&server, "HEADLESS-2");
     let second = Mode { width: 1743, height: 971, refresh: 120_000 };
-    for mode in [first, second.clone()] {
+    let fractional = Mode { refresh: 143_980, ..second.clone() };
+    for mode in [first, fast, fractional, second.clone()] {
         server.ask(change(mode.clone()));
         let now = screen(&server, "HEADLESS-2");
         assert_eq!(now.current_mode.as_ref(), Some(&mode));
         assert_eq!(now.modes.len(), original.modes.len() + 1);
         assert!(now.modes.contains(&mode) && original.modes.iter().all(|preset| now.modes.contains(preset)));
     }
-    for (width, height, refresh) in [(0, 900, 60_000), (1600, 239, 60_000), (i32::MAX, 800, 60_000), (5120, 4096, 60_000), (1701, 900, 75_000)] {
+    for (width, height, refresh) in [(0, 900, 60_000), (1600, 239, 60_000), (i32::MAX, 800, 60_000), (5120, 4096, 60_000), (1701, 900, 59_999), (1701, 900, 240_001)] {
         assert!(matches!(server.ipc().request(&change(Mode { width, height, refresh })), Err(ClientError::Server(_))));
     }
     assert_eq!(screen(&server, "HEADLESS-2").current_mode, Some(second.clone()));
