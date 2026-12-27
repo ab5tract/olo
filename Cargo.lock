@@ -376,6 +376,7 @@ dependencies = [
  "smithay",
  "smithay-drm-extras",
  "smol",
+ "swash",
  "tempfile",
  "thiserror 1.0.69",
  "tiny-skia 0.12.0",

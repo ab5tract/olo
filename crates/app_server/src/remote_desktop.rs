@@ -1190,7 +1190,7 @@ pub(crate) fn curtain_picture(words: &CurtainWords, scale: f64, screen: i32) -> 
     for (i, line) in lines.iter().enumerate() {
         let w = crate::text::measure(line, sizes[i], bold[i]);
         let top = crate::text::top_for_centre(tops[i] + boxes[i] / 2.0, sizes[i], bold[i]);
-        crate::text::draw(&mut pm, line, ((width as f32 - w) / 2.0).round(), top, sizes[i], bold[i], inks[i]);
+        crate::text::draw(&mut pm, line, ((width as f32 - w) / 2.0).round(), top, (sizes[i], scale), bold[i], inks[i]);
     }
     Some(pm)
 }

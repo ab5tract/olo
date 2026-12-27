@@ -18480,6 +18480,14 @@ Chrome, GTK 4.16 text), and how Olo does it:
   its pixel came out 126.24999 one way and 126.25 another, a quarter
   pixel apart drawn afresh and moved there kept. Tab titles (cosmic-text and swash)
   are hinted, on a whole-pixel baseline.
+  Pass `(size_in_device_pixels, scale)` to app_server's `text::draw`.
+  Both renderers widen strokes by 0.1 logical pixels up to 12 pt.
+  The extra width tapers linearly to zero at 24 pt. Set
+  `OLO_TEXT_DARKEN` to change the width at 12 pt or to `0` to turn
+  it off. The kit widens the outline before stretching it for LCD
+  sampling. For tabs and overlays, app_server applies the kit shader's
+  default gamma (1.8) and contrast (1.0) to mask coverage before
+  multiplying by the ink's opacity. Colour glyphs keep their own pixels.
 - **The pointer** is a vector drawn at each screen's exact scale (see the
   next section).
 

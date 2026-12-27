@@ -11,6 +11,17 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *01:25* — Before (left) and after (right). The password lock was only in Security ▸ Screen Lock, where it counted whole minutes from the last input. It is in Screen Saver ▸ Fade now as well. On both pages the slider sets when the screen locks after the screen saver starts: immediately, 5 seconds later, or up to 3 hours later. The line under it says how long the computer goes unused before it locks, or that the displays turn off first. Run module is now called Start after.
 
 ![Screen Saver: the password lock counts from its start](2026-12-27/012524-screen-saver-the-password-lock-counts-from-its-s.png)
+### Window text with the kit’s stroke weight and contrast
+
+*03:33* — At the same 4× magnification, the display dimensions and the tab title now have the stroke weight and edge contrast of the kit’s own small text. In StyledEdit’s menu, LCD rendering now thickens upright strokes and crossbars equally.
+
+![Window text with the kit’s stroke weight and contrast](2026-12-27/033353-window-text-with-the-kit-s-stroke-weight-and-con.png)
+
+### Window text before the change
+
+*03:29* — At 1×, the display badge and tab title used plain coverage for letter edges. In the menu below the tab, LCD rendering added only a third as much weight to upright strokes as to crossbars. This view enlarges each pixel four times.
+
+![Window text before the change](2026-12-27/032935-window-text-before-the-change.png)
 
 ## 2026-12-26
 
