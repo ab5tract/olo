@@ -6,22 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
-### Bluetooth: where the AirPods setting is
-
-*07:37* — While paired AirPods are in the list, a second note under “Pause music when you take your headphones off” says that AirPods have this setting in Preferences ▸ AirPods.
-
-![Bluetooth: where the AirPods setting is](2026-12-27/073753-bluetooth-where-the-airpods-setting-is.png)
-
-### Permission: which devices a program will control, in your language
-
-*07:37* — A program that asks to control the computer was described in English in every language, and the dialog said it could type even when it had asked for the pointer alone (left, in a German desktop). The question now names the devices the program asked for, in all 13 languages, and says how to stop it: click the sharing icon in Deskbar and choose Stop Remote Control. The dialog for choosing a screen or window names them too.
-
-![Permission: which devices a program will control, in your language](2026-12-27/073753-permission-which-devices-a-program-will-control-.png)
 ### Passwords: the buttons under an SSH key fit
 
 *13:08* — Before on the left, after on the right, at the size the window first opens at. New, Import… and Show shared the width under the key equally, and Show was cut at the edge of the form. Each is now as wide as its label needs, with an equal share of what is left, and the last one ends with the field’s −. Where they don’t fit under the value, the row starts under the label.
 
 ![Passwords: the buttons under an SSH key fit](2026-12-27/130853-passwords-the-buttons-under-an-ssh-key-fit.png)
+
 ### Two StyledEdit windows at different opacities
 
 *12:54* — Reading room.txt is active at 90% opacity. At 60%, Library hours.txt lets the wallpaper and the Notifications panel show through.
@@ -39,11 +29,24 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *12:54* — App Rules could keep an app’s windows floating or open them on a chosen workspace. It had no control for opacity.
 
 ![App Rules before window opacity](2026-12-27/125404-app-rules-before-window-opacity.png)
+
 ### Security: choose how many touches type a security key’s code
 
 *12:44* — A security key can type its code after one touch, two or three in a row, or never. It was three touches or never. The note above the menu says what a touch of a key that is set up does, and the note below it says where the key types. One touch adds a warning, as an accidental touch then types the code too.
 
 ![Security: choose how many touches type a security key’s code](2026-12-27/124421-security-choose-how-many-touches-type-a-security.png)
+
+### Bluetooth: where the AirPods setting is
+
+*07:37* — While paired AirPods are in the list, a second note under “Pause music when you take your headphones off” says that AirPods have this setting in Preferences ▸ AirPods.
+
+![Bluetooth: where the AirPods setting is](2026-12-27/073753-bluetooth-where-the-airpods-setting-is.png)
+
+### Permission: which devices a program will control, in your language
+
+*07:37* — A program that asks to control the computer was described in English in every language, and the dialog said it could type even when it had asked for the pointer alone (left, in a German desktop). The question now names the devices the program asked for, in all 13 languages, and says how to stop it: click the sharing icon in Deskbar and choose Stop Remote Control. The dialog for choosing a screen or window names them too.
+
+![Permission: which devices a program will control, in your language](2026-12-27/073753-permission-which-devices-a-program-will-control-.png)
 
 ### Window text with the kit’s stroke weight and contrast
 
