@@ -11357,7 +11357,9 @@ Choose Current workspace to remove only the workspace rule.
 Opacity
 When active
 When not active
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+Add or select an app to choose how opaque its windows are.
+Update Olo to choose how opaque an app’s windows are.
 Current workspace
 Drag inside windows:
 Dragging

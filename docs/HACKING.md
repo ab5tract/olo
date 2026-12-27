@@ -15582,18 +15582,26 @@ floating list. Add App shows installed apps. Both lists match the name or
 app ID. The Layout tab shows the preview beside the tiling settings.
 Placement & Dragging controls where windows open and how to move them.
 
-An app's opacity (`TilingSettings::app_opacity`, by app id) is the third
-rule there: a percentage for its active window and one for its others,
-from 20 (`MIN_OPACITY`) to 100. Drawing asks each window
-(`WindowElement::opacity`) and gives it to `render_parts`, so the tab and
-border have it too. Its menus stay opaque, as `menu_elements` draws them
-apart. A window that fills a display is opaque, as are a screenshot, a
-recording or a share of one window alone (`window_picture`,
-`screenshot::capture_window`), and Overview's pictures. A picture of a
-display or a workspace shows windows as the screen does. Nothing blurs
-what is behind a window. The part of a window where one of its surfaces
-covers another is a little more opaque than the rest, as each is drawn
-over what's there.
+Under Opacity, choose a percentage for the app's active window and one
+for its other windows. Each runs from 20% (`MIN_OPACITY`) to 100%. The
+rule stays in App Rules even at 100% on both sliders, until Remove Rule.
+An older app_server omits `tiling.app_opacity`, so Preferences disables
+the sliders. When an older client sends settings without that field,
+app_server keeps the rules it has. An empty list clears them.
+
+`WindowElement::opacity` looks up the app ID in a map built when the
+rules change. The map leaves out pairs of 100%. `render_parts` draws
+the tab, border and contents at the same opacity. When you drag a window
+over another of its app's windows, its opacity drops to 45% if it was
+higher. Smithay clips away the background under an opaque surface in the
+same window (`clip_opaque_subsurfaces`), so Browser's page and toolbar
+fade equally. Partly transparent surfaces still blend separately.
+Nothing blurs the windows behind them.
+
+Menus, full-screen windows and Overview skip the rule. So do screenshots,
+recordings and shares of one window (`window_picture` and
+`screenshot::capture_window`). Captures of a display or workspace show
+the opacity you see on screen.
 
 Reshaping, as bspwm's rotate, flip and balance, i3's and Hyprland's
 toggled split and their gap keys (`shell/reshape.rs`, functions of the

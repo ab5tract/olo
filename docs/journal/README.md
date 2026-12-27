@@ -22,6 +22,23 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *13:08* — Before on the left, after on the right, at the size the window first opens at. New, Import… and Show shared the width under the key equally, and Show was cut at the edge of the form. Each is now as wide as its label needs, with an equal share of what is left, and the last one ends with the field’s −. Where they don’t fit under the value, the row starts under the label.
 
 ![Passwords: the buttons under an SSH key fit](2026-12-27/130853-passwords-the-buttons-under-an-ssh-key-fit.png)
+### Two StyledEdit windows at different opacities
+
+*12:54* — Reading room.txt is active at 90% opacity. At 60%, Library hours.txt lets the wallpaper and the Notifications panel show through.
+
+![Two StyledEdit windows at different opacities](2026-12-27/125405-two-stylededit-windows-at-different-opacities.png)
+
+### Window opacity in App Rules
+
+*12:54* — Select an app and set one percentage for its active window and another for the rest. Both start at 100%. Full-screen windows and captures of a single window ignore the setting.
+
+![Window opacity in App Rules](2026-12-27/125404-window-opacity-in-app-rules.png)
+
+### App Rules before window opacity
+
+*12:54* — App Rules could keep an app’s windows floating or open them on a chosen workspace. It had no control for opacity.
+
+![App Rules before window opacity](2026-12-27/125404-app-rules-before-window-opacity.png)
 
 ### Window text with the kit’s stroke weight and contrast
 

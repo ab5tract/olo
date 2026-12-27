@@ -35033,10 +35033,16 @@ When active
 Когда активно
 
 When not active
-Когда не активно
+Когда неактивно
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-Для выбранного приложения. Окна во весь экран, а также снимки и записи одного окна остаются непрозрачными.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+Для {}. Настройка не влияет на полноэкранные окна, снимки и записи отдельного окна.
+
+Add or select an app to choose how opaque its windows are.
+Добавьте или выберите приложение, чтобы настроить непрозрачность его окон.
+
+Update Olo to choose how opaque an app’s windows are.
+Обновите Olo, чтобы настроить непрозрачность окон приложения.
 
 Current workspace
 Текущее рабочее пространство

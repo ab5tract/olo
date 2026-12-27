@@ -34396,8 +34396,14 @@ Wenn aktiv
 When not active
 Wenn nicht aktiv
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-Für das ausgewählte Programm. Vollbildfenster sowie Bilder und Aufnahmen eines einzelnen Fensters bleiben deckend.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+Für {}. Diese Einstellung gilt weder für Vollbildfenster noch für Bildschirmfotos und Aufnahmen eines einzelnen Fensters.
+
+Add or select an app to choose how opaque its windows are.
+Fügen Sie ein Programm hinzu oder wählen Sie eines aus, um die Deckkraft seiner Fenster einzustellen.
+
+Update Olo to choose how opaque an app’s windows are.
+Aktualisieren Sie Olo, um die Deckkraft der Fenster eines Programms einzustellen.
 
 Current workspace
 Aktuelle Arbeitsfläche

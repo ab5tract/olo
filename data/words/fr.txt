@@ -34400,8 +34400,14 @@ Active
 When not active
 Inactive
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-Pour l’application sélectionnée. Les fenêtres en plein écran, ainsi que les captures et enregistrements d’une seule fenêtre, restent opaques.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+Pour {}. Ce réglage ne s’applique ni aux fenêtres en plein écran ni aux captures et enregistrements d’une seule fenêtre.
+
+Add or select an app to choose how opaque its windows are.
+Ajoutez ou sélectionnez une application pour régler l’opacité de ses fenêtres.
+
+Update Olo to choose how opaque an app’s windows are.
+Mettez Olo à jour pour régler l’opacité des fenêtres d’une application.
 
 Current workspace
 Espace de travail actuel

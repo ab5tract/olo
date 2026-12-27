@@ -240,6 +240,8 @@ pub struct WaylandSurfaceRenderElement<R: Renderer> {
     buffer_dimensions: Size<i32, BufferCoords>,
     damage: DamageSnapshot<i32, BufferCoords>,
     opaque_regions: OpaqueRegions<i32, Logical>,
+    // Pixels hidden by opaque surfaces in the same fading window.
+    covered: Box<[Rectangle<i32, Physical>]>,
     texture: WaylandSurfaceTexture<R>,
     /// (Olo) What its buffer's colours are in, if the client said
     /// (`color::SurfaceColor`): drawn converted, never straight to a plane.
@@ -328,6 +330,7 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
                 .map(OpaqueRegions::from_slice)
                 .unwrap_or_default(),
             texture,
+            covered: Box::default(),
             color: data.color,
         })
     }
@@ -336,6 +339,37 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
         ((self.view.dst.to_f64().to_physical(scale).to_point() + self.location).to_i32_round()
             - self.location.to_i32_round())
         .to_size()
+    }
+
+    /// Clip a fading window's surfaces to the parts visible before the
+    /// fade. Browser's opaque page covers its window background. Drawing
+    /// both at 60% would give the page an effective opacity of 84%.
+    /// Call with one tree in drawing order, at its final display scale.
+    pub fn clip_opaque_subsurfaces(tree: &mut [Self], scale: Scale<f64>, alpha: f32) {
+        if alpha >= 1.0 || tree.len() < 2 {
+            return;
+        }
+        let mut above = Vec::new();
+        for surface in tree {
+            let rect = surface.geometry(scale);
+            surface.covered = above
+                .iter()
+                .filter_map(|&top| rect.intersection(top))
+                .map(|mut r| {
+                    r.loc -= rect.loc;
+                    r
+                })
+                .collect();
+            // A client alpha modifier or a partly transparent surface lets
+            // the background show through. Only cut out fully opaque layers.
+            if surface.alpha == alpha
+                && surface
+                    .opaque_regions
+                    .contains(&Rectangle::from_size(surface.view.dst))
+            {
+                above.push(rect);
+            }
+        }
     }
 
     /// Get the buffer dimensions in logical coordinates
@@ -453,7 +487,9 @@ where
 {
     #[inline]
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
-        Some(UnderlyingStorage::Wayland(&self.buffer))
+        self.covered
+            .is_empty()
+            .then_some(UnderlyingStorage::Wayland(&self.buffer))
     }
 
     #[instrument(level = "trace", skip(frame))]
@@ -467,6 +503,18 @@ where
         opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
+        // The renderer takes damage relative to dst. Keep the original
+        // source and destination so fractional edges round only once.
+        let visible;
+        let damage = if self.covered.is_empty() {
+            damage
+        } else {
+            visible = Rectangle::subtract_rects_many(damage.iter().copied(), self.covered.iter().copied());
+            if visible.is_empty() {
+                return Ok(());
+            }
+            &visible
+        };
         match self.texture {
             WaylandSurfaceTexture::Texture(ref texture) => {
                 if self.color.is_some() {

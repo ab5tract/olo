@@ -34396,8 +34396,14 @@ Indien actief
 When not active
 Indien niet actief
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-Voor de gekozen app. Vensters op volledig scherm en afbeeldingen en opnamen van één venster blijven ondoorzichtig.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+Voor {}. Deze instelling geldt niet voor vensters op volledig scherm en voor schermafbeeldingen of opnamen van één venster.
+
+Add or select an app to choose how opaque its windows are.
+Voeg een app toe of kies een app om de dekking van de vensters in te stellen.
+
+Update Olo to choose how opaque an app’s windows are.
+Werk Olo bij om de dekking van de vensters van een app in te stellen.
 
 Current workspace
 Huidig werkblad

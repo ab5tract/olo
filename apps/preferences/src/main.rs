@@ -225,8 +225,11 @@ impl Shown {
 }
 
 // Box Reset and Undo rebuild settings from JSON. Only the server's
-// reply tells us which Security controls it supports.
+// reply tells us which controls it supports.
 fn keep_server_support(new: &mut Settings, before: &Settings) {
+    if before.tiling.app_opacity.is_none() {
+        new.tiling.app_opacity = None;
+    }
     if before.deskbar.pagers_omitted.0 {
         new.deskbar.put_pagers(None);
     }
@@ -1447,4 +1450,13 @@ mod kept_tests {
         assert_eq!(restored(r#"["sound"]"#).unwrap().0, ["sound"]);
         assert!(restored("{}").is_none());
     }
+}
+
+#[test]
+fn windows_defaults_preserve_missing_window_opacity_support() {
+    let mut older = Settings::default();
+    older.tiling.app_opacity = None;
+    let mut defaults = Settings::default();
+    keep_server_support(&mut defaults, &older);
+    assert!(defaults.tiling.app_opacity.is_none());
 }

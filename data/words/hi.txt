@@ -34397,8 +34397,14 @@ When active
 When not active
 सक्रिय न होने पर
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-चुने गए ऐप के लिए। पूरी स्क्रीन वाली विंडो, और किसी एक विंडो की तस्वीरें और रिकॉर्डिंग, अपारदर्शी रहती हैं।
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+{} के लिए। यह सेटिंग पूरी स्क्रीन वाली विंडो या किसी एक विंडो के स्क्रीनशॉट और रिकॉर्डिंग पर लागू नहीं होती।
+
+Add or select an app to choose how opaque its windows are.
+किसी ऐप की विंडो की अपारदर्शिता तय करने के लिए उसे जोड़ें या चुनें।
+
+Update Olo to choose how opaque an app’s windows are.
+किसी ऐप की विंडो की अपारदर्शिता तय करने के लिए Olo अपडेट करें।
 
 Current workspace
 मौजूदा कार्यक्षेत्र

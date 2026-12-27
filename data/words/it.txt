@@ -34401,8 +34401,14 @@ Quando è attiva
 When not active
 Quando non è attiva
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-Per l’applicazione selezionata. Le finestre a tutto schermo e le immagini e registrazioni di una singola finestra restano opache.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+Per {}. Questa impostazione non si applica alle finestre a tutto schermo né alle schermate e alle registrazioni di una sola finestra.
+
+Add or select an app to choose how opaque its windows are.
+Aggiungi o seleziona un’applicazione per scegliere l’opacità delle sue finestre.
+
+Update Olo to choose how opaque an app’s windows are.
+Aggiorna Olo per scegliere l’opacità delle finestre di un’applicazione.
 
 Current workspace
 Spazio di lavoro attuale

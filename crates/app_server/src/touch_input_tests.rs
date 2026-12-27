@@ -138,6 +138,7 @@ struct Client {
     locker: Option<ExtSessionLockManagerV1>,
     lock_size: Option<(u32, u32)>,
     compositor: Option<wl_compositor::WlCompositor>,
+    subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
     shm: Option<wl_shm::WlShm>,
     icons: Option<XdgToplevelIconManagerV1>,
     shell: Option<xdg_wm_base::XdgWmBase>,
@@ -226,6 +227,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "zxdg_output_manager_v1" => c.xdg_outputs = Some(registry.bind(name, 3, qh, ())),
                 "wl_compositor" => c.compositor = Some(registry.bind(name, version.min(4), qh, ())),
                 "xdg_toplevel_icon_manager_v1" => c.icons = Some(registry.bind(name, 1, qh, ())),
+                "wl_subcompositor" => c.subcompositor = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => c.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => c.shell = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => c.layers = Some(registry.bind(name, version.min(4), qh, ())),
@@ -423,6 +425,8 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for Client {
 }
 
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
+delegate_noop!(Client: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
 delegate_noop!(Client: ignore ExtSessionLockV1);
 impl Dispatch<ExtSessionLockSurfaceV1, ()> for Client {
@@ -666,6 +670,24 @@ impl Window {
             queue.dispatch_pending(client).unwrap();
             assert!(Instant::now() < deadline, "hit the Wayland round-trip hang guard");
         }
+    }
+
+    /// An opaque black page over the window's black background, like Browser's
+    /// page surface. Odd edges exercise rounding at fractional scales.
+    pub(super) fn add_page(&mut self, rig: &mut Rig) {
+        let qh = self.queue.handle();
+        let surface = self.client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let sub = self.client.subcompositor.as_ref().unwrap().get_subsurface(&surface, &self._surface, &qh, ());
+        sub.set_position(61, 53);
+        let (w, h) = (121, 107);
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((w * h * 4) as u64).unwrap();
+        let pool = self.client.shm.as_ref().unwrap().create_pool(file.as_fd(), w * h * 4, &qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        self._surface.commit();
+        self.sync(rig);
     }
 
     pub(super) fn sync(&mut self, rig: &mut Rig) {

@@ -263,6 +263,7 @@ const KNOWN_AS: &[(&str, &str, &str)] = &[
     ("touchpad", "Palms and Hovering Fingers", "palm rejection"),
     ("touchpad", "Ignore the touchpad while typing", "palm rejection disable while typing dwt"),
     ("windows", "Default mode", "tiling floating stacking"),
+    ("windows", "Opacity", "transparency transparent translucent see-through"),
     ("windows", "Cascaded from the top left", "new windows in standard mode window placement position center centre middle cascade"),
     ("windows", "In the middle of the screen", "new windows in standard mode window placement position center centre middle cascade"),
 ];
@@ -1501,11 +1502,14 @@ mod tests {
         for corner in ["Top left corner", "Top right corner", "Bottom left corner", "Bottom right corner"] {
             assert_eq!(first(&format!("{corner} app overview")), Some((corner.into(), "Preferences ▸ Hot Corners".into())));
         }
+        for query in ["opacity", "transparency"] {
+            assert_eq!(first(query).map(|t| t.1), Some("Preferences ▸ Windows ▸ App Rules ▸ Opacity".into()), "{query}");
+        }
         for query in ["dnd", "do not disturb"] {
             assert_eq!(first(query), Some(("Silence banners and sounds".into(), "Preferences ▸ Notifications ▸ Alerts".into())));
         }
         for (query, name) in [("window placement cascade", "Cascaded from the top left"), ("window placement middle", "In the middle of the screen")] {
-            assert_eq!(first(query), Some((name.into(), "Preferences ▸ Windows ▸ Placement & Dragging".into())));
+            assert_eq!(first(query), Some((format!("New windows: {name}"), "Preferences ▸ Windows ▸ Placement & Dragging ▸ New windows".into())));
         }
         assert_eq!(first("pinch"), Some(("Pinch to zoom".into(), "Preferences ▸ Touchpad & Mouse ▸ Gestures ▸ Scrolling".into())));
         assert_eq!(first("night shift").map(|t| t.1), Some("Preferences ▸ Appearance ▸ Night Mode".into()));

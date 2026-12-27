@@ -119,3 +119,105 @@ fn a_full_screen_window_and_a_picture_of_one_are_opaque() {
         assert_eq!(blue.opacity(), 0.4);
     });
 }
+
+#[test]
+fn a_drag_never_fades_past_the_apps_window_opacity() {
+    isolated("input_handler::opacity_tests::a_drag_never_fades_past_the_apps_window_opacity", || {
+        let mut rig = Rig::start();
+        let (mut apps, [amber, blue]) = two(&mut rig);
+        let id = "olo.test.touch-0";
+        apps[1].app_id(&mut rig, id);
+        set(&mut rig, id, Some((96, 87)));
+        assert_eq!((drawn(&rig, &amber), drawn(&rig, &blue)), (0.87, 0.96));
+        rig.request_ok(Request::Activate { id: amber.id() });
+        assert_eq!((drawn(&rig, &amber), drawn(&rig, &blue)), (0.96, 0.87));
+        amber.meta().ghost.set(true);
+        for (percent, expected) in [(100, 0.45), (60, 0.45), (20, 0.20)] {
+            set(&mut rig, id, Some((percent, percent)));
+            assert_eq!(drawn(&rig, &amber), expected, "{percent}% over a sibling");
+        }
+        amber.meta().ghost.set(false);
+        assert_eq!(drawn(&rig, &amber), 0.2);
+    });
+}
+
+#[test]
+fn window_opacity_damages_the_content_once_without_a_client_commit() {
+    use smithay::backend::renderer::damage::OutputDamageTracker;
+    isolated("input_handler::opacity_tests::window_opacity_damages_the_content_once_without_a_client_commit", || {
+        let mut rig = Rig::start();
+        let (_apps, [amber, _]) = two(&mut rig);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let output = &rig.panels[0].clone();
+        let mut tracker = OutputDamageTracker::from_output(output);
+        let at = Point::from((150, 120));
+        let mut damaged = |rig: &Rig| {
+            let (elements, _) = output_elements(output, &rig.state.space, [], &mut renderer, None, Color32F::BLACK, false);
+            tracker.damage_output(1, &elements).unwrap().0.is_some_and(|rects| rects.iter().any(|r| r.contains(at)))
+        };
+        assert!(damaged(&rig));
+        assert!(!damaged(&rig));
+        for rule in [Some((96, 87)), Some((96, 60)), None] {
+            set(&mut rig, &amber.app_id(), rule);
+            assert!(damaged(&rig));
+            assert!(!damaged(&rig));
+        }
+    });
+}
+
+#[test]
+fn window_opacity_is_uniform_across_an_opaque_page_and_its_edges() {
+    use smithay::{
+        backend::{
+            allocator::Fourcc,
+            renderer::{Bind, ExportMem, Offscreen, damage::OutputDamageTracker},
+        },
+        utils::{Rectangle, Transform},
+    };
+    isolated("input_handler::opacity_tests::window_opacity_is_uniform_across_an_opaque_page_and_its_edges", || {
+        let mut rig = Rig::start();
+        let mut app = Window::on_panel(&mut rig, 0, false);
+        app.add_page(&mut rig);
+        let w = rig.state.all_windows().into_iter().find(|w| w.app_id() == "olo.test.touch-0").unwrap();
+        set(&mut rig, &w.app_id(), Some((60, 60)));
+        let mut renderer = PixmanRenderer::new().unwrap();
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let size = (480, 400);
+            let mut image = renderer.create_buffer(Fourcc::Abgr8888, size.into()).unwrap();
+            let mut fb = renderer.bind(&mut image).unwrap();
+            let parts: Vec<crate::shell::WindowRenderElement<_>> = w.render_parts(&mut renderer, (0, 0).into(), scale.into(), w.opacity(), false);
+            assert!(parts.len() >= 2);
+            let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+            tracker.render_output(&mut renderer, &mut fb, 0, &parts, [1.0; 4]).unwrap();
+            let copy = renderer.copy_framebuffer(&fb, Rectangle::from_size(size.into()), Fourcc::Abgr8888).unwrap();
+            let bytes = renderer.map_texture(&copy).unwrap();
+            for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+                assert!(pixel[0].abs_diff(102) <= 1 && pixel[3] == 255, "at {}x{} at {scale}x: {pixel:?}", i % 480, i / 480);
+            }
+        }
+    });
+}
+
+#[test]
+fn window_opacity_matches_the_first_rule_for_a_web_app_and_leaves_menus_opaque() {
+    isolated("input_handler::opacity_tests::window_opacity_matches_the_first_rule_for_a_web_app_and_leaves_menus_opaque", || {
+        let mut rig = Rig::start();
+        let (mut apps, [amber, _]) = two(&mut rig);
+        let (chrome, id) = olo_xdg::apps::WEB_APPS[0];
+        apps[0].app_id(&mut rig, chrome);
+        let mut settings = rig.state.settings.clone();
+        settings.tiling.set_app_opacity(id, Some((90, 60)));
+        settings.tiling.app_opacity.as_mut().unwrap().push(olo_protocol::AppOpacity { app_id: id.into(), focused: 50, unfocused: 30 });
+        rig.state.set_settings(settings);
+        assert_eq!(drawn(&rig, &amber), 0.6);
+        rig.request_ok(Request::Activate { id: amber.id() });
+        assert_eq!(drawn(&rig, &amber), 0.9);
+        let menu = apps[0].open_menu(&mut rig);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let popup = amber.menu_elements(&mut renderer, (0, 0).into(), 1.0.into(), 1.0);
+        assert!(!popup.is_empty() && popup.iter().all(|e| e.alpha() == 1.0));
+        apps[0].close_menu(&mut rig, menu);
+        set(&mut rig, id, Some((100, 100)));
+        assert_eq!(drawn(&rig, &amber), 1.0);
+    });
+}

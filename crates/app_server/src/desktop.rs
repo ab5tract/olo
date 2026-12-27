@@ -5232,7 +5232,9 @@ impl<B: Backend + 'static> AnvilState<B> {
         settings.appearance.night_light_active = self.settings.appearance.night_light_active;
         // Tabs are laid out and drawn again (their cache keys on the cut title).
         crate::shell::deco::set_title_chars(settings.tab_title_chars);
-        crate::shell::set_app_opacity(settings.tiling.app_opacities());
+        if settings.tiling.app_opacities() != self.settings.tiling.app_opacities() {
+            crate::shell::set_app_opacity(settings.tiling.app_opacities());
+        }
         set_unread_fade(settings.unread_dot_fade());
         // Twitcher looks its icons up again, in the new icon set; other
         // programs' icon theme is written in it (below: `update_appearance`).

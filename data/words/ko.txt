@@ -34078,8 +34078,14 @@ When active
 When not active
 비활성일 때
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-선택한 앱에 적용됩니다. 전체 화면 창과 창 하나만 담은 그림 및 녹화는 불투명하게 유지됩니다.
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+{}에 적용됩니다. 전체 화면 창과 창 하나만 캡처하거나 녹화한 결과에는 이 설정이 적용되지 않습니다.
+
+Add or select an app to choose how opaque its windows are.
+창의 불투명도를 설정할 앱을 추가하거나 선택하세요.
+
+Update Olo to choose how opaque an app’s windows are.
+앱 창의 불투명도를 설정하려면 Olo를 업데이트하세요.
 
 Current workspace
 현재 작업 공간

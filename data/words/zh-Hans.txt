@@ -34073,13 +34073,19 @@ Opacity
 不透明度
 
 When active
-活跃时
+活动窗口
 
 When not active
-不活跃时
+非活动窗口
 
-For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
-适用于所选应用。全屏窗口以及单个窗口的图片和录制内容保持不透明。
+For {}. Full-screen windows, and screenshots and recordings of a single window, don’t use this setting.
+适用于{}。全屏窗口以及单个窗口的截图和录屏不使用此设置。
+
+Add or select an app to choose how opaque its windows are.
+添加或选择应用以设置其窗口的不透明度。
+
+Update Olo to choose how opaque an app’s windows are.
+请更新 Olo 以设置应用窗口的不透明度。
 
 Current workspace
 当前工作区
