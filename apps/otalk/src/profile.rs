@@ -62,9 +62,12 @@ impl Profile {
         Ok(OpenOptions::new().mode(0o600).custom_flags(libc::O_NOFOLLOW).create(true).truncate(false).read(true).write(true).open(self.run()?.join(name))?)
     }
 
+    // Only the shared sample records depend on the seeded week. A
+    // standalone utility reports actual scan and sample times.
     pub fn fixture(&self) -> Result<bool> {
         match read(&self.root.join(".fixture"), 16) {
             Ok(s) if matches!(s.as_slice(), b"atlas" | b"rae" | b"blank" | b"large") => Ok(true),
+            Ok(s) if otalk_examples::DEMOS.iter().any(|id| id.as_bytes() == s) => Ok(false),
             Ok(_) => bail!("Unknown sample profile. Check .fixture."),
             Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => Ok(false),
             Err(e) => Err(e),

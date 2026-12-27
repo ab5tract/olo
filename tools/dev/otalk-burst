@@ -238,7 +238,7 @@ def layers(session, count, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Build the release desktop as for otalk-cost. Build the native example with "
-        "jato build --release -p otalk-providers --example burst."))
+        "jato cargo build --release -p otalk-providers --example burst."))
     parser.add_argument("--samples", type=int, default=20)
     parser.add_argument("--idle", type=int, default=5, help="seconds without input in each case")
     parser.add_argument("--part", choices=("all", "files", "layers"), default="all")

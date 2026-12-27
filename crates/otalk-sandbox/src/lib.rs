@@ -184,6 +184,13 @@ impl Runtime {
             Engine::Child(p) => p.options.clock = Some(clock),
         }
     }
+    /// A live desktop request can finish later than the requested wake.
+    pub fn clock(&self) -> i64 {
+        match &self.engine {
+            Engine::Local(vm) => vm.clock(),
+            Engine::Child(p) => p.options.clock.unwrap_or(p.clock),
+        }
+    }
     pub fn set_deadline(&mut self, end: Instant) {
         match self.command() {
             Engine::Local(vm) => vm.set_deadline(end),

@@ -100,16 +100,12 @@ action trash(e: Entry) for line hours.delete {
     message = ""
 }
 
-fn compact() -> Bool for line hours.entry {
-    window.width < 820 && window.height < (if window.width < 410 { 360 } else { 310 })
-}
-
 fn shortWarning() -> Bool for line hours.entry {
-    compact() && window.height < 255 && message != ""
+    window.compact && window.shallow && message != ""
 }
 
 view backToLog() for lines hours.entry, hours.delete {
-    Button("Back to Log", id: "back-log", press: () => {
+    Button("Back to Log", kind: if deleted { .plain } else { .back }, id: "back-log", press: () => {
         deleted = false
         selected = none
         choosing = false
@@ -129,17 +125,16 @@ view form() for lines hours.entry, hours.draft, hours.delete {
             }
         } else {
             Text("This entry is unavailable.", id: "unavailable")
-            if compact() && !deleted { backToLog() }
+            if !deleted { backToLog() }
         }
     }
 }
 
 view entryForm(d: Draft) for lines hours.entry, hours.draft {
     let identity = if let e = d.original { "{e.id}" } else { "new" }
-    Column(grow: 1, gap: 8) {
-        Row(gap: 8, align: .center) {
-            Text("Project", id: "project-label", width: 45)
-            Field(d.project, grow: 1, id: "project-{identity}", name: "Project", hint: "Project name",
+    Form() {
+        Labeled("Project", id: "project-label") {
+            Field(d.project, id: "project-{identity}", name: "Project", hint: "Project name",
                 change: t => { edit(d); draft?.project = t })
             if choosing {
                 Button("Done", id: "done", press: () => choosing = false)
@@ -148,53 +143,49 @@ view entryForm(d: Draft) for lines hours.entry, hours.draft {
             }
         }
         if choosing {
-            Column(grow: 1, scroll: true, gap: 4, name: "Projects", id: "projects") {
+            ItemList(name: "Projects", id: "projects") {
                 let projects = Project.all().sorted(by: p => p.name)
-                if projects.is_empty { Text("Type the name of your first project above.", id: "no-projects") }
+                if projects.is_empty {
+                    EmptyState() {
+                        Text("Type the name of your first project above.", id: "no-projects")
+                    }
+                }
                 for p in projects {
-                    Row(id: "pick-{p.id}", name: "Choose {p.name}",
+                    ListItem(id: "pick-{p.id}", name: "Choose {p.name}",
                         press: () => { edit(d); draft?.project = p.name; choosing = false }) {
-                        Text(p.name, grow: 1)
+                        Text(p.name)
                     }
                 }
             }
         }
-        if window.width < 410 {
-            Column(gap: 8, away: choosing) {
-                Row(gap: 8, align: .center) { startField(d, identity) }
-                Row(gap: 8, align: .center) { endField(d, identity) }
-            }
-        } else {
-            Row(gap: 8, align: .center, away: choosing) {
-                startField(d, identity)
-                endField(d, identity)
-            }
+        FieldRow(away: choosing) {
+            startField(d, identity)
+            endField(d, identity)
         }
-        Editor(d.note, grow: 1, id: "note-{identity}", name: "Note", hint: "Private note", away: choosing || shortWarning(),
+        Editor(d.note, id: "note-{identity}", name: "Note", hint: "Private note", away: choosing || shortWarning(),
             change: t => { edit(d); draft?.note = t })
-        Row(gap: 8, align: .center, wrap: true) {
-            if let e = d.original && (draft == none || !compact()) {
-                Button("Delete", id: "delete-entry", disabled: draft != none, press: () => trash(e))
+        ActionBar() {
+            if let e = d.original && draft == none {
+                Button("Delete", id: "delete-entry", kind: .destructive, press: () => trash(e))
             }
-            Space()
             if draft != none {
                 Button("Discard", id: "discard-entry", press: () => { draft = none; choosing = false; message = "" })
-            }
-            if compact() && draft == none {
-                backToLog()
             } else {
-                Button("Save Entry", id: "save-entry", kind: .main, disabled: draft == none, press: () => save())
+                backToLog()
             }
+            Button("Save Entry", id: "save-entry", kind: .main, disabled: draft == none, press: () => save())
         }
     }
 }
 
 view startField(d: Draft, identity: Text) for line hours.entry {
-    Text("Start", id: "start-label", width: 32)
-    Field(d.start, grow: 1, name: "Start", id: "start-{identity}", change: t => { edit(d); draft?.start = t })
+    Labeled("Start", id: "start-label") {
+        Field(d.start, name: "Start", id: "start-{identity}", change: t => { edit(d); draft?.start = t })
+    }
 }
 
 view endField(d: Draft, identity: Text) for line hours.entry {
-    Text("End", id: "end-label", width: 32)
-    Field(d.end, grow: 1, name: "End", id: "end-{identity}", change: t => { edit(d); draft?.end = t })
+    Labeled("End", id: "end-label") {
+        Field(d.end, name: "End", id: "end-{identity}", change: t => { edit(d); draft?.end = t })
+    }
 }

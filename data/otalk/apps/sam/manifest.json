@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "sam",
+  "publisher": "olo",
+  "version": 1,
+  "host": [1, 1],
+  "entry": "app.otalk",
+  "name": "Sam and the O Rings",
+  "icon": "games",
+  "operations": [],
+  "access": [],
+  "features": ["checks", "layers"]
+}

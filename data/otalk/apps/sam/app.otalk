@@ -1,0 +1,518 @@
+app Sam {
+    title "Sam and the O Rings"
+    icon "games"
+    width 872
+    height 606
+
+    state mode: Mode = .ready
+    state level = 0
+    state dog = Dog()
+    state hearts = 3
+    state total = 0
+    state rings: List<Int> = []
+    state toast: List<Int> = []
+    state tick = 0
+    state generation = 0
+    state left = false
+    state right = false
+    state jump = 0
+    state safe = 0
+    state glint = 0
+    state star = Spot(x: 0, y: 0)
+    state home = Spot(x: 62, y: 298)
+
+    on key(k) for lines sam.keys, sam.choose {
+        if k.ctrl || k.alt || k.super || k.again { return }
+        if let number = k.name.int {
+            chooseLevel(number - 1)
+            return
+        }
+        if k.name == "r" { restartRun(); return }
+        if k.name == "Escape" {
+            if mode == .running { pause() }
+            return
+        }
+        if k.name == "p" || k.name == "Enter" { play(); return }
+        if k.name == "Left" || k.name == "Right" {
+            if mode == .ready { play() }
+            if mode == .running {
+                if k.name == "Left" { left = true } else { right = true }
+            }
+        }
+        if k.name == "Space" || k.name == "Up" {
+            if mode == .running { jump = 7 } else { play() }
+        }
+    }
+
+    on key_up(k) for line sam.keys {
+        if k.name == "Left" { left = false }
+        if k.name == "Right" { right = false }
+    }
+
+    on blur for line sam.pause {
+        if mode == .running { pause() }
+    }
+
+    on updated for lines sam.pause, sam.levels {
+        if mode == .running { pause() }
+        if level >= courses.count { reset(0); mode = .ready }
+        if mode == .won && level + 1 < courses.count { mode = .cleared }
+        if mode == .cleared && level + 1 >= courses.count { mode = .won }
+    }
+
+    view for lines sam.levels, sam.keys {
+        let course = courses[level]
+        Panel(density: .compact) {
+            score(course)
+            trail(course)
+            controls()
+        }
+    }
+}
+
+enum Mode { ready, running, paused, cleared, won, lost }
+
+record Dog {
+    x: Num = 62
+    y: Num = 298
+    vx: Num = 0
+    vy: Num = 0
+    grounded: Bool = true
+    grace: Int = 6
+    crouch: Int = 0
+    flipped: Bool = false
+}
+
+record Spot { x: Num, y: Num }
+record Ledge { x: Num, top: Num, width: Num, floating: Bool = false }
+record Patrol { x: Num, y: Num, reach: Num }
+record Stage {
+    title: Text
+    finish: Num
+    land: List<Ledge>
+    rings: List<Spot> = []
+    toast: List<Spot> = []
+    patrols: List<Patrol> = []
+}
+
+let courses = levels()
+
+fn dune(x: Num, top: Num, width: Num) -> Ledge { Ledge(x: x, top: top, width: width) }
+fn shelf(x: Num, top: Num, width: Num) -> Ledge { Ledge(x: x, top: top, width: width, floating: true) }
+fn at(x: Num, y: Num) -> Spot { Spot(x: x, y: y) }
+fn flyer(x: Num, y: Num, reach: Num) -> Patrol { Patrol(x: x, y: y, reach: reach) }
+
+// @id levels
+fn levels() -> List<Stage> for line sam.levels {
+    [biscuitBay(), windmillPass(), sunsetRun()]
+}
+// @end
+
+// Ledges use their top left corner. Sam stands at the center of his paws.
+// Put the first dune under the start at x 62 and the last dune under the flag.
+// @id biscuit-bay
+fn biscuitBay() -> Stage for line sam.levels {
+    Stage(title: "Biscuit Bay", finish: 2150,
+        land: [
+            dune(-20, 298, 430), dune(498, 274, 368), dune(960, 302, 404),
+            dune(1454, 252, 306), dune(1856, 286, 420),
+            shelf(204, 211, 128), shelf(743, 178, 120), shelf(1070, 222, 128),
+            shelf(1230, 142, 114), shelf(1628, 162, 106), shelf(1915, 202, 136)
+        ],
+        rings: [
+            at(128, 273), at(186, 220), at(234, 169), at(301, 169), at(378, 239),
+            at(450, 195), at(584, 249), at(659, 249), at(804, 146), at(915, 202),
+            at(1020, 276), at(1120, 190), at(1290, 111), at(1410, 188), at(1530, 225),
+            at(1674, 132), at(1807, 184), at(1960, 170), at(2060, 258)
+        ],
+        toast: [at(271, 271), at(1180, 273), at(2022, 168)],
+        patrols: [flyer(525, 190, 35), flyer(1150, 262, 54), flyer(1632, 211, 62)])
+}
+// @end
+
+// @id windmill-pass
+fn windmillPass() -> Stage for line sam.levels {
+    Stage(title: "Windmill Pass", finish: 2350,
+        land: [
+            dune(-20, 298, 315), dune(385, 244, 220), dune(704, 192, 205),
+            dune(1015, 266, 300), dune(1420, 302, 285), dune(1800, 256, 185),
+            dune(2080, 200, 390), shelf(117, 208, 112), shelf(508, 146, 116),
+            shelf(903, 107, 100), shelf(1246, 180, 124), shelf(1508, 210, 126),
+            shelf(1716, 140, 116), shelf(2010, 112, 136)
+        ],
+        rings: [
+            at(130, 267), at(178, 168), at(330, 166), at(439, 212), at(566, 116),
+            at(652, 140), at(762, 165), at(848, 165), at(932, 79), at(1085, 238),
+            at(1158, 238), at(1290, 149), at(1380, 177), at(1500, 271), at(1580, 178),
+            at(1674, 132), at(1782, 107), at(1900, 224), at(2040, 83), at(2200, 169), at(2265, 169)
+        ],
+        toast: [at(480, 210), at(980, 74), at(1580, 269)],
+        patrols: [flyer(446, 160, 48), flyer(806, 145, 58), flyer(1172, 209, 74),
+            flyer(1584, 254, 62), flyer(2187, 127, 56)])
+}
+// @end
+
+// @id sunset-run
+fn sunsetRun() -> Stage for line sam.levels {
+    Stage(title: "Sunset Run", finish: 2600,
+        land: [
+            dune(-20, 298, 360), dune(450, 278, 205), dune(762, 226, 232),
+            dune(1110, 273, 185), dune(1404, 225, 208), dune(1730, 278, 262),
+            dune(2100, 232, 180), dune(2400, 292, 330),
+            shelf(172, 206, 106), shelf(387, 144, 134), shelf(592, 187, 100),
+            shelf(883, 128, 119), shelf(1185, 180, 102), shelf(1585, 138, 117),
+            shelf(1835, 192, 116), shelf(2050, 110, 112), shelf(2340, 202, 126)
+        ],
+        rings: [
+            at(135, 264), at(224, 174), at(350, 113), at(496, 112), at(532, 246),
+            at(630, 154), at(721, 154), at(852, 197), at(960, 97), at(1052, 158),
+            at(1160, 242), at(1232, 150), at(1350, 165), at(1477, 193), at(1638, 109),
+            at(1768, 247), at(1875, 158), at(1984, 122), at(2098, 79), at(2188, 203),
+            at(2339, 144), at(2440, 169), at(2518, 260)
+        ],
+        toast: [at(441, 112), at(916, 97), at(1540, 193), at(1896, 247)],
+        patrols: [flyer(273, 256, 35), flyer(570, 222, 48), flyer(865, 172, 65),
+            flyer(1210, 224, 37), flyer(1535, 167, 44), flyer(1880, 140, 61), flyer(2488, 229, 40)])
+}
+// @end
+
+action stopMoving() {
+    generation += 1
+    left = false
+    right = false
+    jump = 0
+}
+
+action pause() for line sam.pause {
+    stopMoving()
+    mode = .paused
+}
+
+action reset(index: Int) for line sam.levels {
+    stopMoving()
+    level = index
+    home = at(62, courses[index].land[0].top)
+    dog = Dog(y: home.y)
+    safe = 0
+    tick = 0
+    rings.clear()
+    toast.clear()
+    glint = 0
+    if index == 0 { hearts = 3; total = 0 }
+}
+
+action chooseLevel(index: Int) for line sam.choose {
+    if index < 0 || index >= courses.count { return }
+    reset(index)
+    hearts = 3
+    total = 0
+    mode = .ready
+}
+
+action restartRun() for line sam.pause {
+    reset(0)
+    mode = .ready
+    play()
+}
+
+action play() for lines sam.levels, sam.pause {
+    if mode == .running { pause(); return }
+    if mode == .lost || mode == .won { reset(0) }
+    if mode == .cleared { total += rings.count; reset(level + 1) }
+    generation += 1
+    mode = .running
+    start run(generation)
+}
+
+task run(turn: Int) for line sam.pause {
+    while generation == turn && mode == .running {
+        wait(16ms)
+        if generation != turn || mode != .running { return }
+        step(courses[level])
+    }
+}
+
+// @id stride
+fn stride(speed: Num, target: Num) -> Num for line sam.move {
+    speed + clamp(target - speed, -0.8, 0.8)
+}
+// @end
+
+// @id leap
+fn leap(course: Stage, pup: Dog) -> Num for line sam.jump { -11.5 }
+// @end
+
+// @id gravity
+fn gravity() -> Num for line sam.jump { 0.5 }
+// @end
+
+action step(course: Stage) for lines sam.move, sam.jump, sam.levels {
+    tick += 1
+    if safe > 0 { safe -= 1 }
+    if glint > 0 { glint -= 1 }
+    if dog.crouch > 0 { dog.crouch -= 1 }
+    let oldY = dog.y
+    let desired = if left == right { 0.0 } else if right { 4.0 } else { -4.0 }
+    dog.vx = stride(dog.vx, desired)
+    dog.x = clamp(dog.x + dog.vx, 24.0, course.finish + 8)
+    if left != right { dog.flipped = left }
+    if jump > 0 && dog.grace > 0 {
+        dog.vy = leap(course, dog)
+        dog.grace = 0
+        jump = 0
+    }
+    if jump > 0 { jump -= 1 }
+    dog.vy = min(13.0, dog.vy + gravity())
+    dog.y += dog.vy
+    if dog.y < 44 { dog.y = 44; dog.vy = 0 }
+    land(course, oldY)
+    if dog.y > 398 {
+        hurt(true)
+        return
+    }
+    for i, bird in course.patrols {
+        if abs(dog.x - bird.x) <= bird.reach + 42 {
+            contact(bird, oldY)
+            if mode == .lost { return }
+        }
+    }
+    gather(course)
+    if dog.x >= course.finish && dog.grounded {
+        stopMoving()
+        mode = if level + 1 < courses.count { .cleared } else { .won }
+    }
+}
+
+action land(course: Stage, oldY: Num) for line sam.jump {
+    var floorY = 999.0
+    if dog.vy >= 0 {
+        for p in course.land {
+            if dog.x >= p.x - 10 && dog.x <= p.x + p.width + 10 && oldY <= p.top && dog.y >= p.top {
+                if p.top < floorY {
+                    floorY = p.top
+                    if !dog.grounded && !p.floating && p.width >= 96 {
+                        home = at(p.x + 52, p.top)
+                    }
+                }
+            }
+        }
+    }
+    if floorY < 999 {
+        if !dog.grounded && dog.vy > 4 { dog.crouch = 4 }
+        dog.y = floorY
+        dog.vy = 0
+        dog.grounded = true
+        dog.grace = 6
+    } else {
+        dog.grounded = false
+        if dog.grace > 0 { dog.grace -= 1 }
+    }
+}
+
+// @id patrol
+fn patrol(bird: Patrol, time: Int) -> Spot for line sam.toasters {
+    let phase = time * 0.037 + bird.x
+    at(bird.x + sin(phase) * bird.reach, bird.y + sin(phase * 2) * 10)
+}
+// @end
+
+action contact(bird: Patrol, oldY: Num) for line sam.toasters {
+    let pos = patrol(bird, tick)
+    if abs(dog.x - pos.x) > 33 || dog.y < pos.y - 15 || dog.y > pos.y + 49 { return }
+    if dog.vy >= 0 && oldY <= pos.y - 9 {
+        dog.y = pos.y - 16
+        dog.vy = -10
+        dog.grounded = false
+        dog.grace = 0
+        sparkle(pos)
+    } else if safe == 0 { hurt(false) }
+}
+
+action hurt(fall: Bool) for line sam.hearts {
+    hearts -= 1
+    if hearts == 0 {
+        stopMoving()
+        if fall { dog = Dog(x: home.x, y: home.y) }
+        dog.crouch = 4
+        mode = .lost
+        return
+    }
+    safe = 90
+    if fall {
+        dog = Dog(x: home.x, y: home.y)
+        left = false
+        right = false
+        jump = 0
+    } else {
+        dog.vy = -5
+        dog.vx = if dog.flipped { 3.0 } else { -3.0 }
+        dog.grounded = false
+        dog.grace = 0
+    }
+}
+
+// @id reach
+fn reaches(pup: Dog, point: Spot) -> Bool for line sam.pickups {
+    abs(pup.x - point.x) < 30 && abs(pup.y - 21 - point.y) < 31
+}
+// @end
+
+action sparkle(point: Spot) {
+    star = point
+    glint = 14
+}
+
+// @id prizes
+action gather(course: Stage) for line sam.pickups {
+    for i, point in course.rings {
+        if abs(dog.x - point.x) < 96 && !rings.contains(i) && reaches(dog, point) {
+            rings.add(i)
+            sparkle(point)
+        }
+    }
+    for i, point in course.toast {
+        if abs(dog.x - point.x) < 96 && !toast.contains(i) && reaches(dog, point) {
+            toast.add(i)
+            hearts = min(3, hearts + 1)
+            sparkle(point)
+        }
+    }
+}
+// @end
+
+fn camera(course: Stage) -> Num {
+    clamp(dog.x - 224.0, 0.0, max(0.0, course.finish - 520.0))
+}
+
+fn visible(x: Num, width: Num, start: Num) -> Bool {
+    x + width >= start && x <= start + 640
+}
+
+view score(course: Stage) for lines sam.levels, sam.pickups, sam.hearts, sam.choose {
+    Toolbar(density: .compact) {
+        CommandMenu(course.title, id: "level", name: "Level", tip: "Start fresh on another level (1 to 9)") {
+            for index, route in courses {
+                Button("{index + 1}  {route.title}", selected: index == level, id: "stage-{index}", press: () => chooseLevel(index))
+            }
+        }
+        if window.wide {
+            Text("Bounce on toasters. Toast heals Sam.", id: "hint", align: .center)
+        }
+        Text("O Rings", id: "ring-label", align: .end)
+        Text("{rings.count}/{course.rings.count}", name: "Rings", id: "rings", digits: true, value: "{rings.count}")
+        Text("♥".repeated(hearts) + "♡".repeated(3 - hearts), name: "Hearts", value: "{hearts}", id: "hearts")
+    }
+}
+
+// @id trail
+view trail(course: Stage) for lines sam.levels, sam.pickups, sam.toasters {
+    let start = camera(course)
+    Playfield(world_width: 640, world_height: 360, camera: start,
+        name: "Olo dunes", id: "trail", value: "{round(start)}") {
+        for i, p in course.land {
+            if visible(p.x, p.width, start) {
+                Sprite(image: if p.floating { "shelf" } else { "dune" }, x: p.x, y: p.top,
+                    w: p.width, h: if p.floating { 22.0 } else { 360.0 - p.top }, id: "land-{i}", hidden: true)
+            }
+        }
+        if visible(152, 34, start) { crab(152, course.land[0].top) }
+        if visible(course.finish, 46, start) && let last = course.land.find(p => !p.floating && p.x <= course.finish && p.x + p.width >= course.finish) {
+            Sprite(image: "flag", x: course.finish, y: last.top - 86, w: 46, h: 86,
+                frame: floor(tick / 16) % 2, id: "flag", name: "Finish")
+        }
+        for i, point in course.rings {
+            if visible(point.x - 13, 26, start) && !rings.contains(i) {
+                Sprite(image: "ring", x: point.x - 13, y: point.y - 13, w: 26, h: 26,
+                    frame: (floor(tick / 9) + i) % 4, id: "ring-{i}", name: "O ring")
+            }
+        }
+        for i, point in course.toast {
+            if visible(point.x - 16, 32, start) && !toast.contains(i) {
+                Sprite(image: "toast", x: point.x - 16, y: point.y - 16 + sin(tick * 0.08) * 3, w: 32, h: 32, id: "toast-{i}", name: "Toast")
+            }
+        }
+        for i, bird in course.patrols {
+            let pos = patrol(bird, tick)
+            if visible(pos.x - 26, 52, start) {
+                Sprite(image: "toaster", x: pos.x - 26, y: pos.y - 20, w: 52, h: 40, frame: floor(tick / 6) % 2,
+                    flipped: cos(tick * 0.037 + bird.x) < 0, id: "toaster-{i}", name: "Flying toaster")
+            }
+        }
+        // @anchor scenery
+        player(dog, tick, mode)
+        if safe > 0 {
+            Sprite(image: "spark", x: dog.x - 11, y: dog.y - 66 + sin(tick * 0.15) * 3, w: 22, h: 22, id: "safe", name: "Safe from toasters")
+        }
+        if glint > 0 {
+            Sprite(image: "spark", x: star.x - 11, y: star.y - 11 - (14 - glint) * 2, w: 22, h: 22, id: "glint", name: "Sparkle")
+        }
+    }
+}
+// @end
+
+// @id crab
+view crab(x: Num, ground: Num) for line sam.levels {
+    Sprite(image: "crab", x: x, y: ground - 18, w: 34, h: 18,
+        pixels: [
+            ".0.0.........0.0.",
+            "0010..0...0..0100",
+            ".00..020.020..00.",
+            "..0000000000000..",
+            "....011111110....",
+            "..0001122211000..",
+            ".0..000000000..0.",
+            "...00.......00...",
+            "..0...........0.."
+        ],
+        palette: [#ba2917, #ff6636, #ffed9c],
+        id: "crab", hidden: true)
+}
+// @end
+
+// @id player
+view player(pup: Dog, clock: Int, phase: Mode) for lines sam.move, sam.jump {
+    let frame = if phase == .won || phase == .cleared { 5 }
+        else if !pup.grounded { 3 }
+        else if pup.crouch > 0 { 4 }
+        else if abs(pup.vx) > 0.4 { 1 + floor(clock / 6) % 2 }
+        else { 0 }
+    Sprite(image: "sam", x: pup.x - 26, y: pup.y - 42, w: 52, h: 42, frame: frame,
+        flipped: pup.flipped, id: "sam", name: "Sam", value: "{round(pup.x)}, {round(pup.y)}")
+}
+// @end
+
+view controls() for lines sam.keys, sam.pause, sam.levels {
+    ActionBar(density: .compact) {
+        if mode == .won {
+            Text("You won!", id: "won", style: .heading)
+            if !window.narrow { Text("O Rings", id: "total-label") }
+            Text("{total + rings.count}", name: "Total rings", id: "total", digits: true)
+        } else if mode == .lost {
+            Text("Out of hearts", id: "lost", style: .heading)
+        } else if mode == .cleared {
+            Text("Level clear", id: "cleared", style: .heading)
+        } else if mode == .paused {
+            Text("Paused", id: "paused", style: .heading)
+        } else if window.narrow {
+            Text("← →   Space", id: "short-keys")
+        } else if !window.roomy && mode != .ready {
+            Text("← → Move    Space Jump", id: "move-keys")
+        } else {
+            Text("← → Move    Space Jump    P Pause", id: "keys")
+        }
+        if mode == .running || mode == .paused {
+            Button("Restart", id: "restart", tip: "Start over from the first level (R)", press: () => restartRun())
+        }
+        if mode == .ready {
+            Button("Start", id: "play", kind: .main, press: () => play())
+        } else if mode == .running {
+            Button("Pause", id: "pause", press: () => play())
+        } else if mode == .paused {
+            Button("Resume", id: "resume", kind: .main, press: () => play())
+        } else if mode == .cleared {
+            Button("Next Level", id: "next", kind: .main, press: () => play())
+        } else {
+            Button("Play Again", id: "again", kind: .main, press: () => play())
+        }
+    }
+}

@@ -35,9 +35,85 @@ pub(crate) struct Catalog {
     bindings: HashMap<(u32, u32), Vec<Binding>>,
 }
 
-struct Binding {
-    property: String,
-    message: Message,
+enum Binding {
+    Caption { property: String, message: Message },
+    Headings(BTreeMap<usize, (String, String)>),
+    Choices(BTreeMap<usize, (String, String)>),
+}
+
+// The runtime expands a composite before the host knows the language.
+// Only copy its translated captions into the parts it generated. The
+// reading of a Property or Metric can be the user's own text.
+fn translate_parts(children: &mut [Node], property: &str, translated: &str) {
+    for child in children {
+        let Some((_, part)) = child.key.rsplit_once('/') else { continue };
+        let destination = match (property, part) {
+            ("question", "question") | ("detail", "detail") | ("label", "label") => "content",
+            ("action", "accept") | ("cancel_label", "cancel") => "label",
+            ("label", "bar" | "reading") => "name",
+            (_, "actions") => {
+                translate_parts(&mut child.children, property, translated);
+                continue;
+            }
+            _ => continue,
+        };
+        child.props.insert(destination.into(), translated.into());
+    }
+}
+
+impl Binding {
+    fn apply(&self, node: &mut Node) {
+        match self {
+            Self::Caption { property, message } => {
+                if let Some(Value::String(s)) = node.props.get_mut(property)
+                    && let Some(localized) = message.render(s)
+                {
+                    if matches!(node.kind.as_str(), "Confirmation" | "Metric" | "Property" | "Progress") {
+                        translate_parts(&mut node.children, property, &localized);
+                    }
+                    if node.kind == "Labeled" && property == "label" {
+                        for input in &mut node.children {
+                            if input.props.get("inherited_name") == Some(&Value::Bool(true)) {
+                                input.props.insert("name".into(), localized.clone().into());
+                            }
+                        }
+                    }
+                    *s = localized;
+                }
+            }
+            Self::Choices(labels) => {
+                if let Some(Value::Array(options)) = node.props.get_mut("options") {
+                    for (&i, (source, translated)) in labels {
+                        if let Some(Value::String(text)) = options.get_mut(i)
+                            && text == source
+                        {
+                            text.clone_from(translated);
+                        }
+                    }
+                }
+            }
+            Self::Headings(labels) => {
+                // Keep column widths stable even when a translated
+                // heading is outside the current horizontal viewport.
+                if let Some(Value::Array(widths)) = node.props.get_mut("widest") {
+                    for (&index, (_, label)) in labels {
+                        if let Some(width) = widths.get_mut(index) {
+                            *width = width.as_u64().unwrap_or(0).max(label.chars().count() as u64).into();
+                        }
+                    }
+                }
+                for heading in node.children.iter_mut().filter(|n| n.kind == "Column") {
+                    if let Some(column) = heading.props.get("column").and_then(Value::as_u64)
+                        && let Some((source, target)) = labels.get(&(column as usize))
+                        && let Some(Value::String(text)) = heading.children.first_mut().and_then(|n| n.props.get_mut("content"))
+                        && text == source
+                    {
+                        text.clone_from(target);
+                    }
+                }
+            }
+        }
+    }
 }
 
 // A binding lives as long as its source. Keep the template here and
@@ -266,13 +342,12 @@ impl Catalog {
                 let Some(text) = program.source.get(node.start as usize..node.end as usize) else { return Vec::new() };
                 bind(text, node.start, program, &self.english, &self.language, &self.layers)
             });
-            for b in bindings {
-                if let Some(Value::String(s)) = node.props.get_mut(&b.property)
-                    && let Some(localized) = b.message.render(s)
-                {
-                    *s = localized;
-                }
+            for binding in bindings {
+                binding.apply(node);
             }
+        }
+        if matches!(node.kind.as_str(), "Confirmation" | "Metric" | "Property" | "Progress" | "DataTable") {
+            return;
         }
         for child in &mut node.children {
             self.visit(child, program);
@@ -296,12 +371,27 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
         .enumerate()
         .filter_map(|(i, arg)| {
             let property = arg.name.as_deref().or_else(|| definition.args.get(i).map(|p| p.name.as_ref()))?;
-            if !matches!(property, "label" | "content" | "hint" | "name" | "tip") {
+            if matches!((definition.name.as_ref(), property), ("DataTable", "headings") | ("Choices", "options"))
+                && let ExprKind::List(headings) = &arg.value.kind
+            {
+                let labels = headings
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(column, expr)| {
+                        let key = format!("{prefix}.{property}.{column}");
+                        let source = literal(expr)?;
+                        let target = caption(language.get(&key)?)?;
+                        (english.get(&key)? == source).then(|| (column, (source.into(), target.into())))
+                    })
+                    .collect();
+                return Some(if property == "options" { Binding::Choices(labels) } else { Binding::Headings(labels) });
+            }
+            if !matches!(property, "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "action" | "cancel_label" | "detail" | "empty") {
                 return None;
             }
             let key = format!("{prefix}.{property}");
             let message = Message::bind(&arg.value, offset, program, &key, english, language, layers)?;
-            Some(Binding { property: property.to_owned(), message })
+            Some(Binding::Caption { property: property.to_owned(), message })
         })
         .collect()
 }
@@ -328,6 +418,66 @@ mod tests {
     fn catalog(language: &str, en: Value, translated: Value) -> Catalog {
         let files = BTreeMap::from([("catalogs/en.json".to_owned(), en.to_string().into_bytes()), (format!("catalogs/{language}.json"), translated.to_string().into_bytes())]);
         Catalog::read(&files, language)
+    }
+
+    #[test]
+    fn translated_labels_name_only_the_inputs_that_inherited_them() {
+        let mut vm = runtime(
+            r#"app Route {
+            view {
+                Labeled("Destination", id: "to") { Field("", id: "city") }
+                Labeled("Destination", id: "also") { Field("", name: "Destination", id: "other-city") }
+                Labeled("Notes", id: "details") { Editor("", id: "memo") }
+            }
+        }"#,
+        );
+        let mut words = catalog("de", json!({"to.label":"Destination","also.label":"Destination","details.label":"Notes"}), json!({"to.label":"Ziel","also.label":"Ziel","details.label":"Notizen"}));
+        let mut view = vm.render(640., 480.).unwrap();
+        words.translate(&mut view, vm.program());
+        assert_eq!(view.nodes[0].label(), "");
+        assert_eq!(view.nodes[0].children[0].label(), "Ziel");
+        assert_eq!(view.nodes[1].children[0].label(), "Destination");
+        assert_eq!(view.nodes[2].children[0].label(), "Notizen");
+    }
+
+    #[test]
+    fn a_composite_translates_generated_captions_but_leaves_records_alone() {
+        let mut vm = runtime(
+            r#"app Captions {
+            state record = "Close"
+            view {
+                Confirmation("Close now?", "Close", id: "ask", detail: "You have edits.", cancel_label: "Keep",
+                    cancel: () => record = "Kept", accept: () => record = "Closed")
+                Metric("Close", record, id: "metric")
+                Choices(["Close", record], 0, id: "mode", change: i => record = "{i}")
+                DataTable(["Close", record], [[record, record]], id: "table", empty: "No records")
+            }
+        }"#,
+        );
+        let mut words = catalog(
+            "de",
+            json!({"ask.question":"Close now?", "ask.action":"Close", "ask.detail":"You have edits.", "ask.cancel_label":"Keep",
+                   "mode.options.0":"Close", "mode.options.1":"Close", "metric.label":"Close", "table.headings.0":"Close", "table.headings.1":"Close", "table.empty":"No records"}),
+            json!({"ask.question":"Jetzt schließen?", "ask.action":"Schließen", "ask.detail":"Sie haben Änderungen.", "ask.cancel_label":"Behalten",
+                   "mode.options.0":"Schließen", "mode.options.1":"Schließen", "metric.label":"Schließen", "table.headings.0":"Schließen", "table.headings.1":"Schließen", "table.empty":"Keine Einträge"}),
+        );
+        let mut view = vm.render(640., 480.).unwrap();
+        words.translate(&mut view, vm.program());
+        let part = |key| view.walk().find(|n| n.key == key).unwrap();
+        assert_eq!(part("ask/question").text(), "Jetzt schließen?");
+        assert_eq!(part("ask/accept").label(), "Schließen");
+        assert_eq!(part("ask/cancel").label(), "Behalten");
+        assert_eq!(part("ask/detail").text(), "Sie haben Änderungen.");
+        assert_eq!(part("metric/reading").label(), "Schließen");
+        assert_eq!(part("metric/reading").text(), "Close");
+        assert_eq!(part("mode").props["options"], json!(["Schließen", "Close"]));
+        assert_eq!(part("table/heading:0").children[0].text(), "Schließen");
+        assert_eq!(part("table/heading:1").children[0].text(), "Close");
+        assert_eq!(part("table/cell:0:0").children[0].text(), "Close");
+        assert_eq!(part("table").props["empty"], "Keine Einträge");
+        assert_eq!(part("table").props["widest"][0], 9);
+        vm.invoke(part("ask/cancel").callbacks["press"], &[]).unwrap();
+        assert_eq!(vm.state()["record"], "Kept");
     }
 
     #[test]

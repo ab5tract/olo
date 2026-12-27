@@ -4,15 +4,15 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use olo_kit::{
-    Bounds, Cx, Element, InteractiveElement as _, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, ScrollHandle, Styled as _,
-    canvas, div, metrics, px, style, theme,
-    widgets::{SCROLL_BAR, ScrollView},
+    Bounds, ClickEvent, Cx, Element, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, ScrollHandle, Styled as _, canvas, div, metrics, px, style, theme,
+    widgets::{Button, SCROLL_BAR, ScrollView, StringView, list::sort_arrow},
 };
 use otalk_runtime::Node;
 use serde_json::json;
 
 use crate::{
-    bridge::Window,
+    bridge::{Window, gestures::Guard},
     controls::{Props as _, title},
 };
 
@@ -39,6 +39,38 @@ impl Axis {
             })
             .collect();
         Self { ends, step: step.max(1.0), count }
+    }
+
+    fn columns(n: &Node) -> Self {
+        if n.kind != "DataTable" {
+            return Self::new(n, "columns", "widths", n.number("column_width").unwrap_or(90.0));
+        }
+        let mut result = Self { ends: Vec::new(), step: metrics::BUTTON_MIN_WIDTH, count: n.usize("columns").min(n.props.get("widest").and_then(|v| v.as_array()).map_or(0, Vec::len)) };
+        let mut edge = 0.;
+        let font = style::ui_font(FontWeight::BOLD);
+        let average = f32::from(style::text_width("0", style::PLAIN_SIZE, font));
+        for column in 0..result.count {
+            // Use counts from the whole result so scrolling does not
+            // move a column. The worker sends only visible cell text.
+            let count = n.props.get("widest").and_then(|w| w.get(column)).and_then(|c| c.as_u64()).unwrap_or(8).min(32);
+            let text = (average * count as f32).ceil();
+            edge += (text + metrics::SPACING + 2. * metrics::CELL_INSET).max(2. * metrics::CONTROL_HEIGHT);
+            result.ends.push(edge);
+        }
+        result
+    }
+
+    // Share spare width among the columns that fit. At the initial
+    // scroll position the last complete heading meets the scrollbar.
+    fn fit(&mut self, room: f32) {
+        let shown = self.ends.partition_point(|&edge| edge <= room);
+        if shown == 0 {
+            return;
+        }
+        let extra = room - self.ends[shown - 1];
+        for (i, end) in self.ends.iter_mut().enumerate() {
+            *end += if i + 1 < shown { (extra * (i + 1) as f32 / shown as f32).round() } else { extra };
+        }
     }
 
     fn at(&self, n: usize) -> f32 {
@@ -71,6 +103,28 @@ impl Axis {
         // requiring a resize or a scroll first.
         start..end
     }
+
+    fn brought(&self, node: &Node, property: &str, leading: f32) -> Option<(Pixels, Pixels)> {
+        let i = node.props.get(property)?.as_u64()? as usize;
+        (i < self.count).then(|| (px(leading + self.at(i)), px(leading + self.at(i + 1))))
+    }
+}
+
+// Keep the selected cell in view only if it was fully visible before
+// the resize. Scrolling away from it leaves that axis where the user put it.
+fn on_shrink(span: Option<(Pixels, Pixels)>, at: Pixels, before: Pixels, room: Pixels, scale: f32) -> Pixels {
+    let Some((start, end)) = span else { return at };
+    if room >= before || room <= px(0.) {
+        return at;
+    }
+    // Layout snaps to a device pixel and rounds scroll limits to a
+    // hundredth of a point.
+    let slack = px(0.5 / scale + 0.01);
+    if start + at < -slack || end + at > before + slack || end + at <= room + slack {
+        return at;
+    }
+    let origin = (end - room).min(start);
+    px(-(f32::from(origin) * scale).round() / scale)
 }
 
 #[derive(Clone, Copy)]
@@ -78,16 +132,26 @@ struct Pick {
     from: (i64, i64),
     last: (i64, i64),
     modifiers: Modifiers,
-    right: bool,
+    button: MouseButton,
+    order: Option<u64>,
     twice: bool,
 }
 
 impl Pick {
     fn send(self, target: &str, phase: &str, w: &mut Window, cx: &mut Cx<Window>) {
+        // Only Table exposes drag phases. DataTable commits a left click
+        // against the order the user saw when pressing the button.
+        if self.order.is_some() && phase != "end" {
+            return;
+        }
         let (row, col) = self.last;
         let value = json!({"phase":phase,"row":row,"column":col,"from_row":self.from.0,"from_column":self.from.1,
-            "shift":self.modifiers.shift,"ctrl":self.modifiers.control,"right":self.right,"twice":self.twice});
-        w.invoke(target, "pick", vec![value], cx);
+            "shift":self.modifiers.shift,"ctrl":self.modifiers.control,"right":self.button == MouseButton::Right,"twice":self.twice});
+        if let Some(order) = self.order {
+            w.invoke_guarded(target, "pick", vec![value], Guard::Table(order), cx);
+        } else {
+            w.invoke(target, "pick", vec![value], cx);
+        }
     }
 }
 
@@ -115,6 +179,7 @@ impl Selection {
 
 struct Grid {
     key: String,
+    order: Option<u64>,
     rows: Axis,
     cols: Axis,
     handle: ScrollHandle,
@@ -156,7 +221,7 @@ impl Grid {
                 grid.handle.reveal_across(cx, px(grid.side + grid.cols.at(x)), px(grid.side + grid.cols.at(x + 1)));
                 let last = (y as i64, x as i64);
                 let from = if key.modifiers.shift { (r as i64, c as i64) } else { last };
-                let pick = Pick { from, last, modifiers: key.modifiers, right: false, twice: key.key == "enter" };
+                let pick = Pick { from, last, modifiers: key.modifiers, button: MouseButton::Left, order: grid.order, twice: key.key == "enter" };
                 pick.send(&grid.key, "start", w, cx);
                 pick.send(&grid.key, "end", w, cx);
                 cx.invalidate();
@@ -183,8 +248,11 @@ impl Grid {
     fn picks(self: &Rc<Self>, area: Element, cx: &mut Cx<Window>) -> Element {
         let (start, moving, end) = (self.clone(), self.clone(), self.clone());
         area.on_any_mouse_down(cx.listener(move |w: &mut Window, e: &MouseDownEvent, cx| {
+            if start.order.is_some() && e.button != MouseButton::Left {
+                return;
+            }
             let from = start.cell(e.position);
-            let pick = Pick { from, last: from, modifiers: e.modifiers, right: e.button == MouseButton::Right, twice: e.click_count == 2 };
+            let pick = Pick { from, last: from, modifiers: e.modifiers, button: e.button, order: start.order, twice: e.click_count == 2 };
             start.selection.drag.set(Some(pick));
             start.selection.cursor(from.0, from.1);
             pick.send(&start.key, "start", w, cx);
@@ -201,7 +269,11 @@ impl Grid {
             }
         }))
         .on_window_mouse_up(cx.listener(move |w: &mut Window, e: &MouseUpEvent, cx| {
-            if let Some(mut pick) = end.selection.drag.take() {
+            if let Some(mut pick) = end.selection.drag.get().filter(|p| p.button == e.button) {
+                end.selection.release();
+                if pick.order != end.order {
+                    return;
+                }
                 pick.last = end.cell(e.position);
                 end.selection.cursor(pick.last.0, pick.last.1);
                 pick.send(&end.key, "end", w, cx);
@@ -211,16 +283,16 @@ impl Grid {
 }
 
 pub(crate) fn height(n: &Node) -> f32 {
-    n.number(if n.kind == "Table" { "row_height" } else { "height" }).unwrap_or(metrics::CONTROL_HEIGHT).max(1.0)
+    n.number(if n.kind != "Rows" { "row_height" } else { "height" }).unwrap_or(metrics::CONTROL_HEIGHT).max(1.0)
 }
 
 pub(crate) fn reveal(n: &Node, handle: &ScrollHandle, row: Option<usize>, column: Option<usize>, cx: &mut Cx<Window>) {
     if let Some(i) = row {
-        let rows = Axis::new(n, if n.kind == "Table" { "rows" } else { "count" }, "heights", height(n));
+        let rows = Axis::new(n, if n.kind != "Rows" { "rows" } else { "count" }, "heights", height(n));
         handle.reveal(cx, px(rows.at(i)), px(rows.at(i.saturating_add(1))));
     }
     if let Some(i) = column {
-        let columns = Axis::new(n, "columns", "widths", n.number("column_width").unwrap_or(90.0));
+        let columns = Axis::columns(n);
         let side = n.number("side_width").unwrap_or_default();
         handle.reveal_across(cx, px(side + columns.at(i)), px(side + columns.at(i.saturating_add(1))));
     }
@@ -233,12 +305,77 @@ fn inset(cell: &Node, width: f32) -> Pixels {
     px(metrics::CELL_INSET.min(width * 0.5))
 }
 
-pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &mut Cx<Window>, render: impl Fn(&Node, &mut Cx<Window>) -> Element) -> Element {
-    let table = n.kind == "Table";
+fn column_in(n: &Node, property: &str, column: usize) -> bool {
+    n.props.get(property).and_then(|v| v.as_array()).is_some_and(|cols| cols.iter().any(|c| c.as_u64() == Some(column as u64)))
+}
+
+fn heading(n: &Node, child: &Node, can_pick: bool, first_inset: f32) -> Element {
+    let column = child.usize("column");
+    let label = title(child);
+    let sorted = n.props.get("sorted_column").and_then(|i| i.as_u64()) == Some(column as u64);
+    let enabled = can_pick && !column_in(n, "unsortable", column);
+    let ascending = !n.flag("descending");
+    let mut cell = div().relative().flex().items_center().overflow_hidden().agent("ColumnHeader", label.clone()).agent_clickable(enabled).agent_selected(Some(sorted));
+    if sorted {
+        cell = cell.agent_value(if ascending { "ascending" } else { "descending" });
+    }
+    let decoration = canvas(move |g, b| {
+        let p = theme::palette();
+        style::vline_left_of(g, b.right(), b.top() + px(2.), b.bottom() - px(2.), style::c(p.column_heading().divider));
+        if sorted {
+            let center = style::snap_coord(g, b.center().y);
+            sort_arrow(g, b.right() - px(metrics::STACK), center, ascending, style::c(p.panel_text));
+        }
+    })
+    .paint_key(style::key((sorted, ascending)));
+    let numeric = column_in(n, "numeric_columns", column);
+    let caption = StringView::new(label).unlabelled().cut(true).bold(sorted).right(numeric);
+    cell.child(decoration.absolute().inset_0())
+        .child(div().flex_1().min_w_0().pl(px(if column == 0 { first_inset } else { metrics::CELL_INSET })).pr(px(metrics::CELL_INSET + if sorted { metrics::SPACING } else { 0. })).child(caption))
+}
+
+fn footer(n: &Node, row: usize, count: usize, cx: &mut Cx<Window>) -> Element {
+    let order = n.props.get("order_revision").and_then(|v| v.as_u64());
+    let jump = |label: &'static str, last: bool| {
+        let key = n.key.clone();
+        let target = if last { count - 1 } else { 0 };
+        Button::new(label).id(format!("{key}/{label}")).enabled(row != target && n.callbacks.contains_key("pick")).on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
+            if !e.standard_click() {
+                return;
+            }
+            let Some(node) = w.component_node(&key).filter(|node| node.kind == "DataTable" && node.usize("rows") > 0) else { return };
+            let r = if last { node.usize("rows") - 1 } else { 0 };
+            let at = (r as i64, 0);
+            Pick { from: at, last: at, modifiers: Modifiers::default(), button: MouseButton::Left, order, twice: false }.send(&key, "end", w, cx);
+        }))
+    };
+    let place = format!("{} of {count}", row + 1);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(metrics::SPACING))
+        .flex_shrink_0()
+        .child(jump("First", false))
+        .child(div().flex_1().min_w_0().child(StringView::new(place).centred(true).cut(true)))
+        .child(jump("Last", true))
+}
+
+pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width: f32, cx: &mut Cx<Window>, render: impl Fn(&Node, &mut Cx<Window>) -> Element) -> Element {
+    let data = n.kind == "DataTable";
+    let table = n.kind != "Rows";
+    let frame = style::line_pixels(cx.scale_factor()) * 2. / cx.scale_factor();
+    let first_inset = (metrics::TEXT_INSET - frame).max(0.);
+    let viewport = (width - 2. * frame - SCROLL_BAR).max(1.);
+    let mut cols = Axis::columns(n);
+    if data {
+        cols.fit(viewport);
+    }
+    let scroll_x = table && (!data || cols.extent() > viewport + 0.5);
     let grid = Rc::new(Grid {
         key: n.key.clone(),
+        order: n.props.get("order_revision").and_then(|v| v.as_u64()),
         rows: Axis::new(n, if table { "rows" } else { "count" }, "heights", height(n)),
-        cols: Axis::new(n, "columns", "widths", n.number("column_width").unwrap_or(90.0)),
+        cols,
         handle: handle.clone(),
         selection: selection.clone(),
         side: n.number("side_width").unwrap_or_default(),
@@ -246,6 +383,11 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
     let mut content = div().relative().flex_shrink_0().h(px(grid.rows.extent()));
     let picking = table && n.callbacks.contains_key("pick");
     let cells = picking && grid.rows.count > 0 && grid.cols.count > 0;
+    let selected_row = n.props.get("selected_row").and_then(|v| v.as_u64()).map(|r| r as usize).filter(|r| *r < grid.rows.count);
+    if data {
+        let column = selection.cursor.get().unwrap_or_default().1.min(grid.cols.count.saturating_sub(1));
+        selection.cursor.set(selected_row.map(|r| (r, column)));
+    }
     let selected = selection.cursor.get();
     content = if table { content.w(px(grid.cols.extent() + grid.side)) } else { content.w_full() };
     let mut headings = div().relative().size_full();
@@ -258,8 +400,25 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
             if table {
                 line = line.agent("Row", format!("Row {}", index + 1));
             }
+            let chosen = data && Some(index) == selected_row;
+            if data {
+                line = line.agent_selected(Some(chosen));
+                if chosen {
+                    line = line.bg(style::selection_behind(&theme::palette(), selection.focused.get()));
+                }
+            }
             for cell in &child.children {
-                let element = render(cell, cx);
+                // A missing value is an empty cell. The generic accessible
+                // name would otherwise expose the container kind, “Column”.
+                let label = if data { cell.children.first().map_or("", Node::text).to_owned() } else { title(cell) };
+                let element = if data {
+                    let p = theme::palette();
+                    let ink = if chosen { style::selection_text(&p, p.list_item_text, selection.focused.get()) } else { p.list_item_text };
+                    let numeric = column_in(n, "numeric_columns", cell.usize("column"));
+                    StringView::new(label.clone()).color(style::c(ink)).unlabelled().cut(true).mono(numeric).right(numeric).into_element()
+                } else {
+                    render(cell, cx)
+                };
                 if table {
                     let (x, w, cell_role, active) = if cell.props.contains_key("column") {
                         let i = cell.usize("column");
@@ -272,9 +431,10 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
                         .left(px(x))
                         .w(px(w))
                         .px(inset(cell, w))
+                        .pl(if data && x == 0. { px(first_inset) } else { inset(cell, w) })
                         .h(px(h))
                         .overflow_hidden()
-                        .agent(cell_role, title(cell))
+                        .agent(cell_role, label)
                         .agent_clickable(cells)
                         .agent_selected(cells.then_some(selected.is_some() && active))
                         .child(element.size_full());
@@ -292,8 +452,9 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
             let column = child.usize("column");
             let x = handle.offset().x + px(grid.cols.at(column) + grid.side);
             let width = grid.cols.width(column);
-            headings =
-                headings.child(render(child, cx).absolute().left(x).w(px(width)).px(inset(child, width)).h_full().overflow_hidden().agent("ColumnHeader", title(child)).agent_clickable(picking));
+            let caption =
+                if data { heading(n, child, picking, first_inset) } else { render(child, cx).px(inset(child, width)).overflow_hidden().agent("ColumnHeader", title(child)).agent_clickable(picking) };
+            headings = headings.child(caption.absolute().left(x).w(px(width)).h_full());
         }
     }
     if cells {
@@ -303,7 +464,7 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
     let horizontal = handle.offset().x;
     let heading_height = if header { n.number("heading_height").unwrap_or(metrics::CONTROL_HEIGHT) } else { 0.0 };
     let scroller = ScrollView::new(handle)
-        .horizontal(table)
+        .horizontal(scroll_x)
         .margin(heading_height, 0.)
         .background(theme::palette().list_background)
         .on_scroll(cx.listener(move |w: &mut Window, at: &Point<Pixels>, cx| {
@@ -314,8 +475,27 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
         }))
         .child(content);
     let laid_out = grid.clone();
+    let row = grid.rows.brought(n, "bring_row", 0.);
+    let column = grid.cols.brought(n, "bring_column", grid.side);
+    let previous = Cell::new(handle.bounds().size);
     let mut result = div().relative().flex().flex_col().min_h_0().child(div().flex_1().min_h_0().child(scroller).on_bounds_changed(cx.listener(move |w: &mut Window, b: &Bounds<Pixels>, cx| {
-        laid_out.visible(b.size, w, cx);
+        if table && (row.is_some() || column.is_some()) {
+            // The handle excludes the headings, frame and scroll bars.
+            // Adjust it now so a pending restore still wins after layout.
+            let handle = &laid_out.handle;
+            let room = handle.bounds().size;
+            let before = previous.replace(room);
+            let at = handle.offset();
+            let scale = cx.scale_factor();
+            let x = on_shrink(column, at.x, before.width, room.width, scale);
+            let y = on_shrink(row, at.y, before.height, room.height, scale);
+            if x != at.x || y != at.y {
+                handle.set_offset(cx, olo_kit::point(x, y));
+            }
+            laid_out.visible(room, w, cx);
+        } else {
+            laid_out.visible(b.size, w, cx);
+        }
     })));
     if cells {
         result = grid.keyboard(result, cx);
@@ -323,16 +503,25 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, cx: &
     if header {
         // Use the same inset and heading colours as a native column
         // list. Only the rows scroll vertically inside the well.
-        let scale = cx.scale_factor();
-        let frame = style::line_pixels(scale) * 2.0 / scale;
         let base = canvas(|g, b| {
             let colors = theme::palette().column_heading();
             style::vgradient(g, b, style::c(colors.gradient.0), style::c(colors.gradient.1));
             style::hline_above(g, b.left(), b.right(), b.bottom(), style::c(colors.rule));
             olo_kit::review::scroll_area(g, b);
+            // Rows can scroll by a fraction of a line past the fixed header.
+            olo_kit::review::own_grid(g, b);
         });
         let header = div().absolute().top(px(frame)).left(px(frame)).right(px(frame + SCROLL_BAR)).h(px(heading_height)).overflow_hidden().child(base.absolute().inset_0()).child(headings);
         result = result.child(if picking { grid.picks(header, cx) } else { header });
+    }
+    if data && grid.rows.count == 0 {
+        let message = if n.string("empty").is_empty() { "No matches" } else { n.string("empty") };
+        let empty = StringView::new(message.to_owned()).centred(true).bold(true).lines(2);
+        result = result.child(div().absolute().top(px(heading_height + metrics::STACK)).left(px(metrics::SPACING)).right(px(metrics::SPACING)).child(empty));
+    }
+    if data && grid.rows.count > 12 {
+        let gap = if f32::from(cx.viewport_size().height) < 340. { metrics::TIGHT } else { metrics::SPACING };
+        return div().flex().flex_col().gap(px(gap)).min_h_0().min_w_0().child(result.flex_1()).child(footer(n, selected_row.unwrap_or(0), grid.rows.count, cx));
     }
     result
 }
@@ -358,5 +547,74 @@ mod tests {
         }
         let empty = Axis::new(&Node::default(), "count", "heights", 20.);
         assert!(empty.visible(0., 310.).contains(&12));
+    }
+
+    #[test]
+    fn shrinking_keeps_only_a_previously_visible_target() {
+        let n = Node { props: [("columns".into(), json!(3)), ("widths".into(), json!([70, 95])), ("bring_column".into(), json!(2))].into(), ..Default::default() };
+        let columns = Axis::new(&n, "columns", "widths", 90.);
+        let span = columns.brought(&n, "bring_column", 35.);
+        assert_eq!(span, Some((px(200.), px(290.))));
+        let shrink = |at, old, new| on_shrink(span, px(at), px(old), px(new), 1.5);
+        assert_eq!(shrink(-90., 200., 120.), px(-170.));
+        assert_eq!(shrink(-90., 200., 60.), px(-200.));
+        assert_eq!(shrink(-90., 220., 200.), px(-90.));
+        assert_eq!(shrink(-80., 200., 120.), px(-80.));
+        assert_eq!(shrink(-210., 200., 120.), px(-210.));
+        assert_eq!(shrink(-90., 120., 120.), px(-90.));
+        assert_eq!(shrink(-90., 120., 200.), px(-90.));
+        assert_eq!(shrink(-90., 0., 120.), px(-90.));
+        assert_eq!(columns.brought(&n, "bring_row", 0.), None);
+    }
+
+    #[test]
+    fn the_last_cell_stays_in_view_when_the_window_is_tiled() {
+        use crate::{Desktop, Hub};
+        use olo_kit::{Proxy, lint, point, size};
+        use otalk_lang::{Inputs, compile};
+        use std::sync::Arc;
+
+        let _lint = lint::Lint::new();
+        let app = r#"app Board {
+            view {
+                Panel() {
+                    Table(id: "board", name: "Departures", rows: 216, columns: 8,
+                        heading: c => Text("Track {c}"), cell: (r, c) => Text("{r} {c}"),
+                        bring_row: 215, bring_column: 7)
+                }
+            }
+        }"#;
+        let desktop = Desktop::new("olo.otalk-board", "Board", move || {
+            let program = compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+            Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+        })
+        .size(840., 560.);
+        let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+        hub.open(None);
+        let window = &hub.windows[&1];
+        let offsets = || lint::drawn(window, |cx| cx.update_main_view(|w: &mut Window, _| w.controls.offsets()["board"]).unwrap());
+        let resize = |width, height| {
+            let room = size(px(width), px(height));
+            lint::drawn(window, move |cx| cx.resize_window(room));
+            lint::until_drawn(window, "the new table size", move |_, cx| !cx.resize_pending() && cx.viewport_size() == room);
+        };
+        lint::until_drawn(window, "the last departure", |w, _| w.controls.offsets().get("board").is_some_and(|&(_, y)| y < -4000.));
+        let original = offsets();
+        resize(408., 204.);
+        let small = offsets();
+        assert!(small.0 < original.0 && small.1 < original.1);
+        lint::until_drawn(window, "the whole last cell", |_, cx| {
+            olo_kit::agent::tree(cx).nodes.iter().any(|n| n.role == "Cell" && n.name.as_deref() == Some("215 7") && !n.offscreen && n.width >= 89.5 && n.height >= 23.5)
+        });
+
+        let sent = lint::drawn(window, |cx| cx.headless_wheel(point(px(150.), px(100.)), point(px(0.), px(-120.))));
+        sent.recv_timeout(lint::DRAWN_GUARD).unwrap();
+        let away = offsets();
+        assert!(away.1 > small.1);
+        resize(330., 184.);
+        let narrow = offsets();
+        assert!(narrow.0 < away.0);
+        assert_eq!(narrow.1, away.1);
+        window.close();
     }
 }

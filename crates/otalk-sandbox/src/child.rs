@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Inputs, Span};
-use otalk_runtime::{Cause, Edit, Effect, Files, Host, Query, Runtime, Stop, Thing};
+use otalk_runtime::{Cause, DesktopRequest, Edit, Effect, Files, Host, Query, Runtime, Stop, Thing};
 use serde_json::Value as J;
 use std::{
     fs::File,
@@ -21,6 +21,8 @@ struct Bridge {
     socket: Arc<Mutex<File>>,
     isolated: bool,
     defer_empty_checks: bool,
+    desktop_tasks: bool,
+    completed: Option<i64>,
     origins: Vec<(Span, String)>,
 }
 impl Bridge {
@@ -124,6 +126,23 @@ impl Files for Bridge {
     fn save_text(&mut self, text: &str, file: &str) -> Result<Option<String>, String> {
         self.optional(Request::Save(text.into(), file.into()))
     }
+    fn desktop(&mut self, request: DesktopRequest) -> Result<String, String> {
+        if !self.desktop_tasks || self.isolated {
+            return Err("This window cannot use desktop tasks.".into());
+        }
+        self.completed = None;
+        match self.call(Request::Desktop(request))? {
+            Response::Text(text) => Ok(text),
+            Response::Desktop(text, completed) => {
+                self.completed = Some(completed);
+                Ok(text)
+            }
+            _ => Err("Expected a desktop response from Olo.".into()),
+        }
+    }
+    fn desktop_clock(&self) -> Option<i64> {
+        self.completed
+    }
 }
 
 fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>) -> Result<wire::Packet, Stop> {
@@ -203,7 +222,8 @@ pub fn worker() -> Result<()> {
             wire::receive(&mut socket)?
         }
     };
-    let bridge = Bridge { socket: Arc::new(Mutex::new(socket)), isolated, defer_empty_checks: isolated && capabilities.defer_empty_checks, origins };
+    let bridge =
+        Bridge { socket: Arc::new(Mutex::new(socket)), isolated, defer_empty_checks: isolated && capabilities.defer_empty_checks, desktop_tasks: capabilities.desktop_tasks, completed: None, origins };
     loop {
         // The previous VM has dropped before we initialize another one.
         // Only the compiled program, socket and source ownership survive.

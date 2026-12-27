@@ -17,6 +17,8 @@ fn tan(x: Num) -> Num | Tangent (angle in radians)
 fn atan2(y: Num, x: Num) -> Num | Angle in radians for `(x, y)`
 fn mix(a: Num, b: Num, share: Num) -> Num | Linear interpolation from `a` (at `0`) to `b` (at `1`)
 fn pi() -> Num | `3.14159...`
+fn calculate_expression(expression: Text, degrees: Bool) -> Text | Evaluate a DeskCalc expression of up to 4,096 UTF-8 bytes. Use `true` for degrees or `false` for radians. Returns the formatted result or empty text on error.
+fn expression_error(expression: Text, degrees: Bool) -> Text | Return the DeskCalc error message for this expression, or empty text if it is valid.
 fn plural(count: Int, one: Text, many: Text = "") -> Text | Formats count with singular or plural noun (`plural(3, "row")` is `"3 rows"`); pass `many` for irregular plurals
 Int.and(other: Int) -> Int | Bitwise AND (`12.and(10)` is `8`)
 Int.or(other: Int) -> Int | Bitwise OR
@@ -166,6 +168,11 @@ File.name -> Text | File name without parent path
 task read_text(file: File) -> Text? | Read file contents as UTF-8 text, or `none` if binary or unreadable
 task choose_place(name: Text) -> File? | Suggest `name` in the Save dialog. Returns a writable file or `none` if cancelled.
 task save_text(text: Text, to: File) -> Text? | Write text to a file the user has approved. Returns an error message on failure and `none` on success.
+task browse_folder(cursor: Text) -> Text | Ask for a folder with an empty cursor, or continue from a cursor the desktop returned. Read the JSON reply with `from_text`.
+task folder_usage(cursor: Text) -> Text | Ask for a folder with an empty cursor, or use a desktop cursor to get a JSON summary of disk usage.
+task file_action(item: Text, command: Text) -> Text | Ask the desktop to perform a command on an item it returned. Read the JSON reply with `from_text`.
+task activity_snapshot() -> Text | Ask the desktop for a JSON snapshot of system activity.
+task capture_screen(window: Bool, border: Bool, pointer: Bool, delay: Int) -> Text | Ask the desktop to capture a window or the screen after a delay of 0 to 30 seconds. Read the JSON reply with `from_text`.
 
 # theme
 theme.dark -> Bool | True when dark mode is active
@@ -253,3 +260,11 @@ check notices.count(text: Text = "") -> Int | Count of notifications posted duri
 check offers.asked(name: Text) -> Int | Count of calls to another app's offered action (`offers.asked("Hours.openEntry")`)
 check offers.value(name: Text) -> Json | Current value returned by one of this app's `offer fn`s
 check offers.use(name: Text, with: List<Text> = []) | Invoke one of this app's offered actions as another app would (pass `File` args as paths like `drop_files`)
+
+# views
+window.narrow -> Bool | The window is less than 440 points wide.
+window.short -> Bool | The window is less than 340 points tall.
+window.compact -> Bool | The window is both less than 720 points wide and less than 340 points tall.
+window.wide -> Bool | The window is at least 720 points wide.
+window.shallow -> Bool | The window is less than 245 points tall.
+window.roomy -> Bool | The window is at least 630 points wide.

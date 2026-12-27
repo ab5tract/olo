@@ -33,7 +33,7 @@ mod view;
 mod vm;
 mod window;
 
-pub use host::{Cause, Edit, Effect, Files, Host, Query, Thing};
+pub use host::{Cause, DesktopRequest, Edit, Effect, Files, Host, Query, Thing};
 pub use runtime::Runtime;
 pub use tasks::{TaskTiming, TaskTimings};
 pub use view::{Node, View};

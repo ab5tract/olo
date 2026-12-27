@@ -20,6 +20,29 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_the_quiz_track_reaches_under_the_status(self):
+        check = script("otalk-layouts")["track_errors"]
+        area = dict(width=840, height=560)
+        bar = dict(role="ProgressBar", name="Spanish phrases", x=16, y=60, width=808, height=14)
+        value = dict(role="Label", name="Progress", x=684, y=42, width=140, height=16)
+
+        def errors(track, reading):
+            return list(check([track, reading], area, bar["name"], value["name"], full=True))
+
+        self.assertFalse(errors(bar, value))
+        self.assertTrue(errors(dict(bar, width=656), value))
+        self.assertTrue(errors(bar, dict(value, y=60)))
+        self.assertTrue(errors(dict(bar, x=19, width=805), value))
+
+    def test_the_desktop_lint_opens_each_layout_demo_in_its_own_profile(self):
+        with tempfile.TemporaryDirectory() as home:
+            apps = script("ui-lint", TSESSION_DIR=home)["apps"](home)
+            layouts = script("otalk-layouts")["DEMOS"]
+            self.assertCountEqual(layouts, script("otalk-pilot")["DEMOS"])
+            for app in layouts:
+                commands = [args for name, args, _, _ in apps if name.startswith("otalk's ") and args[-2:] == ["demo", app]]
+                self.assertEqual(commands, [["otalk", "--profile", str(Path(home) / f".otalk-{app}"), "demo", app]])
+
     def test_host_upgrade_refreshes_only_existing_olo_copies_of_otalk(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -123,7 +146,8 @@ class PilotTest(unittest.TestCase):
                             module["main"]()
                     self.assertIn(str(Path(tmp) / profile / "otalk"), str(stop.exception))
                     command = run.call_args.args[0]
-                    self.assertEqual(command[:2], [runner, "build"])
+                    prefix = ["jato", "cargo", "build"] if runner == "jato" else ["cargo", "build"]
+                    self.assertEqual(command[:len(prefix)], prefix)
                     self.assertIn("olo-otalk", command)
                     self.assertEqual("--release" in command, profile == "release")
 
@@ -133,27 +157,56 @@ class PilotTest(unittest.TestCase):
             binary = target / "release/otalk"
             binary.parent.mkdir()
             archive = target / "pilot.tar.gz"
+            for name in ("olo-activity", "olo-screenshot"):
+                (binary.parent / name).write_bytes(name.encode())
+                (binary.parent / name).chmod(0o700)
+            trace = target / "offline.jsonl"
             # Replace the build output at the end of the probe, as a concurrent
             # build can. The bundle must still contain the tested executable.
             binary.write_text(f'''#!/usr/bin/python3
-import json, os, sys
+import json, os, shutil, sys
 from pathlib import Path
-if sys.argv[1] == "samples":
-    dest = Path(sys.argv[2])
+args = sys.argv[3:] if sys.argv[1] == "--profile" else sys.argv[1:]
+assert Path(os.environ["HOME"]) == Path.cwd()
+assert Path(os.environ["XDG_RUNTIME_DIR"]) == Path.cwd()
+assert os.environ["OLO_POOL_PORT"] == "0"
+assert not {{"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS"}} & os.environ.keys()
+if args[0] in ("demo", "access", "probe"):
+    assert sys.argv[1] == "--profile"
+    folder = Path(sys.argv[2]).relative_to(Path.cwd())
+    with Path({str(trace)!r}).open("a") as output:
+        print(json.dumps([str(folder), *args]), file=output)
+if args[0] == "samples":
+    dest = Path(args[1])
     dest.mkdir()
     (dest / "source").write_text("tested")
-    app = dest / "apps/test"
-    app.mkdir(parents=True)
-    (app / "manifest.json").write_text(json.dumps(dict(icon="calculator")))
-    print(json.dumps([dict(id="test", version=2)]))
+    source = Path({str(DEV.parents[1] / "data/otalk/apps")!r})
+    shutil.copytree(source.parent / "layers", dest / "layers")
+    packages = []
+    for app in sorted(source.glob("*/manifest.json")):
+        folder = dest / "apps" / app.parent.name
+        shutil.copytree(app.parent, folder)
+        manifest = folder / "manifest.json"
+        fields = dict(dependencies={{}}, access=[], assets=[], features=[])
+        fields.update(json.loads(manifest.read_text()))
+        manifest.write_text(json.dumps(fields))
+        files = [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()]
+        packages.append(dict(id=fields["id"], files=files))
+    print(json.dumps(packages))
+elif args[0] in ("init", "demo"):
+    ids = ["hours", "billing", "notebook"] if args[0] == "init" else [args[1]]
+    print(json.dumps(dict(installed=[dict(id=name) for name in ids])))
+elif args[0] == "access":
+    print(json.dumps(dict(requests=[])))
+elif args[0] in ("layer", "check"):
+    assert args[1] == "sam"
+    print(json.dumps(True))
 elif sys.argv[1] == "version":
     print(json.dumps(dict.fromkeys("host language kit package database window client worker data sharing".split(), 1)))
 elif sys.argv[1] == "guide":
     print(json.dumps(dict(version=1, request="in", response="out")) if sys.argv[2] == "api" else "Test language")
 else:
-    assert Path(os.environ["HOME"]) == Path.cwd()
-    assert os.environ["OLO_POOL_PORT"] == "0"
-    assert "WAYLAND_DISPLAY" not in os.environ
+    assert args[0] == "probe"
     if sys.argv[-1] == "--safe":
         Path({str(binary)!r}).write_text("#!/usr/bin/python3\\n")
     print(json.dumps({{"controls": 3, "safe": True}}))
@@ -161,17 +214,34 @@ else:
             binary.chmod(0o700)
             tested = binary.read_bytes()
             pilot = script("otalk-pilot", CARGO_TARGET_DIR=tmp)
-            with patch.dict(pilot["main"].__globals__, audit=Mock()), \
-                    patch.object(sys, "argv", ["otalk-pilot", "--archive", str(archive)]):
+            handoffs = ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS")
+            with patch.dict(os.environ, dict.fromkeys(handoffs, "inherited")), \
+                    patch.dict(pilot["main"].__globals__, audit=Mock()), \
+                    patch.object(sys, "argv", ["otalk-pilot", "--archive", str(archive), "--desktop-dir", str(binary.parent)]):
                 pilot["main"]()
             self.assertNotEqual(tested, binary.read_bytes())
+            calls = [json.loads(line) for line in trace.read_text().splitlines()]
+            for demo in pilot["DEMOS"]:
+                self.assertEqual([call for call in calls if call[2] == demo], [
+                    [demo, "demo", demo, "--no-open"],
+                    [demo, "access", demo],
+                    [demo, "probe", demo],
+                ])
             with tarfile.open(archive) as files:
                 self.assertEqual(files.extractfile("otalk/bin/otalk").read(), tested)
                 self.assertEqual(files.extractfile("otalk/share/olo/otalk/source").read(), b"tested")
                 digest = json.load(files.extractfile("otalk/contents.json"))["sha256"]
                 self.assertIn("RELEASE-NOTES.md", digest)
+                self.assertIn("share/olo/otalk/layers/sam-trails.otalk", digest)
+                for name in ("olo-activity", "olo-screenshot"):
+                    self.assertEqual(files.extractfile("otalk/bin/" + name).read(), name.encode())
+                    self.assertEqual(files.getmember("otalk/bin/" + name).mode, 0o755)
                 self.assertIn("skills/otalk/SKILL.md", digest)
                 self.assertIn("share/olo/icons/svg/calculator.svg", digest)
+                self.assertIn("share/olo/words/de.txt", digest)
+                for demo in pilot["DEMOS"]:
+                    for path in ("manifest.json", "app.otalk", "checks.otalk", "spec.md", "catalogs/en.json", "catalogs/de.json"):
+                        self.assertIn(f"share/olo/otalk/apps/{demo}/{path}", digest)
                 for path in ("packages.json", "formats.json", "client.json", "language.md"):
                     self.assertIn("share/olo/otalk/" + path, digest)
                 for name, expected in digest.items():

@@ -52,9 +52,10 @@ pub(crate) enum Task {
     Refresh,
     CheckAccess,
     Disconnected,
-    Action { key: String, kind: String, name: &'static str, args: Vec<Value>, guard: gestures::Guard },
+    Action { key: String, kind: String, name: &'static str, args: Vec<Value>, guard: gestures::Guard, owner: Option<Arc<()>> },
     Edit { key: String, kind: String, secret: bool, deferred: bool, text: Option<String> },
     Event(&'static str, Vec<Value>),
+    Native { host: crate::Foundation, owner: Arc<()>, binding: std::sync::Weak<()>, event: String },
     Offer(Offer),
     Files { paths: Vec<PathBuf>, dropped: bool },
     Visible { key: String, rows: Range<usize>, columns: Range<usize> },
@@ -69,7 +70,7 @@ impl Task {
             Self::CheckAccess => "access",
             Self::Disconnected => "disconnected",
             Self::Action { .. } | Self::Edit { .. } => "action",
-            Self::Event(..) => "event",
+            Self::Event(..) | Self::Native { .. } => "event",
             Self::Offer(_) => "offer",
             Self::Files { .. } => "files",
             Self::Visible { .. } => "visible",
@@ -96,6 +97,9 @@ impl Task {
 
 #[derive(Clone)]
 pub(crate) struct Picture {
+    pub(crate) owner: Arc<()>,
+    pub(crate) transient: bool,
+    pub(crate) previews: Arc<std::collections::HashMap<String, Arc<olo_kit::RenderImage>>>,
     pub(crate) view: Arc<View>,
     pub(crate) state: Arc<Value>,
     pub(crate) events: Arc<BTreeSet<String>>,
@@ -105,6 +109,7 @@ pub(crate) struct Picture {
 }
 
 pub(crate) struct Worker {
+    identity: Arc<()>,
     vm: Runtime,
     files: Option<Choices>,
     revision: String,
@@ -242,6 +247,13 @@ impl Request {
                     check(vm)?;
                     if let Some(old) = self.worker.as_ref().filter(|w| !w.shown.nodes.is_empty()) {
                         ensure!(!old.sensitive, "Close the protected window before updating.");
+                        // State copied across revisions can still include
+                        // text derived from a previous folder or process.
+                        if old.used_desktop()
+                            && let Some(files) = &vm.files
+                        {
+                            files.used_desktop.store(true, Ordering::Relaxed);
+                        }
                         vm.vm.transfer_window(&old.vm)?;
                         vm.clock = old.clock;
                     } else {
@@ -385,12 +397,17 @@ impl Worker {
                 return Err(error);
             }
         };
+        if let Some(base) = &options.native_base {
+            let (registry, app) = options.installation.as_ref().context("This desktop view needs its installed app.")?;
+            ensure!(registry.base(app)?.base == *base, "The installed app has changed. Close and reopen it.");
+        }
         let build_span = started.map(|at| (at, crate::timing::monotonic_us()));
         ensure!(!stop.stop.load(Ordering::Relaxed), "Opening the window was cancelled.");
         ensure!(before == options.revision()?, "The active revision changed while the window was opening.");
         let revision = before.unwrap_or_else(|| format!("{:016x}", fingerprint([vm.program().source.as_bytes()])));
         let files = (!options.preview).then(|| {
-            let files = Choices::new(stop.clone()).private(options.private);
+            let mut files = Choices::new(stop.clone()).for_app(options.app()).private(options.private);
+            files.live_clock = options.clock.is_none();
             vm.set_files(Box::new(files.clone()));
             files
         });
@@ -403,7 +420,21 @@ impl Worker {
         }));
         let events = Arc::new(vm.program().ons.iter().map(|on| on.event.to_string()).collect());
         let inspector = options.inspection_path(id).map(|path| Inspector { path, app: options.app().to_owned(), id, previous: None, ids: Default::default() });
-        Ok(Box::new(Self { vm, revision, files, clock: options.now(), events, inspector, catalog, build_span, coordinated, used_pending, sensitive: false, shown: Arc::default() }))
+        Ok(Box::new(Self {
+            identity: Arc::new(()),
+            vm,
+            revision,
+            files,
+            clock: options.now(),
+            events,
+            inspector,
+            catalog,
+            build_span,
+            coordinated,
+            used_pending,
+            sensitive: false,
+            shown: Arc::default(),
+        }))
     }
 
     pub(crate) fn revision(&self) -> &str {
@@ -414,9 +445,44 @@ impl Worker {
         self.vm.stopped()
     }
 
+    fn used_desktop(&self) -> bool {
+        self.files.as_ref().is_some_and(|f| f.used_desktop.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_desktop_read(&self) {
+        self.files.as_ref().unwrap().used_desktop.store(true, Ordering::Relaxed);
+    }
+
     fn picture(&self) -> Picture {
         let state = if self.sensitive { Value::Null } else { self.vm.state() };
-        Picture { view: self.shown.clone(), sensitive: self.sensitive, state: Arc::new(state), events: self.events.clone(), revision: self.revision.clone(), next_wake: self.vm.next_wake() }
+        // Never hand the UI file access. Send only the predecoded image
+        // requested by a visible Preview in this window's current view.
+        let mut previews = std::collections::HashMap::new();
+        let transient = self.used_desktop();
+        if transient
+            && !self.sensitive
+            && let Some(files) = &self.files
+        {
+            for node in self.shown.walk().filter(|n| n.kind == "Preview") {
+                if let Some(token) = node.props.get("token").and_then(Value::as_str)
+                    && let Some(image) = files.preview(token)
+                {
+                    previews.insert(node.key.clone(), image);
+                }
+            }
+        }
+        Picture {
+            owner: self.identity.clone(),
+            transient,
+            previews: Arc::new(previews),
+            view: self.shown.clone(),
+            sensitive: self.sensitive,
+            state: Arc::new(state),
+            events: self.events.clone(),
+            revision: self.revision.clone(),
+            next_wake: self.vm.next_wake(),
+        }
     }
 
     fn start(&mut self, p: &palette::Palette, saved: Option<&Snapshot>, opening: bool) -> Result<()> {
@@ -458,13 +524,27 @@ impl Worker {
         match task {
             Task::Refresh => {}
             Task::Event(event, args) => self.vm.event(event, &args)?,
+            Task::Native { host, owner, binding, event } => {
+                // A fast scan can finish before the picker has turned into
+                // a map. Resolve its listener in the last published view.
+                if Arc::ptr_eq(&owner, &self.identity)
+                    && binding.upgrade().is_some()
+                    && let Some(n) = crate::controls::platform::slot(&self.shown, host)
+                    && let Some(callback) = n.callbacks.get("change")
+                {
+                    self.vm.invoke(*callback, &[Value::String(event)])?;
+                }
+            }
             Task::Edit { key, kind, secret, text, .. } => {
                 let text = text.context("The field changed before its draft could be sent. Check the draft before continuing.")?;
                 let current = self.shown.walk().find(|n| n.key == key && n.kind == kind && n.props.get("secret").and_then(Value::as_bool).unwrap_or(false) == secret);
                 let callback = current.and_then(|n| n.callbacks.get("change")).context("This field no longer accepts changes.")?;
                 self.vm.invoke(*callback, &[Value::String(text)])?;
             }
-            Task::Action { key, kind, name, args, guard } => {
+            Task::Action { key, kind, name, args, guard, owner } => {
+                // An order or popup can be meaningful only in the worker
+                // that issued it. A replacement VM can reuse its numbers.
+                ensure!(owner.is_none_or(|worker| Arc::ptr_eq(&worker, &self.identity)), "This control is no longer available.");
                 let target = self.shown.walk().find(|node| node.key == key && node.kind == kind && guard.current(node, &args, &self.shown));
                 let callback = target.and_then(|n| n.callbacks.get(name)).context("This control is no longer available.")?;
                 self.vm.invoke(*callback, &args)?;
@@ -504,12 +584,11 @@ fn advance(vm: &mut Runtime, clock: &mut i64, now: i64, probe: Option<&mut crate
     if now >= *clock {
         let through = vm.next_wake().unwrap_or(now).clamp(*clock, now);
         let elapsed = through.saturating_sub(*clock);
-        if probe.is_some() {
-            times = vm.advance_timed(elapsed)?;
-        } else {
-            vm.advance(elapsed)?;
-        }
-        *clock = through;
+        let result = if probe.is_some() { vm.advance_timed(elapsed) } else { vm.advance(elapsed).map(|_| None) };
+        // A desktop prompt can finish after the original wake, even when
+        // the code handling its reply fails.
+        *clock = vm.clock();
+        times = result?;
     }
     if let Some(p) = probe {
         p.advanced(times);

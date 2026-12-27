@@ -42,8 +42,9 @@ def draft_fixture(source, dest, version):
     app = app[:app.index("    needs ")] + app[app.index("    state monday"):]
     app = app[:app.index("    offer action")] + app[app.index("    on key"):]
     app = app.replace('                "s" => save()\n', '')
-    rows = "                let rows = portions(entries())"
-    app = app.replace(rows, f'                Text("Hours version {version}", id: "release")\n{rows}')
+    panel = "        Workspace() {\n"
+    require(app.count(panel) == 1, "Update the Hours panel in the draft fixture.")
+    app = app.replace(panel, panel + f'            Text("Hours version {version}", id: "release")\n')
     if version == 1:
         require("state draft: Draft? = none" in app, "Update the legacy draft fixture.")
         app = app.replace("state draft: Draft? = none", 'keep draft: Draft? = none "Your unfinished entry and private note"')
@@ -51,21 +52,26 @@ def draft_fixture(source, dest, version):
 
     entry = (dest / "entry.otalk").read_text()
     opening = entry[:entry.index("fn fields")] + entry[entry.index("fn localTime"):entry.index("action save()")]
-    compact = entry[entry.index("fn compact()"):entry.index("view form()")]
+    warning = entry[entry.index("fn shortWarning()"):entry.index("view form()")]
     form = """view form() for line hours.entry {
     if let d = draft { entryForm(d) }
 }
 
 """
-    controls = entry[entry.index("view entryForm"):entry.index("            if choosing {")] + "        }\n"
-    controls += entry[entry.index("        if window.width < 410"):entry.index("        Row(gap: 8, align: .center, wrap: true) {")]
-    controls += """        Button("Discard", id: "discard-entry", press: () => { draft = none; message = "" })
+    # Keep the project and time fields and the private note. The project
+    # picker and save actions need data the upgrade profile cannot read.
+    editor = entry[entry.index("view entryForm"):]
+    controls = editor[:editor.index("            if choosing {")] + "        }\n"
+    controls += editor[editor.index("        FieldRow("):editor.index("        ActionBar(")]
+    controls += """        ActionBar() {
+            Button("Discard", id: "discard-entry", press: () => { draft = none; message = "" })
+        }
     }
 }
 
 """
-    controls += entry[entry.index("view startField"):]
-    (dest / "entry.otalk").write_text(opening + compact + form + controls)
+    controls += editor[editor.index("view startField"):]
+    (dest / "entry.otalk").write_text(opening + warning + form + controls)
 
     week = (dest / "week.otalk").read_text()
     empty = "fn entries() -> List<Entry> for line hours.week { [] }\n\n"

@@ -18,6 +18,8 @@ SOURCE = ROOT / "data/otalk"
 HOST = ROOT / "apps/otalk"
 DONOR = re.compile(rb"(?i)\bply3\b|\bply[-_](?:draw|agent|store|lang|spec|share|run)\b|\.ply\b|/home/ben/")
 ROOTS = [HOST, SOURCE, *sorted((ROOT / "crates").glob("otalk-*"))]
+SHARED = ("hours", "billing", "notebook")
+DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam")
 
 
 def check(ok, message):
@@ -26,9 +28,8 @@ def check(ok, message):
 
 
 def audit():
-    runner = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
     info = json.loads(subprocess.check_output(
-        [*runner, "metadata", "--format-version", "1", "--no-deps", "--offline", "--locked"], cwd=ROOT))
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline", "--locked"], cwd=ROOT))
     packages = {Path(pkg["manifest_path"]).parent: pkg for pkg in info["packages"]}
     for folder in ROOTS:
         if folder != SOURCE:
@@ -51,7 +52,7 @@ def audit():
     print(f"Checked {len(ROOTS) - 1} workspace packages, example inputs and release selection.")
 
 
-def smoke(binary, destination=None, rex=None):
+def smoke(binary, destination=None, rex=None, desktop=None):
     # Move only the binary and the installed data it writes into an empty home.
     with tempfile.TemporaryDirectory(prefix="otalk-offline-", dir="/var/tmp") as temp:
         base = Path(temp)
@@ -63,32 +64,76 @@ def smoke(binary, destination=None, rex=None):
         env = {"HOME": temp, "TMPDIR": temp, "XDG_RUNTIME_DIR": temp,
                "OLO_REX_AGENTS_DIR": str(base / "empty"), "REX_SERVER_SOCKET": f"unix://{temp}/no-rex",
                "OLO_POOL_PORT": "0", "OLO_POOL_PROXY_PORT": "0", "LANG": "C.UTF-8"}
-        def run(*args):
-            return json.loads(subprocess.check_output([exe, "--profile", profile, *args],
+        def run(*args, root=profile):
+            return json.loads(subprocess.check_output([exe, "--profile", root, *args],
                                                        cwd=base, env=env, timeout=120))
-        run("init", "atlas")
-        for app in ("hours", "billing", "notebook"):
+        atlas = run("init", "atlas")
+        check(sorted(p["id"] for p in atlas["installed"]) == sorted(SHARED), "The Atlas profile has the wrong apps.")
+        for app in SHARED:
             check(run("probe", app)["controls"] > 1, f"Missing {app} view.")
         check(run("probe", "hours", "--safe")["safe"], "Safe start failed.")
-        print("All three apps opened from the binary in a fresh home.")
+        for app in DEMOS:
+            folder = base / app
+            demo = run("demo", app, "--no-open", root=folder)
+            check([p["id"] for p in demo["installed"]] == [app], f"The {app} demo needs its own profile.")
+            check(run("access", app, root=folder)["requests"] == [], f"The {app} demo requests access.")
+            minimum = 1 if app in ("tracker", "activity") else 2
+            check(run("probe", app, root=folder)["controls"] >= minimum, f"Missing {app} view.")
+            if app == "sam":
+                run("layer", "sam", "add", SOURCE / "layers/sam-trails.otalk", root=folder)
+                run("check", "sam", root=folder)
+                run("layer", "sam", "disable", "sam-trails", root=folder)
+                run("check", "sam", root=folder)
+        export_samples(stage, run)
+        print(f"Opened {len(SHARED) + len(DEMOS)} apps from the binary in a fresh home.")
         if destination:
+            if desktop:
+                for name in ("olo-activity", "olo-screenshot"):
+                    helper = desktop / name
+                    check(helper.is_file() and not helper.is_symlink() and os.access(helper, os.X_OK),
+                          f"Build {name} in {desktop} before packaging.")
+                    copied = shutil.copy2(helper, stage / "bin" / name)
+                    Path(copied).chmod(0o755)
+                (stage / "bin").chmod(0o755)
             if rex:
                 shutil.copy2(rex, stage / "bin/olo-rex")
             archive(stage, destination, env)
 
 
-def archive(stage, destination, env):
-    # The build output can change during the probe. Package the same
-    # private copy that opened all three apps.
-    check(not destination.exists(), f"Choose a new output path. {destination} already exists.")
+def export_samples(stage, run):
     data = stage / "share/olo/otalk"
     data.parent.mkdir(parents=True)
+    packages = run("samples", data)
+    check(sorted(p["id"] for p in packages) == sorted(SHARED + DEMOS), "Missing or unexpected sample apps.")
+    layers = {p.name: p.read_bytes() for p in (SOURCE / "layers").glob("*.otalk")}
+    bundled = {p.name: p.read_bytes() for p in (data / "layers").glob("*.otalk")}
+    check(bundled == layers, "The sample layers differ from the editable sources.")
+    for package in packages:
+        app = package["id"]
+        original = SOURCE / "apps" / app
+        bundled = data / "apps" / app
+        expected = {str(p.relative_to(original)) for p in original.rglob("*") if p.is_file()}
+        check(set(package["files"]) == expected, f"The {app} package has the wrong files.")
+        for name in expected:
+            source = (original / name).read_bytes()
+            copy = (bundled / name).read_bytes()
+            if name == "manifest.json":
+                # The host fills in omitted optional fields.
+                defaults = {"dependencies": {}, "access": [], "assets": [], "features": []}
+                same = (defaults | json.loads(source)) == json.loads(copy)
+            else:
+                same = source == copy
+            check(same, f"The bundled {app}/{name} differs from the editable source.")
+    (data / "packages.json").write_text(json.dumps(packages, indent=2) + "\n")
+
+
+def archive(stage, destination, env):
+    # The build output can change during the probe. Package the private copy we opened.
+    check(not destination.exists(), f"Choose a new output path. {destination} already exists.")
+    data = stage / "share/olo/otalk"
     def capture(*args):
         return subprocess.check_output([stage / "bin/otalk", *args], cwd=stage.parent, env=env, timeout=120)
 
-    packages = json.loads(capture("samples", data))
-    check(isinstance(packages, list) and packages, "Missing built-in packages.")
-    (data / "packages.json").write_text(json.dumps(packages, indent=2) + "\n")
     formats = json.loads(capture("version"))
     check(all(isinstance(formats.get(k), int) and formats[k] > 0
               for k in ("host", "language", "kit", "package", "database", "window", "client", "worker", "data", "sharing")),
@@ -99,6 +144,11 @@ def archive(stage, destination, env):
           "The client schema does not match this host.")
     (data / "client.json").write_text(json.dumps(api, indent=2) + "\n")
     (data / "language.md").write_bytes(capture("guide", "language"))
+    # Include the native menu and dialog captions for the pilot languages.
+    words = stage / "share/olo/words"
+    words.mkdir(parents=True)
+    for code in ("en", "de"):
+        shutil.copy2(ROOT / "data/words" / f"{code}.txt", words)
     icons = stage / "share/olo/icons/svg"
     icons.mkdir(parents=True)
     for manifest in (data / "apps").glob("*/manifest.json"):
@@ -134,7 +184,10 @@ def main():
     parser.add_argument("--binary", type=Path, help="also test this binary outside the source tree")
     parser.add_argument("--archive", type=Path, help="test and package the binary without installing it")
     parser.add_argument("--rex", type=Path, help="include a matching, tested Olo Rex Client beside otalk in the archive")
+    parser.add_argument("--desktop-dir", type=Path, help="include the matching Activity helper and Screenshot recorder from this build")
     args = parser.parse_args()
+    if args.desktop_dir and not args.archive:
+        parser.error("--desktop-dir requires --archive")
     if args.rex and not args.archive:
         parser.error("--rex requires --archive")
     if args.rex and not (args.rex.is_file() and os.access(args.rex, os.X_OK)):
@@ -142,7 +195,7 @@ def main():
     audit()
     if args.binary or args.archive:
         binary = args.binary or TARGET / "release/otalk"
-        smoke(binary, args.archive, args.rex)
+        smoke(binary, args.archive, args.rex, args.desktop_dir)
 
 
 if __name__ == "__main__":

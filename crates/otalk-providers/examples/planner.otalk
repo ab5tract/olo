@@ -10,24 +10,28 @@ app Planner {
         let meetings = Meeting.all.sorted(by: m => m.start)
         let files = Document.all
         let messages = Message.all
-        Column(gap: 14, pad: 12) {
-            Text("Week of {monday.show("%d %b %Y")}", weight: 650, size: 16)
-            Column(gap: 8) {
-                for todo in tasks { item("To-Do", todo.title) }
-                for meeting in meetings {
-                    let at = if meeting.timeKind == "date" {
-                        "{meeting.start.show("%a")} all day"
-                    } else if meeting.timeKind == "floating" {
-                        "{meeting.start.show("%a %H:%M")} local"
-                    } else {
-                        meeting.start.show("%a %H:%M")
-                    }
-                    item("Calendar", "{at} · {meeting.title}")
-                }
-                for file in files { item("Files", file.name) }
-                for message in messages { item("Mail", message.subject) }
-                if tasks.is_empty && meetings.is_empty && files.is_empty && messages.is_empty {
+        Panel() {
+            Text("Week of {monday.show("%d %b %Y")}", style: .title)
+            if tasks.is_empty && meetings.is_empty && files.is_empty && messages.is_empty {
+                EmptyState() {
+                    Icon("calendar")
                     Text("No project items are available.")
+                }
+            } else {
+                ItemList(density: .compact) {
+                    for todo in tasks { item("To-Do", todo.title) }
+                    for meeting in meetings {
+                        let at = if meeting.timeKind == "date" {
+                            "{meeting.start.show("%a")} all day"
+                        } else if meeting.timeKind == "floating" {
+                            "{meeting.start.show("%a %H:%M")} local"
+                        } else {
+                            meeting.start.show("%a %H:%M")
+                        }
+                        item("Calendar", "{at} · {meeting.title}")
+                    }
+                    for file in files { item("Files", file.name) }
+                    for message in messages { item("Mail", message.subject) }
                 }
             }
         }
@@ -35,9 +39,9 @@ app Planner {
 }
 
 view item(source: Text, detail: Text) {
-    Row(gap: 12, align: .center) {
-        Text(source, width: 74, weight: 650)
-        Text(detail, grow: 1)
+    ListItem(lead: true) {
+        Text(source, emphasis: true)
+        Text(detail)
     }
 }
 

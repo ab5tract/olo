@@ -125,13 +125,13 @@ fn resultLinks(hit: Hit) -> List<ResultLink> for line notebook.search {
 
 view result(hit: Hit) for line notebook.search {
     for link in resultLinks(hit) {
-        Row(id: "{link.kind}-{hit.line}", name: link.label, align: .center, gap: 8,
+        ListItem(id: "{link.kind}-{hit.line}", name: link.label,
             press: () => {
                 reveal = link.target
                 request += 1
-                if paneOnly() { show("") }
+                if window.compact { show("") }
             }) {
-            Text(link.caption, grow: 1)
+            Text(link.caption)
             if !link.detail.is_empty {
                 Text(link.detail, digits: true, name: "Detail at {hit.line}")
             }
@@ -140,8 +140,8 @@ view result(hit: Hit) for line notebook.search {
 }
 
 view results() for line notebook.search {
-    Row(align: .center, gap: 8) {
-        Field(query, grow: 1, focus: true, id: "query", name: "Find", hint: "Find in this note",
+    Toolbar() {
+        Field(query, focus: true, id: "query", name: "Find", hint: "Find in this note",
             change: t => { query = t; search() })
         if running {
             Button("Stop", id: "stop", press: () => {
@@ -151,13 +151,15 @@ view results() for line notebook.search {
             })
         }
     }
-    Row(align: .center, gap: 8) {
-        Text(plural(resultsFound.count, "match", "matches"), grow: 1, id: "matches", name: "Matches")
-        if running { Text("Searched {scanned} paragraphs") }
-        if offset > 0 { Button("Previous", id: "previous", press: () => offset -= 20) }
-        if offset + 20 < resultsFound.count { Button("Next", id: "next", press: () => offset += 20) }
-    }
-    Column(grow: 1, gap: 4, scroll: true, id: "results") {
-        for hit in resultsFound.slice(from: offset, to: offset + 20) { result(hit) }
+    if !query.trim().is_empty {
+        Toolbar() {
+            Text(plural(resultsFound.count, "match", "matches"), id: "matches", name: "Matches")
+            if running { Text("Searched {scanned} paragraphs", style: .caption) }
+            if offset > 0 { Button("Previous", id: "previous", press: () => offset -= 20) }
+            if offset + 20 < resultsFound.count { Button("Next", id: "next", press: () => offset += 20) }
+        }
+        ItemList(id: "results", density: .compact) {
+            for hit in resultsFound.slice(from: offset, to: offset + 20) { result(hit) }
+        }
     }
 }

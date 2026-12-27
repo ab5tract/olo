@@ -88,15 +88,20 @@ fn missingSource(page: Page) -> Bool for line notebook.sources {
 }
 
 view sources(page: Page) for line notebook.sources {
-    Row(gap: 8, align: .center) {
-        Text("Sources", id: "source-title", grow: 1, weight: 650)
+    Toolbar() {
+        Text("Sources", id: "source-title", style: .heading)
         Button("Attach Text…", id: "attach", press: () => { attaching = true; choose_files() })
     }
-    Column(gap: 4, grow: 1, scroll: true, id: "sources") {
-        if page.sources.is_empty { Text("Attach a text file to keep a copy with this note.", id: "attach-help") }
+    ItemList(id: "sources") {
+        if page.sources.is_empty {
+            EmptyState() {
+                Icon("document")
+                Text("Attach a text file to keep a copy with this note.", id: "attach-help", lines: 3)
+            }
+        }
         for i, s in page.sources {
-            Row(id: "source-{i}", name: "Source {i + 1}", selected: chosen == i, press: () => chosen = i) {
-                Text("{i + 1} · {s.name}", grow: 1)
+            ListItem(id: "source-{i}", name: "Source {i + 1}", selected: chosen == i, press: () => chosen = i) {
+                Text("{i + 1} · {s.name}")
             }
         }
         if let source = page.sources.get(chosen) {

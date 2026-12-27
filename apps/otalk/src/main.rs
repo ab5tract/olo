@@ -32,8 +32,10 @@ const HELP: &str = "\
 otalk [--profile /absolute/path] COMMAND
 
   version                     Show host, language, storage and protocol versions
-  init atlas|rae|blank|large        Make a new sample profile (requires --profile)
+  init atlas|rae|blank|large  Make a new sample profile (requires --profile)
   demo SAMPLE APP             Prepare a new sample profile and open its window
+  demo NAME [--no-open]       Install a standalone demo in a new profile
+                              Use --no-open to skip opening its window
   provider-demo planner|availability   Use synthetic records
   probe APP [--safe]          Render once without returning any record values
   open APP [--safe] [--private] [--new-window] [--file /path] [--timings]
@@ -115,7 +117,10 @@ fn run(args: Vec<String>) -> Result<()> {
     let args = args.as_slice();
     match args {
         [] | ["help" | "-h" | "--help"] => {
-            print!("{HELP}");
+            println!("{HELP}\nStandalone demos");
+            for names in otalk_examples::DEMOS.chunks(5) {
+                println!("  {}", names.join("  "));
+            }
             return Ok(());
         }
         ["version" | "--version"] => {
@@ -142,11 +147,11 @@ fn run(args: Vec<String>) -> Result<()> {
             std::fs::create_dir(dir.join("apps"))?;
             std::fs::create_dir(dir.join("layers"))?;
             let mut manifest = vec![];
-            for p in otalk_examples::embedded()? {
+            for p in otalk_examples::samples()? {
                 p.write_dir(dir.join("apps").join(&p.manifest.id))?;
                 manifest.push(p.inspect()?);
             }
-            for (id, source) in otalk_examples::layers() {
+            for (id, source) in otalk_examples::layers().into_iter().chain(otalk_examples::demo_layers()) {
                 profile::export(&dir.join("layers").join(format!("{id}.otalk")), source.as_bytes())?;
             }
             return output(&manifest);
@@ -164,22 +169,34 @@ fn run(args: Vec<String>) -> Result<()> {
         ["inspect-layer", path] => return output(&Layer::open(path)?.preview()?),
         ["pack", source, file] => return output(&Package::open(source)?.pack(file)?),
         ["pack-layer", source, file] => return output(&Layer::open(source)?.pack(file)?),
-        ["demo", name, id] => {
+        ["demo", id, "--no-open"] => {
             let path = path.context("Choose a new profile with --profile for this demo.")?;
+            return output(&broker::initialize_demo(path, id)?);
+        }
+        ["demo", name] | ["demo", name, _] => {
+            let path = path.context("Choose a new profile with --profile for this demo.")?;
+            let standalone = args.len() == 2;
+            let id = args.get(2).copied().unwrap_or(name);
             // The kit claims OLO_RESTORE when it starts. Leave it for the
             // windows and reuse only the fixture the old process opened.
             if restarting() {
-                ensure!(path.is_absolute() && profile::read(&path.join(".fixture"), 16)? == name.as_bytes(), "Reopen the original sample profile.");
+                ensure!(
+                    path.is_absolute() && standalone == otalk_examples::DEMOS.contains(name) && profile::read(&path.join(".fixture"), 16)? == name.as_bytes(),
+                    "Reopen the original sample profile."
+                );
+            } else if standalone {
+                broker::initialize_demo(path, name)?;
             } else {
                 broker::initialize(path, name)?;
             }
-            if *id == "inspector" {
+            if id == "inspector" {
                 return broker::inspector(&Profile::new(Some(path))?);
             }
             otalk_package::observe_live_inputs(broker::live_inputs);
             otalk_package::coordinate_activation(activation::coordinate);
             return desktop::open(Profile::new(Some(path))?, id, &[]);
         }
+        ["demo", ..] => bail!("Choose one demo or a sample profile and an app. See otalk help."),
         ["init", name] => {
             let root = path.context("Supply --profile and a new absolute path for the sample apps.")?;
             return output(&broker::initialize(root, name)?);

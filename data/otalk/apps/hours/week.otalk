@@ -66,51 +66,51 @@ fn weekday(day: Date) -> Text for line hours.week { day.show("%a") }
 // @end
 
 view log(rows: List<Portion>) for lines hours.week, hours.delete {
-    Column(grow: 1, gap: 12) {
-        Row(gap: 8, align: .center) {
+    Section() {
+        Toolbar() {
             if deleted {
-                Text("Deleted entries", id: "deleted-title", weight: 650, grow: 1)
+                Text("Deleted entries", id: "deleted-title", style: .heading)
                 backToLog()
             } else {
-                Button("New Entry", id: "new-entry", width: 104, disabled: draft != none, press: () => newEntry())
+                Button("New Entry", id: "new-entry", disabled: draft != none, press: () => newEntry())
                 Button("Deleted", id: "deleted", disabled: draft != none, press: () => { deleted = true; selected = none })
                 Space()
                 // @anchor summary
             }
         }
-        Column(grow: 1, gap: 4, scroll: true, id: "week", name: "Entries") {
+        ItemList(id: "week", name: "Entries", density: .compact) {
             if rows.is_empty {
-                let roomy = window.height >= 320 && (draft == none || window.height >= 430)
-                Column(gap: 8, pad_top: if roomy { 20 } else { 0 }, align: .center) {
-                    if roomy { Icon("datetime", size: 48) }
+                EmptyState() {
+                    Icon("datetime")
                     if deleted {
-                        Text("No deleted entries this week.", id: "no-deleted", align: .center, weight: 650)
+                        Text("No deleted entries this week.", id: "no-deleted", style: .heading)
                     } else {
-                        Text("No entries this week.", id: "no-entries", align: .center, weight: 650)
+                        Text("No entries this week.", id: "no-entries", style: .heading)
                         if draft == none {
-                            Text("Choose New Entry to log time.", id: "new-entry-help", align: .center)
+                            Text("Choose New Entry to log time.", id: "new-entry-help")
                         }
                     }
                 }
             }
             for group in week(rows) {
-                Row(gap: 8, align: .center) {
+                ListItem() {
                     if let date = group.date && group.title == date.show("%A") {
-                        Text(date.show("%A"), id: "day-title-{date.iso}", weight: 650, grow: 1)
+                        Text(date.show("%A"), id: "day-title-{date.iso}", style: .heading)
                     } else {
-                        Text(group.title, weight: 650, grow: 1)
+                        Text(group.title, style: .heading)
                     }
-                    Text(elapsed(group.rows.sum(of: r => r.minutes)), weight: 650, digits: true, id: "subtotal-{group.rows[0].entry}-{group.rows[0].day.iso}", name: "{group.title} total")
+                    Text(elapsed(group.rows.sum(of: r => r.minutes)), emphasis: true, digits: true,
+                        id: "subtotal-{group.rows[0].entry}-{group.rows[0].day.iso}", name: "{group.title} total")
                 }
                 for row in group.rows {
                     let day = weekday(row.day)
-                    Row(gap: 8, align: .center, selected: row.entry == selected,
+                    ListItem(lead: true, selected: row.entry == selected,
                         id: "row-{row.entry}-{row.day.iso}", name: "{day} {row.begins} {row.name}",
                         press: () => select(row.entry)) {
-                        Text(weekday(row.day), id: "day-label-{row.entry}-{row.day.iso}", width: 44)
-                        Text(row.name, grow: 1)
+                        Text(weekday(row.day), id: "day-label-{row.entry}-{row.day.iso}")
+                        Text(row.name)
                         Text(row.begins, digits: true)
-                        Text(elapsed(row.minutes), digits: true, width: 64, align: .end)
+                        Text(elapsed(row.minutes), digits: true)
                     }
                 }
             }

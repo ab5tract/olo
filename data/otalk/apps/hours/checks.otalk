@@ -41,6 +41,11 @@ check hours.draft "Keep the private note while changing window size." {
     fill("End", with: "")
     fill("Note", with: "Check the tide.")
     resize(364, 263)
+    expect screen.text("Note") == "Check the tide."
+    resize(840, 560)
+    expect screen.text("Project") == "Cove"
+    expect screen.has("end-new")
+    expect screen.text("End") == ""
     resize(660, 648)
     expect screen.text("Note") == "Check the tide."
     expect screen.text("Week total") == "0 h 00"

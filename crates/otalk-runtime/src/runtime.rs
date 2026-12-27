@@ -24,7 +24,7 @@ use crate::rng::Rng;
 use crate::source::TYPED;
 use crate::time;
 use crate::value::{Value, Weight};
-use crate::view::{Builder, Callback, View};
+use crate::view::{Builder, Callback, View, data_table::Tables};
 use crate::vm::{Limits, Machine, Res, Vm, stop, too_much};
 
 /// A runtime belongs to one window worker. Pass only descriptions and control
@@ -214,6 +214,7 @@ impl Runtime {
         // the window accepts the revision, so they must not publish writes.
         vm.preparing = !persist;
         let mut weight = Weight::default();
+        weight.bytes = vm.tables.bytes;
         let result = run(vm, &mut weight).and_then(|result| {
             if self.offered && (!vm.starts.is_empty() || vm.choose_files != choosing) {
                 return stop("An offered action cannot start work after the caller leaves.");
@@ -395,7 +396,7 @@ impl Runtime {
         }
         let revision = self.revision;
         let updated = self.updated;
-        let (view, callbacks) = self.turn("view", |vm| {
+        let ((view, callbacks, tables), _) = self.counting("view", true, |vm, weight| {
             vm.size = (width, height);
             if updated {
                 vm.preparing = true;
@@ -414,7 +415,12 @@ impl Runtime {
                     Arc::make_mut(all).retain(|k, _| vm.parts.contains(&(i as u16, k.0.as_int())));
                 }
             }
-            vm.build.take().expect("active view").finish(revision)
+            let mut builder = vm.build.take().expect("active view");
+            let mut tables = std::mem::take(&mut builder.tables);
+            let (view, callbacks) = builder.finish(revision)?;
+            tables.capture(&view);
+            weight.bytes = tables.bytes;
+            Ok((view, callbacks, tables))
         })?;
         self.wake = self.vm.redraw_every.map(|duration| self.vm.now.saturating_add(duration));
         self.updated = false;
@@ -422,14 +428,27 @@ impl Runtime {
             return stop("This revision produced an empty window.");
         }
         let screen = Arc::new(view);
-        let result = prepare(self, screen.clone())?;
+        // The worker encodes the proposed frame and its private window
+        // state together, while the last accepted view remains callable.
+        let previous = std::mem::replace(&mut self.vm.tables, tables);
+        let result = match prepare(self, screen.clone()) {
+            Ok(result) => result,
+            Err(error) => {
+                self.vm.tables = previous;
+                return Err(error);
+            }
+        };
         self.callbacks = callbacks;
+        self.vm.tables.publish(&previous, &mut self.vm.visible);
         self.vm.screen = screen;
         Ok(result)
     }
 
     pub fn invoke(&mut self, callback: u64, args: &[J]) -> Res<()> {
         let Some(call) = self.callbacks.get(&callback).cloned() else { return stop("This control has changed. Read the current view and try again.") };
+        if let Some(key) = call.table {
+            return self.pick_table(&key, call.origin, call.function, args);
+        }
         self.turn("control", |vm| {
             vm.origin = call.origin;
             let Value::Fn(f) = &call.function else { return stop("The control has no action.") };
@@ -483,6 +502,7 @@ impl Runtime {
         let mut state = self.state();
         let slots = self.vm.program.globals.iter().filter(|g| g.kind != GlobalKind::Let).map(|g| (g.name.to_string(), slot(&self.vm, g))).collect::<serde_json::Map<_, _>>();
         state["$otalk"] = json!({"version":crate::WINDOW_FORMAT,"app":self.vm.program.name,"slots":slots,"removed":self.removed});
+        self.vm.tables.stamp(&mut state["$otalk"]);
         self.vm.layers.reads.stamp(self.vm.host.as_ref(), state["$otalk"].as_object_mut().expect("window metadata"));
         state
     }
@@ -541,7 +561,7 @@ impl Runtime {
             return stop("This window snapshot belongs to a different app or state version.");
         }
         self.vm.layers.reads.authorize(self.vm.host.as_mut(), state)?;
-        let (timers, removed) = self.transact("restore", false, |vm| {
+        let ((timers, removed, tables), _) = self.counting("restore", false, |vm, weight| {
             let p = vm.program.clone();
             let mut saved = BTreeMap::<String, (J, J)>::new();
             if let Some(meta) = schema {
@@ -606,9 +626,12 @@ impl Runtime {
                     assign(vm, i, value)?;
                 }
             }
-            Ok((timers(vm)?, saved))
+            let tables = Tables::restore(schema);
+            weight.bytes = tables.bytes;
+            Ok((timers(vm)?, saved, tables))
         })?;
         self.removed = removed;
+        self.vm.tables = tables;
         self.timers = timers;
         self.opened = true;
         self.tasks.clear();

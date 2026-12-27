@@ -92,7 +92,7 @@ record Clip {
 
 enum Align { start, center, end, stretch, baseline }
 enum Justify { start, center, end, between }
-enum ButtonKind { plain, main }
+enum ButtonKind { plain, main, back, navigate, destructive }
 
 /// Something to choose from a menu.
 record Choice {
@@ -121,3 +121,24 @@ record Money { minor: Int, currency: Text }
 
 /// A wall clock reading without a date or time zone.
 record LocalTime { hour: Int, minute: Int, second: Int = 0 }
+
+/// Adjust the spacing between controls.
+enum Density { compact, regular, relaxed }
+
+/// Give both panes equal space or give one pane more room.
+enum PaneBalance { even, leading, trailing }
+
+/// Let the form place labels or put them above or beside their fields.
+enum LabelPosition { auto, above, beside }
+
+/// Choose the native type style for a label or number.
+enum TextStyle { body, heading, caption, title, figure }
+
+/// Group the buttons at one end of an action bar or spread them across it.
+enum ActionPosition { start, end, spread }
+
+/// A pane's job determines which parts stay together as the window changes size.
+enum PaneKind { list, detail, navigator, document, inspector }
+
+/// Offer options as segments when they fit or in a menu.
+enum ChoiceStyle { auto, segments, menu }

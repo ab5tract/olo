@@ -127,9 +127,11 @@ impl Package {
     // @end
 
     view {{
-        Column(gap: 8) for line countUp {{
-            Text("{{count}}", name: "total")
-            Button("Add one", press: () => increment())
+        Panel() for line countUp {{
+            Text("{{count}}", name: "total", style: .figure)
+            ActionBar(position: .start) {{
+                Button("Add one", press: () => increment())
+            }}
             // @anchor buttons
         }}
     }}

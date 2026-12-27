@@ -3,12 +3,20 @@ app Availability {
 
     view {
         let slots = openings(today().start + 9h, today().start + 17h)
-        Column(gap: 14, pad: 12) {
-            Text(today().show("%A, %d %b %Y"), weight: 650, size: 16)
-            Column(gap: 8) {
-                if slots.is_empty { Text("No free time today.") }
-                for slot in slots {
-                    Text("Free from {slot.start.show("%H:%M")} to {slot.end.show("%H:%M")}")
+        Panel() {
+            Text(today().show("%A, %d %b %Y"), style: .title)
+            if slots.is_empty {
+                EmptyState() {
+                    Icon("datetime")
+                    Text("No free time today.")
+                }
+            } else {
+                ItemList(density: .relaxed) {
+                    for slot in slots {
+                        ListItem() {
+                            Text("Free from {slot.start.show("%H:%M")} to {slot.end.show("%H:%M")}")
+                        }
+                    }
                 }
             }
         }

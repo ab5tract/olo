@@ -1,6 +1,6 @@
 ---
 name: otalk
-description: Use when someone asks to build a new native Olo app with otalk, change a running otalk app, or answer an “Ask for a Change” request in an Olo pilot profile.
+description: Use when someone asks to build or change a native Olo app or game with otalk, edit sprites or levels, or answer an “Ask for a Change” request in an Olo pilot profile.
 ---
 <!-- Kept up to date by Olo; changes here are replaced. Delete this line to keep your own version. -->
 
@@ -15,6 +15,100 @@ Olo can install these instructions without installing the pilot. If
 `otalk` is absent from PATH, use `bin/otalk` in the pilot directory the
 person named. Use the same executable for the client and running windows.
 No Olo checkout, Rust build or Armada connection is needed.
+
+## Lay out a window
+
+Run `"$otalk" guide layout` and `"$otalk" guide views` on the requested
+build. Use controls listed by that build. If the app already has a
+layout, keep its structure and the IDs of controls the person uses.
+
+* Use `Panel` for a utility and `Workspace` for related panes. Pair a
+  `.list` with its `.detail`, a `.document` with its `.inspector` or a
+  `.navigator` with its `.detail`. Use `active` to describe the current
+  task. Give toolbars and tab bars a `scope` when they follow a pane.
+  Include a way back for the narrow layout.
+* Use `Section` for related controls and `Form` for editable fields and
+  read-only `Property` values. Nest each field, its actions and its
+  `Help` or `Problem` inside one `Labeled` group. Use `Choices` for
+  alternatives and separate switches for independent settings.
+* Put commands in a `Toolbar` or `CommandMenu`, document tabs in
+  `TabBar` and final actions in `ActionBar`. Mark the primary button
+  `.main` and deletion `.destructive`. Use `Confirmation` before a
+  destructive action. Give long tasks a cancellable `Progress`.
+* Use `DataTable` for in-memory records. Supply headings and rows.
+  Set `query` from a field with `search: true`. Use stable keys if rows
+  can move. The host sorts and filters, and `select` gets the original
+  index. Use `Dashboard` and `Metric` for a set of summary figures.
+* Pair a `Bar` with its status `Text` in a `Toolbar`. The track runs
+  under both labels. Use `Progress` for a task with counts, `Trend`
+  for percentage history and `Breakdown` for shares of disk space.
+  Put calculator buttons in a `Keypad`. Use `Preview` with the token
+  from a saved screenshot.
+* Use a `Readout` with one `Field` for a calculator display. Keep the
+  commands that belong to its context menu in a top-level `Commands`.
+  A `Split` with a `Preview` and a `Form` keeps the settings scrollable
+  in a short window. Put a unit directly after its field in `Labeled`.
+* When changing the bundled desktop examples, preserve the native
+  views and their event bindings. Keep file operations, process control,
+  recording and permission prompts in those views. Only the matching
+  installed base can host them. Copying their control names to another
+  app won’t work.
+* For folder browsing, disk scans, activity and screenshots, read
+  `"$otalk" guide tasks` first. Start each operation from a user
+  action. Leave consent, source folders and destinations to the
+  person. Keep tokens in window state. Handle cancellation and
+  partial results, and keep sample data clearly identified.
+* Put ordinary rows in `ItemList`. Give a `ListItem` an optional shared
+  first column with `lead: true`. Mark trailing figures with `digits: true`.
+  Use `EmptyState` for an empty list. Use `Rows` or `Table` for large
+  collections so only the visible range is requested.
+* Choose supported hints for a distinctive layout. Use `density`,
+  `labels`, `balance`, `position` and text `style` where applicable.
+  The client's `complete` response lists enum choices. Leave button
+  measurements, gutters, fonts, spacing and column alignment to the kit.
+  Use window size classes only when the available actions have to change.
+* Check empty and populated states, long labels and a narrow window.
+  Use `resize` in checks while a draft is being edited. Verify the same
+  control still contains the draft after widening the window. A passing
+  behavior check alone cannot tell you if a label is clipped.
+
+## Build or change a game
+
+Run `"$otalk" guide games` for a complete small game, sprite artwork,
+a new Sam course and the client requests that return a checked layer.
+Run `"$otalk" guide views` to check the controls the installed build
+supports. Start a new game through **New App…** at the bottom of
+Deskbar’s O menu. For a running game, right-click its title tab or
+its app in Deskbar and choose **Change Game → Ask for a Change…**.
+When the current screen has no visible `Playfield`, choose
+**Change App → Ask for a Change…**.
+
+* Put the score and ordinary controls around a `Playfield`. Its
+  `world_width` and `world_height` describe the visible area.
+  `camera` is its left edge in world coordinates. Draw `Sprite`
+  children in paint order. Give moving objects stable IDs and expose
+  useful values for checks. Keep button and keyboard actions in sync.
+* For original art, give each sprite an `image` name, equal-length
+  `pixels` rows and a `palette`. Each hexadecimal digit indexes a
+  color from 0 to 15. A dot is transparent. Allow at most 64 rows
+  and 64 columns per sprite, 16 colors per palette, 32,768 pixel
+  cells across the view and 512 sprites. Animate custom art by
+  changing the rows. Use `flipped` to face the other way.
+* Store levels as data. For Sam, inspect `levels`, `leap`, `patrol`
+  and `player`. The `sam-trails` layer adds Kite Hollow with
+  `// @extend levels`, `// @extend leap` and `// @after scenery`.
+  Check existing layers before appending a course. An earlier check
+  may assume that a specific level is the last one.
+* Track held keys with `on key` and `on key_up`. Let one task advance
+  the game while it runs. Pause on blur and on a live update. Clear
+  stale input and stop any old task before starting a new run.
+  Use the same positions for collision checks and drawing.
+* Check a playable route with `press`, `hold` and `wait`. Include
+  a missed landing, a second pass over a pickup, pause, restart
+  and the last level where relevant. Check the score, available
+  actions and what the player sees. Review the game at a narrow
+  size too. Return a draft with `reply` for a player’s request.
+  Only the player chooses **Accept**.
 
 ## Work on a New App request from Rex
 
@@ -140,8 +234,9 @@ question's ID as `request`. The outer `id` identifies this new write.
 {"version":1,"id":"answer","op":"reply","app":"$app","base":"$base","request":"$request","draft":"$draft"}
 ```
 
-Expect `result.applied` to be false. Tell the person to choose **Check
-for Reply**, compare the result and choose **Accept** or **Defer**.
+Expect `result.applied` to be false. The embedded terminal watches for
+the reply. Tell the person to compare the result and choose **Accept**
+or **Defer**. If needed they can choose **Check for Reply**.
 Stop there. For a direct task without a pending question, return the
 draft unless the person asked for activation. Only then send `apply`
 with the app, base and draft. Verify the new revision and report how

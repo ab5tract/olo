@@ -164,7 +164,26 @@ impl EmbeddedPreview {
     }
 }
 
+/// The desktop picks a native foundation after checking the installed
+/// base. A package cannot request one by naming a control or app.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Foundation {
+    #[default]
+    None,
+    Files,
+    Storage,
+    Activity,
+    Capture,
+    Calculator,
+}
+
+pub fn prepare_folder_previews() {
+    olo_tracker::HostedFolders::prepare_previews();
+}
+
 struct Options {
+    foundation: Foundation,
+    native_base: Option<otalk_package::Package>,
     app_id: String,
     title: String,
     size: (f32, f32),
@@ -200,6 +219,8 @@ impl Desktop {
     pub fn cancellable<R: Into<Runtime>>(app_id: &str, title: &str, build: impl Fn(Arc<AtomicBool>) -> anyhow::Result<R> + Send + Sync + 'static) -> Self {
         Self {
             options: Options {
+                foundation: Foundation::None,
+                native_base: None,
                 app_id: app_id.into(),
                 title: title.into(),
                 size: (700.0, 520.0),
@@ -226,6 +247,12 @@ impl Desktop {
             barriers: None,
             files: vec![],
         }
+    }
+
+    pub fn foundation(mut self, foundation: Foundation, base: otalk_package::Package) -> Self {
+        self.options.foundation = foundation;
+        self.options.native_base = Some(base);
+        self
     }
 
     pub fn size(mut self, width: f32, height: f32) -> Self {
@@ -376,6 +403,8 @@ impl Desktop {
         self.offers = None;
         self.barriers = None;
         let options = &mut self.options;
+        options.foundation = Foundation::None;
+        options.native_base = None;
         options.drafts = None;
         options.revisions = None;
         options.installation = None;
@@ -405,11 +434,27 @@ impl Desktop {
         if preview {
             self.isolate_preview();
         }
+        if self.options.private || self.options.installation.is_none() {
+            self.options.foundation = Foundation::None;
+            self.options.native_base = None;
+        }
         let options = Arc::new(self.options);
         let id = options.app_id.clone();
+        match options.foundation {
+            Foundation::Storage => olo_kit::keys::use_command_profile("olo.disk-usage"),
+            Foundation::Files => olo_kit::keys::use_command_profile("olo.tracker"),
+            Foundation::Activity => olo_kit::keys::use_command_profile("olo.activity"),
+            Foundation::Calculator => olo_kit::keys::use_command_profile("olo.deskcalc"),
+            _ => {}
+        }
         olo_kit::app_menu::set_app_name(options.title.clone());
         olo_kit::run(&id, |app| {
             let proxy = olo_kit::proxy();
+            let mut folders = (options.foundation == Foundation::Files).then(olo_tracker::HostedFolders::new);
+            if folders.is_some() {
+                olo_kit::upgrade_waits_while(olo_tracker::HostedFolders::busy);
+            }
+            let mut activity = (options.foundation == Foundation::Activity).then(olo_activity::HostedActivity::new);
             let mut hub = Hub::new(options, proxy.clone());
             if let Some(barriers) = self.barriers {
                 let to = proxy.clone();
@@ -454,8 +499,12 @@ impl Desktop {
                     hub.launch(launch.args.iter().map(PathBuf::from).filter(|path| path.is_absolute()).collect());
                 } else if message.is::<HubEvent>() {
                     hub.event(*message.downcast::<HubEvent>().unwrap());
-                } else if let Ok(offer) = message.downcast::<Offer>() {
-                    hub.offer(*offer);
+                } else if message.is::<Offer>() {
+                    hub.offer(*message.downcast::<Offer>().unwrap());
+                } else if let Some(folders) = &mut folders {
+                    folders.message(message);
+                } else if let Some(activity) = &mut activity {
+                    activity.message(message);
                 }
             });
             if !preview {
@@ -466,6 +515,7 @@ impl Desktop {
 }
 
 enum HubEvent {
+    OpenFolder(String),
     New,
     Author(String),
     Closed(u64),
@@ -504,7 +554,7 @@ struct Hub {
     next: u64,
     turn: u64,
     decision: Option<Decision>,
-    launches: Vec<Vec<PathBuf>>,
+    launches: Vec<(Vec<PathBuf>, Option<String>)>,
     _watches: Vec<olo_kit::watch::Watch>,
 }
 
@@ -525,12 +575,16 @@ impl Hub {
     }
 
     fn launch(&mut self, paths: Vec<PathBuf>) {
+        self.launch_window(paths, None)
+    }
+
+    fn launch_window(&mut self, paths: Vec<PathBuf>, folder: Option<String>) {
         if self.broker().is_some() {
-            self.launches.push(paths);
+            self.launches.push((paths, folder));
             return;
         }
         let id = self.next;
-        self.open(None);
+        self.open_folder(None, folder);
         if !paths.is_empty()
             && let Some(window) = self.windows.get(&id)
         {
@@ -539,6 +593,18 @@ impl Hub {
     }
 
     fn open(&mut self, state: Option<Snapshot>) {
+        self.open_folder(state, None)
+    }
+
+    fn open_folder(&mut self, state: Option<Snapshot>, folder: Option<String>) {
+        // Activity has one sampler and set of inspectors per app.
+        // Both a restored window and a second launch use this path.
+        if self.options.foundation == Foundation::Activity
+            && let Some(w) = self.windows.values().find(|w| w.is_open())
+        {
+            w.with(|cx| cx.activate_window());
+            return;
+        }
         let id = state.as_ref().map_or(self.next, |s| s.window);
         if self.windows.contains_key(&id) {
             return;
@@ -546,9 +612,21 @@ impl Hub {
         self.next = self.next.max(id.saturating_add(1));
         let options = self.options.clone();
         let (w, h) = state.as_ref().map_or(options.size, |s| s.size);
-        let spec = WindowOptions::new(options.title.clone(), w, h).min_size(320.0, 176.0).restore_key(id.to_string());
+        let spec = WindowOptions::new(options.title.clone(), w, h).restore_key(id.to_string());
+        let spec = match options.foundation {
+            Foundation::Calculator => spec.min_size(216., 84.).floating(),
+            Foundation::Files => spec.min_size(240., 160.),
+            Foundation::Activity | Foundation::Storage => spec.min_size(346., 220.),
+            _ => spec.min_size(320., 176.),
+        };
         let to = self.proxy.clone();
-        let handle = olo_kit::open_window(spec, move |cx| Window::new(id, options, to, state, cx));
+        let handle = olo_kit::open_window(spec, move |cx| {
+            let mut window = Window::new(id, options, to, state, cx);
+            if let Some(state) = folder {
+                window.controls.platform.new_folder(state);
+            }
+            window
+        });
         self.windows.insert(id, handle);
         if let Some(choice) = &mut self.decision {
             choice.waiting.insert(id);
@@ -654,6 +732,7 @@ impl Hub {
     fn event(&mut self, event: HubEvent) {
         match event {
             HubEvent::New => self.launch(Vec::new()),
+            HubEvent::OpenFolder(state) if self.options.foundation == Foundation::Files => self.launch_window(Vec::new(), Some(state)),
             HubEvent::Author(command) => self.author(&command, None),
             HubEvent::Closed(window) => {
                 self.windows.remove(&window);
@@ -770,8 +849,8 @@ impl Hub {
                     let _ = complete.send(result);
                 }
             }
-            for paths in std::mem::take(&mut self.launches) {
-                self.launch(paths);
+            for (paths, folder) in std::mem::take(&mut self.launches) {
+                self.launch_window(paths, folder);
             }
         }
     }

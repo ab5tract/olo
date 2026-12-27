@@ -19,7 +19,9 @@ macro_rules! topics {
 
 topics!(
     "basics" => "Packages, modules, functions and values",
+    "layout" => "Automatic forms, actions, lists and panes",
     "views" => "Native controls and window events",
+    "games" => "Playfields, sprites, controls and live changes",
     "data" => "Kinds, permissions, offers and lenses",
     "settings" => "Rules, settings and private data",
     "tasks" => "Tasks, cancellation and files",
@@ -32,6 +34,9 @@ pub struct Argument {
     pub name: String,
     pub ty: String,
     pub required: bool,
+    /// Allowed enum cases, without the leading dot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -51,13 +56,20 @@ pub struct Operation {
 /// Search by dispatch key (including `check` for test operations) or source name.
 pub fn operations(prefix: &str) -> Vec<Operation> {
     let lib = library();
+    let argument = |name: &str, ty: &crate::types::Type, required| {
+        let choices = match ty {
+            crate::types::Type::Enum(i) => lib.types.enums[*i as usize].cases.iter().map(|(case, _)| case.as_ref()).collect(),
+            _ => Vec::new(),
+        };
+        Argument { name: name.into(), ty: lib.types.show(ty), required, choices }
+    };
     let mut out = Vec::new();
     for e in &lib.entries {
         if e.key.starts_with(prefix) || e.name.starts_with(prefix) || e.key.strip_prefix("check ").is_some_and(|k| k.starts_with(prefix)) {
             out.push(Operation {
                 name: e.key.clone(),
                 signature: e.signature.into(),
-                arguments: e.params.iter().map(|p| Argument { name: p.name.to_string(), ty: lib.types.show(&p.ty), required: p.default.is_none() }).collect(),
+                arguments: e.params.iter().map(|p| argument(&p.name, &p.ty, p.default.is_none())).collect(),
                 result: lib.types.show(&e.result),
                 allowed_in: crate::library::contexts(e.sort).iter().map(|sort| sort.word()).collect(),
                 context: e.sort.word(),
@@ -74,7 +86,7 @@ pub fn operations(prefix: &str) -> Vec<Operation> {
             // The placeholder is a real typed record until the display step.
             let kind = lib.types.record("Event").expect("built-in Event");
             let show = |ty: &crate::types::Type| lib.types.show(ty).replace("Event", "Kind");
-            let arguments = method.arguments(kind).into_iter().map(|(name, ty, optional)| Argument { name: name.into(), ty: show(&ty), required: !optional }).collect::<Vec<_>>();
+            let arguments = method.arguments(kind).into_iter().map(|(name, ty, optional)| Argument { name: name.into(), ty: show(&ty), required: !optional, choices: Vec::new() }).collect::<Vec<_>>();
             let args = arguments.iter().map(|a| format!("{}: {}{}", a.name, a.ty, if a.required { "" } else { " = omitted" })).collect::<Vec<_>>();
             let result = show(&method.result(kind));
             out.push(Operation {
@@ -94,7 +106,7 @@ pub fn operations(prefix: &str) -> Vec<Operation> {
     for e in &lib.elements {
         if e.name.starts_with(prefix) {
             out.push(Operation {
-                arguments: e.args.iter().map(|p| Argument { name: p.name.to_string(), ty: lib.types.show(&p.ty), required: e.required().contains(&&*p.name) }).collect(),
+                arguments: e.args.iter().map(|p| argument(&p.name, &p.ty, e.required().contains(&&*p.name))).collect(),
                 result: "View".into(),
                 allowed_in: vec!["view"],
                 name: e.name.to_string(),
@@ -119,9 +131,9 @@ pub fn operations(prefix: &str) -> Vec<Operation> {
             };
             out.push(Operation {
                 arguments: if e.reads_kind {
-                    vec![Argument { name: "item".into(), ty: "Kind".into(), required: false }]
+                    vec![Argument { name: "item".into(), ty: "Kind".into(), required: false, choices: Vec::new() }]
                 } else {
-                    e.params.iter().map(|ty| Argument { name: "event".into(), ty: lib.types.show(ty), required: false }).collect()
+                    e.params.iter().map(|ty| argument("event", ty, false)).collect()
                 },
                 result: "Nothing".into(),
                 allowed_in: vec!["app"],

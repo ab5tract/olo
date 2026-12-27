@@ -2,10 +2,11 @@
 //! current controls. An item being moved never enters a platform drag,
 //! the clipboard, a menu command or the session snapshot.
 
-use super::{Message, Window};
+use super::{Message, Window, button_action};
 use crate::controls::Props as _;
 use olo_kit::{
-    ClickEvent, CursorStyle, Cx, Element, InteractiveElement as _, KeyDownEvent, Menu, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled as _, menu, style, theme,
+    ClickEvent, CursorStyle, Cx, Element, InteractiveElement as _, KeyDownEvent, Menu, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Styled as _, menu,
+    style, theme,
 };
 use otalk_lang::{
     facts::fingerprint,
@@ -13,6 +14,7 @@ use otalk_lang::{
 };
 use otalk_runtime::{Node, View};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct Gestures {
@@ -80,12 +82,74 @@ fn choice(node: &Node, index: usize, label: &str) -> String {
     action(node, &format!("choose:{index}:{:016x}", fingerprint([label.as_bytes()])))
 }
 
+pub(crate) struct Picker {
+    pub(crate) caption: String,
+    pub(crate) chosen: usize,
+    pub(crate) options: Vec<SharedString>,
+}
+
+impl Picker {
+    fn matches(&self, node: &Node, index: usize) -> bool {
+        index < self.options.len()
+            && node.kind == "Choices"
+            && !node.flag("away")
+            && !node.flag("disabled")
+            && node.callbacks.contains_key("change")
+            && node.label() == self.caption
+            && node.usize("chosen") == self.chosen
+            && node.props.get("options").and_then(Value::as_array).is_some_and(|options| options.iter().map(Value::as_str).eq(self.options.iter().map(|s| Some(s.as_str()))))
+    }
+}
+
+pub(crate) fn caption(node: &Node) -> &str {
+    if node.string("label").is_empty() { node.label() } else { node.string("label") }
+}
+
+pub(crate) fn buttons(parent: &Node) -> impl Iterator<Item = &Node> {
+    let tabs = parent.kind == "TabBar";
+    parent.children.iter().filter(move |n| n.kind == "Button" && !n.flag("away") && (!tabs || n.props.contains_key("selected")))
+}
+
+pub(crate) fn current_tab(parent: &Node) -> Option<&str> {
+    if parent.kind != "TabBar" {
+        return None;
+    }
+    buttons(parent).find(|n| n.flag("selected")).map(|n| n.key.as_str())
+}
+
+pub(crate) struct PopupButton {
+    pub(crate) parent: String,
+    pub(crate) kind: &'static str,
+    pub(crate) caption: String,
+    pub(crate) tab: Option<String>,
+    pub(crate) label: SharedString,
+    pub(crate) selected: bool,
+    pub(crate) event: &'static str,
+}
+
+impl PopupButton {
+    fn matches(&self, parent: &Node, key: &str) -> bool {
+        parent.key == self.parent
+            && parent.kind == self.kind
+            && !parent.flag("away")
+            && !parent.flag("disabled")
+            && caption(parent) == self.caption
+            && current_tab(parent) == self.tab.as_deref()
+            && buttons(parent)
+                .any(|button| button.key == key && !button.flag("disabled") && self.label == caption(button) && self.selected == button.flag("selected") && button_action(button) == Some(self.event))
+    }
+}
+
 // A render queued before a gesture may replace a menu item or change
 // which record a drag source represents. Check again at delivery.
 pub(crate) enum Guard {
     Other,
     Choice(String),
     Source(String),
+    Table(u64),
+    Breakdown(String, u64),
+    Picker(Arc<Picker>),
+    Button(Box<PopupButton>),
 }
 
 impl Guard {
@@ -94,8 +158,17 @@ impl Guard {
             Self::Other => true,
             Self::Choice(label) => option(target, args) == Some(label),
             Self::Source(key) => args.first().and_then(Value::as_str).is_some_and(|text| view.walk().any(|n| n.key == *key && source(n) == Some(text))),
+            Self::Breakdown(label, amount) => breakdown_row(target, args).is_some_and(|(s, v)| label == s && *amount == v),
+            Self::Table(order) => target.kind == "DataTable" && target.props.get("order_revision").and_then(Value::as_u64) == Some(*order),
+            Self::Picker(picker) => args.first().and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).is_some_and(|i| picker.matches(target, i)),
+            Self::Button(item) => target.kind == "Button" && view.walk().any(|parent| item.matches(parent, &target.key)),
         }
     }
+}
+
+fn breakdown_row<'a>(n: &'a Node, args: &[Value]) -> Option<(&'a str, u64)> {
+    let i = usize::try_from(args.first()?.as_u64()?).ok()?;
+    Some((n.props.get("labels")?.get(i)?.as_str()?, n.props.get("amounts")?.get(i)?.as_u64()?))
 }
 
 fn option<'a>(target: &'a Node, args: &[Value]) -> Option<&'a str> {
@@ -108,6 +181,11 @@ impl Gestures {
         Some(match name {
             "choose" => Guard::Choice(option(target, args)?.to_owned()),
             "drop" => Guard::Source(self.held.as_ref()?.key.clone()),
+            "select" if target.kind == "Breakdown" => {
+                let (label, amount) = breakdown_row(target, args)?;
+                Guard::Breakdown(label.to_owned(), amount)
+            }
+            "pick" if target.kind == "DataTable" => Guard::Table(target.props.get("order_revision")?.as_u64()?),
             _ => Guard::Other,
         })
     }
@@ -350,6 +428,23 @@ mod tests {
         view.nodes[0].props.insert("context".into(), json!(["Archive", "Delete"]));
         assert!(!held.current(&Node::default(), &drag, &view));
         assert!(!chosen.current(&view.nodes[0], &choice, &view));
+    }
+
+    #[test]
+    fn data_table_picks_require_the_same_order_at_delivery() {
+        let mut table = Node { kind: "DataTable".into(), ..Default::default() };
+        let gestures = Gestures::default();
+        let view = View::default();
+        assert!(gestures.guard(&table, "pick", &[]).is_none());
+        table.props.insert("order_revision".into(), json!(u64::MAX));
+        let pick = gestures.guard(&table, "pick", &[]).unwrap();
+        assert!(pick.current(&table, &[], &view));
+        table.props.insert("order_revision".into(), json!(u64::MAX - 1));
+        assert!(!pick.current(&table, &[], &view));
+        table.props.remove("order_revision");
+        assert!(!pick.current(&table, &[], &view));
+        table.kind = "Table".into();
+        assert!(matches!(gestures.guard(&table, "pick", &[]), Some(Guard::Other)));
     }
 
     #[test]

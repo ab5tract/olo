@@ -6,7 +6,12 @@ check notebook.tabs "Switch between two drafts without losing edits." {
     expect screen.text("Document") == "Second survey"
     click("Untitled 1 *")
     expect screen.text("Document") == "# First survey"
+    click("Search")
+    expect screen.checked("Search")
     click("Close")
+    resize(330, 207)
+    expect !screen.checked("Search")
+    expect screen.has("Discard")
     click("Cancel")
     expect screen.text("Document") == "# First survey"
 }
@@ -126,10 +131,19 @@ check notebook.sources "Warn about a missing source without discarding the note.
 check notebook.search "Follow a result back to a small editor." {
     fill("Document", with: "Afternoon tide.")
     resize(364, 263)
+    click("Sources")
+    expect screen.checked("Sources")
+    expect !screen.has("Close")
+    click("Sources")
+    expect !screen.checked("Sources")
+    expect screen.has("Close")
     click("Search")
+    expect screen.checked("Search")
+    expect !screen.checked("Sources")
     fill("Find", with: "tide")
     wait(250ms)
     click("Line 1")
+    expect !screen.checked("Search")
     expect screen.text("Document") == "Afternoon tide."
     expect !screen.has("Find")
 }

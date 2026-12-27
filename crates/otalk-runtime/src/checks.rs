@@ -32,21 +32,53 @@ fn named(node: &Node, name: &str) -> bool {
 }
 
 fn visible(vm: &Vm) -> impl Iterator<Item = &Node> {
-    let mut stack: Vec<_> = vm.screen.nodes.iter().rev().collect();
+    visible_with(vm, (), |_, _| ()).map(|(node, _)| node)
+}
+
+fn visible_with<C: Copy>(vm: &Vm, initial: C, mut descend: impl FnMut(C, &Node) -> C) -> impl Iterator<Item = (&Node, C)> {
+    let mut stack: Vec<_> = vm.screen.nodes.iter().rev().map(|n| (n, initial)).collect();
     std::iter::from_fn(move || {
-        while let Some(n) = stack.pop() {
+        while let Some((n, parent)) = stack.pop() {
             if n.props.get("hidden") == Some(&J::Bool(true)) || n.props.get("away") == Some(&J::Bool(true)) {
                 continue;
             }
-            stack.extend(n.children.iter().rev());
-            return Some(n);
+            let context = descend(parent, n);
+            stack.extend(n.children.iter().rev().map(|child| (child, context)));
+            return Some((n, context));
         }
         None
     })
 }
 
+// The native grid sends one pick to the table. Recreate that hit from
+// the generated row and column so cells need no individual handlers.
+#[derive(Clone, Copy)]
+struct Cell {
+    pick: u64,
+    row: i64,
+    column: i64,
+}
+
+fn cell(parent: Option<Cell>, n: &Node) -> Option<Cell> {
+    if n.kind == "DataTable" {
+        return Some(Cell { pick: *n.callbacks.get("pick")?, row: -1, column: -1 });
+    }
+    let mut at = parent?;
+    match n.kind.as_str() {
+        "Row" => at.row = n.props.get("row")?.as_i64()?,
+        "Column" => at.column = n.props.get("column")?.as_i64()?,
+        _ => {}
+    }
+    Some(at)
+}
+
 fn choice(n: &Node, name: &str) -> Option<usize> {
-    n.props.get("options")?.as_array()?.iter().position(|j| j.as_str() == Some(name))
+    let key = match n.kind.as_str() {
+        "ActivityBrowser" => "sections",
+        "Breakdown" => "labels",
+        _ => "options",
+    };
+    n.props.get(key)?.as_array()?.iter().position(|j| j.as_str() == Some(name))
 }
 
 /// Read a previously rendered view, including inside a collection predicate.
@@ -65,8 +97,11 @@ pub(crate) fn observe(vm: &Vm, name: Step, first: &str) -> Res {
         }
         Step::ScreenChecked => {
             let checked = visible(vm).any(|n| {
+                if n.kind == "ActivityBrowser" {
+                    return n.props.get("section").and_then(J::as_str) == Some(first) && choice(n, first).is_some();
+                }
                 (named(n, first) && (n.props.get("on") == Some(&J::Bool(true)) || n.props.get("selected") == Some(&J::Bool(true))))
-                    || choice(n, first).is_some_and(|i| n.props.get("chosen") == Some(&J::from(i)))
+                    || choice(n, first).is_some_and(|i| n.props.get(if n.kind == "Breakdown" { "selected" } else { "chosen" }) == Some(&J::from(i)))
             });
             Ok(Value::bool(checked))
         }
@@ -161,6 +196,7 @@ impl Runtime {
                 self.wake = None;
                 self.focus = None;
                 self.opened = false;
+                self.vm.tables = Default::default();
                 self.turn("restart", |vm| {
                     vm.preparing = true;
                     init(vm, true)
@@ -239,20 +275,45 @@ impl Runtime {
         if at <= 0 {
             return stop("Click positions start at one.");
         }
-        let selected = visible(&self.vm).filter(|n| (named(n, name) && (!n.callbacks.is_empty() || matches!(n.kind.as_str(), "Field" | "Editor"))) || choice(n, name).is_some()).nth((at - 1) as usize);
-        let Some(n) = selected else { return stop("The check could not find an enabled control to click.") };
+        let press = if double { "double_press" } else { "press" };
+        let selected = visible_with(&self.vm, None, cell)
+            .filter(|(n, cell)| {
+                let clickable = match n.kind.as_str() {
+                    "ActivityBrowser" => return n.callbacks.contains_key("change") && choice(n, name).is_some(),
+                    // The table's pick handler belongs to its cells and
+                    // headings. Its row count can match one of their labels.
+                    "DataTable" => n.callbacks.contains_key(press),
+                    "Field" | "Editor" => true,
+                    "Text" if cell.is_some() => true,
+                    _ => !n.callbacks.is_empty(),
+                };
+                (clickable && named(n, name)) || choice(n, name).is_some()
+            })
+            .nth((at - 1) as usize);
+        let Some((n, cell)) = selected else { return stop("The check could not find an enabled control to click.") };
+        if n.kind == "Text"
+            && let Some(Cell { pick, row, column }) = cell
+        {
+            return self.invoke(
+                pick,
+                &[json!({"phase":"end","row":row,"column":column,"from_row":row,"from_column":column,
+                "shift":false,"ctrl":false,"right":false,"twice":double})],
+            );
+        }
         if matches!(n.kind.as_str(), "Field" | "Editor") {
             self.focus = Some(n.key.clone());
             return Ok(());
         }
         let (event, args) = if let Some(index) = choice(n, name) {
-            ("change", vec![J::from(index)])
+            match n.kind.as_str() {
+                "ActivityBrowser" => ("change", vec![J::from(name)]),
+                "Breakdown" => ("select", vec![J::from(index)]),
+                _ => ("change", vec![J::from(index)]),
+            }
         } else if matches!(n.kind.as_str(), "Check" | "Switch") {
             ("change", vec![J::Bool(n.props.get("on") != Some(&J::Bool(true)))])
-        } else if double {
-            ("double_press", vec![])
         } else {
-            ("press", vec![])
+            (press, vec![])
         };
         let Some(id) = n.callbacks.get(event).copied() else { return stop("That control does not handle this click.") };
         self.invoke(id, &args)

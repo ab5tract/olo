@@ -1,13 +1,17 @@
 //! A File value names a choice made in this window. Only the worker
 //! knows the path. A new revision starts with an empty table of choices.
 
+mod activity;
+mod capture;
+mod folders;
+
 use std::{
     collections::HashMap,
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
 };
@@ -20,7 +24,7 @@ use olo_kit::{
         entry::{Entry, System},
     },
 };
-use otalk_runtime::Files;
+use otalk_runtime::{DesktopRequest, Files};
 
 const MAX_TEXT: u64 = 16 * 1024 * 1024;
 const MAX_FILES: usize = 128;
@@ -28,12 +32,33 @@ const MAX_FILES: usize = 128;
 #[derive(Clone, Default)]
 pub(crate) struct Cancellation {
     pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) stop_desktop: Arc<AtomicBool>,
     panel: Arc<Mutex<Option<WindowHandle<PanelView>>>>,
+    permission: Arc<Mutex<Option<WindowHandle<olo_kit::widgets::Alert>>>>,
+    pub(crate) surface: Arc<AtomicU32>,
+    server: Arc<Mutex<Option<std::os::unix::net::UnixStream>>>,
 }
 
 impl Cancellation {
     pub(crate) fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.close_desktop();
+    }
+
+    // Close native prompts before waiting for the worker. The VM still
+    // gets to finish the current turn and handle the close event.
+    pub(crate) fn close_desktop(&self) {
+        self.stop_desktop.store(true, Ordering::Release);
+        if let Ok(mut stream) = self.server.lock()
+            && let Some(server) = stream.take()
+        {
+            let _ = server.shutdown(std::net::Shutdown::Both);
+        }
+        if let Ok(mut permission) = self.permission.lock()
+            && let Some(handle) = permission.take()
+        {
+            handle.close();
+        }
         if let Ok(mut panel) = self.panel.lock()
             && let Some(handle) = panel.take()
         {
@@ -44,7 +69,13 @@ impl Cancellation {
 
 #[derive(Clone)]
 pub(crate) struct Choices {
+    app: String,
+    pub(crate) live_clock: bool,
     grants: Arc<Mutex<HashMap<String, Grant>>>,
+    folders: Arc<Mutex<folders::Folders>>,
+    activity: Arc<Mutex<activity::Samples>>,
+    capture: Arc<Mutex<capture::Preview>>,
+    pub(crate) used_desktop: Arc<AtomicBool>,
     cancel: Cancellation,
     private: bool,
 }
@@ -58,7 +89,26 @@ struct Grant {
 
 impl Choices {
     pub(crate) fn new(cancel: Cancellation) -> Self {
-        Self { grants: Arc::default(), cancel, private: false }
+        Self {
+            live_clock: false,
+            app: String::new(),
+            grants: Arc::default(),
+            folders: Arc::default(),
+            activity: Arc::default(),
+            capture: Arc::default(),
+            used_desktop: Arc::default(),
+            cancel,
+            private: false,
+        }
+    }
+
+    pub(crate) fn for_app(mut self, app: &str) -> Self {
+        self.app = app.to_owned();
+        self
+    }
+
+    pub(crate) fn preview(&self, token: &str) -> Option<Arc<olo_kit::RenderImage>> {
+        self.capture.lock().ok()?.preview(token)
     }
 
     pub(crate) fn private(mut self, private: bool) -> Self {
@@ -74,21 +124,26 @@ impl Choices {
         if self.private {
             return Err("File panels are unavailable in private windows.".to_owned());
         }
+        let closed = || self.cancel.stop_desktop.load(Ordering::Acquire) || self.cancel.stop.load(Ordering::Acquire);
+        let cancelled = file_panel::cancelled(&panel);
+        if closed() {
+            return Ok(cancelled);
+        }
         let (send, receive) = mpsc::channel();
         let handle = file_panel::show(title.to_owned(), panel, move |answer| {
             let _ = send.send(answer);
         });
         {
             let mut pending = self.cancel.panel.lock().map_err(|_| "The file panel stopped.")?;
-            if self.cancel.stop.load(Ordering::Relaxed) {
+            if closed() {
                 handle.close();
-                return Err("File selection was cancelled.".into());
+                return Ok(cancelled);
             }
             *pending = Some(handle);
         }
         let answer = receive.recv().map_err(|_| "The file panel closed.".to_owned());
         self.cancel.panel.lock().map_err(|_| "The file panel stopped.")?.take();
-        answer
+        if closed() { Ok(cancelled) } else { answer }
     }
 
     pub(crate) fn opened(&self, path: &Path) -> Result<String, String> {
@@ -131,6 +186,33 @@ impl Choices {
 }
 
 impl Files for Choices {
+    fn desktop_clock(&self) -> Option<i64> {
+        if !self.live_clock {
+            return None;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(now.as_millis()).ok()
+    }
+
+    fn desktop(&mut self, request: DesktopRequest) -> Result<String, String> {
+        request.validate()?;
+        if self.cancel.stop.load(Ordering::Acquire) {
+            return Ok(String::new());
+        }
+        let mut scope = self.clone();
+        scope.cancel.stop = self.cancel.stop_desktop.clone();
+        if scope.cancel.stop.load(Ordering::Acquire) {
+            return Ok(String::new());
+        }
+        match request {
+            DesktopRequest::Browse(cursor) => folders::browse(&mut scope, &cursor, false),
+            DesktopRequest::Usage(cursor) => folders::browse(&mut scope, &cursor, true),
+            DesktopRequest::FileAction(item, command) => folders::file_action(&mut scope, &item, &command),
+            DesktopRequest::Activity => activity::snapshot(&mut scope),
+            DesktopRequest::Capture { window, border, pointer, delay } => capture::take(&mut scope, window, border, pointer, delay),
+        }
+    }
+
     fn choose_files(&mut self) -> Result<Vec<String>, String> {
         let answer = self.choose("Open", FilePanel::open(PathBuf::new()).multiple())?;
         let paths = match answer.result {
@@ -216,6 +298,27 @@ impl Grant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_and_cancelled_operations_leave_unrelated_drafts_intact() {
+        let mut files = Choices::new(Cancellation::default()).private(true);
+        for request in
+            [DesktopRequest::Capture { window: false, border: false, pointer: false, delay: 0 }, DesktopRequest::Activity, DesktopRequest::Usage(String::new()), DesktopRequest::Browse(String::new())]
+        {
+            let answer = files.desktop(request).unwrap();
+            let status: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert!(!status["error"].as_str().unwrap_or_default().is_empty(), "{answer}");
+            assert!(!files.used_desktop.load(Ordering::Acquire));
+        }
+        let mut files = files.private(false);
+        files.cancel.close_desktop();
+        assert!(files.desktop(DesktopRequest::Activity).unwrap().is_empty());
+        assert!(files.choose_files().unwrap().is_empty());
+        assert!(files.choose_place("Draft").unwrap().is_none());
+        assert!(files.cancel.panel.lock().unwrap().is_none());
+        assert!(!files.used_desktop.load(Ordering::Acquire));
+        assert!(!files.cancel.stop.load(Ordering::Acquire));
+    }
 
     #[test]
     fn only_the_file_confirmed_in_the_save_panel_can_be_replaced() {

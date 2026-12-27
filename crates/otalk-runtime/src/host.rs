@@ -148,6 +148,43 @@ impl Host for Isolated {
     }
 }
 
+/// The desktop adapter checks the request and owns any resulting handles.
+/// Only the adapter can resolve a cursor or item to a resource.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum DesktopRequest {
+    Browse(String),
+    Usage(String),
+    FileAction(String, String),
+    Activity,
+    Capture { window: bool, border: bool, pointer: bool, delay: i64 },
+}
+
+impl DesktopRequest {
+    pub const MAX_REPLY_BYTES: usize = crate::vm::LONGEST;
+    pub(crate) const MAX_HANDLE: usize = 4096;
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Browse(_) => "browse_folder",
+            Self::Usage(_) => "folder_usage",
+            Self::FileAction(..) => "file_action",
+            Self::Activity => "activity_snapshot",
+            Self::Capture { .. } => "capture_screen",
+        }
+    }
+
+    /// Check the same bounds in the VM and at the trusted end of the socket.
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Browse(s) | Self::Usage(s) | Self::FileAction(s, _) if s.len() > Self::MAX_HANDLE => Err("The desktop handle is too long.".into()),
+            Self::FileAction(_, command) if command.len() > 256 => Err("The file command is too long.".into()),
+            Self::Capture { delay, .. } if !(0..=30).contains(delay) => Err("Choose a capture delay of 0 to 30 seconds.".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Opaque file handles are scoped to one window and revision. The adapter checks
 /// each handle before using it. Its final path component is the display name.
 pub trait Files: Send {
@@ -155,4 +192,12 @@ pub trait Files: Send {
     fn choose_place(&mut self, name: &str) -> Result<Option<String>, String>;
     fn read_text(&mut self, file: &str) -> Result<Option<String>, String>;
     fn save_text(&mut self, text: &str, file: &str) -> Result<Option<String>, String>;
+    fn desktop(&mut self, _request: DesktopRequest) -> Result<String, String> {
+        Err("This window cannot use that desktop operation.".into())
+    }
+    /// A live window can report the completion time in epoch milliseconds
+    /// after a desktop request. Simulated clocks keep the supplied time.
+    fn desktop_clock(&self) -> Option<i64> {
+        None
+    }
 }

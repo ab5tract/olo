@@ -4,10 +4,23 @@ check billing.charges "Switch projects without mixing their time." {
     given Charge(job: Project.all()[0].id, begins: date(2026, 12, 21).at(9), minutes: 120)
     given Charge(job: Project.all()[1].id, begins: date(2026, 12, 23).at(10), minutes: 75)
     expect screen.has("120 min")
+    resize(480, 432)
+    click("Projects")
+    click("Back")
+    expect screen.has("120 min")
     click("Projects")
     click("Choose West")
     expect screen.has("75 min")
     expect !screen.has("120 min")
+    resize(840, 560)
+    click("Bill 23 Dec 2026 10:00")
+    click("Choose South")
+    expect screen.has("Finish or clear the current draft before switching projects.")
+    expect screen.text("Draft minutes") == "75 min"
+    click("Clear Draft")
+    click("Choose South")
+    expect screen.has("120 min")
+    expect !screen.has("75 min")
 }
 
 check billing.preview "Remove an entry from the draft without changing its duration." {
@@ -69,8 +82,11 @@ check billing.edit "Adjust a charge in a small window." {
     given Charge(job: Project.all()[0].id, begins: date(2026, 12, 21).at(9), minutes: 120)
     resize(330, 207)
     click("Bill 21 Dec 2026 09:00")
-    click("+15 min")
-    click("Start +15")
+    click("add-time")
+    click("move-start")
+    expect screen.text("Draft minutes") == "135 min"
+    expect screen.has("Bill 21 Dec 2026 09:15")
+    resize(840, 560)
     expect screen.text("Draft minutes") == "135 min"
     expect screen.has("Bill 21 Dec 2026 09:15")
 }

@@ -1,0 +1,57 @@
+app Departures {
+    title "Departures"
+    icon "datetime"
+
+    state query = ""
+    state trips: List<List<Text>> = []
+
+    on open for line departures.board {
+        for slot in 0..<216 {
+            var row: List<Text> = []
+            for column in 0..<8 { row.add(value(slot, column)) }
+            trips.add(row)
+        }
+    }
+
+    view for lines departures.board, departures.search, departures.selection {
+        Panel {
+            Field(query, id: "search", name: "Search", search: true,
+                hint: "Station, time or train", change: t => query = t)
+            DataTable(["Time", "To", "Status", "Track", "Train", "Via", "Arrives", "Cars"],
+                trips, query: query, name: "Departures", id: "board",
+                empty: "No matching trains", unsortable: [2])
+        }
+    }
+}
+
+fn station(slot: Int) -> Text for line departures.board {
+    let stations = ["Harbor", "Pine Hill", "Meadow", "Bayview", "West End", "Summit"]
+    stations[slot % stations.count]
+}
+
+fn train(slot: Int) -> Text for line departures.board { "A{100 + slot}" }
+
+fn clock(minutes: Int) -> Text for line departures.board {
+    let hour = (minutes / 60) % 24
+    let minute = minutes % 60
+    "{"{hour}".pad(2, with: "0")}:{"{minute}".pad(2, with: "0")}"
+}
+
+fn departure(slot: Int) -> Text for line departures.board { clock(360 + slot * 5) }
+
+fn value(slot: Int, column: Int) -> Text for line departures.board {
+    let route = slot % 6
+    match column {
+        0 => departure(slot)
+        1 => station(slot)
+        2 => if slot == 0 { "Boarding" } else if slot % 17 == 5 { "+5 min" } else { "On time" }
+        3 => "{route + 1}"
+        4 => train(slot)
+        5 => {
+            let stops = ["Pier 7", "Elm Park", "Oak Lane", "Lagoon", "Market", "Mill"]
+            stops[route]
+        }
+        6 => clock(360 + slot * 5 + 15 + route * 5)
+        _ => "{4 + slot % 3 * 2}"
+    }
+}

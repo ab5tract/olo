@@ -1,6 +1,14 @@
 //! The native elements for a checked view. The VM only supplies rows
 //! for the visible range. Olo handles pointer feedback and scrolling.
 
+mod components;
+mod game;
+pub(crate) mod keypad;
+mod layout;
+pub(crate) mod platform;
+mod readings;
+use layout::Flow;
+
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -9,7 +17,7 @@ use std::{
 use olo_kit::{
     ClickEvent, Cx, Element, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, ScrollHandle, Styled as _, canvas, div, icons, metrics as m, point, px, relative, style,
     theme, tip,
-    widgets::{Button, CheckBox, ScrollView, Segment, SegmentedControl, Slider, StatusBar, StringView, separator},
+    widgets::{Button, CheckBox, ScrollView, Slider, StatusBar, StringView, separator},
 };
 use otalk_lang::bindings::Control;
 use otalk_runtime::{Node, View};
@@ -44,7 +52,7 @@ impl Props for Node {
         self.props.get(name).and_then(Value::as_u64).unwrap_or_default() as usize
     }
     fn font_size(&self) -> f32 {
-        self.number("size").unwrap_or(style::PLAIN_SIZE).clamp(style::SMALL_SIZE, 96.0)
+        layout::font_size(self)
     }
     fn color(&self, name: &str) -> Option<olo_kit::Hsla> {
         let hex = self.string(name).strip_prefix('#')?;
@@ -60,8 +68,11 @@ impl Props for Node {
 
 #[derive(Default)]
 pub(crate) struct Controls {
+    pub(crate) platform: platform::Platform,
+    pub(crate) previews: std::sync::Arc<HashMap<String, std::sync::Arc<olo_kit::RenderImage>>>,
     pub(crate) inputs: Inputs,
     scroll: HashMap<String, Scroller>,
+    rooms: HashMap<String, layout::Room>,
 }
 
 struct Scroller {
@@ -69,15 +80,16 @@ struct Scroller {
     selection: table::Selection,
     bring: Option<usize>,
     across: Option<usize>,
+    query: Option<usize>,
     visible: Option<(Range<usize>, Range<usize>)>,
 }
 
 fn virtualized(node: &Node) -> bool {
-    matches!(node.kind.as_str(), "Rows" | "Table")
+    matches!(node.kind.as_str(), "Rows" | "Table" | "DataTable")
 }
 
 fn scrolls(node: &Node) -> bool {
-    virtualized(node) || node.flag("scroll") || node.flag("scroll_x")
+    matches!(node.kind.as_str(), "ItemList" | "Breakdown") || virtualized(node) || node.flag("scroll") || node.flag("scroll_x")
 }
 
 impl Controls {
@@ -93,23 +105,41 @@ impl Controls {
 
     pub(crate) fn sync(&mut self, view: &View, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
         self.inputs.update(view, saved, serial, cx);
-        let present: HashSet<_> = view.walk().filter(|n| scrolls(n)).map(|n| n.key.as_str()).collect();
+        if !self.rooms.is_empty() {
+            let live: HashSet<_> = view.walk().map(|n| n.key.as_str()).collect();
+            self.rooms.retain(|key, _| live.contains(key.as_str()));
+        }
+        let scrolling = || view.walk().filter_map(|n| if scrolls(n) { Some(n) } else { layout::preview_form(n) });
+        let present: HashSet<_> = scrolling().map(|n| n.key.as_str()).collect();
         self.scroll.retain(|key, _| present.contains(key.as_str()));
-        for node in view.walk().filter(|n| scrolls(n)) {
-            let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller { handle: ScrollHandle::new(), selection: Default::default(), bring: None, across: None, visible: None });
+        for node in scrolling() {
+            let scroll =
+                self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller { handle: ScrollHandle::new(), selection: Default::default(), bring: None, across: None, query: None, visible: None });
             if !node.callbacks.contains_key("pick") || node.usize("rows") == 0 || node.usize("columns") == 0 {
                 scroll.selection.release();
             }
             let index = |key: &str| node.props.get(key).and_then(Value::as_u64).map(|v| v as usize);
             let bring = index("bring").or_else(|| index("bring_row"));
             let across = index("bring_column");
+            let query = index("query_revision");
+            if matches!(node.kind.as_str(), "ItemList" | "Breakdown") {
+                let selected = if node.kind == "Breakdown" { index("selected") } else { layout::selected_item(node) };
+                if let Some(&(x, y)) = saved.and_then(|state| state.scroll.get(&node.key)) {
+                    scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
+                } else if let Some(row) = selected.filter(|_| selected != scroll.bring) {
+                    scroll.handle.scroll_to_item(cx, row);
+                }
+                scroll.bring = selected;
+                continue;
+            }
             if let Some(&(x, y)) = saved.and_then(|state| state.scroll.get(&node.key)) {
                 scroll.handle.set_offset_once_laid_out(cx, point(px(x), px(y)));
             } else {
-                table::reveal(node, &scroll.handle, bring.filter(|_| bring != scroll.bring), across.filter(|_| across != scroll.across), cx);
+                table::reveal(node, &scroll.handle, bring.filter(|_| bring != scroll.bring || query != scroll.query), across.filter(|_| across != scroll.across), cx);
             }
             scroll.bring = bring;
             scroll.across = across;
+            scroll.query = query;
         }
     }
 
@@ -132,20 +162,24 @@ impl Controls {
         true
     }
 
-    pub(crate) fn draw(&self, view: &View, gestures: &gestures::Gestures, cx: &mut Cx<Window>) -> Element {
+    pub(crate) fn resized(&mut self) {
+        self.rooms.clear();
+    }
+
+    pub(crate) fn draw(&self, view: &View, gestures: &gestures::Gestures, viewport: (f32, f32), cx: &mut Cx<Window>) -> Element {
         // A status row can appear before the app during an update. Keep
         // the controls attached so a second press still hits the same
         // native button under Olo's double-click guard.
         let mut root = div().id("otalk-content").flex().flex_col().flex_1().min_h_0().min_w_0();
         for node in &view.nodes {
-            if node.kind != "Title" {
-                root = root.child(self.element(node, false, false, gestures, cx));
+            if !matches!(node.kind.as_str(), "Title" | "Commands") {
+                root = root.child(self.element(node, false, false, gestures, Flow::root(viewport), cx));
             }
         }
         root
     }
 
-    fn element(&self, n: &Node, row: bool, selected: bool, gestures: &gestures::Gestures, cx: &mut Cx<Window>) -> Element {
+    fn element(&self, n: &Node, row: bool, selected: bool, gestures: &gestures::Gestures, flow: Flow<'_>, cx: &mut Cx<Window>) -> Element {
         let key = n.key.clone();
         // Inputs retains hidden editors and their undo history. An editor
         // drawn with zero width would paint its hint over the visible tab.
@@ -162,8 +196,40 @@ impl Controls {
             return StringView::new(format!("Unknown control “{kind}”")).cut(true).into_element();
         };
         let mut element = match control {
+            Control::Playfield => game::playfield(n),
+            Control::Commands | Control::Sprite => return div().hidden(),
+            Control::VolumePicker | Control::UsageMap | Control::FolderView | Control::ActivityBrowser | Control::CapturePreview | Control::CaptureDestination | Control::CaptureActions => {
+                self.platform.element(n)
+            }
+            Control::Readout => keypad::readout(n, &self.inputs, cx),
+            Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs),
+            Control::Help => StringView::new(n.string("content").to_owned()).small(true).dim(true).lines(4).into_element(),
+            Control::Problem => olo_kit::widgets::inline_error(n.string("content").to_owned()),
+            Control::Preview => readings::preview(n, self.previews.get(&key).cloned()),
+            Control::Trend => readings::trend(n, flow.short()),
+            Control::Breakdown => readings::breakdown(n, &self.scroll[&key].handle, cx),
+            Control::Keypad
+            | Control::Workspace
+            | Control::Confirmation
+            | Control::Progress
+            | Control::Metric
+            | Control::Property
+            | Control::Dashboard
+            | Control::Pane
+            | Control::Panel
+            | Control::Section
+            | Control::Form
+            | Control::Labeled
+            | Control::FieldRow
+            | Control::Toolbar
+            | Control::ActionBar
+            | Control::TabBar
+            | Control::Split
+            | Control::ItemList
+            | Control::ListItem
+            | Control::EmptyState => self.group(n, flow, selected, gestures, cx),
             Control::Row | Control::Column | Control::Rich => {
-                let children = n.children.iter().filter(|c| c.kind != "Title").map(|child| self.element(child, kind == "Row", selected, gestures, cx));
+                let children = n.children.iter().filter(|c| c.kind != "Title").map(|child| self.element(child, kind == "Row", selected, gestures, flow.unstyled(), cx));
                 let stack = stack(n).children(children);
                 if scrolls(n) {
                     let content = if n.number("pad").is_none() { stack.p(px(m::TIGHT)) } else { stack };
@@ -177,16 +243,16 @@ impl Controls {
                     stack
                 }
             }
-            Control::Rows | Control::Table => {
+            Control::Rows | Control::Table | Control::DataTable => {
                 let scroll = &self.scroll[&key];
-                table::list(n, &scroll.handle, &scroll.selection, cx, |cell, cx| self.element(cell, true, false, gestures, cx))
+                table::list(n, &scroll.handle, &scroll.selection, flow.width, cx, |cell, cx| self.element(cell, true, false, gestures, flow.unstyled(), cx))
             }
-            Control::Text | Control::Span => text(n, row, selected),
+            Control::Text | Control::Span => text(n, row, selected, flow),
             Control::Space => div().flex_1(),
             Control::Line => separator().into_element(),
             Control::Icon => {
                 let icon = n.string("icon");
-                let size = n.number("size").unwrap_or(16.0).clamp(12.0, 128.0);
+                let size = n.number("size").unwrap_or(if flow.center { 48. } else { 16. }).clamp(12.0, 128.0);
                 // App source can name a native icon, never an arbitrary file.
                 if icon.contains('/') || icon.contains("..") {
                     return div();
@@ -201,17 +267,22 @@ impl Controls {
                 .flex_shrink_0()
             }
             Control::Button => {
-                let label = n.string("label");
-                let mut button =
-                    Button::new(if label.is_empty() { n.label() } else { label }.to_owned()).id(key.clone()).enabled(presses || twice || gestures::enabled(n)).default(n.string("kind") == "main");
+                let full = if n.string("label").is_empty() { n.label() } else { n.string("label") };
+                let label = if flow.shorten && !n.string("short").trim().is_empty() { n.string("short") } else { full };
+                let mut button = Button::new(label.to_owned()).id(key.clone()).enabled(presses || twice || gestures::enabled(n)).default(n.string("kind") == "main");
                 if n.props.contains_key("selected") {
                     button = button.pushed(n.flag("selected"));
                 }
-                if let Some(width) = n.number("max_width") {
+                if let Some(min) = flow.button_min {
+                    button = button.min_width(min);
+                }
+                if let Some(width) = n.number("max_width").or(flow.limit) {
                     button = button.max_width(width);
                 }
                 if !n.string("tip").is_empty() {
                     button = button.tip(n.string("tip").to_owned());
+                } else if full != label {
+                    button = button.tip(full.to_owned());
                 }
                 let target = key.clone();
                 if presses || twice {
@@ -233,7 +304,7 @@ impl Controls {
                 let target = key.clone();
                 CheckBox::new(n.string("label").to_owned(), n.flag("on"))
                     .id(key.clone())
-                    .height(m::CONTROL_HEIGHT)
+                    .height(flow.line_height.unwrap_or(m::CONTROL_HEIGHT))
                     .enabled(changes)
                     .on_toggle(cx.listener(move |w: &mut Window, checked: &bool, cx| {
                         cx.stop_propagation();
@@ -241,17 +312,8 @@ impl Controls {
                     }))
                     .into_element()
             }
-            Control::Choices => {
-                let target = key.clone();
-                let options = n.props.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|name| Segment::new(name.to_owned()));
-                SegmentedControl::new(key.clone(), options, n.usize("chosen"))
-                    .enabled(changes)
-                    .on_choose(cx.listener(move |w: &mut Window, index: &usize, cx| {
-                        cx.stop_propagation();
-                        w.invoke(&target, "change", vec![(*index).into()], cx);
-                    }))
-                    .into_element()
-            }
+            Control::Choices => components::choices(n, flow.width, cx),
+            Control::CommandMenu => components::menu(n, flow.width, cx),
             Control::Slider => {
                 let target = key.clone();
                 // These are signed values, independent of the layout
@@ -259,31 +321,57 @@ impl Controls {
                 let parameter = |key: &str| n.props.get(key)?.as_f64().map(|v| (v as f32).clamp(f32::MIN / 2., f32::MAX / 2.));
                 let from = parameter("from").unwrap_or(0.);
                 let to = parameter("to").unwrap_or(1.).max(from);
-                let mut slider = Slider::new(key.clone(), parameter("value").unwrap_or(from), from..=to).label(name.to_owned()).enabled(changes);
+                let mut slider = Slider::new(key.clone(), parameter("value").unwrap_or(from), from..=to).enabled(changes);
+                slider = if flow.meter { slider.name(name.to_owned()) } else { slider.label(name.to_owned()) };
                 if let Some(step) = parameter("step").filter(|s| *s > 0.) {
                     slider = slider.step(step);
                 }
                 slider.on_change(cx.listener(move |w: &mut Window, value: &f32, cx| w.invoke(&target, "change", vec![(*value).into()], cx))).into_element()
             }
-            Control::Bar => StatusBar::new(n.number("share").unwrap_or_default().clamp(0.0, 1.0)).label(name.to_owned()).into_element(),
-            Control::Field | Control::Editor => self.inputs.draw(n, cx),
+            Control::Bar if flow.meter => {
+                let share = n.number("share").unwrap_or_default().clamp(0., 1.);
+                let fill = style::neutral_bar(&theme::palette());
+                canvas(move |g, bounds| {
+                    olo_kit::widgets::level_bar(g, bounds, share, Some(fill), &theme::palette());
+                })
+                .paint_key(style::key((share.to_bits(), style::ink_key(Some(fill)))))
+                .h(px(m::LABEL_ROW - olo_kit::widgets::STATUS_GAP))
+                .w_full()
+                .flex_shrink_0()
+                .agent("ProgressBar", name.to_owned())
+                .agent_value(format!("{:.0}%", 100. * share))
+            }
+            Control::Bar => StatusBar::new(n.number("share").unwrap_or_default().clamp(0.0, 1.0)).color(style::neutral_bar(&theme::palette())).label(name.to_owned()).into_element(),
+            Control::Field if n.flag("search") && !n.flag("many_lines") && !n.flag("secret") => {
+                let target = key.clone();
+                let clear = Button::new("Clear").id(format!("{key}/clear-search")).enabled(changes && !n.string("text").is_empty()).on_click(cx.listener(move |w: &mut Window, _: &ClickEvent, cx| {
+                    if w.component_node(&target).is_some_and(|n| n.kind == "Field" && n.flag("search") && n.callbacks.contains_key("change")) {
+                        w.controls.inputs.clear_search(&target, cx);
+                    }
+                }));
+                div().flex().items_center().gap(px(m::SPACING)).min_w_0().child(self.inputs.draw(n, flow.problem, cx).flex_1().min_w_0()).child(clear)
+            }
+            Control::Field | Control::Editor => self.inputs.draw(n, flow.problem, cx),
             Control::Title => return div().hidden(),
         };
         // A callback can replace a slider with an icon under the same
         // source key before mouse-up. Retire the slider's held state.
         element = dimensions(element, n).id(olo_kit::ElementId::named_usize(key.clone(), control as usize));
+        if platform::component(n) || matches!(kind, "Readout" | "Playfield") {
+            return element;
+        }
         element = describe(element, n);
         if kind != "Button" && !n.string("tip").is_empty() {
             element = tip::on(element, key.clone(), n.string("tip").to_owned());
         }
-        if kind != "Button" && (presses || twice) {
+        if !matches!(kind, "Button" | "CommandMenu") && (presses || twice) {
             let target = key.clone();
             let p = theme::palette();
             let hover = n.color("hover").unwrap_or_else(|| style::c(p.shade(p.list_background, 1.08)));
             let active = style::c(p.list_selected_background);
             element = element
                 .tab_stop()
-                .agent(role(n, if kind == "Row" { "ListItem" } else { "Button" }), title(n))
+                .agent(role(n, if matches!(kind, "Row" | "ListItem") { "ListItem" } else { "Button" }), title(n))
                 .agent_selected(Some(selected))
                 .focus(|s| s.bg(hover))
                 .active(|s| s.bg(active))
@@ -363,19 +451,24 @@ fn describe(mut e: Element, n: &Node) -> Element {
             return e;
         }
         "Rows" => "List",
-        "Table" => "Table",
+        "Table" | "DataTable" => "Table",
         _ if scrolls(n) => "List",
         _ if interactive => "Button",
         "Icon" if named => "Image",
-        "Row" | "Column" | "Rich" if named => "Group",
-        "Text" | "Span" if named => "Label",
+        "Keypad" | "Confirmation" | "Progress" | "Property" | "Metric" | "Dashboard" | "Row" | "Column" | "Rich" | "Workspace" | "Pane" | "Panel" | "Section" | "Form" | "Labeled" | "FieldRow"
+        | "Toolbar" | "TabBar" | "ActionBar" | "Split" | "ListItem" | "EmptyState"
+            if named =>
+        {
+            "Group"
+        }
+        "Text" | "Span" | "Help" if named => "Label",
         _ => return e,
     };
     let kind = role(n, base);
     e = e.agent(kind, title(n));
-    if let Some(value) = n.props.get("value").and_then(Value::as_str) {
+    if let Some(value) = n.props.get("value").or_else(|| n.props.get("reading")).and_then(Value::as_str) {
         e = e.agent_value(value.to_owned());
-    } else if matches!(n.kind.as_str(), "Text" | "Span") {
+    } else if matches!(n.kind.as_str(), "Text" | "Span" | "Help") {
         e = e.agent_value(n.string("content").to_owned());
     }
     if n.props.contains_key("selected") {
@@ -512,17 +605,23 @@ fn stack(n: &Node) -> Element {
     }
 }
 
-fn text(n: &Node, row: bool, selected: bool) -> Element {
+fn text(n: &Node, row: bool, selected: bool, flow: Flow<'_>) -> Element {
     let content = n.string("content");
-    let cut = !row || n.number("grow").is_some() || n.number("width").is_some();
+    let cut = !row || flow.flexible || flow.right || n.number("grow").is_some() || n.number("width").is_some();
     let mut label = StringView::new(content.to_owned())
         .size(n.font_size())
-        .bold(n.number("weight").is_some_and(|w| w >= 600.0))
-        .mono(n.flag("mono") || n.flag("digits"))
-        .right(n.string("align") == "end")
-        .centred(n.string("align") == "center")
+        .bold(layout::bold(n) || flow.heading)
+        .mono(n.flag("mono") || layout::numeric(n))
+        .right(n.string("align") == "end" || (flow.right && n.string("align").is_empty()))
+        .centred(n.string("align") == "center" || (flow.center && n.string("align").is_empty()))
         .cut(cut);
-    if n.usize("lines") > 1 {
+    if let Some(h) = flow.line_height {
+        label = label.height(h);
+    } else if flow.meter {
+        label = label.height(m::LABEL_ROW);
+    } else if !row && (flow.center || flow.wrap) && n.usize("lines") == 0 {
+        label = label.lines(3);
+    } else if n.usize("lines") > 1 {
         label = label.lines(n.usize("lines"));
     }
     if selected {

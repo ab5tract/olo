@@ -303,7 +303,7 @@ impl Checker<'_> {
             }
         }
         let meant = match &**n {
-            "VStack" | "Box" | "Col" | "Div" | "View" | "Container" | "Section" | "VBox" => Some("Column"),
+            "VStack" | "Box" | "Col" | "Div" | "View" | "Container" | "VBox" => Some("Column"),
             "HStack" | "HBox" | "Flex" => Some("Row"),
             "Label" => Some("Text"),
             "TextField" | "Input" | "TextInput" => Some("Field"),

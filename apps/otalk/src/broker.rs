@@ -40,33 +40,48 @@ pub fn initialize(path: &Path, name: &str) -> Result<Value> {
         "blank" | "large" => Sample::Blank,
         _ => bail!("Choose atlas, rae, blank or large."),
     };
+    new_fixture(path, name, |p, store| {
+        // Only these three embedded programs receive sample access. A marker
+        // file, publisher string or launch cannot grant it.
+        for package in otalk_examples::embedded()? {
+            let ready = install_sample(p, store, package)?;
+            for n in &ready.program.needs {
+                store.grant(&ready, &n.access, Long::Always, now())?;
+            }
+        }
+        let hours = store.bound("hours")?;
+        let billing = Scope { caller: caller_key("billing", &p.registry().status("billing")?.revision), ..Default::default() };
+        store.grant_read(&hours, "Entry", &billing, Long::Always, now(), &["deleted", "start"])?;
+        if name == "large" { otalk_examples::seed_large(store) } else { otalk_examples::seed(store, sample) }
+    })
+}
+
+pub fn initialize_demo(path: &Path, id: &str) -> Result<Value> {
+    let package = otalk_examples::demo(id)?;
+    new_fixture(path, id, |p, store| {
+        let ready = install_sample(p, store, package)?;
+        ensure!(ready.program.needs.is_empty(), "The {id} demo requests access.");
+        Ok(())
+    })
+}
+
+fn install_sample(profile: &Profile, store: &Store, package: otalk_package::Package) -> Result<Arc<Ready>> {
+    let registry = profile.registry();
+    let draft = registry.propose(package)?;
+    let installed = otalk_tools::activate(&registry, &draft, "sample")?;
+    bind(profile, store, &installed.id, false, &installed.revision)
+}
+
+fn new_fixture(path: &Path, name: &str, setup: impl FnOnce(&Profile, &Store) -> Result<()>) -> Result<Value> {
     ensure!(path.is_absolute() && !path.try_exists()?, "Choose a new, absolute path for the sample profile.");
     let parent = path.parent().context("Choose a new directory.")?;
     let staging = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).prefix(".otalk-").tempdir_in(parent)?;
     let p = Profile::new(Some(staging.path()))?;
     profile::export(&p.root.join(".fixture"), name.as_bytes())?;
-    let registry = p.registry();
     let store = Store::open(&p.records()?)?;
-    for package in otalk_examples::embedded()? {
-        let draft = registry.propose(package)?;
-        let installed = otalk_tools::activate(&registry, &draft, "sample")?;
-        // Only this fresh directory and these embedded programs receive sample
-        // access. A marker file, publisher string or launch cannot grant it.
-        let ready = bind(&p, &store, &installed.id, false, &installed.revision)?;
-        for n in &ready.program.needs {
-            store.grant(&ready, &n.access, Long::Always, now())?;
-        }
-    }
-    let hours = store.bound("hours")?;
-    let billing = Scope { caller: caller_key("billing", &registry.status("billing")?.revision), ..Default::default() };
-    store.grant_read(&hours, "Entry", &billing, Long::Always, now(), &["deleted", "start"])?;
-    if name == "large" {
-        otalk_examples::seed_large(&store)?;
-    } else {
-        otalk_examples::seed(&store, sample)?;
-    }
+    setup(&p, &store)?;
     drop(store);
-    let installed = registry.list()?;
+    let installed = p.registry().list()?;
     // Reserve the destination atomically. A concurrent init must not replace it.
     let src = std::ffi::CString::new(staging.path().as_os_str().as_encoded_bytes())?;
     let dst = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
@@ -537,6 +552,35 @@ fn answer(socket: &UnixStream, reply: Reply) {
 mod tests {
     use super::*;
     use otalk_lang::access::Access;
+
+    #[test]
+    fn each_demo_gets_a_new_profile_with_one_app() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let other = dir.path().join("other");
+        assert!(initialize_demo(&other, "hours").is_err());
+        assert!(initialize(&other, "mixer").is_err());
+        assert!(!other.try_exists()?);
+        for &id in otalk_examples::DEMOS {
+            let path = dir.path().join(id);
+            let result = initialize_demo(&path, id)?;
+            let profile = Profile::new(Some(&path))?;
+            assert!(!profile.fixture()?, "{id} must use the system clock");
+            assert_eq!(profile::read(&path.join(".fixture"), 16)?, id.as_bytes());
+            assert_eq!(result["sample"], id);
+            let installed = profile.registry().list()?;
+            assert_eq!(result["installed"], json!(installed));
+            assert_eq!(installed.len(), 1);
+            assert_eq!(installed[0].id, id);
+            assert!(load(&profile, id, false)?.base.manifest.access.is_empty());
+            let store = Store::open(&profile.records()?)?;
+            let at = now();
+            let (_, _, no_grants) = store.activation_inputs("uninstalled", at)?;
+            assert_eq!(store.activation_inputs(id, at)?.2, no_grants, "{id}");
+            assert!(initialize_demo(&path, id).is_err());
+            assert_eq!(profile.registry().list()?, installed);
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_local_layer_read_through_a_base_helper_still_needs_its_own_grant() -> Result<()> {

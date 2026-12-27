@@ -233,7 +233,7 @@ fn a_skipped_release_keeps_the_renamed_target_and_isolates_one_old_layer() -> Re
     reg.activate(&draft, "person", check)?;
     let mut third = counter()?;
     third.manifest.version = 3;
-    let source = str::from_utf8(&third.files["app.otalk"])?.replace("increment(", "bump(").replace("gap: 8", "gap: 12");
+    let source = str::from_utf8(&third.files["app.otalk"])?.replace("increment(", "bump(").replace("Panel()", "Panel(density: .relaxed)");
     third.files.insert("app.otalk".into(), source.into_bytes());
     let mut proposal = reg.propose(third)?;
     assert!(proposal.effective().is_err());
@@ -242,7 +242,7 @@ fn a_skipped_release_keeps_the_renamed_target_and_isolates_one_old_layer() -> Re
     assert_eq!(receipt.versions, [1, 3]);
     let upgraded = reg.launch("counter", false)?;
     assert!(upgraded.source.contains("fn bump(n: Int) -> Int for line countUp { n + 5 }"));
-    assert!(upgraded.source.contains("gap: 12"));
+    assert!(upgraded.source.contains("density: .relaxed"));
     assert!(!upgraded.source.contains("Now"));
     let previous = reg.rollback("counter")?;
     reg.activate(&previous, "undo", check)?;

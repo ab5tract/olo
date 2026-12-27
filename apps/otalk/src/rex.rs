@@ -75,6 +75,7 @@ fn change_request(profile: &Profile, name: &str, app: &str, ask: &ChangeRequest)
     let prompt = format!(
         "Propose a change to {name} in otalk.\n\n{}\n\nRead the otalk skill at {guide}.\n\
          Run {executable} guide api and use {executable} --profile {root} client.\n\
+         For a UI change, read {executable} guide layout. Describe the task with Workspace or Panel. Use native controls for sorting, form errors and confirmation. Keep control IDs stable. For a game, read {executable} guide games and check the new rules during play.\n\
          Use requests for app {app}. Answer request {} at revision {}.{rule} Stop if it is no longer pending.\n\
          Read only the source you need. Use batch, check result.valid and inspect preview. Send the checked draft with reply. \
          Leave comparison and activation to me. Do not read personal records, apply changes or grant access.",
@@ -96,7 +97,8 @@ fn app_request(stage: &Stage) -> Result<Otalk> {
     let prompt = format!(
         "Build “{}” as a new native otalk app.\n\n{}\n\nRead the otalk skill at {guide}.\n\
          Use otalk={executable} and stage={root}.\n\
-         Run \"$otalk\" guide. Edit the starter in \"$stage/source\" and its checks. Keep its ID, publisher and name.\n\
+         Run \"$otalk\" guide and \"$otalk\" guide layout. Use Workspace for related panes, Panel for a utility and DataTable for sortable records. Let the host place and measure controls. For a game, read \"$otalk\" guide games before writing the playfield.\n\
+         Edit the starter in \"$stage/source\" and its checks. Keep its ID, publisher and name.\n\
          Run \"$otalk\" --profile \"$stage\" preview-app {} and inspect checks and preview.view. Repair any errors.\n\
          When ready, run \"$otalk\" --profile \"$stage\" submit-app {} and stop. I will review and install it in New App. Do not install it or grant access.",
         stage.name, stage.text, stage.id, stage.id

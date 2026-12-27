@@ -165,6 +165,7 @@ impl Compiler {
         process.defer_empty_checks = self.peer.defer_empty_checks;
         process.window_import = self.peer.window_import;
         process.task_timings = self.peer.task_timings;
+        process.desktop_clock = self.peer.desktop_clock;
         packet.send(&mut process.pending()).map_err(|_| error("Olo could not send the app to its worker."))?;
         match process.collect()? {
             Output::Done => Ok(process),
@@ -207,6 +208,7 @@ pub struct Process {
     defer_empty_checks: bool,
     window_import: bool,
     pub task_timings: bool,
+    desktop_clock: bool,
 }
 
 impl Process {
@@ -272,6 +274,7 @@ impl Process {
             defer_empty_checks: false,
             window_import: false,
             task_timings: false,
+            desktop_clock: false,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             broker,
             child,
@@ -308,6 +311,7 @@ impl Process {
         let mut next = Self::connected(broker, clock, socket, self.child.take());
         next.window_import = self.window_import;
         next.task_timings = self.task_timings;
+        next.desktop_clock = self.desktop_clock;
         next.defer_empty_checks = self.defer_empty_checks;
         drop(self);
         next.cancel = cancel;
@@ -338,7 +342,10 @@ impl Process {
                     return Err(error("The worker requested an unknown control."));
                 };
                 for (name, id) in &mut n.callbacks {
-                    if !kind.args.iter().any(|a| a.name.as_ref() == name && matches!(a.ty, otalk_lang::types::Type::Fn(..))) {
+                    // The worker translates a grid pick to the source
+                    // record. Only the grid callback crosses the wire.
+                    let control = if kind.control == otalk_lang::bindings::Control::DataTable && name == "pick" { otalk_lang::bindings::Control::Table.element() } else { kind };
+                    if !control.args.iter().any(|a| a.name.as_ref() == name && matches!(a.ty, otalk_lang::types::Type::Fn(..))) {
                         return Err(error("The worker returned an invalid control action."));
                     }
                     let public = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -384,7 +391,19 @@ impl Process {
                 }
                 Message::Call(req) => {
                     ensure!(!self.cancel.load(Ordering::Relaxed) && !self.budget().is_zero(), "Cancelled.");
-                    let reply = self.broker.route(req);
+                    let desktop = self.desktop_clock && matches!(req, wire::Request::Desktop(_));
+                    let reply = match self.broker.route(req) {
+                        Ok(wire::Response::Text(text)) if desktop => {
+                            if let Some(at) = self.broker.files.as_ref().and_then(|files| files.desktop_clock()) {
+                                self.clock = self.clock.max(at);
+                                self.broker.host.clock(self.clock);
+                                Ok(wire::Response::Desktop(text, self.clock))
+                            } else {
+                                Ok(wire::Response::Text(text))
+                            }
+                        }
+                        reply => reply,
+                    };
                     let packet = match wire::encode(&reply) {
                         Ok(packet) => packet,
                         Err(e) if e.is::<wire::TooLarge>() => wire::encode(&wire::Reply::Err(wire::TooLarge.to_string()))?,

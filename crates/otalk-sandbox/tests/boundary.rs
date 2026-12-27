@@ -18,6 +18,8 @@ fn main() -> anyhow::Result<()> {
     fresh_checks()?;
     large_frame_and_failed_task()?;
     scrolled_window()?;
+    sortable_records()?;
+    desktop_requests()?;
     selected_files()
 }
 
@@ -783,6 +785,29 @@ fn large_frame_and_failed_task() -> Result<()> {
     Ok(())
 }
 
+fn sortable_records() -> Result<()> {
+    let app = r#"app Ledger {
+        state picked = -1
+        view {
+            DataTable(["Total"], [["12"], ["3"]], id: "ledger", select: i => picked = i)
+            Text("{picked}")
+        }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let mut window = Runtime::launch(program, vec![], Box::new(Authority(Default::default())), 0, 2, "UTC")?;
+    let event = |row: i32| json!({"row": row, "column": 0, "phase":"end", "from_row":row, "from_column":0, "right":false});
+    let before = window.render(480., 320.)?;
+    let pick = before.nodes[0].callbacks["pick"];
+    ensure!(!before.nodes[0].callbacks.contains_key("select"));
+    window.invoke(pick, &[event(-1)])?;
+    let sorted = window.render(480., 320.)?;
+    ensure!(sorted.nodes[0].props["sorted_column"] == 0);
+    ensure!(window.invoke(pick, &[event(0)]).is_err());
+    window.invoke(sorted.nodes[0].callbacks["pick"], &[event(0)])?;
+    ensure!(window.render(480., 320.)?.nodes[1].text() == "1");
+    Ok(())
+}
+
 fn scrolled_window() -> Result<()> {
     let app = r#"app Grid {
         view { Table(rows:10000, columns:10000, id:"grid", cell: (r,c) => Text("{r}, {c}")) }
@@ -821,6 +846,72 @@ impl otalk_runtime::Files for Documents {
         self.0.lock().unwrap().push(text.into());
         Ok(None)
     }
+    fn desktop(&mut self, request: otalk_runtime::DesktopRequest) -> Result<String, String> {
+        self.0.lock().unwrap().push(request.key().into());
+        Ok(json!({"operation":request.key()}).to_string())
+    }
+    fn desktop_clock(&self) -> Option<i64> {
+        // The first reading took thirty seconds to approve.
+        self.0.lock().unwrap().last().is_some_and(|key| key == "activity_snapshot").then_some(30_000)
+    }
+}
+
+fn desktop_requests() -> Result<()> {
+    struct Live(Arc<Mutex<i64>>);
+    impl Host for Live {
+        fn clock(&mut self, at: i64) {
+            *self.0.lock().unwrap() = at;
+        }
+    }
+    let app = r#"app DesktopReport {
+        state report = ""
+        state sampled = -1
+        state resumed = -1
+        task refresh() {
+            report = browse_folder("")
+            report = folder_usage("folder")
+            report = file_action("item", "show")
+            report = activity_snapshot()
+            sampled = now().second
+            report = capture_screen(window: false, border: false, pointer: true, delay: 0)
+            wait(2s)
+            resumed = now().second
+        }
+        on open { start refresh() }
+        view { Text(report, name: "Report") }
+    }"#;
+    let checks = r#"check isolated "Use the preview reply" { expect screen.text("Report").count == 2 }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let calls = Arc::new(Mutex::new(vec![]));
+    let clock = Arc::new(Mutex::new(0));
+    let mut r = Runtime::launch(program.clone(), vec![], Box::new(Live(clock.clone())), 0, 1, "UTC")?;
+    r.set_files(Box::new(Documents(calls.clone())));
+    r.open()?;
+    ensure!(calls.lock().unwrap().is_empty());
+    r.advance(0)?;
+    ensure!(*clock.lock().unwrap() == 30_000 && r.clock() == 30_000);
+    ensure!(r.next_wake() == Some(32_000));
+    ensure!(r.render(360., 240.)?.nodes[0].text() == r#"{"operation":"capture_screen"}"#);
+    ensure!(r.state()["sampled"] == 30 && r.state()["resumed"] == -1);
+    r.advance_timed(2000)?;
+    r.render(360., 240.)?;
+    ensure!(r.state()["resumed"] == 32 && r.clock() == 32_000);
+    ensure!(*calls.lock().unwrap() == ["browse_folder", "folder_usage", "file_action", "activity_snapshot", "capture_screen"]);
+    calls.lock().unwrap().clear();
+    for checking in [false, true] {
+        let mut preview = Runtime::launch(program.clone(), vec![], Box::new(Authority(Default::default())), 0, 1, "UTC")?;
+        preview.set_files(Box::new(Documents(calls.clone())));
+        if checking {
+            preview.run_check(0)?;
+        } else {
+            preview.open()?;
+            preview.advance(0)?;
+            ensure!(preview.render(360., 240.)?.nodes[0].text() == "{}");
+            ensure!(preview.state()["sampled"] == 0 && preview.clock() == 0 && preview.next_wake() == Some(2000));
+        }
+        ensure!(calls.lock().unwrap().is_empty(), "An isolated desktop operation reached the host.");
+    }
+    Ok(())
 }
 
 fn selected_files() -> Result<()> {

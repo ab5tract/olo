@@ -15,7 +15,7 @@ fn release(version: u32) -> Result<Package> {
         .replace("action increment() for line countUp { count += 1 }", "fn increment(n: Int) -> Int for line countUp { n + 1 }")
         .replace("press: () => increment()", "press: () => { count = increment(count) }");
     if version >= 2 {
-        text = text.replace("gap: 8", "gap: 12");
+        text = text.replace("Panel()", "Panel(density: .relaxed)");
     }
     if version >= 3 {
         text = text
@@ -95,7 +95,7 @@ fn compare_and_then_skip_a_release_without_running_or_storing_the_proposal() -> 
     let n = count();
     let pinned = reg.history("counter")?;
     let middle = reg.compare(release(2)?, &BTreeMap::new())?;
-    assert!(middle.merged.effective.unwrap().source.contains("gap: 12"));
+    assert!(middle.merged.effective.unwrap().source.contains("density: .relaxed"));
     let blocked = reg.compare(release(3)?, &BTreeMap::new())?;
     assert_eq!(blocked.layers.conflicts[0].layer, "badge");
     assert_eq!(blocked.renamed["increment"], ["increment", "increase"]);
@@ -110,7 +110,7 @@ fn compare_and_then_skip_a_release_without_running_or_storing_the_proposal() -> 
     assert!(preview.incoming.effective.unwrap().source.contains("increase("));
     assert!(preview.merged.failures.is_empty(), "{:?}", preview.merged.failures);
     let source = preview.merged.effective.unwrap().source;
-    assert!(source.contains("fn increase(n: Int) -> Int for line countUp { n + 2 }") && source.contains("gap: 12"));
+    assert!(source.contains("fn increase(n: Int) -> Int for line countUp { n + 2 }") && source.contains("density: .relaxed"));
     assert!(preview.changed_schemas.contains(&"keep base/label".to_owned()));
     assert!(preview.added_access.contains(&"notices".to_owned()));
     assert_eq!(count(), n);

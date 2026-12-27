@@ -507,6 +507,15 @@ impl SourceIndex {
     pub fn complete(&self, prefix: &str) -> Vec<String> {
         let mut names = self.definitions.iter().filter(|d| d.name.starts_with(prefix) && d.kind != "check").map(|d| d.name.clone()).collect::<BTreeSet<_>>();
         names.extend(crate::guide::operations(prefix).into_iter().map(|o| o.name));
+        for ty in &crate::library::library().types.enums {
+            if ty.name.starts_with(prefix) {
+                names.insert(ty.name.to_string());
+            } else if let Some(member) = prefix.strip_prefix(ty.name.as_ref()).and_then(|tail| tail.strip_prefix('.'))
+                && !self.definitions.iter().any(|d| d.name == ty.name.as_ref() && matches!(d.kind.as_str(), "record" | "kind" | "enum"))
+            {
+                names.extend(ty.cases.iter().filter(|(case, _)| case.starts_with(member)).map(|(case, _)| format!("{}.{case}", ty.name)));
+            }
+        }
         names.into_iter().collect()
     }
 

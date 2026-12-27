@@ -10,7 +10,7 @@ use std::{
 };
 
 use otalk_lang::{Program, Span, emit::Op, library::library};
-use otalk_runtime::{Cause, Files, Host};
+use otalk_runtime::{Cause, DesktopRequest, Files, Host};
 
 use crate::wire::{Reply, Request, Response};
 
@@ -29,6 +29,10 @@ pub struct Broker {
 }
 
 const DENIED: &str = "The worker requested an operation outside its program.";
+
+fn desktop_task(key: &str) -> bool {
+    matches!(key, "browse_folder" | "folder_usage" | "file_action" | "activity_snapshot" | "capture_screen")
+}
 
 impl Broker {
     pub fn new(host: Box<dyn Host>, program: Arc<Program>) -> Self {
@@ -59,7 +63,11 @@ impl Broker {
     }
 
     pub fn idle(&self) -> bool {
-        self.active.is_none()
+        self.active.is_none() && self.awaiting_desktop().is_none()
+    }
+
+    fn awaiting_desktop(&self) -> Option<&str> {
+        self.permitted.last().map(String::as_str).filter(|key| desktop_task(key))
     }
 
     pub fn abort(&mut self) {
@@ -84,8 +92,13 @@ impl Broker {
         for op in ops {
             if let Op::Lib(id, _) = op {
                 let key = &library().entries[*id as usize].key;
-                if matches!(key.as_str(), "choose_files" | "choose_place" | "read_text" | "save_text") && !self.checking {
+                let desktop = desktop_task(key);
+                if desktop && (self.checking || self.host.isolated() || self.startup.pending()) {
+                    return Err(DENIED.into());
+                }
+                if !self.checking && (desktop || matches!(key.as_str(), "choose_files" | "choose_place" | "read_text" | "save_text")) {
                     if !self.files_requested.is_empty() {
+                        self.files_requested.clear();
                         return Err("Only one file request can run in a turn.".into());
                     }
                     self.files_requested.push(key.clone());
@@ -96,7 +109,7 @@ impl Broker {
     }
 
     fn files(&mut self, key: &str) -> Result<&mut Box<dyn Files>, String> {
-        if self.checking || self.startup.pending() || !self.idle() {
+        if self.checking || self.startup.pending() || self.active.is_some() {
             return Err(DENIED.into());
         }
         let Some(i) = self.permitted.iter().position(|v| v == key) else { return Err(DENIED.into()) };
@@ -115,6 +128,14 @@ impl Broker {
 
     pub fn route(&mut self, request: Request) -> Reply {
         use Request::*;
+        // A desktop task suspends at its call site. Only its immediate
+        // request can consume the permission earned by the committed turn.
+        if let Some(key) = self.awaiting_desktop()
+            && !matches!(&request, Desktop(op) if op.key() == key)
+        {
+            self.permitted.pop();
+            return Err(DENIED.into());
+        }
         match request {
             Clock(millis) if self.host.isolated() => {
                 self.host.clock(millis);
@@ -131,6 +152,15 @@ impl Broker {
             Choose(name) => return self.files("choose_place")?.choose_place(&name).map(Response::Optional),
             Read(token) => return self.files("read_text")?.read_text(&token).map(Response::Optional),
             Save(text, token) => return self.files("save_text")?.save_text(&text, &token).map(Response::Optional),
+            Desktop(request) if !self.host.isolated() => {
+                let files = self.files(request.key())?;
+                request.validate()?;
+                let text = files.desktop(request)?;
+                if text.len() > DesktopRequest::MAX_REPLY_BYTES {
+                    return Err("The desktop reply exceeds the text limit.".into());
+                }
+                return Ok(Response::Text(text));
+            }
             _ if self.idle() => return Err(DENIED.into()),
             Commit => {
                 let (_, action) = self.active.ok_or(DENIED)?;
@@ -237,6 +267,71 @@ mod tests {
         fn rollback(&mut self) {
             *self.0.lock().unwrap() += 1;
         }
+    }
+
+    struct Desktop(Arc<Mutex<Vec<DesktopRequest>>>);
+    impl Files for Desktop {
+        fn choose_files(&mut self) -> Result<Vec<String>, String> {
+            unreachable!()
+        }
+        fn choose_place(&mut self, _: &str) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn read_text(&mut self, _: &str) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn save_text(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn desktop(&mut self, request: DesktopRequest) -> Result<String, String> {
+            self.0.lock().unwrap().push(request);
+            Ok("{}".into())
+        }
+    }
+
+    #[test]
+    fn desktop_permission_is_bound_to_the_committed_operation_and_consumed_once() {
+        let app = r#"app Browser {
+            state body = ""
+            task listFolder() { body = browse_folder("") }
+            task measure() { body = folder_usage("") }
+            on open { start listFolder() }
+            view { Text(body) }
+        }"#;
+        let p = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).unwrap());
+        let mut broker = Broker::new(Box::new(Guard(Arc::default())), p);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        broker.files = Some(Box::new(Desktop(calls.clone())));
+        let site = broker.sites.iter().find(|(_, ops)| ops.iter().any(|op| matches!(op, Op::Lib(id, _) if library().entries[*id as usize].key == "browse_folder"))).map(|(&span, _)| span).unwrap();
+        let browse = || Request::Desktop(DesktopRequest::Browse("token".into()));
+        let begin = |b: &mut Broker| {
+            assert!(b.route(Request::Begin(1)).is_ok());
+            assert!(b.route(Request::Source(vec![site])).is_ok());
+        };
+        assert!(broker.route(browse()).is_err());
+        begin(&mut broker);
+        assert!(broker.route(browse()).is_err());
+        assert!(broker.route(Request::Rollback).is_ok());
+        assert!(broker.route(browse()).is_err());
+        for wrong in [Request::Desktop(DesktopRequest::Usage("token".into())), Request::Desktop(DesktopRequest::Browse("x".repeat(4097))), Request::Read("token".into()), Request::Begin(2)] {
+            begin(&mut broker);
+            assert!(broker.route(Request::Commit).is_ok());
+            assert!(!broker.idle());
+            assert!(broker.route(wrong).is_err());
+            assert!(broker.route(browse()).is_err());
+            assert!(broker.idle());
+        }
+        broker.checking = true;
+        assert!(broker.route(Request::Begin(3)).is_ok());
+        assert!(broker.route(Request::Source(vec![site])).is_err());
+        broker.abort();
+        broker.checking = false;
+        assert!(calls.lock().unwrap().is_empty());
+        begin(&mut broker);
+        assert!(broker.route(Request::Commit).is_ok());
+        assert!(matches!(broker.route(browse()), Ok(Response::Text(s)) if s == "{}"));
+        assert!(broker.route(browse()).is_err());
+        assert_eq!(*calls.lock().unwrap(), [DesktopRequest::Browse("token".into())]);
     }
 
     #[test]

@@ -465,10 +465,10 @@ fn an_open_notebook_search_resumes_after_an_edit_and_reversal() -> Result<()> {
     let complete = window(&mut first)?;
     assert_eq!(control(&complete, "Matches").text(), "2048 matches");
     assert_eq!(control(&complete, "Detail at 2").text(), "8192 words");
-    assert_eq!(complete.walk().filter(|n| n.kind == "Row" && n.key.starts_with("hit-")).count(), 20);
+    assert_eq!(complete.walk().filter(|n| n.kind == "ListItem" && n.key.starts_with("hit-")).count(), 20);
     click(&mut first, "next")?;
     let page = window(&mut first)?;
-    let hits = page.walk().filter(|n| n.kind == "Row" && n.key.starts_with("hit-")).map(Node::label).collect::<Vec<_>>();
+    let hits = page.walk().filter(|n| n.kind == "ListItem" && n.key.starts_with("hit-")).map(Node::label).collect::<Vec<_>>();
     assert_eq!(hits, (22..42).map(|line| format!("Line {line}")).collect::<Vec<_>>());
     click(&mut first, "previous")?;
     click(&mut first, "heading-2")?;

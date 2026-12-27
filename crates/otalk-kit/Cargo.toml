@@ -9,8 +9,13 @@ publish = false
 anyhow.workspace = true
 blake3 = "1"
 getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 olo-agent-screen.workspace = true
+olo-activity = { path = "../../apps/activity" }
+olo-disk-usage = { path = "../../apps/disk-usage" }
+olo-tracker = { path = "../../apps/tracker" }
+olo-screenshot = { path = "../../apps/screenshot" }
 olo-kit.workspace = true
 olo-protocol.workspace = true
 olo-rex-client.workspace = true
@@ -27,7 +32,7 @@ otalk-package = { path = "../otalk-package" }
 otalk-runtime = { path = "../otalk-runtime" }
 otalk-sandbox = { path = "../otalk-sandbox" }
 otalk-tools = { path = "../otalk-tools" }
-rustix = { version = "1.1", features = ["time", "process"] }
+rustix = { version = "1.1", features = ["time", "process", "param", "fs"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tempfile = "3"

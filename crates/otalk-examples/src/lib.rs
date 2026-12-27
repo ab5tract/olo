@@ -33,6 +33,34 @@ pub fn embedded() -> Result<Vec<Package>> {
     Ok(vec![hours()?, package!("billing", "app.otalk", "invoice.otalk", "checks.otalk", "spec.md"), package!("notebook", "app.otalk", "files.otalk", "search.otalk", "checks.otalk", "spec.md")])
 }
 
+macro_rules! standalone {
+    ($($id:literal),+ $(,)?) => {
+        pub const DEMOS: &[&str] = &[$($id),+];
+
+        /// Each demo runs in its own empty profile without grants.
+        pub fn demo(id: &str) -> Result<Package> {
+            let package = match id {
+                $($id => package!($id, "app.otalk", "checks.otalk", "spec.md"),)+
+                _ => anyhow::bail!("Choose a demo from {}.", DEMOS.join(", ")),
+            };
+            let m = &package.manifest;
+            ensure!(m.id == id && m.dependencies.is_empty() && m.access.is_empty() && m.operations.is_empty(), "Check the standalone manifest for {id}.");
+            Ok(package)
+        }
+    };
+}
+
+standalone!("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam");
+
+/// The samples command exports both the shared profile and the standalone demos.
+pub fn samples() -> Result<Vec<Package>> {
+    let mut apps = embedded()?;
+    for id in DEMOS {
+        apps.push(demo(id)?);
+    }
+    Ok(apps)
+}
+
 /// A layer travels on its own. Each pair contains its ID and its complete source.
 pub fn layers() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -40,6 +68,10 @@ pub fn layers() -> Vec<(&'static str, &'static str)> {
         ("section-counts", include_str!("../../../data/otalk/layers/section-counts.otalk")),
         ("entry-count", include_str!("../../../data/otalk/layers/entry-count.otalk")),
     ]
+}
+
+pub fn demo_layers() -> [(&'static str, &'static str); 1] {
+    [("sam-trails", include_str!("../../../data/otalk/layers/sam-trails.otalk"))]
 }
 
 /// Simulate the two earlier releases directly from the current source.

@@ -1,0 +1,766 @@
+//! Native layout for otalk's semantic containers. The kit measures text
+//! with the same font it draws. Pane roles and available space decide the
+//! arrangement. Children keep their source keys through every reflow.
+
+use super::*;
+use olo_kit::{
+    Bounds, FontWeight, Pixels,
+    widgets::{button_width_of, check_box_width},
+};
+
+#[derive(Default, Clone, Copy)]
+pub(super) enum Density {
+    Compact,
+    #[default]
+    Regular,
+    Relaxed,
+}
+
+impl Density {
+    fn gap(self) -> f32 {
+        match self {
+            Self::Compact => m::STACK,
+            Self::Regular => m::SPACING,
+            Self::Relaxed => m::WINDOW_INSET,
+        }
+    }
+
+    fn inset(self) -> f32 {
+        match self {
+            Self::Compact | Self::Regular => m::WINDOW_INSET,
+            Self::Relaxed => m::SECTION,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Labels {
+    width: f32,
+    above: bool,
+}
+
+#[derive(Default)]
+struct Columns {
+    lead: f32,
+    values: Vec<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Room {
+    width: f32,
+    list_height: Option<f32>,
+}
+
+fn fits_row(row: &Node) -> bool {
+    let line = |n: &Node| matches!(n.kind.as_str(), "Text" | "Check" | "Switch" | "Space") && n.usize("lines") <= 1 && n.font_size() <= style::PLAIN_SIZE && automatic(n);
+    line(row) || (row.kind == "ListItem" && automatic(row) && children(row).all(line))
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Flow<'a> {
+    pub(super) width: f32,
+    viewport: (f32, f32),
+    density: Density,
+    labels: Option<Labels>,
+    columns: Option<&'a Columns>,
+    pub(super) limit: Option<f32>,
+    pub(super) button_min: Option<f32>,
+    pub(super) shorten: bool,
+    pub(super) flexible: bool,
+    pub(super) right: bool,
+    pub(super) center: bool,
+    pub(super) heading: bool,
+    pub(super) problem: bool,
+    pub(super) meter: bool,
+    pub(super) keypad: bool,
+    pub(super) line_height: Option<f32>,
+    pub(super) wrap: bool,
+    stacked: bool,
+    form_slot: bool,
+}
+
+impl Flow<'_> {
+    pub(super) fn short(&self) -> bool {
+        self.viewport.1 < 340.
+    }
+
+    pub(super) fn root(viewport: (f32, f32)) -> Self {
+        Self { width: viewport.0, viewport, ..Default::default() }
+    }
+
+    pub(super) fn unstyled(self) -> Self {
+        Self { width: self.width, viewport: self.viewport, ..Default::default() }
+    }
+
+    fn inside(self, width: f32) -> Self {
+        Self { width, density: self.density, labels: self.labels, stacked: self.stacked, ..self.unstyled() }
+    }
+}
+
+pub(super) fn bold(n: &Node) -> bool {
+    n.flag("emphasis") || n.number("weight").is_some_and(|w| w >= 600.) || matches!(n.string("style"), "heading" | "title" | "figure")
+}
+
+pub(super) fn numeric(n: &Node) -> bool {
+    n.flag("digits") || n.string("style") == "figure"
+}
+
+pub(super) fn font_size(n: &Node) -> f32 {
+    let size = match n.string("style") {
+        "caption" => style::SMALL_SIZE,
+        "title" => style::LEAD_SIZE,
+        _ => style::PLAIN_SIZE,
+    };
+    n.number("size").unwrap_or(size).clamp(style::SMALL_SIZE, 96.)
+}
+
+fn words(label: &str, size: f32, bold: bool, mono: bool) -> f32 {
+    let weight = if bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+    let font = if mono { style::mono_font(weight) } else { style::ui_font(weight) };
+    f32::from(style::text_width(label.to_owned(), size, font)).ceil()
+}
+
+fn natural(n: &Node) -> f32 {
+    n.number("width").unwrap_or_else(|| match n.kind.as_str() {
+        "CommandMenu" => button_width_of(n.string("label").to_owned(), false) + m::CONTROL_PAD,
+        "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
+        "Check" | "Switch" => check_box_width(n.string("label")),
+        "Icon" => n.number("size").unwrap_or(m::LABEL_ROW),
+        "Field" | "Slider" | "Bar" => m::BUTTON_MIN_WIDTH,
+        "Space" => 0.,
+        _ => words(n.string("content"), font_size(n), bold(n), n.flag("mono") || numeric(n)),
+    })
+}
+
+fn children(n: &Node) -> impl DoubleEndedIterator<Item = &Node> {
+    n.children.iter().filter(|c| !matches!(c.kind.as_str(), "Title" | "Commands") && !c.flag("away"))
+}
+
+pub(super) fn preview_form(n: &Node) -> Option<&Node> {
+    if n.kind == "Split" && children(n).count() == 2 && children(n).any(|c| matches!(c.kind.as_str(), "Preview" | "CapturePreview")) { children(n).find(|c| c.kind == "Form") } else { None }
+}
+
+pub(super) fn selected_item(list: &Node) -> Option<usize> {
+    children(list).position(|c| c.kind == "ListItem" && c.flag("selected"))
+}
+
+// A bar followed by one line of status describes a single measurement.
+// Keep each source key and the readable value in the native tree.
+fn meter_parts(n: &Node) -> Option<(&Node, &Node, Option<&Node>)> {
+    if !matches!(n.kind.as_str(), "Toolbar" | "Progress") {
+        return None;
+    }
+    let mut parts = children(n);
+    let (bar, value, action) = (parts.next()?, parts.next()?, parts.next());
+    if !matches!(bar.kind.as_str(), "Bar" | "Slider") || value.kind != "Text" || value.usize("lines") > 1 || value.font_size() > style::PLAIN_SIZE || parts.next().is_some() {
+        return None;
+    }
+    if action.is_some_and(|c| c.kind != "Button") {
+        return None;
+    }
+    for part in [bar, value] {
+        if !automatic(part) || part.props.keys().any(|key| key.ends_with("width") || key.starts_with("pad") || key.starts_with("margin")) {
+            return None;
+        }
+    }
+    Some((bar, value, action))
+}
+
+fn label_width(n: &Node) -> f32 {
+    words(n.string("label"), style::PLAIN_SIZE, false, false)
+}
+
+fn label_plan(n: &Node, width: f32, tight: bool) -> Labels {
+    let mut largest = 0f32;
+    let mut scan = |field: &Node| {
+        if matches!(field.kind.as_str(), "Labeled" | "Property") {
+            largest = largest.max(label_width(field));
+        }
+    };
+    scan(n);
+    for child in children(n) {
+        if child.kind == "FieldRow" {
+            children(child).for_each(&mut scan);
+        } else {
+            scan(child);
+        }
+    }
+    // Even a requested side label moves above the field instead of
+    // squeezing a control to nothing in a narrow pane.
+    let properties = n.kind == "Property" || (n.kind == "Form" && children(n).all(|c| c.kind == "Property"));
+    let minimum = if tight || properties || n.string("labels") == "beside" { 1.5 } else { 3. } * m::BUTTON_MIN_WIDTH;
+    // A quarter-step scale puts every fourth point on a whole device
+    // pixel. Text fields and menu fields share that column edge.
+    let column = (if tight || properties { largest } else { largest.max(4. * m::CONTROL_HEIGHT) } / 4.).ceil() * 4.;
+    let above = n.string("labels") == "above" || column + m::SPACING + minimum > width || column > 2. * m::BUTTON_MIN_WIDTH;
+    Labels { width: column, above }
+}
+
+fn columns(n: &Node, room: f32) -> Columns {
+    let mut result = Columns::default();
+    for item in children(n).filter(|c| c.kind == "ListItem") {
+        if item.flag("lead")
+            && let Some(first) = children(item).next()
+        {
+            result.lead = result.lead.max(natural(first).min(room * 0.32));
+        }
+        for (i, field) in children(item).rev().take_while(|c| numeric(c)).enumerate() {
+            if i == result.values.len() {
+                result.values.push(0.);
+            }
+            result.values[i] = result.values[i].max(natural(field));
+        }
+    }
+    result
+}
+
+fn stretch(mut item: Element, portion: f32) -> Element {
+    item = item.flex_1().min_h_0().min_w_0();
+    item.style().flex_grow = Some(portion);
+    item
+}
+
+fn fills(n: &Node) -> bool {
+    matches!(
+        n.kind.as_str(),
+        "Playfield"
+            | "VolumePicker"
+            | "UsageMap"
+            | "FolderView"
+            | "ActivityBrowser"
+            | "CapturePreview"
+            | "Editor"
+            | "ItemList"
+            | "Breakdown"
+            | "Preview"
+            | "Keypad"
+            | "Split"
+            | "Rows"
+            | "Table"
+            | "DataTable"
+            | "Panel"
+            | "Workspace"
+    ) || n.flag("many_lines")
+        || (matches!(n.kind.as_str(), "Pane" | "Form" | "Section") && children(n).any(|c| fills(c) && automatic(c)))
+}
+
+fn automatic(n: &Node) -> bool {
+    n.number("grow").is_none() && n.number("height").is_none() && n.number("fill_height").is_none()
+}
+
+// An etched line bisects the gutter. Its two strokes meet on a device
+// pixel at fractional scale, like the horizontal kit separator.
+fn divider() -> Element {
+    canvas(|g, b| {
+        let p = theme::palette();
+        let x = style::snap_coord(g, b.center().x);
+        style::vline_left_of(g, x, b.top(), b.bottom(), style::shade(&p, p.panel_background, 1.2));
+        style::vline(g, x, b.top(), b.bottom(), style::c(p.shine));
+    })
+    .paint_key(1)
+    .w(px(m::SECTION))
+    .flex_shrink_0()
+}
+
+// Reading order comes from the app. The task determines the default
+// share of space. A secondary pane with only a prompt uses its natural
+// height when stacked, leaving the editor the rest.
+fn panes<'a>(n: &Node, outer: f32, flow: Flow<'a>, mut draw: impl FnMut(&Node, bool, Flow<'a>) -> Element) -> Element {
+    let visible = n.visible_children(flow.viewport.0, flow.viewport.1);
+    let members = || visible.clone().filter(|c| c.kind == "Pane");
+    let count = members().count();
+    let room = (flow.width - (count.saturating_sub(1) as f32) * m::SECTION).max(1.);
+    let across = count > 1 && room >= 3. * m::BUTTON_MIN_WIDTH * count as f32 && outer >= 720.;
+    let share = |i: usize, pane: &Node| {
+        let prefer = match n.string("balance") {
+            "leading" => i == 0,
+            "trailing" => i + 1 == count,
+            "even" => false,
+            _ => matches!(pane.string("kind"), "document" | "detail"),
+        };
+        if prefer && (across || pane.string("kind") == "detail") { 1.5 } else { 1. }
+    };
+    let total = members().enumerate().map(|(i, c)| share(i, c)).sum::<f32>();
+    let mut group = stretch(div().flex(), 1.);
+    if !across {
+        group = group.flex_col().gap(px(flow.density.inset()));
+    }
+    for (i, pane) in members().enumerate() {
+        if i > 0 && across {
+            group = group.child(divider());
+        }
+        let weight = share(i, pane);
+        let width = if across { room * weight / total } else { flow.width };
+        let mut inside = flow.inside(width);
+        inside.stacked = !across && count > 1;
+        let item = draw(pane, false, inside);
+        group = group.child(if across || fills(pane) { stretch(item, weight) } else { item.flex_shrink_0() });
+    }
+    group
+}
+
+fn related(n: &Node) -> bool {
+    matches!(n.kind.as_str(), "Help" | "Problem")
+}
+
+fn distance(previous: &str, next: &Node, gap: f32, short: bool) -> f32 {
+    match (previous, next.kind.as_str()) {
+        ("", _) => 0.,
+        ("Readout", "Keypad") => m::WINDOW_INSET,
+        ("TabBar", _) | (_, "Help" | "Problem") => m::TIGHT,
+        ("Toolbar", "TabBar") => gap.min(m::SPACING),
+        ("ActionBar", "Form" | "Section") | ("Section", "Section") if !short => m::SECTION,
+        ("ItemList", "ActionBar") if next.string("position") == "start" => m::SPACING.min(gap),
+        (_, "ActionBar") if !short => m::WINDOW_INSET,
+        _ => gap,
+    }
+}
+
+impl Controls {
+    pub(super) fn group(&self, n: &Node, mut flow: Flow<'_>, selected: bool, gestures: &gestures::Gestures, cx: &mut Cx<Window>) -> Element {
+        let kind = match n.kind.as_str() {
+            "Property" => "Labeled",
+            "Progress" => "Toolbar",
+            "Confirmation" | "Metric" => "Section",
+            name => name,
+        };
+        let measure = matches!(kind, "Dashboard" | "Workspace" | "Pane" | "Form" | "Split" | "TabBar" | "FieldRow" | "ItemList" | "Toolbar" | "ActionBar");
+        if measure && let Some(room) = self.rooms.get(&n.key) {
+            flow.width = room.width;
+        }
+        flow.density = match n.string("density") {
+            "compact" => Density::Compact,
+            "regular" => Density::Regular,
+            "relaxed" => Density::Relaxed,
+            _ => flow.density,
+        };
+        let scale = cx.scale_factor();
+        let height = flow.viewport.1;
+        let short = height < 340.;
+        let shallow = height < 245.;
+        let mut gap = flow.density.gap();
+        if n.kind == "Metric" {
+            gap = m::TIGHT;
+        }
+        if flow.form_slot {
+            gap = m::TIGHT;
+        } else if kind == "Form" && matches!(flow.density, Density::Regular) {
+            gap = m::STACK;
+        }
+        if short {
+            gap = gap.min(if shallow { m::TIGHT } else { m::STACK });
+        }
+        let inset = if short { m::WINDOW_INSET } else { flow.density.inset() };
+        let width = flow.width.max(1.);
+        let count = children(n).count();
+        let mut root = div().flex().min_w_0().min_h_0().gap(px(gap));
+        if measure {
+            let key = n.key.clone();
+            let list = kind == "ItemList";
+            let measure_height = list;
+            root = root.on_bounds_changed(cx.listener(move |w: &mut Window, b: &Bounds<Pixels>, cx| {
+                let next = Room { width: f32::from(b.size.width).round(), list_height: measure_height.then(|| f32::from(b.size.height)) };
+                if next.width > 0. && w.controls.rooms.insert(key.clone(), next) != Some(next) {
+                    if list
+                        && let Some(scroll) = w.controls.scroll.get(&key)
+                        && let Some(row) = scroll.bring
+                    {
+                        if row == 0 {
+                            scroll.handle.set_offset_once_laid_out(cx, point(px(0.), px(0.)));
+                        } else {
+                            scroll.handle.scroll_to_item(cx, row);
+                        }
+                    }
+                    cx.invalidate();
+                }
+            }));
+        }
+        let mut selector = if kind == "TabBar" {
+            let fixed = children(n).filter(|c| c.kind == "Button" && !c.props.contains_key("selected")).map(|c| natural(c) + gap).sum::<f32>();
+            components::tabs(n, (width - fixed).max(1.), cx)
+        } else {
+            None
+        };
+        let mut draw = |child: &Node, row: bool, room: Flow<'_>| self.element(child, row, selected, gestures, room, cx);
+        let meter = meter_parts(n);
+        match kind {
+            "Keypad" => {
+                let keys: Vec<_> = children(n).collect();
+                let columns = n.usize("columns").clamp(1, 12);
+                // Divide the actual space under the display. A change of
+                // scale or palette need not send a new bounds event.
+                let space = m::TIGHT;
+                let across = ((width - space * (columns - 1) as f32) / columns as f32).max(1.);
+                root = root.flex_col().gap(px(space)).flex_1().min_h_0().overflow_hidden();
+                for items in keys.chunks(columns) {
+                    let mut line = div().flex().gap(px(space)).min_w_0().flex_1().min_h_0();
+                    let mut cell = flow.inside(across);
+                    cell.button_min = Some(0.);
+                    cell.keypad = true;
+                    for item in items {
+                        line = line.child(stretch(draw(item, true, cell), 1.));
+                    }
+                    for _ in items.len()..columns {
+                        line = line.child(div().flex_1());
+                    }
+                    root = root.child(line);
+                }
+            }
+            "Dashboard" => {
+                let minimum = if children(n).all(|c| c.kind == "Trend") {
+                    m::BUTTON_MIN_WIDTH + m::CONTROL_PAD
+                } else if children(n).all(|c| c.kind == "Metric" && c.string("detail").is_empty()) {
+                    // A caption and a figure can sit in a narrow column.
+                    // Keep all the figures readable, including translations.
+                    children(n).flat_map(children).map(natural).fold(m::BUTTON_MIN_WIDTH, f32::max)
+                } else {
+                    2.5 * m::BUTTON_MIN_WIDTH
+                };
+                let columns = (((width + gap) / (minimum + gap)).floor() as usize).clamp(1, count.max(1));
+                let column = (width - gap * columns.saturating_sub(1) as f32) / columns as f32;
+                // Keep the last column on the row when three equal
+                // fractional widths would round up past the available room.
+                root = root.flex_col().flex_shrink_0();
+                let mut items = children(n).peekable();
+                while items.peek().is_some() {
+                    let mut row = div().flex().gap(px(gap)).items_start().flex_shrink_0();
+                    for _ in 0..columns {
+                        let item = items.next().map_or_else(div, |item| draw(item, false, flow.inside(column)));
+                        row = row.child(stretch(item, 1.));
+                    }
+                    root = root.child(row);
+                }
+            }
+            "Workspace" | "Pane" | "Panel" | "Section" | "Form" => {
+                root = root.flex_col().gap(px(0.));
+                let mut inside = flow.inside(width);
+                inside.wrap = n.kind == "Confirmation";
+                if matches!(kind, "Panel" | "Workspace") {
+                    if n.number("pad").is_none() {
+                        root = root.p(px(inset));
+                    }
+                    inside.width = (width - 2. * n.number("pad").unwrap_or(inset)).max(1.);
+                    if automatic(n) {
+                        root = stretch(root, 1.);
+                    }
+                } else if kind == "Form" {
+                    inside.labels = Some(label_plan(n, width, short || flow.stacked || flow.form_slot));
+                } else if !n.string("title").is_empty() {
+                    let title = n.string("title").to_owned();
+                    root = root.child(div().agent("Heading", title.clone()).child(StringView::new(title).bold(true).unlabelled().lines(2)));
+                }
+                let mut previous = if kind == "Section" && !n.string("title").is_empty() { "Heading" } else { "" };
+                let mut packed = false;
+                for c in n.visible_children(flow.viewport.0, height).filter(|c| !matches!(c.kind.as_str(), "Title" | "Commands")) {
+                    let mut child = if kind == "Workspace" && c.kind == "Pane" {
+                        if packed {
+                            continue;
+                        }
+                        packed = true;
+                        panes(n, width, inside, &mut draw)
+                    } else {
+                        let child = draw(c, false, inside);
+                        if fills(c) && automatic(c) { stretch(child, 1.) } else { child }
+                    };
+                    let space = distance(previous, c, gap, short);
+                    let tabbed = c.kind == "Pane" && children(c).next().is_some_and(|item| item.kind == "TabBar");
+                    if !short && !tabbed && matches!((previous, c.kind.as_str()), ("Toolbar", "Pane") | ("ActionBar", "Form")) {
+                        root = root.child(separator().into_element().mt(px(m::STACK)));
+                        child = child.mt(px(m::STACK));
+                    } else if space > 0. {
+                        let margin = c.number("margin_top").or(c.number("margin_y")).or(c.number("margin")).unwrap_or(0.);
+                        child = child.mt(px(space + margin));
+                    }
+                    if c.kind == "EmptyState" && !short && !children(n).any(fills) {
+                        root = root.child(stretch(div(), 1.)).child(child).child(stretch(div(), 2.));
+                    } else {
+                        root = root.child(child);
+                    }
+                    previous = &c.kind;
+                }
+                if flow.form_slot {
+                    root = ScrollView::new(&self.scroll[&n.key].handle).auto_hide(true).border(false).background(theme::palette().panel_background).child(root.flex_shrink_0()).into_element();
+                }
+            }
+            "FieldRow" | "Split" => {
+                let split = kind == "Split";
+                // Beside a preview, the settings keep their natural line
+                // heights. Only that form scrolls if the window is short.
+                let preview = preview_form(n).is_some();
+                let labels = flow.labels.unwrap_or_else(|| label_plan(n, width, short || flow.stacked));
+                let meters = !split && count > 1 && children(n).all(|child| meter_parts(child).is_some());
+                let separation = if split || meters { m::SECTION } else { gap };
+                let available = (width - separation * count.saturating_sub(1) as f32).max(1.);
+                let minimum = if split {
+                    3. * m::BUTTON_MIN_WIDTH
+                } else if meters {
+                    m::BUTTON_MIN_WIDTH
+                } else {
+                    let field = words("0000-00-00 00:00", style::PLAIN_SIZE, false, false) + 2. * m::TEXT_INSET;
+                    if labels.above && !matches!(flow.density, Density::Compact) {
+                        field.max(2. * m::BUTTON_MIN_WIDTH + m::TIGHT)
+                    } else {
+                        field + if labels.above { 0. } else { labels.width + m::SPACING }
+                    }
+                };
+                let across = count > 1 && (if split { preview || width >= 720. - 2. * inset } else { meters || labels.above || short }) && available >= minimum * count as f32;
+                if across {
+                    root = root.gap(px(separation));
+                } else {
+                    root = root.flex_col();
+                }
+                if split && automatic(n) {
+                    root = stretch(root, 1.);
+                }
+                let favor = match n.string("balance") {
+                    "leading" => Some(0),
+                    "trailing" => count.checked_sub(1),
+                    _ => None,
+                };
+                for (i, c) in children(n).enumerate() {
+                    let weight = if split && across && Some(i) == favor { 1.5 } else { 1. };
+                    let total = count as f32 + if split && favor.is_some() { 0.5 } else { 0. };
+                    let size = if across { available * weight / total } else { width };
+                    let mut inside = flow.inside(size);
+                    inside.form_slot = preview && c.kind == "Form";
+                    if !split {
+                        inside.labels = Some(labels);
+                    }
+                    let child = draw(c, false, inside);
+                    let expand = across || (split && c.number("grow") != Some(0.) && (count > 1 || fills(c) || c.number("grow").is_some()));
+                    root = root.child(if expand { stretch(child, weight) } else { child });
+                }
+            }
+            "Labeled" => {
+                let labels = flow.labels.unwrap_or_else(|| label_plan(n, width, short || flow.stacked));
+                let top = labels.above || width < labels.width + m::SPACING + m::BUTTON_MIN_WIDTH;
+                let caption = StringView::new(n.string("label").to_owned());
+                let mut label = div().min_w_0().flex_shrink_0().child(if top { caption.lines(3) } else { caption.cut(true).height(m::CONTROL_HEIGHT) });
+                let free = if top {
+                    root = root.flex_col().gap(px(m::TIGHT));
+                    width
+                } else {
+                    root = root.items_start().gap(px(m::SPACING));
+                    label = label.w(px(labels.width)).h(px(m::CONTROL_HEIGHT)).flex().flex_col().justify_center();
+                    width - labels.width - m::SPACING
+                };
+                let mut field = div().flex().items_center().gap(px(gap)).min_w_0().flex_wrap();
+                for (i, c) in children(n).filter(|c| !related(c)).enumerate() {
+                    let mut cell = flow.inside(free);
+                    cell.flexible = i == 0;
+                    cell.problem = i == 0 && children(n).any(|c| c.kind == "Problem");
+                    cell.limit = Some(free);
+                    let part = draw(c, true, cell);
+                    let unit = i == 0 && c.kind == "Field" && count == 2 && children(n).nth(1).is_some_and(|u| u.kind == "Text");
+                    field = field.child(if unit && c.number("width").is_none() {
+                        let chars = c.string("text").chars().count().clamp(4, 12);
+                        let w = words(&"0".repeat(chars), style::PLAIN_SIZE, false, false) + 2. * m::TEXT_INSET;
+                        part.w(px(w.min(free))).flex_shrink_0()
+                    } else if cell.flexible && c.number("width").is_none() {
+                        stretch(part, 1.).min_w(px(m::BUTTON_MIN_WIDTH.min(free)))
+                    } else {
+                        part
+                    });
+                }
+                let mut contents = div().flex().flex_col().min_w_0().gap(px(m::TIGHT)).child(field);
+                if !top {
+                    contents = contents.flex_1();
+                }
+                for note in children(n).filter(|c| related(c)) {
+                    contents = contents.child(draw(note, false, flow.inside(free)));
+                }
+                root = root.child(label).child(contents);
+            }
+            "Toolbar" if meter.is_some() => {
+                let (bar, value, action) = meter.unwrap();
+                // The label and reading share a baseline above the track.
+                // Give a long translation a second line before wrapping
+                // the text itself. Cancel stays beside the whole meter
+                // when there is room and moves below it otherwise.
+                let title = bar.string("name");
+                let label_width = words(title, style::PLAIN_SIZE, false, false);
+                let reading = natural(value);
+                let needed = label_width + m::SPACING + reading;
+                let reserve = action.map_or(0., |button| natural(button) + gap);
+                let alongside = needed + reserve <= width;
+                let room = if alongside { width - reserve } else { width };
+                let mut cell = flow.inside(room);
+                cell.meter = true;
+                let label = StringView::new(title.to_owned()).height(m::LABEL_ROW).unlabelled();
+                let mut line = div().flex().min_w_0().flex_shrink_0();
+                if needed <= room {
+                    line = line.gap(px(m::SPACING)).items_center().child(label.cut(true).into_element().flex_1().min_w_0()).child(draw(value, true, cell).flex_shrink_0());
+                } else {
+                    let mut status = cell;
+                    status.wrap = true;
+                    status.meter = reading <= room;
+                    let heading = if label_width > room { label.lines(3).into_element() } else { label.cut(true).into_element().w_full() };
+                    line = line.flex_col().gap(px(olo_kit::widgets::STATUS_GAP)).child(heading).child(draw(value, false, status));
+                }
+                let meter = div().flex().flex_col().min_w_0().gap(px(olo_kit::widgets::STATUS_GAP)).child(line).child(draw(bar, false, cell));
+                root = root.flex_shrink_0();
+                if alongside {
+                    root = root.items_center().child(stretch(meter, 1.));
+                } else {
+                    root = root.flex_col().items_end().child(meter.w_full());
+                }
+                if let Some(button) = action {
+                    root = root.child(draw(button, true, flow.inside(width)));
+                }
+            }
+            "Toolbar" | "ActionBar" | "TabBar" => {
+                let actions = kind == "ActionBar";
+                let tabs = kind == "TabBar";
+                let gaps = count.saturating_sub(1) as f32;
+                let natural_width: f32 = children(n).map(natural).sum();
+                let compact = natural_width + gaps * gap > width;
+                let space = if compact { m::TIGHT } else { gap };
+                // Repeating toolbars use the same button pitch when it fits.
+                let pitch = m::BUTTON_MIN_WIDTH + m::TIGHT;
+                let reserve: f32 = children(n).filter(|c| c.kind == "Button").map(|c| (pitch - natural(c)).max(0.)).sum();
+                let short_labels = compact && natural_width + gaps * space > width;
+                let minimum = if short_labels && !tabs {
+                    Some(2. * m::CONTROL_HEIGHT)
+                } else if !actions && !tabs && natural_width + gaps * space + reserve <= width {
+                    Some(pitch)
+                } else {
+                    None
+                };
+                root = root.gap(px(space)).items_center().flex_wrap().flex_shrink_0();
+                if actions {
+                    root = match n.string("position") {
+                        "start" => root,
+                        "spread" => root.justify_between(),
+                        _ => root.justify_end(),
+                    };
+                }
+                let tab = |c: &Node| tabs && c.kind == "Button" && c.props.contains_key("selected");
+                let buttons = children(n).filter(|c| tab(c)).count();
+                let cap = if buttons == 0 {
+                    width
+                } else {
+                    let fixed: f32 = children(n).filter(|c| !tab(c)).map(natural).sum();
+                    ((width - fixed - space * count.saturating_sub(1) as f32) / buttons as f32).max(m::BUTTON_MIN_WIDTH)
+                };
+                let mut remaining = true;
+                let folded = selector.is_some();
+                let mut apart = false;
+                let separate = actions && n.string("position").is_empty() && !children(n).any(|c| c.kind == "Space");
+                for c in children(n) {
+                    if folded && tab(c) {
+                        if let Some(selector) = selector.take() {
+                            root = root.child(stretch(selector, 1.));
+                        }
+                        continue;
+                    }
+                    if folded && c.kind == "Space" {
+                        continue;
+                    }
+                    if apart && c.string("kind") != "destructive" {
+                        root = root.child(div().flex_1());
+                        apart = false;
+                    }
+                    apart |= separate && c.string("kind") == "destructive";
+                    let room = if c.kind == "Choices" { (width - (natural_width - natural(c)) - gaps * space).max(m::BUTTON_MIN_WIDTH).min(width) } else { width };
+                    let mut cell = flow.inside(room);
+                    cell.limit = Some(if tab(c) { cap.min(width) } else { width });
+                    cell.button_min = minimum;
+                    cell.shorten = short_labels;
+                    cell.flexible = remaining && (matches!(c.kind.as_str(), "Field" | "Slider" | "Bar") || (c.kind == "Text" && !numeric(c))) && c.number("width").is_none();
+                    cell.center = cell.flexible && count == 3 && children(n).next().is_some_and(|c| c.kind == "Button") && children(n).last().is_some_and(|c| c.kind == "Button");
+                    remaining &= !cell.flexible;
+                    let mut item = draw(c, true, cell);
+                    if cell.flexible && c.number("grow").is_none() {
+                        let min = if c.kind == "Text" { natural(c).min(m::BUTTON_MIN_WIDTH) } else { m::BUTTON_MIN_WIDTH };
+                        item = stretch(item, 1.).min_w(px(min.min(width)));
+                    }
+                    root = root.child(item);
+                }
+            }
+            "ItemList" => {
+                let available = (width - 2. * m::CELL_INSET - m::CONTROL_HEIGHT).max(1.);
+                let aligned = columns(n, available);
+                let inside = Flow { columns: Some(&aligned), ..flow.inside(available) };
+                // In a very short tile the well may show exactly one row.
+                // Centre its contents between the two inside edges.
+                let frame = 2. * style::line_pixels(scale) / scale;
+                let line = self.rooms.get(&n.key).and_then(|r| r.list_height).map(|h| h - 2. * frame).filter(|h| shallow && (m::LIST_ROW..=m::CONTROL_HEIGHT + m::TIGHT).contains(h));
+                let row_gap = if matches!(flow.density, Density::Compact) { m::TIGHT } else { gap.min(m::SPACING) };
+                let left = (m::TEXT_INSET - frame).max(0.);
+                let edge = if shallow { 0. } else { m::CELL_INSET };
+                // Each row is a direct scroll child. The handle can reveal
+                // the selected row after reflow without estimating heights.
+                let items = children(n).enumerate().map(|(index, c)| {
+                    let mut row = inside;
+                    row.line_height = line.filter(|_| fits_row(c));
+                    let item = draw(c, false, row);
+                    let item = if let Some(h) = line
+                        && fits_row(c)
+                    {
+                        item.h(px(h))
+                    } else {
+                        item
+                    };
+                    div().flex().flex_col().min_w_0().flex_shrink_0().px(px(left)).pt(px(if index == 0 { edge } else { row_gap })).pb(px(if index + 1 == count { edge } else { 0. })).child(item)
+                });
+                let scroll = ScrollView::new(&self.scroll[&n.key].handle).background(theme::palette().list_background).children(items);
+                root = root.relative().flex_col().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()).child(scroll);
+                if automatic(n) {
+                    root = stretch(root, 1.);
+                }
+            }
+            "ListItem" => {
+                let first = usize::from(n.flag("lead"));
+                let mut fills = false;
+                let mut digits = children(n).rev().take_while(|c| numeric(c)).count();
+                let value_start = count - digits;
+                root = root.items_center().min_h(px(m::LIST_ROW)).flex_shrink_0();
+                for (i, c) in children(n).enumerate() {
+                    if i == value_start && !fills {
+                        root = root.child(div().flex_1());
+                    }
+                    let mut cell = flow.inside(width);
+                    cell.line_height = flow.line_height;
+                    cell.right = i >= value_start && flow.columns.is_some();
+                    cell.flexible = !fills && i >= first && i < value_start && c.kind == "Text" && c.number("width").is_none();
+                    let mut item = draw(c, true, cell);
+                    if i < first
+                        && let Some(cols) = flow.columns
+                    {
+                        item = item.w(px(cols.lead)).flex_shrink_0();
+                    } else if cell.flexible {
+                        fills = true;
+                        item = stretch(item, 1.);
+                    } else if cell.right {
+                        digits -= 1;
+                        if let Some(&w) = flow.columns.and_then(|cols| cols.values.get(digits)) {
+                            item = item.w(px(w)).flex_shrink_0();
+                        }
+                    }
+                    fills |= c.kind == "Space" || c.number("grow").is_some_and(|g| g > 0.);
+                    root = root.child(item);
+                }
+            }
+            "EmptyState" => {
+                root = root.flex_col().items_center().py(px(if shallow {
+                    0.
+                } else if short {
+                    m::TIGHT
+                } else {
+                    inset
+                }));
+                let mut heading = true;
+                for c in children(n) {
+                    let mut cell = flow.inside(width);
+                    cell.center = true;
+                    cell.heading = c.kind == "Text" && heading;
+                    heading &= !cell.heading;
+                    let item = draw(c, false, cell);
+                    root = root.child(if c.kind == "Text" { item.w_full() } else { item });
+                }
+            }
+            _ => unreachable!(),
+        }
+        root
+    }
+}

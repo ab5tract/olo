@@ -608,7 +608,7 @@ fn check_tag_locations(file: &str) -> anyhow::Result<()> {
     let source = str::from_utf8(&base.files["app.otalk"])?
         .replace("action increment() for line countUp", "action increment()")
         .replace("    view {", "    view for line countUp {")
-        .replace("Column(gap: 8) for line countUp", "Column(gap: 8)")
+        .replace("Panel() for line countUp", "Panel()")
         .replace("    view for", "    // @anchor before-view\n    view for");
     assert_eq!(source.matches("for line countUp").count(), 1);
     let source = if file == "app.otalk" {

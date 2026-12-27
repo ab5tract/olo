@@ -272,9 +272,14 @@ fn a_window_waits_for_a_held_scroll_arrow() {
     let arrow = at(window, "Scroll Down");
     motion(window, arrow, false);
     button(window, arrow, true);
-    let waiting = on(window, |w, cx| {
-        w.message(Message::Pause(10), cx);
-        w.revision.as_ref().unwrap().waiting
+    on(window, |w, cx| w.message(Message::Pause(10), cx));
+    // Scrolling can queue a request for the next slice of the table.
+    // The window checks the pointer once that request finishes.
+    lint::until_drawn(window, "the vote while holding the scroll arrow", |w, _| w.revision.as_ref().is_some_and(|r| r.waiting.is_some() || r.paused_at.is_some()));
+    let waiting = on(window, |w, _| {
+        let revision = w.revision.as_ref().unwrap();
+        assert!(revision.paused_at.is_none());
+        revision.waiting
     });
     assert_eq!(waiting, Some("Release the pointer to update."));
     on(window, |w, cx| w.window_activated(false, cx));

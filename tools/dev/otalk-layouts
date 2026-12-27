@@ -1,0 +1,1163 @@
+#!/usr/bin/python3
+"""Exercise the otalk layouts in live windows on a private Olo desktop."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import tempfile
+import time
+
+
+helper = Path(__file__).with_name("otalk")
+otalk = runpy.run_path(str(helper if helper.is_file() else Path.cwd() / "tools/dev/otalk"))
+DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam")
+GERMAN = ("hours", "billing")
+APPS = ("hours", "billing", "notebook", "planner", "availability", "starter", *DEMOS)
+THEMES = ("light", "dark", "night")
+SCALES = (1, 1.25, 1.5, 1.75, 2)
+TILES = {
+    "zoomed": (0, 0, 1, 1),
+    "vertical-half": (0, 0, .5, 1),
+    "horizontal-half": (0, 0, 1, .5),
+    "quarter": (0, 0, .5, .5),
+    "vertical-third": (0, 0, 1 / 3, 1),
+    "horizontal-third": (0, 2 / 3, 1, 1 / 3),
+}
+EDITORS = {"hours": "Note", "notebook": "Document", "notebook-search": "Find"}
+PROVIDERS = {"planner": "Check proofs", "availability": "Free from "}
+DRAFT = "Ferry landing at Pier 3"
+REPLACEMENT = "Ferry timetable"
+ADD = ("Add one", "+1", "Add 1")
+
+
+def dimensions(value):
+    width, height = map(int, value.lower().split("x"))
+    if min(width, height) < 1:
+        raise argparse.ArgumentTypeError("Use a positive width and height.")
+    return width, height
+
+
+def tile_span(length, start, span, gap):
+    # app_server's shell::tiling::part_span rounds the endpoints separately.
+    # Each interior edge gives up half the gap. The leading edge takes the
+    # extra point if the gap is odd.
+    lo = int(length * start + .5)
+    hi = int(length * (start + span) + .5)
+    before = gap - gap // 2 if lo > 0 else 0
+    after = gap // 2 if hi < length else 0
+    room = (hi - lo) // 2
+    total = before + after
+    if total > room:
+        before, after = before * room // total, after * room // total
+    return lo + before, max(1, hi - after - lo - before)
+
+
+def options():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apps", nargs="*", help="defaults to " + ", ".join(APPS))
+    parser.add_argument("--out", type=Path, help="new directory for reviews, trees and pictures")
+    parser.add_argument("--theme", choices=THEMES, default="light")
+    parser.add_argument("--scale", type=float, choices=SCALES, default=1)
+    parser.add_argument("--matrix", action="store_true", help="use all three themes at all five scales")
+    parser.add_argument("--language", choices=("en", "de"), default="en",
+                        help="use de for the German Hours and Billing checks")
+    parser.add_argument("--size", type=dimensions, default="840x560", help="content size in points for the picture")
+    parser.add_argument("--screen", type=dimensions, default="2560x1600", help="desktop size in pixels")
+    parser.add_argument("--tiles", action="store_true", help="also review the six ui-lint tiling layouts")
+    parser.add_argument("--small", action="store_true", help="also review 330x207 and 408x204 points")
+    parser.add_argument("--all-sizes", action="store_true", help="save a picture at every size, including tiles")
+    args = parser.parse_args()
+    available = GERMAN if args.language == "de" else APPS
+    args.apps = list(dict.fromkeys(args.apps)) or available
+    if set(args.apps) - set(available):
+        parser.error("Choose from " + ", ".join(available) + f" for --language {args.language}.")
+    return args
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def captions(app, language):
+    # Translate only names and captions that the package binds. Billing's
+    # “Project” and “Draft total” have no catalog entries.
+    if language == "en":
+        return {}
+    folder = otalk["ROOT"] / "data/otalk/apps" / app / "catalogs"
+    english = json.loads((folder / "en.json").read_text())
+    translated = json.loads((folder / f"{language}.json").read_text())
+    return {caption: translated[key] for key, caption in english.items()
+            if key.endswith((".name", ".label")) and key in translated}
+
+
+def control(nodes, role, *names):
+    return next((n for n in nodes if n["role"] == role and n.get("name") in names
+                 and not n.get("offscreen") and n["enabled"] and n.get("clickable")), None)
+
+
+def visible(node, content):
+    # Wholly clipped nodes retain their layout bounds in the kit tree.
+    return (node and not node.get("offscreen") and not node.get("covered")
+            and all(node[d] > 0 and node[a] >= 0 and node[a] + node[d] <= content[d] + .0001
+                    for a, d in (("x", "width"), ("y", "height"))))
+
+
+def pressed(node):
+    return bool(node and (node.get("checked") or node.get("selected")))
+
+
+def disk_point(window, node):
+    c = window["content"]
+    if not visible(node, c):
+        raise RuntimeError("Cannot reach the control in this window.")
+    return tuple(round(c[a] + node[a] + node[d] / 2) for a, d in (("x", "width"), ("y", "height")))
+
+
+def disk_row(nodes, name):
+    # ColumnListView joins the cell texts with two spaces.
+    return next((n for n in nodes if n["role"] == "Row" and not n.get("offscreen")
+                 and (n.get("name") or "").partition("  ")[0] == name), None)
+
+
+def disk_label(nodes, path):
+    return next((n for n in nodes if n["role"] == "Label" and n.get("name") == path
+                 and not n.get("offscreen")), None)
+
+
+def disk_size(allocated):
+    # The disposable Island fixture fits in KB. Filesystems allocate
+    # different amounts for directory entries and compressed text.
+    if allocated < 1024:
+        return f"{allocated} bytes"
+    kb = allocated / 1024
+    return f"{kb:.1f} KB" if kb < 100 else f"{kb:.0f} KB"
+
+
+def disk_errors(nodes, content, *, picker=False, inside=False):
+    def button(name):
+        return visible(control(nodes, "Button", name), content)
+
+    if picker:
+        if not button("Scan") or not button("Scan a Folder…"):
+            yield "DiskUsage needs the native volume picker and the folder button."
+        return
+    for name in ("Volumes", "Collector", "Rescan", "Move to Trash", "Delete…"):
+        if not button(name):
+            yield f"Cannot reach the DiskUsage button “{name}”."
+    up = next((n for n in nodes if n["role"] == "Button" and n.get("name") == "Up"), None)
+    if not visible(up, content) or bool(up.get("enabled")) != inside:
+        yield "Up should work inside Music and stop at Island."
+    path = "~/Island/Music" if inside else "~/Island"
+    if not visible(disk_label(nodes, path), content):
+        yield f"DiskUsage lost the path {path}."
+    name = "Concert notes.txt" if inside else "Music"
+    row = disk_row(nodes, name)
+    if not visible(row, content) or row["height"] < 19 or (not inside and not pressed(row)):
+        yield f"The file list should show {name} and select Music after Up."
+    if not pressed(control(nodes, "Button", "Collector")):
+        yield "The Collector should stay open."
+    summary = next((n for n in nodes if n["role"] == "Label" and
+                    (n.get("name") or "").startswith("Collector: 1 item ")), None)
+    if not visible(summary, content):
+        yield "The Collector should still contain one item."
+    elif row and not inside:
+        size = row["name"].split("  ")[1:2]
+        if not size or not summary["name"].endswith(" " + size[0]):
+            yield "The Collector should show the same size as the Music row."
+    w, h = content["width"], content["height"]
+    if (w >= 650 and h >= 500) or h >= 700:
+        if not button(name):
+            yield f"The ring chart should have a clickable slice for {name}."
+    if h >= 540 and w >= 480 and not button("Remove Music from the Collector"):
+        yield "The expanded Collector lost the Music chip."
+
+
+def stacked_entry_errors(nodes, content, text):
+    log = next((n for n in nodes if n["role"] == "List" and n.get("name") == text("Entries")), None)
+    if not visible(log, content):
+        yield "The stacked log is missing."
+        return
+    rows = [n for n in nodes if n["role"] == "ListItem"]
+    # A partially clipped row only reports the height still in view.
+    height = max((n["height"] for n in rows), default=0)
+    if log["height"] < height:
+        return
+    selected = [n for n in rows if pressed(n)]
+    if len(selected) != 1 or selected[0].get("name") != "Thu 09:00 Ferry":
+        yield "The log should select Thursday’s 09:00 Ferry entry."
+        return
+    row = selected[0]
+    if (not visible(row, content) or row["height"] + .01 < height
+            or row["y"] < log["y"] or row["y"] + row["height"] > log["y"] + log["height"] + .01):
+        yield "The stacked log clips or hides Thursday’s selected Ferry entry."
+
+
+def notebook_errors(nodes, content, searching, compact):
+    search = control(nodes, "Button", "Search")
+    if pressed(search) != searching:
+        yield "Search should stay pressed only while its inspector is open."
+    if pressed(control(nodes, "Button", "Sources")):
+        yield "Sources is pressed with its inspector closed."
+    close = control(nodes, "Button", "Close")
+    if searching and compact:
+        if visible(close, content):
+            yield "Close should disappear with the document tabs."
+        return
+    editor = control(nodes, "TextInput", "Document")
+    if not visible(close, content):
+        yield "Cannot reach Close on the document tab bar."
+    elif visible(editor, content):
+        # Document covers the text area, excluding its frame and scrollbar.
+        center = close["x"] + close["width"] / 2
+        if not editor["x"] <= center <= editor["x"] + editor["width"] or close["y"] + close["height"] > editor["y"]:
+            yield "Close should sit above the document editor."
+
+
+def departure_errors(nodes, content, position, clock, station, order=None, query=""):
+    def find(role, name):
+        return next((n for n in nodes if n["role"] == role and n.get("name") == name and visible(n, content)), None)
+
+    count = 36 if query == "Harbor" else 216
+    if (find("Table", "Departures") or {}).get("value") != str(count):
+        yield f"Departures should show {count} matching trains."
+    field = find("TextInput", "Search")
+    if not field or not field.get("clickable") or (field.get("value") or "") != query:
+        yield f"Expected Search to contain “{query}”."
+    for name, enabled in (("Clear", bool(query)), ("First", position > 1), ("Last", position < count)):
+        button = find("Button", name)
+        if not button or button["enabled"] != enabled or (enabled and not button.get("clickable")):
+            yield f"Expected a visible, {'enabled' if enabled else 'disabled'} {name} button."
+    headings = sorted((n for n in nodes if n["role"] == "ColumnHeader" and visible(n, content)), key=lambda n: n["x"])
+    if [h.get("name") for h in headings[:3]] != ["Time", "To", "Status"]:
+        yield "Time, To and Status must be the first three visible columns."
+    status = find("ColumnHeader", "Status")
+    if status and status.get("clickable"):
+        yield "Status should not sort the board."
+    time_header = control(nodes, "ColumnHeader", "Time")
+    if not time_header or time_header.get("value") != order or bool(time_header.get("selected")) != bool(order):
+        yield f"Expected the Time column to be {order or 'unsorted'}."
+    if not find("Label", f"{position} of {count}"):
+        yield f"Expected the footer to say “{position} of {count}”."
+
+    # The native tree lists cells beside their row. A destination repeats
+    # every six trains, so match both cells to the selected row's bounds.
+    rows = [n for n in nodes if n["role"] == "Row" and n.get("selected") and visible(n, content)]
+    if len(rows) != 1 or rows[0].get("name") != f"Row {position}":
+        yield f"Expected row {position} to be selected and visible."
+        return
+    row = rows[0]
+    cells = [n for n in nodes if n["role"] == "Cell" and visible(n, content)]
+
+    def on_row(line, name):
+        return next((c for c in cells if c.get("name") == name
+                     and line["y"] <= c["y"] + c["height"] / 2 < line["y"] + line["height"]), None)
+
+    if not on_row(row, clock) or not on_row(row, station):
+        yield f"Expected visible cells for {clock} {station} on the selected row."
+    if status:
+        reading = on_row(row, "Boarding" if clock == "06:00" else "On time")
+        if not reading or abs(reading["x"] - status["x"]) > 1 or abs(reading["width"] - status["width"]) > 1:
+            yield "The selected train’s status should be visible under Status."
+        # A309 is six rows above the last train. Short tiles can scroll it away.
+        for cell in cells:
+            if cell.get("name") == "23:25" and time_header and abs(cell["x"] - time_header["x"]) <= 1:
+                delay = on_row(cell, "+5 min")
+                if not delay or abs(delay["x"] - status["x"]) > 1:
+                    yield "The 23:25 departure should show +5 min under Status."
+
+
+def track_errors(nodes, content, label, reading, *, full=False):
+    bar = next((n for n in nodes if n["role"] == "ProgressBar" and n.get("name") == label), None)
+    text = next((n for n in nodes if n["role"] == "Label" and n.get("name") == reading), None)
+    if not visible(bar, content) or not visible(text, content):
+        yield f"Missing {label} or its status."
+        return
+    right = bar["x"] + bar["width"]
+    if abs(text["x"] + text["width"] - right) > 1:
+        yield f"The {label} track must reach the right edge of {reading}."
+    if not 0 <= bar["y"] - (text["y"] + text["height"]) <= 4:
+        yield f"{reading} should sit immediately above the {label} track."
+    if full and (abs(bar["x"] - 16) > 1 or abs(content["width"] - right - 16) > 1):
+        yield f"The {label} track should fill the window between the insets."
+
+
+def keypad_errors(nodes, content, state):
+    if any(n["role"] == "MenuBar" for n in nodes):
+        yield "DeskCalc should keep its commands in the context menu."
+    keys = sorted((n for n in nodes if n["role"] == "Button"), key=lambda n: (n["y"], n["x"]))
+    if state == "calculator-compact":
+        if keys or any(n.get("name") == "Keypad" for n in nodes):
+            yield "No Keypad should leave only the display."
+        return
+    names = list("789()456×÷123+−0.⌫=C")
+    if state == "calculator-scientific":
+        names = "ln sin cos tan π log asin acos atan sqrt exp sinh cosh tanh cbrt ! ceil floor E ^".split() + names
+    if [k.get("name") for k in keys] != names or not all(
+            visible(k, content) and k.get("clickable") and k["enabled"] for k in keys):
+        yield f"DeskCalc should show {len(names)} usable keys in the native order."
+        return
+    for axis in ("width", "height"):
+        if max(k[axis] for k in keys) - min(k[axis] for k in keys) > 1:
+            yield f"DeskCalc keys have unequal {axis}."
+    for i, key in enumerate(keys):
+        row, column = divmod(i, 5)
+        if abs(key["x"] - keys[column]["x"]) > 1 or abs(key["y"] - keys[5 * row]["y"]) > 1:
+            yield f"DeskCalc key {key['name']} does not align with its row or column."
+        if ((column and key["x"] <= keys[i - 1]["x"] + keys[i - 1]["width"]) or
+                (row and key["y"] <= keys[i - 5]["y"] + keys[i - 5]["height"])):
+            yield f"DeskCalc key {key['name']} touches another key."
+
+
+def check_controls(app, nodes, content, text, *, opening=False):
+    # Scrollable lists can legitimately have rows below the viewport. Check
+    # the controls and labels the current task needs, each by its own role.
+    def shown(role, name, value=None):
+        return any(n["role"] == role and n.get("name") == name and visible(n, content)
+                   and (value is None or n.get("value") == value) for n in nodes)
+
+    def require(role, *names):
+        for name in names:
+            name = text(name)
+            if not visible(control(nodes, role, name), content):
+                yield f"Cannot reach {role} “{name}”."
+
+    def labels(*names):
+        for name in names:
+            name = text(name)
+            if not shown("Label", name):
+                yield f"Cannot see label “{name}”."
+
+    def value(name, expected, role="Label"):
+        if not shown(role, name, expected):
+            yield f"Expected {role} “{name}” to show “{expected}”."
+
+    # The VM gets the content height less metrics::MENU_BAR_HEIGHT.
+    compact = content["width"] < 720 and content["height"] - 26 < 340
+    if app in EDITORS:
+        name = text(EDITORS[app])
+        editor = control(nodes, "TextInput", name)
+        if not visible(editor, content):
+            yield f"Cannot reach the {name} editor."
+        elif not opening and (editor.get("value") != ("Ferry" if app == "notebook-search" else DRAFT) or not editor.get("focused")):
+            yield f"The {name} editor lost the draft or keyboard focus."
+    if app == "hours":
+        yield from labels("Project", "Start", "End")
+        yield from require("TextInput", "Project", "Start", "End")
+        if opening:
+            yield from require("Button", "New Entry")
+        else:
+            yield from require("Button", "Discard", "Save Entry")
+        if not compact:
+            yield from labels("Week of", "Week total")
+            if not opening and not shown("Button", text("New Entry")):
+                yield "New Entry should remain visible while editing."
+            if content["width"] < 720:
+                yield from stacked_entry_errors(nodes, content, text)
+    elif app == "billing":
+        yield from labels("Project", "Rate (¢/h)", "Draft minutes", "Draft total")
+        yield from require("TextInput", "Hourly rate")
+        if opening:
+            if not any(n["role"] == "CheckBox" and n["enabled"] and visible(n, content) for n in nodes):
+                yield "Billing should show an unbilled charge."
+        else:
+            yield from require("Button", "Clear Draft", "Finalize Invoice")
+            if not any(n["role"] == "CheckBox" and n.get("checked") and visible(n, content) for n in nodes):
+                yield "The selected charge should be visible and checked."
+    elif app in ("notebook", "notebook-search"):
+        yield from require("Button", "New", "File", "Search", "Sources")
+        yield from notebook_errors(nodes, content, app == "notebook-search", compact)
+        if app == "notebook-search":
+            yield from require("ListItem", "Line 1")
+            yield from labels("Matches", f"1 · {REPLACEMENT}")
+            if not compact and not shown("TextInput", "Document", REPLACEMENT):
+                yield "The edited document should be visible next to the search results."
+    elif app == "starter":
+        if not visible(control(nodes, "Button", *ADD), content):
+            yield "Cannot reach the increment button."
+        yield from value("total", "0" if opening else "1")
+    elif app == "planner":
+        yield from labels("To-Do", "Check proofs", "Calendar", "Wed 15:00 · Studio review",
+                          "Files", "Proofs.txt", "Mail", "Atlas brief")
+    elif app == "availability":
+        yield from labels("Free from 09:00 to 15:00", "Free from 16:00 to 17:00")
+    elif app == "mixer":
+        yield from require("CheckBox", "Mute", "Mono")
+        yield from require("Segment", "Speech", "Music", "Film")
+        yield from require("Slider", "Voice")
+        for slider in (n for n in nodes if n["role"] == "Slider" and not n.get("offscreen")):
+            label = slider.get("name")
+            if not label:
+                yield "A channel has an extra slider without a label."
+                continue
+            amount = next((n for n in nodes if n.get("name") == label + " level"), None)
+            if visible(amount, content) and visible(slider, content):
+                if abs(slider["x"] + slider["width"] - amount["x"] - amount["width"]) > 1:
+                    yield f"The {label} slider does not reach the reading’s right edge."
+        if not (control(nodes, "Segment", "Speech") or {}).get("selected"):
+            yield "Muting should preserve the Speech preset."
+        if (control(nodes, "CheckBox", "Mute") or {}).get("checked") != (not opening):
+            yield "Mute should be off at launch and on after the click."
+        if not opening:
+            yield from require("Button", "Save")
+        for side, level in (("Left", "46%"), ("Right", "42%")):
+            expected = level if opening else "0%"
+            yield from value(side, expected, "ProgressBar")
+            yield from value(side + " output", expected)
+            yield from track_errors(nodes, content, side, side + " output")
+        bars = [n for n in nodes if n["role"] == "ProgressBar" and visible(n, content)]
+        if len(bars) == 2:
+            left, right = sorted(bars, key=lambda n: n["x"])
+            if abs(left["width"] - right["width"]) > 1 or abs(right["x"] - left["x"] - left["width"] - 24) > 1:
+                yield "Mixer needs equal channel widths and one section gap."
+    elif app == "departures":
+        if opening:
+            yield from departure_errors(nodes, content, 1, "06:00", "Harbor")
+        else:
+            yield from departure_errors(nodes, content, 216, "23:55", "Summit", "ascending")
+    elif app in ("quiz", "quiz-answer"):
+        first_card = opening or app == "quiz-answer"
+        yield from value("Prompt", "Good morning" if first_card else "Please")
+        yield from value("Progress", "0 of 6 remembered" if first_card else "1 of 6 remembered")
+        yield from value("Spanish phrases", "0%" if first_card else "17%", "ProgressBar")
+        yield from track_errors(nodes, content, "Spanish phrases", "Progress", full=True)
+        yield from require("Button", "Restart")
+        if app == "quiz-answer":
+            yield from value("Answer", "Buenos días")
+            yield from require("Button", "Again", "Remembered")
+        else:
+            yield from require("Button", "Reveal")
+    elif app == "convert":
+        yield from require("TextInput", "Amount")
+        yield from require("Button", "Swap")
+        if menu := control(nodes, "ComboBox", "Measurement"):
+            if not visible(menu, content) or menu.get("value") != "Distance":
+                yield "The Measurement menu lost the selected unit group."
+        else:
+            yield from require("Segment", "Distance", "Mass", "Temperature")
+            if not (control(nodes, "Segment", "Distance") or {}).get("selected"):
+                yield "Distance should stay selected after swapping units."
+        yield from value("Amount", "10", "TextInput")
+        yield from value("Result", "6.214 mi" if opening else "16.093 km", "Group")
+    elif app in ("diskusage", "diskusage-inside", "diskusage-picker"):
+        yield from disk_errors(nodes, content, picker=opening or app == "diskusage-picker",
+                               inside=app == "diskusage-inside")
+    elif app == "tracker":
+        if opening:
+            yield from require("ListItem", "Island")
+        else:
+            yield from require("ListItem", "Island", "Music", "Photos", "Read me.txt")
+            yield from require("Button", "Up")
+    elif app == "sam":
+        yield from require("Button", "Biscuit Bay", "Start")
+        for role, name in (("Group", "Olo dunes"), ("Image", "Sam"), ("Image", "Flying toaster"), ("Image", "O ring")):
+            if not shown(role, name):
+                yield f"Cannot see {name} on the starting course."
+    elif app.startswith("calculator"):
+        yield from keypad_errors(nodes, content, app)
+        yield from require("TextInput", "Expression")
+        entry = control(nodes, "TextInput", "Expression") or {}
+        if not entry.get("focused"):
+            yield "DeskCalc lost keyboard focus in the expression."
+        if not opening:
+            expected, lines = {
+                "calculator": ("42", ["6×7 ="]),
+                "calculator-error": ("7/0", ["7/0", "Can’t divide by zero"]),
+                "calculator-recovered": ("7", ["7/1 ="]),
+                "calculator-scientific": ("0.5", ["sin(30) ="]),
+                "calculator-compact": ("512", ["2^3^2 ="]),
+            }[app]
+            yield from value("Expression", expected, "TextInput")
+            captions = [n for n in nodes if n["role"] == "Label" and visible(n, content)]
+            if [n.get("name") for n in captions] != lines:
+                yield f"DeskCalc should show {lines} on its display."
+            elif entry:
+                if captions[0]["y"] + captions[0]["height"] > entry["y"]:
+                    yield "The previous expression overlaps the entry."
+                if any(abs(c["x"] + c["width"] - entry["x"] - entry["width"]) > 2 for c in captions):
+                    yield "DeskCalc display lines should align on the right."
+    elif app == "activity":
+        yield from labels("Example data")
+        if not (shown("ListItem", "Overview") or shown("ComboBox", "Section", "Overview") or shown("Button", "Overview")):
+            yield "Activity needs the page selector."
+        if not shown("Heading", "CPU"):
+            yield "The Overview should show CPU usage."
+    elif app == "screenshot":
+        yield from require("Button", "Record…", "New Screenshot")
+        for name in ("Copy to Clipboard", "Save"):
+            button = next((n for n in nodes if n["role"] == "Button" and n.get("name") == name), None)
+            if not visible(button, content) or button["enabled"] == opening:
+                yield f"Expected {name} to be visible and {'disabled' if opening else 'enabled'}."
+        if not shown("Image", "Last screenshot"):
+            yield "The capture preview should be visible."
+        yield from require("CheckBox", "Capture active window")
+        # The form scrolls independently of the preview and buttons in short tiles.
+        if content["height"] >= (420 if content["width"] >= 720 else 740):
+            yield from require("CheckBox", "Include mouse pointer")
+            if not shown("CheckBox", "Include window border"):
+                yield "The border setting is missing."
+            yield from require("TextInput", "Name", "Delay")
+            yield from require("ComboBox", "Save as", "Save in")
+            yield from value("Save as", "PNG image", "ComboBox")
+            yield from value("Delay", "0", "TextInput")
+
+
+class Layouts(otalk["Session"]):
+    def appearance(self, mode):
+        facts = super().appearance(mode)
+        if mode == "night" and getattr(self, "last_mode", None) != mode:
+            # app_server fades the white point over 1.5 seconds. Wait once
+            # before recording the first window with the display adjustment.
+            time.sleep(1.6)
+        self.last_mode = mode
+        return facts
+
+    def text(self, caption):
+        return self.words.get(caption, caption)
+
+    def wait_for(self, what, test, seconds=8):
+        until = time.monotonic() + seconds
+        nodes = []
+        while time.monotonic() < until:
+            try:
+                window, nodes = self.inspect()
+                if window and window["focused"] and test(window, nodes):
+                    return window, nodes
+            except (FileNotFoundError, ConnectionError, TimeoutError, json.JSONDecodeError):
+                pass
+            time.sleep(.05)
+        save(self.out / "last-tree.json", nodes)
+        raise TimeoutError(f"Timed out waiting for {what}.")
+
+    def place(self, layout):
+        window, _ = self.wait_for("the front window", lambda w, n: True)
+        frame, content = window["frame"], window["content"]
+        if layout in ("opening", "answer", "preview", "processes"):
+            return "content", dict(width=content["width"], height=content["height"])
+        if layout in TILES:
+            x, y, w, h = TILES[layout]
+            area = self.ipc("arrangement")["area"]
+            left, width = tile_span(area["width"], x, w, self.gap)
+            top, height = tile_span(area["height"], y, h, self.gap)
+            self.ipc("arrange", windows=[dict(id=window["id"], x=x, y=y, w=w, h=h)])
+            return "frame", dict(x=area["x"] + left, y=area["y"] + top, width=width, height=height)
+        width, height = dimensions(layout)
+        self.ipc("place", id=window["id"], frame=dict(
+            x=47, y=47, width=width + frame["width"] - content["width"],
+            height=height + frame["height"] - content["height"]))
+        return "content", dict(width=width, height=height)
+
+    def settled(self, layout, mode, scale):
+        box, target = self.place(layout)
+        previous = None
+        started = time.monotonic()
+
+        def ready(window, nodes):
+            nonlocal previous
+            actual = {axis: window[box][axis] for axis in target}
+            fits = actual == target
+            if not fits and time.monotonic() - started < 1:
+                return False
+            review = next((r for r in self.menu(review=True) if r.get("surface") == window["surface"]
+                           and r["scale"] == scale and r["dark"] == (mode != "light") and not r.get("resizing")
+                           and all(abs(r[d] - window["content"][d]) <= 1 for d in ("width", "height"))), None)
+            if not review or not self.menu(window_picture=window["surface"]).get("ready"):
+                return False
+            # An app can publish a new tree just after the compositor settles.
+            if previous != (actual, nodes, review):
+                previous = actual, nodes, review
+                return False
+            self.review = review
+            self.geometry = [] if fits else [f"Requested {box} {target}, got {actual}."]
+            least = window.get("least")
+            if least and (least[0] > window["frame"]["width"] or least[1] > window["frame"]["height"]):
+                self.geometry.append(f"The frame is smaller than its minimum of {least}.")
+            return True
+
+        return self.wait_for(f"{layout} in {mode} at {scale:g}×", ready, seconds=25)
+
+    def departures(self, nodes, click):
+        def expect(stage, position, clock, station, order, query=""):
+            nonlocal nodes
+            errors = []
+
+            def ready(window, tree):
+                errors[:] = departure_errors(tree, window["content"], position, clock, station, order, query)
+                return not errors
+
+            try:
+                _, nodes = self.wait_for(stage, ready)
+            except TimeoutError as error:
+                raise RuntimeError(f"Departures failed at {stage}. {' '.join(errors) or str(error)}") from error
+            save(self.out / f"step-{stage}.json", nodes)
+
+        click(control(nodes, "ColumnHeader", "Time"))
+        expect("ascending", 1, "06:00", "Harbor", "ascending")
+        click(control(nodes, "ColumnHeader", "Time"))
+        expect("descending", 216, "06:00", "Harbor", "descending")
+        click(control(nodes, "Button", "First"))
+        expect("first", 1, "23:55", "Summit", "descending")
+        click(control(nodes, "TextInput", "Search"))
+        self.wait_for("focus in Search", lambda w, n: (control(n, "TextInput", "Search") or {}).get("focused"))
+        self.ipc("insert_text", text="Harbor")
+        expect("harbor", 1, "23:30", "Harbor", "descending", "Harbor")
+        # Clearing the query keeps the selected train. Its position changes
+        # again when the table returns to chronological order.
+        click(control(nodes, "Button", "Clear"))
+        expect("cleared", 6, "23:30", "Harbor", "descending")
+        click(control(nodes, "ColumnHeader", "Time"))
+        expect("chronological", 211, "23:30", "Harbor", "ascending")
+        click(control(nodes, "Button", "Last"))
+        expect("last", 216, "23:55", "Summit", "ascending")
+
+    def screenshot_question(self, approve):
+        # Protected questions have no agent commands or control tree. Exercise
+        # the keyboard in this disposable desktop only, with a fresh HOME.
+        desktop = self.desktop()
+        if (desktop.get("OLO_TEST_DESKTOP") != self.name or not desktop.get("OLO_TEST_DESKTOP_ID")
+                or Path(desktop["HOME"]).resolve() != self.scratch / "home"
+                or Path(desktop["XDG_CONFIG_HOME"]).resolve() != self.scratch / "desks" / self.name / "config"
+                or Path(desktop["XDG_RUNTIME_DIR"]).resolve() != self.scratch / "run"):
+            raise RuntimeError("Screenshot needs a private test desktop and home.")
+
+        def question():
+            return next((w for w in self.windows() if w["focused"] and not w.get("settling")
+                         and w.get("surface") and w["title"] == "Take a screenshot?"), None)
+
+        until = time.monotonic() + 20
+        while not (window := question()):
+            if time.monotonic() >= until:
+                raise TimeoutError("Screenshot didn’t ask for permission.")
+            time.sleep(.05)
+        if any(t.get("surface") == window["surface"] for t in self.menu(tree=True)):
+            raise RuntimeError("Screenshot exposed its permission question in the command tree.")
+        f = window["frame"]
+        photo = "permission-accept.png" if approve else "permission-cancel.png"
+        self.kit("shot", self.out / photo, f["x"], f["y"], f["width"], f["height"])
+        # In Alert, Tab focuses the first button (Take Screenshot). Space
+        # presses the focused button. Escape chooses Cancel.
+        for key in ((15, 57) if approve else (1,)):
+            current = question()
+            if not current or any(current[k] != window[k] for k in ("id", "surface")):
+                raise RuntimeError("The screenshot question lost focus.")
+            self.kit("key", key)
+
+    def screenshot(self, click, mode):
+        from PIL import Image
+
+        path = self.scratch / "home" / "screenshot1.png"
+        if path.exists():
+            raise RuntimeError("Cancel should leave the screenshot folder empty.")
+        window, nodes = self.settled("840x560", mode, self.scale)
+        click(control(nodes, "Button", "New Screenshot"), window)
+        self.screenshot_question(True)
+
+        def ready(tree, name):
+            return ((control(tree, "TextInput", "Name") or {}).get("value") == name
+                    and control(tree, "Button", "Copy to Clipboard") and control(tree, "Button", "Save"))
+
+        window, nodes = self.wait_for("the first unsaved preview", lambda w, n: ready(n, "screenshot1"), seconds=20)
+        if path.exists():
+            raise RuntimeError("Taking a screenshot saved it before Save.")
+        click(control(nodes, "Button", "Copy to Clipboard"), window)
+        window, nodes = self.wait_for("Copy to Clipboard", lambda w, n:
+            ready(n, "screenshot1") and any(item.get("name") == "Copied to the clipboard" for item in n))
+        if path.exists():
+            raise RuntimeError("Copy to Clipboard wrote a screenshot file.")
+        self.kit("key", 28)  # Return saves the current preview.
+        self.wait_for("the saved picture and clipboard", lambda w, n:
+            ready(n, "screenshot1") and any(item.get("name") == "Saved and copied to the clipboard" for item in n),
+            seconds=20)
+        with Image.open(path) as image:
+            if image.format != "PNG":
+                raise RuntimeError("Save didn’t write a PNG.")
+            size = f"{image.width} × {image.height} pixels"
+            image.verify()
+        window, nodes = self.record("screenshot", "preview", mode, self.scale, True)
+        click(control(nodes, "Button", "New Screenshot"), window)
+        self.wait_for("the next unsaved preview", lambda w, n:
+            ready(n, "screenshot2") and any(item.get("name") == size for item in n), seconds=20)
+        if path.with_name("screenshot2.png").exists():
+            raise RuntimeError("New Screenshot should wait for Save.")
+
+    def diskusage(self, click, mode):
+        window, nodes = self.settled("840x560", mode, self.scale)
+        island = self.scratch / "home" / "Island"
+        music = island / "Music"
+        notes = music / "Concert notes.txt"
+        if island.resolve() != island.absolute() or music.is_symlink() or notes.is_symlink():
+            raise RuntimeError("DiskUsage needs the private Island fixture.")
+        # Settle delayed allocation before comparing the native disk readings.
+        with notes.open("rb") as file:
+            os.fsync(file.fileno())
+        size = disk_size((music.stat().st_blocks + notes.stat().st_blocks) * 512)
+        note_size = disk_size(notes.stat().st_blocks * 512)
+
+        click(control(nodes, "Button", "Scan a Folder…"), window)
+        panel, items = self.wait_for("Island in the folder panel", lambda w, n:
+            w["id"] != window["id"] and visible(disk_row(n, "Island"), w["content"]))
+        click(disk_row(items, "Island"), panel)
+        panel, items = self.wait_for("Island selected in the folder panel", lambda w, n:
+            w["id"] == panel["id"] and pressed(disk_row(n, "Island")) and control(n, "Button", "Select"))
+        click(control(items, "Button", "Select"), panel)
+
+        def island_ready(w, tree):
+            return (w["id"] == window["id"] and disk_label(tree, "~/Island")
+                    and control(tree, "Button", "Rescan") and control(tree, "Button", "Music")
+                    and disk_row(tree, "Music"))
+
+        def in_music():
+            current, tree = self.wait_for("Music and its contents", lambda w, n:
+                w["id"] == window["id"] and disk_label(n, "~/Island/Music")
+                and control(n, "Button", "Up") and disk_row(n, "Concert notes.txt"))
+            if disk_row(tree, "Concert notes.txt")["name"].split("  ")[1:2] != [note_size]:
+                raise RuntimeError(f"Concert notes.txt should use {note_size} on disk.")
+            if not control(tree, "Button", f"Music {size}"):
+                raise RuntimeError(f"The Music hub should show {size}.")
+            save(self.out / "step-music.json", tree)
+            click(control(tree, "Button", "Up"), current)
+            return self.wait_for("Music selected after Up", lambda w, n:
+                island_ready(w, n) and pressed(disk_row(n, "Music")) and not control(n, "Button", "Up"))
+
+        current, tree = self.wait_for("the Island ring chart and list", island_ready, seconds=20)
+        if disk_row(tree, "Music")["name"].split("  ")[1:2] != [size]:
+            raise RuntimeError(f"Music should use {size} on disk.")
+        save(self.out / "step-island.json", tree)
+        # First enter from the ring. The hub has its own button with the total.
+        click(control(tree, "Button", "Music"), current)
+        current, tree = in_music()
+        # A native list opens its selected row with Return.
+        click(disk_row(tree, "Music"), current)
+        self.kit("key", 28)
+        current, tree = in_music()
+
+        target = disk_label(tree, "Collector: drag files and folders here")
+        self.kit("drag", *disk_point(current, disk_row(tree, "Music")), *disk_point(current, target))
+
+        def collected(w, tree):
+            return (island_ready(w, tree) and control(tree, "Button", "Remove Music from the Collector")
+                    and any((n.get("name") or "").startswith("Collector: 1 item ")
+                            and n["name"].endswith(" " + size) for n in tree))
+
+        current, tree = self.wait_for("Music in the Collector", collected)
+        click(control(tree, "Button", "Collector"), current)
+        current, tree = self.wait_for("the hidden Collector", lambda w, n:
+            island_ready(w, n) and not pressed(control(n, "Button", "Collector"))
+            and not control(n, "Button", "Move to Trash"))
+        click(control(tree, "Button", "Collector"), current)
+        _, tree = self.wait_for("Music after reopening the Collector", collected)
+        save(self.out / "step-collected.json", tree)
+
+    def disk_views(self, capture_cases, mode):
+        current, tree = self.settled("840x560", mode, self.scale)
+        self.kit("click", *disk_point(current, control(tree, "Button", "Music")))
+        self.wait_for("the Music chart", lambda w, n:
+            disk_label(n, "~/Island/Music") and control(n, "Button", "Up"))
+        capture_cases("diskusage-inside", ["840x560"])
+        current, tree = self.settled("840x560", mode, self.scale)
+        self.kit("click", *disk_point(current, control(tree, "Button", "Volumes")))
+        self.wait_for("the volume picker", lambda w, n:
+            control(n, "Button", "Scan") and control(n, "Button", "Scan a Folder…"))
+        capture_cases("diskusage-picker", ["840x560"])
+
+    def calculator(self, mode):
+        def read(value, height=254):
+            return self.wait_for(f"DeskCalc to show “{value}” at {height} points", lambda w, n:
+                w["content"]["height"] == height and w["content"]["width"] == 266 and
+                (control(n, "TextInput", "Expression") or {}).get("value", "") == value)
+
+        def press(label, value, height=254):
+            window, nodes = self.wait_for(label, lambda w, n: control(n, "Button", label))
+            key = control(nodes, "Button", label)
+            c = window["content"]
+            self.kit("click", round(c["x"] + key["x"] + key["width"] / 2),
+                     round(c["y"] + key["y"] + key["height"] / 2))
+            read(value, height)
+
+        def record(state):
+            self.record(state, "answer", mode, self.scale, True)
+
+        def choose(name, keypad, angle):
+            window, _ = self.wait_for("DeskCalc", lambda w, n: control(n, "TextInput", "Expression"))
+            c = window["content"]
+            x, y = c["x"] + 9, c["y"] + 9
+            self.kit("click", x, y, "right")
+
+            def popup(selected=False):
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    for tree in self.menu(tree=True):
+                        items = [i for i in tree["nodes"] if i["role"] == "MenuItem"]
+                        if tree["title"] == "DeskCalc" and any(
+                                i.get("name") == name and i["enabled"] and (not selected or i.get("selected"))
+                                for i in items) and self.menu(window_picture=tree["surface"]).get("ready"):
+                            return tree, items
+                    time.sleep(.05)
+                raise TimeoutError(f"DeskCalc did not highlight {name}." if selected else "Cannot open the DeskCalc menu.")
+
+            tree, items = popup()
+            names = ["Undo", "Redo", "Copy", "Paste", "Basic Keypad", "Scientific Keypad",
+                     "No Keypad", "Radians", "Degrees"]
+            if ([i["name"] for i in items] != names or [i["name"] for i in items if i.get("checked")] != [keypad, angle]
+                    or not items[0]["enabled"] or not items[2]["enabled"]):
+                raise RuntimeError(f"Unexpected DeskCalc menu before choosing {name}. {items}")
+            if name == "Scientific Keypad":
+                case = f"context-{mode}-{self.scale:g}"
+                save(self.out / f"{case}.json", tree)
+                reviews = self.menu(review_menus=True)
+                save(self.out / f"{case}.review.json", reviews)
+                popup_review = next((r for r in reviews if r["surface"] == tree["surface"] and r.get("menu")
+                                     and r["scale"] == self.scale and r["dark"] == (mode != "light")), None)
+                if not popup_review or any(f["level"] == "error" for f in popup_review["findings"]):
+                    raise RuntimeError("DeskCalc context menu failed its layout review.")
+                self.frame_picture(case, window, mode, self.scale)
+            item = items[names.index(name)]
+            self.kit("move", x + 35, y + round(item["y"] + item["height"] / 2))
+            popup(selected=True)
+            self.kit("key", 28)
+
+        print(f"DeskCalc  {mode}  {self.scale:g}×", flush=True)
+        self.settled("answer", mode, self.scale)
+        for label, value in zip("6×7=", ("6", "6×", "6×7", "42")):
+            press(label, value)
+        record("calculator")
+        self.kit("key", 29, 44)  # Ctrl+Z
+        read("6×7")
+        self.kit("key", 29, 42, 44)  # Ctrl+Shift+Z
+        read("42")
+        self.kit("key", 29, 30)
+        self.ipc("insert_text", text="2+3=")
+        read("5")
+        self.kit("key", 29, 44)
+        read("2+3")
+        self.kit("key", 29, 42, 44)
+        read("5")
+        self.kit("key", 29, 30)
+        self.ipc("insert_text", text="7/0")
+        read("7/0")
+        self.kit("key", 28)
+        self.wait_for("division by zero", lambda w, n: any(
+            i.get("name") == "Can’t divide by zero" and visible(i, w["content"]) for i in n))
+        record("calculator-error")
+        self.kit("key", 107)  # End dismisses the error without clearing the line.
+        self.wait_for("the expression", lambda w, n: not any(i["role"] == "Label" for i in n))
+        read("7/0")
+        self.kit("key", 14)
+        read("7/")
+        self.ipc("insert_text", text="1")
+        read("7/1")
+        self.kit("key", 28)
+        read("7")
+        record("calculator-recovered")
+
+        choose("Scientific Keypad", "Basic Keypad", "Radians")
+        read("7", 414)
+        choose("Degrees", "Scientific Keypad", "Radians")
+        for label, value in zip(("sin", "3", "0", ")", "="), ("sin(", "sin(3", "sin(30", "sin(30)", "0.5")):
+            press(label, value, 414)
+        record("calculator-scientific")
+        choose("No Keypad", "Scientific Keypad", "Degrees")
+        read("0.5", 84)
+        self.ipc("insert_text", text="2^3^2")
+        read("2^3^2", 84)
+        self.kit("key", 28)
+        read("512", 84)
+        record("calculator-compact")
+        for key, expression in ((103, "2^3^2"), (103, "sin(30)"), (108, "2^3^2")):
+            self.kit("key", key)  # Up and Down
+            read(expression, 84)
+        choose("Radians", "No Keypad", "Degrees")
+        choose("Basic Keypad", "No Keypad", "Radians")
+        read("2^3^2")
+        press("C", "")
+
+    def prepare(self, app, window, nodes, mode):
+        def click(item, owner=None):
+            c = (owner or window)["content"]
+            if not visible(item, c):
+                raise RuntimeError(f"Cannot reach the starting control in {app}.")
+            self.kit("click", round(c["x"] + item["x"] + item["width"] / 2),
+                     round(c["y"] + item["y"] + item["height"] / 2))
+
+        def wait_value(name, value, role="Label"):
+            return self.wait_for(f"{name} to show “{value}”", lambda w, n: any(
+                item["role"] == role and item.get("name") == name and item.get("value") == value for item in n))
+
+        if app in EDITORS:
+            name = self.text(EDITORS[app])
+            click(control(nodes, "TextInput", name))
+            self.wait_for(f"focus in {name}", lambda w, n: (control(n, "TextInput", name) or {}).get("focused"))
+            self.kit("key", 29, 30)  # Ctrl+A
+            self.ipc("insert_text", text=DRAFT)
+            self.wait_for("the edited draft", lambda w, n: (control(n, "TextInput", name) or {}).get("value") == DRAFT
+                          and (app != "hours" or control(n, "Button", self.text("Save Entry"))))
+            self.kit("key", 29, 30)
+        elif app == "billing":
+            click(next((n for n in nodes if n["role"] == "CheckBox" and n.get("name", "").startswith("Bill ")
+                        and n["enabled"] and not n.get("offscreen")), None))
+            self.wait_for("a billable entry", lambda w, n: control(n, "Button", self.text("Finalize Invoice")))
+        elif app == "starter":
+            click(control(nodes, "Button", *ADD))
+            wait_value("total", "1")
+        elif app == "mixer":
+            click(control(nodes, "CheckBox", "Mute"))
+            wait_value("Left output", "0%")
+        elif app == "departures":
+            self.departures(nodes, click)
+        elif app == "quiz":
+            click(control(nodes, "Button", "Reveal"))
+            wait_value("Answer", "Buenos días")
+            window, nodes = self.record("quiz-answer", "answer", mode, self.scale, True)
+            click(control(nodes, "Button", "Remembered"))
+            wait_value("Progress", "1 of 6 remembered")
+        elif app == "activity":
+            click(control(nodes, "ListItem", "Processes"))
+            current, tree = self.wait_for("the process list", lambda w, n:
+                any("Map Studio" in item.get("name","") for item in n))
+            self.record("activity-processes", "processes", mode, self.scale, True)
+            click(control(tree, "ListItem", "Overview"), current)
+            self.wait_for("Overview", lambda w, n: control(n, "Button", "CPU"))
+        elif app == "diskusage":
+            self.diskusage(click, mode)
+        elif app == "screenshot":
+            self.screenshot(click, mode)
+        elif app == "tracker":
+            click(control(nodes, "ListItem", "Island"))
+            current, tree = self.wait_for("Island columns", lambda w,n: control(n,"ListItem","Music"))
+            click(control(tree, "ListItem", "Music"), current)
+            current, tree = self.wait_for("Music", lambda w,n: control(n,"ListItem","Concert notes.txt"))
+            click(control(tree, "Button", "Up"), current)
+            self.wait_for("the Island folder", lambda w,n: control(n,"ListItem","Read me.txt"))
+        elif app == "convert":
+            click(control(nodes, "Button", "Swap"))
+            wait_value("Result", "16.093 km", "Group")
+
+    def frame_picture(self, name, window, mode, scale):
+        f = window["frame"]
+        path = self.out / f"{name}.png"
+        if mode == "night":
+            # A regular screenshot omits the display's colour adjustment.
+            from PIL import Image
+            screen = self.scratch / "night.png"
+            self.ipc("screenshot", path=str(screen), as_shown=True)
+            x, y, width, height = (round(f[k] * scale) for k in ("x", "y", "width", "height"))
+            with Image.open(screen) as image:
+                image.crop((x, y, x + width, y + height)).save(path)
+        else:
+            self.kit("shot", path, f["x"], f["y"], f["width"], f["height"])
+
+    def record(self, app, layout, mode, scale, picture):
+        name = f"{mode}-{scale:g}-{layout}"
+        if app in ("diskusage-inside", "diskusage-picker"):
+            name = app.removeprefix("diskusage-") + "-" + name
+        if app.startswith("calculator-"):
+            name = app.removeprefix("calculator-") + "-" + name
+        if app == "notebook-search":
+            name = "search-" + name
+        window, nodes = self.settled(layout, mode, scale)
+        review = self.review
+        save(self.out / f"{name}.review.json", review)
+        save(self.out / f"{name}.json", nodes)
+        # The compositor reports whole points. Use the kit's own viewport
+        # for its controls. At 1.25× a 330 point tile spans 413 pixels.
+        content = next((n for n in nodes if n["role"] == "Window"), window["content"])
+        errors = self.geometry + list(check_controls(app, nodes, content, self.text, opening=layout == "opening"))
+        for f in review["findings"]:
+            if f["level"] == "error":
+                errors.append(f"{f['kind']} at ({f['x']:.1f}, {f['y']:.1f}) {f['text']}")
+        if picture or errors or review["findings"]:
+            report = self.kit("review")
+            (self.out / f"{name}.txt").write_text(report)
+            expected = (f"{review['title']} ({review['width']}×{review['height']} at {scale:g}×): "
+                        f"{len(review['findings'])} findings")
+            if expected not in report.splitlines():
+                errors.append("tsession review did not match the settled window.")
+            self.frame_picture(name, window, mode, scale)
+        self.summary.append(dict(app=self.out.name, case=name, language=self.env["OLO_LANGUAGE"], content=window["content"], frame=window["frame"],
+                                 findings=len(review["findings"]), errors=errors))
+        for error in errors:
+            print(f"{self.out.name}/{name}  {error}", flush=True)
+        return window, nodes
+
+    def sweep(self, app, args):
+        self.words = captions(app, args.language)
+        command = "provider-demo" if app in PROVIDERS else "open"
+        target = app
+        if app in DEMOS:
+            installed = self.cli("demo", app, "--no-open")
+            if [entry["id"] for entry in installed["installed"]] != [app]:
+                raise RuntimeError(f"Expected an isolated installation of {app}.")
+        elif app == "starter":
+            folder = self.scratch / "starter"
+            target = self.cli("create", "Counter", "local", folder)["id"]
+            self.cli("install", folder)
+        scales = SCALES if args.matrix else (args.scale,)
+        modes = THEMES if args.matrix else (args.theme,)
+        self.appearance(modes[0])
+        if self.scale != scales[0]:
+            self.kit("scale", scales[0])
+            self.scale = scales[0]
+        started = self.kit("run", "otalk", "--profile", self.profile, command, target)
+        self.pid = int(started.split()[-1])
+
+        # The initial progress panel also has the app menu.
+        def opened(window, nodes):
+            if app in EDITORS:
+                return control(nodes, "TextInput", self.text(EDITORS[app]))
+            if app in PROVIDERS:
+                return any(PROVIDERS[app] in (n.get("name") or "") for n in nodes)
+            if app == "billing":
+                return any(n["role"] == "CheckBox" for n in nodes)
+            if app in DEMOS:
+                role, name = {"mixer": ("CheckBox", "Mute"), "departures": ("Button", "Last"),
+                              "quiz": ("Button", "Reveal"), "convert": ("Button", "Swap"),
+                              "sam": ("Button", "Start"), "activity": ("ListItem", "Processes"), "calculator": ("Button", "="),
+                              "diskusage": ("Button", "Scan a Folder…"), "tracker": ("ListItem", "Island"),
+                              "screenshot": ("Button", "New Screenshot")}[app]
+                return control(nodes, role, name)
+            return control(nodes, "Button", *ADD)
+
+        if app == "screenshot":
+            self.screenshot_question(False)
+        self.wait_for(app, opened, seconds=20)
+        window, nodes = self.record(app, "opening", modes[0], scales[0], True)
+        native = "{width}x{height}".format(**window["content"])
+        if app not in DEMOS:
+            window, nodes = self.settled("840x560", modes[0], scales[0])
+        self.prepare(app, window, nodes, modes[0])
+        requested = "%dx%d" % args.size
+        layouts = ["360x560", "480x560", "720x560", "840x560"]
+        if args.small:
+            layouts.extend(("330x207", "408x204"))
+        if app in ("activity","diskusage"):
+            layouts = ["360x220" if layout == "330x207" else "408x220" if layout == "408x204" else layout for layout in layouts]
+        layouts = list(dict.fromkeys((*layouts, native, requested)))
+        if args.tiles:
+            layouts.extend(TILES)
+
+        def capture_cases(state, sizes):
+            for scale in scales:
+                if self.scale != scale:
+                    self.kit("scale", scale)
+                    self.scale = scale
+                for mode in modes:
+                    print(f"{state}  {mode}  {scale:g}×", flush=True)
+                    self.appearance(mode)
+                    for layout in sizes:
+                        self.record(state, layout, mode, scale, args.all_sizes or layout == requested)
+
+        if app == "calculator":
+            # DeskCalc floats. Changing the keypad resizes the window.
+            for mode in modes:
+                self.appearance(mode)
+                for scale in scales:
+                    if scale != self.scale:
+                        self.kit("scale", scale)
+                        self.scale = scale
+                    self.calculator(mode)
+            return
+        capture_cases(app, layouts)
+        if app == "tracker":
+            current, tree = self.settled("840x560", modes[-1], self.scale)
+            island = self.scratch / "home" / "Island"
+            source = island / "Read me.txt"
+            target = island / "Music" / source.name
+            original = source.read_bytes()
+            if target.exists():
+                raise RuntimeError("The drag test needs an empty destination.")
+            self.kit("drag", *disk_point(current, control(tree, "ListItem", source.name)),
+                     *disk_point(current, control(tree, "ListItem", "Music")))
+            self.wait_for("the file dropped in Music", lambda w, n:
+                          target.is_file() and target.read_bytes() == original, seconds=15)
+            # Restore the private fixture before another demo measures it.
+            if source.exists():
+                target.unlink()
+            else:
+                target.rename(source)
+        if app == "diskusage" and args.matrix:
+            self.disk_views(capture_cases, modes[-1])
+        if app in EDITORS:
+            # A surviving selection replaces the whole draft on the next edit.
+            self.settled("840x560", modes[-1], scales[-1])
+            self.ipc("insert_text", text=REPLACEMENT)
+            field = self.text(EDITORS[app])
+            self.wait_for(f"the original selection in {field} to be replaced",
+                          lambda w, n: (control(n, "TextInput", field) or {}).get("value") == REPLACEMENT)
+        if app == "notebook":
+            self.kit("key", 29, 33)  # Ctrl+F
+            self.wait_for("Find", lambda w, n: (control(n, "TextInput", "Find") or {}).get("focused"))
+            self.ipc("insert_text", text="Ferry")
+            self.wait_for("a search result", lambda w, n: control(n, "ListItem", "Line 1"))
+            capture_cases("notebook-search", layouts if args.all_sizes or args.small else dict.fromkeys(("360x560", "840x560", native, requested)))
+
+    def exercise(self, args):
+        root = self.out
+        self.summary = []
+        self.env.pop("TSESSION_SETTINGS", None)
+        self.env.pop("TSESSION_GPU", None)
+        self.env["OLO_LANGUAGE"] = args.language
+        self.env["OLO_DATA"] = str(otalk["ROOT"] / "data")
+        self.env["OLO_REX_MANAGE_SOCK"] = str(self.scratch / "no-management")
+        atlas = self.profile
+        if any(app not in DEMOS for app in args.apps):
+            self.cli("init", "atlas")
+        self.scale = SCALES[0] if args.matrix else args.scale
+        try:
+            home = self.scratch / "home"
+            if any(app in ("tracker", "diskusage") for app in args.apps):
+                home = home / "Island"
+                home.mkdir()
+                (home / "Music").mkdir()
+                (home / "Music" / "Concert notes.txt").write_text("Ferry terminal" * 16384)
+                (home / "Photos").mkdir()
+                (home / "Photos" / "Album.txt").write_text("Sunset" * 2048)
+                (home / "Read me.txt").write_text("Ferry departures at Pier 3.")
+                home = home.parent
+            self.kit("start", "%dx%d" % args.screen, "--owner", os.getpid(), "--scale", self.scale, "--home", home)
+            if args.tiles:
+                self.gap = min(self.ipc("get_settings")["settings"]["tiling"]["gap"], 200)
+            for app in args.apps:
+                self.out = root / app
+                self.out.mkdir()
+                self.profile = self.scratch / app if app in DEMOS else atlas
+                self.pid = None
+                try:
+                    self.sweep(app, args)
+                except (RuntimeError, OSError, ValueError) as error:
+                    print(f"{app}  {error}", flush=True)
+                    self.summary.append(dict(app=app, errors=[str(error)]))
+                    self.kit("shot", self.out / "failure.png")
+                finally:
+                    save(root / "summary.json", self.summary)
+                    if self.pid:
+                        for window in self.windows():
+                            self.ipc("close", id=window["id"])
+                        log = self.scratch / "desks" / self.name / "otalk.log"
+                        if log.is_file():
+                            shutil.copyfile(log, self.out / "otalk.log")
+        finally:
+            self.kit("stop")
+        failures = sum(bool(item["errors"]) for item in self.summary)
+        findings = sum(item.get("findings", 0) for item in self.summary)
+        print(f"{len(self.summary)} cases, {findings} kit findings, {failures} failed. See {root}/summary.json.")
+        return bool(failures)
+
+
+def main():
+    args = options()
+    if not otalk["PROGRAM"].is_file():
+        raise SystemExit(f"Build {otalk['PROGRAM']} before running the layout checks.")
+    if args.out:
+        out = args.out.resolve()
+        out.mkdir(mode=0o700)
+    else:
+        out = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="otalk-layouts-"))
+    print(f"Reports and pictures in {out}", flush=True)
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ot-layout-") as scratch:
+        return Layouts(Path(scratch), out).exercise(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

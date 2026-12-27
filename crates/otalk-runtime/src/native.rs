@@ -1,5 +1,7 @@
 //! Built-in functions for the language and the native view description.
 
+mod expression;
+
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -132,6 +134,23 @@ fn maybe_int(i: Option<usize>) -> Res {
     Ok(i.map_or(Value::None, |i| Value::int(i as i64)))
 }
 
+fn calculate_expression(vm: &mut Vm, args: &[Value], report_error: bool) -> Res {
+    let text = args[0].as_str();
+    if text.len() <= expression::MAX_BYTES {
+        // Allow for characters, tokens, copied names and a formatted result.
+        // Each factorial can multiply at most 170 factors before overflow.
+        vm.charge(256 + text.len() * 96)?;
+        let factorials = text.bytes().filter(|&b| b == b'!').count();
+        vm.spend(32 + text.len() * 6 + factorials * 170)?;
+    }
+    let reply = match expression::eval(text, args[1].as_bool()) {
+        Ok(value) if !report_error => expression::format(value),
+        Err(error) if report_error => error,
+        _ => String::new(),
+    };
+    Ok(Value::text(reply))
+}
+
 pub fn find(key: &str) -> Option<Native> {
     let f: Native = match key {
         // Numbers
@@ -171,6 +190,8 @@ pub fn find(key: &str) -> Option<Native> {
         "sin" => |_, _, a| num(f64::sin, a),
         "cos" => |_, _, a| num(f64::cos, a),
         "tan" => |_, _, a| num(f64::tan, a),
+        "calculate_expression" => |vm, _, args| calculate_expression(vm, args, false),
+        "expression_error" => |vm, _, args| calculate_expression(vm, args, true),
         "atan2" => |_, _, a| Ok(Value::num(a[0].as_num().atan2(a[1].as_num()))),
         "mix" => |_, _, a| {
             let (x, y) = (a[0].as_num(), a[1].as_num());
@@ -662,6 +683,12 @@ pub fn find(key: &str) -> Option<Native> {
 
         "window.width" => |vm, _, _| Ok(Value::num(vm.size.0)),
         "window.height" => |vm, _, _| Ok(Value::num(vm.size.1)),
+        "window.narrow" => |vm, _, _| Ok(Value::bool(vm.size.0 < 440.0)),
+        "window.short" => |vm, _, _| Ok(Value::bool(vm.size.1 < 340.0)),
+        "window.compact" => |vm, _, _| Ok(Value::bool(vm.size.0 < 720.0 && vm.size.1 < 340.0)),
+        "window.wide" => |vm, _, _| Ok(Value::bool(vm.size.0 >= 720.0)),
+        "window.shallow" => |vm, _, _| Ok(Value::bool(vm.size.1 < 245.0)),
+        "window.roomy" => |vm, _, _| Ok(Value::bool(vm.size.0 >= 630.0)),
         // JSON
         "Json.text" => |_, _, a| {
             Ok(match &*json(&a[0]) {

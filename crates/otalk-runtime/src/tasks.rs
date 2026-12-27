@@ -6,12 +6,33 @@ use serde_json::Value as J;
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use crate::{
-    Runtime,
+    DesktopRequest, Runtime,
     runtime::Task,
     source::FILES,
     value::Value,
-    vm::{Flow, LONGEST, Machine, Res, stop, too_much},
+    vm::{Flow, LONGEST, Machine, Res, Vm, stop, too_much},
 };
+
+fn desktop_request(vm: &mut Vm, key: &str, args: &[Value]) -> Res<Option<DesktopRequest>> {
+    let mut text = |i: usize| {
+        let s = args[i].as_str();
+        if s.len() > DesktopRequest::MAX_HANDLE {
+            return too_much("The desktop argument is too long.");
+        }
+        vm.charge(s.len())?;
+        Ok(s.to_owned())
+    };
+    let request = match key {
+        "browse_folder" => DesktopRequest::Browse(text(0)?),
+        "folder_usage" => DesktopRequest::Usage(text(0)?),
+        "file_action" => DesktopRequest::FileAction(text(0)?, text(1)?),
+        "activity_snapshot" => DesktopRequest::Activity,
+        "capture_screen" => DesktopRequest::Capture { window: args[0].as_bool(), border: args[1].as_bool(), pointer: args[2].as_bool(), delay: args[3].as_int() },
+        _ => return Ok(None),
+    };
+    request.validate().or_else(stop)?;
+    Ok(Some(request))
+}
 
 /// Wall time inside the interpreter, grouped by the fingerprint of the
 /// declared task name. A task starts a new slice whenever it resumes.
@@ -64,7 +85,7 @@ impl Runtime {
         if millis < 0 {
             return stop("A time interval cannot be negative.");
         }
-        let end = self.vm.now.saturating_add(millis);
+        let mut end = self.vm.now.saturating_add(millis);
         let mut remaining = self.vm.limits.jobs.saturating_mul(16).max(1);
         loop {
             self.vm.interrupt()?;
@@ -92,7 +113,7 @@ impl Runtime {
             if let Some(i) = self.tasks.iter().position(|t| t.at == at) {
                 let task = self.tasks.remove(i);
                 if task.revision == self.revision {
-                    self.resume(task, times.as_deref_mut())?;
+                    self.resume(task, times.as_deref_mut(), &mut end)?;
                 }
                 continue;
             }
@@ -119,8 +140,10 @@ impl Runtime {
         Ok(())
     }
 
-    fn resume(&mut self, mut task: Task, times: Option<&mut TaskTimings>) -> Res<()> {
+    fn resume(&mut self, mut task: Task, times: Option<&mut TaskTimings>, end: &mut i64) -> Res<()> {
         let queued = self.tasks.len();
+        let isolated = self.checking || self.vm.host.isolated();
+        let mut desktop = None;
         let (flow, mut weight) = self.counting("task", true, |vm, weight| {
             vm.origin = task.origin.clone();
             let probe = times.map(|times| (times.entry(task.machine.task_id(&vm.program)).or_default(), Instant::now()));
@@ -129,11 +152,14 @@ impl Runtime {
                 timing.active_ns += start.elapsed().as_nanos() as u64;
                 timing.slices += 1;
             }
-            if let Flow::Wait(_, _) = &flow {
+            if let Flow::Wait(id, args) = &flow {
                 if queued + vm.starts.len() + usize::from(vm.choose_files) >= vm.limits.jobs {
                     return too_much("Too many tasks are waiting.");
                 }
-                vm.source(&task.machine)?;
+                desktop = desktop_request(vm, &library().entries[*id as usize].key, args)?;
+                if desktop.is_none() || !isolated {
+                    vm.source(&task.machine)?;
+                }
                 for v in &task.machine.stack {
                     vm.charge_value(v, 0)?;
                 }
@@ -189,7 +215,26 @@ impl Runtime {
                 };
                 Some(answer.map_or(Value::None, Value::text))
             }
-            _ => return stop("The host does not support this task operation."),
+            _ => {
+                let Some(request) = desktop else { return stop("The host does not support this task operation.") };
+                self.vm.interrupt()?;
+                let text = if isolated {
+                    "{}".to_owned()
+                } else {
+                    let Some(files) = self.files.as_mut() else { return stop("Desktop access is unavailable.") };
+                    let text = files.desktop(request).or_else(stop)?;
+                    if let Some(completed) = files.desktop_clock() {
+                        // Time spent in a permission panel belongs before
+                        // the next sample and its wait. Move other pending
+                        // deadlines with the clock so none fire in a burst.
+                        *end = (*end).max(completed);
+                        self.set_clock(*end);
+                        task.at = *end;
+                    }
+                    text
+                };
+                Some(Value::Text(self.vm.sources.named(FILES), Arc::new(text)))
+            }
         };
         self.vm.interrupt()?;
         if let Some(value) = response {

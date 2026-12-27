@@ -2,10 +2,10 @@
   "attach-help.content": "Attach a text file to keep a copy with this note.",
   "attach.label": "Attach Text…",
   "body.hint": "Write in Markdown",
-  "cancel.label": "Cancel",
-  "close-warning.content": "Closing this tab will discard your edits.",
+  "close-warning.cancel_label": "Cancel",
+  "close-warning.question": "Closing this tab will discard your edits.",
   "close.label": "Close",
-  "discard.label": "Discard",
+  "close-warning.action": "Discard",
   "export.label": "Export…",
   "file.label": "File",
   "matches.content.one": "{n} match",
@@ -23,5 +23,5 @@
   "source-title.content": "Sources",
   "sources-button.label": "Sources",
   "stop.label": "Stop",
-  "tabs-button.label": "Tabs"
+  "documents.name": "Tabs"
 }

@@ -7,6 +7,20 @@ control. Send one JSON object per line. The reply includes the request
 `otalk guide api` prints the request, response and progress event schemas.
 An unsupported version returns `unsupported_version` and the host's version.
 
+## Build a native window
+
+Run `otalk guide layout` before creating a screen or changing its arrangement.
+Use `Panel` for a utility and `Workspace` for a list with its details or
+a document with its inspector. Use `DataTable` for in-memory records
+that need sorting, filtering and selection. Put a field, explanation
+and validation inside one `Labeled` group. Give inputs stable IDs.
+Let the host decide when to stack a form, fold tabs or switch panes.
+For the full catalog run `otalk guide views`. The `complete` request
+returns argument types and the allowed `choices` for enum arguments.
+
+For games, run `otalk guide games`. It includes a playable example
+and a checked layer for Sam with a new course and a different jump.
+
 ## Trace a feature
 
 Send `discover` without an app to list installed apps and their public

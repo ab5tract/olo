@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use otalk_kit::Desktop;
+use otalk_kit::{Desktop, Foundation};
 
 use crate::{
     broker::{self, Broker},
@@ -19,6 +19,18 @@ fn acknowledge(flags: &[&str]) -> Result<()> {
         crate::wire::write_packet(&mut std::io::stdout(), &true)?;
     }
     Ok(())
+}
+
+fn foundation(id: &str, base: &otalk_package::Package) -> Result<Foundation> {
+    let kind = match id {
+        "tracker" => Foundation::Files,
+        "activity" => Foundation::Activity,
+        "diskusage" => Foundation::Storage,
+        "screenshot" => Foundation::Capture,
+        "calculator" => Foundation::Calculator,
+        _ => return Ok(Foundation::None),
+    };
+    Ok(if *base == otalk_examples::demo(id)? { kind } else { Foundation::None })
 }
 
 pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
@@ -44,6 +56,11 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
     if olo_kit::instance::forward(&instance, &args) {
         return acknowledge(flags);
     }
+    let draft = broker::load(&profile, id, safe)?;
+    let native = if private || safe { Foundation::None } else { foundation(id, &draft.base)? };
+    if native == Foundation::Files {
+        otalk_kit::prepare_folder_previews();
+    }
     let registry = profile.registry();
     olo_kit::on_looper_exit(olo_kit::instance::close);
     let participant = (!safe).then(|| register(&profile, id, private)).transpose()?;
@@ -57,7 +74,6 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
             }
         });
     }
-    let draft = broker::load(&profile, id, safe)?;
     let program = otalk_tools::compile(&registry, &draft)?;
     let owner = Arc::new(Broker::acquire(&profile)?);
     let updates = offers::Updates::default();
@@ -74,6 +90,9 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         .subscribe(&owner.socket, id)
         .open_files(files)
         .private(private);
+    if native != Foundation::None {
+        desktop = desktop.foundation(native, draft.base.clone());
+    }
     if profile.fixture()? {
         desktop = desktop.clock(otalk_examples::CLOCK_MS);
     }
@@ -179,6 +198,17 @@ pub fn lease(profile: &Profile, id: &str, safe: bool) -> Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_id_alone_cannot_mount_a_desktop_component() -> Result<()> {
+        for id in ["calculator", "activity", "diskusage", "screenshot", "tracker"] {
+            let mut base = otalk_examples::demo(id)?;
+            assert!(foundation(id, &base)? != Foundation::None);
+            base.files.get_mut("app.otalk").unwrap().push(b' ');
+            assert!(foundation(id, &base)? == Foundation::None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_failed_handoff_cannot_start_an_unregistered_window() -> Result<()> {

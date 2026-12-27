@@ -4,10 +4,13 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    time::Duration,
 };
 
 use olo_kit::{
-    Child, Cx, Element, IntoElement as _, Menu, ParentElement as _, Styled as _, TextInput as _, View as _, WindowCx, div, style, undo,
+    Child, ClipboardItem, Cx, Element, IntoElement as _, Menu, ParentElement as _, Styled as _, TextInput as _, View as _, WindowCx,
+    app_kit::TimerId,
+    clipboard, div, style, undo,
     widgets::{TextControl, TextField, TextFieldEvent, text_field},
 };
 use otalk_runtime::{Node, View};
@@ -28,7 +31,10 @@ pub(crate) struct SavedInput {
 }
 
 #[derive(Default)]
-pub(crate) struct Inputs(HashMap<String, Input>);
+pub(crate) struct Inputs {
+    fields: HashMap<String, Input>,
+    flash: Option<(char, TimerId)>,
+}
 
 pub(crate) enum ChildInput {
     Line(Child<TextField>),
@@ -38,15 +44,33 @@ pub(crate) enum ChildInput {
 struct Input {
     child: ChildInput,
     secret: bool,
+    readout: bool,
     focus: bool,
     reveal: Option<u64>,
     pending: Option<u64>,
 }
 
+fn entry(owner: &Node) -> Option<&Node> {
+    let [field] = owner.children.as_slice() else { return None };
+    (owner.kind == "Readout" && field.kind == "Field" && !field.flag("many_lines") && !field.flag("secret")).then_some(field)
+}
+
+fn starts_number(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '.' | '(')
+}
+
 impl Inputs {
     pub(crate) fn update(&mut self, view: &View, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
-        let present: HashSet<_> = view.walk().filter(|n| is_input(n)).map(|n| n.key.as_str()).collect();
-        self.0.retain(|key, input| {
+        let mut present = HashSet::new();
+        let mut displays = HashMap::new();
+        for node in view.walk() {
+            if is_input(node) {
+                present.insert(node.key.as_str());
+            } else if let Some(field) = entry(node) {
+                displays.insert(field.key.as_str(), node.flag("selected"));
+            }
+        }
+        self.fields.retain(|key, input| {
             // A successful change can remove the field that sent it.
             if input.pending.is_some_and(|n| n <= serial) {
                 input.pending = None;
@@ -56,15 +80,19 @@ impl Inputs {
         for node in view.walk().filter(|n| is_input(n)) {
             let secret = node.flag("secret");
             let field = single_line(node);
+            let result = displays.get(node.key.as_str()).copied();
+            let readout = result.is_some();
             let saved = saved.and_then(|s| s.inputs.get(&node.key)).filter(|_| !secret);
             let text = saved.and_then(|s| s.draft.as_deref()).unwrap_or_else(|| node.string("text"));
-            let input = self.0.entry(node.key.clone()).or_insert_with(|| Input::new(node, text, cx));
-            if input.secret != secret || matches!(input.child, ChildInput::Line(_)) != field {
-                *input = Input::new(node, text, cx);
+            let cleaned = readout.then(|| style::one_line(text));
+            let text = cleaned.as_deref().unwrap_or(text);
+            let input = self.fields.entry(node.key.clone()).or_insert_with(|| Input::new(node, text, readout, cx));
+            if input.secret != secret || input.readout != readout || matches!(input.child, ChildInput::Line(_)) != field {
+                *input = Input::new(node, text, readout, cx);
             }
             let editable = node.callbacks.contains_key("change");
             let focus = node.flag("focus");
-            let ask = (focus && !input.focus) || saved.is_some_and(|s| s.focused);
+            let ask = !node.flag("away") && ((focus && !input.focus) || saved.is_some_and(|s| s.focused));
             input.focus = focus;
             if saved.is_some_and(|s| s.draft.is_some()) {
                 // Keep a recovered edit local until the next user edit.
@@ -77,14 +105,31 @@ impl Inputs {
                         if !editable && f.is_composing() {
                             f.delete_marked_text(cx);
                         }
-                        if input.pending.is_none() && !f.is_composing() && f.text() != text {
-                            f.set_text(text, cx);
+                        f.set_enabled(editable, cx);
+                        if input.pending.is_none() && !f.is_composing() {
+                            if f.text() != text {
+                                if readout && editable && saved.is_none() {
+                                    // A calculator can submit a typed expression
+                                    // with “=”. Undo restores the expression alone
+                                    // so the edit callback won't submit it again.
+                                    if f.text().ends_with('=') && (result == Some(true) || f.text().strip_suffix('=') == Some(text)) {
+                                        f.set_text(f.text().trim_end_matches('=').to_owned(), cx);
+                                    }
+                                    f.set_text_undoable(text, cx);
+                                } else {
+                                    f.set_text(text, cx);
+                                }
+                            }
+                            if readout {
+                                f.replace_next_typed(if result == Some(true) { Some(starts_number) } else { None });
+                            }
                         }
                         f.set_name(node.string("name").to_owned(), cx);
-                        f.set_font(node.flag("mono").then(|| style::mono_font(olo_kit::FontWeight::NORMAL)), node.font_size(), cx);
+                        if !readout {
+                            f.set_font(node.flag("mono").then(|| style::mono_font(olo_kit::FontWeight::NORMAL)), node.font_size(), cx);
+                        }
                         f.set_keeps_enter(node.callbacks.contains_key("enter"));
                         f.set_hint(node.string("hint").to_owned(), cx);
-                        f.set_enabled(editable, cx);
                         if let Some(s) = saved {
                             let from = f.text().floor_char_boundary(s.selection.start);
                             let to = f.text().floor_char_boundary(s.selection.end.max(from));
@@ -127,8 +172,12 @@ impl Inputs {
         }
     }
 
+    pub(crate) fn has_pending_edit(&self) -> bool {
+        self.fields.values().any(|input| input.pending.is_some())
+    }
+
     pub(crate) fn failed(&mut self, serial: u64) {
-        for input in self.0.values_mut() {
+        for input in self.fields.values_mut() {
             if input.pending == Some(serial) {
                 input.pending = Some(u64::MAX);
             }
@@ -136,26 +185,26 @@ impl Inputs {
     }
 
     pub(crate) fn changed(&mut self, key: &str, serial: u64, cx: &WindowCx) -> Option<usize> {
-        let input = self.0.get_mut(key)?;
+        let input = self.fields.get_mut(key)?;
         input.pending = Some(serial);
         Some(input.child.text(cx).len())
     }
 
     pub(crate) fn pending(&self, key: &str, serial: u64, secret: bool, cx: &WindowCx) -> Option<String> {
-        let input = self.0.get(key)?;
+        let input = self.fields.get(key)?;
         (input.secret == secret && input.pending == Some(serial) && !input.child.composing(cx)).then(|| input.child.text(cx).to_owned())
     }
 
     pub(crate) fn composing(&self, cx: &WindowCx) -> bool {
-        self.0.values().any(|i| i.child.composing(cx))
+        self.fields.values().any(|i| i.child.composing(cx))
     }
 
     pub(crate) fn dragging(&self, cx: &WindowCx) -> bool {
-        self.0.values().any(|i| i.child.dragging(cx))
+        self.fields.values().any(|i| i.child.dragging(cx))
     }
 
     pub(crate) fn cancel_drags(&self, cx: &mut WindowCx) {
-        for input in self.0.values() {
+        for input in self.fields.values() {
             if !input.child.dragging(cx) {
                 continue;
             }
@@ -167,7 +216,7 @@ impl Inputs {
     }
 
     pub(crate) fn save(&self, cx: &WindowCx) -> HashMap<String, SavedInput> {
-        self.0
+        self.fields
             .iter()
             .filter(|(_, input)| !input.secret)
             .map(|(key, input)| {
@@ -182,16 +231,77 @@ impl Inputs {
             .collect()
     }
 
-    pub(crate) fn draw(&self, node: &Node, cx: &WindowCx) -> Element {
-        match &self.0[&node.key].child {
-            ChildInput::Line(line) if node.flag("bare") => div().min_w_0().child(line),
-            ChildInput::Line(line) => TextControl::new(cx, line).into_element(),
+    // A keypad edits the one designated entry. Leave the focus
+    // alone if the app has no such field or has more than one.
+    pub(crate) fn focus_entry(&self, cx: &mut Cx<Window>) {
+        let mut fields = self.fields.values().filter_map(|input| match &input.child {
+            ChildInput::Line(field) if input.focus && !input.secret && field.read(cx).enabled() => Some(field),
+            _ => None,
+        });
+        if let Some(field) = fields.next()
+            && fields.next().is_none()
+        {
+            field.focus(cx);
+        }
+    }
+
+    pub(crate) fn readout(&self, owner: &Node) -> Option<&Child<TextField>> {
+        let node = entry(owner)?;
+        let input = self.fields.get(&node.key)?;
+        match &input.child {
+            ChildInput::Line(field) if input.readout && !input.secret && !node.flag("away") => Some(field),
+            _ => None,
+        }
+    }
+
+    fn flash(&mut self, c: char, cx: &mut Cx<Window>) {
+        let key = match c {
+            '*' => '×',
+            '/' => '÷',
+            '-' => '−',
+            _ if "0123456789.()=÷×+−^!EπC".contains(c) => c,
+            _ => return,
+        };
+        if let Some((_, timer)) = self.flash.take() {
+            cx.cancel(timer);
+        }
+        let timer = cx.after_do(Duration::from_millis(120), |window, cx| {
+            window.controls.inputs.flash = None;
+            cx.invalidate();
+        });
+        self.flash = Some((key, timer));
+        cx.invalidate();
+    }
+
+    pub(crate) fn flashed(&self, label: &str) -> bool {
+        self.flash.is_some_and(|(key, _)| label.len() == key.len_utf8() && label.starts_with(key))
+    }
+
+    pub(crate) fn clear_search(&self, key: &str, cx: &mut Cx<Window>) {
+        if let Some(Input { child: ChildInput::Line(field), secret: false, .. }) = self.fields.get(key) {
+            field.update(cx, |f, cx| {
+                if f.enabled() && !f.is_composing() {
+                    f.replace_all("", cx);
+                }
+            });
+            field.focus(cx);
+        }
+    }
+
+    pub(crate) fn draw(&self, node: &Node, problem: bool, cx: &WindowCx) -> Element {
+        match &self.fields[&node.key].child {
+            ChildInput::Line(line) if node.flag("bare") => div().min_w_0().h(olo_kit::px(olo_kit::metrics::CONTROL_HEIGHT.max(node.font_size()))).child(line),
+            ChildInput::Line(line) => TextControl::new(cx, line).error(problem).into_element(),
             ChildInput::Document(doc) => div().min_h_0().min_w_0().child(doc),
         }
     }
 
+    pub(crate) fn editing(&self, cx: &WindowCx) -> bool {
+        self.focused(cx).is_some()
+    }
+
     fn focused(&self, cx: &WindowCx) -> Option<&Input> {
-        self.0.values().find(|i| i.child.focused(cx))
+        self.fields.values().find(|i| i.child.focused(cx))
     }
 
     pub(crate) fn menu(&self, cx: &WindowCx) -> Menu {
@@ -228,6 +338,9 @@ impl Inputs {
                         field.copy_to_clipboard();
                         field.insert("", cx);
                     }
+                    "copy" if input.readout && !input.secret && field.selection().is_empty() && !field.text().is_empty() => {
+                        clipboard::write(ClipboardItem::new_string(field.text().to_owned()));
+                    }
                     "copy" if !input.secret => field.copy_to_clipboard(),
                     "paste" => field.paste_from_clipboard(cx),
                     "select-all" => field.select_all_text(cx),
@@ -248,15 +361,27 @@ fn single_line(node: &Node) -> bool {
 }
 
 impl Input {
-    fn new(node: &Node, text: &str, cx: &mut Cx<Window>) -> Self {
+    fn new(node: &Node, text: &str, readout: bool, cx: &mut Cx<Window>) -> Self {
         let key = node.key.clone();
         let secret = node.flag("secret");
         let child = if single_line(node) {
-            let field = text_field(cx, |f| f.password(secret).secret(secret).with_text(text));
+            let field = text_field(cx, |f| {
+                let line = f.password(secret).secret(secret).with_text(text);
+                if readout { line.font_size(20.).align(text_field::Align::Right) } else { line }
+            });
             cx.subscribe(&field, move |w: &mut Window, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Changed => w.edited(&key, cx),
-                TextFieldEvent::Entered => w.invoke(&key, "enter", vec![], cx),
-                TextFieldEvent::Typed(_) => {}
+                TextFieldEvent::Entered => {
+                    if readout {
+                        w.controls.inputs.flash('=', cx);
+                    }
+                    w.invoke(&key, "enter", vec![], cx);
+                }
+                TextFieldEvent::Typed(text) => {
+                    if readout && let Some(last) = text.chars().next_back() {
+                        w.controls.inputs.flash(last, cx);
+                    }
+                }
             });
             ChildInput::Line(field)
         } else {
@@ -264,7 +389,7 @@ impl Input {
             cx.subscribe(&page, move |w: &mut Window, _: &Edited, cx| w.edited(&key, cx));
             ChildInput::Document(page)
         };
-        Self { child, secret, focus: false, pending: None, reveal: None }
+        Self { child, secret, readout, focus: false, pending: None, reveal: None }
     }
 
     fn enabled(&self, cx: &WindowCx) -> (bool, bool, bool, bool, bool, bool) {
@@ -278,9 +403,10 @@ impl Input {
                 (p.can_undo(), p.can_redo(), !p.selection().is_empty(), p.editable, !p.text().is_empty())
             }
         };
-        let copy = selected && !self.secret;
+        let cut = selected && !self.secret && editable;
+        let copy = !self.secret && (selected || self.readout && any);
         let active = !self.child.composing(cx);
-        (undo && active, redo && active, copy && editable && active, copy && active, editable && active, any && active)
+        (undo && active, redo && active, cut && active, copy && active, editable && active, any && active)
     }
 }
 

@@ -2,6 +2,7 @@
 
 use super::{Checker, Want};
 use crate::ast::{Arg, Block, Name, Sort};
+use crate::bindings::Control;
 use crate::hir::{E, K};
 use crate::library::{self, Children};
 use crate::problem::{Problem, Span, closest};
@@ -59,6 +60,9 @@ impl Checker<'_> {
             };
             match (el.args[i].name.as_ref(), &v.k) {
                 ("icon", _) => self.icon_name(&v),
+                ("label", K::Text(label)) if el.control == Control::Labeled && label.trim().is_empty() => {
+                    self.say(v.at, "Give `Labeled` a visible label.");
+                }
                 ("context", K::List(labels)) => {
                     if labels.len() > library::MAX_CONTEXT_ITEMS {
                         self.say(v.at, format!("A context menu can have up to {} items.", library::MAX_CONTEXT_ITEMS));
@@ -86,7 +90,7 @@ impl Checker<'_> {
             "Icon" => given("press") || given("context") || given("drag") || given("drop"),
             "Button" | "Check" | "Switch" => !given("label"),
             "Slider" => true,
-            "Field" | "Editor" => !given("hint"),
+            "Field" | "Editor" => !given("hint") && !self.cx().labeled,
             _ => false,
         };
         if silent && !given("name") && !given("tip") && !given("hidden") {
@@ -102,7 +106,12 @@ impl Checker<'_> {
                 None
             }
             (_, None) => Some(Vec::new()),
-            (Children::View, Some(b)) => Some(self.stmts(b)),
+            (Children::View, Some(b)) => {
+                let parent = std::mem::replace(&mut self.cx().labeled, el.control == Control::Labeled);
+                let children = self.stmts(b);
+                self.cx().labeled = parent;
+                Some(children)
+            }
         };
         E { ty: Type::View, at, k: K::Element(id as u16, out, children) }
     }

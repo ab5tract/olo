@@ -1,5 +1,10 @@
 //! Native controls and the callbacks captured during a successful render.
 
+mod composites;
+pub(crate) mod data_table;
+mod playfield;
+mod workspace;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -42,13 +47,30 @@ pub struct Node {
 }
 impl Node {
     pub fn label(&self) -> &str {
+        // A named reading or meter already announces its own caption.
+        if matches!(self.kind.as_str(), "Property" | "Metric" | "Progress") && !self.props.contains_key("name") {
+            return "";
+        }
+        // Announce the label once, on the field that accepts input.
+        if self.kind == "Labeled"
+            && self.callbacks.is_empty()
+            && !self.props.contains_key("name")
+            && self.children.iter().any(|child| {
+                matches!(child.kind.as_str(), "Field" | "Editor")
+                    && child.props.get("name") == self.props.get("label")
+                    && child.props.get("hidden") != Some(&J::Bool(true))
+                    && child.props.get("away") != Some(&J::Bool(true))
+            })
+        {
+            return "";
+        }
         ["name", "label", "content", "title", "hint"].iter().find_map(|k| self.props.get(*k)?.as_str().filter(|s| !s.is_empty())).unwrap_or_default()
     }
     pub fn text(&self) -> &str {
         if self.props.get("secret") == Some(&J::Bool(true)) {
             return "";
         }
-        ["value", "content", "text", "label", "title"].iter().find_map(|k| self.props.get(*k)?.as_str()).unwrap_or_default()
+        ["value", "content", "text", "reading", "label", "title"].iter().find_map(|k| self.props.get(*k)?.as_str()).unwrap_or_default()
     }
 }
 
@@ -58,15 +80,18 @@ pub type Ranges = HashMap<String, (Range<usize>, Range<usize>)>;
 pub struct Callback {
     pub function: Value,
     pub origin: Vec<Span>,
+    pub table: Option<String>,
 }
 
 #[derive(Default)]
 pub struct Builder {
     pub nodes: Vec<Node>,
     pub calls: HashMap<u64, Callback>,
+    pub tables: data_table::Tables,
     stack: Vec<Node>,
     keys: HashSet<String>,
     parts: HashMap<(u16, String), usize>,
+    sprites: playfield::Budget,
 }
 
 impl Builder {
@@ -82,6 +107,10 @@ impl Builder {
     fn push(&mut self, mut node: Node, max: usize) -> Res<()> {
         if self.keys.len() >= max || self.stack.len() >= 64 {
             return too_much("The view exceeds the control limit.");
+        }
+        let in_field = self.stack.last().is_some_and(|parent| parent.kind == "Playfield");
+        if in_field != (node.kind == "Sprite") {
+            return stop(if in_field { "Only Sprite controls can go inside a Playfield." } else { "Put each Sprite directly inside a Playfield." });
         }
         if node.key.is_empty() {
             node.key = match self.stack.last() {
@@ -123,9 +152,24 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
     vm.charge(256 + args.len() * 64)?;
     let mut handlers = vec![];
     let mut views = HashMap::new();
+    let mut table = (node.kind == "DataTable").then(data_table::Input::default);
     for (idx, v) in used.args.iter().zip(args) {
         let arg = &element.args[*idx as usize];
         let name = arg.name.to_string();
+        if let Some(input) = &mut table {
+            let slot = match name.as_str() {
+                "headings" => Some(&mut input.headings),
+                "records" => Some(&mut input.records),
+                "keys" => Some(&mut input.keys),
+                "query" => Some(&mut input.query),
+                "select" => Some(&mut input.select),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                *slot = v;
+                continue;
+            }
+        }
         if let Value::Fn(_) = v {
             if matches!(&arg.ty,Type::Fn(_,out) if **out==Type::View) {
                 views.insert(name, v);
@@ -136,6 +180,49 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
             node.props.insert(name, vm.encode(&v, &arg.ty)?);
         }
     }
+    match node.kind.as_str() {
+        "Playfield" => playfield::world(&node)?,
+        "Sprite" => {
+            let cells = builder(vm)?.sprites.sprite(&mut node)?;
+            vm.spend(1 + cells)?;
+        }
+        "Breakdown" => {
+            let count = node.props.get("labels").and_then(J::as_array).map_or(0, Vec::len);
+            let amounts = node.props.get("amounts").and_then(J::as_array).map(Vec::as_slice).unwrap_or_default();
+            if count != amounts.len() || count > 512 || amounts.iter().any(|a| a.as_u64().is_none()) {
+                return stop("Give Breakdown one nonnegative byte count per label and at most 512 items.");
+            }
+        }
+        "Trend" if node.props.get("samples").and_then(J::as_array).is_some_and(|values| values.len() > 4096) => {
+            return stop("Keep at most 4096 samples in a Trend.");
+        }
+        "Keypad" if !node.props.get("columns").and_then(J::as_u64).is_some_and(|n| (1..=12).contains(&n)) => {
+            return stop("Choose 1 to 12 columns for a Keypad.");
+        }
+        _ => {}
+    }
+    if node.kind == "Progress" && handlers.iter().any(|(name, _)| name == "cancel") {
+        node.props.insert("has_cancel".into(), J::Bool(true));
+    }
+    if let Some(input) = &mut table {
+        node.props.insert("has_select".into(), (!input.select.is_none()).into());
+        handlers.push(("pick".into(), std::mem::take(&mut input.select)));
+    }
+    if node.kind == "Labeled" && node.props.get("label").and_then(J::as_str).is_none_or(|label| label.trim().is_empty()) {
+        return stop("Give `Labeled` a visible label.");
+    }
+    if matches!(node.kind.as_str(), "Field" | "Editor")
+        && node.props.get("name").and_then(J::as_str).is_none_or(str::is_empty)
+        && let Some(parent) = builder(vm)?.stack.last().filter(|n| n.kind == "Labeled")
+        && let Some(label) = parent.props.get("label").and_then(J::as_str)
+    {
+        let name = label.to_owned();
+        vm.charge(2 * 64 + name.len())?;
+        node.props.insert("name".into(), name.into());
+        // A catalog may translate the parent after this view is built.
+        // Preserve an explicit field name even when it matches the label.
+        node.props.insert("inherited_name".into(), true.into());
+    }
     node.key = node.props.get("id").or_else(|| node.props.get("key")).and_then(J::as_str).unwrap_or_default().to_owned();
     let limit = vm.limits.nodes;
     let origin = m.stack_spans(&vm.program);
@@ -145,9 +232,14 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
         for (name, function) in handlers {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            b.calls.insert(id, Callback { function, origin: origin.clone() });
-            b.stack.last_mut().expect("open control").callbacks.insert(name, id);
+            let parent = b.stack.last_mut().expect("open control");
+            let table = (table.is_some() && name == "pick").then(|| parent.key.clone());
+            b.calls.insert(id, Callback { function, origin: origin.clone(), table });
+            parent.callbacks.insert(name, id);
         }
+    }
+    if let Some(input) = table {
+        input.populate(vm)?;
     }
     if !views.is_empty() {
         populate(vm, m, views)?;
@@ -209,8 +301,12 @@ fn populate(vm: &mut Vm, m: &mut Machine, views: HashMap<String, Value>) -> Res<
 }
 
 pub fn close(vm: &mut Vm) -> Res<()> {
+    let Some(mut node) = builder(vm)?.stack.pop() else { return stop("The view closed a missing container.") };
+    composites::expand(vm, &mut node)?;
+    if node.kind == "Workspace" {
+        workspace::arrange(vm, &mut node)?;
+    }
     let b = builder(vm)?;
-    let Some(node) = b.stack.pop() else { return stop("The view closed a missing container.") };
     if let Some(parent) = b.stack.last_mut() {
         parent.children.push(node)
     } else {

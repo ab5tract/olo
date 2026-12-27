@@ -424,9 +424,10 @@ class Session:
 def main():
     args = options()
     if args.build:
-        runner = "jato" if shutil.which("jato") else "cargo"
+        # tsession opens the binary in the project's target directory.
+        runner = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
         flags = ["--release"] if PROFILE == "release" else []
-        subprocess.run([runner, "build", *flags, "-p", "olo-otalk", "-p", "app_server", "-p", "olo-session",
+        subprocess.run([*runner, "build", *flags, "-p", "olo-otalk", "-p", "app_server", "-p", "olo-session",
                         "-p", "olo-fakesound", "-p", "olo-preview"], cwd=ROOT, check=True)
     if not PROGRAM.is_file():
         raise SystemExit(f"Build {PROGRAM} first or run tools/dev/otalk --build.")

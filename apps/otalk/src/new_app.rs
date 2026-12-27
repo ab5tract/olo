@@ -702,7 +702,7 @@ mod tests {
         let program = check(&draft.base, &StopFlag::default())?.program;
         let candidate = registry.prepare(&draft, "new app", |_| Ok(Proof::new(&program)))?;
         let result = registry.commit_checked(&candidate, candidate.inputs(), || {
-            update(&stage, "app.otalk", "gap: 8", "gap: 12")?;
+            update(&stage, "app.otalk", "Panel()", "Panel(density: .relaxed)")?;
             verify_current(&owner, &draft.base, &program, &approved.sha256, &approved.digest, &AtomicBool::new(false))
         });
         assert!(result.unwrap_err().to_string().contains("source changed"));
@@ -774,7 +774,7 @@ mod tests {
         assert!(review(&owner, id).is_err());
         assert!(install(&owner, id, &first.digest).is_err());
         update(&stage, "app.otalk", "Broken(", "Button(")?;
-        update(&stage, "app.otalk", "gap: 8", "gap: 12")?;
+        update(&stage, "app.otalk", "Panel()", "Panel(density: .relaxed)")?;
         submit(&editor, id)?;
         let latest = review(&owner, id)?.unwrap();
         assert_ne!(latest.digest, first.digest);

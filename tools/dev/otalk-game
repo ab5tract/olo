@@ -1,0 +1,363 @@
+#!/usr/bin/python3
+"""Play Sam on a private Olo desktop and change a course in the open window.
+
+Use /usr/bin/python3 and a matching otalk and tsession build. The default run
+also reviews the layered game in all three themes at five scales.
+"""
+
+import argparse
+import contextlib
+import os
+from pathlib import Path
+import runpy
+import shutil
+import tempfile
+import time
+
+from PIL import Image
+
+
+layouts = runpy.run_path(str(Path(__file__).with_name("otalk-layouts")))
+dev = layouts["otalk"]
+save, visible, control = layouts["save"], layouts["visible"], layouts["control"]
+LAYER = dev["ROOT"] / "data/otalk/layers/sam-trails.otalk"
+LEFT, RIGHT, SPACE, PAUSE, RESTART, ENTER, FOUR = 105, 106, 57, 25, 19, 28, 5
+
+
+def check(condition, problem):
+    if not condition:
+        raise RuntimeError(problem)
+
+
+def find(nodes, name):
+    return next((n for n in nodes if n.get("name") == name and not n.get("offscreen")), None)
+
+
+def paws(nodes):
+    x, y = find(nodes, "Sam")["value"].split(",")
+    return int(x), int(y)
+
+
+def verify_kite(path, window, node):
+    # The menu tree alone cannot tell whether a custom Sprite painted any pixels.
+    x, y = (round(window["content"][a] - window["frame"][a] + node[a]) for a in ("x", "y"))
+    colors = ((94, 226, 236), (255, 195, 61), (233, 105, 59))
+    with Image.open(path) as image:
+        crop = image.crop((x, y, x + round(node["width"]), y + round(node["height"])))
+        pixels = crop.convert("RGB").getcolors(crop.width * crop.height)
+        for color in colors:
+            count = sum(n for n, p in pixels if all(abs(a - b) <= 10 for a, b in zip(p, color)))
+            check(count >= 4, f"Missing kite color {color} in {path}.")
+
+
+class Game(layouts["Layouts"]):
+    def game(self, what, test, *, focused=True, timeout=8):
+        deadline = time.monotonic() + timeout
+        tree = []
+        while time.monotonic() < deadline:
+            try:
+                window, tree = self.inspect()
+                if window and window["focused"] == focused and find(tree, "Sam") and test(tree):
+                    current = window["id"], window["surface"], window["pid"]
+                    check(self.identity in (None, current), "The game switched to a different window.")
+                    self.identity = current
+                    return window, tree
+            except (FileNotFoundError, ConnectionError, TimeoutError):
+                pass
+            time.sleep(.012)
+        save(self.root / "last-tree.json", tree)
+        raise TimeoutError(f"Sam did not reach {what}.")
+
+    def button(self, name):
+        return self.game(name, lambda tree: control(tree, "Button", name))
+
+    def click(self, name):
+        window, tree = self.button(name)
+        item = control(tree, "Button", name)
+        c = window["content"]
+        check(visible(item, c), f"Cannot reach {name}.")
+        self.kit("click", round(c["x"] + item["x"] + item["width"] / 2),
+                 round(c["y"] + item["y"] + item["height"] / 2))
+
+    def key(self, key):
+        self.ipc("synthetic", events=[dict(type="key", key=key, pressed=down) for down in (True, False)])
+
+    @contextlib.contextmanager
+    def hold(self, key):
+        self.ipc("synthetic", events=[dict(type="key", key=key, pressed=True)])
+        try:
+            yield
+        finally:
+            self.ipc("synthetic", events=[dict(type="key", key=key, pressed=False)])
+
+    def run_to(self, target, direction=RIGHT):
+        with self.hold(direction):
+            self.game(f"x {target}", lambda tree: paws(tree)[0] >= target if direction == RIGHT else paws(tree)[0] <= target)
+        # Give Sam time to slow down, then check key-up stopped him.
+        time.sleep(.2)
+        _, tree = self.button("Pause")
+        at = paws(tree)
+        time.sleep(.15)
+        _, tree = self.button("Pause")
+        check(paws(tree) == at, f"Sam kept moving after key-up at {at}.")
+        return at
+
+    def picture(self, case, *, size="840x560", mode="light"):
+        self.out = self.root / case
+        self.out.mkdir(exist_ok=True)
+        window, tree = self.record("game", size, mode, self.scale, True)
+        report = self.summary[-1]
+        check(self.identity == (window["id"], window["surface"], window["pid"]), "Sam’s original window closed.")
+        for item in ("Sam", "Olo dunes", "Hearts", "Rings"):
+            if not visible(find(tree, item), window["content"]):
+                report["errors"].append(f"Missing or clipped {item}.")
+        for labels in (("Biscuit Bay", "Kite Hollow"), ("Start", "Resume")):
+            if not visible(control(tree, "Button", *labels), window["content"]):
+                report["errors"].append(f"Cannot reach {' or '.join(labels)}.")
+        if find(tree, "Resume") and not visible(control(tree, "Button", "Restart"), window["content"]):
+            report["errors"].append("Cannot restart the paused game.")
+        report.update(window=window["id"], surface=window["surface"], paws=paws(tree))
+        save(self.root / "summary.json", self.summary)
+        return window, tree, self.out / (report["case"] + ".png")
+
+    def jump(self, peak, case):
+        self.key(SPACE)
+        self.game("a jump", lambda tree: paws(tree)[1] < peak)
+        self.key(PAUSE)
+        _, tree = self.button("Resume")
+        check(paws(tree)[1] < peak, f"The {case} jump did not reach {peak}.")
+        self.picture(case)
+        self.key(PAUSE)
+        self.game("a landing", lambda tree: paws(tree)[1] == 298 and control(tree, "Button", "Pause"))
+
+    def lose_focus(self):
+        # A second disposable app takes focus without using any private files.
+        other = self.scratch / "other"
+        # tsession names logs after the executable. Keep Quiz's separate
+        # so opening it never truncates the recording of Sam's diagnostics.
+        quiz_host = self.scratch / "otalk-quiz"
+        quiz_host.symlink_to(dev["PROGRAM"].resolve())
+        pid = int(self.kit("run", quiz_host, "--profile", other, "demo", "quiz").split()[-1])
+        self.game("a focus pause", lambda tree: control(tree, "Button", "Resume"), focused=False, timeout=20)
+        quiz = next(w for w in self.ipc("list_windows")["windows"] if w["pid"] == pid and w["focused"])
+        self.ipc("close", id=quiz["id"])
+        self.ipc("activate", id=self.identity[0])
+        self.button("Resume")
+        self.picture("blur")
+        self.picture("blur", size="330x207")
+        self.settled("840x560", "light", self.scale)
+        self.key(PAUSE)
+        self.button("Pause")
+
+    def checks(self, action, enabled):
+        report = self.cli("check", "sam")
+        save(self.root / f"{action}.checks.json", report)
+        results = report["evidence"]
+        check(results and not report.get("issue") and all(r["status"] == "passed" for r in results),
+              f"Sam’s saved checks failed after {action}.")
+        check(any(r["rule"] == "sam.kites" for r in results) == enabled, f"Unexpected kite check after {action}.")
+        access = self.cli("access", "sam")
+        check(not access["requests"] and not any(access["layers"].values()), f"Unexpected access after {action}.")
+
+    def layer(self, action):
+        enabled = action != "disable"
+        target = LAYER if action == "add" else "sam-trails"
+        result = self.cli("layer", "sam", action, target)
+        save(self.root / f"{action}.json", result)
+        check(result["generation"] > self.generation, f"{action} reused the previous installation.")
+        self.generation = result["generation"]
+        self.checks(action, enabled)
+        self.key(FOUR)
+        stage = "Kite Hollow" if enabled else "Biscuit Bay"
+        self.game(stage, lambda tree: find(tree, stage) and bool(find(tree, "Lift kite")) == enabled
+                  and control(tree, "Button", "Start") and paws(tree) == (62, 298))
+        window, tree, path = self.picture(action)
+        if enabled:
+            verify_kite(path, window, find(tree, "Lift kite"))
+
+    def play(self):
+        self.button("Start")
+        self.picture("opening", size="opening")
+        self.picture("ready")
+        self.click("Start")
+        self.button("Pause")
+        check(110 <= self.run_to(110)[0] < 190, "Unexpected first run.")
+        self.game("the first ring", lambda tree: (find(tree, "Rings") or {}).get("value") == "1")
+        self.run_to(80, LEFT)
+        self.jump(200, "jump")
+        self.lose_focus()
+        self.key(RESTART)
+        self.game("restart", lambda tree: paws(tree) == (62, 298) and control(tree, "Button", "Pause"))
+        self.layer("add")
+        self.key(ENTER)
+        self.button("Pause")
+        x, y = self.run_to(275)
+        check(260 <= x <= 330 and y == 298, f"Sam missed the launch kite at {x}, {y}.")
+        self.jump(110, "lift")
+        with self.hold(RIGHT):
+            self.key(SPACE)
+            self.game("the far dune", lambda tree: paws(tree)[0] > 545 and paws(tree)[1] == 298)
+        self.key(PAUSE)
+        self.button("Resume")
+        self.picture("crossing")
+        self.layer("disable")
+        self.layer("enable")
+
+    def title_tab(self, mode):
+        """Open the game commands without requesting an agent session."""
+        def until(what, sample):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                try:
+                    if result := sample():
+                        return result
+                except (FileNotFoundError, ConnectionError):
+                    pass
+                time.sleep(.03)
+            raise TimeoutError(f"Missing {what} in the window menu.")
+
+        def middle(bounds):
+            return (round(bounds["x"] + bounds["width"] / 2),
+                    round(bounds["y"] + bounds["height"] / 2))
+
+        def popup(label, selected=False):
+            for tree in self.menu(tree=True):
+                item = find(tree["nodes"], label)
+                if (item and item["role"] == "MenuItem" and item["enabled"]
+                        and (not selected or item.get("selected"))
+                        and self.menu(window_picture=tree["surface"]).get("ready")):
+                    return tree, item
+
+        def capture(name, tree):
+            reviews = self.menu(review_menus=True)
+            review = next(r for r in reviews if r.get("surface") == tree["surface"] and not r.get("resizing"))
+            label = f"{mode}-{self.scale:g}-{name}"
+            save(folder / f"{label}.json", tree)
+            save(folder / f"{label}.review.json", reviews)
+            self.ipc("screenshot", path=str(folder / f"{label}.png"), as_shown=True)
+            errors = [f["text"] for r in reviews for f in r["findings"] if f["level"] == "error"]
+            # Highlighting the parent row can lift the label by one pixel.
+            # Retain its advisories separately from the newly opened submenu.
+            other = [f["text"] for r in reviews if r is not review for f in r["findings"] if f["level"] != "error"]
+            self.summary.append(dict(app="title-tab", case=label, findings=len(review["findings"]),
+                                     other_advisories=other, errors=errors))
+            save(self.root / "summary.json", self.summary)
+            return [n.get("name") for n in tree["nodes"] if n["role"] == "MenuItem"]
+
+        folder = self.root / "title-tab"
+        folder.mkdir(exist_ok=True)
+        window, _ = self.settled("840x560", mode, self.scale)
+        commands = self.menu(menus_window=window["surface"])["entries"]
+        check(any(e["command"] == "otalk-ask" and e["path"] == ["Game"] and e["enabled"] for e in commands),
+              "Sam did not publish the game authoring commands.")
+        x, y = middle(window["tab_frame"])
+        self.kit("click", x, y, "right")
+        pid = until("the palette process", lambda: next((pid for pid, name in self.ipc("layer_clients")["clients"]
+                                                      if name == "window-menu"), None))
+        check(Path(f"/proc/{pid}/exe").samefile(dev["PROGRAM"].with_name("olo-palette")), "Unexpected window menu process.")
+        original = self.pid
+        self.pid = pid
+        try:
+            tree, item = until("Change Game", lambda: popup("Change Game"))
+            labels = capture("parent", tree)
+            check(labels.count("Change Game") == 1 and "Change App" not in labels, f"Unexpected game menu {labels}.")
+            dx, dy = middle(item)
+            self.kit("move", x + dx, y + dy)
+            until("the highlighted Change Game item", lambda: popup("Change Game", selected=True))
+            self.kit("key", RIGHT)
+            tree, _ = until("the game submenu", lambda: popup("Ask for a Change…"))
+            items = capture("commands", tree)
+            check(items == ["Ask for a Change…", "Edit Source…", "Show Rules…", "Rule for Control",
+                            "Manage Layers…", "Review Access…"], f"Unexpected Change Game commands {items}.")
+            self.kit("key", 1)  # Escape closes the submenu.
+            if popup("Change Game"):
+                self.kit("key", 1)
+        finally:
+            self.pid = original
+        self.button("Start")
+
+    def exercise(self, args):
+        self.summary = []
+        self.identity = None
+        self.root = self.out
+        self.words = {}
+        self.scale = 1
+        for name in ("TSESSION_SETTINGS", "TSESSION_GPU", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS"):
+            self.env.pop(name, None)
+        self.env.update(OLO_LANGUAGE="en", OLO_DATA=str(dev["ROOT"] / "data"),
+                        OLO_REX_MANAGE_SOCK=str(self.scratch / "no-management"))
+        installed = self.cli("demo", "sam", "--no-open")["installed"]
+        check([r["id"] for r in installed] == ["sam"], "Sam needs a fresh profile.")
+        self.generation = installed[0]["generation"]
+        self.checks("base", False)
+        try:
+            self.kit("start", "2560x1600", "--owner", os.getpid(), "--scale", self.scale, "--home", self.scratch / "home")
+            self.appearance("light")
+            self.pid = int(self.kit("run", "otalk", "--profile", self.profile, "open", "sam").split()[-1])
+            self.play()
+            sizes = ["840x560", "480x480", "330x207", "408x204"]
+            if args.tiles:
+                self.gap = min(self.ipc("get_settings")["settings"]["tiling"]["gap"], 200)
+                sizes.extend(layouts["TILES"])
+            for scale in ((1,) if args.quick else layouts["SCALES"]):
+                if scale != self.scale:
+                    self.kit("scale", scale)
+                    self.scale = scale
+                for mode in (("light",) if args.quick else layouts["THEMES"]):
+                    self.appearance(mode)
+                    for size in sizes:
+                        self.picture("layered", size=size, mode=mode)
+                    if args.menus:
+                        self.title_tab(mode)
+        except Exception:
+            with contextlib.suppress(OSError, RuntimeError):
+                self.kit("shot", self.root / "failure.png")
+            raise
+        finally:
+            try:
+                if self.identity:
+                    with contextlib.suppress(OSError, RuntimeError):
+                        self.ipc("close", id=self.identity[0])
+                        until = time.monotonic() + 3
+                        while self.windows() and time.monotonic() < until:
+                            time.sleep(.05)
+            finally:
+                self.kit("stop")
+            for name in ("otalk.log", "otalk-quiz.log"):
+                log = self.scratch / "desks" / self.name / name
+                if log.is_file():
+                    shutil.copyfile(log, self.root / name)
+        count = sum(bool(r["errors"] or r["findings"]) for r in self.summary)
+        others = sum(len(r.get("other_advisories", [])) for r in self.summary)
+        note = "advisory" if others == 1 else "advisories"
+        print(f"{len(self.summary)} pictures, {count} with findings and {others} {note} on other surfaces. "
+              f"See {self.root}/summary.json.")
+        return bool(count)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, help="new directory for pictures, reviews and check results")
+    parser.add_argument("--quick", action="store_true", help="run the game and check only light mode at 1×")
+    parser.add_argument("--tiles", action="store_true", help="also capture all six desktop tiling layouts")
+    parser.add_argument("--menus", action="store_true", help="open Change Game on the title tab with the matching olo-palette")
+    args = parser.parse_args()
+    if not dev["PROGRAM"].is_file():
+        parser.error(f"Build {dev['PROGRAM']} before testing Sam.")
+    if args.menus:
+        palette = dev["PROGRAM"].with_name("olo-palette")
+        sibling = dev["PROGRAM"].with_name("olo-app-server").resolve().with_name("olo-palette")
+        if not palette.is_file() or not sibling.is_file() or not palette.samefile(sibling):
+            parser.error("Place the matching olo-palette next to olo-app-server before testing the title tab.")
+    if args.out:
+        out = args.out.resolve()
+        out.mkdir(mode=0o700)
+    else:
+        out = Path(tempfile.mkdtemp(prefix="otalk-game-", dir="/var/tmp"))
+    print(f"Reports and pictures in {out}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="g", dir="/var/tmp") as root:
+        return Game(Path(root), out).exercise(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

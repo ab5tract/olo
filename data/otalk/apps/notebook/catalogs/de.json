@@ -2,10 +2,10 @@
   "attach-help.content": "Hängen Sie eine Textdatei an, um eine Kopie mit dieser Notiz zu sichern.",
   "attach.label": "Text anhängen …",
   "body.hint": "In Markdown schreiben",
-  "cancel.label": "Abbrechen",
-  "close-warning.content": "Beim Schließen dieses Tabs gehen Ihre Änderungen verloren.",
+  "close-warning.cancel_label": "Abbrechen",
+  "close-warning.question": "Beim Schließen dieses Tabs gehen Ihre Änderungen verloren.",
   "close.label": "Schließen",
-  "discard.label": "Verwerfen",
+  "close-warning.action": "Verwerfen",
   "export.label": "Exportieren …",
   "file.label": "Ablage",
   "matches.content.one": "{n} Treffer",
@@ -23,5 +23,5 @@
   "source-title.content": "Quellen",
   "sources-button.label": "Quellen",
   "stop.label": "Stoppen",
-  "tabs-button.label": "Tabs"
+  "documents.name": "Tabs"
 }

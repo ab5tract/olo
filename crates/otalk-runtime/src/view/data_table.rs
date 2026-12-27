@@ -1,0 +1,504 @@
+//! The worker owns the record order. Only the visible part of the table
+//! crosses the window boundary, using the same rows and columns as Table.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Weak};
+
+use serde::{Deserialize, Serialize};
+
+use super::{HashMap, HashSet, J, Machine, Node, Res, Span, Value, Vm, builder, close, open_column, stop, too_much};
+use crate::{Runtime, source::TYPED, value::Src, vm::LONGEST};
+
+#[derive(Default)]
+pub(super) struct Input {
+    pub headings: Value,
+    pub records: Value,
+    pub keys: Value,
+    pub query: Value,
+    pub select: Value,
+}
+
+#[derive(Default)]
+pub(crate) struct Tables {
+    entries: HashMap<String, Table>,
+    saved: BTreeMap<String, Position>,
+    last_order: u64,
+    pub bytes: usize,
+}
+
+const MAX_TABLES: usize = 64;
+const MAX_ID: usize = 256;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Position {
+    sort: Option<Sort>,
+    record: Option<usize>,
+    identity: Option<u64>,
+}
+
+// A key can contain private text. A saved position only needs to
+// recognize the same key among the records of the new window.
+fn fingerprint(key: &str) -> u64 {
+    otalk_lang::facts::fingerprint([key.as_bytes()])
+}
+
+impl Tables {
+    fn remember(&mut self, id: &str, position: Position) {
+        self.bytes += 192 + id.len();
+        self.saved.insert(id.into(), position);
+    }
+
+    pub(crate) fn capture(&mut self, view: &super::View) {
+        if self.entries.is_empty() {
+            return;
+        }
+        // The workspace has already removed callbacks for collapsed panes.
+        for node in view.walk() {
+            if self.saved.len() == MAX_TABLES {
+                break;
+            }
+            if node.kind == "DataTable"
+                && persistent(node)
+                && let Some(position) = self.entries.get(&node.key).and_then(Table::position)
+            {
+                self.remember(&node.key, position);
+            }
+        }
+    }
+
+    pub(crate) fn stamp(&self, meta: &mut J) {
+        if !self.saved.is_empty() {
+            meta["tables"] = serde_json::json!(self.saved);
+        }
+    }
+
+    pub(crate) fn restore(meta: Option<&J>) -> Self {
+        let mut tables = Self::default();
+        if let Some(saved) = meta.and_then(|m| m.get("tables")).and_then(J::as_object).filter(|m| m.len() <= MAX_TABLES) {
+            for (id, value) in saved {
+                if !id.is_empty()
+                    && id.len() <= MAX_ID
+                    && let Ok(position) = Position::deserialize(value)
+                {
+                    tables.remember(id, position);
+                }
+            }
+        }
+        tables
+    }
+
+    pub(crate) fn publish(&mut self, previous: &Self, visible: &mut super::Ranges) {
+        // A table can disappear for a frame and return with the same ID.
+        // Keep the counter in its window even while no tables are shown.
+        self.last_order = previous.last_order;
+        // A second render can arrive before the native scrollbar reports
+        // its new bounds. Keep using the top slice until that report.
+        for (key, table) in &self.entries {
+            self.last_order = self.last_order.max(table.order_revision);
+            if previous.entries.get(key).is_some_and(|old| old.query_revision != table.query_revision)
+                && let Some((rows, _)) = visible.get_mut(key)
+            {
+                *rows = 0..rows.len();
+            }
+        }
+    }
+}
+
+fn persistent(node: &Node) -> bool {
+    node.key.len() <= MAX_ID && node.props.get("id").and_then(J::as_str) == Some(node.key.as_str()) && node.callbacks.contains_key("pick") && node.props.get("hidden") != Some(&J::Bool(true))
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sort {
+    column: usize,
+    descending: bool,
+}
+
+#[derive(Default)]
+struct Index {
+    // The VM uses copy-on-write lists. A weak reference lets a scroll
+    // reuse the index without keeping a discarded data set alive.
+    records: Weak<Vec<Value>>,
+    content: u64,
+    order: Vec<usize>,
+    numeric: Vec<bool>,
+    widest: Vec<usize>,
+    sort: Option<Sort>,
+    sources: Src,
+}
+
+#[derive(Clone, Default)]
+struct Table {
+    index: Arc<Index>,
+    column_stamp: u64,
+    order_revision: u64,
+    keys: Value,
+    key_bytes: usize,
+    query: Value,
+    query_revision: u64,
+    unsortable: Arc<Vec<bool>>,
+    sort: Option<Sort>,
+    requested: Option<i64>,
+    selected: Option<usize>,
+    top: bool,
+    sources: Src,
+}
+
+fn width(text: &str) -> usize {
+    text.chars().take(32).count()
+}
+
+fn number(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn lowercase(vm: &mut Vm, text: &str) -> Res<String> {
+    vm.charge(text.len() * if text.is_ascii() { 1 } else { 3 })?;
+    Ok(text.to_lowercase())
+}
+
+impl Index {
+    fn build(vm: &mut Vm, records: &Arc<Vec<Value>>, columns: usize, query: &str, sort: Option<Sort>) -> Res<Self> {
+        vm.charge(records.len() * size_of::<usize>())?;
+        let mut order = Vec::with_capacity(records.len());
+        let mut numeric = vec![!records.is_empty(); columns];
+        let mut widest = vec![0; columns];
+        let query = lowercase(vm, query.trim())?;
+        let mut sources = 0;
+        // The view may rebuild an equivalent list on every turn. Compare
+        // its contents and filter membership without retaining the cells.
+        let mut content = DefaultHasher::new();
+        for (i, record) in records.iter().enumerate() {
+            let cells = record.as_list();
+            if cells.len() != columns {
+                return stop(format!("DataTable record {} needs one cell for each of the {columns} headings.", i + 1));
+            }
+            sources |= record.src();
+            let mut found = query.is_empty();
+            for (column, cell) in cells.iter().enumerate() {
+                let Value::Text(src, text) = cell else { return stop("Each DataTable cell must be text.") };
+                sources |= src;
+                if text.len() > LONGEST {
+                    return too_much("A DataTable cell exceeds the text limit.");
+                }
+                vm.spend(1 + text.len() / 8)?;
+                text.hash(&mut content);
+                widest[column] = widest[column].max(width(text));
+                numeric[column] &= text.trim().is_empty() || number(text).is_some();
+                if !found {
+                    found = lowercase(vm, text)?.contains(&query);
+                }
+            }
+            found.hash(&mut content);
+            if found {
+                order.push(i);
+            }
+        }
+        if let Some(sort) = sort {
+            let column = sort.column;
+            let text = |i: usize| records[i].as_list()[column].as_str();
+            // Decide once per column. Comparing some pairs numerically and
+            // others as text would give an inconsistent order.
+            if numeric[column] {
+                // A missing size is different from zero. Keep blank cells
+                // at the end in either direction, in their source order.
+                let blank = if sort.descending { f64::NEG_INFINITY } else { f64::INFINITY };
+                sort_rows(vm, &mut order, sort, |_, i| Ok(number(text(i)).unwrap_or(blank)))?;
+            } else {
+                sort_rows(vm, &mut order, sort, |vm, i| lowercase(vm, text(i)))?;
+            }
+        }
+        Ok(Self { records: Arc::downgrade(records), content: content.finish(), order, numeric, widest, sort, sources })
+    }
+}
+
+fn sort_rows<K: PartialOrd>(vm: &mut Vm, order: &mut [usize], sort: Sort, mut key: impl FnMut(&mut Vm, usize) -> Res<K>) -> Res<()> {
+    if order.len() < 2 {
+        return Ok(());
+    }
+    let rounds = 1 + order.len().ilog2() as usize;
+    vm.spend(rounds * order.len())?;
+    vm.charge(order.len() * size_of::<(usize, K)>())?;
+    let mut keys = Vec::with_capacity(order.len());
+    for &i in order.iter() {
+        let start = vm.made;
+        let value = key(vm, i)?;
+        vm.spend(rounds * ((vm.made - start) / 16))?;
+        keys.push((i, value));
+    }
+    keys.sort_unstable_by(|(i, a), (j, b)| {
+        let cmp = a.partial_cmp(b).unwrap_or(Ordering::Equal);
+        let cmp = if sort.descending { cmp.reverse() } else { cmp };
+        cmp.then(i.cmp(j))
+    });
+    for (slot, (i, _)) in order.iter_mut().zip(keys) {
+        *slot = i;
+    }
+    vm.interrupt()
+}
+
+impl Table {
+    fn source(&self) -> Option<usize> {
+        self.selected.map(|row| self.index.order[row])
+    }
+
+    fn position(&self) -> Option<Position> {
+        let record = self.source();
+        if record.is_none() && self.sort.is_none() {
+            return None;
+        }
+        let identity = record.and_then(|i| self.keys.as_list().get(i)).map(|key| fingerprint(key.as_str()));
+        Some(Position { sort: self.sort, record, identity })
+    }
+
+    fn bytes(&self) -> usize {
+        self.key_bytes + self.query.as_str().len() + self.index.order.capacity() * size_of::<usize>() + self.index.widest.len() * (size_of::<usize>() + 2) + 536
+    }
+
+    fn update(&self, vm: &mut Vm, input: &Input, requested: Option<i64>, disabled: Vec<bool>, saved: Option<Position>, column_stamp: u64) -> Res<Self> {
+        let Value::List(_, records) = &input.records else { return stop("DataTable needs a list of records.") };
+        let columns = disabled.len();
+        vm.items(records.len())?;
+        vm.charge_value(&input.query, 0)?;
+        let query = input.query.as_str();
+        let changed = query != self.query.as_str();
+        let sort = self.sort.or_else(|| saved.and_then(|s| s.sort)).filter(|s| !records.is_empty() && disabled.get(s.column) == Some(&false));
+        let same = !changed && sort == self.index.sort && columns == self.index.numeric.len() && self.index.records.ptr_eq(&Arc::downgrade(records));
+        let index = if same { self.index.clone() } else { Arc::new(Index::build(vm, records, columns, query, sort)?) };
+        let explicit = requested.and_then(|i| usize::try_from(i).ok());
+        let mut source = if requested == self.requested { self.source().or(explicit) } else { explicit };
+        let resume = saved.filter(|p| requested.is_none() && p.record.is_some());
+        if let Some(p) = resume
+            && p.identity.is_none()
+            && input.keys.is_none()
+        {
+            source = p.record;
+        }
+        let same_keys = input.keys.is_same(&self.keys);
+        let mut key_bytes = self.key_bytes;
+        if !input.keys.is_none() && input.keys.as_list().len() != records.len() {
+            return stop("DataTable needs one key for each record.");
+        }
+        if !same_keys {
+            let start = vm.made;
+            vm.charge_value(&input.keys, 0)?;
+            key_bytes = vm.made - start;
+            vm.spend(key_bytes / 16)?;
+            let keys = input.keys.as_list();
+            vm.charge(40 * keys.len())?;
+            let mut seen = HashSet::with_capacity(keys.len());
+            let prior = self.source().and_then(|i| self.keys.as_list().get(i));
+            let follow = requested == self.requested && prior.is_some() && !input.keys.is_none();
+            if follow {
+                // When a new folder replaces every key, its first source
+                // record can be anywhere in the retained sort order.
+                source = explicit;
+            }
+            for (i, key) in keys.iter().enumerate() {
+                if key.as_str().is_empty() || !seen.insert(key.as_str()) {
+                    return stop("Give each DataTable record a unique, nonempty key.");
+                }
+                if (follow && Some(key) == prior) || resume.and_then(|p| p.identity).is_some_and(|id| id == fingerprint(key.as_str())) {
+                    source = Some(i);
+                }
+            }
+        }
+        let selected = if same && same_keys && self.requested == requested {
+            self.selected
+        } else {
+            vm.spend(index.order.len())?;
+            source.and_then(|i| index.order.iter().position(|&j| j == i)).or_else(|| (!index.order.is_empty()).then_some(0))
+        };
+        // Compare with the published sort. A heading click reverses the
+        // next sort direction even when all values in that column tie.
+        let equivalent =
+            self.order_revision != 0 && self.column_stamp == column_stamp && self.index.content == index.content && self.index.sort == index.sort && (same_keys || self.keys == input.keys);
+        Ok(Self {
+            index,
+            column_stamp,
+            order_revision: if equivalent { self.order_revision } else { vm.tables.last_order + 1 },
+            keys: input.keys.clone(),
+            key_bytes,
+            query: input.query.clone(),
+            query_revision: self.query_revision.wrapping_add(u64::from(changed)),
+            unsortable: Arc::new(disabled),
+            sort,
+            requested,
+            selected,
+            top: changed || (self.top && requested == self.requested),
+            sources: input.records.src() | input.query.src() | input.keys.src(),
+        })
+    }
+
+    fn describe(&self, node: &mut Node, headings: &[Value], count: usize) {
+        let rows = self.index.order.len();
+        let p = &mut node.props;
+        let index = |i: Option<usize>| J::from(i.map_or(-1, |n| n as i64));
+        p.insert("columns".into(), headings.len().into());
+        p.insert("rows".into(), rows.into());
+        p.insert("row_count".into(), count.into());
+        p.insert("selected_row".into(), index(self.selected));
+        p.insert("selected_record".into(), index(self.source()));
+        p.insert("bring_row".into(), index(if self.top && rows != 0 { Some(0) } else { self.selected }));
+        p.insert("sorted_column".into(), index(self.sort.map(|s| s.column)));
+        p.insert("descending".into(), self.sort.is_some_and(|s| s.descending).into());
+        p.insert("query_revision".into(), self.query_revision.into());
+        p.insert("order_revision".into(), self.order_revision.into());
+        p.insert("has_keys".into(), (!self.keys.is_none()).into());
+        p.insert("numeric_columns".into(), J::Array(self.index.numeric.iter().enumerate().filter_map(|(i, &yes)| yes.then_some(i.into())).collect()));
+        p.insert("widest".into(), J::Array(headings.iter().zip(&self.index.widest).map(|(h, &w)| width(h.as_str()).max(w).into()).collect()));
+        p.entry("value".into()).or_insert_with(|| rows.to_string().into());
+    }
+}
+
+impl Input {
+    pub(super) fn populate(self, vm: &mut Vm) -> Res<()> {
+        let headings = self.headings.as_list();
+        if headings.is_empty() {
+            return stop("DataTable needs at least one heading.");
+        }
+        vm.charge_value(&self.headings, 0)?;
+        vm.charge(1600 + headings.len() * 128)?;
+        let mut columns = DefaultHasher::new();
+        for heading in headings {
+            let text = heading.as_str();
+            vm.spend(1 + text.len() / 16)?;
+            text.hash(&mut columns);
+        }
+        let mut disabled = vec![false; headings.len()];
+        let parent = builder(vm)?.stack.last().expect("open DataTable");
+        if let Some(columns) = parent.props.get("unsortable").and_then(J::as_array) {
+            for column in columns {
+                let Some(slot) = column.as_u64().and_then(|n| disabled.get_mut(n as usize)) else {
+                    return stop("An unsortable column is outside the DataTable headings.");
+                };
+                *slot = true;
+            }
+        }
+        let requested = parent.props.get("selected").and_then(J::as_i64);
+        disabled.hash(&mut columns);
+        parent.callbacks.contains_key("pick").hash(&mut columns);
+        (parent.props.get("has_select") == Some(&J::Bool(true))).hash(&mut columns);
+        let named = persistent(parent);
+        let key = parent.key.clone();
+        vm.charge(3 * key.len())?;
+        let old = vm.tables.entries.get(&key).cloned().unwrap_or_default();
+        let saved = if named && old.index.numeric.is_empty() { vm.tables.saved.get(&key).copied() } else { None };
+        let table = old.update(vm, &self, requested, disabled, saved, columns.finish())?;
+        let parent = builder(vm)?.stack.last_mut().expect("open DataTable");
+        table.describe(parent, headings, self.records.as_list().len());
+        let bring = parent.props["bring_row"].as_u64().unwrap_or_default() as usize;
+        let height = (vm.size.1 / 22.).ceil() as usize + 2;
+        let start = bring.saturating_sub(height - 1);
+        let (mut rows, columns) = vm.visible.get(&key).cloned().unwrap_or((start..start + height, 0..(vm.size.0 / 60.).ceil() as usize + 2));
+        if old.query_revision != table.query_revision && !old.index.numeric.is_empty() {
+            rows = 0..rows.len();
+        }
+        let columns = columns.start..columns.end.min(headings.len());
+        for column in columns.clone() {
+            cell(vm, format!("{key}/heading:{column}"), column, &headings[column], false)?;
+        }
+        for row in rows.start..rows.end.min(table.index.order.len()) {
+            let mut group = Node { key: format!("{key}/row:{row}"), kind: "Row".into(), ..Node::default() };
+            vm.charge(384 + group.key.len() * 2)?;
+            group.props.insert("row".into(), row.into());
+            group.props.insert("selected".into(), (table.selected == Some(row)).into());
+            let limit = vm.limits.nodes;
+            builder(vm)?.push(group, limit)?;
+            let cells = self.records.as_list()[table.index.order[row]].as_list();
+            for column in columns.clone() {
+                cell(vm, format!("{key}/cell:{row}:{column}"), column, &cells[column], table.index.numeric[column])?;
+            }
+            close(vm)?;
+        }
+        let tables = &mut builder(vm)?.tables;
+        tables.bytes = tables.bytes.saturating_add(key.len() + table.bytes());
+        tables.entries.insert(key, table);
+        Ok(())
+    }
+}
+
+fn cell(vm: &mut Vm, key: String, column: usize, value: &Value, numeric: bool) -> Res<()> {
+    vm.charge(448 + 2 * key.len())?;
+    vm.charge_value(value, 0)?;
+    open_column(vm, key, column)?;
+    let mut text = Node { kind: "Text".into(), ..Node::default() };
+    text.props.insert("content".into(), value.as_str().into());
+    if numeric {
+        text.props.insert("digits".into(), true.into());
+        text.props.insert("align".into(), "end".into());
+    }
+    let limit = vm.limits.nodes;
+    builder(vm)?.push(text, limit)?;
+    close(vm)?;
+    close(vm)
+}
+
+enum Action {
+    Sort(Sort),
+    Select { row: usize, record: usize, sources: Src },
+}
+
+impl Table {
+    fn action(&self, args: &[J]) -> Res<Option<Action>> {
+        let [p] = args else { return stop("Expected a single DataTable cell.") };
+        let (Some(phase), Some(row), Some(col), Some(right)) = (p["phase"].as_str(), p["row"].as_i64(), p["column"].as_i64(), p["right"].as_bool()) else {
+            return stop("Expected a DataTable cell pick.");
+        };
+        if !matches!(phase, "start" | "move" | "end") {
+            return stop("Unknown DataTable pick phase.");
+        }
+        if right || phase != "end" || col == -1 || p["from_column"] == -1 || (row >= 0 && p["from_row"] == -1) {
+            return Ok(None);
+        }
+        let column = col as usize;
+        let Some(&locked) = self.unsortable.get(column) else { return stop("That column is outside the DataTable.") };
+        if row == -1 {
+            if locked || p["from_row"] != row || p["from_column"] != col {
+                return Ok(None);
+            }
+            let descending = self.sort.is_some_and(|s| s.column == column && !s.descending);
+            return Ok(Some(Action::Sort(Sort { column, descending })));
+        }
+        let row = row as usize;
+        let Some(&record) = self.index.order.get(row) else { return stop("That row is outside the DataTable.") };
+        let sources = self.index.sources | self.sources | self.keys.as_list().get(record).map_or(0, Value::src);
+        Ok(Some(Action::Select { row, record, sources }))
+    }
+}
+
+impl Runtime {
+    pub(crate) fn pick_table(&mut self, key: &str, origin: Vec<Span>, select: Value, args: &[J]) -> Res<()> {
+        self.vm.interrupt()?;
+        let Some(table) = self.vm.tables.entries.get(key) else { return stop("The DataTable has changed.") };
+        let Some(action) = table.action(args)? else { return Ok(()) };
+        self.turn("control", |vm| {
+            vm.origin = origin;
+            if let Action::Select { record, sources, .. } = action
+                && !select.is_none()
+            {
+                let src = sources | vm.sources.named(TYPED);
+                vm.call(&mut Machine::default(), &select, [Value::Int(src, record as i64)])?;
+            }
+            Ok(())
+        })?;
+        // Publish only after the source callback and its host transaction
+        // have succeeded. The displayed order stays fixed until a new frame.
+        let table = self.vm.tables.entries.get_mut(key).expect("published DataTable");
+        table.top = false;
+        match action {
+            Action::Sort(sort) => table.sort = Some(sort),
+            Action::Select { row, .. } => table.selected = Some(row),
+        }
+        if let Some(saved) = self.vm.tables.saved.get_mut(key)
+            && let Some(position) = table.position()
+        {
+            *saved = position;
+        }
+        Ok(())
+    }
+}

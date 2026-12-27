@@ -7,7 +7,7 @@ keeps native handles and credentials out of app source.
 
 Run the two programs in [planner.otalk](examples/planner.otalk) and
 [free.otalk](examples/free.otalk) against disposable data with
-`jato run -p otalk-providers --example planner`. The command prints the
+`jato dev run -p otalk-providers --example planner`. The command prints the
 text nodes of the rendered views. It removes Mail access while Planner is
 open, renders again, then removes Planner and compares all four originals.
 The CalDAV and IMAP servers listen on loopback. The SMTP test uses a
@@ -122,5 +122,5 @@ grants. Give the latter to a tool proposing a lens for this app.
 
 Only the trusted Rust operations above write to native sources. The
 live runtime's generic mutations return a read-only error. Use
-`jato test -p otalk-providers -- --include-ignored` to run the
+`jato cargo test -p otalk-providers -- --include-ignored` to run the
 interoperability suite including the loopback servers.

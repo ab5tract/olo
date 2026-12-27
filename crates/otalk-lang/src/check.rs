@@ -243,6 +243,8 @@ struct Cx {
     small: bool,
     /// True immediately after `start`, where calling a `task` is permitted.
     starting: bool,
+    /// A direct Field or Editor can use its parent's label as its name.
+    labeled: bool,
 }
 
 /// Expected type context for checking an expression.
@@ -793,7 +795,19 @@ impl<'a> Checker<'a> {
     }
 
     fn open(&mut self, sort: Sort, result: Type) {
-        self.cx.push(Cx { sort, locals: Vec::new(), scopes: vec![Vec::new()], captured: Vec::new(), result, loops: 0, uses: Uses::default(), given: false, small: false, starting: false });
+        self.cx.push(Cx {
+            sort,
+            locals: Vec::new(),
+            scopes: vec![Vec::new()],
+            captured: Vec::new(),
+            result,
+            loops: 0,
+            uses: Uses::default(),
+            given: false,
+            small: false,
+            starting: false,
+            labeled: false,
+        });
     }
 
     fn local(&mut self, name: &ast::Name, ty: Type, var: bool) -> u16 {

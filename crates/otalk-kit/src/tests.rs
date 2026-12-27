@@ -1,6 +1,10 @@
 //! Drive the window on Olo's headless display. These tests exercise the
 //! real kit controls, the window queue and the VM's captured callbacks.
 
+#[path = "tests/automatic_layout.rs"]
+mod automatic_layout;
+#[path = "tests/components.rs"]
+mod components;
 #[path = "tests/ime.rs"]
 mod ime;
 #[path = "tests/pointer.rs"]
@@ -70,6 +74,32 @@ fn change(hub: &mut Hub, receive: &mpsc::Receiver<HubEvent>) {
     for w in hub.windows.values() {
         wait(w);
     }
+}
+
+#[test]
+fn a_live_revision_cannot_serialize_earlier_desktop_data() {
+    let _lint = Lint::new();
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Desktop::new("olo.otalk-test", "Counter", || counter(1)).revisions(dir.path().join("revision"), || counter(2));
+    let (send, receive) = mpsc::channel();
+    let proxy = Proxy::new(move |message| {
+        let _ = send.send(*message.downcast::<HubEvent>().unwrap());
+    });
+    let mut hub = Hub::new(Arc::new(desktop.options), proxy);
+    hub.open(None);
+    let window = hub.windows[&1].clone();
+    wait(&window);
+    assert!(on(&window, |w, cx| w.save_state(cx)).is_some());
+    on(&window, |w, _| w.worker.as_ref().unwrap().mark_desktop_read());
+    press(&window, "otalk:add");
+    wait(&window);
+    assert!(on(&window, |w, cx| w.save_state(cx)).is_none());
+    change(&mut hub, &receive);
+    press(&window, "otalk:add");
+    wait(&window);
+    assert_eq!(read(&window, "Count"), "3");
+    assert!(on(&window, |w, cx| w.save_state(cx)).is_none());
+    window.close();
 }
 
 #[test]
@@ -451,6 +481,28 @@ impl Participant {
         while self.hub.decision.is_some() {
             self.step();
         }
+    }
+}
+
+#[test]
+fn folder_launches_wait_for_the_revision_decision() {
+    let _lint = Lint::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new("olo.otalk-test", "Counter", || counter(1)).revisions(dir.path().join("revision"), || counter(2));
+    desktop.options.foundation = crate::Foundation::Files;
+    let mut host = Participant::pause(desktop, 1);
+    host.hub.event(HubEvent::OpenFolder("first".into()));
+    assert_eq!(host.hub.windows.len(), 1);
+    host.stage().unwrap();
+    host.hub.event(HubEvent::OpenFolder("second".into()));
+    assert_eq!(host.hub.windows.len(), 1);
+    assert_eq!(host.hub.launches, vec![(vec![], Some("first".to_owned())), (vec![], Some("second".to_owned()))]);
+    host.release(Ok(()));
+    assert!(host.hub.launches.is_empty());
+    assert_eq!(host.hub.windows.len(), 3);
+    for window in host.hub.windows.values() {
+        wait(window);
+        window.close();
     }
 }
 

@@ -157,6 +157,7 @@ pub struct Vm {
     pub colors: std::collections::BTreeMap<String, u32>,
     pub keys: HashSet<String>,
     pub visible: crate::view::Ranges,
+    pub tables: crate::view::data_table::Tables,
     pub record: Option<crate::checks::Record>,
 }
 
@@ -209,6 +210,7 @@ impl Vm {
             colors: Default::default(),
             keys: Default::default(),
             visible: Default::default(),
+            tables: Default::default(),
             record: None,
         }
     }

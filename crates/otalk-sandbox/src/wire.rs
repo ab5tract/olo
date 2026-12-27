@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Interface, Span};
-use otalk_runtime::{Cause, Edit, Effect, Limits, Query, Stop, TaskTimings, Thing, View};
+use otalk_runtime::{Cause, DesktopRequest, Edit, Effect, Limits, Query, Stop, TaskTimings, Thing, View};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as J;
 
@@ -28,10 +28,12 @@ const WINDOW_IMPORT: u32 = 16;
 const TASK_TIMINGS: u32 = 32;
 const PREPARE_WINDOW: u32 = 64;
 const DEFER_EMPTY_CHECKS: u32 = 128;
+const DESKTOP_TASKS: u32 = 256;
+const DESKTOP_CLOCK: u32 = 512;
 const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
 
 pub fn announce(w: &mut impl Write, prepare_window: bool, defer_empty_checks: bool) -> Result<()> {
-    let mut flags = REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS;
+    let mut flags = REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS | DESKTOP_TASKS | DESKTOP_CLOCK;
     if prepare_window {
         flags |= PREPARE_WINDOW;
     }
@@ -48,6 +50,8 @@ pub struct Capabilities {
     pub task_timings: bool,
     pub prepare_window: bool,
     pub defer_empty_checks: bool,
+    pub desktop_tasks: bool,
+    pub desktop_clock: bool,
 }
 
 pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
@@ -62,6 +66,8 @@ pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
         task_timings: word(12) & TASK_TIMINGS != 0,
         prepare_window: word(12) & PREPARE_WINDOW != 0,
         defer_empty_checks: word(12) & DEFER_EMPTY_CHECKS != 0,
+        desktop_tasks: word(12) & DESKTOP_TASKS != 0,
+        desktop_clock: word(12) & DESKTOP_CLOCK != 0,
     })
 }
 
@@ -238,6 +244,7 @@ pub enum Request {
     Choose(String),
     Read(String),
     Save(String, String),
+    Desktop(DesktopRequest),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -245,6 +252,7 @@ pub enum Request {
 pub enum Response {
     Ok,
     Text(String),
+    Desktop(String, i64),
     Optional(Option<String>),
     Selection(Vec<String>),
     Records(Vec<Thing>),
@@ -269,14 +277,17 @@ mod tests {
         let mut greeting = Vec::new();
         announce(&mut greeting, true, true).unwrap();
         let current = agree(&mut greeting.as_slice()).unwrap();
-        assert!(current.check_reset && current.window_import && current.task_timings && current.prepare_window && current.defer_empty_checks);
+        assert!(current.check_reset && current.window_import && current.task_timings && current.prepare_window && current.defer_empty_checks && current.desktop_tasks && current.desktop_clock);
         let mut ordinary = Vec::new();
         announce(&mut ordinary, false, false).unwrap();
         let ordinary = agree(&mut ordinary.as_slice()).unwrap();
         assert!(!ordinary.prepare_window && !ordinary.defer_empty_checks);
         let original = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat();
         let prior = agree(&mut original.as_slice()).unwrap();
-        assert!(!prior.check_reset && !prior.window_import && !prior.task_timings && !prior.prepare_window && !prior.defer_empty_checks);
+        assert!(!prior.check_reset && !prior.window_import && !prior.task_timings && !prior.prepare_window && !prior.defer_empty_checks && !prior.desktop_tasks && !prior.desktop_clock);
+        let files = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | DESKTOP_TASKS).to_be_bytes()].concat();
+        let files = agree(&mut files.as_slice()).unwrap();
+        assert!(files.desktop_tasks && !files.desktop_clock);
         let peer = |lo: u32, hi: u32, mask: u32| {
             let bytes = [MAGIC, lo.to_be_bytes(), hi.to_be_bytes(), mask.to_be_bytes()].concat();
             agree(&mut bytes.as_slice()).is_ok()
@@ -286,8 +297,20 @@ mod tests {
         assert!(!peer(VERSION, VERSION, REQUIRED & !SCOPED_CALLS));
         assert!(!peer(VERSION, VERSION, REQUIRED & !WINDOW_STATE));
         assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
-        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x100));
+        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x400));
         assert!(agree(&mut &greeting[..15]).is_err());
+    }
+
+    #[test]
+    fn desktop_calls_accept_only_the_declared_arguments() {
+        let capture = DesktopRequest::Capture { window: true, border: false, pointer: true, delay: 5 };
+        let mut bytes = Vec::new();
+        send(&mut bytes, &Request::Desktop(capture.clone())).unwrap();
+        let Request::Desktop(replayed) = receive(&mut bytes.as_slice()).unwrap() else { panic!("Expected a desktop request") };
+        assert_eq!(replayed, capture);
+        let mut extra = serde_json::to_value(Request::Desktop(capture)).unwrap();
+        extra["Desktop"]["Capture"]["path"] = "untrusted".into();
+        assert!(serde_json::from_value::<Request>(extra).is_err());
     }
 
     #[test]
