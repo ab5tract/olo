@@ -35685,10 +35685,15 @@ all). Stop… asks for a screen nothing was done on as for any other. A
 screen whose history can't be read is left running, and the dialog, or
 an alert where none can be stopped, says so (`Row::unreadable`; one
 with no actions looked the same, and Stop did nothing, #261). A history
-folder that is a link to nowhere counts as unreadable, not as empty, and
-Stop reads the list again after leaving a screen out. Every screen is
-kept from its start, not only once an agent has
-acted on it: `screens::start` writes what it was started with
+folder that is a link to nowhere counts as unreadable, not as empty. A
+drive can come back without the list noticing, so before Stop asks, a
+worker reads those histories again (`Viewer::ask_stop`). If the choice
+of screens changes meanwhile, the question is dropped, even if the same
+ones are chosen again (`Choice` counts each change). Stop goes by what
+the worker found, and by the list only if that was read later. After each
+check the list is read again too, whether the person stops the screens
+or cancels. Every screen is kept from its start, not only once an agent
+has acted on it: `screens::start` writes what it was started with
 (`screen.json`: size, scale, sound) beside its history, which is what
 lists a stopped one (`history::names`: a folder with `screen.json` or
 `actions.jsonl`) and starts it again as it was (`screens::kept`; Start,
