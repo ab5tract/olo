@@ -114,15 +114,12 @@ impl Client {
 
     fn read_draft(&self, app: &str, id: &str, path: &str) -> Result<String> {
         let changes = self.changes(app, id)?;
-        // Layer operations and manifest edits can change a file without
-        // writing any text to the edit log.
-        if !changes.operations.is_empty() && (path == "manifest.json" || path.starts_with("layers/")) {
-            let [_, source] = self.review_paths(app, id)?;
-            if source.try_exists()? {
-                let saved = self.registry.load(app, id)?;
-                ensure!(saved.expected.as_ref() == Some(&changes.base), "This draft belongs to a different revision.");
-                return changes::read(&saved, path);
-            }
+        // Another editor may have saved newer text under this draft ID.
+        let [_, source] = self.review_paths(app, id)?;
+        if source.try_exists()? {
+            let saved = self.registry.load(app, id)?;
+            ensure!(saved.expected.as_ref() == Some(&changes.base), "This draft belongs to a different revision.");
+            return changes::read(&saved, path);
         }
         // An unfinished layer can have an edit log without a saved package.
         changes.read(&self.registry.revision(app, &changes.base)?, path)
@@ -140,6 +137,12 @@ impl Client {
         let saved = self.registry.load(&live.base.manifest.id, id)?;
         ensure!(proposed == saved, "The saved draft changed. Review a new draft before applying it.");
         Ok(saved)
+    }
+
+    fn current_save(&self, live: &Draft, id: &str, changes: &Changes) -> Result<Option<Draft>> {
+        ensure!(Some(&changes.base) == live.expected.as_ref(), "This draft belongs to an older revision.");
+        let [_, source] = self.review_paths(&live.base.manifest.id, id)?;
+        source.try_exists()?.then(|| self.registry.replay_saved(live, id, |base| changes.apply(base))).transpose()
     }
 
     /// Recheck a saved answer on a worker without writing a new draft.
@@ -292,6 +295,17 @@ impl Client {
                 code = "conflict";
                 bail!("Send the current revision in base. Read it again if the app has changed.");
             }
+            let proposed = match &req.operation {
+                Operation::Preview { draft: Some(id), .. } | Operation::ReadEffective { draft: Some(id), .. } => {
+                    let changes = self.changes(app, id)?;
+                    let saved = self.current_save(&live, id, &changes).inspect_err(|_| code = "conflict")?;
+                    Some(match saved {
+                        Some(saved) => saved,
+                        None => changes.apply(live.clone())?,
+                    })
+                }
+                _ => None,
+            };
             match &req.operation {
                 Operation::Requests => crate::requests::pending(&self.registry, app),
                 Operation::Reply { request, draft } => {
@@ -307,9 +321,10 @@ impl Client {
                     Ok(json!({"path":path,"text":text}))
                 }
                 Operation::PlanLayer { edit } => Ok(serde_json::to_value(live.plan(&changes::layer_action(edit)?)?)?),
-                Operation::ReadEffective { path } => {
-                    let effective = live.effective()?;
-                    let text = inspect::source_text(&effective, path).context("Choose a module or an enabled layer in this revision.")?;
+                Operation::ReadEffective { path, .. } => {
+                    let effective = proposed.as_ref().unwrap_or(&live).effective()?;
+                    let text =
+                        if path == "spec.md" { effective.spec.as_str() } else { inspect::source_text(&effective, path).context("Choose spec.md, a module or an enabled layer in this revision.")? };
                     Ok(json!({"path":path,"text":text}))
                 }
                 Operation::Batch { edits, expect } => {
@@ -325,36 +340,21 @@ impl Client {
                 }
                 Operation::Repair { draft, edits, expect } => {
                     let mut changes = self.changes(app, draft)?;
-                    if Some(&changes.base) != live.expected.as_ref() {
-                        code = "conflict";
-                        bail!("This draft belongs to an older revision.");
-                    }
+                    self.current_save(&live, draft, &changes).inspect_err(|_| code = "conflict")?;
                     if let Some(expect) = expect {
                         changes.expect.clone_from(expect);
                     }
                     changes.extend(&live, edits)?;
                     self.batch(&live, &changes, &trial)
                 }
-                Operation::Preview { draft, fixture, steps } => {
-                    let proposed = if let Some(id) = draft {
-                        let changes = self.changes(app, id)?;
-                        if Some(&changes.base) != live.expected.as_ref() {
-                            code = "conflict";
-                            bail!("This draft belongs to an older revision.");
-                        }
-                        Some(changes.apply(live.clone())?)
-                    } else {
-                        None
-                    };
-                    self.preview(&live, proposed.as_ref(), fixture, steps, token.clone())
-                }
+                Operation::Preview { fixture, steps, .. } => self.preview(&live, proposed.as_ref(), fixture, steps, token.clone()),
                 Operation::Discard { draft } => {
-                    let path = self.path(app, draft)?;
-                    self.changes(app, draft)?;
-                    if self.registry.history(app)?.iter().any(|e| &e.draft == draft) {
-                        self.registry.discard(app, draft)?;
+                    let changes = self.changes(app, draft)?;
+                    let [edits, source] = self.review_paths(app, draft)?;
+                    if source.try_exists()? {
+                        self.registry.discard_unchanged(&live, draft, |base| changes.apply(base)).inspect_err(|_| code = "conflict")?;
                     }
-                    fs::remove_file(path)?;
+                    fs::remove_file(edits)?;
                     Ok(json!({"discarded":draft}))
                 }
                 Operation::Apply { draft } => {

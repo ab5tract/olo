@@ -31,13 +31,18 @@ in an empty preview. Use `rule` for the shortest example, `definition`
 for the published and effective source, and `complete` for an API prefix.
 Use `read` to get the file you can edit. A layer can shift later positions
 in an app module. For source positions, send `read_effective` with the
-current `base` and `at.file` as `path`. App modules include the enabled
-layers' edits. A path under `layers/` gives the original layer file.
+current `base` and `at.file` as `path`. App modules and `spec.md` include
+the enabled layers' edits. A path under `layers/` gives the original layer file.
 UTF-8 byte offsets start at zero. Line and column numbers start at one.
-Send `inspect_source` with the same `base` and `path`, and `at.start.byte`
-as `byte`. The reply gives the expression's `type`, its
-`definition` and any `definition.references`. Add a `prefix` to narrow
-`completions` to the names in scope. Local IDs last one revision.
+
+If a diagnostic's `at.revision` matches the draft ID, include that ID
+as `draft` in `read_effective`. Keep the active revision in `base`.
+You can read the composed module even if it fails to compile.
+
+For code in the active app, send `inspect_source` with the same `base` and
+`path`. Pass `at.start.byte` as `byte`. The reply gives the expression's
+`type`, its `definition` and any `definition.references`. Add a `prefix`
+to narrow `completions` to the names in scope. Local IDs last one revision.
 
 Start with a new counter in a disposable profile. The template includes
 a view, an action, two checks, a spec, English labels and an empty fixture.
@@ -187,6 +192,13 @@ An inconclusive check can mean that a target control was missing
 during setup. Correct the fixture or target before changing the assertion.
 Send `repair` with the draft ID, active base and corrected edits.
 The reply names a new draft. Use `discard` to remove a saved draft.
+
+If another editor saves the same draft, `read` returns the latest text.
+`preview` and `repair` report a conflict if the recorded edits would
+produce different source. `discard` keeps the other editor’s save, even
+if it restores the original text. Start a new `batch` with the changes
+you want to keep.
+
 Use `check` with a list of `rules` to force a fresh run on the active app.
 Send `report` with a `rule`, a short `note`, the current `base` and a
 `kind` of `visual` or `observation` to record a problem. The rule reply

@@ -48,9 +48,12 @@ pub enum Operation {
         path: String,
         draft: Option<String>,
     },
-    /// Return the source text used by the active revision's byte offsets.
+    /// Return the composed module for a byte offset in the active app
+    /// or a draft based on that revision.
     ReadEffective {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft: Option<String>,
     },
     Locate {
         control: String,

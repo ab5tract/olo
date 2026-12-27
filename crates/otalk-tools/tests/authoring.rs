@@ -1270,3 +1270,155 @@ Text("Each press adds one.")
     assert_eq!(registry.status("office")?, first);
     Ok(())
 }
+
+#[test]
+fn a_reopened_draft_preserves_another_editors_newer_text() -> anyhow::Result<()> {
+    use otalk_package::{Package, Registry};
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let app = registry.propose(Package::create("meter", "Meter", "local")?)?;
+    let base = otalk_tools::activate(&registry, &app, "install")?.revision;
+    let client = Client::new(profile.path());
+    let proposed = success(
+        &client,
+        json!({"version":1,"app":"meter","id":"first","base":base,"op":"batch","edits":[
+            {"edit":"replace","path":"app.otalk","old":"// @anchor buttons","new":"Text(\"First caption\")\n            // @anchor buttons"}
+        ]}),
+    )
+    .result;
+    let draft = proposed["draft"].as_str().unwrap();
+    let other = Registry::new(profile.path());
+    let mut current = other.load("meter", draft)?;
+    let file = current.base.files.get_mut("app.otalk").unwrap();
+    *file = str::from_utf8(file)?.replace("First caption", "Deuxième titre").into_bytes();
+    other.save(&current, "editor")?;
+
+    let reopened = Client::new(profile.path());
+    let read = || success(&reopened, json!({"version":1,"app":"meter","id":"read","base":base,"op":"read","draft":draft,"path":"app.otalk"})).result;
+    assert!(read()["text"].as_str().unwrap().contains("Deuxième titre"));
+    for op in ["preview", "repair", "discard"] {
+        let mut request = json!({"version":1,"app":"meter","id":op,"base":base,"op":op,"draft":draft});
+        if op == "repair" {
+            request["edits"] = json!([{"edit":"replace","path":"spec.md","old":"Count button presses.","new":"Count each press."}]);
+        }
+        let reply = call(&reopened, request);
+        assert_eq!(reply.error.unwrap().code, "conflict", "{op}");
+    }
+    assert!(read()["text"].as_str().unwrap().contains("Deuxième titre"));
+    assert_eq!(registry.load("meter", draft)?.saved_stamp(), current.saved_stamp());
+    assert_eq!(registry.status("meter")?.revision, base);
+    Ok(())
+}
+
+#[test]
+fn unchanged_drafts_can_be_discarded_after_the_active_revision_changes() -> anyhow::Result<()> {
+    use otalk_package::{Package, Registry};
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let app = registry.propose(Package::create("meter", "Meter", "local")?)?;
+    let original = otalk_tools::activate(&registry, &app, "install")?.revision;
+    let client = Client::new(profile.path());
+    let draft = |id: &str, edit: Value| success(&client, json!({"version":1,"app":"meter","id":id,"base":original,"op":"batch","edits":[edit]})).result;
+    let broken = draft("broken", json!({"edit":"replace","path":"app.otalk","old":"count += 1","new":"count +="}));
+    let raw = draft("raw", json!({"edit":"write","path":"layers/hint.otalk","text":"// @layer {"}));
+    assert_eq!(broken["valid"], false);
+    assert_eq!(raw["valid"], false);
+    registry.enable("meter", false)?;
+    assert_eq!(registry.enable("meter", true)?.revision, original);
+    let repair = success(
+        &client,
+        json!({"version":1,"app":"meter","id":"fix","base":original,"op":"repair","draft":broken["draft"],
+        "edits":[{"edit":"replace","path":"app.otalk","old":"count +=","new":"count += 1"}]}),
+    );
+    assert_eq!(repair.result["valid"], true);
+    let mut newer = registry.edit("meter")?;
+    newer.base.manifest.name = "Total".into();
+    let current = otalk_tools::activate(&registry, &newer, "editor")?;
+    for (id, result) in [("saved", broken), ("unfinished", raw)] {
+        let name = result["draft"].as_str().unwrap();
+        success(&client, json!({"version":1,"app":"meter","id":id,"base":current.revision,"op":"discard","draft":name}));
+        assert!(client.review_paths("meter", name)?.iter().all(|path| !path.exists()));
+    }
+    assert_eq!(registry.status("meter")?, current);
+    Ok(())
+}
+
+#[test]
+fn read_effective_can_follow_a_rule_diagnostic_into_the_draft_spec() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"version":1,"id":"new","op":"create","name":"Tally","publisher":"local"}));
+    let app = &made.result["id"];
+    let proposal = success(
+        &client,
+        json!({"version":1,"id":"change","op":"batch","app":app,"base":made.revision,
+        "edits":[{"edit":"replace","path":"spec.md","old":"{countUp}","new":"{unknown}"}]}),
+    )
+    .result;
+    assert_eq!(proposal["valid"], false);
+    let at = proposal["diagnostics"].as_array().unwrap().iter().map(|d| &d["at"]).find(|a| a["file"] == "spec.md").unwrap();
+    assert_eq!(at["revision"], proposal["draft"]);
+    let mut request = json!({"version":1,"id":"draft","op":"read_effective","app":app,"base":made.revision,"path":at["file"],"draft":at["revision"]});
+    let spec = success(&client, request.clone()).result;
+    let range = at["start"]["byte"].as_u64().unwrap() as usize..at["end"]["byte"].as_u64().unwrap() as usize;
+    assert_eq!(spec["text"].as_str().unwrap().get(range), Some("{unknown}"));
+    request.as_object_mut().unwrap().remove("draft");
+    request["id"] = json!("active");
+    let installed = success(&client, request).result;
+    assert!(installed["text"].as_str().unwrap().contains("{countUp}"));
+}
+
+#[test]
+fn draft_diagnostics_use_the_composed_notebook_module_even_when_it_does_not_compile() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let notebook = otalk_examples::embedded()?.into_iter().find(|app| app.manifest.id == "notebook").unwrap();
+    let base = otalk_tools::activate(&registry, &registry.propose(notebook)?, "install")?.revision;
+    let client = Client::new(profile.path());
+    let path = "search.otalk";
+    let original = json!({"version":1,"id":"published","app":"notebook","base":base,"op":"read_effective","path":path});
+    let parsed: otalk_tools::Request = serde_json::from_value(original.clone())?;
+    assert!(serde_json::to_value(parsed)?.get("draft").is_none());
+    let published = success(&client, original.clone()).result;
+    assert_eq!(published.as_object().unwrap().len(), 2);
+    assert_eq!(published["path"], path);
+    assert!(published["text"].as_str().unwrap().contains("scanned = number"));
+
+    let (_, counts) = otalk_examples::layers().into_iter().find(|(id, _)| *id == "section-counts").unwrap();
+    let proposal = success(
+        &client,
+        json!({"version":1,"app":"notebook","id":"try","op":"batch","base":base,"edits":[
+            {"edit":"write","path":"layers/section-counts.otalk","text":counts},
+            {"edit":"replace","path":path,"old":"scanned = number","new":"scanned = numbre"}
+        ]}),
+    )
+    .result;
+    assert_eq!(proposal["valid"], false);
+    let at = &proposal["diagnostics"][0]["at"];
+    let draft = &proposal["draft"];
+    assert_eq!(at["file"], path);
+    assert_eq!(at["revision"], *draft);
+    let range = at["start"]["byte"].as_u64().unwrap() as usize..at["end"]["byte"].as_u64().unwrap() as usize;
+    let raw = success(&client, json!({"version":1,"id":"raw","app":"notebook","base":base,"op":"read","draft":draft,"path":path})).result;
+    assert_ne!(raw["text"].as_str().unwrap().get(range.clone()), Some("numbre"));
+    let mut request = original.clone();
+    request["draft"] = draft.clone();
+    request["id"] = json!("follow");
+    let composed = success(&client, request.clone()).result;
+    assert_eq!(composed["text"].as_str().unwrap().get(range), Some("numbre"));
+    let mut layer = request.clone();
+    layer["path"] = json!("layers/section-counts.otalk");
+    assert_eq!(success(&client, layer).result["text"], counts);
+    assert_eq!(success(&client, original).result, published);
+
+    let mut missing = request.clone();
+    missing.as_object_mut().unwrap().remove("base");
+    assert_eq!(call(&client, missing).error.unwrap().code, "conflict");
+    let mut other = registry.load("notebook", draft.as_str().unwrap())?;
+    let text = other.base.files.get_mut(path).unwrap();
+    *text = str::from_utf8(text)?.replace("scanned = numbre", "scanned = number").into_bytes();
+    registry.save(&other, "editor")?;
+    assert_eq!(call(&client, request).error.unwrap().code, "conflict");
+    assert_eq!(registry.status("notebook")?.revision, base);
+    Ok(())
+}

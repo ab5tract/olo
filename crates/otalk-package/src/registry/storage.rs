@@ -279,9 +279,43 @@ impl Registry {
     }
 
     pub fn discard(&self, app: &str, id: &str) -> Result<()> {
+        self.remove_draft(app, id, None)
+    }
+
+    /// Check that the recorded edits still reproduce the saved text and
+    /// settings. Disabling and enabling an app can change its generation
+    /// without changing the source. Publication checks the generation again.
+    pub fn replay_saved(&self, live: &Draft, id: &str, replay: impl FnOnce(Draft) -> Result<Draft>) -> Result<Draft> {
+        let app = &live.base.manifest.id;
+        let saved = self.load(app, id)?;
+        let mut base = if saved.expected == live.expected {
+            live.clone()
+        } else {
+            let revision = saved.expected.as_deref().context("This draft has no earlier revision.")?;
+            self.unpack(app, self.read_revision(app, revision)?.snapshot, false)?
+        };
+        base.id.clone_from(&saved.id);
+        base.expected.clone_from(&saved.expected);
+        base.generation = saved.generation;
+        ensure!(replay(base)? == saved, "Another editor changed the saved draft.");
+        Ok(saved)
+    }
+
+    /// Discard the first save only if it has not changed during replay.
+    pub fn discard_unchanged(&self, live: &Draft, id: &str, replay: impl FnOnce(Draft) -> Result<Draft>) -> Result<()> {
+        let saved = self.replay_saved(live, id, replay)?;
+        self.remove_draft(&live.base.manifest.id, id, Some(&saved.saved_stamp()))
+    }
+
+    fn remove_draft(&self, app: &str, id: &str, stamp: Option<&str>) -> Result<()> {
         let _lock = self.lock(app)?;
         let pending = self.pending(app, id)?;
         ensure!(!pending.events.iter().any(|e| matches!(e.phase, Phase::Active | Phase::Reverted)), "This draft is in the app history. Use undo.");
+        if let Some(stamp) = stamp {
+            // A later save can restore the original text. Check the number
+            // of saves as well as the token observed before replay.
+            ensure!(pending.stamp == stamp && pending.events.iter().filter(|e| e.phase == Phase::Draft).count() == 1, "Another editor saved this draft.");
+        }
         let path = self.draft_path(app, id)?;
         fs::remove_file(&path)?;
         File::open(archive::parent(&path))?.sync_all()?;

@@ -290,3 +290,30 @@ fn label() -> Text for line label { "assets/icon.bin" }
     assert!(!exported.assets.contains_key("assets/private.bin"));
     Ok(())
 }
+
+#[test]
+fn a_later_save_survives_a_discard_during_replay() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Registry::new(dir.path());
+    registry.activate(&registry.propose(app()?)?, "install", checked)?;
+    let draft = registry.edit("counter")?;
+    registry.save(&draft, "author")?;
+    let mut other = registry.load("counter", &draft.id)?;
+    other.put(layer("", "// @before buttons\nText(\"Another edit\")")?)?;
+    let live = registry.edit("counter")?;
+    let refused = registry.discard_unchanged(&live, &draft.id, |base| {
+        registry.save(&other, "editor")?;
+        Ok(base)
+    });
+    assert!(refused.is_err());
+    assert_eq!(registry.load("counter", &draft.id)?, other);
+
+    // Returning to the same text still counts as a later save.
+    let mut restored = registry.load("counter", &draft.id)?;
+    restored.remove("count")?;
+    registry.save(&restored, "editor")?;
+    assert_eq!(restored, draft);
+    assert!(registry.discard_unchanged(&live, &draft.id, Ok).is_err());
+    assert_eq!(registry.load("counter", &draft.id)?.saved_stamp(), restored.saved_stamp());
+    Ok(())
+}
