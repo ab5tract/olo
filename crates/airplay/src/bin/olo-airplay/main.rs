@@ -58,9 +58,11 @@
 //! NAME is a receiver's name or the start of it, in any case, or its id
 //! as `list --json` has it. After --on it's what a menu has: the id of one
 //! paired with or added, or all of its name where it's kept without an id
-//! (a Chromecast's after `cast:`), and it means that one or none. --at
-//! says where it is instead of asking the network (one on another
-//! network): HOST:PORT, or cast:HOST for a Chromecast.
+//! (a Chromecast's after `cast:`), and it means that one or none. --id
+//! after that says which one, where more than one that answers has the
+//! name. --at says where it is instead of asking the network (one on
+//! another network): HOST:PORT, or cast:HOST for a Chromecast. Whatever
+//! follows --on is then only what it's called.
 
 use std::{
     io::{BufRead as _, Write as _},
@@ -181,8 +183,10 @@ fn words_in(args: &[String]) -> Vec<&str> {
             continue;
         }
         if a.starts_with("--") {
-            skip =
-                matches!(a.as_str(), "--code" | "--at" | "--wait" | "--from" | "--pid" | "--on" | "--window" | "--display" | "--workspace" | "--screen" | "--title" | "--fps" | "--encoder" | "--lead");
+            skip = matches!(
+                a.as_str(),
+                "--code" | "--at" | "--wait" | "--from" | "--pid" | "--on" | "--id" | "--window" | "--display" | "--workspace" | "--screen" | "--title" | "--fps" | "--encoder" | "--lead"
+            );
         } else {
             words.push(a.as_str());
         }
@@ -273,6 +277,12 @@ impl Found {
 /// is by one list.)
 fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
     let all = kept_here()?;
+    // (--id is one of those that a menu's key can be, and nothing else: it
+    // isn't passed over where it couldn't be kept to.)
+    let (on, id) = (option(args, "--on").is_some(), option(args, "--id"));
+    if id.is_some() && (!on || option(args, "--at").is_some()) {
+        return Err(USAGE.into());
+    }
     if let Some(at) = option(args, "--at") {
         let (speaks, host) = at.strip_prefix("cast:").map_or((Speaks::AirPlay, at), |host| (Speaks::Cast, host));
         let mut addrs = host.to_socket_addrs().ok();
@@ -292,7 +302,7 @@ fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
         let device_id = kept.as_ref().map(|k| k.device_id.clone()).unwrap_or_default();
         return Ok(Found { at: addr, device_id, name: name.to_owned(), speaks, blind: false, features: 0, version: String::new(), older: false, kept });
     }
-    let (r, kept) = if option(args, "--on").is_some() { menus(&all, name).map(|(r, kept)| (r, Some(kept)))? } else { typed(&all, name, pairing)? };
+    let (r, kept) = if on { menus(&all, name, id).map(|(r, kept)| (r, Some(kept)))? } else { typed(&all, name, pairing)? };
     let at = r.at().ok_or_else(|| format!("{} didn't say where it is", r.name))?;
     Ok(Found { at, blind: r.speaks == Speaks::Cast && !r.shows_screens, device_id: r.device_id, name: r.name, speaks: r.speaks, features: r.features, version: r.version, older: r.older, kept })
 }
@@ -306,14 +316,15 @@ fn there() -> Result<Vec<Receiver>, String> {
 /// kept: the one that's kept under that key now, if it answers. A menu can
 /// be open while its receiver is forgotten, or is added again and kept by
 /// its id and not its name. Its key then names none, whoever answers to it.
-fn menus(all: &[Kept], key: &str) -> Result<(Receiver, Kept), String> {
+/// `id`: which one it is, of those that a name can be.
+fn menus(all: &[Kept], key: &str, id: Option<&str>) -> Result<(Receiver, Kept), String> {
     let found = there()?;
     let by_id = |k: &Kept, r: &Receiver| k.speaks == r.speaks && !k.device_id.is_empty() && k.device_id.eq_ignore_ascii_case(&r.device_id);
     let meant = kept::under(all, key);
     if let Some(k) = meant {
         // (Kept by its name alone, it's none that's kept by its id.)
         let by_name = |r: &Receiver| k.device_id.is_empty() && k.speaks == r.speaks && k.name == r.name && !all.iter().any(|k| by_id(k, r));
-        let mut these = found.iter().filter(|r| by_id(k, r) || by_name(r));
+        let mut these = found.iter().filter(|r| (by_id(k, r) || by_name(r)) && id.is_none_or(|id| r.device_id.eq_ignore_ascii_case(id)));
         match (these.next(), these.next()) {
             (Some(r), None) => return Ok((r.clone(), k.clone())),
             (Some(_), Some(_)) => return Err(several(&k.name)),

@@ -25050,18 +25050,24 @@ tray). A workspace that isn't the one showing is still to come
 - `olo-airplay pair NAME [--code CODE] [--at HOST:PORT]` pairs (the
   code is asked for on the terminal when not given), `check NAME`
   proves a kept pairing at a new connection, `paired` lists them,
-  `unpair NAME` forgets one here (the receiver keeps its side until
-  the computer is removed there). NAME is a receiver's name or the
-  start of it, in any case, or its id. `play` and `show` also take a
-  menu's receiver after `--on`, by its key (`airplay::key_of`): the id
-  of one that's kept here, or all of its name where it's kept without
-  one. The key names what's kept under it at that moment (`kept::under`)
-  or nothing. A name that's typed goes without `--on`, also one of
-  several words. `--at` says where it is without asking the network. An
-  address doesn't say whose it is, so a name given with one doesn't
-  either: pairing keeps the receiver under the id it proves
-  (`kept::id_of`, for one kept by another), and a command for a kept
-  AirPlay receiver asks for its id where two have the name.
+  `unpair NAME` forgets one here (the receiver keeps its side until the
+  computer is removed there). NAME is a receiver's name or the start of
+  it, in any case, or its id. `play` and `show` also take a menu's
+  receiver after `--on`, by its key (`airplay::key_of`): the id of one
+  that's kept here, or all of its name where it's kept without one. The
+  key names what's kept under it at that moment (`kept::under`) or
+  nothing. A name can be more than one that answers: `--id ID` after it
+  says which, and no other is taken. Preferences' Show Display gives
+  the id of the row that's chosen, since what's on the network can
+  change before the command asks. A name that's typed goes without
+  `--on`, also one of several words. `--at` says where it is without
+  asking the network. With it, what follows `--on` is only what the
+  receiver is called, so `--on NAME --at cast:HOST` goes to that
+  address though nothing is kept. The menus never give one. An address
+  doesn't say whose it is, so a name given with one doesn't either:
+  pairing keeps the receiver under the id it proves (`kept::id_of`, for
+  one kept by another), and a command for a kept AirPlay receiver asks
+  for its id where two have the name.
 - **Playing a film** (`play`): the receiver is told where the film is
   and fetches and plays it itself, so the picture and sound are the
   file's own (nothing is decoded or encoded here, and a play costs

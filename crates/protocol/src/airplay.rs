@@ -349,6 +349,14 @@ pub fn show_command(receiver: &str, what: &Shown) -> String {
     c
 }
 
+/// The same on the one that announces `id`, of those that `receiver` can
+/// be: one that's kept by its name alone can be any that has that name.
+/// Empty: it announces none.
+pub fn show_command_by_id(receiver: &str, id: &str, what: &Shown) -> String {
+    let command = show_command(receiver, what);
+    if id.is_empty() { command } else { format!("{command} --id {}", quoted(id)) }
+}
+
 /// Start showing `what` on `receiver`: a process of its own, in Deskbar's
 /// tray while it shows (Pause, Stop), which tells the person in a
 /// notification if it couldn't.

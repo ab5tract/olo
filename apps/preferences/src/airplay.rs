@@ -319,12 +319,13 @@ impl Row {
         self.found.as_ref().filter(|r| self.kept.is_none() && !r.older)
     }
 
-    /// What a screen is shown on it by (`ap::show_on`), if it's there and
-    /// has one: its key as it's kept, which one added by its address has
-    /// by its name, whatever id it announces.
-    fn shown_by(&self) -> Option<String> {
-        self.found.as_ref().filter(|f| f.shows_screens)?;
-        self.kept.as_ref().map(Paired::key)
+    /// The command that shows this computer's display on it, if it's
+    /// there and has a screen: on what's kept (one added by its address
+    /// is by its name alone), and of those that can be that, on this one.
+    fn show_command(&self) -> Option<String> {
+        let found = self.found.as_ref().filter(|f| f.shows_screens)?;
+        let display = Shown::Display { name: None, title: String::new() };
+        self.kept.as_ref().map(|kept| ap::show_command_by_id(&kept.key(), &found.device_id, &display))
     }
 }
 
@@ -502,9 +503,9 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                             let _ = olo_xdg::spawn_detached(&format!("olo-airplay stop --pid {}", p.pid));
                         }
                     }));
-                } else if let Some(key) = r.shown_by() {
+                } else if let Some(show) = r.show_command() {
                     row = row.child(Button::new("Show Display").default(true).enabled(!busy).on_click(move |_, _| {
-                        if let Err(e) = ap::show_on(&key, &Shown::Display { name: None, title: String::new() }) {
+                        if let Err(e) = olo_xdg::spawn_detached(&show) {
                             tracing::warn!("airplay: couldn't show the display: {e}");
                         }
                     }));
@@ -600,10 +601,11 @@ mod tests {
         // would both be: only a play that says nothing else is.
         let named = super::rows(&[], &[cast("", "Den")]);
         assert_eq!(["cast:192.0.2.7", "cast:192.0.2.8", "0123abcd", ""].map(|id| on_any(&named, "Den", id)[0]), [false, false, false, true]);
-        // There, and saying an id, it's shown on by what it's kept as,
-        // which is all that `olo-airplay show --on` takes.
-        let there = Receiver::of_a_test_cast("Den", "192.0.2.7:8009".parse().unwrap());
-        assert_eq!(super::rows(&[there], &[cast("", "Den")])[0].shown_by().as_deref(), Some("cast:Den"));
-        assert_eq!(named[0].shown_by(), None);
+        // Two that are there can both be it: the display is shown on the
+        // one that's chosen, by the id it announces.
+        let two = [8009, 8010].map(|port| Receiver::of_a_test_cast("Den", ([192, 0, 2, 7], port).into()));
+        let shown = super::rows(&two, &[cast("", "Den")]).iter().map(|r| r.show_command().unwrap()).collect::<Vec<_>>();
+        assert_eq!(shown, two.map(|r| format!("olo-airplay show --notify --on 'cast:Den' --id '{}'", r.device_id)));
+        assert_eq!(named[0].show_command(), None);
     }
 }

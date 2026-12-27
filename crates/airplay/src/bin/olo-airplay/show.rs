@@ -391,7 +391,6 @@ fn shown(args: &[String]) -> Result<(), String> {
             }
         }
     };
-    say("showing", None);
     let (pid, started) = (std::process::id(), airplay::now_ms() / 1000);
     let publish = |paused: bool| {
         let p = Playing {
@@ -411,7 +410,10 @@ fn shown(args: &[String]) -> Result<(), String> {
         };
         let _ = p.write();
     };
+    // (Written down before it's said, as a play is: whoever acts on the
+    // line finds it, to stop it.)
     publish(false);
+    say("showing", None);
 
     // The encoder's worker, on the GPU that draws the frames if it can
     // (they're lent to it then, never copied).
