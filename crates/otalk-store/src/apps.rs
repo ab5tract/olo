@@ -346,6 +346,11 @@ fn build(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)]) -> Result<Pr
 }
 
 fn build_to(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)], trying: bool) -> Result<Program> {
+    let others = imports(c, parts, new)?;
+    compile_parts(parts, &others, trying).map_err(|e| Stop::Broken { name: parts.title.as_str().into(), problems: e.show() }.into())
+}
+
+fn imports(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)]) -> Result<Vec<Interface>> {
     let mut others: Vec<Interface> = Vec::new();
     for name in uses_apps(&parts.code) {
         let code = match new.iter().find(|(n, _)| *n == name) {
@@ -354,7 +359,7 @@ fn build_to(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)], trying: b
         };
         others.extend(code.map(|c| interface_of(&c)));
     }
-    compile_parts(parts, &others, trying).map_err(|e| Stop::Broken { name: parts.title.as_str().into(), problems: e.show() }.into())
+    Ok(others)
 }
 
 fn compile_parts(parts: &Parts, others: &[Interface], trying: bool) -> std::result::Result<Program, otalk_lang::Failed> {
@@ -566,7 +571,7 @@ impl Store {
         let records = crate::data::shared_revision_in(&tx)?;
         let sequence = crate::batch::cursor(&tx)?;
         let old = schema_shapes(&tx)?;
-        stage(&tx, change, &self.zone(), None)?;
+        stage(&tx, change, &self.zone(), None, None)?;
         let new = schema_shapes(&tx)?;
         let names = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
         let mut fields = vec![];
@@ -594,9 +599,11 @@ impl Store {
 
     fn switch(&self, change: &Change, local: Option<Arc<Program>>) -> std::result::Result<Switched, Stop> {
         let zone = self.zone();
-        let done = self.step(|t| stage(t, change, &zone, local));
+        let previous = self.0.caller.lock().unwrap().clone();
+        let done = self.step(|t| stage(t, change, &zone, local, previous));
         match done {
-            Ok(Staged { switched, touched, binding }) => {
+            Ok(Staged { switched, touched, binding, caller }) => {
+                *self.0.caller.lock().unwrap() = caller;
                 // Only a committed transaction can populate the cache.
                 // bound() still reads the current version and schema epoch.
                 {
@@ -703,9 +710,27 @@ struct Staged {
     switched: Switched,
     touched: BTreeSet<Arc<str>>,
     binding: Option<Ready>,
+    caller: Option<Arc<CheckedCaller>>,
 }
 
-fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: Option<Arc<Program>>) -> Result<Staged> {
+// Keep one caller and one imported interface from the last local edit.
+// Billing can still call Hours when only the grouping code changes.
+// The compiler also reads the provider's records, enums and field rules.
+pub(crate) struct CheckedCaller {
+    version: i64,
+    code: String,
+    checks: String,
+    provider: Interface,
+}
+
+impl CheckedCaller {
+    fn matches(&self, v: &Version, others: &[Interface]) -> bool {
+        self.version == v.id && self.code == v.parts.code && self.checks == v.parts.checks && others == std::slice::from_ref(&self.provider)
+    }
+}
+
+fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: Option<Arc<Program>>, previous: Option<Arc<CheckedCaller>>) -> Result<Staged> {
+    let local_edit = local.is_some();
     if let Some(program) = &local {
         let [To::New { parts, .. } | To::Parts { parts, .. }] = change.apps.as_slice() else { return Err(anyhow!("Bind one app at a time.")) };
         let same = program.source.strip_prefix(&parts.code).is_some_and(|rest| if parts.checks.is_empty() { rest.is_empty() } else { rest.strip_prefix('\n') == Some(&parts.checks) });
@@ -735,25 +760,30 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: 
         steps.push(step);
     }
     // Ensure no dependent app breaks because of removed or changed exports.
+    let mut checked = None;
     for (name, parts) in &new {
         for caller in caller_versions(t, name)? {
             let v = version(t, caller)?;
             if new.iter().any(|(n, _)| *n == v.name) {
                 continue;
             }
-            if let Err(e) = build(t, &v.parts, &[]) {
-                if !matches!(e.downcast_ref::<Stop>(), Some(Stop::Broken { .. })) {
-                    return Err(e);
-                }
-                // The dependent app compiled before this change, so the failure means a
-                // required export changed or disappeared.
+            let mut others = imports(t, &v.parts, &[])?;
+            if local_edit && let Some(hit) = previous.as_ref().filter(|p| p.matches(&v, &others)) {
+                checked = Some(hit.clone());
+                continue;
+            }
+            if compile_parts(&v.parts, &others, false).is_err() {
                 let what = format!("something from {}", parts.title);
                 return Err(Stop::Needed { by: v.parts.title.as_str().into(), what }.into());
+            }
+            if local_edit && others.len() == 1 {
+                let Parts { code, checks, .. } = Arc::unwrap_or_clone(v.parts);
+                checked = Some(Arc::new(CheckedCaller { version: v.id, code, checks, provider: others.remove(0) }));
             }
         }
     }
     t.execute("update changes set apps = ?2 where id = ?1", params![id, serde_json::to_string(&steps)?])?;
-    Ok(Staged { switched: Switched { change: id, apps: steps }, touched, binding })
+    Ok(Staged { switched: Switched { change: id, apps: steps }, touched, binding, caller: checked })
 }
 
 fn switch_one(
@@ -1232,6 +1262,52 @@ mod tests {
         let remapped = store.bound("log")?;
         assert!(!Arc::ptr_eq(&remapped, &next));
         assert_eq!(remapped.mapped_at, other.version.change);
+        Ok(())
+    }
+
+    #[test]
+    fn a_local_edit_rechecks_callers_only_when_their_compiler_inputs_change() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let provider = r#"app Sounds { offer fn volume() -> Int "Current volume" { 4 } view {} }
+            record Setting { level: Int }"#;
+        let caller = r#"app Panel {
+            needs Sounds.volume because "Show the volume"
+            view { Text("{Sounds.volume() ?? 0}") }
+        }"#;
+        store.bind("sounds", parts(provider), 1)?;
+        let panel = store.bind("panel", parts(caller), 2)?;
+        let edit = |code: &str, at| {
+            COMPILES.set(0);
+            store.bind_local_layers("sounds", parts(code), at, |_| Ok((json!({"":[]}), json!({"":[]}))))
+        };
+        let first = edit(&provider.replace("{ 4 }", "{ 5 }"), 3)?;
+        assert_eq!(COMPILES.get(), 2);
+        let next = edit(&provider.replace("{ 4 }", "{ 6 }"), 4)?;
+        assert_eq!(COMPILES.get(), 1, "Only Sounds changed. Panel still imports the same interface.");
+        assert_ne!(first.version.id, next.version.id);
+
+        // Reading a damaged caller under the same ID must invalidate the proof.
+        let checks = |body: &str| {
+            store.step(|t| {
+                t.execute("update versions set checks=? where id=?", params![body, panel.version.id])?;
+                Ok(())
+            })
+        };
+        checks("check")?;
+        let broken = edit(&provider.replace("{ 4 }", "{ 7 }"), 5).unwrap_err();
+        assert!(matches!(broken.downcast_ref::<Stop>(), Some(Stop::Needed { .. })));
+        assert!(store.active(&next)?);
+        checks("")?;
+        let recovered = edit(&provider.replace("{ 4 }", "{ 7 }"), 6)?;
+        assert_eq!(COMPILES.get(), 1, "The rejected change left the committed inputs in place.");
+        assert!(store.active(&recovered)?);
+        let changed = edit(&provider.replace("level: Int", "level: Text"), 7)?;
+        assert_eq!(COMPILES.get(), 2, "A caller can use a provider's types even when the offer is unchanged.");
+        let removal = edit("app Sounds { view {} }", 8).unwrap_err();
+        assert!(matches!(removal.downcast_ref::<Stop>(), Some(Stop::Needed { .. })));
+        assert!(store.active(&panel)?);
+        assert!(store.active(&changed)?);
         Ok(())
     }
 

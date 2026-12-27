@@ -130,6 +130,7 @@ pub struct Inner {
     /// Per-kind generation counters incremented on writes.
     pub(crate) counts: Mutex<HashMap<Arc<str>, u64>>,
     pub(crate) bindings: Mutex<HashMap<i64, Arc<crate::Ready>>>,
+    pub(crate) caller: Mutex<Option<Arc<crate::apps::CheckedCaller>>>,
     pub(crate) gate: crate::gate::Gate,
     pub(crate) next: std::sync::atomic::AtomicU64,
     pub(crate) wake: Mutex<Vec<std::sync::Weak<crate::data::Signal>>>,
@@ -234,6 +235,7 @@ impl Store {
             zone: Mutex::new((TimeZone::system(), std::env::var_os("TZ").is_none())),
             counts: Mutex::default(),
             bindings: Mutex::default(),
+            caller: Mutex::default(),
             gate,
             next: std::sync::atomic::AtomicU64::new(1),
             wake: Mutex::default(),
