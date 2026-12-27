@@ -164,6 +164,32 @@ fn two_processes_and_one_log() -> Result<()> {
 }
 
 #[test]
+fn a_billing_watch_reports_the_new_revision_for_a_ten_second_change() -> Result<()> {
+    use otalk_data::{Mutation, Outcome, Provider};
+    let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+    let db = Store::open(dir.path())?;
+    setup(&db)?;
+    let socket = dir.path().join("data");
+    let _server = Service::start(&db, &socket)?;
+    let mut app = Client::connect(&socket, "billing")?;
+    let mut watch = app.watch(find("Charge"))?;
+    let first = watch.next_batch()?;
+    let monday = first.changes.iter().find(|row| &*row.id == "monday").unwrap();
+
+    // Both end times change. Only Tuesday's billable minutes change.
+    let changes = [("monday", 7_210_000), ("tuesday", 4_560_000)].map(|(id, end)| Edit::Change { kind: "Event".into(), id: id.into(), fields: [("end".into(), json!(end))].into_iter().collect() });
+    db.edit(&changes, &Who::default())?;
+    let (_, batch) = next(watch)?;
+    let update = batch.changes.iter().find(|row| row.id == monday.id).context("Billing missed Monday’s new revision.")?;
+    assert_eq!(update.event, Event::Updated);
+    assert_eq!(update.row.as_ref().unwrap().body, monday.row.as_ref().unwrap().body);
+    let edits = [Mutation { expected: update.revision, change: minutes(135), reason: None }];
+    assert!(matches!(app.apply(&otalk_store::Request::new("person"), &edits)?, Outcome::Accepted(_)));
+    assert_eq!(db.get("Event", "monday")?.unwrap()["end"], 135 * 60_000);
+    Ok(())
+}
+
+#[test]
 fn expiry_scope_revocation_and_cancel() -> Result<()> {
     let dir = tempfile::tempdir_in("/var/tmp")?;
     let db = Store::open(dir.path())?;

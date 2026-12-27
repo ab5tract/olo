@@ -1,7 +1,7 @@
 //! Subscribe before taking the initial SQLite snapshot. A wakeup carries no
 //! data. The cursor in each delivered batch identifies the next history read.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::os::{fd::OwnedFd, unix::net::UnixStream};
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,7 +89,7 @@ impl Stream {
     }
 
     fn subscribe(door: &Door, queries: &[Find], at: i64, window: bool) -> Result<(Subscription, bool)> {
-        let mut kinds = std::collections::BTreeSet::new();
+        let mut kinds = BTreeSet::new();
         if window {
             let mut layer = Door::new(&door.store, door.ready.clone());
             let owners = door.ready.version.parts.extra.get("otalk_reads").and_then(|v| v.as_object());
@@ -202,16 +202,13 @@ impl Stream {
                 for t in &page {
                     for query in &self.queries {
                         let (before, after) = door.project_change(query, t, now())?;
-                        let mut old = before.into_iter().map(|s| (s.id.clone(), s)).collect::<BTreeMap<_, _>>();
+                        let mut old = before.into_iter().map(|s| s.id).collect::<BTreeSet<_>>();
                         for new in after {
-                            let event = match old.remove(&new.id) {
-                                Some(was) if new.body == was.body => continue,
-                                Some(_) => Event::Updated,
-                                None => Event::Added,
-                            };
+                            // A lens can round away a change. The next edit still needs the new revision.
+                            let event = if old.remove(&new.id) { Event::Updated } else { Event::Added };
                             changes.push(Delta::add(query.kind.clone(), new, event));
                         }
-                        for id in old.into_keys() {
+                        for id in old {
                             changes.push(Delta { kind: query.kind.clone(), event: Event::Removed, id, revision: t.seq, row: None });
                         }
                     }
