@@ -467,10 +467,11 @@ and carries its licence:
   late, lost or can't be waited for (`WaitStatus`), and `wait_for` is
   true only for work that is done. `device_lost` says that the program is
   to start anew. A window's failed idle wait sets it as well, so it never
-  proves that the GPU is past anything. `hold_queue`, `release_queue` and
-  `refuse_memory` are for tests: they make the GPU late or have it refuse
-  memory. Check with `jato dev test -p olo-interface --lib
-  offscreen_frame -- --ignored`.
+  proves that the GPU is past anything. `hold_queue`, `release_queue`,
+  `refuse_memory` and `surface_of_no_window` are for tests: they make the
+  GPU late, have it refuse memory, and give a window's renderer a surface
+  without a window. Check with `jato dev test -p olo-interface --lib
+  blade_renderer -- --ignored`.
 - **blade-util 0.3.0** (MIT, same authors): its buffer belt (per-frame
   GPU buffers): chunks are made a power of two in size, so a frame that
   grows reuses them rather than making a new one every frame (none is

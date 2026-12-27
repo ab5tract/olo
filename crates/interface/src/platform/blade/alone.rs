@@ -15,20 +15,21 @@ use std::{
 const ASKED_BY: &str = "OLO_TEST_GPU_ALONE";
 const NO_GPU: &str = "no GPU here: nothing to try";
 const ENDED: &str = "the GPU is let go";
+const KEPT: &str = "the GPU is kept";
 /// What the GPU's allocator says of each piece of memory never given back.
 const LEFT: &str = "Memory block wasn't deallocated";
 
 /// Has `test` try the GPU in a program of its own, which runs this one test
 /// again (`name`, its path in the crate). The program must get to its end
-/// and leave none of the GPU's memory taken. What it said is on stderr:
-/// the GPU it tried, or that there is none here.
+/// and leave none of the GPU's memory taken, or end by `end_kept`. What it
+/// said is on stderr: the GPU it tried, or that there is none here.
 pub(super) fn alone(name: &str, test: impl FnOnce(&Arc<gpu::Context>)) {
     // (Any other value, one left in the environment, is no way past the checks.)
     if std::env::var(ASKED_BY).is_ok_and(|by| by == std::os::unix::process::parent_id().to_string()) {
         // SAFETY: only sets a timer. Its signal ends a program that hangs.
         unsafe { libc::alarm(75) };
         // SAFETY: the context outlives all that's made with it.
-        let Ok(gpu) = (unsafe { gpu::Context::init(gpu::ContextDesc { presentation: false, ..Default::default() }) }) else {
+        let Ok(gpu) = (unsafe { gpu::Context::init(gpu::ContextDesc { presentation: true, ..Default::default() }) }) else {
             eprintln!("{NO_GPU}");
             return;
         };
@@ -49,8 +50,15 @@ pub(super) fn alone(name: &str, test: impl FnOnce(&Arc<gpu::Context>)) {
     eprint!("{said}");
     assert!(ran.status.success(), "{}: {}", ran.status, String::from_utf8_lossy(&ran.stdout));
     let said = |line| said.lines().filter(|l| *l == line).count();
-    assert_eq!(said(NO_GPU) + said(ENDED), 1, "it neither ran to its end nor said there is no GPU");
+    assert_eq!(said(NO_GPU) + said(ENDED) + said(KEPT), 1, "it neither ran to its end nor said there is no GPU");
     assert_eq!(said(LEFT), 0, "pieces of the GPU's memory never given back");
+}
+
+/// Ends the program with its GPU kept, as `keep` leaves it.
+pub(super) fn end_kept(gpu: &Arc<gpu::Context>) -> ! {
+    assert_eq!(Arc::strong_count(gpu), 2, "what has the GPU: the test, and what is kept");
+    eprintln!("{KEPT}");
+    std::process::exit(0)
 }
 
 /// Waits until nothing else has `gpu`: a thread may still be giving memory back.
@@ -64,6 +72,7 @@ pub(super) fn only_one(gpu: &Arc<gpu::Context>) {
 /// from what the GPU layer logs of each.
 static MADE: AtomicUsize = AtomicUsize::new(0);
 static DESTROYED: AtomicUsize = AtomicUsize::new(0);
+static BUFFERS_DESTROYED: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn made() -> usize {
     MADE.load(SeqCst)
@@ -71,6 +80,10 @@ pub(super) fn made() -> usize {
 
 pub(super) fn destroyed() -> usize {
     DESTROYED.load(SeqCst)
+}
+
+pub(super) fn buffers_destroyed() -> usize {
+    BUFFERS_DESTROYED.load(SeqCst)
 }
 
 pub(super) fn count() {
@@ -84,6 +97,7 @@ pub(super) fn count() {
             let is = |did: &str| said.strip_prefix(did).is_some_and(|what| what.starts_with(" texture ") || what.starts_with(" buffer "));
             MADE.fetch_add(is("Creating").into(), SeqCst);
             DESTROYED.fetch_add(is("Destroying").into(), SeqCst);
+            BUFFERS_DESTROYED.fetch_add(said.starts_with("Destroying buffer ").into(), SeqCst);
         }
         fn flush(&self) {}
     }

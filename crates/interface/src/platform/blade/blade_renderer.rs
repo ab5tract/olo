@@ -11,7 +11,8 @@ use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, Mutex};
 
-const MAX_FRAME_TIME_MS: u32 = 10000;
+// (Shorter in tests: one whose GPU stays late waits it out.)
+const MAX_FRAME_TIME_MS: u32 = if cfg!(test) { 500 } else { 10000 };
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -620,7 +621,11 @@ impl BladeRenderer {
         };
         let surface = context.gpu.create_surface_configured(window, surface_config).map_err(|err| anyhow::anyhow!("Failed to create surface: {err:?}"))?;
         let handles = window.window_handle().ok().zip(window.display_handle().ok()).map(|(w, d)| RawHandles { window: w.as_raw(), display: d.as_raw() });
+        Ok(Self::with_surface(context, surface, surface_config, handles))
+    }
 
+    /// `new`, its surface made and configured.
+    fn with_surface(context: &BladeContext, surface: gpu::Surface, surface_config: gpu::SurfaceConfig, window: Option<RawHandles>) -> Self {
         let command_encoder = context.gpu.create_command_encoder(gpu::CommandEncoderDesc { name: "main", buffer_count: 2 });
         let rendering_parameters = RenderingParameters::from_env(context);
         let pipelines = shared_pipelines(&context.gpu, &context.pipelines, surface.info(), rendering_parameters.path_sample_count);
@@ -633,7 +638,7 @@ impl BladeRenderer {
         let atlas_sampler =
             context.gpu.create_sampler(gpu::SamplerDesc { name: "path rasterization sampler", mag_filter: gpu::FilterMode::Linear, min_filter: gpu::FilterMode::Linear, ..Default::default() });
 
-        Ok(Self {
+        Self {
             gpu: Arc::clone(&context.gpu),
             surface,
             surface_config,
@@ -654,14 +659,14 @@ impl BladeRenderer {
             subpixel_sprites: None,
             rendering_parameters,
             gamut: crate::Gamut::Srgb,
-            window: handles,
+            window,
             pictures: Pictures::default(),
             yuv: std::collections::HashMap::new(),
             yuv_belt: BufferBelt::new(BufferBeltDescriptor { memory: gpu::Memory::Upload, min_chunk_size: 0x100000, alignment: 0x40 }),
             yuv_retired: Vec::new(),
             yuv_importing: Vec::new(),
             yuv_imported: Vec::new(),
-        })
+        }
     }
 
     /// Olo: each video picture painted this frame (`paint_yuv`) whose
@@ -987,6 +992,10 @@ impl BladeRenderer {
     pub fn destroy(&mut self) {
         if !self.wait_for_gpu() {
             keep(&self.gpu);
+            // (The GPU may still be copying a video's pictures from their
+            // decoder's memory, which would be given back with these.)
+            std::mem::forget(std::mem::take(&mut self.yuv_imported));
+            std::mem::forget(std::mem::take(&mut self.yuv_importing));
             return;
         }
         self.pictures.destroy(&self.gpu);
@@ -1603,7 +1612,7 @@ impl RenderingParameters {
 mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
-    use crate::platform::blade::alone::{alone, count, destroyed, made, only_one, with_no_more_threads};
+    use crate::platform::blade::alone::{alone, buffers_destroyed, count, destroyed, end_kept, made, only_one, with_no_more_threads};
 
     /// Rectangles a frame draws apart: those over one another joined,
     /// never more than `MOST_APART`, the two joined each time the ones
@@ -1794,6 +1803,105 @@ mod tests {
             gpu.release_queue(late);
             only_one(gpu);
             assert_eq!(destroyed(), made(), "all it made");
+        });
+    }
+
+    /// A decoder's memory. As it is given back, it adds how many of the
+    /// GPU's buffers were destroyed by then.
+    #[cfg(target_os = "linux")]
+    struct Decoded(#[allow(dead_code)] Vec<u8>, Arc<Mutex<Vec<usize>>>);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Decoded {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(buffers_destroyed());
+        }
+    }
+
+    /// A window's renderer after three pictures of a video, each copied
+    /// straight from its decoder's memory. The GPU is held before the
+    /// second, and the program is to start anew before the third. None if
+    /// this GPU can't copy from there (it says so).
+    #[cfg(target_os = "linux")]
+    fn late_video(gpu: &Arc<gpu::Context>) -> Option<(BladeRenderer, gpu::QueueHold, Arc<Mutex<Vec<usize>>>)> {
+        use crate::{ContentMask, PaintSurface, SurfaceFrame, YuvFrame, YuvMemory};
+
+        let Some(page) = gpu.host_alignment().map(|align| align.max(4096) as usize) else {
+            eprintln!("this GPU can't copy from a decoder's memory: nothing to try");
+            return None;
+        };
+        let given_back = Arc::<Mutex<Vec<usize>>>::default();
+        let config = gpu::SurfaceConfig {
+            size: gpu::Extent { width: 64, height: 16, depth: 1 },
+            usage: gpu::TextureUsage::TARGET,
+            display_sync: gpu::DisplaySync::Recent,
+            color_space: gpu::ColorSpace::Srgb,
+            allow_exclusive_full_screen: false,
+            transparent: false,
+        };
+        let mut renderer = BladeRenderer::with_surface(&context(gpu), gpu.surface_of_no_window(), config, None);
+        let stream = YuvFrame::new_stream();
+        let mut frame = || {
+            let memory = vec![0; 2 * page];
+            let at = memory.as_ptr().wrapping_add(memory.as_ptr().align_offset(page));
+            let owner = Box::new(Decoded(memory, Arc::clone(&given_back)));
+            // SAFETY: the owner has the page at `at`, nothing writes to it,
+            // and both planes fit in it.
+            let memory = Some(unsafe { YuvMemory::new(at, page, (0, 64), (1024, 64), owner) });
+            let picture = YuvFrame { stream, width: 64, height: 16, deep: false, y: Vec::new(), uv: Vec::new(), matrix: Default::default(), full_range: false, memory };
+            let bounds = Bounds::default();
+            let mut scene = Scene::default();
+            scene.surfaces.push(PaintSurface { order: 0, bounds, content_mask: ContentMask { bounds }, frame: SurfaceFrame::Video(Arc::new(picture)) });
+            renderer.command_encoder.start();
+            renderer.upload_yuv(&scene);
+            let sync = gpu.submit(&mut renderer.command_encoder);
+            // (As `draw` ends.)
+            if renderer.wait_for_gpu() {
+                renderer.after_yuv(&sync);
+            }
+            renderer.last_sync_point = Some(sync);
+        };
+        frame();
+        let late = gpu.hold_queue();
+        frame();
+        gpu::lose_device();
+        frame();
+        assert_eq!((renderer.yuv_imported.len(), renderer.yuv_importing.len()), (1, 1), "pictures the GPU is late with, of the frame before and the last one");
+        assert_eq!(*given_back.lock().unwrap(), [1], "the first picture's memory, given back once its buffer was destroyed");
+        Some((renderer, late, given_back))
+    }
+
+    /// A window that closes while the GPU may still be copying its video
+    /// keeps the decoder's memory. (Given back, the decoder writes its next
+    /// pictures there, or it is freed.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "live: rendering, a Vulkan device (lavapipe will do)"]
+    fn a_window_closed_on_a_late_video_keeps_its_decoders_memory() {
+        alone("platform::blade::blade_renderer::tests::a_window_closed_on_a_late_video_keeps_its_decoders_memory", |gpu| {
+            count();
+            let Some((mut renderer, late, given_back)) = late_video(gpu) else { return };
+            renderer.destroy();
+            drop(renderer);
+            let given_back = given_back.lock().unwrap().clone();
+            gpu.release_queue(late);
+            assert_eq!(given_back, [1], "the first picture's memory alone was given back");
+            end_kept(gpu);
+        });
+    }
+
+    /// Once the GPU is done with them, a closing window gives that memory
+    /// back, each piece after the GPU's buffer on it is destroyed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "live: rendering, a Vulkan device (lavapipe will do)"]
+    fn a_window_closed_after_its_video_gives_back_its_decoders_memory() {
+        alone("platform::blade::blade_renderer::tests::a_window_closed_after_its_video_gives_back_its_decoders_memory", |gpu| {
+            count();
+            let Some((mut renderer, late, given_back)) = late_video(gpu) else { return };
+            gpu.release_queue(late);
+            renderer.destroy();
+            assert_eq!(*given_back.lock().unwrap(), [1, 2, 3], "buffers destroyed as each picture's memory was given back");
         });
     }
 
