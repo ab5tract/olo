@@ -308,7 +308,9 @@ fn draw_sprite(scene: &mut Art<'_, '_>, sprite: &Node, clip: Box2) {
             sy: f32::from(b.size.height) / sh,
         };
         if custom {
-            pixel_art(&mut art, sprite, w, h)
+            // A one-pixel run in a sprite is image data. Keep the kit's
+            // line-spacing checks on the well and surrounding controls.
+            olo_kit::review::unrecorded(art.g, |g| pixel_art(&mut Art { g, ..art }, sprite, w, h))
         } else {
             art.draw(name, sprite.props.get("frame").and_then(Value::as_i64).unwrap_or_default(), w, h);
         }
@@ -330,21 +332,27 @@ pub(super) fn playfield(n: &Node) -> Element {
     let vw = num(n, "world_width").clamp(1., 65536.);
     let vh = num(n, "world_height").clamp(1., 65536.);
     let camera = num(n, "camera");
+    let framed = n.props.get("framed").and_then(Value::as_bool).unwrap_or(true);
+    let landscape = n.props.get("landscape").and_then(Value::as_bool).unwrap_or(true);
     let sprites: Vec<_> = n.children.iter().filter(|s| s.kind == "Sprite" && !s.flag("away")).take(512).cloned().collect();
-    let key = style::key((vw.to_bits(), vh.to_bits(), camera.to_bits(), sprites.iter().map(|s| &s.props).collect::<Vec<_>>()));
+    let key = style::key((vw.to_bits(), vh.to_bits(), camera.to_bits(), landscape, framed, sprites.iter().map(|s| &s.props).collect::<Vec<_>>()));
     let scene = canvas(move |g, b| {
-        let frame = olo_kit::widgets::charts::paint_well(g, b, &theme::palette());
+        let frame = if framed { olo_kit::widgets::charts::paint_well(g, b, &theme::palette()) } else { b };
         let scale = (f32::from(frame.size.width) / vw).min(f32::from(frame.size.height) / vh);
         if scale <= 0. {
             return;
         }
-        style::fill_rect(g, frame, ink(0x142e4b));
+        if framed {
+            style::fill_rect(g, frame, ink(0x142e4b));
+        }
         let ox = f32::from(frame.center().x) - vw * scale / 2.;
         let oy = f32::from(frame.center().y) - vh * scale / 2.;
         let rect = Bounds::new(point(px(ox), px(oy)), size(px(scale * vw), px(scale * vh)));
         g.with_content_mask(Some(ContentMask { bounds: rect }), |g| {
-            let mut sky = Art { g, ox, oy, sx: scale * vw / 640., sy: scale * vh / 360. };
-            sky.landscape(camera);
+            if landscape {
+                let mut sky = Art { g, ox, oy, sx: scale * vw / 640., sy: scale * vh / 360. };
+                sky.landscape(camera);
+            }
             let mut scene = Art { g, ox: ox - camera * scale, oy, sx: scale, sy: scale };
             for sprite in &sprites {
                 draw_sprite(&mut scene, sprite, rect);

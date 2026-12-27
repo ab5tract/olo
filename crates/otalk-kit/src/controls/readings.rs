@@ -3,7 +3,7 @@
 
 use super::*;
 use olo_kit::{
-    Corners, RenderImage,
+    Bounds, Corners, Pixels, RenderImage,
     widgets::{STATUS_GAP, charts, level_bar},
 };
 use std::sync::Arc;
@@ -127,24 +127,40 @@ pub(super) fn breakdown(n: &Node, handle: &ScrollHandle, cx: &mut Cx<Window>) ->
     well
 }
 
+fn fit(inside: Bounds<Pixels>, image: &RenderImage, maximum: f32) -> Option<Bounds<Pixels>> {
+    let size = image.size(0);
+    let width = size.width.0.max(1) as f32;
+    let height = size.height.0.max(1) as f32;
+    let ratio = (f32::from(inside.size.width) / width).min(f32::from(inside.size.height) / height).min(maximum);
+    if ratio <= 0. {
+        return None;
+    }
+    let size = olo_kit::size(px(width * ratio), px(height * ratio));
+    let origin = point(inside.center().x - size.width / 2., inside.center().y - size.height / 2.);
+    Some(Bounds::new(origin, size))
+}
+
 pub(super) fn preview(n: &Node, image: Option<Arc<RenderImage>>) -> Element {
-    let empty = n.string("token").is_empty();
-    let key = style::key((empty, image.as_ref().map(|i| i.id.0)));
+    let token = n.string("token");
+    let asset = token.starts_with("assets/");
+    let empty = token.is_empty();
+    let key = style::key((asset, empty, image.as_ref().map(|i| i.id.0)));
     let picture = canvas(move |g, frame| {
         let p = theme::palette();
-        let inside = charts::paint_well(g, frame, &p);
+        let inside = if asset { frame } else { charts::paint_well(g, frame, &p) };
         if let Some(image) = image.as_ref() {
-            let size = image.size(0);
-            let width = size.width.0.max(1) as f32;
-            let height = size.height.0.max(1) as f32;
-            let ratio = (f32::from(inside.size.width) / width).min(f32::from(inside.size.height) / height).min(1. / g.scale_factor());
-            if ratio > 0. {
-                let size = olo_kit::size(px(width * ratio), px(height * ratio));
-                let origin = olo_kit::point(inside.center().x - size.width / 2., inside.center().y - size.height / 2.);
-                let _ = g.paint_image(olo_kit::Bounds::new(origin, size), Corners::default(), image.clone(), 0, false);
+            let maximum = if asset { 1. } else { 1. / g.scale_factor() };
+            if let Some(bounds) = fit(inside, image, maximum) {
+                let _ = g.paint_image(bounds, Corners::default(), image.clone(), 0, false);
             }
         } else {
-            let label = if empty { "Nothing captured yet" } else { "Capture unavailable" };
+            let label = if asset {
+                "Image unavailable"
+            } else if empty {
+                "Nothing captured yet"
+            } else {
+                "Capture unavailable"
+            };
             style::label_fit(
                 g,
                 inside.center().x,
@@ -153,12 +169,25 @@ pub(super) fn preview(n: &Node, image: Option<Arc<RenderImage>>) -> Element {
                 label,
                 style::PLAIN_SIZE,
                 style::ui_font(olo_kit::FontWeight::NORMAL),
-                style::c(p.list_item_text),
+                style::c(if asset { p.panel_text } else { p.list_item_text }),
                 inside.size.width,
             );
         }
     })
     .paint_key(key)
     .size_full();
-    div().flex().min_w_0().min_h_0().agent("Image", title(n)).child(picture)
+    div().flex().min_w_0().min_h_0().child(picture)
+}
+
+#[test]
+fn picture_fit_preserves_the_center_and_aspect_in_tall_and_wide_slots() {
+    use olo_kit::size;
+    let image = RenderImage::new([image::Frame::new(image::RgbaImage::new(120, 160))]);
+    let slot = |w, h| Bounds::new(point(px(7.), px(13.)), size(px(w), px(h)));
+    assert!(fit(slot(0., 20.), &image, 1.).is_none());
+    for (room, limit, width, height) in [(slot(60., 200.), 1., 60., 80.), (slot(300., 40.), 1., 30., 40.), (slot(300., 240.), 1., 120., 160.), (slot(300., 240.), 0.5, 60., 80.)] {
+        let fitted = fit(room, &image, limit).unwrap();
+        assert_eq!(fitted.center(), room.center());
+        assert_eq!(fitted.size, size(px(width), px(height)));
+    }
 }

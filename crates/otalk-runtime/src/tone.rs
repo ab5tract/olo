@@ -35,6 +35,21 @@ impl Tone {
         batch.len() - usize::from(batch.first().is_some_and(|tone| tone.wave == "quiet"))
     }
 
+    /// Drain a committed turn into a group of file handlers or timer wakes.
+    /// A stop replaces the group and leaves room for all sixteen voices.
+    pub fn merge(batch: &mut Vec<Self>, next: &mut Vec<Self>) {
+        let Some(first) = next.first() else { return };
+        let stop = first.wave == "quiet";
+        if batch.is_empty() || stop {
+            next.truncate(MAX_TONES + usize::from(stop));
+            std::mem::swap(batch, next);
+            next.clear();
+        } else {
+            let room = MAX_TONES.saturating_sub(Self::voices(batch));
+            batch.extend(next.drain(..).take(room));
+        }
+    }
+
     fn quiet() -> Self {
         Self { wave: "quiet".into(), from: 0., to: 0., length_ms: 0, volume: 0., delay_ms: 0 }
     }

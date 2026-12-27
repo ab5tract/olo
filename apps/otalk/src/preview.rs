@@ -9,10 +9,11 @@ use anyhow::{Context, Result, ensure};
 use olo_protocol::{Client, Event, EventKind, Placement, Reply, Request};
 use olo_screen_pane::screens::{self, LaunchIdentity};
 use otalk_check::Fixture;
-use otalk_lang::{Inputs, Interface, Program};
-use otalk_package::Draft;
+use otalk_lang::{Inputs, Interface, Program, bindings::Control, library::library};
+use otalk_package::{Draft, Effective, MAX_ARCHIVE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,19 +54,118 @@ struct Snapshot {
     title: String,
     source: Code,
     dependencies: Vec<Code>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assets_blake3: Option<String>,
     fixture: Fixture,
+}
+
+fn uses_pictures(program: &Program) -> bool {
+    // A later view can show a picture even if the opening view has none.
+    let elements = &library().elements;
+    program.tables.elements.iter().any(|e| matches!(elements[e.element as usize].control, Control::Preview))
+}
+
+fn pictures(snapshot: &Snapshot, program: &Program, dir: &Path, side: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+    match (snapshot.version, snapshot.assets_blake3.as_deref()) {
+        (1, None) => Ok(BTreeMap::new()),
+        (2, Some(expected)) if uses_pictures(program) => {
+            let bytes = profile::read(&dir.join(format!("{side}.assets")), MAX_ARCHIVE as u64)?;
+            ensure!(blake3::hash(&bytes).to_hex().as_str() == expected, "The pictures do not match this comparison. Start Compare again.");
+            Effective::read_preview_archive(&bytes)
+        }
+        _ => anyhow::bail!("Unknown preview version."),
+    }
 }
 
 fn capture(p: &Profile, draft: &Draft, mut fixture: Fixture, side: &str, dir: &Path) -> Result<Value> {
     let registry = p.registry();
     let (program, dependencies) = otalk_tools::prepare_preview(&registry, draft, &mut fixture)?;
     let resolved = dependencies.iter().map(|dep| Code::capture(dep, &dependencies)).collect::<Result<_>>()?;
-    let snapshot = Snapshot { version: 1, title: format!("{} ({side})", draft.base.manifest.name), source: Code::capture(&program, &dependencies)?, dependencies: resolved, fixture };
+    let assets = if uses_pictures(&program) { draft.effective()?.preview_archive()? } else { None };
+    let snapshot = Snapshot {
+        version: if assets.is_some() { 2 } else { 1 },
+        title: format!("{} ({side})", draft.base.manifest.name),
+        source: Code::capture(&program, &dependencies)?,
+        dependencies: resolved,
+        assets_blake3: assets.as_ref().map(|bytes| blake3::hash(bytes).to_hex().to_string()),
+        fixture,
+    };
     let bytes = serde_json::to_vec(&snapshot)?;
     ensure!(bytes.len() as u64 <= LIMIT, "The preview exceeds 32 MiB.");
+    if let Some(assets) = assets {
+        profile::export(&dir.join(format!("{side}.assets")), &assets)?;
+    }
     profile::export(&dir.join(format!("{side}.json")), &bytes)?;
     let initial = otalk_check::preview_with(program, &snapshot.fixture, &[], &dependencies, Default::default())?;
     Ok(json!({"effects":initial.effects,"controls":initial.view.walk().count()}))
+}
+
+#[test]
+fn compare_skips_large_assets_that_cannot_appear_in_the_view() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let profile = Profile::new(Some(&dir.path().join("profile")))?;
+    let mut base = otalk_package::Package::create("simple", "Simple", "local")?;
+    let name = "assets/blob.bin".to_owned();
+    base.manifest.assets.push(name.clone());
+    base.files.insert(name, vec![255; otalk_package::MAX_FILE]);
+    let draft = profile.registry().propose(base)?;
+    capture(&profile, &draft, Fixture::default(), "before", dir.path())?;
+    assert!(dir.path().join("before.json").metadata()?.len() < 65536);
+    assert!(!dir.path().join("before.assets").exists());
+    Ok(())
+}
+
+#[test]
+fn compare_keeps_a_full_size_picture_out_of_the_json_and_checks_its_archive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let profile = Profile::new(Some(&dir.path().join("profile")))?;
+    let mut base = otalk_package::Package::create("gallery", "Gallery", "local")?;
+    // The first picture appears only after a click.
+    let source = str::from_utf8(&base.files["app.otalk"])?.replace("// @anchor buttons", r#"if count > 0 { Preview("assets/art.png", name: "Art") }"#);
+    base.files.insert("app.otalk".into(), source.into_bytes());
+    // Exercise the binary envelope at the package limit. The kit tests
+    // decoding separately with real pixel data.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(otalk_package::MAX_FILE, 255);
+    for (name, bytes) in [("assets/art.png", png.clone()), ("assets/other.bin", png[..16].to_vec()), ("assets/other.png", b"plain text".to_vec())] {
+        base.manifest.assets.push(name.into());
+        base.files.insert(name.into(), bytes);
+    }
+    let draft = profile.registry().propose(base)?;
+    capture(&profile, &draft, Fixture::default(), "after", dir.path())?;
+    let snapshot: Snapshot = serde_json::from_slice(&profile::read(&dir.path().join("after.json"), 65536)?)?;
+    let program = snapshot.source.compile()?;
+    let files = pictures(&snapshot, &program, dir.path(), "after")?;
+    assert_eq!(files.len(), 1);
+    assert!(files["assets/art.png"] == png);
+
+    let path = dir.path().join("after.assets");
+    let mut bytes = profile::read(&path, MAX_ARCHIVE as u64)?;
+    *bytes.last_mut().unwrap() ^= 1;
+    assert!(Effective::read_preview_archive(&bytes).is_err());
+    assert!(Effective::read_preview_archive(b"incomplete").is_err());
+    let mut other = Effective::default();
+    other.assets.insert("assets/other.png".into(), png);
+    profile::replace(&path, &other.preview_archive()?.unwrap())?;
+    assert!(pictures(&snapshot, &program, dir.path(), "after").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_program_without_preview_still_writes_and_reads_the_original_snapshot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let profile = Profile::new(Some(&dir.path().join("profile")))?;
+    let mut base = otalk_package::Package::create("counter", "Counter", "local")?;
+    base.manifest.assets.push("assets/icon.png".into());
+    base.files.insert("assets/icon.png".into(), b"\x89PNG\r\n\x1a\n".to_vec());
+    let draft = profile.registry().propose(base)?;
+    capture(&profile, &draft, Fixture::default(), "before", dir.path())?;
+    assert!(!dir.path().join("before.assets").exists());
+    let snapshot: Snapshot = serde_json::from_slice(&profile::read(&dir.path().join("before.json"), 65536)?)?;
+    assert_eq!(snapshot.version, 1);
+    let program = snapshot.source.compile()?;
+    assert!(pictures(&snapshot, &program, dir.path(), "before")?.is_empty());
+    Ok(())
 }
 
 fn display_error(error: String) -> anyhow::Error {
@@ -93,6 +193,7 @@ pub fn selected(profile: &Profile, id: &str, draft_id: &str, selection: &Path) -
         let (runtime, _) = otalk_check::interactive(program.clone(), &fixture, &dependencies)?;
         Ok(runtime)
     })
+    .assets(draft.effective()?.assets)
     .preview()
     .private(true)
     .clock(clock)
@@ -192,7 +293,7 @@ pub fn stop(profile: &Profile, name: &str) -> Result<Value> {
             screens::stop_if_launch_expected(name, identity, None).map_err(display_error)?;
         }
     }
-    for file in ["before.json", "after.json", "before-effects.json", "after-effects.json", "screen.json"] {
+    for file in ["before.json", "after.json", "before.assets", "after.assets", "before-effects.json", "after-effects.json", "screen.json"] {
         match std::fs::remove_file(dir.join(file)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => (),
@@ -224,8 +325,8 @@ pub fn window(path: &Path, side: &str) -> Result<()> {
         "A preview runs only on the screen it was created for."
     );
     let snapshot: Snapshot = serde_json::from_slice(&profile::read(&path.join(format!("{side}.json")), LIMIT)?)?;
-    ensure!(snapshot.version == 1, "Unknown preview version.");
     let program = snapshot.source.compile()?;
+    let assets = pictures(&snapshot, &program, path, side)?;
     let dependencies = snapshot.dependencies.iter().map(Code::compile).collect::<Result<Vec<_>>>()?;
     let clock = snapshot.fixture.clock;
     let size = (snapshot.fixture.width as f32, snapshot.fixture.height as f32);
@@ -246,6 +347,7 @@ pub fn window(path: &Path, side: &str) -> Result<()> {
         });
         Ok(runtime)
     })
+    .assets(assets)
     .preview()
     .clock(clock)
     .size(size.0, size.1)

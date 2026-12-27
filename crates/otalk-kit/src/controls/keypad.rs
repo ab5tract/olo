@@ -118,10 +118,7 @@ pub(crate) fn shortcut(w: &mut Window, event: &KeyDownEvent, cx: &mut Cx<Window>
         return false;
     }
     let Some(command) = menu::shortcut_command(cx, key) else { return false };
-    if !enabled_edit(&w.controls.inputs.menu(cx), &command) || !w.controls.inputs.command(&command, cx) {
-        return false;
-    }
-    true
+    enabled_edit(&w.controls.inputs.menu(cx), &command) && w.controls.inputs.command(&command, cx)
 }
 
 pub(crate) fn context(w: &mut Window, commands_key: &str, press: &MouseDownEvent, cx: &mut Cx<Window>) {
@@ -158,8 +155,8 @@ pub(crate) fn context(w: &mut Window, commands_key: &str, press: &MouseDownEvent
             if !items(current).any(|n| n.kind == "Button" && n.key == key) {
                 return;
             }
-            let item = gestures::PopupButton { parent: parent.clone(), kind: "Commands", caption: caption.clone(), tab: None, label: label.clone().into(), selected: *selected, event: *event };
-            w.invoke_guarded(key, *event, vec![], gestures::Guard::Button(Box::new(item)), cx);
+            let item = gestures::PopupButton { parent: parent.clone(), kind: "Commands", caption: caption.clone(), tab: None, label: label.clone().into(), selected: *selected, event };
+            w.invoke_guarded(key, event, vec![], gestures::Guard::Button(Box::new(item)), cx);
         } else if field.is_some() && focused(w, cx) == field && enabled_edit(&original, command) && enabled_edit(&w.controls.inputs.menu(cx), command) {
             w.controls.inputs.command(command, cx);
         }

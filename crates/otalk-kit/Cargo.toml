@@ -32,6 +32,7 @@ otalk-package = { path = "../otalk-package" }
 otalk-runtime = { path = "../otalk-runtime" }
 otalk-sandbox = { path = "../otalk-sandbox" }
 otalk-tools = { path = "../otalk-tools" }
+pulseaudio = "0.3"
 rustix = { version = "1.1", features = ["time", "process", "param", "fs"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

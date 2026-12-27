@@ -327,13 +327,17 @@ fn build_preview(stage: &Stage, owner: Option<&Profile>, cancel: StopFlag) -> Re
     let package = source(&stage.root, &stage.id, &stage.name)?;
     let sha256 = package.inspect()?.sha256;
     let checked = check(&package, &cancel)?;
-    // Only the program and synthetic fixture go into the embedded view.
+    // The preview uses the checked package and its synthetic fixture.
     let program = checked.program.clone();
     let fixture = checked.fixture.clone();
     let clock = fixture.clock;
     let size = (fixture.width as f32, fixture.height as f32);
     let key = format!("olo.otalk.preview.{}", stage.id);
-    let desktop = otalk_kit::Desktop::cancellable(&key, &stage.name, move |stop| Ok(preview_runtime(program.clone(), &fixture, stop)?.0)).preview().clock(clock).size(size.0, size.1);
+    let desktop = otalk_kit::Desktop::cancellable(&key, &stage.name, move |stop| Ok(preview_runtime(program.clone(), &fixture, stop)?.0))
+        .assets(package.effective(&[])?.assets)
+        .preview()
+        .clock(clock)
+        .size(size.0, size.1);
     let verdict = (|| {
         let Some(profile) = owner else { return Ok(None) };
         ensure!(load(profile, &stage.id)? == *stage, "This request changed. Reopen the current draft.");

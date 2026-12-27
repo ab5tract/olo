@@ -90,6 +90,9 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         .subscribe(&owner.socket, id)
         .open_files(files)
         .private(private);
+    if safe && !draft.base.manifest.assets.is_empty() {
+        desktop = desktop.assets(draft.effective()?.assets);
+    }
     if native != Foundation::None {
         desktop = desktop.foundation(native, draft.base.clone());
     }

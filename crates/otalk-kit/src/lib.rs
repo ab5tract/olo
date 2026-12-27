@@ -5,6 +5,7 @@
 
 mod access;
 pub mod agent;
+mod assets;
 mod author;
 mod bridge;
 mod catalog;
@@ -16,6 +17,7 @@ mod inputs;
 mod permissions;
 mod table;
 mod timing;
+mod tones;
 mod worker;
 
 use std::{
@@ -184,6 +186,7 @@ pub fn prepare_folder_previews() {
 struct Options {
     foundation: Foundation,
     native_base: Option<otalk_package::Package>,
+    assets: Option<Arc<assets::Files>>,
     app_id: String,
     title: String,
     size: (f32, f32),
@@ -221,6 +224,7 @@ impl Desktop {
             options: Options {
                 foundation: Foundation::None,
                 native_base: None,
+                assets: None,
                 app_id: app_id.into(),
                 title: title.into(),
                 size: (700.0, 520.0),
@@ -252,6 +256,13 @@ impl Desktop {
     pub fn foundation(mut self, foundation: Foundation, base: otalk_package::Package) -> Self {
         self.options.foundation = foundation;
         self.options.native_base = Some(base);
+        self
+    }
+
+    /// Supply the effective package assets for a standalone preview or a
+    /// safe launch. Installed windows use the assets of their own revision.
+    pub fn assets(mut self, files: BTreeMap<String, Vec<u8>>) -> Self {
+        self.options.assets = Some(Arc::new(files));
         self
     }
 

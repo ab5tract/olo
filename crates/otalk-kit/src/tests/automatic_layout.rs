@@ -1517,7 +1517,7 @@ const ARCADE: &str = r#"app Arcade {
             Readout(previous: "High score", problem: "") {
                 Field(score, change: s => score = s, name: "Points")
             }
-            Playfield(world_width: 100, world_height: 80, camera: 5, name: "World") {
+            Playfield(world_width: 100, world_height: 80, camera: 5, landscape: false, framed: false, name: "World") {
                 Sprite(image: "coin", x: 18, y: 19, w: 7, h: 8, frame: 2, flipped: true, name: "Coin",
                     pixels: [".0.", "010", ".0."], palette: [#887722,#ffcc66])
             }

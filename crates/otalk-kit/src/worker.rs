@@ -14,13 +14,14 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use olo_kit::{palette, store};
 use otalk_lang::facts::fingerprint;
 use otalk_package::Registry;
-use otalk_runtime::View;
+use otalk_runtime::{Tone, View};
 use otalk_sandbox::{PendingWindow, Runtime};
 use serde_json::{Value, json};
 
 use crate::{
     Offer, Options, WindowStart,
     access::Denied,
+    assets::Assets,
     bridge::{Snapshot, gestures},
     files::{Cancellation, Choices},
 };
@@ -112,6 +113,7 @@ pub(crate) struct Worker {
     identity: Arc<()>,
     vm: Runtime,
     files: Option<Choices>,
+    assets: Option<Assets>,
     revision: String,
     events: Arc<BTreeSet<String>>,
     shown: Arc<View>,
@@ -162,6 +164,7 @@ impl<T: Send + 'static> Drop for Starting<T> {
 }
 
 pub(crate) struct Completed {
+    pub(crate) sounds: [Vec<Tone>; 2],
     pub(crate) worker: Option<Box<Worker>>,
     pub(crate) size: (f32, f32),
     pub(crate) result: Result<Picture, String>,
@@ -194,6 +197,7 @@ impl Request {
         if let Some(p) = &mut probe {
             p.start();
         }
+        let mut sounds = [Vec::new(), Vec::new()];
         let mut initial = None;
         let mut candidate = None;
         let mut activate = false;
@@ -289,13 +293,16 @@ impl Request {
                         check(vm)?;
                     }
                     advance(&mut vm.vm, &mut vm.clock, self.options.now(), probe.as_mut())?;
+                    // A timer and a key press can both complete before this
+                    // frame. Drain each command before sending the next one.
+                    sounds[0] = vm.vm.take_tones();
                     if !matches!(task, Task::CheckAccess) {
                         // The grant can expire behind another turn. Check
                         // after advancing time and before sending this edit.
                         if vm.sensitive || matches!(task, Task::Edit { deferred: true, .. } | Task::Edit { secret: true, .. }) {
                             check(vm)?;
                         }
-                        vm.apply(task)?;
+                        sounds[1] = vm.apply(task)?;
                     }
                     (vm, false)
                 }
@@ -368,7 +375,7 @@ impl Request {
         if let Some(p) = probe {
             p.finish(result.is_ok());
         }
-        Completed { worker: self.worker, size: self.size, result, candidate, initial, activate, denied }
+        Completed { sounds, worker: self.worker, size: self.size, result, candidate, initial, activate, denied }
     }
 }
 
@@ -404,6 +411,7 @@ impl Worker {
         let build_span = started.map(|at| (at, crate::timing::monotonic_us()));
         ensure!(!stop.stop.load(Ordering::Relaxed), "Opening the window was cancelled.");
         ensure!(before == options.revision()?, "The active revision changed while the window was opening.");
+        let assets = Assets::new(options, before.as_deref(), vm.program(), stop.stop.clone());
         let revision = before.unwrap_or_else(|| format!("{:016x}", fingerprint([vm.program().source.as_bytes()])));
         let files = (!options.preview).then(|| {
             let mut files = Choices::new(stop.clone()).for_app(options.app()).private(options.private);
@@ -425,6 +433,7 @@ impl Worker {
             vm,
             revision,
             files,
+            assets,
             clock: options.now(),
             events,
             inspector,
@@ -454,23 +463,15 @@ impl Worker {
         self.files.as_ref().unwrap().used_desktop.store(true, Ordering::Relaxed);
     }
 
-    fn picture(&self) -> Picture {
+    fn picture(&mut self) -> Picture {
         let state = if self.sensitive { Value::Null } else { self.vm.state() };
         // Never hand the UI file access. Send only the predecoded image
         // requested by a visible Preview in this window's current view.
         let mut previews = std::collections::HashMap::new();
         let transient = self.used_desktop();
-        if transient
-            && !self.sensitive
-            && let Some(files) = &self.files
-        {
-            for node in self.shown.walk().filter(|n| n.kind == "Preview") {
-                if let Some(token) = node.props.get("token").and_then(Value::as_str)
-                    && let Some(image) = files.preview(token)
-                {
-                    previews.insert(node.key.clone(), image);
-                }
-            }
+        if !self.sensitive && (transient || self.assets.is_some()) {
+            let capture = self.files.as_ref().filter(|_| transient);
+            crate::assets::collect(&self.shown.nodes, &mut self.assets, capture, &mut previews);
         }
         Picture {
             owner: self.identity.clone(),
@@ -520,7 +521,7 @@ impl Worker {
         self.vm.set_theme(p.mode == palette::ThemeMode::Dark, colors);
     }
 
-    fn apply(&mut self, task: Task) -> Result<()> {
+    fn apply(&mut self, task: Task) -> Result<Vec<Tone>> {
         match task {
             Task::Refresh => {}
             Task::Event(event, args) => self.vm.event(event, &args)?,
@@ -560,14 +561,17 @@ impl Worker {
                 if dropped && self.events.contains("drop") {
                     self.vm.event("drop", &[Value::Array(opened)])?;
                 } else {
+                    let mut batch = Vec::new();
                     for file in opened {
                         self.vm.event("open_file", &[file])?;
+                        Tone::merge(&mut batch, &mut self.vm.take_tones());
                     }
+                    return Ok(batch);
                 }
             }
             Task::Offer(_) | Task::Stage(..) | Task::Open | Task::CheckAccess | Task::Disconnected => unreachable!(),
         }
-        Ok(())
+        Ok(self.vm.take_tones())
     }
 
     fn inspect(&mut self) {

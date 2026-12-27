@@ -77,6 +77,74 @@ fn change(hub: &mut Hub, receive: &mpsc::Receiver<HubEvent>) {
 }
 
 #[test]
+fn cancelling_after_a_worker_returns_disallows_its_sound() {
+    let _lint = Lint::new();
+    let desktop = Desktop::new("olo.otalk-cancel", "Counter", || counter(1));
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let window = &hub.windows[&1];
+    wait(window);
+    on(window, |w, _| {
+        let serial = w.serial + 1;
+        assert!(w.allows_sound(serial));
+        w.cancel();
+        assert!(!w.allows_sound(serial));
+    });
+    window.close();
+}
+
+#[test]
+fn dropping_files_keeps_the_earlier_handlers_sound_and_stop_command() -> anyhow::Result<()> {
+    let _lint = Lint::new();
+    let source = r#"app Player {
+        state count = 0
+        on open_file(file) {
+            count += 1
+            if count == 1 { tone("sine", 440, 440, 50ms, 0.2) }
+            if count == 2 { quiet() }
+            if count == 3 { tone("reed", 220, 220, 50ms, 0.2) }
+        }
+        view { Text("{count}") }
+    }"#;
+    let program = Arc::new(compile(Inputs { app: source, ..Default::default() }).map_err(|f| anyhow::anyhow!(f.show()))?);
+    struct Live;
+    impl otalk_runtime::Host for Live {}
+    let options = Arc::new(Desktop::new("olo.otalk-batch", "Player", move || Ok(otalk_runtime::Runtime::with_host(program.clone(), Box::new(Live))?)).options);
+    let stop = Cancellation::default();
+    let run = |worker, task| {
+        Request {
+            worker,
+            task,
+            options: options.clone(),
+            id: 1,
+            stop: stop.clone(),
+            size: (560., 360.),
+            palette: theme::palette(),
+            probe: None,
+            notify: Arc::new(|| {}),
+            first_open: false,
+            sensitive: false,
+            pending: None,
+        }
+        .run()
+    };
+    let folder = tempfile::tempdir()?;
+    let paths: Vec<_> = (1..=4).map(|i| folder.path().join(i.to_string())).collect();
+    for path in &paths {
+        std::fs::write(path, "")?;
+    }
+    for (n, expected) in [(1, &["sine"][..]), (2, &["quiet"]), (3, &["quiet", "reed"]), (4, &["quiet", "reed"])] {
+        let first = run(None, Task::Open);
+        first.result.map_err(anyhow::Error::msg)?;
+        let done = run(first.worker, Task::Files { paths: paths[..n].to_vec(), dropped: true });
+        done.result.map_err(anyhow::Error::msg)?;
+        let waves = done.sounds[1].iter().map(|tone| tone.wave.as_str()).collect::<Vec<_>>();
+        assert_eq!(waves, expected, "{n} files");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_live_revision_cannot_serialize_earlier_desktop_data() {
     let _lint = Lint::new();
     let dir = tempfile::tempdir().unwrap();
@@ -1149,6 +1217,35 @@ fn command_palette_reads_and_rechecks_the_active_window() {
 fn type_key(window: &WindowHandle<Window>, key: &'static str) {
     on(window, move |_, cx| cx.headless_key(key)).recv_timeout(Duration::from_secs(5)).unwrap();
     wait(window);
+}
+
+#[test]
+fn a_keyboard_start_delivers_the_first_release_without_a_click() {
+    let _lint = Lint::new();
+    let desktop = Desktop::new("olo.otalk-game-keys", "Flight", || {
+        let app = r#"app Flight {
+            state downs = 0
+            state ups = 0
+            on key(k) { if k.name == "Right" { downs += 1 } }
+            on key_up(k) { if k.name == "Right" { ups += 1 } }
+            view {
+                Panel {
+                    Text("{downs}/{ups}", name: "Keys")
+                    Playfield(world_width: 100, world_height: 60, name: "Sky") {
+                        Sprite(image: "ring", x: 12, y: 12, w: 26, h: 26, name: "Ring")
+                    }
+                }
+            }
+        }"#;
+        let program = compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+        Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+    });
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let window = &hub.windows[&1];
+    wait(window);
+    type_key(window, "right");
+    assert_eq!(read(window, "Keys"), "1/1");
 }
 
 #[test]

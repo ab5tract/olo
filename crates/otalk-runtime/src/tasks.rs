@@ -6,7 +6,7 @@ use serde_json::Value as J;
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use crate::{
-    DesktopRequest, MAX_TONES, Runtime,
+    DesktopRequest, Runtime, Tone,
     runtime::Task,
     source::FILES,
     value::Value,
@@ -96,15 +96,7 @@ impl Runtime {
         let mut voices = Vec::new();
         loop {
             self.vm.interrupt()?;
-            // Several tasks can wake together. Keep one bounded batch
-            // across their committed turns and honor a later quiet().
-            if !self.vm.tones.is_empty() {
-                if voices.is_empty() || self.vm.tones[0].wave == "quiet" {
-                    voices = std::mem::take(&mut self.vm.tones);
-                } else {
-                    voices.extend(self.vm.tones.drain(..).take(MAX_TONES - crate::Tone::voices(&voices)));
-                }
-            }
+            Tone::merge(&mut voices, &mut self.vm.tones);
             let Some(at) = self.next_wake().filter(|at| *at <= end) else { break };
             if remaining == 0 {
                 return too_much("Too many tasks woke in one turn.");

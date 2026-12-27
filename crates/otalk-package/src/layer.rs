@@ -493,7 +493,23 @@ impl Origins {
 
 type Inserts<'a> = Vec<(Body, &'a str)>;
 
+fn preview_png(name: &str, bytes: &[u8]) -> bool {
+    name.starts_with("assets/") && name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("png")) && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
 impl Effective {
+    /// Pack the pictures from the base and enabled layers for one side of Compare.
+    pub fn preview_archive(mut self) -> Result<Option<Vec<u8>>> {
+        self.assets.retain(|name, bytes| preview_png(name, bytes));
+        (!self.assets.is_empty()).then(|| archive::encode(&self.assets)).transpose()
+    }
+
+    pub fn read_preview_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+        let files = archive::decode(bytes)?;
+        ensure!(files.iter().all(|(name, data)| preview_png(name, data)), "A comparison archive can contain only PNG pictures from assets/.");
+        Ok(files)
+    }
+
     /// Byte offsets refer to Program.source. Base code and host helpers
     /// have no layer. The host derives these spans as it composes the app.
     pub fn layer_at(&self, byte: usize) -> Option<&str> {

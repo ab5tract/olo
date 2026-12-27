@@ -98,10 +98,10 @@ Dashboard(density: Density) { } | Arrange related metrics and summaries in as ma
 Keypad(columns: Int) { } | requires columns | Group buttons into equal keys. Their order stays the same when the window shrinks.
 Breakdown(labels: List<Text>, amounts: List<Int>, selected: Int, select: (Int) -> Nothing, total: Int) | requires labels amounts | Show each item’s bytes and share of the total. Include total when the list shows part of a folder. The list scrolls to the selected item.
 Trend(samples: List<Num>) | requires samples | Plot recent percentages on a fixed scale. Use a negative sample for a missing reading. The latest value appears above the plot.
-Preview(token: Text) | requires token | Fit the last picture approved in this window. An empty token shows the empty state.
+Preview(token: Text) | requires token | Fit a PNG from the package with a token such as assets/portrait.png, or show the last picture approved in this window. An empty token shows the empty state.
 Readout(previous: Text, problem: Text) { } | A right-aligned editable display. Put one Field inside. A calculation or an error has its own line.
 Commands(label: Text) { } | requires label | Offer buttons through a menu and the Command Palette. A utility with a Readout offers these commands on right click.
-Playfield(world_width: Num, world_height: Num, camera: Num) { } | requires world_width world_height | Use a game coordinate system scaled to the available area. The camera is the visible left edge. Put Sprite children inside.
+Playfield(world_width: Num, world_height: Num, camera: Num, landscape: Bool, framed: Bool) { } | requires world_width world_height | Use a game coordinate system scaled to the available area. The camera is the visible left edge. Put Sprite children inside. Set landscape: false for your own artwork and framed: false to draw an inline score on the panel.
 Sprite(image: Text, x: Num, y: Num, w: Num, h: Num, frame: Int, flipped: Bool, pixels: List<Text>, palette: List<Color>) | requires image x y w h | Draw a sprite at world position x and y. Pixel rows use hexadecimal indices into the palette. A dot leaves the background visible.
 VolumePicker(action: Text, change: (Text) -> Nothing) | Choose a volume or folder to measure in DiskUsage.
 UsageMap(action: Text, collector: Bool, change: (Text) -> Nothing) | Inspect a folder with an interactive ring chart, list and collector in DiskUsage.

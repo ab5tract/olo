@@ -454,6 +454,7 @@ fn describe(mut e: Element, n: &Node) -> Element {
         "Table" | "DataTable" => "Table",
         _ if scrolls(n) => "List",
         _ if interactive => "Button",
+        "Preview" => "Image",
         "Icon" if named => "Image",
         "Keypad" | "Confirmation" | "Progress" | "Property" | "Metric" | "Dashboard" | "Row" | "Column" | "Rich" | "Workspace" | "Pane" | "Panel" | "Section" | "Form" | "Labeled" | "FieldRow"
         | "Toolbar" | "TabBar" | "ActionBar" | "Split" | "ListItem" | "EmptyState"

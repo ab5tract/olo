@@ -50,6 +50,7 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) enum Message {
+    About,
     NewApp(Result<(), String>),
     Done(Box<Completed>),
     Protected(Result<Option<Box<ProtectedView>>, Denied>),
@@ -185,6 +186,8 @@ pub(crate) struct Window {
     pub(crate) controls: Controls,
     keyboard: olo_kit::FocusHandle,
     game: bool,
+    player: crate::tones::Player,
+    silent_through: u64,
     gestures: gestures::Gestures,
     access: Panel,
     picture: Option<Picture>,
@@ -249,6 +252,8 @@ impl Window {
             controls: Controls::default(),
             keyboard: Default::default(),
             game: false,
+            player: Default::default(),
+            silent_through: 0,
             gestures: gestures::Gestures::default(),
             access: Panel::default(),
             picture: None,
@@ -346,6 +351,10 @@ impl Window {
     }
 
     fn deny(&mut self, denied: Denied, cx: &mut Cx<Self>) {
+        self.player.stop();
+        if !self.options.embedded {
+            olo_kit::app_menu::clear_about(cx);
+        }
         let changed = self.revision_id().as_ref() != Some(&denied.revision);
         self.stop.cancel();
         self.stop = Cancellation::default();
@@ -713,6 +722,10 @@ impl Window {
         Some(running)
     }
 
+    fn allows_sound(&self, serial: u64) -> bool {
+        serial > self.silent_through && !self.stop.stop.load(Ordering::Relaxed) && !self.closing && !self.options.preview && !self.options.embedded && !self.cleaning()
+    }
+
     fn done(&mut self, done: Completed, cx: &mut Cx<Self>) {
         let Some(running) = self.finished(cx) else { return };
         self.worker = done.worker;
@@ -782,7 +795,18 @@ impl Window {
                 }
             }
             None => match done.result {
-                Ok(picture) => self.show(picture, done.initial, running.serial, None, cx),
+                Ok(picture) => {
+                    self.show(picture, done.initial, running.serial, None, cx);
+                    // Rejected frames, staged edits and sample runs never
+                    // reach a speaker. Each live turn can play only once.
+                    if self.allows_sound(running.serial) && cx.is_window_active() {
+                        for batch in done.sounds {
+                            if !batch.is_empty() {
+                                self.player.play(batch);
+                            }
+                        }
+                    }
+                }
                 Err(e) => {
                     self.controls.inputs.failed(running.serial);
                     self.error = Some(if self.picture.is_some() && self.worker.as_ref().is_none_or(|worker| worker.stopped()) {
@@ -907,6 +931,17 @@ impl Window {
             self.access.clear();
         }
         if changed {
+            self.player.stop();
+            if !self.options.embedded {
+                if picture.events.contains("about") {
+                    let target = cx.messenger();
+                    olo_kit::app_menu::on_about(cx, move |_| {
+                        target.send(Message::About);
+                    });
+                } else {
+                    olo_kit::app_menu::clear_about(cx);
+                }
+            }
             if let Some(dir) = &self.options.timings
                 && !self.options.private
                 && !self.sensitive
@@ -918,7 +953,13 @@ impl Window {
         }
         let foundation = if self.options.private || self.options.preview || self.sensitive { Foundation::None } else { self.options.foundation };
         self.controls.platform.sync(foundation, &picture.view, saved.as_deref().map(|s| &s.native), cx);
-        self.game = picture.view.walk().any(|n| n.kind == "Playfield" && !n.flag("away"));
+        let game = picture.view.walk().any(|n| n.kind == "Playfield" && !n.flag("away"));
+        // The frame can take focus before the first VM turn finishes.
+        // Key releases travel through the focused view's ancestors.
+        if game && !self.game && !self.options.embedded && !self.keyboard.contains_focused(cx) && !self.controls.inputs.editing(cx) {
+            self.keyboard.focus(cx);
+        }
+        self.game = game;
         if foundation == Foundation::Calculator
             && let Some(rows) = keypad::rows(&picture.view)
         {
@@ -1092,6 +1133,11 @@ impl Window {
         if key.key == "escape" && (self.progress || self.revision.as_ref().is_some_and(|r| r.waiting.is_some())) {
             self.cancel();
             return;
+        }
+        // A window shortcut can reach us from outside this subtree.
+        // Keep the matching release on the same path as the press.
+        if self.handles("key_up") && !self.keyboard.contains_focused(cx) && !self.controls.inputs.editing(cx) {
+            self.keyboard.focus(cx);
         }
         self.send_key("key", key, event.is_held, cx);
     }
@@ -1445,6 +1491,11 @@ impl View for Window {
                     capture.sight(serial, event);
                 }
             }
+            Message::About => {
+                if self.handles("about") && !self.command_blocked(cx) {
+                    self.enqueue(Task::Event("about", vec![]), None, cx);
+                }
+            }
             Message::Done(done) => self.done(*done, cx),
             Message::Protected(result) => {
                 if !self.cleaning() {
@@ -1661,7 +1712,14 @@ impl View for Window {
 
     fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
         self.controls.platform.active(active, cx);
+        // A slow turn may return after focus has left and come back.
+        // Discard any outstanding cues from the previous focus.
+        self.silent_through = self.serial;
+        if active && self.game && !self.options.embedded && !self.keyboard.contains_focused(cx) && !self.controls.inputs.editing(cx) && !self.access.shown() {
+            self.keyboard.focus(cx);
+        }
         if !active {
+            self.player.stop();
             // Deactivation can take the release event to another window.
             olo_kit::widgets::control::cancel_pointer(cx);
             self.controls.inputs.cancel_drags(cx);
@@ -1684,6 +1742,7 @@ impl View for Window {
             return true;
         }
         self.closing = true;
+        self.player.stop();
         self.stop.close_desktop();
         if self.handles("close") {
             self.enqueue(Task::Event("close", vec![]), None, cx);
