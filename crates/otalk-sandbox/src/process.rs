@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Interface, Program, Span};
-use otalk_runtime::{Host, Node, Stop, View};
+use otalk_runtime::{Host, Node, Stop, Tone, View};
 use serde_json::Value as J;
 
 use crate::{
@@ -166,8 +166,9 @@ impl Compiler {
         process.window_import = self.peer.window_import;
         process.task_timings = self.peer.task_timings;
         process.desktop_clock = self.peer.desktop_clock;
+        process.supports_tones = self.peer.tones && !isolated;
         packet.send(&mut process.pending()).map_err(|_| error("Olo could not send the app to its worker."))?;
-        match process.collect()? {
+        match process.collect(false)? {
             Output::Done => Ok(process),
             _ => Err(error("The app worker did not finish starting.")),
         }
@@ -201,6 +202,7 @@ pub struct Process {
     pub deadline: Option<Instant>,
     pub clock: i64,
     pub trace: Vec<String>,
+    pub tones: Vec<Tone>,
     pub state: J,
     callbacks: HashMap<u64, u64>,
     revision: u64,
@@ -209,6 +211,7 @@ pub struct Process {
     window_import: bool,
     pub task_timings: bool,
     desktop_clock: bool,
+    supports_tones: bool,
 }
 
 impl Process {
@@ -275,6 +278,7 @@ impl Process {
             window_import: false,
             task_timings: false,
             desktop_clock: false,
+            supports_tones: false,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
             broker,
             child,
@@ -285,6 +289,7 @@ impl Process {
             deadline: None,
             clock,
             trace: Vec::new(),
+            tones: Vec::new(),
             wake: None,
             state: J::Null,
         }
@@ -430,11 +435,16 @@ impl Process {
         }
     }
 
-    fn collect(&mut self) -> Result<Output, Stop> {
+    fn collect(&mut self, sound: bool) -> Result<Output, Stop> {
         let answer = match self.read_answer() {
             Ok(a) => a,
             Err(_) => return Err(self.failed()),
         };
+        if !answer.tones.is_empty() && (!sound || !self.supports_tones || self.broker.host.isolated() || answer.result.is_err()) {
+            self.stop();
+            return Err(error("Unexpected sound cues from the app worker."));
+        }
+        self.tones = answer.tones;
         self.trace = answer.trace;
         self.wake = answer.wake;
         answer.result
@@ -466,6 +476,7 @@ impl Process {
             }
             clock = clock.saturating_add(delta);
         }
+        let sound = op.may_sound();
         let command =
             Command { op, options: std::mem::take(&mut self.options), budget_ms: self.deadline.map_or(300_000, |end| end.saturating_duration_since(Instant::now()).as_millis().min(300_000) as u64) };
         let packet = wire::encode(&command).map_err(|e| {
@@ -477,7 +488,7 @@ impl Process {
         if packet.send(&mut self.pending()).is_err() {
             return Err(self.failed());
         }
-        self.collect()
+        self.collect(sound)
     }
 
     pub fn stopped(&self) -> bool {
@@ -542,6 +553,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_negotiated_live_action_can_return_sound() {
+        struct Adapter(bool);
+        impl Host for Adapter {
+            fn isolated(&self) -> bool {
+                self.0
+            }
+        }
+        let app = r#"app Timer { view { Text("Remaining") } }"#;
+        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
+        for (negotiated, isolated, action, failed) in [(true, false, true, false), (false, false, true, false), (true, true, true, false), (true, false, false, false), (true, false, true, true)] {
+            let broker = Broker::new(Box::new(Adapter(isolated)), program.clone());
+            let (socket, mut worker) = UnixStream::pair().unwrap();
+            let mut host = Process::connected(broker, 0, socket, None);
+            host.supports_tones = negotiated;
+            let quiet = Tone { wave: "quiet".into(), from: 0., to: 0., length_ms: 0, volume: 0., delay_ms: 0 };
+            let result = if failed { Err(error("Aborted.")) } else { Ok(Output::Done) };
+            wire::send(&mut worker, &Message::Answer(Answer { result, wake: None, trace: vec![], tones: vec![quiet.clone()] })).unwrap();
+            if negotiated && !isolated && action && !failed {
+                assert!(host.collect(action).is_ok());
+                assert_eq!(host.tones, [quiet]);
+            } else {
+                let Some(reason) = host.collect(action).err() else { panic!("Unexpected sound from a worker") };
+                assert!(reason.say.contains("Unexpected sound"), "{reason}");
+                assert!(host.tones.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_lost_worker_rolls_back_only_uncommitted_work() {
         #[derive(Default)]
         struct Writes {
@@ -571,7 +611,7 @@ mod tests {
                 wire::send(&mut worker, &Message::Call(wire::Request::Commit)).unwrap();
             }
             worker.shutdown(std::net::Shutdown::Write).unwrap();
-            assert!(host.collect().is_err());
+            assert!(host.collect(false).is_err());
             host.stop();
             assert_eq!(writes.lock().unwrap().commits, u32::from(committed));
             assert_eq!(writes.lock().unwrap().rollbacks, u32::from(!committed));
@@ -618,7 +658,7 @@ mod tests {
         assert_eq!(worker.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         worker.set_nonblocking(false).unwrap();
         let binding = WindowBinding { host: Box::new(Live), clock: 25, seed: 91, zone: "UTC".into() };
-        wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, trace: vec![] })).unwrap();
+        wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, trace: vec![], tones: vec![] })).unwrap();
         let vm = compiler.initialize(program, code, binding, cancel).unwrap();
         let start: Start = wire::receive(&mut worker).unwrap();
         assert_eq!(start.source, app);

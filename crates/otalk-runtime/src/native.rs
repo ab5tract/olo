@@ -765,6 +765,8 @@ pub fn find(key: &str) -> Option<Native> {
             vm.choose_files = true;
             Ok(Value::None)
         },
+        "tone" => |vm, _, a| vm.tone(a),
+        "quiet" => |vm, _, _| vm.quiet(),
         "notify" => |vm, m, a| {
             let reason = a[1].as_str().trim();
             vm.effect(m, Effect::Notice(a[0].as_str().into()), (!reason.is_empty() && a[1].src() == 0).then(|| reason.to_string()))

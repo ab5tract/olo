@@ -6,7 +6,7 @@ use serde_json::Value as J;
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use crate::{
-    DesktopRequest, Runtime,
+    DesktopRequest, MAX_TONES, Runtime,
     runtime::Task,
     source::FILES,
     value::Value,
@@ -51,6 +51,7 @@ impl Runtime {
     }
 
     pub fn cancel_tasks(&mut self) {
+        self.vm.tones.clear();
         self.tasks.clear();
         self.vm.choose_files = false;
     }
@@ -78,7 +79,12 @@ impl Runtime {
         }
     }
 
-    fn advance_with(&mut self, millis: i64, mut times: Option<&mut TaskTimings>) -> Res<()> {
+    fn advance_with(&mut self, millis: i64, times: Option<&mut TaskTimings>) -> Res<()> {
+        self.vm.tones.clear();
+        self.advance_due(millis, times).inspect_err(|_| self.vm.tones.clear())
+    }
+
+    fn advance_due(&mut self, millis: i64, mut times: Option<&mut TaskTimings>) -> Res<()> {
         if self.startup.pending() {
             return stop("Finish opening the window before starting tasks.");
         }
@@ -87,8 +93,18 @@ impl Runtime {
         }
         let mut end = self.vm.now.saturating_add(millis);
         let mut remaining = self.vm.limits.jobs.saturating_mul(16).max(1);
+        let mut voices = Vec::new();
         loop {
             self.vm.interrupt()?;
+            // Several tasks can wake together. Keep one bounded batch
+            // across their committed turns and honor a later quiet().
+            if !self.vm.tones.is_empty() {
+                if voices.is_empty() || self.vm.tones[0].wave == "quiet" {
+                    voices = std::mem::take(&mut self.vm.tones);
+                } else {
+                    voices.extend(self.vm.tones.drain(..).take(MAX_TONES - crate::Tone::voices(&voices)));
+                }
+            }
             let Some(at) = self.next_wake().filter(|at| *at <= end) else { break };
             if remaining == 0 {
                 return too_much("Too many tasks woke in one turn.");
@@ -137,6 +153,7 @@ impl Runtime {
             }
         }
         self.advance_clock(end);
+        self.vm.tones = voices;
         Ok(())
     }
 

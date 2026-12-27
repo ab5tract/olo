@@ -16,6 +16,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct Record {
+    pub sounds: i64,
     pub clipboard: Value,
     pub notices: Vec<String>,
     pub offers: Vec<String>,
@@ -185,6 +186,7 @@ impl Runtime {
             Step::SetTime => self.set_clock(args[0].as_int()),
             Step::Resize => self.vm.size = (args[0].as_num(), args[1].as_num()),
             Step::Wait => self.advance(args[0].as_int())?,
+            Step::AboutApp => self.event("about", &[])?,
             Step::Leave => self.event("blur", &[])?,
             Step::ComeBack => self.event("focus", &[])?,
             Step::Dark => self.vm.dark = args[0].as_bool(),
@@ -261,6 +263,7 @@ impl Runtime {
                 return self.vm.decode(&json!({}), &Type::Record(i), 0);
             }
             Step::NoticesCount => return Ok(Value::int(rec().notices.iter().filter(|n| first.is_empty() || n.as_str() == first).count() as i64)),
+            Step::SoundsCount => return Ok(Value::int(rec().sounds)),
             Step::OffersAsked => return Ok(Value::int(rec().offers.iter().filter(|n| n.as_str() == first).count() as i64)),
             Step::OffersValue => return Ok(Value::json(&self.offer(first, &[])?, 0)),
             Step::OffersUse => {

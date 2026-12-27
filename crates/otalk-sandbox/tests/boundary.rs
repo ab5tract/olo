@@ -9,6 +9,7 @@ fn main() -> anyhow::Result<()> {
     incompatible_hosts()?;
     inherited_limit()?;
     task_timings()?;
+    sound_cues()?;
     opening_actions()?;
     host_observers()?;
     cancel_initial_offer()?;
@@ -441,6 +442,92 @@ fn task_timings() -> Result<()> {
         ensure!(vm.advance_timed(-1).is_err());
         vm.advance(1)?;
         ensure!(vm.render(400., 200.)?.nodes[0].text() == "4");
+    }
+    Ok(())
+}
+
+fn sound_cues() -> Result<()> {
+    struct Live;
+    impl Host for Live {}
+    let app = r#"app Chimes {
+        state divisor = 0
+        task reminder() {
+            tone("triangle", 350.0, 700.0, 100ms, 0.5)
+            wait(2ms)
+            tone("reed", 220.0, 440.0, 250ms, 0.1)
+        }
+        on open { start reminder() }
+        on focus { tone("sine", 440.0, 660.0, 120ms, 0.25, 5ms) }
+        on key(k) { if k.name == "a" { tone("sine", 440.0, 660.0, 120ms, 0.25, 5ms) } }
+        on key_up(k) {
+            quiet()
+            for voice in 0..<16 { tone("triangle", 220, 330, 50ms, 0.1) }
+        }
+        action broken() {
+            tone("noise", 400.0, 500.0, 50ms, 0.25)
+            divisor = 1 / divisor
+        }
+        view {
+            Button("Stop", press: () => quiet())
+            Button("Fail", press: () => broken())
+        }
+    }"#;
+    let checks = r#"check chimes "Silence" { click("Stop"); expect screen.has("Fail") }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    for local in [true, false] {
+        let make = |host: Box<dyn Host>| {
+            if local { otalk_runtime::Runtime::configured(program.clone(), host, 0, 1, "UTC").map(Runtime::local) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC") }
+        };
+        let mut vm = make(Box::new(Live))?;
+        vm.open()?;
+        ensure!(vm.take_tones().is_empty());
+        vm.advance(0)?;
+        ensure!(vm.take_tones().iter().map(|t| &*t.wave).eq(["triangle"]));
+        ensure!(vm.advance_timed(2)?.is_some());
+        ensure!(vm.take_tones().iter().map(|t| &*t.wave).eq(["reed"]));
+        vm.event("focus", &[])?;
+        let tone = otalk_runtime::Tone { wave: "sine".into(), from: 440., to: 660., length_ms: 120, volume: 0.25, delay_ms: 5 };
+        ensure!(vm.take_tones() == std::slice::from_ref(&tone) && vm.take_tones().is_empty());
+        vm.key("a", true)?;
+        ensure!(vm.take_tones() == [tone]);
+        vm.key("a", false)?;
+        let chord = vm.take_tones();
+        ensure!(chord.len() == 17 && chord[0].wave == "quiet");
+        let cancel = Arc::new(AtomicBool::new(false));
+        vm.set_cancel(cancel.clone());
+        vm.event("focus", &[])?;
+        cancel.store(true, Ordering::Release);
+        ensure!(vm.take_tones().is_empty());
+        cancel.store(false, Ordering::Release);
+        vm.event("focus", &[])?;
+        let view = vm.render(320., 180.)?;
+        ensure!(vm.take_tones().is_empty());
+        let stop = view.nodes[0].callbacks["press"];
+        let fail = view.nodes[1].callbacks["press"];
+        vm.invoke(stop, &[])?;
+        ensure!(vm.take_tones().iter().map(|t| &*t.wave).eq(["quiet"]));
+        vm.invoke(stop, &[])?;
+        ensure!(vm.invoke(fail, &[]).is_err() && vm.take_tones().is_empty());
+        vm.invoke(stop, &[])?;
+        ensure!(vm.invoke(u64::MAX, &[]).is_err() && vm.take_tones().is_empty());
+        vm.event("focus", &[])?;
+        vm.set_clock(3);
+        ensure!(vm.take_tones().is_empty());
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        vm.set_deadline(deadline);
+        vm.event("focus", &[])?;
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        ensure!(vm.take_tones().is_empty());
+        let isolated = || make(Box::new(Authority(Default::default())));
+        let mut preview = isolated()?;
+        preview.open()?;
+        preview.advance(0)?;
+        ensure!(preview.take_tones().is_empty());
+        preview.event("focus", &[])?;
+        ensure!(preview.take_tones().is_empty());
+        let mut disposable = isolated()?;
+        disposable.run_check(0)?;
+        ensure!(disposable.take_tones().is_empty() && disposable.can_reset_check());
     }
     Ok(())
 }

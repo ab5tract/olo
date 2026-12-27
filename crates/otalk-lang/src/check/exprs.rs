@@ -1212,10 +1212,7 @@ impl Checker<'_> {
             _ => {
                 let word = sort.word();
                 self.problem(Problem::new(at, format!("A `{word}` can't {what}.")).help(match sort {
-                    Sort::View => {
-                        "…`, or in an `on` part. => What a view shows depends only on the app's data. Make changes in a \
-                     press handler, `press: () => …`, or in an `on` handler. => …`, or in an `on` part."
-                    }
+                    Sort::View => "Move this change into a press handler such as `press: () => …`, or into an `on` handler.",
                     _ => "A `fn` only computes. Make this function an `action`.",
                 }));
                 false

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Interface, Span};
-use otalk_runtime::{Cause, DesktopRequest, Edit, Effect, Limits, Query, Stop, TaskTimings, Thing, View};
+use otalk_runtime::{Cause, DesktopRequest, Edit, Effect, Limits, MAX_TONES, Query, Stop, TaskTimings, Thing, Tone, View};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as J;
 
@@ -30,10 +30,11 @@ const PREPARE_WINDOW: u32 = 64;
 const DEFER_EMPTY_CHECKS: u32 = 128;
 const DESKTOP_TASKS: u32 = 256;
 const DESKTOP_CLOCK: u32 = 512;
+const TONES: u32 = 1024;
 const REQUIRED: u32 = SCOPED_CALLS | WINDOW_STATE | ISOLATED_CHECKS;
 
 pub fn announce(w: &mut impl Write, prepare_window: bool, defer_empty_checks: bool) -> Result<()> {
-    let mut flags = REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS | DESKTOP_TASKS | DESKTOP_CLOCK;
+    let mut flags = REQUIRED | CHECK_RESET | WINDOW_IMPORT | TASK_TIMINGS | DESKTOP_TASKS | DESKTOP_CLOCK | TONES;
     if prepare_window {
         flags |= PREPARE_WINDOW;
     }
@@ -52,6 +53,7 @@ pub struct Capabilities {
     pub defer_empty_checks: bool,
     pub desktop_tasks: bool,
     pub desktop_clock: bool,
+    pub tones: bool,
 }
 
 pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
@@ -68,6 +70,7 @@ pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
         defer_empty_checks: word(12) & DEFER_EMPTY_CHECKS != 0,
         desktop_tasks: word(12) & DESKTOP_TASKS != 0,
         desktop_clock: word(12) & DESKTOP_CLOCK != 0,
+        tones: word(12) & TONES != 0,
     })
 }
 
@@ -207,12 +210,50 @@ pub enum Operation {
     ResetCheck { clock: i64, seed: u64, zone: String },
 }
 
+impl Operation {
+    pub fn may_sound(&self) -> bool {
+        matches!(self, Self::Invoke(..) | Self::Event(..) | Self::Key(..) | Self::Advance(_) | Self::AdvanceTimed(_))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub result: Result<Output, Stop>,
     pub wake: Option<i64>,
     pub trace: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "read_tones")]
+    pub tones: Vec<Tone>,
+}
+
+// Stop at the first excess cue. A worker packet can hold many more
+// entries than we want to allocate in the parent.
+fn read_tones<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Tone>, D::Error> {
+    use serde::de::{Error as _, SeqAccess, Visitor};
+    struct Tones;
+    impl<'de> Visitor<'de> for Tones {
+        type Value = Vec<Tone>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "up to {MAX_TONES} sound cues")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut tones = Vec::new();
+            while let Some(tone) = seq.next_element::<Tone>()? {
+                if tone.wave == "quiet" && !tones.is_empty() {
+                    return Err(A::Error::custom("Only the first entry can stop earlier sounds."));
+                }
+                if Tone::voices(&tones) >= MAX_TONES {
+                    return Err(A::Error::custom("The worker returned too many sound cues."));
+                }
+                tone.validate().map_err(A::Error::custom)?;
+                tones.push(tone);
+            }
+            Ok(tones)
+        }
+    }
+    deserializer.deserialize_seq(Tones)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,14 +318,25 @@ mod tests {
         let mut greeting = Vec::new();
         announce(&mut greeting, true, true).unwrap();
         let current = agree(&mut greeting.as_slice()).unwrap();
-        assert!(current.check_reset && current.window_import && current.task_timings && current.prepare_window && current.defer_empty_checks && current.desktop_tasks && current.desktop_clock);
+        assert!(
+            current.check_reset
+                && current.window_import
+                && current.task_timings
+                && current.prepare_window
+                && current.defer_empty_checks
+                && current.desktop_tasks
+                && current.desktop_clock
+                && current.tones
+        );
         let mut ordinary = Vec::new();
         announce(&mut ordinary, false, false).unwrap();
         let ordinary = agree(&mut ordinary.as_slice()).unwrap();
         assert!(!ordinary.prepare_window && !ordinary.defer_empty_checks);
         let original = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), REQUIRED.to_be_bytes()].concat();
         let prior = agree(&mut original.as_slice()).unwrap();
-        assert!(!prior.check_reset && !prior.window_import && !prior.task_timings && !prior.prepare_window && !prior.defer_empty_checks && !prior.desktop_tasks && !prior.desktop_clock);
+        assert!(
+            !prior.check_reset && !prior.window_import && !prior.task_timings && !prior.prepare_window && !prior.defer_empty_checks && !prior.desktop_tasks && !prior.desktop_clock && !prior.tones
+        );
         let files = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), (REQUIRED | DESKTOP_TASKS).to_be_bytes()].concat();
         let files = agree(&mut files.as_slice()).unwrap();
         assert!(files.desktop_tasks && !files.desktop_clock);
@@ -297,8 +349,36 @@ mod tests {
         assert!(!peer(VERSION, VERSION, REQUIRED & !SCOPED_CALLS));
         assert!(!peer(VERSION, VERSION, REQUIRED & !WINDOW_STATE));
         assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
-        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x400));
+        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x800));
         assert!(agree(&mut &greeting[..15]).is_err());
+    }
+
+    #[test]
+    fn silent_answers_are_byte_compatible_and_sound_cues_are_bounded() {
+        use serde_json::json;
+
+        let prior = br#"{"Answer":{"result":{"Ok":"Done"},"wake":null,"trace":[]}}"#;
+        let answer: Message = serde_json::from_slice(prior).unwrap();
+        assert_eq!(serde_json::to_vec(&answer).unwrap(), prior);
+        let Message::Answer(answer) = answer else { panic!("Expected an answer") };
+        assert!(answer.tones.is_empty());
+        let cue = json!({"wave":"sine", "from":440.0, "to":660.0, "length_ms":100, "volume":0.25, "delay_ms":5});
+        let mut packet: J = serde_json::from_slice(prior).unwrap();
+        packet["Answer"]["tones"] = json!(vec![cue.clone(); MAX_TONES]);
+        let Message::Answer(accepted) = serde_json::from_value(packet.clone()).unwrap() else { panic!("Expected an answer") };
+        assert_eq!(accepted.tones.len(), MAX_TONES);
+        let quiet = json!({"wave":"quiet", "from":0, "to":0, "length_ms":0, "volume":0, "delay_ms":0});
+        packet["Answer"]["tones"].as_array_mut().unwrap().insert(0, quiet.clone());
+        assert!(serde_json::from_value::<Message>(packet.clone()).is_ok());
+        packet["Answer"]["tones"] = json!([cue, quiet]);
+        assert!(serde_json::from_value::<Message>(packet.clone()).is_err());
+        packet["Answer"]["tones"] = json!(vec![cue.clone(); MAX_TONES + 1]);
+        assert!(serde_json::from_value::<Message>(packet.clone()).is_err());
+        for (field, value) in [("wave", json!("other")), ("from", json!(0)), ("volume", json!(2)), ("delay_ms", json!(-1)), ("length_ms", json!(0)), ("path", json!("file"))] {
+            packet["Answer"]["tones"] = json!([cue]);
+            packet["Answer"]["tones"][0][field] = value;
+            assert!(serde_json::from_value::<Message>(packet.clone()).is_err(), "{field}");
+        }
     }
 
     #[test]

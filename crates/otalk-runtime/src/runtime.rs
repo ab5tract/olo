@@ -187,6 +187,7 @@ impl Runtime {
     pub(crate) fn counting<T>(&mut self, from: &str, persist: bool, run: impl FnOnce(&mut Vm, &mut Weight) -> Res<T>) -> Res<(T, Weight)> {
         static ACTION: AtomicU64 = AtomicU64::new(1);
         let vm = &mut self.vm;
+        vm.tones.clear();
         time::use_zone(self.zone.clone());
         vm.interrupt()?;
         if !self.checking {
@@ -286,6 +287,7 @@ impl Runtime {
         vm.preparing = false;
         let started = !std::mem::take(&mut vm.begin_pending);
         if result.is_err() {
+            vm.tones.clear();
             if started {
                 self.startup.rollback_turn(vm.host.as_mut());
             }
@@ -298,6 +300,7 @@ impl Runtime {
             vm.build = None;
             vm.choose_files = choosing;
         } else {
+            vm.finish_tones(!self.offered && !self.checking && !self.startup.pending() && !matches!(from, "blur" | "close" | "view"));
             self.retained = retained;
             for (func, args, origin) in std::mem::take(&mut vm.starts) {
                 let mut machine = Machine::default();
@@ -340,6 +343,7 @@ impl Runtime {
     }
 
     pub fn open(&mut self) -> Res<()> {
+        self.vm.tones.clear();
         if self.opened {
             return Ok(());
         }
@@ -379,6 +383,7 @@ impl Runtime {
     /// Checks inspect the retained screen. The worker can encode that
     /// same tree without copying every control, property and callback.
     pub fn render_shared<T>(&mut self, width: f64, height: f64, prepare: impl FnOnce(&Self, Arc<View>) -> Res<T>) -> Res<T> {
+        self.vm.tones.clear();
         self.vm.host.rendering(true);
         let outcome = self.build_frame(width, height, prepare);
         if outcome.is_ok() {
@@ -445,6 +450,7 @@ impl Runtime {
     }
 
     pub fn invoke(&mut self, callback: u64, args: &[J]) -> Res<()> {
+        self.vm.tones.clear();
         let Some(call) = self.callbacks.get(&callback).cloned() else { return stop("This control has changed. Read the current view and try again.") };
         if let Some(key) = call.table {
             return self.pick_table(&key, call.origin, call.function, args);
@@ -460,6 +466,7 @@ impl Runtime {
 
     /// For a trusted debugger. A remote caller can use only named offers.
     pub fn call(&mut self, name: &str, args: &[J]) -> Res<J> {
+        self.vm.tones.clear();
         let Some(i) =
             self.vm.program.funcs.iter().position(|f| &*f.name == name && f.captured.is_empty() && matches!(f.sort, Some(Sort::Action | Sort::Fn)) && (f.at.start as usize) <= self.vm.program.ends)
         else {
@@ -468,6 +475,7 @@ impl Runtime {
         self.run_named(i as u32, name, args)
     }
     pub fn offer(&mut self, name: &str, args: &[J]) -> Res<J> {
+        self.vm.tones.clear();
         let Some(offer) = self.vm.program.offers.iter().find(|o| &*o.name == name) else { return stop("This app does not export that offer.") };
         self.run_named(offer.func, name, args)
     }

@@ -132,6 +132,7 @@ pub struct Library {
 const EVENTS: &[(&str, &str, &str)] = &[
     ("open", "", "The app was just opened, or was opened again while it had no window"),
     ("close", "", "The app is about to be closed"),
+    ("about", "", "The user chose About in the window’s first menu"),
     ("updated", "", "A new version of the app replaced the running one, for example after a value in its spec was picked"),
     ("frame", "Num", "Before every frame, with the seconds since the last one. Add `when …` so it stops while nothing moves"),
     ("every", "", "At a regular interval, as in `on every 5s { … }`"),

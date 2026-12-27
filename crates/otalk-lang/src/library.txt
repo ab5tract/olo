@@ -222,6 +222,8 @@ Json.exists -> Bool | True if this JSON node exists
 # waiting
 task wait(time: Duration) | Pause the task for `time`
 # telling you things
+action tone(wave: Text, from: Num, to: Num, length: Duration, volume: Num, delay: Duration = 0ms) | Play a short sine, triangle, square, noise or reed sound in the foreground window. Use 35 to 8,000 Hz, a length of 1 to 1,200 ms, volume from 0 to 1 and a delay of 0 to 1,200 ms. An event can request up to 16 voices.
+action quiet() | Stop the window’s playing and delayed sounds and discard any queued earlier in this event.
 action notify(text: Text, because: Text = "") | needs notices | Post an Olo notification
 action copy(text: Text) | needs clipboard | Copy plain text to the clipboard
 action clipboard.put(clip: Clip) | needs clipboard | Copy a text clip to the clipboard. The host rejects other formats.
@@ -234,6 +236,7 @@ check click(name: Text, at: Int = 1, holding: Text = "") | Click an element by a
 check double_click(name: Text, at: Int = 1) | Double-click an element by name
 check fill(name: Text, with: Text) | Replace the text in a named field
 check wait(time: Duration) | Advance the simulated clock by `time`
+check about_app() | Choose About from the first menu (`on about`)
 check leave() | Defocus the app window (`on blur`)
 check come_back() | Refocus the app window
 check restart() | Close and reopen the app
@@ -257,6 +260,7 @@ check screen.number(name: Text) -> Num? | First number parsed from `name`'s text
 check screen.names(role: Text = "") -> List<Text> | Element names in top-to-bottom order, optionally filtered by `role` (like `"button"`)
 check screen.checked(name: Text) -> Bool | True if checkbox, switch, or choice `name` is checked/selected
 check notices.count(text: Text = "") -> Int | Count of notifications posted during the check
+check sounds.count() -> Int | Count the tones requested during this check. Checks run silently.
 check offers.asked(name: Text) -> Int | Count of calls to another app's offered action (`offers.asked("Hours.openEntry")`)
 check offers.value(name: Text) -> Json | Current value returned by one of this app's `offer fn`s
 check offers.use(name: Text, with: List<Text> = []) | Invoke one of this app's offered actions as another app would (pass `File` args as paths like `drop_files`)

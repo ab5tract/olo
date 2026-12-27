@@ -413,8 +413,8 @@ impl Checker<'_> {
                 let fine = self.problems.len() == before && !v.ty.is_unknown();
                 if fine && !looks_at_something(&v, &self.looks) {
                     self.problem(Problem::new(e.at, "This doesn't look at the app, so it tests nothing.").help(
-                        "Compare something a user would notice: `screen.count(\"enemy\")`, `screen.has(\"Game over\")`, \
-                         `sounds.count(\"shot\")`.",
+                        "Compare a result the player can see or hear with `screen.count(\"enemy\")`, `screen.has(\"Game over\")` or \
+                         `sounds.count()`.",
                     ));
                 }
                 let say = say.as_ref().map(|s| self.reason(s));

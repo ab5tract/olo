@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use otalk_lang::{Inputs, Span};
-use otalk_runtime::{Cause, DesktopRequest, Edit, Effect, Files, Host, Query, Runtime, Stop, Thing};
+use otalk_runtime::{Cause, DesktopRequest, Edit, Effect, Files, Host, Query, Runtime, Stop, Thing, Tone};
 use serde_json::Value as J;
 use std::{
     fs::File,
@@ -145,12 +145,14 @@ impl Files for Bridge {
     }
 }
 
-fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>) -> Result<wire::Packet, Stop> {
-    wire::encode(&Message::Answer(Answer { result, wake, trace })).map_err(crate::encoding_error)
+fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>, tones: Vec<Tone>) -> Result<wire::Packet, Stop> {
+    wire::encode(&Message::Answer(Answer { result, wake, trace, tones })).map_err(crate::encoding_error)
 }
 
-fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
+fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet, Stop> {
     let Command { op, options, budget_ms } = command;
+    let sound = sound && op.may_sound();
+    drop(vm.take_tones());
     vm.set_deadline(Instant::now() + Duration::from_millis(budget_ms.min(300_000)));
     if let Some(clock) = options.clock {
         vm.set_clock(clock)
@@ -176,7 +178,7 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
         Operation::Settings => output = Output::Json(vm.settings()?),
         Operation::ImportWindow(snapshot) => vm.import_window(&snapshot)?,
         Operation::Render(w, h) => {
-            return vm.render_shared(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![]));
+            return vm.render_shared(w, h, |vm, view| answer(Ok(Output::Rendered { view, state: vm.window_state() }), vm.next_wake(), vec![], vec![]));
         }
         Operation::Restore(state, window) => {
             if window {
@@ -189,7 +191,8 @@ fn apply(vm: &mut Runtime, command: Command) -> Result<wire::Packet, Stop> {
         Operation::Check(index) => vm.run_check(index)?,
         Operation::ResetCheck { .. } => return Err(crate::error("Start the next check in a fresh runtime.")),
     }
-    answer(Ok(output), vm.next_wake(), vm.take_trace())
+    let tones = if sound { vm.take_tones() } else { vec![] };
+    answer(Ok(output), vm.next_wake(), vm.take_trace(), tones)
 }
 
 /// Enter from the host's sandbox-init argument before starting any threads.
@@ -231,12 +234,12 @@ pub fn worker() -> Result<()> {
             Ok(vm) => vm,
             Err(e) => {
                 let mut socket = bridge.socket.lock().unwrap();
-                wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, trace: vec![] }))?;
+                wire::send(&mut *socket, &Message::Answer(Answer { result: Err(e), wake: None, trace: vec![], tones: vec![] }))?;
                 return Ok(());
             }
         };
         vm.set_files(Box::new(bridge.clone()));
-        let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![])?;
+        let mut packet = answer(Ok(Output::Done), vm.next_wake(), vec![], vec![])?;
         let mut passed = false;
         loop {
             let command: Command = {
@@ -252,12 +255,48 @@ pub fn worker() -> Result<()> {
             ensure!(capabilities.window_import || !matches!(command.op, Operation::ImportWindow(_)), "Window imports were not negotiated.");
             ensure!(capabilities.task_timings || !matches!(command.op, Operation::AdvanceTimed(_)), "Task timings were not negotiated.");
             let check = matches!(command.op, Operation::Check(_));
-            let outcome = apply(&mut vm, command);
+            let outcome = apply(&mut vm, command, capabilities.tones && !isolated);
             passed = check && outcome.is_ok();
             packet = match outcome {
                 Ok(packet) => packet,
-                Err(e) => answer(Err(e), vm.next_wake(), vm.take_trace()).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![]))?,
+                Err(e) => answer(Err(e), vm.next_wake(), vm.take_trace(), vec![]).or_else(|limit| answer(Err(limit), vm.next_wake(), vec![], vec![]))?,
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sounding_event_stays_silent_for_an_older_parent() -> Result<()> {
+        struct Live;
+        impl Host for Live {}
+
+        let app = r#"app Bell {
+            on focus { tone("sine", 440, 440, 100ms, 0.25) }
+            view { Text("Bell") }
+        }"#;
+        let program = otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+        let mut vm = Runtime::configured(Arc::new(program), Box::new(Live), 0, 1, "UTC")?;
+        vm.open()?;
+        let prior = [*b"OTWK", wire::VERSION.to_be_bytes(), wire::VERSION.to_be_bytes(), 7_u32.to_be_bytes()].concat();
+        let mut current = Vec::new();
+        wire::announce(&mut current, false, false)?;
+        for (greeting, expected) in [(prior, false), (current, true)] {
+            let capabilities = wire::agree(&mut greeting.as_slice())?;
+            let command = Command { op: Operation::Event("focus".into(), vec![]), options: Default::default(), budget_ms: 1000 };
+            let mut response = Vec::new();
+            apply(&mut vm, command, capabilities.tones)?.send(&mut response)?;
+            let packet: J = wire::receive(&mut response.as_slice())?;
+            let answer = &packet["Answer"];
+            assert_eq!(answer["result"]["Ok"], "Done");
+            assert_eq!(answer.get("tones").is_some(), expected);
+            if expected {
+                assert_eq!(answer["tones"].as_array().unwrap().len(), 1);
+            }
+        }
+        Ok(())
     }
 }

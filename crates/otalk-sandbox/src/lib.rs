@@ -22,6 +22,9 @@
 //! Bit seven lets an isolated check host delay opening a transaction
 //! until the first operation that calls the host. A worker using this
 //! option cannot reset into a host that requires every transaction.
+//! Bits eight and nine cover desktop tasks and their completion times.
+//! Bit ten allows a live worker to include sound cues in an action's
+//! answer. Checks and older peers receive the original answer format.
 //! Each subsequent message has
 //! a big-endian u32 version and u32 length, then up to 16 MiB of UTF-8 JSON.
 //! A command may request host operations before returning its single answer.
@@ -45,7 +48,7 @@ use std::{
 };
 
 use otalk_lang::{Interface, Program};
-use otalk_runtime::{Files, Host, Limits, Runtime as Local, Stop, TaskTimings, View};
+use otalk_runtime::{Files, Host, Limits, Runtime as Local, Stop, TaskTimings, Tone, View};
 use process::Process;
 use serde_json::Value as J;
 use wire::{Operation, Output};
@@ -79,6 +82,7 @@ enum Engine {
 pub struct Runtime {
     engine: Engine,
     passed: bool,
+    sound_turn: bool,
 }
 
 /// Supply these only after the data owner accepts the window's revision.
@@ -96,12 +100,23 @@ impl From<Local> for Runtime {
 
 impl Runtime {
     fn new(engine: Engine) -> Self {
-        Self { engine, passed: false }
+        Self { engine, passed: false, sound_turn: false }
     }
 
     fn command(&mut self) -> &mut Engine {
         self.passed = false;
+        self.sound_turn = false;
+        match &mut self.engine {
+            Engine::Local(vm) => drop(vm.take_tones()),
+            Engine::Child(p) => p.tones.clear(),
+        }
         &mut self.engine
+    }
+
+    fn turn<T>(&mut self, run: impl FnOnce(&mut Engine) -> Res<T>) -> Res<T> {
+        let output = run(self.command())?;
+        self.sound_turn = true;
+        Ok(output)
     }
 
     pub fn local(vm: Local) -> Self {
@@ -230,6 +245,22 @@ impl Runtime {
             Engine::Child(p) => std::mem::take(&mut p.trace),
         }
     }
+    /// Drain a successful event, callback or timer advance once. The
+    /// next command, including a render, discards any unclaimed cues.
+    pub fn take_tones(&mut self) -> Vec<Tone> {
+        if !std::mem::take(&mut self.sound_turn) {
+            return Vec::new();
+        }
+        match &mut self.engine {
+            Engine::Local(vm) => vm.take_tones(),
+            Engine::Child(p) => {
+                if !p.tones.is_empty() && (p.cancel.load(Ordering::Acquire) || p.deadline.is_some_and(|end| Instant::now() >= end)) {
+                    p.tones.clear();
+                }
+                std::mem::take(&mut p.tones)
+            }
+        }
+    }
     pub fn open(&mut self) -> Res<()> {
         match self.command() {
             Engine::Local(vm) => vm.open(),
@@ -265,42 +296,42 @@ impl Runtime {
         }
     }
     pub fn event(&mut self, name: &str, args: &[J]) -> Res<()> {
-        match self.command() {
+        self.turn(|engine| match engine {
             Engine::Local(vm) => vm.event(name, args),
             Engine::Child(p) => done(p, Operation::Event(name.into(), args.to_vec())),
-        }
+        })
     }
     pub fn invoke(&mut self, id: u64, args: &[J]) -> Res<()> {
-        match self.command() {
+        self.turn(|engine| match engine {
             Engine::Local(vm) => vm.invoke(id, args),
             Engine::Child(p) => {
                 let id = p.callback(id)?;
                 done(p, Operation::Invoke(id, args.to_vec()))
             }
-        }
+        })
     }
     pub fn advance(&mut self, millis: i64) -> Res<()> {
-        match self.command() {
+        self.turn(|engine| match engine {
             Engine::Local(vm) => vm.advance(millis),
             Engine::Child(p) => done(p, Operation::Advance(millis)),
-        }
+        })
     }
     /// Older workers advance normally and return no measurements.
     pub fn advance_timed(&mut self, millis: i64) -> Res<Option<TaskTimings>> {
-        match self.command() {
+        self.turn(|engine| match engine {
             Engine::Local(vm) => vm.advance_timed(millis).map(Some),
             Engine::Child(p) if p.task_timings => match p.command(Operation::AdvanceTimed(millis))? {
                 Output::Timings(times) => Ok(Some(times)),
                 _ => Err(error("The worker did not return task timings.")),
             },
             Engine::Child(p) => done(p, Operation::Advance(millis)).map(|()| None),
-        }
+        })
     }
     pub fn key(&mut self, key: &str, down: bool) -> Res<()> {
-        match self.command() {
+        self.turn(|engine| match engine {
             Engine::Local(vm) => vm.key(key, down),
             Engine::Child(p) => done(p, Operation::Key(key.into(), down)),
-        }
+        })
     }
     pub fn setting(&mut self, name: &str, value: J) -> Res<()> {
         match self.command() {
