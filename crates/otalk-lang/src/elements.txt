@@ -62,7 +62,7 @@ Line() | Thin divider
 Text(content: Text, size: Num, weight: Num, color: Color, align: Align, mono: Bool, lines: Int, digits: Bool, emphasis: Bool, style: TextStyle, subject: ItemSubject) | requires content | Text label. Use `emphasis` for bold text, `lines` to limit wrapping and `digits` to align numbers. Pick a native `style` from `.body`, `.heading`, `.caption`, `.title` or `.figure`. A title may name its subject for an accompanying Olo drawing.
 Rich() { } | A row of text spans
 Span(content: Text, size: Num, weight: Num, color: Color, align: Align, mono: Bool, lines: Int, digits: Bool) | requires content | Text in a Rich row
-Icon(icon: Text, size: Num) | requires icon | Olo icon, such as "plus", "check" or "calendar"
+Icon(icon: Text, size: Num) | requires icon | Use an Olo icon name such as "new-document", "todo-done" or "calendar". A missing icon leaves its space blank.
 Button(label: Text, kind: ButtonKind, short: Text) | Use `.main` for the default action and `.destructive` for removal. In a Workspace, `.back` returns to a hidden list or document and `.navigate` switches to a navigator. Supply `short` if the label has a shorter equivalent.
 Check(on: Bool, label: Text, change: (Bool) -> Nothing) | requires on | Checkbox
 Switch(on: Bool, label: Text, change: (Bool) -> Nothing) | requires on | Toggle switch

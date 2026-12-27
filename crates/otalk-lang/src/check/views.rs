@@ -99,7 +99,7 @@ impl Checker<'_> {
         };
         if silent && !given("name") && !given("tip") && !given("hidden") {
             self.problem(Problem::new(n.at, format!("This `{}` has no text, so it needs a name.", &**n)).help(
-                "Add `name: \"…\"`, as in `Icon(\"trash\", name: \"Delete\", press: …)`. Screen readers read it, \
+                "Add `name: \"…\"`, as in `Icon(\"folder\", name: \"Open folder\", press: …)`. Screen readers read it, \
                  and checks find the element by it.",
             ));
         }
@@ -167,10 +167,11 @@ impl Checker<'_> {
         if let K::Text(name) = &v.k {
             let known = crate::icon_names();
             if !name.is_empty() && !known.is_empty() && known.binary_search(&&**name).is_err() {
-                let mut p =
-                    Problem::new(v.at, format!("There is no icon called \"{name}\".")).help("Icons have the names of the Olo set, such as \"plus\", \"trash-2\", \"check\", \"calendar\", \"play\".");
+                let mut p = Problem::new(v.at, format!("This icon set has no \"{name}\" icon."));
                 if let Some(m) = closest(name, known.iter().copied()) {
                     p = p.fix(format!("did you mean \"{m}\""), v.at, format!("\"{m}\""));
+                } else {
+                    p = p.help(format!("Use a name from this set, such as \"{}\".", known[0]));
                 }
                 self.problem(p);
             }
