@@ -48,6 +48,16 @@ impl Capabilities {
     }
 }
 
+// Keep the protocol 2 greeting readable by hosts that know only the capabilities.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Welcome {
+    #[serde(flatten)]
+    pub capabilities: Capabilities,
+    /// Restoring a database assigns a new ID even when the record revisions match.
+    #[serde(default)]
+    pub profile_id: Option<Arc<str>>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Check {
     Access,
@@ -97,7 +107,7 @@ pub(crate) struct Delivery {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Reply {
-    Hello(Capabilities, Version),
+    Hello(Welcome, Version),
     Ack,
     Error(String),
     Retry,
@@ -144,4 +154,120 @@ pub(crate) fn write(mut socket: &UnixStream, data: &[u8]) -> Result<()> {
     socket.write_all(&(data.len() as u32).to_be_bytes())?;
     socket.write_all(data)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use std::os::unix::net::UnixListener;
+    use std::time::Duration;
+
+    fn accept_hello(listener: &UnixListener) -> Result<UnixStream> {
+        let timeout = Duration::from_secs(5);
+        ensure!(poll(&mut [PollFd::new(listener, PollFlags::IN)], Some(&Timespec::try_from(timeout)?))? == 1, "The client did not connect.");
+        let (stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(timeout))?;
+        let Op::Hello { .. } = receive(&stream)? else { anyhow::bail!("Expected a greeting.") };
+        Ok(stream)
+    }
+
+    fn older_greeting(stream: &UnixStream) -> Result<()> {
+        let version = Version { id: 1, app: 1, name: "tasks".into(), change: 1, at: 0, parts: Default::default() };
+        send(stream, &serde_json::json!({"Hello":[Capabilities::local(),version]}))
+    }
+
+    fn older_peer(listener: &UnixListener) -> Result<UnixStream> {
+        let stream = accept_hello(listener)?;
+        older_greeting(&stream)?;
+        Ok(stream)
+    }
+
+    fn older_snapshot(stream: &UnixStream, title: &str) -> Result<()> {
+        let Op::Watch { since, .. } = receive(stream)? else { anyhow::bail!("Expected a subscription.") };
+        send(stream, &Reply::Ack)?;
+        assert!(matches!(receive(stream)?, Op::Next));
+        let row = Seen { id: "first".into(), revision: 9, waiting: false, body: Arc::new(serde_json::json!({"text":title})) };
+        let change = crate::Delta { kind: "Task".into(), event: crate::Event::Added, id: row.id.clone(), revision: row.revision, row: Some(row) };
+        send(stream, &Reply::Batch(Batch { initial: since.is_none(), sequence: 9, changes: vec![change] }, true))?;
+        assert!(matches!(receive(stream)?, Op::Received));
+        send(stream, &Delivery { valid: true, until: None })
+    }
+
+    #[test]
+    fn a_watch_on_an_older_service_reconnects_with_a_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let socket = dir.path().join("data");
+        let listener = UnixListener::bind(&socket)?;
+        let peer = std::thread::spawn(move || -> Result<()> {
+            let _client = older_peer(&listener)?;
+            let first = older_peer(&listener)?;
+            older_snapshot(&first, "Paint the sign")?;
+            older_snapshot(&older_peer(&listener)?, "Paint the sign")
+        });
+        let mut client = Client::connect(&socket, "tasks")?;
+        assert!(client.reconnect().is_err());
+        let mut watch = client.watch(Find { kind: "Task".into(), ..Default::default() })?;
+        assert!(watch.next_batch()?.initial);
+        watch.reconnect()?;
+        assert!(watch.next_batch()?.initial);
+        peer.join().unwrap()?;
+        Ok(())
+    }
+
+    fn replaced_legacy_owner(rebind: bool) -> Result<()> {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let socket = dir.path().join("data");
+        let mut listener = UnixListener::bind(&socket)?;
+        let original = listener.try_clone()?;
+        let owner = std::thread::spawn(move || -> Result<()> {
+            let _client = older_peer(&original)?;
+            older_snapshot(&older_peer(&original)?, "Build the boat")
+        });
+        let mut client = Client::connect(&socket, "tasks")?;
+        let query = Find { kind: "Task".into(), ..Default::default() };
+        assert_eq!(client.observed(&query)?[0].body["text"], "Build the boat");
+        owner.join().unwrap()?;
+        if rebind {
+            std::fs::remove_file(&socket)?;
+            listener = UnixListener::bind(&socket)?;
+        }
+        let replacement = std::thread::spawn(move || -> Result<()> {
+            let stream = older_peer(&listener)?;
+            if let Err(e) = older_snapshot(&stream, "Paint the sign") {
+                ensure!(e.downcast_ref::<std::io::Error>().is_some_and(|err| err.kind() == std::io::ErrorKind::UnexpectedEof), e);
+            }
+            Ok(())
+        });
+        let rows = client.observed(&query);
+        replacement.join().unwrap()?;
+        assert!(rows.is_err(), "The old client received {rows:?} from the replacement service.");
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_service_cannot_mix_records_after_a_restart() -> Result<()> {
+        replaced_legacy_owner(true)?;
+        replaced_legacy_owner(false)
+    }
+
+    #[test]
+    fn a_listener_replaced_during_an_older_greeting_requires_reopening() -> Result<()> {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let socket = dir.path().join("data");
+        let listener = UnixListener::bind(&socket)?;
+        let path = socket.clone();
+        let owner = std::thread::spawn(move || -> Result<_> {
+            let stream = accept_hello(&listener)?;
+            std::fs::remove_file(&path)?;
+            let replacement = UnixListener::bind(&path)?;
+            older_greeting(&stream)?;
+            Ok((stream, replacement))
+        });
+        let client = Client::connect(&socket, "tasks");
+        let (_original, _replacement) = owner.join().unwrap()?;
+        assert!(client.is_err());
+        Ok(())
+    }
 }

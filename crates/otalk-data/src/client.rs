@@ -1,4 +1,5 @@
 use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,6 +8,9 @@ use std::time::Duration;
 use anyhow::{Result, bail, ensure};
 use otalk_lang::access::Access;
 use otalk_store::{Do, Find, May, Request, Said, Scope, Seen, Version, door::Kept};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{Mode, OFlags, fstat, open, stat};
+use rustix::net::sockopt::socket_peercred;
 use serde_json::Value;
 
 use crate::{
@@ -19,6 +23,8 @@ pub struct Client {
     app: String,
     stream: Arc<UnixStream>,
     scope: Scope,
+    profile_id: Option<Arc<str>>,
+    legacy_listener: Option<OwnedFd>,
     pub version: Version,
     pub capabilities: Capabilities,
 }
@@ -35,23 +41,58 @@ impl Cancel {
 
 impl Client {
     pub fn connect(path: &Path, app_id: &str) -> Result<Self> {
+        // A service can replace the listener while its predecessor is answering Hello.
+        let listener = open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).map_err(std::io::Error::from)?;
         let stream = Arc::new(UnixStream::connect(path)?);
-        ensure!(rustix::net::sockopt::socket_peercred(&*stream)?.uid == rustix::process::geteuid(), "The data service belongs to a different user.");
+        ensure!(socket_peercred(&*stream)?.uid == rustix::process::geteuid(), "The data service belongs to a different user.");
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         send(&stream, &Op::Hello { version: VERSION, app: app_id.into() })?;
-        let (capabilities, version) = match receive(&stream)? {
-            Reply::Hello(c, v) if c.protocol == VERSION && c.scoped_grants && c.checked_delivery => (c, v),
+        let (welcome, version) = match receive(&stream)? {
+            Reply::Hello(w, v) if w.capabilities.protocol == VERSION && w.capabilities.scoped_grants && w.capabilities.checked_delivery => (w, v),
             Reply::Error(e) => bail!(e),
             _ => bail!("Unsupported data service version."),
         };
-        Ok(Self { path: path.to_owned(), app: app_id.to_owned(), stream, scope: Scope::default(), version, capabilities })
+        let legacy_listener = if welcome.profile_id.is_none() {
+            let (before, after) = (fstat(&listener)?, stat(path)?);
+            ensure!(before.st_dev == after.st_dev && before.st_ino == after.st_ino, "The data service changed. Reopen the app.");
+            Some(listener)
+        } else {
+            None
+        };
+        Ok(Self { path: path.to_owned(), app: app_id.to_owned(), stream, scope: Scope::default(), profile_id: welcome.profile_id, legacy_listener, version, capabilities: welcome.capabilities })
     }
 
-    pub fn reconnect(&mut self) -> Result<()> {
-        let mut new = Self::connect(&self.path, &self.app)?;
+    // Older services omit the profile ID. Keep the socket file open so another
+    // listener cannot reuse its inode. Check for a hangup after the new greeting.
+    fn same_legacy_owner(&self, other: &Self) -> Result<bool> {
+        let (Some(a), Some(b)) = (&self.legacy_listener, &other.legacy_listener) else { return Ok(false) };
+        let (a, b) = (fstat(a)?, fstat(b)?);
+        Ok(a.st_dev == b.st_dev
+            && a.st_ino == b.st_ino
+            && socket_peercred(&*self.stream)? == socket_peercred(&*other.stream)?
+            && poll(&mut [PollFd::new(&*self.stream, PollFlags::RDHUP)], Some(&Timespec::default()))? == 0)
+    }
+
+    fn replacement(&self) -> Result<Self> {
+        let new = Self::connect(&self.path, &self.app)?;
+        if self.profile_id.is_none() || new.profile_id.is_none() {
+            ensure!(self.same_legacy_owner(&new)?, "The data service changed. Reopen the app.");
+        }
+        Ok(new)
+    }
+
+    fn same_profile(&self) -> Result<Self> {
+        let mut new = self.replacement()?;
+        ensure!(self.profile_id == new.profile_id, "The records database was replaced. Reopen the app.");
         new.set_scope(&self.scope)?;
-        *self = new;
+        Ok(new)
+    }
+
+    /// A restored database can assign old revision numbers to different records.
+    pub fn reconnect(&mut self) -> Result<()> {
+        ensure!(self.profile_id.is_some(), "The data service cannot identify the profile. Reopen the app.");
+        *self = self.same_profile()?;
         Ok(())
     }
 
@@ -214,9 +255,8 @@ impl Client {
     }
 
     fn observe(&self, find: Option<Find>, since: Option<i64>, first_day: Option<u8>, window: bool) -> Result<Watch> {
-        let mut client = Self::connect(&self.path, &self.app)?;
+        let mut client = self.same_profile()?;
         ensure!(client.version.id == self.version.id, "The app changed. Reconnect before subscribing.");
-        client.set_scope(&self.scope)?;
         client.call(if window { Op::Window } else { Op::Watch { find: find.clone(), since, first_day } })?.ack()?;
         client.stream.set_read_timeout(None)?;
         Ok(Watch { client, find, sequence: since, first_day, window })
@@ -249,13 +289,14 @@ impl Watch {
     }
 
     pub fn reconnect(&mut self) -> Result<()> {
-        let old = self.client.version.id;
-        self.client.reconnect()?;
+        let mut replacement = self.client.replacement()?;
+        replacement.set_scope(&self.client.scope)?;
         // The replacement snapshot may itself be interrupted. Retire the
         // old cursor before sending the first request on this binding.
-        if old != self.client.version.id {
+        if self.client.profile_id.is_none() || self.client.profile_id != replacement.profile_id || self.client.version.id != replacement.version.id {
             self.sequence = None;
         }
+        self.client = replacement;
         let since = self.sequence;
         self.client.call(if self.window { Op::Window } else { Op::Watch { find: self.find.clone(), since, first_day: self.first_day } })?.ack()?;
         self.client.stream.set_read_timeout(None)?;

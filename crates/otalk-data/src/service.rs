@@ -15,7 +15,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use crate::{
     Capabilities, VERSION,
     watch::Stream,
-    wire::{self, Check, Delivery, Op, Reply, receive, send},
+    wire::{self, Check, Delivery, Op, Reply, Welcome, receive, send},
 };
 
 const MAX_CLIENTS: usize = 64;
@@ -35,6 +35,7 @@ pub struct Service {
 impl Service {
     pub fn start(store: &Store, path: &Path) -> Result<Self> {
         ensure!(store.space().is_live(), "The data service needs a writable profile.");
+        let welcome = Welcome { capabilities: Capabilities::local(), profile_id: store.note("profile")?.map(Into::into) };
         if let Ok(metadata) = fs::symlink_metadata(path) {
             ensure!(metadata.file_type().is_socket(), "Another file occupies the data socket path.");
             match UnixStream::connect(path) {
@@ -47,7 +48,7 @@ impl Service {
         listener.set_nonblocking(true)?;
         let (stop, closing) = UnixStream::pair()?;
         let db = store.clone();
-        let accept = thread::Builder::new().name("otalk-data".into()).spawn(move || serve(db, listener, closing))?;
+        let accept = thread::Builder::new().name("otalk-data".into()).spawn(move || serve(db, listener, closing, welcome))?;
         Ok(Self { path: path.to_owned(), stop, accept: Mutex::new(Some(accept)) })
     }
 
@@ -79,7 +80,7 @@ fn watch_zone(store: &Store) -> Option<std::os::fd::OwnedFd> {
     Some(fd)
 }
 
-fn serve(store: Store, listener: UnixListener, closing: UnixStream) {
+fn serve(store: Store, listener: UnixListener, closing: UnixStream, welcome: Welcome) {
     let mut zone = watch_zone(&store);
     let mut clients: Vec<(Weak<UnixStream>, JoinHandle<()>)> = vec![];
     loop {
@@ -107,8 +108,9 @@ fn serve(store: Store, listener: UnixListener, closing: UnixStream) {
         let socket = Arc::new(socket);
         let weak = Arc::downgrade(&socket);
         let store = store.clone();
+        let welcome = welcome.clone();
         let worker = thread::Builder::new().name("otalk-client".into()).spawn(move || {
-            if let Err(e) = client(&store, &socket) {
+            if let Err(e) = client(&store, &socket, welcome) {
                 let _ = send(&socket, &Reply::Error(e.to_string()));
             }
         });
@@ -126,14 +128,14 @@ fn serve(store: Store, listener: UnixListener, closing: UnixStream) {
     }
 }
 
-fn client(store: &Store, socket: &UnixStream) -> Result<()> {
+fn client(store: &Store, socket: &UnixStream, welcome: Welcome) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
     let Op::Hello { version, app } = receive(socket)? else { bail!("Negotiate a protocol version first.") };
     ensure!(version == VERSION, "Unsupported data protocol. This service supports version {VERSION}.");
     ensure!(!app.is_empty() && app.len() <= 256, "Invalid app ID.");
     let ready = store.bound(&app).map_err(|_| anyhow::anyhow!("The app is unavailable."))?;
-    send(socket, &Reply::Hello(Capabilities::local(), ready.version.clone()))?;
+    send(socket, &Reply::Hello(welcome, ready.version.clone()))?;
     let mut session = Session { door: Door::new(store, ready), watch: None, open: false, staged: 0 };
     socket.set_read_timeout(None)?;
     loop {
