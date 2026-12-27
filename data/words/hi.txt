@@ -3255,6 +3255,12 @@ Changed both here and in 1Password: 1Password’s version replaces it here, and 
 Changed by {} {}
 {} द्वारा {} बदला गया
 
+Changed elsewhere to “{}”.
+कहीं और बदलकर “{}” किया गया।
+
+Changed elsewhere while you were editing.
+आपके बदलाव करते समय इसे कहीं और बदला गया।
+
 Changed elsewhere: Cancel to see it.
 कहीं और बदला गया: देखने के लिए रद्द करें।
 
@@ -5132,6 +5138,9 @@ Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 “{}” मिटाएँ? Passwords लॉक होने तक संपादन ▸ पूर्ववत करें से इसे वापस ला सकते हैं।
 
+Deleted elsewhere. Add saves it as a new item.
+कहीं और मिटाया गया। “जोड़ें” इसे नए आइटम के रूप में सहेजता है।
+
 Deleted in 1Password
 1Password में मिटाया गया
 
@@ -5361,8 +5370,11 @@ Discard
 Discard Recording
 रिकॉर्डिंग छोड़ें
 
-Discard the changes to this item?
-इस आइटम में किए बदलाव छोड़ें?
+Discard the changes to “{}”?
+“{}” में किए बदलाव छोड़ें?
+
+Discard the new item?
+नया आइटम छोड़ें?
 
 Disconnect
 डिस्कनेक्ट करें
@@ -7907,8 +7919,14 @@ Imported From
 Imported “{}” into the Vault without its {}.
 “{}” तिजोरी में आयात किया गया, उसके {} के बिना।
 
+Its attached files can’t come back.
+इसकी संलग्न फ़ाइलें वापस नहीं मिलेंगी।
+
 Its menu needs you: slow response
 इसके मेनू को आपकी ज़रूरत है: धीमा जवाब
+
+Keep Mine
+मेरा रखें
 
 Keep less scrollback on this computer?
 इस कंप्यूटर पर कम स्क्रॉल इतिहास रखें?
@@ -8798,6 +8816,9 @@ Not delivered: {} have left the project
 Not delivered: {} is a command and takes no messages
 नहीं पहुँचाया: {} एक कमांड है और संदेश नहीं लेता
 
+Not saved: choose which “{}” to keep.
+सहेजा नहीं गया: चुनें कि कौन-सा “{}” रखना है।
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 दिखाई नहीं जाती। साझा किए जाने पर एजेंट इससे SSH पर साइन इन कर सकेंगे।
 
@@ -8809,6 +8830,18 @@ Not shown. Nothing uses it while Key Use is Disabled.
 
 Not shown. Only release signing uses it.
 दिखाई नहीं जाती। इसका उपयोग केवल रिलीज़ पर हस्ताक्षर के लिए होता है।
+
+Not used: the item is no longer being edited.
+इस्तेमाल नहीं हुआ: आइटम का संपादन अब नहीं हो रहा है।
+
+Not used: “{}” is no longer a password field.
+इस्तेमाल नहीं हुआ: “{}” अब पासवर्ड का फ़ील्ड नहीं है।
+
+Not used: “{}” is no longer an SSH key field.
+इस्तेमाल नहीं हुआ: “{}” अब SSH कुंजी का फ़ील्ड नहीं है।
+
+Not used: “{}” was removed elsewhere.
+इस्तेमाल नहीं हुआ: “{}” को कहीं और हटाया गया।
 
 Olo Doctor sets up this key
 Olo Doctor इस कुंजी को सेट करता है
@@ -9134,6 +9167,9 @@ Update Olo on this computer to see this item’s other fields here.
 Update Olo on {} to see this item’s other fields here.
 इस आइटम के बाकी फ़ील्ड यहाँ देखने के लिए {} पर Olo अपडेट करें।
 
+Use Saved
+सहेजा हुआ लगाएँ
+
 Vault Details
 तिजोरी विवरण
 
@@ -9164,6 +9200,9 @@ Write a comment…
 
 Your account can’t read {}.
 आपका खाता {} नहीं पढ़ सकता।
+
+another app was in use
+कोई दूसरा ऐप इस्तेमाल हो रहा था
 
 attachments
 अटैचमेंट
@@ -26952,8 +26991,14 @@ other: इस विंडो में “{}” और {n} अन्य प्�
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 “{}” पर नेटवर्क इस्तेमाल करने के लिए लॉगिन चाहिए। लॉगिन पेज खोलने के लिए क्लिक करें।
 
+“{}” was changed elsewhere. Your edits are kept.
+“{}” को कहीं और बदला गया। आपके बदलाव रखे गए हैं।
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 “{}” को “{}” में कॉपी किया गया, लेकिन जहाँ से यह आया, “{}”, वह पूरा नहीं हटाया जा सका: {}
+
+“{}” was deleted elsewhere. Your draft is still open.
+“{}” को कहीं और मिटाया गया। आपका ड्राफ़्ट अब भी खुला है।
 
 “{}” was not imported: {}
 “{}” आयात नहीं हुआ: {}

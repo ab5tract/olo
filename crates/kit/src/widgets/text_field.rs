@@ -75,7 +75,10 @@ const UNDO: usize = 100;
 pub struct TextField {
     /// It has the keyboard (as its `body` last found).
     focused: Cell<bool>,
-    text: String,
+    text: Text,
+    /// A secret being cut, until the display has said whether it took it.
+    cutting: Option<Cutting>,
+    cuts: u64,
     selected: Range<usize>,
     /// The selection grows from its end, back towards its start.
     reversed: bool,
@@ -163,11 +166,43 @@ pub type Colors = std::rc::Rc<dyn Fn(&str, &olo_theme::Palette) -> Vec<(Range<us
 /// What a password field shows for each character.
 const BULLET: char = '•';
 
+/// A field's text, and how often it may have changed: what was asked of one
+/// text isn't done to the next.
+#[derive(Default)]
+struct Text {
+    text: String,
+    changes: u64,
+}
+
+impl std::ops::Deref for Text {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.text
+    }
+}
+
+impl std::ops::DerefMut for Text {
+    fn deref_mut(&mut self) -> &mut String {
+        self.changes += 1;
+        &mut self.text
+    }
+}
+
+/// A secret on its way to the clipboard, to go from the field once it is
+/// there, unless the text has changed by then ([`Text::changes`]).
+struct Cutting {
+    number: u64,
+    range: Range<usize>,
+    changes: u64,
+}
+
 /// What a field is told besides what's typed into it.
 pub enum FieldMessage {
     /// The clipboard's text, read: put in, unless the field was `cleared`
     /// since it was asked for (as a secret, by its count then).
     Pasted { text: String, cleared: u64 },
+    /// Whether the clipboard has the secret of this cut ([`Cutting`]).
+    Cut { number: u64, taken: bool },
     /// The caret's blink.
     Blink,
 }
@@ -182,7 +217,9 @@ impl TextField {
     pub fn new() -> TextField {
         TextField {
             focused: Cell::new(false),
-            text: String::new(),
+            text: Text::default(),
+            cutting: None,
+            cuts: 0,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -322,8 +359,11 @@ impl TextField {
     /// ([`password`](Self::password) off: a password's Show). Shown or
     /// not, agents read [`MASKED`](crate::agent::MASKED) in its place, or
     /// nothing while it's empty; shown, it is drawn as any text is, but no
-    /// tip has it, no review record, and no cache of laid-out text. (For a
-    /// field of one line.)
+    /// tip has it, no review record, and no cache of laid-out text. The
+    /// input method gets none of it either way, and is told it is a
+    /// password; what is copied or cut from it is a secret on the
+    /// clipboard ([`crate::copy::secret_for_chosen_time`]). (For a field of
+    /// one line.)
     pub fn secret(mut self, on: bool) -> Self {
         self.secret = on;
         self
@@ -335,6 +375,11 @@ impl TextField {
             self.password = on;
             if on {
                 self.forget_before_marked();
+                // (The input method had what was shown, and would keep it
+                // until the caret next moved.)
+                if cx.is_focused() {
+                    cx.set_ime_surrounding_text(None);
+                }
             }
             cx.notify();
         }
@@ -469,7 +514,7 @@ impl TextField {
 
     /// Its text to begin with (the caret after it).
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = text.into();
+        *self.text = text.into();
         self.selected = self.text.len()..self.text.len();
         self
     }
@@ -482,9 +527,9 @@ impl TextField {
     /// end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Cx<Self>) {
         let text = text.into();
-        if text != self.text {
+        if text != *self.text {
             self.written += 1;
-            self.text = text;
+            *self.text = text;
             self.marked = None;
             self.forget_before_marked();
         }
@@ -492,10 +537,15 @@ impl TextField {
         cx.notify();
     }
 
+    /// Whether its text is drawn as bullets.
+    pub fn is_password(&self) -> bool {
+        self.password
+    }
+
     /// Replaces all the text as an undo step (the app's own edit of it: a
     /// calculator's key, Clear), the caret at the end.
     pub fn replace_all(&mut self, text: &str, cx: &mut Cx<Self>) {
-        if text != self.text {
+        if text != *self.text {
             self.typed = None;
             self.replace(0..self.text.len(), text, cx);
         }
@@ -772,17 +822,47 @@ impl TextField {
         self.select_to(self.line_edge(true), cx);
     }
 
-    fn copy(&mut self) {
-        if !self.selected.is_empty() && !self.password {
-            clipboard::write(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
-        }
+    /// Something is selected, and it isn't shown as bullets.
+    fn copyable(&self) -> bool {
+        !self.selected.is_empty() && !self.password
     }
 
-    fn cut(&mut self, cx: &mut Cx<Self>) {
-        if !self.selected.is_empty() && !self.password {
-            clipboard::write(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
-            self.replace(self.selected.clone(), "", cx);
+    /// The selection put on the clipboard, a secret's as a secret.
+    fn copy(&self) {
+        if !self.copyable() {
+            return;
         }
+        let text = &self.text[self.selected.clone()];
+        if self.secret {
+            return crate::copy::secret_for_chosen_time(text, |went| _ = went.inspect_err(|e| tracing::warn!("a secret wasn't copied: {e}")));
+        }
+        clipboard::write(ClipboardItem::new_string(text.to_string()));
+    }
+
+    /// (A secret goes from the field only once it is on the clipboard: what
+    /// couldn't be put there stays.)
+    fn cut(&mut self, cx: &mut Cx<Self>) {
+        if !self.copyable() {
+            return;
+        }
+        let range = self.selected.clone();
+        if !self.secret {
+            self.copy();
+            self.replace(range, "", cx);
+            return;
+        }
+        let changes = self.text.changes;
+        // (⌘X again before the first was answered.)
+        if self.cutting.as_ref().is_some_and(|c| c.changes == changes && c.range == range) {
+            return;
+        }
+        self.cuts += 1;
+        let (number, me) = (self.cuts, cx.messenger());
+        self.cutting = Some(Cutting { number, range: range.clone(), changes });
+        crate::copy::secret_for_chosen_time(&self.text[range], move |went| {
+            let _ = me.send(FieldMessage::Cut { number, taken: went.is_ok() });
+            _ = went.inspect_err(|e| tracing::warn!("a secret wasn't cut: {e}"));
+        });
     }
 
     /// Return false when the window handles ⌘V.
@@ -966,7 +1046,7 @@ impl TextField {
     /// Cut, Copy, Paste and Select All, from the right button.
     fn edit_menu(&mut self, e: &MouseDownEvent, cx: &mut Cx<Self>) {
         cx.focus();
-        let copyable = !self.selected.is_empty() && !self.password;
+        let copyable = self.copyable();
         let menu = crate::Menu::new("Edit")
             .item("Cut", "cut")
             .enabled(self.enabled && copyable)
@@ -982,11 +1062,8 @@ impl TextField {
             .enabled(!self.text.is_empty())
             .keys("⌘A");
         let chosen = cx.listener(|f: &mut Self, cmd: &str, cx| match cmd {
-            "cut" if !f.selected.is_empty() && !f.password => {
-                clipboard::write(ClipboardItem::new_string(f.text[f.selected.clone()].to_string()));
-                f.replace(f.selected.clone(), "", cx);
-            }
-            "copy" if !f.selected.is_empty() && !f.password => clipboard::write(ClipboardItem::new_string(f.text[f.selected.clone()].to_string())),
+            "cut" => f.cut(cx),
+            "copy" => f.copy(),
             "paste" if f.window_handles_paste => {
                 cx.command("paste");
             }
@@ -1006,7 +1083,7 @@ impl TextField {
         }
         self.typed = None;
         if let Some((text, selected)) = self.undo.pop() {
-            self.redo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+            self.redo.push((std::mem::replace(&mut *self.text, text), self.selected.clone()));
             self.written += 1;
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
@@ -1019,7 +1096,7 @@ impl TextField {
             return;
         }
         if let Some((text, selected)) = self.redo.pop() {
-            self.undo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+            self.undo.push((std::mem::replace(&mut *self.text, text), self.selected.clone()));
             self.written += 1;
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
@@ -1099,9 +1176,9 @@ impl TextField {
             cx.set_ime_position(at);
         }
         // The input method also gets the text around the caret, except in
-        // a password field, so app_server's accents can check that a held
-        // letter went in.
-        if !self.password {
+        // a password field or one holding a secret, shown or not, so
+        // app_server's accents can check that a held letter went in.
+        if !self.password && !self.secret {
             let anchor = if self.reversed { self.selected.end } else { self.selected.start };
             cx.set_ime_surrounding(&self.text, self.caret(), anchor);
         }
@@ -1196,7 +1273,7 @@ impl TextField {
         let marked = self.marked.take();
         match (self.before_marked.take(), marked) {
             (Some((text, selected)), _) => {
-                self.text = text;
+                *self.text = text;
                 self.selected = selected.clone();
                 selected
             }
@@ -1331,6 +1408,15 @@ impl View for TextField {
             FieldMessage::Pasted { text, cleared } if cleared == self.cleared => self.insert(&text, cx),
             // SAFETY: zero bytes keep the string valid UTF-8.
             FieldMessage::Pasted { mut text, .. } => unsafe { text.as_bytes_mut().fill(0) },
+            // (An earlier cut's stays: the last is what is on the clipboard.)
+            FieldMessage::Cut { number, taken } => {
+                if let Some(cut) = self.cutting.take_if(|c| c.number == number)
+                    && taken
+                    && cut.changes == self.text.changes
+                {
+                    self.replace(cut.range, "", cx);
+                }
+            }
             FieldMessage::Blink => {
                 let Some((timer, shown)) = self.blink.as_mut() else { return };
                 *shown += BLINK;
@@ -1385,7 +1471,10 @@ impl View for TextField {
             root = self.scrolled(root, &handle, cx);
         }
         if self.enabled {
-            let purpose = if self.password { olo_interface::TextPurpose::Password } else { olo_interface::TextPurpose::Normal };
+            // (A secret's is a password's while it shows too: with none of
+            // its text offered, an accent picked for a held letter would be
+            // dropped, so the letter repeats as in any password field.)
+            let purpose = if self.password || self.secret { olo_interface::TextPurpose::Password } else { olo_interface::TextPurpose::Normal };
             root = root.cursor(CursorStyle::IBeam).tab_stop().on_text_input(cx.text_input()).text_purpose(purpose);
         }
         root
@@ -1787,7 +1876,7 @@ mod whole_words_tests {
 #[cfg(test)]
 mod input_method_tests {
     use std::{
-        sync::mpsc,
+        sync::{atomic::Ordering, mpsc},
         time::{Duration, Instant},
     };
 
@@ -1986,6 +2075,141 @@ mod input_method_tests {
             }
             window.close();
         }
+    }
+
+    /// A secret the person has shown (`secret`, with `password` off) is
+    /// still one to the input method and on the clipboard: none of it is
+    /// offered round the caret, and what is copied or cut is marked for
+    /// clipboard managers and taken off after the time chosen in
+    /// Preferences ▸ Security; where nothing can be started to take it off,
+    /// it isn't put there, and Cut leaves it in the field. An ordinary
+    /// field's text is offered and copied as before, and one hidden while
+    /// it has the keyboard takes back what it offered at once. (Faults: a
+    /// shown password went whole to the input method, as words, and stayed
+    /// there after Hide; copied, it stayed on the clipboard and in every
+    /// manager's history, and for good where no thread could be started.)
+    #[test]
+    fn a_shown_secret_stays_out_of_the_input_method_and_leaves_the_clipboard() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        use olo_interface::{ClipboardItem, TextPurpose, clipboard};
+        use olo_protocol::{Reply, Request, Settings};
+
+        const SECRET: &str = "made-up-7";
+        const CUT: &str = "made-up-8";
+        let dir = crate::test_dir::new("secret-field-");
+        let ended = crate::lint::own_program_with("widgets::text_field::input_method_tests::a_shown_secret_stays_out_of_the_input_method_and_leaves_the_clipboard", |c| {
+            c.env("OLO_SOCKET", dir.path().join("display"));
+        });
+        if ended.is_some() {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(75);
+        let _lint = crate::lint::Lint::new();
+        let open = |secret: bool| {
+            let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), move |cx| Form { field: text_field(cx, |f| f.secret(secret).password(secret)), changes: 0 });
+            on(&window, deadline, |form, cx| form.field.focus(cx));
+            on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert(SECRET.into())));
+            window
+        };
+        let press = |window: &WindowHandle<Form>, key: &'static str| {
+            on(window, deadline, move |_, cx| cx.headless_key(key)).recv_timeout(crate::lint::DRAWN_GUARD).unwrap();
+            // (The key is on the looper's queue: this comes after it.)
+            on(window, deadline, |_, _| ());
+        };
+        let told = |window: &WindowHandle<Form>| on(window, deadline, |_, cx| cx.input_method_told());
+        let copied = || {
+            let (tx, rx) = mpsc::channel();
+            clipboard::paste_item(move |item| tx.send(item).unwrap());
+            rx.recv_timeout(crate::lint::DRAWN_GUARD).unwrap()
+        };
+
+        let marked = |text: &str| Some(ClipboardItem::new_string(text.into()).and_data("x-kde-passwordManagerHint", &b"secret"[..]));
+        let text_of = |window: &WindowHandle<Form>| on(window, deadline, |form, cx| form.field.read(cx).text().to_owned());
+        let mut wrong = Vec::new();
+        let mut check = |what: &str, right: bool| {
+            if !right {
+                wrong.push(what.to_owned());
+            }
+        };
+
+        let plain = open(false);
+        press(&plain, "ctrl-a");
+        press(&plain, "ctrl-c");
+        check("an ordinary field's text isn't offered to the input method", told(&plain) == (Some(TextPurpose::Normal), Some(SECRET.to_owned())));
+        check("an ordinary field's text isn't copied as it was", copied() == Some(ClipboardItem::new_string(SECRET.into())));
+        // (Asked in the same turn as it is hidden, before anything is drawn.)
+        let hidden = on(&plain, deadline, |form, cx| {
+            form.field.update(cx, |f, cx| f.set_password(true, cx));
+            cx.input_method_told().1
+        });
+        check("the input method keeps what was shown", hidden.is_none());
+        plain.close();
+
+        let field = open(true);
+        let secret = (Some(TextPurpose::Password), None);
+        check("a hidden secret is offered to the input method", told(&field) == secret);
+        on(&field, deadline, |form, cx| form.field.update(cx, |f, cx| f.set_password(false, cx)));
+        press(&field, "ctrl-a");
+        check("a shown secret is offered to the input method", told(&field) == secret);
+        // With no thread to be had, what was copied before stays.
+        crate::copy::NO_THREADS.store(true, Ordering::Relaxed);
+        for key in ["ctrl-c", "ctrl-x"] {
+            press(&field, key);
+            check(&format!("{key} puts a secret on the clipboard that nothing will take off"), copied() == Some(ClipboardItem::new_string(SECRET.into())));
+        }
+        check("a secret that couldn't be cut is gone from the field", text_of(&field) == SECRET);
+        crate::copy::NO_THREADS.store(false, Ordering::Relaxed);
+        // ⌘X twice before the display has answered: the text selected goes
+        // once, and what comes to stand there after it stays.
+        on(&field, deadline, |form, cx| {
+            form.field.update(cx, |f, cx| {
+                f.set_text("abab", cx);
+                f.set_selection(0..2, cx);
+                f.cut(cx);
+                f.cut(cx);
+            });
+        });
+        check("a cut secret isn't on the clipboard", copied() == marked("ab"));
+        check("a second ⌘X takes text that wasn't selected", text_of(&field) == "ab");
+        // Nobody answers for the settings yet: it would stay the default 90
+        // seconds, so it is there to look at.
+        on(&field, deadline, |form, cx| form.field.update(cx, |f, cx| f.set_text(SECRET, cx)));
+        press(&field, "ctrl-a");
+        press(&field, "ctrl-c");
+        check("a copied secret isn't marked as one", copied() == marked(SECRET));
+        // A second is the time chosen now, said once the secret cut has
+        // been seen on the clipboard.
+        let (seen, wait) = mpsc::channel::<()>();
+        let listener = std::os::unix::net::UnixListener::bind(olo_protocol::socket_path().unwrap()).unwrap();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    let _ = wait.recv();
+                    let mut settings = Settings::default();
+                    settings.security.passwords.clear_seconds = 1;
+                    let reply = if matches!(serde_json::from_str(&line), Ok(Request::GetSettings)) { Reply::Settings { settings } } else { Reply::Ok };
+                    let _ = writeln!(reader.get_mut(), "{}", serde_json::to_string(&reply).unwrap());
+                    line.clear();
+                }
+            }
+        });
+        on(&field, deadline, |form, cx| form.field.update(cx, |f, cx| f.set_text(CUT, cx)));
+        press(&field, "ctrl-a");
+        press(&field, "ctrl-x");
+        // (Asked first: the field hears that the clipboard has it before the
+        // clipboard answers this.)
+        check("a cut secret isn't on the clipboard, marked as one", copied() == marked(CUT));
+        check("the text cut is still in the field", text_of(&field).is_empty());
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        drop(seen);
+        while copied().is_some() {
+            assert!(Instant::now() < deadline, "the secret is still on the clipboard");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        field.close();
     }
 
     /// While an input method composes, Undo and Redo do nothing and say

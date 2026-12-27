@@ -3238,6 +3238,12 @@ Changed both here and in 1Password: 1Password’s version replaces it here, and 
 Changed by {} {}
 {}が{}に変更
 
+Changed elsewhere to “{}”.
+別の場所で「{}」に変更されました。
+
+Changed elsewhere while you were editing.
+編集中に別の場所で変更されました。
+
 Changed elsewhere: Cancel to see it.
 別の場所で変更されました：キャンセルで確認できます。
 
@@ -5101,6 +5107,9 @@ Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 「{}」を削除しますか？ Passwordsがロックされるまでは「編集」▸「元に戻す」で復元できます。
 
+Deleted elsewhere. Add saves it as a new item.
+別の場所で削除されました。「追加」で新規項目として保存します。
+
 Deleted in 1Password
 1Passwordで削除済み
 
@@ -5329,8 +5338,11 @@ Discard
 Discard Recording
 録音を破棄
 
-Discard the changes to this item?
-この項目への変更を破棄しますか？
+Discard the changes to “{}”?
+「{}」への変更を破棄しますか？
+
+Discard the new item?
+新規項目を破棄しますか？
 
 Disconnect
 切断
@@ -7861,8 +7873,14 @@ Imported From
 Imported “{}” into the Vault without its {}.
 「{}」を保管庫に読み込みました（{}は除く）。
 
+Its attached files can’t come back.
+添付ファイルは復元できません。
+
 Its menu needs you: slow response
 メニューがあなたを待っています：応答が遅れています
+
+Keep Mine
+自分のを残す
 
 Keep less scrollback on this computer?
 このコンピューターのスクロール履歴を減らしますか？
@@ -8746,6 +8764,9 @@ Not delivered: {} have left the project
 Not delivered: {} is a command and takes no messages
 届きませんでした：{}はコマンドで、メッセージを受け取りません
 
+Not saved: choose which “{}” to keep.
+保存していません：どちらの「{}」を残すか選んでください。
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 表示しません。共有すると、エージェントがこの鍵で SSH にサインインできます。
 
@@ -8757,6 +8778,18 @@ Not shown. Nothing uses it while Key Use is Disabled.
 
 Not shown. Only release signing uses it.
 表示しません。リリースの署名にのみ使います。
+
+Not used: the item is no longer being edited.
+使用していません：項目はもう編集中ではありません。
+
+Not used: “{}” is no longer a password field.
+使用していません：「{}」はパスワードの欄ではなくなりました。
+
+Not used: “{}” is no longer an SSH key field.
+使用していません：「{}」は SSH 鍵の欄ではなくなりました。
+
+Not used: “{}” was removed elsewhere.
+使用していません：「{}」は別の場所で取り除かれました。
 
 Olo Doctor sets up this key
 このキーは Olo Doctor で設定します
@@ -9079,6 +9112,9 @@ Update Olo on this computer to see this item’s other fields here.
 Update Olo on {} to see this item’s other fields here.
 この項目のほかのフィールドをここに表示するには、{}の Olo をアップデートしてください。
 
+Use Saved
+保存済みを使う
+
 Vault Details
 保管庫の詳細
 
@@ -9108,6 +9144,9 @@ Write a comment…
 
 Your account can’t read {}.
 お使いのアカウントは{}を読み取れません。
+
+another app was in use
+別のアプリが使用中でした
 
 attachments
 添付項目
@@ -26689,8 +26728,14 @@ other: このウィンドウで「{}」とほか{n}個のプログラムが実�
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 「{}」では通信前にサインインが必要です。クリックしてサインインページを開いてください。
 
+“{}” was changed elsewhere. Your edits are kept.
+「{}」は別の場所で変更されました。編集内容は残っています。
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 「{}」を「{}」にコピーしましたが、コピー元の「{}」をすべて削除できませんでした：{}
+
+“{}” was deleted elsewhere. Your draft is still open.
+「{}」は別の場所で削除されました。下書きは開いたままです。
 
 “{}” was not imported: {}
 「{}」を読み込めませんでした: {}

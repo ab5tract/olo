@@ -2465,7 +2465,8 @@ impl<'a> WindowCx<'a> {
     /// reaching further ends where they do. A field for words calls this
     /// as its caret moves, while it has the keyboard, so app_server's
     /// accents can check that a held letter went in, and that nothing is
-    /// selected after it. A password field never calls it.
+    /// selected after it. A password field never calls it, nor does one
+    /// holding a secret the person has shown.
     pub fn set_ime_surrounding(&mut self, text: &str, caret: usize, anchor: usize) {
         let caret = caret.min(text.len());
         let mut start = caret.saturating_sub(SURROUNDING);
@@ -2863,6 +2864,15 @@ impl<'a> WindowCx<'a> {
     #[doc(hidden)]
     pub fn presses_held(&self) -> usize {
         self.core.pressed.len()
+    }
+
+    /// What the input method was last told of the element with the
+    /// keyboard: what the element is for (None where it takes no typing),
+    /// and the text around its caret, if it is offered any. For a test
+    /// that a secret stays out of it.
+    #[doc(hidden)]
+    pub fn input_method_told(&self) -> (Option<crate::TextPurpose>, Option<String>) {
+        (self.core.text_input_told.flatten().map(|(_, purpose)| purpose), self.core.ime_surrounding.as_ref().map(|c| c.text.clone()))
     }
 
     /// The window's clock ticks now, in a window with no display: it

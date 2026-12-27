@@ -3602,7 +3602,12 @@ mod tests {
             v.refilter(cx);
         });
         let old_at = drawn_panel(&window, |v, _| v.list.row_bounds(0).center());
+        // (The first press of the double click, and nothing left selected.)
+        for down in [true, false] {
+            drawn_panel(&window, move |_, cx| cx.headless_clicks(old_at, MouseButton::Left, down, Default::default(), 1)).recv_timeout(wait).unwrap();
+        }
         window.update(move |v, cx| {
+            v.list.state_mut().selected.clear();
             v.message(PanelMsg::Listed(v.visit, v.panel.dir.clone(), Ok(rows)), cx);
             // Queue the press before returning to the looper's draw. The
             // input fence preserves the hit targets until it is dispatched.
@@ -3624,8 +3629,8 @@ mod tests {
             assert_eq!(stale, None, "a press that landed on the old list selected or opened a different file");
         }
         let new_at = drawn_panel(&window, |v, _| v.list.row_bounds(1).center());
-        for down in [true, false] {
-            drawn_panel(&window, move |_, cx| cx.headless_clicks(new_at, MouseButton::Left, down, Default::default(), 2)).recv_timeout(wait).unwrap();
+        for (down, clicks) in [(true, 1), (false, 1), (true, 2), (false, 2)] {
+            drawn_panel(&window, move |_, cx| cx.headless_clicks(new_at, MouseButton::Left, down, Default::default(), clicks)).recv_timeout(wait).unwrap();
         }
         assert_eq!(results.recv_timeout(wait).unwrap(), Some(PanelResult::Chosen(dir.path().join("B.txt"))));
     }

@@ -36,6 +36,8 @@ pub struct StringView {
     unlabelled: bool,
     /// A paragraph of at most this many lines ([`StringView::lines`]).
     lines: Option<usize>,
+    /// [`StringView::secret`].
+    secret: bool,
 }
 
 impl StringView {
@@ -58,6 +60,7 @@ impl StringView {
             line: None,
             unlabelled: false,
             lines: None,
+            secret: false,
         }
     }
 
@@ -202,6 +205,15 @@ impl StringView {
         self.unlabelled = true;
         self
     }
+
+    /// Words with a shown secret in them ([`Self::lines`]' alone): drawn as
+    /// `style::label_secret_fit` draws a line, with nothing of them kept, in
+    /// a tip or told to agents. What holds them says what may be read.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self.unlabelled = true;
+        self
+    }
 }
 
 impl StringView {
@@ -227,7 +239,7 @@ impl IntoElement for StringView {
         if self.wrap
             && let Some(most) = self.lines
         {
-            return bounded_paragraph(self.text, most, self.size, font, (self.dim, self.color, self.bold, mono), !self.unlabelled);
+            return bounded_paragraph(self.text, most, self.size, font, (self.dim, self.color, self.bold, mono), !self.unlabelled, self.secret);
         }
         if self.wrap {
             let p = theme::palette();
@@ -336,8 +348,8 @@ fn paragraph_rows(text: &str, size: f32, font: &olo_interface::Font, width: f32)
 }
 
 /// [`StringView::lines`]: `text` in at most `most` lines, `look` its dim, colour, bold and
-/// mono; told to agents (whole) where `said`.
-fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_interface::Font, look: (bool, Option<Hsla>, bool, bool), said: bool) -> Element {
+/// mono; told to agents (whole) where `said`; none of it kept where `secret`.
+fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_interface::Font, look: (bool, Option<Hsla>, bool, bool), said: bool, secret: bool) -> Element {
     let (dim, color, bold, mono) = look;
     let line_h = size * style::LINE_HEIGHT;
     let found = crate::found::now();
@@ -350,13 +362,19 @@ fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_inter
         let shown = rows.len().min(most);
         let mut at: Option<Bounds<Pixels>> = None;
         for (i, row) in rows.iter().take(shown).enumerate() {
+            let baseline = style::paragraph_baseline(g, b.top() + px(i as f32 * line_h), line_h, size, font.clone());
+            if secret {
+                let cut = i + 1 == shown && rows.len() > most;
+                let (piece, room) = if cut { (&text[row.start..], b.size.width) } else { (&text[row.clone()], Pixels::MAX) };
+                style::label_secret_fit(g, b.left(), baseline - px(size * style::CAP_HEIGHT / 2.0), style::Align::Left, piece.trim().to_owned(), size, font.clone(), ink, room);
+                continue;
+            }
             // (Its last line, where more follow: the rest, cut where a word ends.)
             let piece: SharedString = if i + 1 == shown && rows.len() > most {
                 style::fit_words(g, SharedString::from(text[row.start..].trim().to_owned()), size, &font, b.size.width)
             } else {
                 SharedString::from(text[row.clone()].trim().to_owned())
             };
-            let baseline = style::paragraph_baseline(g, b.top() + px(i as f32 * line_h), line_h, size, font.clone());
             let r = crate::found::marking(found.clone(), || style::label_on_baseline(g, b.left(), baseline, style::Align::Left, piece, size, font.clone(), ink));
             at = Some(at.map_or(r, |a| a.union(&r)));
         }
@@ -373,6 +391,8 @@ fn bounded_paragraph(text: SharedString, most: usize, size: f32, font: olo_inter
     .measured(move |known, available, _| {
         let width = known.width.map(f32::from).unwrap_or_else(|| match available.width {
             olo_interface::AvailableSpace::Definite(w) => f32::from(w),
+            // (Measuring it would keep it laid out: it is as wide as it is given.)
+            _ if secret => 0.0,
             olo_interface::AvailableSpace::MinContent => measured.split_whitespace().map(|w| f32::from(style::text_width(w.to_owned(), size, measured_font.clone()))).fold(0.0, f32::max).ceil(),
             olo_interface::AvailableSpace::MaxContent => f32::from(style::text_width(measured.clone(), size, measured_font.clone())).ceil(),
         });

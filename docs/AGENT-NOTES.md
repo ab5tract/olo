@@ -9114,6 +9114,27 @@ above is of the days before). What met:
   ours to type: give it a new `XDG_CONFIG_HOME` and key file instead.
   An app's own `op` (Armada's import) is asked for separately, "run by
   olo-armada".
+- **An item changed elsewhere while its editor is open, tried for real
+  (2026-12-26).** Passwords' socket answers only Olo's own programs, so
+  a Python client is refused: change the item with `target/debug/olo-op`
+  (`item edit`, `item delete`) from beside the test desktop. Its
+  questions have three sets of buttons: Allow for a read, Allow This
+  Terminal or Allow Once for a change, Delete or Deny for a deletion.
+  Keep `op` running until it is answered: Passwords' store lets go of a
+  request whose socket has closed, so the change is never made. An
+  account named in `passwords.json` starts Passwords locked. For one that
+  syncs, leave it out, choose the fake's account in the setup panel, and
+  press Apply in Review Sync.
+- **Copies app_server refuses, tried with other toolkits (2026-12-26).**
+  GTK 3 asks for a copy whenever its program calls `set_text`, with the
+  keyboard or not. `/usr/bin/python3` has it here (`gi`), so a dozen lines
+  told by stdin will do. Chromium refuses by itself while its page has no
+  focus: start it with `--remote-debugging-pipe`, turn on
+  `Emulation.setFocusEmulationEnabled`, and run
+  `document.execCommand('copy')` with `userGesture`. Put another program's
+  copy on the clipboard first. GTK destroys its own earlier copy when it
+  makes a new one, so after a refused one the clipboard is empty, which
+  looks like app_server's doing.
 - **A window made as another program's prompt opens may cover it
   (2026-12-05).** Armada's import dialog asked the store as it was made;
   Passwords' prompt, a small window of a running program, was mapped

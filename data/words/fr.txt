@@ -3255,6 +3255,12 @@ Modifié ici et dans 1Password : la version de 1Password la remplace ici, et l
 Changed by {} {}
 Modifié par {} {}
 
+Changed elsewhere to “{}”.
+Modifié ailleurs en « {} ».
+
+Changed elsewhere while you were editing.
+Modifié ailleurs pendant votre saisie.
+
 Changed elsewhere: Cancel to see it.
 Modifié ailleurs : Annuler pour le voir.
 
@@ -5132,6 +5138,9 @@ Supprimer « {} » définitivement ? Ses fichiers joints ne pourront pas rev
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 Supprimer « {} » ? Édition ▸ Annuler le refait jusqu’au verrouillage de Passwords.
 
+Deleted elsewhere. Add saves it as a new item.
+Supprimé ailleurs. « Ajouter » l’enregistre comme nouvel élément.
+
 Deleted in 1Password
 Supprimé dans 1Password
 
@@ -5361,8 +5370,11 @@ Abandonner
 Discard Recording
 Abandonner l’enregistrement
 
-Discard the changes to this item?
-Abandonner les modifications de cet élément ?
+Discard the changes to “{}”?
+Abandonner les modifications de « {} » ?
+
+Discard the new item?
+Abandonner le nouvel élément ?
 
 Disconnect
 Déconnecter
@@ -7907,8 +7919,14 @@ Importé depuis
 Imported “{}” into the Vault without its {}.
 « {} » importé dans le coffre sans ses {}.
 
+Its attached files can’t come back.
+Ses fichiers joints ne pourront pas revenir.
+
 Its menu needs you: slow response
 Son menu a besoin de vous : réponse lente
+
+Keep Mine
+Garder ma version
 
 Keep less scrollback on this computer?
 Garder moins d’historique de défilement sur cet ordinateur ?
@@ -8798,6 +8816,9 @@ Non remis : {} ont quitté le projet
 Not delivered: {} is a command and takes no messages
 Non remis : {} est une commande et ne reçoit pas de messages
 
+Not saved: choose which “{}” to keep.
+Non enregistré : choisissez la version de « {} » à garder.
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 Non affichée. Les agents pourront s’en servir pour se connecter en SSH une fois qu’elle sera partagée.
 
@@ -8809,6 +8830,18 @@ Non affichée. Rien ne l’utilise tant que l’usage de la clé est désactivé
 
 Not shown. Only release signing uses it.
 Non affichée. Seule la signature des versions l’utilise.
+
+Not used: the item is no longer being edited.
+Non utilisé : l’élément n’est plus en cours de modification.
+
+Not used: “{}” is no longer a password field.
+Non utilisé : « {} » n’est plus un champ de mot de passe.
+
+Not used: “{}” is no longer an SSH key field.
+Non utilisé : « {} » n’est plus un champ de clé SSH.
+
+Not used: “{}” was removed elsewhere.
+Non utilisé : « {} » a été retiré ailleurs.
 
 Olo Doctor sets up this key
 Olo Doctor configure cette touche
@@ -9134,6 +9167,9 @@ Mettez à jour Olo sur cet ordinateur pour voir ici les autres champs de cet él
 Update Olo on {} to see this item’s other fields here.
 Mettez à jour Olo sur {} pour voir ici les autres champs de cet élément.
 
+Use Saved
+Utiliser la version enregistrée
+
 Vault Details
 Détails du coffre
 
@@ -9164,6 +9200,9 @@ Write a comment…
 
 Your account can’t read {}.
 Votre compte ne peut pas lire {}.
+
+another app was in use
+une autre app était utilisée
 
 attachments
 pièces jointes
@@ -26956,8 +26995,14 @@ Heure « {} » non reconnue. Essayez 14:30 ou 2:30 PM.
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 « {} » veut que vous vous connectiez avant de laisser passer quoi que ce soit. Cliquez pour ouvrir sa page de connexion.
 
+“{}” was changed elsewhere. Your edits are kept.
+« {} » a été modifié ailleurs. Vos modifications sont conservées.
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 « {} » a été copié vers « {} », mais ce dont il venait, « {} », n’a pas pu être entièrement supprimé : {}
+
+“{}” was deleted elsewhere. Your draft is still open.
+« {} » a été supprimé ailleurs. Votre brouillon est toujours ouvert.
 
 “{}” was not imported: {}
 « {} » n’a pas été importé : {}

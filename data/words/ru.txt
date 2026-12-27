@@ -3289,6 +3289,12 @@ Changed both here and in 1Password: 1Password’s version replaces it here, and 
 Changed by {} {}
 Изменил(а) {} {}
 
+Changed elsewhere to “{}”.
+Изменено в другом месте на «{}».
+
+Changed elsewhere while you were editing.
+Изменено в другом месте, пока вы редактировали.
+
 Changed elsewhere: Cancel to see it.
 Изменено в другом месте: нажмите «Отмена», чтобы увидеть.
 
@@ -5194,6 +5200,9 @@ Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 Удалить «{}»? Пока Passwords не заблокирован, запись можно вернуть командой «Правка ▸ Отменить».
 
+Deleted elsewhere. Add saves it as a new item.
+Удалено в другом месте. «Добавить» сохранит черновик как новую запись.
+
 Deleted in 1Password
 Удалено в 1Password
 
@@ -5425,8 +5434,11 @@ Discard
 Discard Recording
 Отбросить запись
 
-Discard the changes to this item?
-Отбросить изменения этой записи?
+Discard the changes to “{}”?
+Отбросить изменения записи «{}»?
+
+Discard the new item?
+Отбросить новую запись?
 
 Disconnect
 Отключиться
@@ -7999,8 +8011,14 @@ Imported From
 Imported “{}” into the Vault without its {}.
 «{}» импортирован в Сейф без следующего: {}.
 
+Its attached files can’t come back.
+Вложения нельзя будет восстановить.
+
 Its menu needs you: slow response
 Его меню ждёт вас: медленный ответ
+
+Keep Mine
+Оставить моё
 
 Keep less scrollback on this computer?
 Хранить меньше истории прокрутки на этом компьютере?
@@ -8902,6 +8920,9 @@ Not delivered: {} have left the project
 Not delivered: {} is a command and takes no messages
 Не доставлено: {} — команда и сообщений не принимает
 
+Not saved: choose which “{}” to keep.
+Не сохранено: выберите, какое значение «{}» оставить.
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 Не показывается. Агенты смогут входить с ним по SSH, когда к нему откроют доступ.
 
@@ -8913,6 +8934,18 @@ Not shown. Nothing uses it while Key Use is Disabled.
 
 Not shown. Only release signing uses it.
 Не показывается. Используется только для подписи выпусков.
+
+Not used: the item is no longer being edited.
+Не использовано: запись больше не редактируется.
+
+Not used: “{}” is no longer a password field.
+Не использовано: «{}» больше не поле пароля.
+
+Not used: “{}” is no longer an SSH key field.
+Не использовано: «{}» больше не поле ключа SSH.
+
+Not used: “{}” was removed elsewhere.
+Не использовано: поле «{}» удалено в другом месте.
 
 Olo Doctor sets up this key
 Olo Doctor настраивает эту клавишу
@@ -9244,6 +9277,9 @@ Update Olo on this computer to see this item’s other fields here.
 Update Olo on {} to see this item’s other fields here.
 Обновите Olo на {}, чтобы увидеть здесь остальные поля этого элемента.
 
+Use Saved
+Взять сохранённое
+
 Vault Details
 Подробности Сейфа
 
@@ -9276,6 +9312,9 @@ Write a comment…
 
 Your account can’t read {}.
 Ваша учётная запись не может прочитать {}.
+
+another app was in use
+использовалось другое приложение
 
 attachments
 вложения
@@ -27493,8 +27532,14 @@ StyledEdit не может прочитать изображение «{}».
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 Для доступа к сети «{}» нужно войти. Нажмите, чтобы открыть страницу входа.
 
+“{}” was changed elsewhere. Your edits are kept.
+Запись «{}» изменена в другом месте. Ваши правки остались.
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 «{}» скопировано в «{}», но откуда оно пришло, «{}», удалить полностью не удалось: {}
+
+“{}” was deleted elsewhere. Your draft is still open.
+Запись «{}» удалена в другом месте. Черновик всё ещё открыт.
 
 “{}” was not imported: {}
 «{}» не импортирован: {}

@@ -216,8 +216,9 @@ enum Drag {
     /// pointer is; `defer`: a press on a selected row leaves the
     /// selection (to drag it) and takes the row alone at the release;
     /// `open`: the second press of a double click, which opens the row
-    /// at its release unless it was dragged.
-    Press { from: Point<Pixels>, at: Point<Pixels>, row: Option<usize>, base: SelectionBand, band: bool, now: Point<Pixels>, defer: bool, open: bool },
+    /// at its release unless it was dragged; `click`: a press alone, no
+    /// key held with it, which hasn't moved ([`ColumnListView::on_click`]).
+    Press { from: Point<Pixels>, at: Point<Pixels>, row: Option<usize>, base: SelectionBand, band: bool, now: Point<Pixels>, defer: bool, open: bool, click: bool },
     /// A column's title held (by its own index, wherever it shows): it
     /// sorts at the release over it, or, dragged sideways (`moved`), it
     /// moves the column.
@@ -247,6 +248,8 @@ struct Model {
     mark: Option<Option<usize>>,
     typing: TypeSelect,
     drag: Option<Drag>,
+    /// The row the left button last went down on (None: past the rows).
+    pressed: Option<usize>,
     rows_revision: u64,
     /// How many rows it had and how tall each was, as last shown.
     rows: usize,
@@ -336,6 +339,7 @@ impl ListModel {
             mark: None,
             typing: TypeSelect::default(),
             drag: None,
+            pressed: None,
             rows_revision: 0,
             rows: 0,
             row_height: m::LIST_ROW,
@@ -419,8 +423,10 @@ impl ListModel {
     /// let go, it opens, selects and drags nothing. For rows changed under
     /// the press, its row showing another item now (the one pressed gone,
     /// or moved), which its release would otherwise open, and take alone.
+    /// Between the two presses, the second is a click on what is there now.
     pub fn cancel_pending_open(&self) {
         let mut m = self.0.borrow_mut();
+        m.pressed = None;
         if matches!(m.drag, Some(Drag::Press { open: true, band: false, .. })) {
             m.drag = None;
         }
@@ -640,13 +646,13 @@ impl ListModel {
 
     /// Forgets what a held button is doing to the list (a press on a row
     /// waiting for its release, a band, a column's title or divider
-    /// held), so its moves and its release do nothing: for a list whose
-    /// rows or columns are replaced under it (another file shown in the
-    /// same list).
+    /// held), so its moves and its release do nothing, and the row last
+    /// pressed, so a quick press now is the first on whatever is there: for a
+    /// list whose rows or columns are replaced under it (another file shown
+    /// in the same list).
     pub fn let_go(&self) {
         let mut m = self.0.borrow_mut();
-        m.drag = None;
-        m.link_pressed = None;
+        (m.drag, m.link_pressed, m.pressed) = (None, None, None);
     }
 
     /// Put away the held interaction and invalidate input handlers built
@@ -944,6 +950,8 @@ struct Handlers {
     context_past: Option<PointFn>,
     /// A press on a row, before it selects: taken (true) or not.
     press: Option<PressFn>,
+    /// A row pressed and let go ([`ColumnListView::on_click`]).
+    click: Option<RowFn>,
     select: Option<Handler>,
     sort: Option<Handler>,
     /// ↑ on the first row or ↓ on the last ([`ColumnListView::on_past_end`]).
@@ -1140,7 +1148,9 @@ impl<V: View> ColumnListView<V> {
     }
 
     /// A row double-clicked, or Return on it
-    /// (`cx.msg_with(|row: &usize| Msg::Open(*row))`).
+    /// (`cx.msg_with(|row: &usize| Msg::Open(*row))`). Both presses and the
+    /// second's release are on that row, with neither ⌘ nor ⇧, which choose
+    /// rows: two quick clicks over the edge of two rows are a click on each.
     pub fn on_open(mut self, f: impl Fn(&usize, &mut WindowCx) + 'static) -> Self {
         self.handlers.open = Some(Rc::new(f));
         self
@@ -1176,6 +1186,19 @@ impl<V: View> ColumnListView<V> {
     /// (`cx.asks(..)` makes one that asks the view).
     pub fn on_press(mut self, f: impl Fn(&(usize, Point<Pixels>), &mut WindowCx) -> Option<bool> + 'static) -> Self {
         self.handlers.press = Some(Rc::new(f));
+        self
+    }
+
+    /// A row clicked: pressed (the left button, with no key held) and let
+    /// go on, not dragged, the row selected by then. For a list that goes
+    /// on to the row a click chooses (one pane at a time, where the item
+    /// comes in front of its list), also when it was the one selected.
+    /// Not the second click of two quick ones, which is
+    /// [`on_open`](Self::on_open)'s. (The row by its number: a list whose
+    /// rows change by themselves notes what was in it in
+    /// [`on_press`](Self::on_press).)
+    pub fn on_click(mut self, f: impl Fn(&usize, &mut WindowCx) + 'static) -> Self {
+        self.handlers.click = Some(Rc::new(f));
         self
     }
 
@@ -1957,7 +1980,9 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
             // drag (or a band), the second of two quick ones too. It
             // opened at the press, so a row clicked and then dragged at
             // once opened and never dragged.
-            let open = e.click_count >= 2 && row.is_some();
+            // (With ⌘ or ⇧ the first chose rows: the next opens nothing.)
+            let first = std::mem::replace(&mut model.0.borrow_mut().pressed, row.filter(|_| !mods.command && !mods.shift));
+            let open = e.click_count >= 2 && row.is_some() && first == row && !mods.command && !mods.shift;
             // (A press on a link cell's words opens it at the release, where
             // it is let go on them; the second of a double click is
             // nothing more.)
@@ -1988,7 +2013,7 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
                     }
                     _ => {}
                 }
-                m.drag = Some(Drag::Press { from, at: e.position, row, base, band: false, now: e.position, defer, open });
+                m.drag = Some(Drag::Press { from, at: e.position, row, base, band: false, now: e.position, defer, open, click: !open && !e.modifiers.modified() });
                 m.state.selected != before
             };
             if changed {
@@ -1996,6 +2021,11 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
             }
         }
         MouseButton::Right => {
+            // (A menu comes up over a press still held: its release is no
+            // click, nor does it open the row.)
+            if model.0.borrow_mut().drag.take().is_some() {
+                cx.repaint();
+            }
             let Some(r) = row else {
                 if let Some(f) = &h.context_past {
                     f(&e.position, cx);
@@ -2027,9 +2057,8 @@ fn rows_dragged(model: &ListModel, h: &Handlers, revision: u64, first_width: f32
     if let (Some(dragged), Some(Drag::Press { at, row: Some(r), band: false, .. })) = (&h.drag, &drag)
         && *r < model.0.borrow().rows
     {
-        let d = e.position - *at;
         let on_item = model.state().selected.contains(r) || at.x < body.left() + px(first_width);
-        if on_item && f32::from(d.x).hypot(f32::from(d.y)) > 3.0 {
+        if on_item && dragged_off(*at, e.position) {
             let fresh = {
                 let mut m = model.0.borrow_mut();
                 m.drag = None;
@@ -2049,12 +2078,13 @@ fn rows_dragged(model: &ListModel, h: &Handlers, revision: u64, first_width: f32
     let band = {
         let mut m = model.0.borrow_mut();
         let multiple = m.state.multiple;
-        let Some(Drag::Press { at, band, now, .. }) = m.drag.as_mut() else { return };
+        let Some(Drag::Press { at, band, now, click, .. }) = m.drag.as_mut() else { return };
         *now = e.position;
-        // A band once it has moved a little.
+        // A band once it has moved a little, and a click no more.
         if !*band {
-            let d = e.position - *at;
-            *band = multiple && f32::from(d.x).hypot(f32::from(d.y)) > 3.0;
+            let moved = dragged_off(*at, e.position);
+            *band = multiple && moved;
+            *click &= !moved;
         }
         *band
     };
@@ -2095,23 +2125,30 @@ fn band_scroll(model: &ListModel, h: &Handlers, revision: u64, cx: &mut WindowCx
     cx.on_next_frame(move |cx| cx.with_node(node, |cx| band_scroll(&model, &h, revision, cx)));
 }
 
+/// Whether a press at `at` has moved far enough, at `now`, to be a drag.
+fn dragged_off(at: Point<Pixels>, now: Point<Pixels>) -> bool {
+    let d = now - at;
+    f32::from(d.x).hypot(f32::from(d.y)) > 3.0
+}
+
 /// The left button came up, wherever.
 fn rows_released(model: &ListModel, h: &Handlers, e: &MouseUpEvent, cx: &mut WindowCx) {
     if e.button != MouseButton::Left {
         return;
     }
     let link = model.0.borrow_mut().link_pressed.take();
-    let Some(Drag::Press { row, band, defer, open, at, .. }) = model.0.borrow().drag.clone() else { return };
+    let Some(Drag::Press { row, band, defer, open, at, click, .. }) = model.0.borrow().drag.clone() else { return };
     model.0.borrow_mut().drag = None;
     // (Let go on the words it was pressed on: the link opens, once its
     // row is selected.)
     let link = link.filter(|&(r, c)| !band && model.link_in(e.position, cx.listener_bounds()) == Some((r, c)) && r < model.0.borrow().rows);
+    // On the row it was pressed on, by where it is let go: near its edge a
+    // point or two is another row, or none.
+    let on_row = row.filter(|&r| !dragged_off(at, e.position) && model.row_at(e.position, cx.listener_bounds()) == Some(r));
     // A double click let go where it was pressed: its row opens (a row
     // the list still has).
     if open {
-        let d = e.position - at;
-        if let (Some(r), false, Some(f)) = (row, band, &h.open)
-            && f32::from(d.x).hypot(f32::from(d.y)) <= 3.0
+        if let (Some(r), false, Some(f)) = (on_row, band, &h.open)
             && r < model.0.borrow().rows
         {
             f(&r, cx);
@@ -2141,6 +2178,10 @@ fn rows_released(model: &ListModel, h: &Handlers, e: &MouseUpEvent, cx: &mut Win
     }
     if let (Some(at), Some(f)) = (link, &h.link) {
         f(&at, cx);
+        return;
+    }
+    if let (Some(r), true, Some(f)) = (on_row, click, &h.click) {
+        f(&r, cx);
     }
 }
 

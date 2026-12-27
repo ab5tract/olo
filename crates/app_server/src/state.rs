@@ -1926,6 +1926,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         crate::surface_sight::init::<BackendData>(&dh);
         // Deskbar's Close All passed to Olo's own programs as one act.
         crate::close_group::init::<BackendData>(&dh);
+        // Olo's own programs hear of a copy that is refused.
+        crate::copy_answers::init::<BackendData>(&dh);
         // Log Out, Restart and Shut Down ask Olo's own programs first.
         crate::session_end::init::<BackendData>(&dh);
         // Several windows of one of Olo's own programs raised as one act

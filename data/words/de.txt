@@ -3255,6 +3255,12 @@ Hier und in 1Password geändert: Die Version aus 1Password ersetzt sie hier, Ihr
 Changed by {} {}
 Geändert von {} {}
 
+Changed elsewhere to “{}”.
+Anderswo in „{}“ geändert.
+
+Changed elsewhere while you were editing.
+Während der Bearbeitung anderswo geändert.
+
 Changed elsewhere: Cancel to see it.
 Anderswo geändert: „Abbrechen“ zeigt es.
 
@@ -5132,6 +5138,9 @@ Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 „{}“ löschen? Bearbeiten ▸ Widerrufen stellt es wieder her, bis Passwords sich sperrt.
 
+Deleted elsewhere. Add saves it as a new item.
+Anderswo gelöscht. „Hinzufügen“ sichert den Entwurf als neues Objekt.
+
 Deleted in 1Password
 In 1Password gelöscht
 
@@ -5361,8 +5370,11 @@ Verwerfen
 Discard Recording
 Aufnahme verwerfen
 
-Discard the changes to this item?
-Die Änderungen an diesem Eintrag verwerfen?
+Discard the changes to “{}”?
+Die Änderungen an „{}“ verwerfen?
+
+Discard the new item?
+Das neue Objekt verwerfen?
 
 Disconnect
 Trennen
@@ -7907,8 +7919,14 @@ Importiert aus
 Imported “{}” into the Vault without its {}.
 „{}“ ohne {} in den Tresor importiert.
 
+Its attached files can’t come back.
+Angehängte Dateien können nicht zurückgeholt werden.
+
 Its menu needs you: slow response
 Das Menü braucht Sie: langsame Antwort
+
+Keep Mine
+Meins behalten
 
 Keep less scrollback on this computer?
 Weniger Verlauf auf diesem Computer behalten?
@@ -8798,6 +8816,9 @@ Nicht zugestellt: {} haben das Projekt verlassen
 Not delivered: {} is a command and takes no messages
 Nicht zugestellt: {} ist ein Befehl und nimmt keine Nachrichten an
 
+Not saved: choose which “{}” to keep.
+Nicht gesichert: Wählen Sie, welcher Wert für „{}“ bleiben soll.
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 Nicht angezeigt. Agenten können sich damit über SSH anmelden, sobald er geteilt ist.
 
@@ -8809,6 +8830,18 @@ Nicht angezeigt. Wird nicht verwendet, solange der Schlüsselzweck deaktiviert i
 
 Not shown. Only release signing uses it.
 Nicht angezeigt. Wird nur zum Signieren von Releases verwendet.
+
+Not used: the item is no longer being edited.
+Nicht verwendet: Das Objekt wird nicht mehr bearbeitet.
+
+Not used: “{}” is no longer a password field.
+Nicht verwendet: „{}“ ist kein Passwortfeld mehr.
+
+Not used: “{}” is no longer an SSH key field.
+Nicht verwendet: „{}“ ist kein SSH-Schlüssel-Feld mehr.
+
+Not used: “{}” was removed elsewhere.
+Nicht verwendet: „{}“ wurde anderswo entfernt.
 
 Olo Doctor sets up this key
 Olo Doctor richtet diese Taste ein
@@ -9134,6 +9167,9 @@ Aktualisieren Sie Olo auf diesem Computer, um die übrigen Felder dieses Objekts
 Update Olo on {} to see this item’s other fields here.
 Aktualisieren Sie Olo auf {}, um die übrigen Felder dieses Objekts hier zu sehen.
 
+Use Saved
+Gesichertes nehmen
+
 Vault Details
 Tresordetails
 
@@ -9164,6 +9200,9 @@ Kommentar schreiben …
 
 Your account can’t read {}.
 Ihr Benutzerkonto kann {} nicht lesen.
+
+another app was in use
+eine andere App wurde verwendet
 
 attachments
 Anhänge
@@ -26956,8 +26995,14 @@ other: „{}“ und {n} weitere Programme laufen noch in diesem Fenster. Trotzde
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 „{}“ möchte, dass Sie sich anmelden, bevor es etwas durchlässt. Klicken, um seine Anmeldeseite zu öffnen.
 
+“{}” was changed elsewhere. Your edits are kept.
+„{}“ wurde anderswo geändert. Ihre Änderungen bleiben erhalten.
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 „{}“ wurde nach „{}“ kopiert, aber woraus es kam, „{}“, konnte nicht vollständig entfernt werden: {}
+
+“{}” was deleted elsewhere. Your draft is still open.
+„{}“ wurde anderswo gelöscht. Ihr Entwurf ist noch geöffnet.
 
 “{}” was not imported: {}
 „{}“ wurde nicht importiert: {}

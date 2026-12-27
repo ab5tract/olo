@@ -995,10 +995,12 @@ pub trait InteractiveElement: Sized {
 
     /// A press on it is taken only from a pointer that came to it: one
     /// within half a second of a click let go where it is, by a pointer
-    /// that hasn't moved off since (a few points), when it wasn't under
-    /// the pointer then, is let go by; so is one in a window that appeared
-    /// under a still pointer, in its first half second, until the pointer
-    /// moves off or leaves (`dispatch::Guarding`). For a button: what took
+    /// that hasn't moved off since (further than a double click's second
+    /// press may be), when it wasn't under the pointer then, is let go by;
+    /// so is one in a window that appeared under a still pointer, in its
+    /// first half second, until the pointer moves off or leaves
+    /// (`dispatch::Guarding`). For a button, or a pane with all that is in
+    /// it that a click brings in front: what took
     /// the place of what was clicked (Continue becoming Cancel; an alert
     /// opening over a double-click) isn't pressed by a second click meant
     /// for that ("For about 0.5 s, ignore clicks on a button that has just

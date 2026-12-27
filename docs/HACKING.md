@@ -3763,7 +3763,8 @@ kept if it's for the same time; None, no timer) or kept to the soonest
 asked (`by(when, cx)`, which draws the view again then and lets its
 render say what's next); `Notice` is a message that goes of itself
 (`say(text, for)`, `text()` while it lasts, `until()` for the view's
-`Due`): Passwords' status line ("Deleted “Bank”.", its auto-lock and
+`Due`; `keep(text)` stays until something else is said): Passwords'
+status line ("Deleted “Bank”.", its auto-lock and
 sync on the same `Due`), Telegram's problem banner.
 
 **Times said relative to now follow the clock by themselves**
@@ -5269,7 +5270,11 @@ it.
   Show button also needs `TextField::secret(true)`. Without it, agents
   read the text as soon as `set_password(false)` shows it. With it they
   read `agent::MASKED`, shown or not, and the text gets no tip and stays
-  out of the caches of laid-out text.
+  out of the caches of laid-out text. The input method gets none of a
+  secret's text either, and what is copied or cut from a shown one goes
+  on the clipboard as `copy::secret_for_chosen_time` puts it there. A
+  cut secret leaves the field once the display has taken it, unless the
+  text has changed by then; a second ⌘X before that does nothing.
   The review reports the name and widths of a single-line field whose
   value shortens while idle. Use `TextField::may_shorten()` where a
   long title or path can show an ellipsis.
@@ -5364,11 +5369,18 @@ it.
   guard away. Only a window that appeared under a still pointer
   (app_server's `repoint`, `repointing`) keeps it. Likewise, a click let
   go guards what comes under the pointer where it was, for half a second
-  (Continue becoming Cancel). The looper's own clicks (`click_at`) and a
-  headless run's are never guarded (`dispatch::guarding`); a press
-  elsewhere in the window is the window's as ever. Kit controls (`Control`) take only the
-  primary button's click (`ClickEvent::standard_click`); a right click
-  is for a menu.
+  (Continue becoming Cancel), as far from it as a double click's second
+  press may be (`is_within_click_distance`). A third quick press goes as
+  the second did, though the hand has drifted out of reach of the first:
+  the client counts each press from the one before, and a run it counts
+  as one is let by whole. Where a click brings a whole pane in front,
+  guard the pane, with an `id` of its own: Passwords' narrow window
+  does, since a double click on an item's row went on to copy a field of
+  the item. The
+  looper's own clicks (`click_at`) and a headless run's are never guarded
+  (`dispatch::guarding`); a press elsewhere in the window is the window's
+  as ever. Kit controls (`Control`) take only the primary button's click
+  (`ClickEvent::standard_click`); a right click is for a menu.
 - `widgets::ScrollView::new(id, &handle)` (a `ScrollHandle` kept in the
   view's state): what it holds scrolled in a sunken frame with BeOS
   scroll bars (`horizontal`, `vertical`, `border`, `focused`,
@@ -5461,10 +5473,36 @@ it.
   than the default button beside it; its stripes stay inside the well's
   inner lines on all four sides (`busy_bar`: run over the bottom and
   right ones, they met the rim with no line of the well's between).
-- `copy::secret(text, clear_after)`: a password or one-time code on
-  the clipboard, marked for clipboard managers to leave alone
+- `copy::secret(text, clear_after, then)`: a password or one-time code
+  on the clipboard, marked for clipboard managers to leave alone
   (`x-kde-passwordManagerHint`), and taken off after `clear_after` if
-  it's still ours (nothing if something else was copied since). An app that quits
+  it's still ours (nothing if something else was copied since).
+  `copy::secret_for_chosen_time(text, then)` does the same for the time
+  chosen in Preferences ▸ Security. It asks app_server for that once the
+  copy is on the clipboard, on a thread of its own, so a slow answer
+  holds up no looper and no other secret's time. The display takes a copy
+  only from the program with the keyboard, or whose menu had it and is
+  closing ("A Copy chosen from a menu", below); the pointer over a window
+  isn't enough. It answers later, on its own thread: `then` is called
+  there, so it sends a message and waits for nothing, and no looper waits
+  for it. Say "Copied" only from `then`; an
+  error is the reason to show ("another app was in use"), and what was to
+  be cut stays. One thread waits for all the secrets a program copies,
+  started before the first is on the clipboard (where it can't be,
+  nothing is copied), and each has a time of its own: a copy the display
+  refuses leaves the one before it on the clipboard, which still goes
+  when its own time is up. `copy::plain(text, then)` is the same for what
+  is no secret, and `clipboard::write_then` for any other item; a test
+  refuses one with `clipboard::headless_refuse(true)`. A read or a paste
+  asked for after a copy waits until that copy is answered, so it gets
+  what was copied, or what was there before where that was refused: it is
+  done as the answer comes, so a copy made after it isn't what it gets.
+  Every copy and paste is answered once, and never inline, but for a
+  secret that no thread could be started to take off again: that error
+  comes inline, and nothing is copied. Where the
+  display has gone, or goes before it has answered, a worker gives the
+  answer (refused, nothing to paste), after those of all asked for before
+  (`clipboard::Owed`). An app that quits
   while what's on the clipboard is its own runs on with its windows
   gone (`quit` closes them) until something else is copied or it
   takes its own off, so what it copied can still be pasted; launched
@@ -5598,7 +5636,9 @@ it.
   the Desktop, so a file clicked and dragged at once, within a double
   click's time, opened or did nothing and never dragged; Ben,
   2026-11-17, "it always works if i drag by icon but only sometimes if
-  i drag by the name". Anything that opens on a double click and can
+  i drag by the name". In a list both presses and the release are on the
+  row it opens: two quick presses either side of a row's edge are two
+  clicks. Anything that opens on a double click and can
   be dragged does it so: the press is kept, `opens`, and the release
   opens. A list whose rows can change while that press is held reads
   its row with `pending_open_row` before they do, and where the row
@@ -5606,6 +5646,11 @@ it.
   `cancel_pending_open`: let go, it opens, selects and drags nothing.
   Armada's Agent Screens list does: a screen removed under the press
   had the next one picked in its row, and the release opened that); a
+  press alone, let go on its row with no key held and not dragged, calls
+  `on_click` once the row is selected, the one already selected too (for
+  a window with one pane at a time, where a click goes on to the item and
+  the arrows only select: Passwords' items, which note the item in
+  `on_press` and go nowhere if its row holds another by the release); a
   right click keeps or
   makes the selection and calls `on_context` with where, and one past
   the rows (under the last, or anywhere in a list with none) calls
@@ -5900,6 +5945,10 @@ it.
 - `StringView::unlabelled()`: its words read by agents only through
   what holds it, not as a label of their own (an inline error's row is
   one "Error" named by them).
+- `StringView::secret()`: words with a secret in them, once it is shown
+  (a password saved elsewhere, in Passwords' editor). They get no tip,
+  stay out of the caches of laid-out text and are read by no agent: what
+  holds them says what one may read, with `agent::MASKED` in its place.
 - `StringView::wrap(true)` (a paragraph, as tall as it wraps to),
   `StringView::lines(n)` (a paragraph of at most `n` lines: past them
   its last line ends where a word does, with "…", its whole in a tip and
@@ -34143,10 +34192,22 @@ put it away.
   popup manager must have seen it go), and the program sets the
   clipboard right after closing its menu, in between, when the
   keyboard is the dead popup's: smithay refuses a selection from a
-  client without the keyboard, in silence. So the program whose menu
+  client without the keyboard. So the program whose menu
   just went counts as having it until it's given back
-  (`AnvilState::menu_gone`, asked by the vendored smithay's
+  (`MenuBook::just_gone`, asked by the vendored smithay's
   `DataDeviceHandler::selection_without_focus`, Olo's addition there).
+  A client whose copy is refused hears `cancelled` for its source at
+  once, another addition of Olo's: `wl_data_device` has no other word for
+  it, and smithay only logged it. So olo-interface asks for a
+  `wl_display.sync` after each `set_selection`. Cancelled before that is
+  done, the copy wasn't taken (or another has replaced it already), and
+  the one before it stays as it was; otherwise it is on the clipboard
+  (`wayland/clipboard.rs`, `Clipboard::answered` and `cancelled`).
+  app_server says that it cancels them by offering `olo_copy_answers_v1`
+  (`copy_answers.rs`), on its direct socket. One from before that says
+  nothing of a copy it refuses, so there olo-interface goes by the offer:
+  that of a copy it took comes back before the sync is done.
+  `app_server/tests/clipboard_focus.rs` tries each with two programs.
   (Copy and Cut in Tracker's right-click menu did nothing, and every
   menu's Copy chosen with the mouse, where ⌘C worked: Ben,
   2026-11-17.)
@@ -41274,10 +41335,16 @@ a new item, every field as it was; `Vault::delete` gives back what it
 deleted). Each is a save, a creation or a deletion like any other, so a
 sync with 1Password takes it as one; the store's jobs carry a `Tag` (what
 for, the step's name, an edit's item as it was) that its reply gives
-back, and the reply records the step. An item with files attached can't
-be made again (its files went), so its Delete still says it's for good;
-the Archive isn't undone (nothing takes an item out of it yet). Steps
-hold secrets: they go when Passwords locks (and when the store changes).
+back, and the reply records the step. Undoing an edit takes back only
+that edit from what the item has become since (`edit::undone`): what a
+browser or a sync has changed, cleared or taken out in the meantime stays
+so. While an editor is open both
+are off and their commands do nothing, since they would change the item
+under it; the steps are there again when it closes. An item with files
+attached can't be made again (its files went), so its Delete still says
+it's for good; the Archive isn't undone (nothing takes an item out of it
+yet). Steps hold secrets: they go when Passwords locks (and when the
+store changes).
 
 **Back and Forward** (Go ▸ Back and Forward, the mouse's back and
 forward buttons; `olo_kit::history`; Ben, 2026-11-20: "navigate forward
@@ -41321,6 +41388,102 @@ own Add Field…, whose field goes at the end of that section (the first
 group's in the untitled section custom fields go in, made when first
 needed; `Editor::groups`, `add_field`) and is focused: its label if it
 has none yet, else its value. A passkey's section has none.
+
+**What is typed is never lost to a change from elsewhere** (edit.rs,
+`Editor`; 2026-12-26: a Save put back the password a browser had changed
+while its item's notes were being written). A browser, `op`, a sync or an
+Undo can change the item an editor is open on, and `Editor` alone decides
+what becomes of the draft:
+- `rebase(&item)` follows the item as it is saved now. A value changed on
+  one side is taken from that side; tags and websites have what each side
+  added, less what each took out. A title, notes or field changed
+  differently on both is a `Clash`, asked about under its field: Keep
+  Mine or Use Saved, and for notes Keep Both. Save writes nothing while
+  one is open: it scrolls to the first and the status line names it.
+- `Job::Put` carries the item the draft was made from. The store merges
+  the two with what it has by then (`edit::merged`), so a Save already on
+  its way when a browser's lands is safe too. Where one value changed on
+  both sides it answers `Reply::Stale`, and the editor asks.
+- Use Saved takes the value with its type. It is a step ⌘Z takes back,
+  unless the type is another or a value in sight is hidden by it: then the
+  field starts anew, with no history (`EditForm::put_back`), or ⌘Z would
+  bring back a password as ordinary text.
+- A Save whose write failed has saved nothing. The worker reads the file
+  again before its next job (`Vault::recover`), so that change is in no
+  later write and looks like nobody's change elsewhere to the editor.
+  Where only the sync of the folder failed, after the new file was in
+  place (`persist`), that file can still be there, and the worker then
+  reads the new data.
+- Save saves what was in the editor when it was pressed (`press_save`).
+  Pressed again while the first is on its way, it is sent after that one,
+  with what was there at the second press. What is typed after a press
+  stays unsaved in the editor, also when a refused Save is tried again.
+  Until a press is answered, `Editor::pressed` keeps the item as it was
+  typed and the item it was typed over. Neither follows a change from
+  elsewhere, which can be the very value Save was pressed on: a browser
+  that saved the same password, and then another, had a second Save of it
+  dropped without a word. A value that differs between those two is the
+  person's until that Save is answered, though the item has it by now, and
+  so is one put back after Save. If something else saves a value the
+  person had before or pressed Save on, the draft stays as it is and
+  nothing is asked. Any other value is a `Clash`, and a second Save with
+  that value in it waits for the choice. One without it is made, also when
+  the store has refused the Save before it (`refused`), and what was typed
+  after that press stays in the editor. Once a Save is made (`is_sent`),
+  what it changed is part of what the later presses were typed over. The
+  last of them is then worked out over the item as the store has it
+  (`next_over`). Labels, the vault, and each tag and website by itself go
+  by the same rule. A value typed but not yet saved with a press counts as
+  saved once something else saves the same: it goes with the next change
+  made there.
+- A field whose type changed elsewhere while its text was edited here
+  takes whichever type hides more (`EditField::turn`): what was typed as a
+  password is never saved, or read by an agent, as ordinary text. A
+  question about a value hidden on either side shows bullets until the
+  field's Show is pressed.
+- The form is drawn a turn after the item changes, and a press or a key
+  can come in between. Typing goes through `Editor::change`, which makes
+  the change in the draft as the form still shows it and then merges what
+  came from elsewhere again. A button acts only on the editor and the form
+  it was drawn for (`Drawn`), and a field's buttons name its row by id, so
+  a press never lands on the row or the question that took its place.
+- Every editor has a number (`Editor::number`). A save's reply, a key made
+  and a password generated carry it, so none of them touches an editor
+  opened since. A password or a key goes only into a field that still
+  takes one (`Editor::takes`); otherwise the status line says it wasn't
+  used and why, and the generator stays open with the password. Save and
+  Add are off while a key is being made (`key_busy`).
+- The item deleted elsewhere, a changed draft stays as a new item's
+  (`Editor::part`): its Save is Add. Archived elsewhere, it stays and Save
+  leaves the item in the Archive. An unchanged editor closes for both.
+- The vault is kept by its id (`vault_id`), never by its place in the
+  list, which a sync changes. 1Password gives a vault made here an id of
+  its own, and `Reply::Vaults` says which became which (`renamed`): two
+  vaults may have one title. Where the one chosen has gone, an item
+  stays in its own vault and a new one goes in the vault New Item would
+  use.
+- The form's text fields follow the draft by row (`Slot`,
+  `EditForm::follow`): the one being typed in keeps its caret, its undo
+  and its place on the screen when a question opens above it.
+
+The person drops a draft with Cancel, or when asked: "Discard the changes
+to “Bank”?" (or "Discard the new item?"), whose default is Keep Editing.
+Return, Escape and the close box all keep the draft. An editor whose Save
+is on its way, or that waits for a key, isn't left in silence either
+(`Editor::unfinished`). With only a Save to wait for, nothing is
+asked yet (`leave_editor`): the person goes on to the last place they
+picked once it is saved, and is asked after a second without an answer. A
+question that is up when the Save is answered closes by itself, and they
+go on, if nothing is left to lose; any other answer leaves it, and them,
+where they are (`answered`). While they wait to go, the list stays as they
+left it, its search too: a new item just added is selected in it only once
+they stay with it after all (`show_edited`). A click on the edited item's
+row, still the one selected, or Return or Edit there, brings them back to
+it (`stay`). Where they are going follows the ids 1Password gives
+(`Then::renamed`).
+
+A secret shown is shown by its item and field (`revealed`): the next item
+selected starts hidden, though its password has the same field id.
 
 `crates/onepassword` (package `olo-onepassword`) is a Rust 1Password SDK
 modelled on the Go one: the same `Client` (`Secrets`, `Items`, `Vaults`,
@@ -41411,7 +41574,7 @@ while holding it (it isn't re-entrant: a handler takes what it needs,
 lets go, then calls the kit). What only a window has (its text fields,
 its list, its scrollers) is its view's; what the app wants of those
 (the password field emptied, the search field given the keyboard, the
-editor's form made again for fields that came or went) it leaves in
+editor's form following what changed the draft but typing) it leaves in
 `Ui`, which the views take as they next say what they show
 (`take_asks`). The main window is `view::MainView` (the setup, lock and
 connection panels; the toolbar, sources, items under their filters and
@@ -41782,11 +41945,11 @@ thread and its result comes back as `KeyWork` (release build: Ed25519
 13–66 µs; RSA 2048 12–59 ms, 3072 0.25–0.44 s, 4096 0.2–0.9 s, its
 primes found by chance; a key under a passphrase opened in 161 ms,
 bcrypt's rounds); "Working on the key…" shows under the field
-meanwhile, and a result for an editor no longer on that item is let
-go. A key file under a passphrase (OpenSSH's own format; the older
-forms under one are refused, saying why) asks for it under the field:
-one line naming the file ("“id_ed25519” is under a passphrase."; a
-wrong one, "That passphrase didn’t open “id_ed25519”.", in the warning's ink,
+meanwhile, and a result for an editor closed since is let go. A key file
+under a passphrase (OpenSSH's own format; the older forms under one are
+refused, saying why) asks for it under the field: one line naming the
+file ("“id_ed25519” is under a passphrase."; a wrong one, "That
+passphrase didn’t open “id_ed25519”.", in the warning's ink,
 one line too, so the form doesn't move), a Passphrase: row as the
 title's is, its field in the value's column (`keeps_enter`), and Cancel
 and Import, as far apart as Cancel and Add, the window's default
@@ -41873,13 +42036,17 @@ the attempt again when the worker replies. An agent screen or a
 standalone copy has no private link.
 
 When a lock interrupts an edit, Passwords sends the unfinished item to
-the store worker before releasing the vault. The worker seals the edit
+the store worker before releasing the vault. A Save may be on its way, and
+Save pressed again since: the worker makes both, in turn, before it closes
+the store (`next_save`), and only what isn't saved by them is still an
+edit. The worker seals the edit
 under the working key with a separate purpose, the store id and the
 generation that closed it. It keeps only the sealed draft in memory.
 The next verified open of that store restores the edit with concealed
-fields hidden. If a lock overtakes the reply, the worker keeps the draft
-until the app accepts it. Reset and sign-out discard it. The draft never
-goes into the kit's saved window state.
+fields hidden, and follows what changed in its item since. If a lock
+overtakes the reply, the worker keeps the draft until the app accepts
+it. Reset and sign-out discard it. The draft never goes into the kit's
+saved window state.
 
 **Checking a launcher with GPU priority.** When Put the Desktop First
 is on, Linux can deny Passwords a read of `/proc/PID/exe` for olo-session.
@@ -42207,7 +42374,8 @@ the last; a built-in field set to nothing, not taken away). Passwords
 makes them (`cli_write`) as the window's own edits are made (`Vault::
 create`, `put`, `delete`, `archive`): synced to 1Password, the window's
 list and Edit ▸ Undo ("Undo op’s Changes to “GitHub”") following,
-without its selection or editor being touched (`Reply::OpSaved`; the
+without its selection being touched, nor what is typed in its editor
+(`Reply::OpSaved`; the
 status line says what op did in the alert's words: "op added “HBO Max”
 to Personal."). A change is asked about on its own, never taken from
 leave to read, the change itself the question ("Allow op to add “HBO

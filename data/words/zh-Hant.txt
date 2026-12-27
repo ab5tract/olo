@@ -3238,6 +3238,12 @@ Changed both here and in 1Password: 1Password’s version replaces it here, and 
 Changed by {} {}
 {} 於{}變更
 
+Changed elsewhere to “{}”.
+已在別處變更為「{}」。
+
+Changed elsewhere while you were editing.
+在您編輯時已在別處變更。
+
 Changed elsewhere: Cancel to see it.
 已在別處變更：取消即可查看。
 
@@ -5101,6 +5107,9 @@ Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 刪除「{}」嗎？在 Passwords 鎖定前，仍可透過「編輯 ▸ 復原」恢復。
 
+Deleted elsewhere. Add saves it as a new item.
+已在別處刪除。「新增」會將其儲存為新項目。
+
 Deleted in 1Password
 已在 1Password 中刪除
 
@@ -5329,8 +5338,11 @@ Discard
 Discard Recording
 捨棄錄製內容
 
-Discard the changes to this item?
-捨棄對此項的更改嗎？
+Discard the changes to “{}”?
+捨棄對「{}」的更改嗎？
+
+Discard the new item?
+捨棄新項目嗎？
 
 Disconnect
 中斷連線
@@ -7861,8 +7873,14 @@ Imported From
 Imported “{}” into the Vault without its {}.
 已將「{}」匯入保險庫，未包含其{}。
 
+Its attached files can’t come back.
+其附件將無法恢復。
+
 Its menu needs you: slow response
 其選單需要您：回應緩慢
+
+Keep Mine
+保留我的
 
 Keep less scrollback on this computer?
 要減少這台電腦上的回溯緩衝區嗎？
@@ -8746,6 +8764,9 @@ Not delivered: {} have left the project
 Not delivered: {} is a command and takes no messages
 未送達：{} 是命令，不接收訊息
 
+Not saved: choose which “{}” to keep.
+未儲存：請選擇要保留哪個「{}」。
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 不顯示。共享後，代理可用它透過 SSH 登入。
 
@@ -8757,6 +8778,18 @@ Not shown. Nothing uses it while Key Use is Disabled.
 
 Not shown. Only release signing uses it.
 不顯示。僅用於發行版本簽署。
+
+Not used: the item is no longer being edited.
+未使用：該項目已不在編輯中。
+
+Not used: “{}” is no longer a password field.
+未使用：「{}」已不再是密碼欄位。
+
+Not used: “{}” is no longer an SSH key field.
+未使用：「{}」已不再是 SSH 金鑰欄位。
+
+Not used: “{}” was removed elsewhere.
+未使用：「{}」已在別處移除。
 
 Olo Doctor sets up this key
 Olo Doctor 可設定此鍵
@@ -9079,6 +9112,9 @@ Update Olo on this computer to see this item’s other fields here.
 Update Olo on {} to see this item’s other fields here.
 在 {} 上更新 Olo，即可在此查看此項目的其他欄位。
 
+Use Saved
+使用已儲存的
+
 Vault Details
 保險庫詳細資訊
 
@@ -9108,6 +9144,9 @@ Write a comment…
 
 Your account can’t read {}.
 你的帳號無法讀取 {}。
+
+another app was in use
+當時正在使用其他 App
 
 attachments
 附件
@@ -26689,8 +26728,14 @@ other: 「{}」和另外 {n} 個程式仍在此視窗中執行。仍要關閉嗎
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 「{}」需要先登入才能存取網路。點按開啟登入頁面。
 
+“{}” was changed elsewhere. Your edits are kept.
+「{}」已在別處變更。您的編輯仍保留。
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 「{}」已複製到「{}」，但無法完全刪除它的來源「{}」：{}
+
+“{}” was deleted elsewhere. Your draft is still open.
+「{}」已在別處刪除。您的草稿仍開啟。
 
 “{}” was not imported: {}
 「{}」未匯入：{}

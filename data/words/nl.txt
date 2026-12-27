@@ -3255,6 +3255,12 @@ Zowel hier als in 1Password gewijzigd. De versie van 1Password komt hier te staa
 Changed by {} {}
 Gewijzigd door {} {}
 
+Changed elsewhere to “{}”.
+Elders gewijzigd in ‘{}’.
+
+Changed elsewhere while you were editing.
+Elders gewijzigd terwijl u bezig was.
+
 Changed elsewhere: Cancel to see it.
 Elders gewijzigd: Annuleren om het te zien.
 
@@ -5132,6 +5138,9 @@ Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
 ‘{}’ verwijderen? Via Bewerken ▸ Ongedaan maken kunt u dit herstellen totdat Passwords wordt vergrendeld.
 
+Deleted elsewhere. Add saves it as a new item.
+Elders verwijderd. ‘Toevoegen’ slaat het op als nieuw onderdeel.
+
 Deleted in 1Password
 Verwijderd in 1Password
 
@@ -5361,8 +5370,11 @@ Verwerpen
 Discard Recording
 Opname verwerpen
 
-Discard the changes to this item?
-Wijzigingen in dit onderdeel verwerpen?
+Discard the changes to “{}”?
+Wijzigingen in ‘{}’ verwerpen?
+
+Discard the new item?
+Het nieuwe onderdeel verwerpen?
 
 Disconnect
 Verbinding verbreken
@@ -7907,8 +7919,14 @@ Geïmporteerd uit
 Imported “{}” into the Vault without its {}.
 ‘{}’ zonder {} in de kluis geïmporteerd.
 
+Its attached files can’t come back.
+De bijlagen kunnen niet worden teruggezet.
+
 Its menu needs you: slow response
 Het menu heeft u nodig: trage reactie
+
+Keep Mine
+Mijne behouden
 
 Keep less scrollback on this computer?
 Minder terugrolbuffer bewaren op deze computer?
@@ -8798,6 +8816,9 @@ Niet bezorgd: {} hebben het project verlaten
 Not delivered: {} is a command and takes no messages
 Niet bezorgd: {} is een opdracht en neemt geen berichten aan
 
+Not saved: choose which “{}” to keep.
+Niet opgeslagen: kies welke ‘{}’ u wilt behouden.
+
 Not shown. Agents can sign in through SSH with it once it is shared.
 Niet getoond. Agents kunnen er via SSH mee inloggen zodra deze is gedeeld.
 
@@ -8809,6 +8830,18 @@ Niet getoond. Niets gebruikt deze zolang Sleutelgebruik is uitgeschakeld.
 
 Not shown. Only release signing uses it.
 Niet getoond. Alleen het ondertekenen van releases gebruikt deze.
+
+Not used: the item is no longer being edited.
+Niet gebruikt: het onderdeel wordt niet meer bewerkt.
+
+Not used: “{}” is no longer a password field.
+Niet gebruikt: ‘{}’ is geen wachtwoordveld meer.
+
+Not used: “{}” is no longer an SSH key field.
+Niet gebruikt: ‘{}’ is geen SSH-sleutelveld meer.
+
+Not used: “{}” was removed elsewhere.
+Niet gebruikt: ‘{}’ is elders verwijderd.
 
 Olo Doctor sets up this key
 Olo Doctor stelt deze toets in
@@ -9134,6 +9167,9 @@ Werk Olo op deze computer bij om hier de andere velden van dit onderdeel te zien
 Update Olo on {} to see this item’s other fields here.
 Werk Olo op {} bij om hier de andere velden van dit onderdeel te zien.
 
+Use Saved
+Bewaarde gebruiken
+
 Vault Details
 Kluisdetails
 
@@ -9164,6 +9200,9 @@ Schrijf een reactie…
 
 Your account can’t read {}.
 Uw account kan {} niet lezen.
+
+another app was in use
+een andere app was in gebruik
 
 attachments
 bijlagen
@@ -26956,8 +26995,14 @@ Ongeldige begintijd ‘{}’. Probeer 14:30 of 2:30 PM.
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
 ‘{}’ vraagt u zich aan te melden voor het internetverkeer wordt doorgelaten. Klik om de aanmeldpagina te openen.
 
+“{}” was changed elsewhere. Your edits are kept.
+‘{}’ is elders gewijzigd. Uw wijzigingen blijven behouden.
+
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
 ‘{}’ is gekopieerd naar ‘{}’, maar waar het vandaan kwam, ‘{}’, kon niet helemaal worden verwijderd: {}
+
+“{}” was deleted elsewhere. Your draft is still open.
+‘{}’ is elders verwijderd. Uw concept is nog open.
 
 “{}” was not imported: {}
 ‘{}’ is niet geïmporteerd: {}

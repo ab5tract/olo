@@ -1077,6 +1077,8 @@ Change what you need, then save.
 Change {} to {}?
 Changed both here and in 1Password: 1Password’s version replaces it here, and yours is kept as “{} (conflict)”
 Changed by {} {}
+Changed elsewhere to “{}”.
+Changed elsewhere while you were editing.
 Changed elsewhere: Cancel to see it.
 Changed elsewhere: Revert to see it.
 Changed here now, and in 1Password at the next sync.
@@ -1698,6 +1700,7 @@ Delete {} of {} Screens…
 Delete “{}” ({}) for good? It won’t go to the Trash, and this can’t be undone.
 Delete “{}” for good? Its attached files can’t come back.
 Delete “{}”? Edit ▸ Undo makes it again until Passwords locks.
+Deleted elsewhere. Add saves it as a new item.
 Deleted in 1Password
 Deleted in 1Password but changed here: kept here, to be added back
 Deleted the screen {}.
@@ -1774,7 +1777,8 @@ Disable copy-on-write
 Disagree
 Discard
 Discard Recording
-Discard the changes to this item?
+Discard the changes to “{}”?
+Discard the new item?
 Disconnect
 Disconnect Google Drive
 Disconnect Google Drive ({})? DiskBackup stops backing up there, and forgets its sign-in on this computer. The backups in your Drive stay as they are: connect again to go on from them, or to restore from them.
@@ -2618,7 +2622,9 @@ IMAP over TLS is on port 993.
 INI
 Imported From
 Imported “{}” into the Vault without its {}.
+Its attached files can’t come back.
 Its menu needs you: slow response
+Keep Mine
 Keep less scrollback on this computer?
 Keep less scrollback on {}?
 Keep {n} Lines
@@ -2913,10 +2919,15 @@ Not delivered: {} are commands and take no messages
 Not delivered: {} has left the project
 Not delivered: {} have left the project
 Not delivered: {} is a command and takes no messages
+Not saved: choose which “{}” to keep.
 Not shown. Agents can sign in through SSH with it once it is shared.
 Not shown. Agents sign in through SSH with it.
 Not shown. Nothing uses it while Key Use is Disabled.
 Not shown. Only release signing uses it.
+Not used: the item is no longer being edited.
+Not used: “{}” is no longer a password field.
+Not used: “{}” is no longer an SSH key field.
+Not used: “{}” was removed elsewhere.
 Olo Doctor sets up this key
 Olo Rescue
 Olo can’t verify the fan record
@@ -3024,6 +3035,7 @@ Type the keys. Esc cancels.
 Until you come back to this window
 Update Olo on this computer to see this item’s other fields here.
 Update Olo on {} to see this item’s other fields here.
+Use Saved
 Vault Details
 Video
 Remove the partial files from {n} interrupted downloads.
@@ -3034,6 +3046,7 @@ While “{}” is in front, the keys you press go to it, so Olo’s shortcuts wo
 Write a comment
 Write a comment…
 Your account can’t read {}.
+another app was in use
 attachments
 attachments and sections
 attachments and tags
@@ -8895,7 +8908,9 @@ Olo couldn’t restore the previous settings for {}. Check the display settings.
 “{}” updates itself again.
 “{}” wants to pair with this computer.
 “{}” wants you to sign in before it lets anything through. Click to open its sign-in page.
+“{}” was changed elsewhere. Your edits are kept.
 “{}” was copied to “{}”, but what it came from, “{}”, couldn’t all be removed: {}
+“{}” was deleted elsewhere. Your draft is still open.
 “{}” was not imported: {}
 “{}” wasn’t closed: the list changed since you opened the menu. Try again.
 “{}” wasn’t closed: {}.

@@ -92,6 +92,21 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *23:44* — Before on the left, now on the right. Above, the right password for an expired account: it was called incorrect and the panel shook, and now it says Can’t sign in with the system's reason under it. Below, the login screen as it comes back after a session that couldn't start: it said nothing, and now it says so with the cause. The reason stays until the person types, and the card grows downwards for a long one. An account locked after too many wrong passwords says Can’t sign in too, with the minutes left. The lock screen says Can’t unlock the same way.
 
 ![The login screen says why it refused](2026-12-25/234435-the-login-screen-says-why-it-refused.png)
+## 2026-12-26
+
+### Passwords: an item changed elsewhere while you edit it
+
+*06:53* — When a browser or another app changes the item you are editing, your draft stays and takes in what it can. If both sides changed the same value, the form asks which to keep, on the left. Show reveals both passwords, in the middle. On the right the item was deleted elsewhere: Save became Add, which makes a new item from the draft.
+
+![Passwords: an item changed elsewhere while you edit it](2026-12-26/065359-passwords-an-item-changed-elsewhere-while-you-ed.png)
+
+## 2026-12-25
+
+### Passwords: the item you press opens in a narrow window
+
+*22:55* — Before on the left, after on the right. In a window that shows one pane at a time, pressing the item already selected now opens it, after Back too. A new password’s Show can be pressed from the first character, and New and Show end where the field’s row does. An SSH public key wraps beside the scroll bar with none of its characters cut.
+
+![Passwords: the item you press opens in a narrow window](2026-12-25/225530-passwords-the-item-you-press-opens-in-a-narrow-w.png)
 
 ## 2026-12-24
 

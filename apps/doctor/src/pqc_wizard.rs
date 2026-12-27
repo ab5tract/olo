@@ -57,6 +57,8 @@ pub enum Msg {
     CopySshPub,
     GenerateWgPsk,
     CopyWgPsk,
+    /// The clipboard has the key, or why it hasn't.
+    WgPskCopied(Result<(), String>),
     OpenDiskBackup,
     ClearCopied(u64),
     Close,
@@ -674,9 +676,17 @@ impl View for PqcWizard {
             },
             Msg::CopyWgPsk => {
                 if let Some(psk) = &self.generated_psk {
-                    olo_kit::copy::secret(psk.as_str(), Duration::from_secs(45));
-                    self.note_copied("wg", cx);
+                    let to = cx.messenger();
+                    olo_kit::copy::secret(psk.as_str(), Duration::from_secs(45), move |went| _ = to.send(Msg::WgPskCopied(went.map_err(|e| e.to_string()))));
                 }
+            }
+            Msg::WgPskCopied(Ok(())) => {
+                self.wg_error = None;
+                self.note_copied("wg", cx);
+            }
+            Msg::WgPskCopied(Err(e)) => {
+                self.wg_error = Some(olo_kit::tr!("“{}” couldn’t be copied: {}.", "PresharedKey", e));
+                cx.invalidate();
             }
             Msg::OpenDiskBackup => {
                 let argv: Vec<std::ffi::OsString> = [std::ffi::OsString::from("olo-diskbackup")].into_iter().collect();

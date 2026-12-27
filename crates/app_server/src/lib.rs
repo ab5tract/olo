@@ -12,6 +12,7 @@ pub mod color;
 pub mod color_management;
 pub mod computer_layout;
 pub mod contacts;
+pub mod copy_answers;
 pub mod cursor;
 pub mod drawing;
 pub mod focus;
