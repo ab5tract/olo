@@ -310,7 +310,8 @@ pub struct DaemonStatus {
     /// Version of the read-only summary stream on the operator socket.
     #[serde(default)]
     pub helm: u8,
-    /// Read-only terminal cells on a separate operator stream.
+    /// Terminal previews on a separate operator stream. Version 4 also
+    /// accepts a scoped live attach on a fresh stream.
     #[serde(default)]
     pub helm_preview: u8,
     /// A person can list outstanding signatures after subscribing to updates.
@@ -1206,6 +1207,14 @@ pub struct GrantedKey {
     pub item_id: String,
     pub role: crate::VaultReleaseRole,
     pub fingerprint: String,
+}
+
+/// The visit and run that own a queued terminal change.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PtyView {
+    pub present: u64,
+    pub view_seq: u64,
+    pub pty_id: String,
 }
 
 /// RPC request frame (`olo-armada` / `oa` → `olo-armadad`).
@@ -2382,11 +2391,10 @@ pub enum Request {
         /// it is attached to, till [`Request::PtyDetach`] or the channel's end.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         present: Option<u64>,
-        /// Monotonic view counter on `present`, incremented by the app on each agent
-        /// `PtyAttach` and `PtyDetach`. The daemon ignores any agent attach/detach older
-        /// than the highest `view_seq` already applied on `present`, so out-of-order RPCs
-        /// across separate connections never drop the currently shown terminal. `None` from
-        /// older apps or job terminals.
+        /// The app numbers visits before sending an attach or detach.
+        /// On each presence channel the daemon keeps one counter for
+        /// the selected agent and a separate counter for each job.
+        /// Older apps can omit the number.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view_seq: Option<u64>,
     },
@@ -2396,8 +2404,7 @@ pub enum Request {
         tree_id: String,
         handle: String,
         present: u64,
-        /// Monotonic view counter matching [`Request::PtyAttach::view_seq`]. Ignored when
-        /// older than the highest `view_seq` already applied on `present`.
+        /// The next visit number, in the same order as `PtyAttach`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view_seq: Option<u64>,
     },
@@ -2442,6 +2449,8 @@ pub enum Request {
     PtyResize {
         tree_id: String,
         handle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<PtyView>,
         cols: u16,
         rows: u16,
         cell_w: u16,
@@ -2452,6 +2461,8 @@ pub enum Request {
     PtyColors {
         tree_id: String,
         handle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<PtyView>,
         foreground: [u8; 3],
         background: [u8; 3],
         #[serde(default)]
@@ -2738,6 +2749,29 @@ fn agent_list_screen_opt_in_can_be_read_by_a_daemon_without_it() {
     assert_eq!(old, PreviousRequest::AgentList { tree_id: Some("website".into()), tag: Some("builder".into()) });
     let ask: Request = serde_json::from_value(serde_json::json!({"method":"agent_list", "params":{"tree_id":"website", "tag":"builder"}})).unwrap();
     assert!(matches!(ask, Request::AgentList { include_screens: false, .. }));
+}
+
+#[cfg(test)]
+#[test]
+fn a_terminal_view_is_optional_in_both_directions() {
+    #[derive(Deserialize)]
+    #[serde(tag = "method", content = "params", rename_all = "snake_case")]
+    enum Previous {
+        PtyResize { cols: u16 },
+        PtyColors { foreground: [u8; 3] },
+    }
+    for mut old in [
+        serde_json::json!({"method":"pty_resize","params":{"tree_id":"t","handle":"a","cols":80,"rows":24,"cell_w":8,"cell_h":16}}),
+        serde_json::json!({"method":"pty_colors","params":{"tree_id":"t","handle":"a","foreground":[1,2,3],"background":[4,5,6]}}),
+    ] {
+        let request = serde_json::from_value::<Request>(old.clone()).unwrap();
+        assert!(matches!(request, Request::PtyResize { view: None, .. } | Request::PtyColors { view: None, .. }));
+        assert!(serde_json::to_value(request).unwrap()["params"].get("view").is_none());
+        old["params"]["view"] = serde_json::json!({"present":7,"view_seq":3,"pty_id":"run"});
+        let request = serde_json::from_value::<Request>(old).unwrap();
+        let previous = serde_json::from_value::<Previous>(serde_json::to_value(request).unwrap()).unwrap();
+        assert!(matches!(previous, Previous::PtyResize { cols: 80 } | Previous::PtyColors { foreground: [1,2,3] }));
+    }
 }
 
 #[cfg(test)]

@@ -378,8 +378,43 @@ impl AgentViewers {
         });
     }
 
+    fn current(&self, conn: u64, seq: u64, tree: &str, handle: &str) -> bool {
+        self.by_channel.get(&conn).is_some_and(|(last, key)| {
+            *last == seq && key.as_ref().is_some_and(|k| {
+                k.0 == tree && k.1 == handle && self.by_agent.get(k).is_some_and(|list| list.contains(&conn))
+            })
+        })
+    }
+
     fn viewers_of(&self, tree_id: &str, handle: &str) -> Vec<u64> {
         self.by_agent.get(&(tree_id.to_owned(), handle.to_owned())).cloned().unwrap_or_default()
+    }
+}
+
+// Each job can be open on several channels. Keep the last number
+// after a detach, until the job ends or that channel disconnects.
+#[derive(Default)]
+struct JobViewers {
+    active: Vec<u64>,
+    last: HashMap<u64, u64>,
+}
+
+impl JobViewers {
+    fn change(&mut self, conn: u64, seq: Option<u64>, attach: bool) -> bool {
+        if let Some(seq) = seq {
+            if self.last.get(&conn).is_some_and(|n| *n >= seq) {
+                return false;
+            }
+            self.last.insert(conn, seq);
+        }
+        if attach {
+            if !self.active.contains(&conn) {
+                self.active.push(conn);
+            }
+        } else {
+            self.active.retain(|c| *c != conn);
+        }
+        true
     }
 }
 
@@ -581,7 +616,7 @@ pub struct ArmadaEngine {
     pub jobs: Arc<JobRunner>,
     /// The presence channels each job's terminal is attached to, by job id (`PtyAttach` with
     /// `present`): its output goes to them alone ([`Self::to_viewers`]).
-    job_viewers: Mutex<HashMap<String, Vec<u64>>>,
+    job_viewers: Mutex<HashMap<String, JobViewers>>,
     /// The scoped presence channels each agent's terminal is attached to, ordered per channel
     /// by `view_seq` ([`Self::to_agent_viewers`]).
     agent_viewers: Mutex<AgentViewers>,
@@ -1098,6 +1133,8 @@ enum PtyTarget {
     Agent(Arc<olo_armada_pty::PtySession>),
     Job(Arc<olo_armada_pty::PtySession>, Box<olo_armada_proto::JobRecord>),
 }
+
+type CapturedPty = (String, olo_armada_pty::Snapshot, bool);
 
 impl PtyTarget {
     fn sess(&self) -> &Arc<olo_armada_pty::PtySession> {
@@ -2040,7 +2077,7 @@ impl ArmadaEngine {
         let Some(job) = olo_armada_pty::job::job_of(handle) else { return };
         let conns = {
             let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-            if ended { viewers.remove(job).unwrap_or_default() } else { viewers.get(job).cloned().unwrap_or_default() }
+            if ended { viewers.remove(job).map(|v| v.active) } else { viewers.get(job).map(|v| v.active.clone()) }.unwrap_or_default()
         };
         if conns.is_empty() {
             return;
@@ -2105,9 +2142,10 @@ impl ArmadaEngine {
         }
         {
             let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-            viewers.retain(|_, list| {
-                list.retain(|c| !conns.contains(c));
-                !list.is_empty()
+            viewers.retain(|_, job| {
+                job.active.retain(|c| !conns.contains(c));
+                job.last.retain(|c, _| !conns.contains(c));
+                !job.active.is_empty() || !job.last.is_empty()
             });
         }
     }
@@ -2115,7 +2153,7 @@ impl ArmadaEngine {
     /// The channels attached to job `job_id`'s terminal (a test's look).
     #[cfg(test)]
     pub(crate) fn viewers_of(&self, job_id: &str) -> Vec<u64> {
-        self.job_viewers.lock().unwrap_or_else(|e| e.into_inner()).get(job_id).cloned().unwrap_or_default()
+        self.job_viewers.lock().unwrap_or_else(|e| e.into_inner()).get(job_id).map(|v| v.active.clone()).unwrap_or_default()
     }
 
     /// The scoped channels attached to agent `(tree_id, handle)`'s terminal (a test's look).
@@ -5927,10 +5965,223 @@ impl ArmadaEngine {
         Ok(ResponseData::Agents(views))
     }
 
+    fn current_view(&self, target: &PtyTarget, conn: u64, seq: u64) -> bool {
+        match target {
+            PtyTarget::Agent(sess) => self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner()).current(conn, seq, &sess.tree_id, &sess.handle),
+            PtyTarget::Job(_, job) => self.job_viewers.lock().unwrap_or_else(|e| e.into_inner()).get(&job.job_id)
+                .is_some_and(|v| v.last.get(&conn) == Some(&seq) && v.active.contains(&conn)),
+        }
+    }
+
+    fn owns_view(&self, caller: &CallerContext, target: &PtyTarget, view: &olo_armada_proto::PtyView) -> bool {
+        let Some(user) = &caller.user else { return false };
+        target.sess().pty_id == view.pty_id
+            && self.people.user_of(view.present).as_deref() == Some(&user.handle)
+            && self.people.quick(view.present).is_none_or(|app| app.belongs_to(user))
+            && self.current_view(target, view.present, view.view_seq)
+    }
+
+    fn capture_pty(&self, caller: &CallerContext, request: Request, expected: Option<&str>) -> Result<Option<CapturedPty>, (String, String)> {
+        let (Request::PtyAttachPacked { tree_id, handle, cols, rows, present, view_seq }
+            | Request::PtyAttach { tree_id, handle, cols, rows, present, view_seq }) = request else { unreachable!() };
+        let gone = || ("no_channel".to_owned(), "This terminal belongs to another connection.".to_owned());
+        let quick = present.and_then(|conn| self.people.quick(conn));
+        if let Some(app) = &quick
+            && !caller.user.as_ref().is_some_and(|user| app.belongs_to(user))
+        {
+            return Err(gone());
+        }
+        let target = self.pty_target(caller, &tree_id, &handle)?;
+        if let Some(pty) = expected
+            && (!matches!(target, PtyTarget::Agent(_)) || pty != target.sess().pty_id || view_seq.is_none())
+        {
+            return Err(gone());
+        }
+        // Start hearing output before taking the snapshot. Only
+        // its own successful snapshot can complete this attach.
+        let terminal = quick.filter(|_| view_seq.is_some()).map(|_| Arc::new(std::sync::OnceLock::new()));
+        // (A job's output goes to the channels attached to it alone: this one, the
+        // asking person's own. A scoped agent channel attaches to the agent shown so
+        // unviewed agents' PTY output never crosses its link; `view_seq` keeps
+        // out-of-order attach/detach RPCs from clobbering the current view.)
+        let mut scoped = None;
+        match &target {
+            PtyTarget::Job(_, job) => {
+                let mine = caller.user.as_ref().map(|u| u.handle.as_str());
+                let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                let conn = present.filter(|conn| self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)).ok_or_else(|| {
+                    ("no_channel".to_owned(), format!("job `{}`’s terminal is shown on the asking app’s own presence channel, which this request didn’t name: the app is older than jobs on a terminal, or its channel has closed", job.name))
+                })?;
+                let terminals = self.people.terminals(conn);
+                if !viewers.entry(job.job_id.clone()).or_default().change(conn, view_seq, true) {
+                    return Ok(None);
+                }
+                scoped = view_seq.map(|seq| (conn, seq));
+                if let Some(terminals) = terminals {
+                    terminals.asked(&tree_id, &handle, &target.sess().pty_id);
+                }
+            }
+            PtyTarget::Agent(_) => {
+                let mine = caller.user.as_ref().map(|u| u.handle.as_str());
+                if let Some(conn) = present.filter(|conn| self.people.is_scoped_pty(*conn) && self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)) {
+                    let terminals = self.people.terminals(conn);
+                    let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                    let (applied, moved_off) = viewers.attach(conn, (tree_id.clone(), handle.clone()), view_seq, terminal.clone());
+                    if !applied {
+                        // A superseded view changes nothing, including the
+                        // grid. Older apps still expect an acknowledgement.
+                        return Ok(None);
+                    }
+                    scoped = view_seq.map(|seq| (conn, seq));
+                    if let Some(terminals) = terminals {
+                        if let Some((tree, agent)) = moved_off {
+                            terminals.left(&tree, &agent);
+                        }
+                        terminals.asked(&tree_id, &handle, &target.sess().pty_id);
+                    }
+                } else if expected.is_some() {
+                    return Err(gone());
+                }
+            }
+        }
+        let sess = target.sess();
+        let began = Instant::now();
+        if cols >= 20 && rows >= 5 {
+            let _ = sess.resize_if(cols, rows, 0, 0, || {
+                scoped.is_none_or(|(conn, seq)| self.current_view(&target, conn, seq))
+            });
+        }
+        // (Its screen with the number of its last change, for the app to apply what
+        // is pushed after it in order; waited for where its program is in the middle
+        // of writing a sequence, a second at most.)
+        let resized = Instant::now();
+        let shot = sess.snapshot(olo_armada_pty::SNAPSHOT_WAIT).map_err(|e| ("snapshot_err".into(), e.to_string()))?;
+        tracing::debug!(stage = "capture", resize_us = resized.duration_since(began).as_micros() as u64, capture_us = resized.elapsed().as_micros() as u64, bytes = shot.bytes.len());
+        if let Some(terminal) = terminal {
+            let _ = terminal.set(sess.pty_id.clone());
+        }
+        // (Read after the viewer was registered above: its program's end came before
+        // this, and is said here, or comes after, and is pushed to the viewer. Ended
+        // before it was attached, it was told to nobody, and an app back from another
+        // agent typed into it what was meant for a live run.)
+        let ended = !sess.is_alive();
+        Ok(Some((sess.pty_id.clone(), shot, ended)))
+    }
+
+    pub(crate) fn capture_live(&self, caller: &CallerContext, ask: &olo_armada_proto::helm_preview::Attach) -> Result<(olo_armada_pty::Snapshot, bool), (String, String)> {
+        let agent = self.db.get_agent_by_id(&ask.target.agent_id).map_err(|e| e.refusal())?;
+        if agent.manifest.tree_id != ask.target.tree_id || !ask.target.clone().whole().valid_terminal() {
+            return Err(("no_channel".into(), "This terminal belongs to another connection.".into()));
+        }
+        let mut req = Request::PtyAttach {
+            tree_id: ask.target.tree_id.clone(), handle: agent.manifest.handle, cols: ask.cols, rows: ask.rows,
+            present: Some(ask.present), view_seq: Some(ask.view_seq),
+        };
+        let who = self.who(caller)?;
+        self.check_fork_write_guard(caller, &req)?;
+        self.authorize(&who, &mut req)?;
+        self.refuse_agent_road(caller, &req)?;
+        let Some((_, shot, ended)) = self.capture_pty(caller, req, Some(&ask.target.pty_id))? else {
+            return Err(("no_channel".into(), "This terminal belongs to another connection.".into()));
+        };
+        Ok((shot, ended))
+    }
+
+    pub(crate) fn live_view(&self, caller: &CallerContext, ask: &olo_armada_proto::helm_preview::Attach) -> bool {
+        let Some(user) = &caller.user else { return false };
+        if !self.people.is_scoped_pty(ask.present) || self.people.user_of(ask.present).as_deref() != Some(&user.handle)
+            || self.people.quick(ask.present).is_some_and(|app| !app.belongs_to(user))
+        {
+            return false;
+        }
+        let Ok(agent) = self.db.get_agent_by_id(&ask.target.agent_id) else { return false };
+        let tree = &ask.target.tree_id;
+        let handle = &agent.manifest.handle;
+        agent.manifest.tree_id == *tree && self.ptys.get(tree, handle).is_some_and(|p| p.pty_id == ask.target.pty_id)
+            && self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner()).current(ask.present, ask.view_seq, tree, handle)
+    }
+
+    fn terminal_view_request(&self, caller: &CallerContext, req: Request) -> Result<ResponseData, (String, String)> {
+        let packed = matches!(req, Request::PtyAttachPacked { .. });
+        match req {
+            attach @ (Request::PtyAttachPacked { .. } | Request::PtyAttach { .. }) => {
+                let Some((pty_id, shot, ended)) = self.capture_pty(caller, attach, None)? else {
+                    return Ok(ResponseData::Ok);
+                };
+                if packed {
+                    let snapshot = olo_armada_proto::helm_preview::pack(&shot.bytes);
+                    return Ok(ResponseData::PtyPacked { pty_id, snapshot, cols: shot.cols, rows: shot.rows, seq: shot.seq, ended });
+                }
+                Ok(ResponseData::PtyAttached { pty_id, snapshot: shot.bytes, cols: shot.cols, rows: shot.rows, seq: Some(shot.seq), ended })
+            }
+
+            Request::PtyResize { tree_id, handle, view, cols, rows, cell_w, cell_h } => {
+                let target = self.pty_target(caller, &tree_id, &handle)?;
+                target.sess().resize_if(cols, rows, cell_w, cell_h, || {
+                    view.as_ref().is_none_or(|v| self.owns_view(caller, &target, v))
+                }).map_err(|e| ("pty_resize_err".into(), e.to_string()))?;
+                Ok(ResponseData::Ok)
+            }
+
+            Request::PtyColors { tree_id, handle, view, foreground, background, cursor, palette } => {
+                let target = self.pty_target(caller, &tree_id, &handle)?;
+                target.sess().set_colors_if(foreground, background, cursor, &palette, || {
+                    view.as_ref().is_none_or(|v| self.owns_view(caller, &target, v))
+                }).map_err(|e| ("pty_colors_err".into(), e.to_string()))?;
+                Ok(ResponseData::Ok)
+            }
+
+            // (A terminal no longer shown on that presence channel: a job's, or a scoped agent's.)
+            Request::PtyDetach { tree_id, handle, present, view_seq } => {
+                // (Its own channel alone: another person's is theirs to let go.)
+                let mine = caller.user.as_ref().map(|u| u.handle.as_str());
+                if self.people.user_of(present).is_none_or(|whose| Some(whose.as_str()) == mine)
+                    && self.people.quick(present).is_none_or(|app| caller.user.as_ref().is_some_and(|user| app.belongs_to(user)))
+                {
+                    let terminals = self.people.terminals(present);
+                    if let Some(job_id) = olo_armada_pty::job::job_of(&handle) {
+                        // A detach can arrive before the very first attach.
+                        let track = view_seq.is_some() && self.jobs.terminal(job_id).is_some();
+                        let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                        // A disconnect clears the last number under this lock.
+                        // A later detach must leave that channel out of the map.
+                        if view_seq.is_some() && self.people.user_of(present).is_none() {
+                            return Ok(ResponseData::Ok);
+                        }
+                        if track {
+                            viewers.entry(job_id.to_owned()).or_default();
+                        }
+                        if let Some(job) = viewers.get_mut(job_id) {
+                            if !job.change(present, view_seq, false) {
+                                return Ok(ResponseData::Ok);
+                            }
+                            if job.active.is_empty() && job.last.is_empty() {
+                                viewers.remove(job_id);
+                            }
+                        }
+                        if let Some(terminals) = terminals {
+                            terminals.left(&tree_id, &handle);
+                        }
+                    } else {
+                        let key = (tree_id, handle);
+                        let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                        if viewers.detach(present, &key, view_seq)
+                            && let Some(terminals) = terminals
+                        {
+                            terminals.left(&key.0, &key.1);
+                        }
+                    }
+                }
+                Ok(ResponseData::Ok)
+            }
+
+            _ => unreachable!(),
+        }
+    }
+
     fn dispatch(&self, caller: &CallerContext, req: Request) -> Result<ResponseData, (String, String)> {
         let dbe = |e: crate::db::DbError| e.refusal();
         self.refuse_agent_road(caller, &req)?;
-        let packed = matches!(req, Request::PtyAttachPacked { .. });
         match req {
             Request::Hello { protocol_version, client_name: _, user } => {
                 if protocol_version != PROTOCOL_VERSION {
@@ -6072,12 +6323,16 @@ impl ArmadaEngine {
                     if by_agent && h != handle && self.is_persons_terminal(&tree_id, &h) {
                         continue;
                     }
+                    let started = Instant::now();
                     let held = self.hold_run(&tree_id, &h, RunWork::Stop);
+                    tracing::debug!(stage = "stop_queue", elapsed_us = started.elapsed().as_micros() as u64);
                     let declined = self.db.decline_return(&tree_id, &h);
                     // (Nor started again at its turn's end by a restart deferred till then: it
                     // takes what changed at its next start.)
                     let (cli, state) = self.db.get_agent(&tree_id, &h).map(|ag| (ag.manifest.cli, ag.state)).unwrap_or((CliKind::Command, AgentState::Unknown { reason: String::new() }));
+                    let started = Instant::now();
                     self.stop_run_held(&tree_id, &h, cli, &state);
+                    tracing::debug!(stage = "stop_run", elapsed_us = started.elapsed().as_micros() as u64);
                     declined.map_err(dbe)?;
                     self.db.retire_drain_notice(&tree_id, &h).map_err(dbe)?;
                     #[cfg(test)]
@@ -6776,77 +7031,8 @@ impl ArmadaEngine {
             Request::NotificationsDrain { user_handle } => Ok(ResponseData::Notifications(self.db.drain_notifications(&user_handle).map_err(dbe)?)),
 
             // --- PTY Attach / Input / Resize ---
-            Request::PtyAttachPacked { tree_id, handle, cols, rows, present, view_seq }
-            | Request::PtyAttach { tree_id, handle, cols, rows, present, view_seq } => {
-                let quick = present.and_then(|conn| self.people.quick(conn));
-                if let Some(app) = &quick
-                    && !caller.user.as_ref().is_some_and(|user| app.belongs_to(user))
-                {
-                    return Err(("no_channel".into(), "This terminal belongs to another connection.".into()));
-                }
-                let target = self.pty_target(caller, &tree_id, &handle)?;
-                // Start hearing output before taking the snapshot. Only
-                // its own successful snapshot can complete this attach.
-                let terminal = quick.filter(|_| view_seq.is_some()).map(|_| Arc::new(std::sync::OnceLock::new()));
-                // (A job's output goes to the channels attached to it alone: this one, the
-                // asking person's own. A scoped agent channel attaches to the agent shown so
-                // unviewed agents' PTY output never crosses its link; `view_seq` keeps
-                // out-of-order attach/detach RPCs from clobbering the current view.)
-                match &target {
-                    PtyTarget::Job(_, job) => {
-                        let mine = caller.user.as_ref().map(|u| u.handle.as_str());
-                        let conn = present.filter(|conn| self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)).ok_or_else(|| {
-                            ("no_channel".to_owned(), format!("job `{}`’s terminal is shown on the asking app’s own presence channel, which this request didn’t name: the app is older than jobs on a terminal, or its channel has closed", job.name))
-                        })?;
-                        let terminals = self.people.terminals(conn);
-                        let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-                        let conns = viewers.entry(job.job_id.clone()).or_default();
-                        if !conns.contains(&conn) {
-                            conns.push(conn);
-                        }
-                        if let Some(terminals) = terminals {
-                            terminals.asked(&tree_id, &handle, &target.sess().pty_id);
-                        }
-                    }
-                    PtyTarget::Agent(_) => {
-                        let mine = caller.user.as_ref().map(|u| u.handle.as_str());
-                        if let Some(conn) = present.filter(|conn| self.people.is_scoped_pty(*conn) && self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)) {
-                            let terminals = self.people.terminals(conn);
-                            let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
-                            let (applied, moved_off) = viewers.attach(conn, (tree_id.clone(), handle.clone()), view_seq, terminal.clone());
-                            if let Some(terminals) = terminals {
-                                if let Some((tree, agent)) = moved_off {
-                                    terminals.left(&tree, &agent);
-                                }
-                                if applied {
-                                    terminals.asked(&tree_id, &handle, &target.sess().pty_id);
-                                }
-                            }
-                        }
-                    }
-                }
-                let sess = target.sess();
-                if cols >= 20 && rows >= 5 {
-                    let _ = sess.resize(cols, rows, 0, 0);
-                }
-                // (Its screen with the number of its last change, for the app to apply what
-                // is pushed after it in order; waited for where its program is in the middle
-                // of writing a sequence, a second at most.)
-                let shot = sess.snapshot(olo_armada_pty::SNAPSHOT_WAIT).map_err(|e| ("snapshot_err".into(), e.to_string()))?;
-                if let Some(terminal) = terminal {
-                    let _ = terminal.set(sess.pty_id.clone());
-                }
-                // (Read after the viewer was registered above: its program's end came before
-                // this, and is said here, or comes after, and is pushed to the viewer. Ended
-                // before it was attached, it was told to nobody, and an app back from another
-                // agent typed into it what was meant for a live run.)
-                let ended = !sess.is_alive();
-                if packed {
-                    let snapshot = olo_armada_proto::helm_preview::pack(&shot.bytes);
-                    return Ok(ResponseData::PtyPacked { pty_id: sess.pty_id.clone(), snapshot, cols: shot.cols, rows: shot.rows, seq: shot.seq, ended });
-                }
-                Ok(ResponseData::PtyAttached { pty_id: sess.pty_id.clone(), snapshot: shot.bytes, cols: shot.cols, rows: shot.rows, seq: Some(shot.seq), ended })
-            }
+            Request::PtyAttachPacked { .. } | Request::PtyAttach { .. } | Request::PtyDetach { .. }
+            | Request::PtyResize { .. } | Request::PtyColors { .. } => self.terminal_view_request(caller, req),
 
             Request::PtyInput { tree_id, handle, bytes, writer, seq, typed, pty_id, keys } => {
                 let target = self.pty_target(caller, &tree_id, &handle)?;
@@ -6908,50 +7094,6 @@ impl ArmadaEngine {
                 let sess = Some(target.sess()).filter(|s| s.pty_id == pty_id).ok_or_else(gone)?;
                 let text = sess.copied(id).ok_or_else(gone)?;
                 Ok(ResponseData::PtyCopy { text: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, text) })
-            }
-
-            Request::PtyResize { tree_id, handle, cols, rows, cell_w, cell_h } => {
-                let target = self.pty_target(caller, &tree_id, &handle)?;
-                target.sess().resize(cols, rows, cell_w, cell_h).map_err(|e| ("pty_resize_err".into(), e.to_string()))?;
-                Ok(ResponseData::Ok)
-            }
-
-            Request::PtyColors { tree_id, handle, foreground, background, cursor, palette } => {
-                let target = self.pty_target(caller, &tree_id, &handle)?;
-                target.sess().set_colors(foreground, background, cursor, &palette).map_err(|e| ("pty_colors_err".into(), e.to_string()))?;
-                Ok(ResponseData::Ok)
-            }
-
-            // (A terminal no longer shown on that presence channel: a job's, or a scoped agent's.)
-            Request::PtyDetach { tree_id, handle, present, view_seq } => {
-                // (Its own channel alone: another person's is theirs to let go.)
-                let mine = caller.user.as_ref().map(|u| u.handle.as_str());
-                if self.people.user_of(present).is_none_or(|whose| Some(whose.as_str()) == mine)
-                    && self.people.quick(present).is_none_or(|app| caller.user.as_ref().is_some_and(|user| app.belongs_to(user)))
-                {
-                    let terminals = self.people.terminals(present);
-                    if let Some(job_id) = olo_armada_pty::job::job_of(&handle) {
-                        let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(conns) = viewers.get_mut(job_id) {
-                            conns.retain(|c| *c != present);
-                            if conns.is_empty() {
-                                viewers.remove(job_id);
-                            }
-                        }
-                        if let Some(terminals) = terminals {
-                            terminals.left(&tree_id, &handle);
-                        }
-                    } else {
-                        let key = (tree_id, handle);
-                        let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
-                        if viewers.detach(present, &key, view_seq)
-                            && let Some(terminals) = terminals
-                        {
-                            terminals.left(&key.0, &key.1);
-                        }
-                    }
-                }
-                Ok(ResponseData::Ok)
             }
 
             // --- Remote Host Token Manager ---
@@ -8583,7 +8725,9 @@ impl ArmadaEngine {
     /// Agent `handle` started at `caller`'s asking: said to be a person's start, where it is.
     fn start_agent_internal(&self, tree_id: &str, handle: &str, caller: &CallerContext) -> Result<AgentView, (String, String)> {
         let by = self.acting(caller)?;
+        let started = Instant::now();
         let held = self.hold_run(tree_id, handle, RunWork::Start);
+        tracing::debug!(stage = "start_queue", elapsed_us = started.elapsed().as_micros() as u64);
         self.start_held(tree_id, handle, caller, &held, &by)
     }
 
@@ -9008,9 +9152,11 @@ impl ArmadaEngine {
         let mut record = None;
         let mut backup_said = None;
         if let Some(ref cid) = resume_id {
+            let backup_at = Instant::now();
             if let Ok(crate::harness::Backup::TooLarge(bytes)) = backup_conversation(stored.manifest.cli, &store, &stored.manifest.cwd, cid, &self.state_dir.join("backups")) {
                 backup_said = Some(format!("its conversation ({} MB) wasn't backed up: its file system can't clone it, and it is larger than a copy is made of", bytes >> 20));
             }
+            tracing::debug!(stage = "start_backup", elapsed_us = backup_at.elapsed().as_micros() as u64);
             let (cli, cwd) = (stored.manifest.cli, &stored.manifest.cwd);
             if let Ok(Some((its, bytes))) = crate::harness::record_and_bytes(cli, &store, cwd, cid) {
                 before_bytes = bytes;
@@ -9445,7 +9591,8 @@ impl ArmadaEngine {
         if let Some(ref cid) = resume_id
             && stored.manifest.cli != CliKind::Command
         {
-            let wait_deadline = Instant::now() + Duration::from_millis(2500);
+            let began = Instant::now();
+            let wait_deadline = began + Duration::from_millis(2500);
             let mut screen_text = String::new();
             while Instant::now() < wait_deadline && sess.is_alive() {
                 screen_text = sess.plain_text(30);
@@ -9454,6 +9601,7 @@ impl ArmadaEngine {
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
+            tracing::debug!(stage = "start_resume", elapsed_us = began.elapsed().as_micros() as u64);
             if let Err(why) = verify_resume_stage1_loaded(stored.manifest.cli, &store, &stored.manifest.cwd, cid, &screen_text) {
                 stored.state = AgentState::ResumeMismatch { expected: cid.clone(), actual: why.clone() };
                 stored.lineage.resume_verified = false;
@@ -10270,7 +10418,7 @@ impl ArmadaEngine {
             monitor_at_rest: self.monitor_at_rest.load(Ordering::Relaxed),
             ordered_views: true,
             helm: olo_armada_proto::helm::VERSION,
-            helm_preview: olo_armada_proto::helm_preview::VERSION,
+            helm_preview: olo_armada_proto::helm_preview::LIVE_VERSION,
             vault_pending: true,
             change_harness: true,
             files: true,
@@ -11821,6 +11969,9 @@ impl ArmadaEngine {
                     said,
                     None,
                 );
+            }
+            Owner::Unknown { refused: true, why, .. } if stored.manifest.cli == CliKind::Antigravity => {
+                return Err(("not_its_conversation".into(), format!("{cid} couldn't be checked as {cwd}'s: {why}")));
             }
             Owner::Unknown { refused: true, .. } => return Err(follow::codex_unverified(cid, &cwd)),
             Owner::Unknown { record, why, .. } => {
@@ -14701,9 +14852,37 @@ exec cat
         assert!(!attach(&agent_caller(&eng, "t", "b-1"), Some(shown)).ok, "an agent attached a job's terminal");
         let Some(ResponseData::PtyAttached { pty_id, seq: Some(at), .. }) = attach(&dana, Some(shown)).data else { panic!("not attached, or its snapshot unnumbered") };
         assert!(attach(&dana, Some(other)).ok);
+        // The second visit reaches the host before the first visit's detach.
+        let visit = |seq| ask(&eng, &dana, Request::PtyAttach {
+            tree_id: "t".into(), handle: handle.clone(), cols: 80, rows: 24, present: Some(shown), view_seq: Some(seq),
+        });
+        let leave = |seq| ask(&eng, &dana, Request::PtyDetach { tree_id: "t".into(), handle: handle.clone(), present: shown, view_seq: Some(seq) });
+        let Some(ResponseData::PtyAttached { seq: Some(latest), .. }) = visit(3).data else { panic!("no second snapshot") };
+        assert!(latest >= at && leave(2).ok);
+        assert!(eng.viewers_of(&job.job_id).contains(&shown), "late detach silenced the new job visit");
+        let check_departed = |departed| {
+            assert!(ask(&eng, &dana, Request::PtyDetach { tree_id: "t".into(), handle: handle.clone(), present: departed, view_seq: Some(9) }).ok);
+            assert!(!eng.job_viewers.lock().unwrap()[&job.job_id].last.contains_key(&departed), "late detach restored a departed channel");
+            assert_eq!(attach(&dana, Some(departed)).error_code.as_deref(), Some("no_channel"));
+        };
+        let (evicted, _rx) = channel(&dana);
+        assert!(attach(&dana, Some(evicted)).ok);
+        eng.evict_present(&[evicted]);
+        check_departed(evicted);
+        // Hold cleanup at the viewer lock. Even on a normal close the
+        // channel must already be gone before its visits can be cleared.
+        let closing = Present::open_scoped(&eng, dana.user.as_ref().unwrap(), None);
+        let departed = closing.conn;
+        assert!(attach(&dana, Some(departed)).ok);
+        let viewers = eng.job_viewers.lock().unwrap();
+        closing.stream.shutdown(std::net::Shutdown::Write).unwrap();
+        until("the channel retired before viewer cleanup", 10, &|| eng.people.user_of(departed).is_none());
+        drop(viewers);
+        closing.close();
+        check_departed(departed);
         // (A size set is told where it is shown, numbered after the snapshot, as an agent's
         // terminal's: the window's copy is made the host's size in its order.)
-        assert!(ask(&eng, &dana, Request::PtyResize { tree_id: "t".into(), handle: handle.clone(), cols: 100, rows: 30, cell_w: 9, cell_h: 18 }).ok);
+        assert!(ask(&eng, &dana, Request::PtyResize { view: None, tree_id: "t".into(), handle: handle.clone(), cols: 100, rows: 30, cell_w: 9, cell_h: 18 }).ok);
         let deadline = Instant::now() + Duration::from_secs(10);
         let resized = loop {
             match shown_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -14712,7 +14891,7 @@ exec cat
                 Err(_) => break None,
             }
         };
-        assert!(resized.as_ref().is_some_and(|(p, seq)| *p == pty_id && *seq > at), "its size wasn't told where it is shown, after its snapshot: {resized:?}");
+        assert!(resized.as_ref().is_some_and(|(p, seq)| *p == pty_id && *seq > latest), "its size wasn't told where it is shown, after its snapshot: {resized:?}");
         assert!(ask(&eng, &dana, Request::DaemonScrollback { lines: 25_000, lower: false }).ok);
         let deadline = Instant::now() + Duration::from_secs(10);
         let kept = loop {
@@ -14739,6 +14918,9 @@ exec cat
             job_screen(rx, &handle, seen, 10, &|seen, _| seen.contains("took 15"));
             assert!(seen.contains("took 15"), "a window attached wasn't shown it: {seen:?}");
         }
+        assert!(leave(5).ok && visit(4).ok);
+        assert!(!eng.viewers_of(&job.job_id).contains(&shown), "late attach revived a closed job visit");
+        assert!(visit(6).ok);
         assert!(ask(&eng, &dana, Request::PtyDetach { tree_id: "t".into(), handle: handle.clone(), present: other, view_seq: None }).ok);
         let said = || eng.db.list_events_since("t", 0, &[EventKind::JobInput], 100).unwrap().into_iter().map(|e| e.summary).collect::<Vec<String>>();
         // (No Enter: recorded once it has been quiet a second.)
@@ -22372,7 +22554,7 @@ exec cat"#;
             let started = ask(&eng, &CallerContext::operator(), Request::AgentStart { tree_id: "site".into(), handle: handle.into() });
             assert!(started.ok, "{:?}", started.error);
         }
-        let taller = ask(&eng, &CallerContext::operator(), Request::PtyResize { tree_id: "site".into(), handle: "pi".into(), cols: 120, rows: 72, cell_w: 9, cell_h: 18 });
+        let taller = ask(&eng, &CallerContext::operator(), Request::PtyResize { view: None, tree_id: "site".into(), handle: "pi".into(), cols: 120, rows: 72, cell_w: 9, cell_h: 18 });
         assert!(taller.ok, "{:?}", taller.error);
         let screen_of = |handle: &str| eng.ptys.get("site", handle).map(|sess| sess.plain_text(200)).unwrap_or_default();
         let given = |handle: &str| screen_of(handle).lines().filter(|l| l.starts_with("got<") && l.contains(&format!("remember-{handle}"))).count();
@@ -27307,7 +27489,7 @@ exec cat > "$PWD/keys""#;
         let stored = || eng.db.get_agent("site", "pi-1").unwrap();
         // (A terminal Pi's reader takes whole: it reads its last 28 rows.)
         until("its run begun", 30, &|| eng.ptys.get("site", "pi-1").is_some());
-        let resized = ask(&eng, &CallerContext::operator(), Request::PtyResize { tree_id: "site".into(), handle: "pi-1".into(), cols: 120, rows: 24, cell_w: 9, cell_h: 18 });
+        let resized = ask(&eng, &CallerContext::operator(), Request::PtyResize { view: None, tree_id: "site".into(), handle: "pi-1".into(), cols: 120, rows: 24, cell_w: 9, cell_h: 18 });
         assert!(resized.ok, "{:?}", resized.error);
         show(&work, 0, &codex_box("make deploy-one"));
         until("read as its box", 30, &|| matches!(&stored().state, AgentState::WaitingApproval(b) if b.command.as_deref() == Some("make deploy-one")));
@@ -27335,7 +27517,7 @@ exec cat > "$PWD/keys""#;
         let made = ask(eng, &CallerContext::operator(), Request::AgentUpsert { manifest: pi, start_now: true });
         assert!(made.ok, "{:?}", made.error);
         until("its run begun", 30, &|| eng.ptys.get("site", "pi-1").is_some());
-        let resized = ask(eng, &CallerContext::operator(), Request::PtyResize { tree_id: "site".into(), handle: "pi-1".into(), cols: 120, rows: 24, cell_w: 9, cell_h: 18 });
+        let resized = ask(eng, &CallerContext::operator(), Request::PtyResize { view: None, tree_id: "site".into(), handle: "pi-1".into(), cols: 120, rows: 24, cell_w: 9, cell_h: 18 });
         assert!(resized.ok, "{:?}", resized.error);
         work
     }
@@ -28871,6 +29053,52 @@ exec cat > "$PWD/keys""#;
     }
 
     #[test]
+    fn an_unsafe_agy_record_blocks_start_without_losing_the_saved_id() {
+        use std::os::unix::fs::symlink;
+        let (eng, dir) = test_engine();
+        eng.hold_clock();
+        project(&eng, "site");
+        let cwd = dir.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let fake = write_fake_script(&dir, "fake-agy", "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.part\nmv argv.part argv\nexec sleep 60\n");
+        eng.agy_auth.override_cli(CliKind::Antigravity, fake);
+        let op = CallerContext::operator();
+        let mut lead = AgentManifest::minimal("site", "lead", CliKind::Antigravity, cwd.to_string_lossy());
+        lead.role = Some("lead".into());
+        lead.policy.allow_token_pool = false;
+        let id = "00000000-0000-4000-8000-000000000042";
+        lead.conversation_id = Some(id.into());
+        let store = eng.store_of(&lead);
+        let db = store.agy_db(id);
+        let wal = db.with_extension("db-wal");
+        assert!(ask(&eng, &op, Request::AgentUpsert { manifest: lead, start_now: false }).ok);
+        let start = || ask(&eng, &op, Request::AgentStart { tree_id: "site".into(), handle: "lead".into() });
+        let argv = cwd.join("argv");
+        crate::conversations::tests::agy_conversation(&store.agy(), id, &[&dir.join("other")], &dir.join("stage"));
+        for file in [&db, &wal] {
+            let original = dir.join("original");
+            std::fs::rename(file, &original).unwrap();
+            symlink(&original, file).unwrap();
+            let answer = start();
+            if answer.ok {
+                until("read the launch arguments", PTY_TEST_HANG_GUARD_SECS, &|| argv.exists());
+            }
+            assert!(!argv.exists(), "rejected record reached agy: {:?}", std::fs::read_to_string(&argv));
+            assert_eq!(answer.error_code.as_deref(), Some("not_its_conversation"), "{:?}", answer.error);
+            let saved = eng.db.get_agent("site", "lead").unwrap();
+            assert_eq!(saved.lineage.conversation_id.or(saved.manifest.conversation_id).as_deref(), Some(id));
+            std::fs::rename(&original, file).unwrap();
+        }
+        // A genuinely absent record keeps the existing resume policy.
+        std::fs::remove_file(wal).unwrap();
+        std::fs::remove_file(db).unwrap();
+        assert!(start().ok);
+        until("read the launch arguments", PTY_TEST_HANG_GUARD_SECS, &|| argv.exists());
+        assert!(std::fs::read_to_string(argv).unwrap().contains(&format!("--resume\n{id}\n")));
+        assert!(ask(&eng, &op, Request::AgentStop { tree_id: "site".into(), handle: "lead".into(), tree_subtree: false }).ok);
+    }
+
+    #[test]
     fn antigravity_delivers_mail_at_a_live_prompt_under_a_quota_redraw() {
         const HANG_GUARD_SECS: u64 = 30;
         let (eng, dir) = test_engine();
@@ -29859,7 +30087,7 @@ exec cat > "$PWD/keys""#;
                 assert!(matches!(&push, ServerPush::PtyOutput { bytes, .. } if bytes.as_slice() == [byte]), "expected byte {byte}, got {push:?}");
                 heard.push(push);
             }
-            assert!(request(Request::PtyResize { tree_id: "site".into(), handle: "words".into(), cols, rows, cell_w: 9, cell_h: 18 }).ok);
+            assert!(request(Request::PtyResize { view: None, tree_id: "site".into(), handle: "words".into(), cols, rows, cell_w: 9, cell_h: 18 }).ok);
             let push = next();
             assert!(matches!(&push, ServerPush::PtyResized { cols: c, rows: r, .. } if (*c, *r) == (cols, rows)), "expected {cols} × {rows}, got {push:?}");
             heard.push(push);
@@ -31051,10 +31279,28 @@ while True:
         assert!(ask(&eng, &dana_caller, Request::PtyDetach { tree_id: "site".into(), handle: "agent-a".into(), present: scoped.conn, view_seq: Some(2) }).ok);
         // Late detach/attach for B arrive AFTER the re-attach to A.
         assert!(ask(&eng, &dana_caller, Request::PtyDetach { tree_id: "site".into(), handle: "agent-b".into(), present: scoped.conn, view_seq: Some(4) }).ok);
-        assert!(ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "agent-b".into(), cols: 80, rows: 24, present: Some(scoped.conn), view_seq: Some(3) }).ok);
+        let b = eng.ptys.get("site", "agent-b").unwrap();
+        let stale = Request::PtyAttach { tree_id: "site".into(), handle: "agent-b".into(), cols: 121, rows: 31, present: Some(scoped.conn), view_seq: Some(3) };
+        let reply = ask(&eng, &dana_caller, stale);
+        assert!(reply.ok && matches!(reply.data, Some(ResponseData::Ok)), "a superseded view needs only an acknowledgement");
+        let shot = b.snapshot(olo_armada_pty::SNAPSHOT_WAIT).unwrap();
+        assert_eq!((shot.cols, shot.rows), (80, 24), "a late attach resized a terminal after its viewer left");
 
         assert_eq!(eng.agent_viewers_of("site", "agent-a"), vec![scoped.conn], "late detach(A, 2) must not drop A after attach(A, 5)");
         assert!(eng.agent_viewers_of("site", "agent-b").is_empty(), "stale attach(B, 3) must not re-attach B after attach(A, 5)");
+
+        let a = eng.ptys.get("site", "agent-a").unwrap();
+        let resize = |seq, pty_id, cols, rows| {
+            let view = Some(olo_armada_proto::PtyView { present: scoped.conn, view_seq: seq, pty_id });
+            assert!(ask(&eng, &dana_caller, Request::PtyResize {
+                tree_id: "site".into(), handle: "agent-a".into(), view, cols, rows, cell_w: 8, cell_h: 16,
+            }).ok);
+        };
+        resize(5, a.pty_id.clone(), 120, 40);
+        resize(1, a.pty_id.clone(), 80, 24);
+        resize(5, b.pty_id.clone(), 90, 30);
+        let shot = a.snapshot(olo_armada_pty::SNAPSHOT_WAIT).unwrap();
+        assert_eq!((shot.cols, shot.rows), (120, 40));
 
         // Emit on both B and A: A's live output must still reach `scoped`, B's must not.
         assert!(

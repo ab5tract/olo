@@ -1469,7 +1469,7 @@ fn a_codex_turn_with_a_tip_and_goal_takes_messages_while_it_works() {
   ← for agents · ? for shortcuts               Pursuing goal (12h 16m)   ⚠ 2 warnings · f2 to view"
     );
     let rig = CodexWaitPty::new(CliKind::Codex, false, &sample, false);
-    let resize = Request::PtyResize { tree_id: "site".into(), handle: "builder".into(), cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
+    let resize = Request::PtyResize { view: None, tree_id: "site".into(), handle: "builder".into(), cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
     assert!(ask(&rig.eng, &CallerContext::operator(), resize).ok);
     rig.draw("menu");
     until("Codex drew the quote and goal", HANG_GUARD_SECS, &|| rig.visible(|s| s.contains("shift+← to answer") && s.contains("f2 to view")));
@@ -2064,7 +2064,7 @@ fn a_codex_dialog_quoted_in_a_reply_never_holds_a_message() {
         codex_box("make pears")
     );
     let rig = CodexWaitPty::new(CliKind::Codex, true, &screen, false);
-    let resize = Request::PtyResize { tree_id: "site".into(), handle: "builder".into(), cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
+    let resize = Request::PtyResize { view: None, tree_id: "site".into(), handle: "builder".into(), cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
     assert!(ask(&rig.eng, &CallerContext::operator(), resize).ok);
     rig.eng.hold_clock();
     rig.draw("quote");
@@ -2146,7 +2146,7 @@ fn codex_rejects_a_delayed_digit_after_an_identical_folded_replacement() {
 fn codex_same_page_keeps_its_choice_through_a_redraw() {
     let rig = CodexWaitPty::new(CliKind::Codex, false, OPEN_FRUIT, false);
     let id = rig.question("opened");
-    let resize = Request::PtyResize { tree_id: "site".into(), handle: "builder".into(), cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
+    let resize = Request::PtyResize { view: None, tree_id: "site".into(), handle: "builder".into(), cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
     assert!(ask(&rig.eng, &CallerContext::operator(), resize).ok);
     std::fs::write(rig.dir.join("work/menu"), format!("• Working (4s • esc to interrupt)\n\n{OPEN_FRUIT}")).unwrap();
     rig.draw("opened");

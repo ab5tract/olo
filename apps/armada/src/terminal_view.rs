@@ -273,6 +273,7 @@ pub struct TerminalView {
     /// Since when the program has been in the middle of an update of its screen
     /// (synchronized output): the last whole frame is shown meanwhile, for a second at most.
     updating_since: Option<Instant>,
+    installed: Option<Instant>,
     #[cfg(test)]
     pub(crate) redraw_time: Option<Instant>,
     /// Only a snapshot of this same run may keep the old frame on screen.
@@ -381,6 +382,7 @@ impl TerminalView {
             laid: None,
             view_grid: None,
             updating_since: None,
+            installed: None,
             #[cfg(test)]
             redraw_time: None,
             run: None,
@@ -714,7 +716,12 @@ impl TerminalView {
         self.load(data, true, cx);
     }
 
-    /// The worker decoded the snapshot, including its history. An attach
+    pub fn history_loaded(&mut self, cx: &mut Cx<Self>) {
+        self.drawn.get_mut().frame_current = false;
+        cx.invalidate();
+    }
+
+    /// The worker decoded the visible screen. History can follow. An attach
     /// in the middle of synchronized output has no complete frame yet.
     /// Keep the last one only for the same numbered run in this view.
     pub fn install_agent(&mut self, term: GhosttyTerminal, run: Option<&str>, cx: &mut Cx<Self>) {
@@ -725,6 +732,7 @@ impl TerminalView {
         let held = self.held.take().filter(|held| run == Some(&held.pty));
         self.paths.forget();
         self.install(term, run.is_some(), cx);
+        self.installed = Some(Instant::now());
         self.run = run.map(str::to_owned);
         if held.is_some() {
             self.held = held;
@@ -820,16 +828,17 @@ impl TerminalView {
         self.follows_host && !self.awaiting && self.want().is_some_and(|want| want != (self.cols, self.rows))
     }
 
-    /// The view's size asked of the host, where the copy's isn't it.
+    /// Ask for the view's size, including a drag back to the size on
+    /// screen while a different size is still queued.
     fn tell_size(&mut self, cx: &mut Cx<Self>) {
-        let Some(want) = self.want().filter(|want| *want != (self.cols, self.rows)) else { return };
-        // (Told and not yet come back: not told again. Each layout while it waited told it
-        // once more, and the host was asked the same size twice.)
-        if self.awaiting && self.told == Some(want) {
+        let Some(want) = self.want() else { return };
+        let shown = want == (self.cols, self.rows);
+        if (self.awaiting && self.told == Some(want)) || (!self.awaiting && shown) {
             return;
         }
         let was_other = self.at_other_size();
-        (self.told, self.awaiting) = (Some(want), true);
+        // If the host already has this grid it sends no resize event.
+        (self.told, self.awaiting) = (Some(want), !shown);
         if let Some(cb) = self.on_resize.clone() {
             cb(want.0, want.1, cx);
         }
@@ -1834,6 +1843,9 @@ impl TerminalView {
             let Ok(missing) = read(frame) else { return };
             missing
         };
+        if let Some(at) = self.installed.take() {
+            tracing::debug!(stage = "terminal_frame", paint_us = at.elapsed().as_micros() as u64);
+        }
         *frame_current = !held;
         self.staged = false;
         let owner = frame.owner;

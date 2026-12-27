@@ -178,6 +178,17 @@ pub struct Snapshot {
     pub seq: u64,
 }
 
+impl Snapshot {
+    /// The renderable prefix must belong to one complete capture.
+    pub fn ready_end(&self) -> Option<usize> {
+        let mut framing = olo_rex_vt::SnapshotFramer::default();
+        if framing.advance(&self.bytes).ok()?? != self.bytes.len() {
+            return None;
+        }
+        framing.ready_end()
+    }
+}
+
 /// How long [`PtySession::snapshot`] waits for a program in the middle of writing a sequence
 /// to finish it (half a colour, half a character: libghostty encodes no screen then).
 pub const SNAPSHOT_WAIT: Duration = Duration::from_secs(1);
@@ -1057,7 +1068,17 @@ impl PtySession {
     /// each time its agent was selected or the app connected again, and a shell drawing
     /// its line again under the person's typing left stray letters.)
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) -> io::Result<()> {
+        self.resize_if(cols, rows, cell_w, cell_h, || true)
+    }
+
+    /// Check the view after earlier resizes finish. A newer attach that
+    /// arrives during this one will resize last, without holding a lock
+    /// shared with unrelated terminals.
+    pub fn resize_if(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16, current: impl FnOnce() -> bool) -> io::Result<()> {
         let mut size = self.size.lock().unwrap_or_else(|e| e.into_inner());
+        if !current() {
+            return Ok(());
+        }
         let next_cell = if cell_w == 0 || cell_h == 0 { size.2 } else { Some((cell_w, cell_h)) };
         if *size == (cols, rows, next_cell) {
             return Ok(());
@@ -1086,12 +1107,20 @@ impl PtySession {
     /// (Each colour `[r, g, b]`; `palette` the sixteen ANSI ones, fewer leaving the rest
     /// as they are.)
     pub fn set_colors(&self, foreground: [u8; 3], background: [u8; 3], cursor: Option<[u8; 3]>, palette: &[[u8; 3]]) -> io::Result<()> {
+        self.set_colors_if(foreground, background, cursor, palette, || true)
+    }
+
+    /// Recheck the visit after waiting for the terminal lock.
+    pub fn set_colors_if(&self, foreground: [u8; 3], background: [u8; 3], cursor: Option<[u8; 3]>, palette: &[[u8; 3]], current: impl FnOnce() -> bool) -> io::Result<()> {
         let rgb = |[r, g, b]: [u8; 3]| olo_rex_vt::Rgb::new(r, g, b);
         let mut theme = olo_rex_vt::TerminalTheme { foreground: rgb(foreground), background: rgb(background), cursor: cursor.map(rgb), ..Default::default() };
         for (slot, color) in theme.palette.iter_mut().zip(palette.iter().take(16)) {
             *slot = rgb(*color);
         }
         let mut term = self.term.lock().map_err(|_| io::Error::other("the terminal's lock is poisoned"))?;
+        if !current() {
+            return Ok(());
+        }
         term.apply_theme(&theme).map_err(|e| io::Error::other(e.to_string()))?;
         term.changed();
         Ok(())
