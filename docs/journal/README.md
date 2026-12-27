@@ -60,7 +60,7 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 ![Snap to Grid and Clean Up on the desktop](2026-12-27/095752-snap-to-grid-and-clean-up-on-the-desktop.png)
 ### Preferences warns about sharing with older AirPlay receivers
 
-*13:32*
+*13:32* — Olo can now pair with AirPlay receivers from before AirPlay 2, play films on them and show a screen there. When you choose one, the panel warns that a screen shown on it is a few seconds behind and that others on the network could see what you send. Before, its status was Older AirPlay and it couldn’t be paired.
 
 ![Preferences warns about sharing with older AirPlay receivers](2026-12-27/133204-preferences-warns-about-sharing-with-older-airpl.png)
 
