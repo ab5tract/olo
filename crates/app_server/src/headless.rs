@@ -1071,6 +1071,12 @@ fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize) -> Option<bo
     if mirror.is_none() {
         let t = std::time::Instant::now();
         state.pre_repaint(output, frame_target);
+        // pre_repaint queued the clients' frame callbacks. Let them
+        // draw the next frame while we draw and read back this one.
+        // The usual flush still delivers the capture and presentation.
+        if state.captures.pending() || !state.ipc.pending_screenshots.is_empty() || state.ipc.recording.is_some() {
+            let _ = state.display_handle.flush_clients();
+        }
         state.timings.phase("pre_repaint", t);
     }
     let desktop_color = state.desktop_color(output);
