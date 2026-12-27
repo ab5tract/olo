@@ -113,6 +113,9 @@ What Olo changed, so far (see "Every frame on time" in
   what would repeat is kept where every key reaches a client
   (`KeyboardTarget for WlSurface`). app_server's `key_repeat.rs` is the
   timer (HACKING, "Key repeat").
+- If a seat has lost its pointer, `wp_cursor_shape_manager_v1.get_pointer`
+  returns an inert device. The client can still destroy it. A replacement
+  pointer on that seat gets its own shape device.
 - A popup's pointer grab, replaced, ends the keyboard's grab only once
   the popups have gone (`PopupPointerGrab::unset`). Upstream ends it
   whenever the keyboard's grab has the replaced grab's serial, which a
@@ -170,8 +173,11 @@ What Olo changed, so far (see "Every frame on time" in
   stopped or been destroyed. A frame asked for just before the session's
   destroy then failed, though the protocol says that the destroy doesn't
   affect it. And a client whose shared window had closed was
-  disconnected at its third frame (`DuplicateFrame`), because a destroyed
-  frame is only cleared from the sessions still listed.
+  disconnected at its third frame (`DuplicateFrame`) when the compositor
+  lost track of its stopped session.
+- Each capture frame has a weak link to its session. Destroying the frame
+  frees the slot even if app_server rejected the share before listing it.
+  A viewer can request another frame before it hears `stopped`.
 - The capture session made from a cursor session outlives it, so it
   still hears of a new buffer size, the cursor session stays listed for
   it, and the handler hears when it is destroyed

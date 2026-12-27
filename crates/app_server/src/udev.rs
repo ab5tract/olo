@@ -2338,6 +2338,7 @@ const LOOKS_AFTER_LEAVING: [Duration; 4] = [Duration::from_millis(1500), Duratio
 /// How long a display is waited for to tell who it is (its EDID) before
 /// it is set up by its connector alone.
 const IDENTIFY_WAIT: Duration = Duration::from_secs(3);
+const IDENTIFY_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 enum DeviceAddError {
@@ -2464,6 +2465,18 @@ enum ConnectorAction {
 }
 
 impl OutputSetup {
+    // A failed read says nothing about whether the monitor is still
+    // connected. Keep the original deadline, then let a mode change
+    // restart setup as it would after a rejected mode.
+    fn probe_failed(&mut self, waits: &mut HashMap<connector::Handle, Instant>, handle: connector::Handle, elapsed: Duration) -> TimeoutAction {
+        if elapsed < IDENTIFY_WAIT {
+            return TimeoutAction::ToDuration(IDENTIFY_INTERVAL.min(IDENTIFY_WAIT - elapsed));
+        }
+        waits.remove(&handle);
+        self.awaiting_retry.insert(handle);
+        TimeoutAction::Drop
+    }
+
     fn forget(&mut self, connector: connector::Handle) {
         self.awaiting_retry.remove(&connector);
     }
@@ -2883,12 +2896,12 @@ impl AnvilState<UdevData> {
 
     /// A display still to tell who it is (`IDENTIFY_WAIT`): looked at
     /// again, if it is still plugged in.
-    fn identify_again(&mut self, node: DrmNode, handle: connector::Handle, crtc: crtc::Handle, since: Instant) {
-        let Some(device) = self.backend_data.backends.get_mut(&node) else { return };
+    fn identify_again(&mut self, node: DrmNode, handle: connector::Handle, crtc: crtc::Handle, since: Instant) -> TimeoutAction {
+        let Some(device) = self.backend_data.backends.get_mut(&node) else { return TimeoutAction::Drop };
         let scanner = &device.drm_scanner;
         let connected = scanner.connectors().get(&handle).is_some_and(|info| info.state() == connector::State::Connected);
         if !current_wait(device.identifying.get(&handle), since, connected, scanner.crtc_for_connector(&handle), crtc) {
-            return;
+            return TimeoutAction::Drop;
         }
         match device.drm_output_manager.device().get_connector(handle, false) {
             Ok(info) if info.state() == connector::State::Connected => {
@@ -2905,10 +2918,12 @@ impl AnvilState<UdevData> {
                     self.displays_settled();
                 }
             }
-            _ => {
+            Err(_) => return device.output_setup.probe_failed(&mut device.identifying, handle, since.elapsed()),
+            Ok(_) => {
                 device.identifying.remove(&handle);
             }
         }
+        TimeoutAction::Drop
     }
 
     fn connector_connected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
@@ -2981,10 +2996,7 @@ impl AnvilState<UdevData> {
             let since = *device.identifying.entry(connector.handle()).or_insert_with(Instant::now);
             if since.elapsed() < IDENTIFY_WAIT {
                 let handle = connector.handle();
-                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, data| {
-                    data.identify_again(node, handle, crtc, since);
-                    TimeoutAction::Drop
-                });
+                let _ = self.handle.insert_source(Timer::from_duration(IDENTIFY_INTERVAL), move |_, _, data| data.identify_again(node, handle, crtc, since));
                 return None;
             }
             // Leases use bare connector names, which can also belong to
@@ -4414,6 +4426,235 @@ fn display_shots(
 mod tests {
     use super::{ConnectorAction, ConnectorChange};
 
+    mod cursor_client {
+        use crate::test_panels::{Rig, TestBackend, isolated, ready};
+        use std::os::{fd::AsRawFd, unix::net::UnixStream};
+        use wayland_client::{
+            Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
+            protocol::{wl_callback, wl_compositor::WlCompositor, wl_output::WlOutput, wl_pointer::WlPointer, wl_registry, wl_seat::WlSeat, wl_surface::WlSurface},
+        };
+        use wayland_protocols::{
+            ext::{
+                image_capture_source::v1::client::{
+                    ext_image_capture_source_v1::ExtImageCaptureSourceV1 as Source, ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1 as Sources,
+                },
+                image_copy_capture::v1::client::{
+                    ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1 as Cursor,
+                    ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1 as Frame,
+                    ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1 as Copier, Options},
+                    ext_image_copy_capture_session_v1::{Event, ExtImageCopyCaptureSessionV1 as Session},
+                },
+            },
+            wp::cursor_shape::v1::client::{
+                wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1 as Device},
+                wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 as Shapes,
+            },
+        };
+
+        #[derive(Default)]
+        struct Client {
+            compositor: Option<WlCompositor>,
+            seat: Option<WlSeat>,
+            shapes: Option<Shapes>,
+            output: Option<WlOutput>,
+            sources: Option<Sources>,
+            copier: Option<Copier>,
+            stopped: usize,
+            synced: bool,
+        }
+
+        impl Dispatch<wl_registry::WlRegistry, ()> for Client {
+            fn event(c: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+                let wl_registry::Event::Global { name, interface, .. } = event else { return };
+                match interface.as_str() {
+                    "wl_compositor" => c.compositor = Some(registry.bind(name, 1, qh, ())),
+                    "wl_seat" => c.seat = Some(registry.bind(name, 5, qh, ())),
+                    "wp_cursor_shape_manager_v1" => c.shapes = Some(registry.bind(name, 1, qh, ())),
+                    "wl_output" => c.output = Some(registry.bind(name, 1, qh, ())),
+                    "ext_output_image_capture_source_manager_v1" => c.sources = Some(registry.bind(name, 1, qh, ())),
+                    "ext_image_copy_capture_manager_v1" => c.copier = Some(registry.bind(name, 1, qh, ())),
+                    _ => {}
+                }
+            }
+        }
+        delegate_noop!(Client: ignore WlCompositor);
+        delegate_noop!(Client: ignore WlSurface);
+        delegate_noop!(Client: ignore WlSeat);
+        delegate_noop!(Client: ignore WlPointer);
+        delegate_noop!(Client: ignore WlOutput);
+        delegate_noop!(Client: ignore Shapes);
+        delegate_noop!(Client: ignore Device);
+        delegate_noop!(Client: ignore Sources);
+        delegate_noop!(Client: ignore Source);
+        delegate_noop!(Client: ignore Copier);
+        delegate_noop!(Client: ignore Cursor);
+        delegate_noop!(Client: ignore Frame);
+        impl Dispatch<Session, ()> for Client {
+            fn event(c: &mut Self, _: &Session, event: Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+                if matches!(event, Event::Stopped) {
+                    c.stopped += 1;
+                }
+            }
+        }
+        impl Dispatch<wl_callback::WlCallback, ()> for Client {
+            fn event(c: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+                c.synced = true;
+            }
+        }
+        struct Viewer {
+            server: smithay::reexports::wayland_server::Client,
+            conn: Connection,
+            queue: EventQueue<Client>,
+            client: Client,
+        }
+        impl Viewer {
+            fn connect(rig: &mut Rig) -> Self {
+                let (server, peer) = UnixStream::pair().unwrap();
+                let server = rig.state.display_handle.insert_client(server, std::sync::Arc::new(crate::state::ClientState::default())).unwrap();
+                let conn = Connection::from_socket(peer).unwrap();
+                let queue = conn.new_event_queue();
+                conn.display().get_registry(&queue.handle(), ());
+                let mut viewer = Self { server, conn, queue, client: Client::default() };
+                viewer.sync(rig);
+                viewer
+            }
+            fn sync(&mut self, rig: &mut Rig) {
+                self.client.synced = false;
+                self.conn.display().sync(&self.queue.handle(), ());
+                rig.until("the cursor client lost its connection", |_| {
+                    self.queue.flush().unwrap();
+                    if let Some(guard) = self.queue.prepare_read()
+                        && ready(guard.connection_fd().as_raw_fd(), 0)
+                    {
+                        guard.read().unwrap();
+                    }
+                    self.queue.dispatch_pending(&mut self.client).unwrap();
+                    self.client.synced
+                });
+            }
+        }
+
+        fn shape_after_unplug(had_pointer: bool) {
+            let mut rig = Rig::start();
+            if !had_pointer {
+                rig.state.seat.remove_pointer();
+            }
+            let mut viewer = Viewer::connect(&mut rig);
+            let qh = viewer.queue.handle();
+            let pointer = viewer.client.seat.as_ref().unwrap().get_pointer(&qh, ());
+            viewer.sync(&mut rig);
+            if had_pointer {
+                rig.state.seat.remove_pointer();
+            }
+            let device = viewer.client.shapes.as_ref().unwrap().get_pointer(&pointer, &qh, ());
+            device.set_shape(1, Shape::Default);
+            device.destroy();
+            pointer.release();
+            viewer.sync(&mut rig);
+        }
+
+        #[test]
+        fn a_pointerless_seat_gives_an_inert_shape_device() {
+            isolated("udev::tests::cursor_client::a_pointerless_seat_gives_an_inert_shape_device", || shape_after_unplug(false));
+        }
+
+        #[test]
+        fn a_removed_pointer_gives_an_inert_shape_device() {
+            isolated("udev::tests::cursor_client::a_removed_pointer_gives_an_inert_shape_device", || shape_after_unplug(true));
+        }
+
+        #[test]
+        fn a_shape_device_outlives_its_binding_but_not_the_seats_pointer() {
+            use smithay::{
+                backend::input::InputTime,
+                input::pointer::{CursorIcon, CursorImageStatus, MotionEvent},
+                reexports::wayland_server::protocol::wl_surface::WlSurface as Surface,
+            };
+            use wayland_client::Proxy;
+
+            isolated("udev::tests::cursor_client::a_shape_device_outlives_its_binding_but_not_the_seats_pointer", || {
+                let mut rig = Rig::start();
+                let mut viewer = Viewer::connect(&mut rig);
+                let qh = viewer.queue.handle();
+                let seat = viewer.client.seat.clone().unwrap();
+                let shapes = viewer.client.shapes.clone().unwrap();
+                let surface = viewer.client.compositor.as_ref().unwrap().create_surface(&qh, ());
+                let pointer = seat.get_pointer(&qh, ());
+                let device = shapes.get_pointer(&pointer, &qh, ());
+                pointer.release();
+                let _next = seat.get_pointer(&qh, ());
+                viewer.sync(&mut rig);
+                let window: Surface = viewer.server.object_from_protocol_id(&rig.state.display_handle, surface.id().protocol_id()).unwrap();
+                let enter = |rig: &mut Rig, serial: u32| {
+                    let event = MotionEvent { location: (1.0, 1.0).into(), serial: serial.into(), time: InputTime::now() };
+                    rig.state.pointer.clone().motion(&mut rig.state, Some((window.clone().into(), (0.0, 0.0).into())), &event);
+                };
+                enter(&mut rig, 17);
+                device.set_shape(17, Shape::Text);
+                viewer.sync(&mut rig);
+                assert!(matches!(rig.state.cursor_status, CursorImageStatus::Named(CursorIcon::Text)));
+
+                rig.state.seat.remove_pointer();
+                rig.state.pointer = rig.state.seat.add_pointer();
+                let fresh = shapes.get_pointer(&seat.get_pointer(&qh, ()), &qh, ());
+                viewer.sync(&mut rig);
+                enter(&mut rig, 18);
+                fresh.set_shape(18, Shape::Pointer);
+                device.set_shape(18, Shape::Text);
+                viewer.sync(&mut rig);
+                assert!(matches!(rig.state.cursor_status, CursorImageStatus::Named(CursorIcon::Pointer)));
+            });
+        }
+
+        fn rejected_share(cursor: bool) {
+            let mut rig = Rig::start();
+            let mut viewer = Viewer::connect(&mut rig);
+            let qh = viewer.queue.handle();
+            // Bind an extra output and lose it between making the source and asking to share it.
+            let output = smithay::output::Output::new("DP-1".into(), rig.panels[0].physical_properties());
+            let mode = rig.panels[0].current_mode().unwrap();
+            output.change_current_state(Some(mode), None, None, None);
+            output.set_preferred(mode);
+            let global = output.create_global::<crate::state::AnvilState<TestBackend>>(&rig.state.display_handle);
+            viewer.sync(&mut rig);
+            let source = viewer.client.sources.as_ref().unwrap().create_source(viewer.client.output.as_ref().unwrap(), &qh, ());
+            viewer.sync(&mut rig);
+            rig.state.display_handle.remove_global::<crate::state::AnvilState<TestBackend>>(global);
+            let removed = output.downgrade();
+            drop(output);
+            assert!(removed.upgrade().is_none());
+            let copier = viewer.client.copier.as_ref().unwrap();
+            let share = if cursor {
+                let pointer = viewer.client.seat.as_ref().unwrap().get_pointer(&qh, ());
+                let cursor = copier.create_pointer_cursor_session(&source, &pointer, &qh, ());
+                let share = cursor.get_capture_session(&qh, ());
+                cursor.destroy();
+                share
+            } else {
+                copier.create_session(&source, Options::empty(), &qh, ())
+            };
+            // Both requests are in flight before the client can hear stopped.
+            share.create_frame(&qh, ()).destroy();
+            share.create_frame(&qh, ()).destroy();
+            viewer.sync(&mut rig);
+            assert_eq!(viewer.client.stopped, 1);
+            share.destroy();
+            viewer.sync(&mut rig);
+            assert!(rig.state.image_copy_capture_state.sessions().is_empty());
+            assert!(rig.state.image_copy_capture_state.cursor_sessions().is_empty());
+        }
+
+        #[test]
+        fn a_rejected_cursor_share_releases_each_destroyed_frame() {
+            isolated("udev::tests::cursor_client::a_rejected_cursor_share_releases_each_destroyed_frame", || rejected_share(true));
+        }
+
+        #[test]
+        fn a_rejected_output_share_releases_each_destroyed_frame() {
+            isolated("udev::tests::cursor_client::a_rejected_output_share_releases_each_destroyed_frame", || rejected_share(false));
+        }
+    }
+
     mod mirror {
         use super::super::{Fourcc, FrameFlags, GlesRenderer, MemoryRenderBuffer, WlMode, drm_frame_flags, mirror_mode_change};
         use crate::render::{Fit, FrameElements, OutputRenderElements};
@@ -4541,6 +4782,39 @@ mod tests {
         assert!(!super::current_wait(Some(&start), start, true, None, first));
         assert!(!super::current_wait(Some(&start), start, false, Some(first), first));
         assert!(super::current_wait(Some(&reconnect), reconnect, true, Some(next), next));
+    }
+
+    #[test]
+    fn a_failed_edid_probe_retries_in_the_same_wait() {
+        use super::{Duration, Instant, TimeoutAction};
+        let handle = smithay::reexports::drm::control::from_u32(1).unwrap();
+        let crtc = smithay::reexports::drm::control::from_u32(2).unwrap();
+        let since = Instant::now();
+        let mut waits = super::HashMap::from([(handle, since)]);
+        let mut setup = super::OutputSetup::default();
+        let interval = Duration::from_millis(100);
+        let last = Duration::from_millis(1);
+        for (elapsed, expected) in [(interval, interval), (super::IDENTIFY_WAIT - last, last)] {
+            let next = setup.probe_failed(&mut waits, handle, elapsed);
+            assert!(matches!(next, TimeoutAction::ToDuration(delay) if delay == expected));
+            assert!(super::current_wait(waits.get(&handle), since, true, Some(crtc), crtc));
+            assert!(!setup.retry_on_mode_change(handle, &test_modes()));
+        }
+    }
+
+    #[test]
+    fn failed_edid_probes_stop_at_the_deadline_and_retry_on_a_mode_change() {
+        use super::{Instant, TimeoutAction};
+        let handle = smithay::reexports::drm::control::from_u32(1).unwrap();
+        let crtc = smithay::reexports::drm::control::from_u32(2).unwrap();
+        let mut waits = super::HashMap::from([(handle, Instant::now())]);
+        let mut setup = super::OutputSetup::default();
+        assert!(matches!(setup.probe_failed(&mut waits, handle, super::IDENTIFY_WAIT), TimeoutAction::Drop));
+        assert!(waits.is_empty());
+        assert_eq!(setup.scan_action(ConnectorChange::ModesChanged, handle, Some(crtc), &[]), None);
+        assert_eq!(setup.scan_action(ConnectorChange::ModesChanged, handle, Some(crtc), &test_modes()), Some(ConnectorAction::Connect(crtc)));
+        setup.scan_action(ConnectorChange::Disconnected, handle, None, &[]);
+        assert!(!setup.retry_on_mode_change(handle, &test_modes()));
     }
 
     #[test]
