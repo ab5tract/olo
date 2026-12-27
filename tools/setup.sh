@@ -317,18 +317,16 @@ lfs_missing() {
         lfs_pointer "$MODEL"
     fi
 }
-# LFS can install hooks again the first time it filters a picture.
-# Scope the override to the stock LFS filter. Keep custom filters and
-# the repository's own hook path intact.
-if [ "$CHECK" = 0 ] && build_ready && in_build sh -c 'command -v git-lfs' >/dev/null 2>&1; then
-    process=$(in_build git config --get filter.lfs.process || true)
-    if [ -z "$process" ]; then
-        in_build git lfs install --local --skip-repo >/dev/null
-        process=$(in_build git config --get filter.lfs.process)
-    fi
-    if [ "$process" = 'git-lfs filter-process' ]; then
-        in_build git config --local filter.lfs.process 'git -c core.hooksPath=/dev/null lfs filter-process'
-    fi
+# Older Olo setups linked two project scripts into Git's hooks folder.
+# Retire exactly those links before asking Git LFS for its standard hooks.
+if [ "$CHECK" = 0 ] && build_ready; then
+    hooks=$(git rev-parse --git-path hooks)
+    for name in pre-commit pre-push; do
+        if [ "$(readlink "$hooks/$name" 2>/dev/null || true)" = "../../tools/hooks/$name" ]; then
+            unlink "$hooks/$name"
+        fi
+    done
+    in_build git lfs install --local >/dev/null
 fi
 if [ -s "$MODEL" ] && ! lfs_pointer "$MODEL" && ! lfs_missing; then
     if build_ready; then

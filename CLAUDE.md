@@ -89,8 +89,8 @@ The lead alone stages reviewed paths and commits directly to local
 `main` or the selected branch. Check the staged diff and leave unrelated
 changes in place. Commit coherent changes as they are ready.
 
-The lead runs the checks directly. Do not install Git commit or push
-hooks or add GitHub Actions workflows.
+The lead runs the checks directly. Keep standard Git and Git LFS
+hooks. Do not add Olo commit or push hooks or GitHub Actions workflows.
 
 1. Format edited Rust with `rustfmt --config skip_children=true FILE`
    or `cargo fmt -p PACKAGE` when you own the whole package. Review
@@ -101,9 +101,8 @@ hooks or add GitHub Actions workflows.
    or changelog changes. Review `git diff --cached` and
    `git diff --cached --check` before committing.
 3. If a push is authorized, verify the destination and the exact
-   commit. Upload its Git LFS objects first with
-   `git lfs push REMOTE COMMIT`. Stop if that fails. Then push the
-   reviewed commit to the intended branch.
+   commit. Let the standard Git LFS pre-push hook upload the large
+   files. Resolve any LFS failure before pushing.
 
 Do not open internal pull requests. A local commit grants no permission to
 push, publish a release, install software or change a live session.

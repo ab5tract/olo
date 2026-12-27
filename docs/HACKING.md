@@ -8994,7 +8994,7 @@ library where Git LFS has none for the machine (aarch64's:
 `tools/build-ghostty-vt.sh`, Zig from ziglang.org and Ghostty from
 GitHub, a few minutes), installs the toolchain
 `rust-toolchain.toml` pins through rustup (see "The toolchain"), builds and installs (`tools/install-session.sh`: GDM's and
-SDDM's session menus), and turns on the sweep, the hooks and kache's
+SDDM's session menus), and turns on the sweep, Git LFS hooks and kache's
 daemon; `--check` only reports. Every package it names was checked
 against Fedora 45's x86_64 repository (2026-11-03). On Arch Linux and
 the systems made from it (`ID` or `ID_LIKE` of `arch`: CachyOS,
@@ -11747,36 +11747,25 @@ at live).
 `use_small_heuristics = "Max"`. Smithay keeps its upstream 110 columns.
 Avoid `--all` because it also formats path dependencies under `vendor/`.
 
-Olo relies on the lead for verification. There are no project Git commit
+Olo relies on the lead for verification. There are no custom Olo commit
 or push hooks and no GitHub Actions workflows. For individual files, use
 `rustfmt --config skip_children=true PATH` so a module doesn't pull in
 a teammate's changes. Check the focused tests, pictures and wording,
 stage the intended changes, then inspect `git diff --cached` and run
 `git diff --cached --check`. Keep unrelated edits out of the index.
 
-For a new clone without filters, run `git lfs install --local --skip-repo`.
-With Git LFS 3.7.1 the stock filter can still install hooks when staging
-a picture. Setup changes only the stock `git-lfs filter-process` command
-to prevent it doing so. To make that change by hand, first check
-`git config --get filter.lfs.process`. If it prints `git-lfs filter-process`,
-run `git config --local filter.lfs.process 'git -c core.hooksPath=/dev/null lfs filter-process'`.
-This setting applies only to the filter. It leaves custom filters
-and the repository's hook path alone.
+Keep the standard Git and Git LFS hooks. Setup removes only the old
+Olo links in the hooks directory and runs `git lfs install --local`.
+Use that command in a fresh clone if you need the LFS filters and hooks
+without running the installer. Never force it over a personal hook.
 
-Before an authorized push, run the journal and README checks below on
-the exact commit when those files changed. Verify the remote and
-destination branch. For example, after checking the tip of local
-`main` for a push to `origin/main`, use the same commit for both steps.
-
-```sh
-tip=$(git rev-parse HEAD) &&
-git lfs push origin "$tip" &&
-git push origin "$tip:refs/heads/main"
-```
-
-For an existing or required branch, use the agreed destination instead.
-The LFS step uploads the files referenced by the commit. If it fails,
-resolve the problem before updating the remote branch.
+Before an authorized push, verify the remote, destination branch and
+exact commit. Run the journal and README checks below for the files
+that changed. Git LFS's standard pre-push hook uploads the contents of
+tracked pictures, models and other large files. If the upload fails,
+resolve it before pushing. The Git commits themselves hold pointers.
+The LFS post-commit, post-checkout and post-merge hooks maintain file
+permissions for files marked lockable.
 
 **German layouts.** By default `tools/dev/panel-lint` also checks
 Preferences panels in German, including Reset. For an affected app, use

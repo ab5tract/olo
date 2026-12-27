@@ -20,8 +20,8 @@ On supported systems `tools/setup.sh --check` reports what is missing.
 
 A full `tools/setup.sh` run installs packages, builds Olo and changes the
 login screen's session menu and udev rules. Run it only when the user
-requests that setup. The lead runs checks directly. Setup leaves Git
-hooks alone.
+requests that setup. Setup keeps the standard Git LFS hooks, removing
+only the two links to Olo's retired Git hooks. The lead runs checks directly.
 
 - Rustup reads the pinned nightly and musl targets in `rust-toolchain.toml`.
   Check `jato --version` for Jato 0.23 or later.

@@ -43,8 +43,9 @@ passes its path to tests. See the [build example](HACKING.md#finding-the-dev-pro
 The lead formats Rust and runs the relevant checks, including
 `tools/dev/panel-lint` for panel changes. Follow the
 [commit and push steps](../CLAUDE.md#commits-and-contributions) for the
-journal, README and Git LFS. Keep Git hooks and GitHub Actions out of
-this workflow.
+journal and README. Keep standard Git and Git LFS hooks, including
+the LFS upload before a push. Olo has no custom commit or push hooks
+and uses no GitHub Actions workflows.
 
 The dated entries below include commands from earlier builds and
 incidents. Olo retired the pair and fleet scripts, per-agent worktrees

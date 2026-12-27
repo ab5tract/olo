@@ -49,7 +49,10 @@ Run `cargo metadata`, `cargo fmt` and custom Cargo aliases directly.
 
 Only the lead stages and commits. Stage the reviewed changes and inspect
 `git diff --cached` before committing locally on the selected branch.
-Skip pull requests for the team's own work.
+Run the [lead's checks](../../../CLAUDE.md#commits-and-contributions)
+directly. Keep standard Git LFS hooks for large files. Olo has no
+custom commit or push hooks and no GitHub Actions workflows. Skip pull
+requests for the team's own work.
 
 For an [outside pull request](../external-pr/SKILL.md), the
 lead brings in the desired changes, assigns any further edits and follows

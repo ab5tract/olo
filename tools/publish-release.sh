@@ -977,8 +977,7 @@ cd "$to"
 echo "$objects" > .git/objects/info/alternates
 # (Nothing is fetched for LFS: its files come whole from the checkout the
 # release made, and `git status` below cleans each to compare it.)
-git lfs install --local --skip-repo --skip-smudge > /dev/null
-git config --local filter.lfs.process 'git -c core.hooksPath=/dev/null lfs filter-process --skip'
+git lfs install --local --skip-smudge >/dev/null
 git checkout --quiet --detach "$sha"
 git lfs ls-files -n > .git/lfs-files
 lfs=0
