@@ -11951,7 +11951,7 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
         let fakes = Fakes::new("hold", &[("systemctl", "exit 0"), ("sleep", "exit 0"), ("id", "echo 1000")]);
         let dir = fakes.0.clone();
         fakes.set("oa", &format!("cat '{}'", dir.join("status.json").display()));
-        fakes.link(&["cat", "grep", "sed", "head", "tail", "date"]);
+        fakes.link(&["cat", "env", "grep", "sed", "head", "tail", "date"]);
         let running = "7e7b".repeat(16);
         // (As `oa status --json` prints a held daemon's answer, but for its other fields.)
         let answer = |until_ms: i64| {
