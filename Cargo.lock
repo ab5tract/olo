@@ -11247,6 +11247,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap 2.14.2",
  "jiff",
+ "olo-theme",
  "otalk-lang",
  "serde",
  "serde_json",

@@ -218,7 +218,7 @@ impl Vm {
     }
 
     pub fn theme(&self, role: &str) -> Res {
-        self.colors.get(role).copied().map(Value::Color).map_or_else(|| stop(format!("The window has no color for {role}.")), Ok)
+        self.colors.get(role).copied().or_else(|| crate::theme::default_color(self.dark, role)).map(Value::Color).map_or_else(|| stop(format!("The window has no color for {role}.")), Ok)
     }
 
     pub fn interrupt(&self) -> Res<()> {

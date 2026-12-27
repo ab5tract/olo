@@ -500,25 +500,7 @@ impl Worker {
     }
 
     fn theme(&mut self, p: &palette::Palette) {
-        let roles = [
-            ("text", p.panel_text),
-            ("text2", p.control_text),
-            ("text3", p.shadow),
-            ("accent", p.keyboard_navigation),
-            ("on_accent", p.list_selected_item_text),
-            ("pane", p.panel_background),
-            ("raised", p.control_background),
-            ("sunken", p.document_background),
-            ("side", p.list_background),
-            ("line", p.control_border),
-            ("hover", p.control_highlight),
-            ("chosen", p.list_selected_background),
-            ("good", p.success),
-            ("warn", p.warning),
-            ("bad", p.failure),
-        ];
-        let colors = roles.into_iter().map(|(role, rgba)| (role.to_owned(), u32::from_be_bytes(rgba))).collect::<BTreeMap<_, _>>();
-        self.vm.set_theme(p.mode == palette::ThemeMode::Dark, colors);
+        self.vm.set_theme(p.mode == palette::ThemeMode::Dark, otalk_runtime::theme_colors(p));
     }
 
     fn apply(&mut self, task: Task) -> Result<Vec<Tone>> {
