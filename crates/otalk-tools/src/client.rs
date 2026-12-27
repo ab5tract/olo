@@ -21,7 +21,7 @@ use crate::{
     validation::{self, Imports},
 };
 
-const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_REQUEST: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_REPLY: u64 = 32 * 1024 * 1024;
 
 pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
@@ -110,6 +110,22 @@ impl Client {
 
     fn changes(&self, app: &str, id: &str) -> Result<Changes> {
         self.read_edits(app, id).map(|(changes, _, _)| changes)
+    }
+
+    fn read_draft(&self, app: &str, id: &str, path: &str) -> Result<String> {
+        let changes = self.changes(app, id)?;
+        // Layer operations and manifest edits can change a file without
+        // writing any text to the edit log.
+        if !changes.operations.is_empty() && (path == "manifest.json" || path.starts_with("layers/")) {
+            let [_, source] = self.review_paths(app, id)?;
+            if source.try_exists()? {
+                let saved = self.registry.load(app, id)?;
+                ensure!(saved.expected.as_ref() == Some(&changes.base), "This draft belongs to a different revision.");
+                return changes::read(&saved, path);
+            }
+        }
+        // An unfinished layer can have an edit log without a saved package.
+        changes.read(&self.registry.revision(app, &changes.base)?, path)
     }
 
     fn read_edits(&self, app: &str, id: &str) -> Result<(Changes, PathBuf, Vec<u8>)> {
@@ -287,13 +303,7 @@ impl Client {
                     crate::requests::reply_checked(&self.registry, app, base, request, &candidate, &trial.cancel)
                 }
                 Operation::Read { path, draft } => {
-                    let text = if let Some(id) = draft {
-                        let changes = self.changes(app, id)?;
-                        let saved = self.registry.revision(app, &changes.base)?;
-                        changes.read(&saved, path)?
-                    } else {
-                        changes::read(&live, path)?
-                    };
+                    let text = if let Some(id) = draft { self.read_draft(app, id, path)? } else { changes::read(&live, path)? };
                     Ok(json!({"path":path,"text":text}))
                 }
                 Operation::PlanLayer { edit } => Ok(serde_json::to_value(live.plan(&changes::layer_action(edit)?)?)?),

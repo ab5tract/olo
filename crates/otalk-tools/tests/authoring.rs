@@ -161,25 +161,218 @@ fn a_named_repair_keeps_the_check_in_its_original_module() {
     let client = Client::new(profile.path());
     let made = success(&client, json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"}));
     let app = &made.result["id"];
-    let path = "buttons.checks.otalk";
-    let text = "check countUp \"Deux pressions\" /* Café */ {\n    expect screen.number(\"total\") == 2\n}\n// Fin\n";
+    let check = "check countUp \"Deux pressions\" /* Café */ {\n    expect screen.number(\"total\") == 2\n}\n// Fin\n";
+    let header = json!({"id":"buttons","name":"Café","app":app,"origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let layer = format!("// @layer {header}\n// @checks\n{check}// @after buttons\nText(\"Help\")\n");
+    let mut copy = header;
+    copy["id"] = json!("copy");
+    let disabled = format!("// @layer {copy}\n// @checks\n{check}");
+    for (path, text) in [("buttons.checks.otalk", check), ("layers/buttons.otalk", &layer)] {
+        let draft = success(
+            &client,
+            json!({"id":format!("broken-{path}"),"version":1,"op":"batch","app":app,"base":made.revision,
+                "edits":[{"edit":"write","path":path,"text":text},
+                         {"edit":"write","path":"layers/copy.otalk","text":disabled},
+                         {"edit":"toggle","layer":"copy","enabled":false}]}),
+        )
+        .result;
+        assert_eq!(draft["valid"], false);
+        let steps = "click(\"Add one\")\nclick(\"Add one\")\nexpect screen.number(\"total\") == 2";
+        let repaired = success(
+            &client,
+            json!({"id":format!("fix-{path}"),"version":1,"op":"repair","app":app,"base":made.revision,"draft":draft["draft"],
+                "edits":[{"edit":"check","rule":"countUp","name":"Deux pressions","steps":steps}]}),
+        )
+        .result;
+        let read = success(&client, json!({"id":"read","version":1,"op":"read","app":app,"path":path,"draft":repaired["draft"]}));
+        assert_eq!(read.result["text"], text.replace("    expect", "    click(\"Add one\")\n    click(\"Add one\")\n    expect"));
+        assert_eq!(repaired["valid"], true, "{repaired:#}");
+    }
+}
+
+#[test]
+fn edits_to_a_newly_enabled_copy_leave_the_original_check_alone() -> anyhow::Result<()> {
+    for repair in [false, true] {
+        let profile = tempfile::tempdir()?;
+        let registry = otalk_package::Registry::new(profile.path());
+        let mut app = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+        let header = json!({"id":"buttons","name":"Buttons","app":"meter","origin":"local","version":1,"host":[1,1],"base":[1,1]});
+        let original = format!("// @layer {header}\n// @after buttons\nText(\"Press once.\")\n// @checks\ncheck countUp \"Deux pressions\" {{ expect screen.number(\"total\") == 0 }}\n");
+        app.put(otalk_package::Layer::parse(&original)?)?;
+        let base = otalk_tools::activate(&registry, &app, "install")?.revision;
+        let client = Client::new(profile.path());
+        let mut edits = vec![
+            json!({"edit":"duplicate","layer":"buttons","id":"copy","name":"Copie"}),
+            json!({"edit":"toggle","layer":"buttons","enabled":false}),
+            json!({"edit":"toggle","layer":"copy","enabled":true}),
+        ];
+        let change = [
+            json!({"edit":"check","rule":"countUp","name":"Deux pressions","steps":"click(\"Add one\")\nclick(\"Add one\")\nexpect screen.number(\"total\") == 2"}),
+            json!({"edit":"replace","path":"layers/copy.otalk","old":"Press once.","new":"Press twice."}),
+        ];
+        if !repair {
+            edits.extend_from_slice(&change);
+        }
+        let mut result = success(&client, json!({"version":1,"id":"copy","app":"meter","base":base,"op":"batch","edits":edits})).result;
+        assert_eq!(result["valid"], true, "{result:#}");
+        if repair {
+            result = success(&client, json!({"version":1,"id":"fix","app":"meter","base":base,"op":"repair","draft":result["draft"],"edits":change})).result;
+            assert_eq!(result["valid"], true, "{result:#}");
+        }
+        let read = |path: &str| success(&client, json!({"version":1,"id":"read","app":"meter","op":"read","path":path,"draft":result["draft"]})).result["text"].as_str().unwrap().to_owned();
+        assert_eq!(read("layers/buttons.otalk"), original);
+        let copy = read("layers/copy.otalk");
+        assert!(copy.contains("Press twice.") && copy.contains("== 2"), "{copy}");
+        success(&client, json!({"version":1,"id":"keep","app":"meter","base":base,"op":"apply","draft":result["draft"]}));
+        let kept = registry.edit("meter")?;
+        assert_eq!(kept.layers[0].source(), original);
+        assert_eq!(kept.layers[1].source(), copy);
+    }
+    Ok(())
+}
+
+#[test]
+fn new_layers_keep_their_place_before_and_after_a_reorder() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"}));
+    let app = &made.result["id"];
+    let write = |id: &str| {
+        let info = json!({"id":id,"name":id,"app":app,"origin":"local","version":1,"host":[1,1],"base":[1,1]});
+        let text = format!("// @layer {info}\n// @after buttons\nText(\"{id}\")\n");
+        json!({"edit":"write","path":format!("layers/{id}.otalk"),"text":text})
+    };
+    let draft = success(&client, json!({"version":1,"id":"add","app":app,"base":made.revision,"op":"batch","edits":[write("z"),write("a")]})).result;
+    assert_eq!(draft["summary"]["layers_plan"]["new_order"], json!(["z", "a"]));
+    let next = success(
+        &client,
+        json!({"version":1,"id":"move","app":app,"base":made.revision,"op":"repair","draft":draft["draft"],
+            "edits":[{"edit":"reorder","layers":["a","z"]},write("c")]}),
+    )
+    .result;
+    assert_eq!(next["valid"], true, "{next:#}");
+    let kept = success(&client, json!({"version":1,"id":"keep","app":app,"base":made.revision,"op":"apply","draft":next["draft"]}));
+    assert_eq!(kept.result["layers"], json!(["a", "z", "c"]));
+}
+
+#[test]
+fn repairing_an_unfinished_layer_preserves_later_actions() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"}));
+    let app = made.result["id"].as_str().unwrap();
+    let path = "layers/hint.otalk";
+    let body = "// @layer {\n// @after buttons\nText(\"Press once.\")\n";
+    let header = json!({"id":"hint","name":"Hint","app":app,"origin":"local","version":1,"host":[1,1],"base":[1,1]});
+    let rename = json!({"edit":"rename","layer":"hint","name":"Tip"});
+    for (id, action, title) in [
+        ("toggle", json!({"edit":"toggle","layer":"hint","enabled":false}), "Hint"),
+        ("rename", rename.clone(), "Tip"),
+        ("duplicate", json!({"edit":"duplicate","layer":"hint","id":"copy","name":"Copy"}), "Copy"),
+        ("legacy", rename, "Tip"),
+    ] {
+        let draft = success(
+            &client,
+            json!({"version":1,"id":id,"app":app,"base":made.revision,"op":"batch",
+                "edits":[{"edit":"write","path":path,"text":body},action]}),
+        )
+        .result;
+        assert_eq!(draft["valid"], false);
+        if id == "legacy" {
+            // An earlier editor stored source files separately from layer actions.
+            let [edits, _] = client.review_paths(app, draft["draft"].as_str().unwrap())?;
+            let legacy = json!({"base":made.revision,"expect":[],"files":{(path):body},"operations":[action]});
+            std::fs::write(edits, serde_json::to_vec(&legacy)?)?;
+        }
+        let read = |draft: &Value, path: &str| success(&client, json!({"version":1,"id":"read","app":app,"op":"read","draft":draft,"path":path})).result;
+        assert_eq!(read(&draft["draft"], path)["text"], body);
+        for edit in [json!({"edit":"replace","path":path,"old":"{","new":header.to_string()}), json!({"edit":"write","path":path,"text":body.replace('{', &header.to_string())})] {
+            let repaired = success(&client, json!({"version":1,"id":format!("{id}-{}",edit["edit"]),"app":app,"base":made.revision,"op":"repair","draft":draft["draft"],"edits":[edit]})).result;
+            assert_eq!(repaired["valid"], true, "{repaired:#}");
+            let saved = read(&repaired["draft"], if id == "duplicate" { "layers/copy.otalk" } else { path });
+            assert_eq!(otalk_package::Layer::parse(saved["text"].as_str().unwrap())?.info().name, title);
+            if id == "toggle" {
+                assert_eq!(repaired["summary"]["layers_plan"]["disabled"], json!(["hint"]));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rejected_notebook_layer_leaves_the_other_edits_readable() -> anyhow::Result<()> {
+    use otalk_package::{Layer, Registry};
+
+    let profile = tempfile::tempdir()?;
+    let registry = Registry::new(profile.path());
+    let notebook = otalk_examples::embedded()?.into_iter().find(|p| p.manifest.id == "notebook").unwrap();
+    let counts = otalk_examples::layers().into_iter().find(|(id, _)| *id == "section-counts").unwrap().1;
+    let mut app = registry.propose(notebook)?;
+    app.put(Layer::parse(counts)?)?;
+    let base = otalk_tools::activate(&registry, &app, "install")?.revision;
+    let client = Client::new(profile.path());
+    let header = |app: &str, id: &str| json!({"id":id,"name":id,"app":app,"origin":"local","version":1,"host":[1,1],"base":[3,3]});
+    let note = format!("// @layer {}\n// @add note-title\nfn noteTitle() -> Text {{ \"Café\" }}\n", header("hours", "note"));
+    let short = "// @layer {\n// @add short-title\nfn shortTitle() -> Text { \"C\" }\n";
     let draft = success(
         &client,
-        json!({"id":"broken","version":1,"op":"batch","app":app,"base":made.revision,
-            "edits":[{"edit":"write","path":path,"text":text}]}),
+        json!({"version":1,"id":"edit","app":"notebook","base":base,"op":"batch","edits":[
+            {"edit":"write","path":"layers/section-counts.otalk","text":counts},
+            {"edit":"rename","layer":"section-counts","name":"Words"},
+            {"edit":"write","path":"layers/note.otalk","text":note},
+            {"edit":"rename","layer":"note","name":"Full title"},
+            {"edit":"write","path":"layers/short.otalk","text":short}
+        ]}),
     )
     .result;
     assert_eq!(draft["valid"], false);
-    let steps = "click(\"Add one\")\nclick(\"Add one\")\nexpect screen.number(\"total\") == 2";
+    let apply = call(&client, json!({"version":1,"id":"keep","app":"notebook","base":base,"op":"apply","draft":draft["draft"]}));
+    assert_eq!(apply.error.unwrap().code, "rejected");
+    assert_eq!(registry.status("notebook")?.revision, base);
+
+    let read = |draft: &Value, layer: &str| {
+        let path = format!("layers/{layer}.otalk");
+        let result = success(&client, json!({"version":1,"id":"read","app":"notebook","op":"read","draft":draft["draft"],"path":path})).result;
+        result["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(Layer::parse(&read(&draft, "section-counts"))?.info().name, "Words");
+    assert_eq!(read(&draft, "note"), note);
+    assert_eq!(read(&draft, "short"), short);
     let repaired = success(
         &client,
-        json!({"id":"fix","version":1,"op":"repair","app":app,"base":made.revision,"draft":draft["draft"],
-            "edits":[{"edit":"check","rule":"countUp","name":"Deux pressions","steps":steps}]}),
+        json!({"version":1,"id":"fix","app":"notebook","base":base,"op":"repair","draft":draft["draft"],"edits":[
+            {"edit":"replace","path":"layers/section-counts.otalk","old":"1 word","new":"One word"},
+            {"edit":"replace","path":"layers/note.otalk","old":"hours","new":"notebook"},
+            {"edit":"write","path":"layers/short.otalk","text":short.replacen('{',&header("notebook","short").to_string(),1)}
+        ]}),
     )
     .result;
-    let read = success(&client, json!({"id":"read","version":1,"op":"read","app":app,"path":path,"draft":repaired["draft"]}));
-    assert_eq!(read.result["text"], text.replace("    expect", "    click(\"Add one\")\n    click(\"Add one\")\n    expect"));
     assert_eq!(repaired["valid"], true, "{repaired:#}");
+    assert!(read(&repaired, "section-counts").contains("One word"));
+    assert_eq!(Layer::parse(&read(&repaired, "note"))?.info().name, "Full title");
+    Ok(())
+}
+
+#[test]
+fn a_named_check_preserves_the_line_breaks_and_spaces_in_a_label() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let mut package = otalk_package::Package::create("meter", "Meter", "local")?;
+    let source = str::from_utf8(&package.files["app.otalk"])?.replace("// @anchor buttons", "Text(#\"Bonjour\nCafé\"#)\n// @anchor buttons");
+    package.files.insert("app.otalk".into(), source.into_bytes());
+    let initial = otalk_tools::activate(&registry, &registry.propose(package)?, "install")?;
+    let client = Client::new(profile.path());
+    let steps = "expect screen.has(#\"Bonjour\nCafé\"#)";
+    let result = success(
+        &client,
+        json!({"id":"new","version":1,"app":"meter","op":"batch","base":initial.revision,
+            "edits":[{"edit":"check","rule":"countUp","name":"Greeting","steps":steps}]}),
+    )
+    .result;
+    let source = success(&client, json!({"id":"read","version":1,"app":"meter","op":"read","draft":result["draft"],"path":"checks.otalk"})).result;
+    assert!(source["text"].as_str().unwrap().contains(steps), "{source:#}");
+    assert_eq!(result["valid"], true, "{result:#}");
+    Ok(())
 }
 
 #[test]
@@ -211,6 +404,8 @@ fn an_agent_cannot_approve_new_access_or_read_a_private_window() {
     )
     .result;
     assert_eq!(draft["summary"]["new_access"], json!(["Entry read"]), "{draft:#}");
+    let proposed = success(&client, json!({"id":"proposal","op":"read","version":1,"app":app,"path":"manifest.json","draft":draft["draft"]}));
+    assert!(proposed.result["text"].as_str().unwrap().contains("Entry read"));
     let apply = call(&client, json!({"id":"keep","op":"apply","version":1,"app":app,"draft":draft["draft"],"base":base}));
     assert_eq!(apply.error.unwrap().code, "rejected");
     let live = success(&client, json!({"id":"read","op":"read","version":1,"app":app,"path":"manifest.json"}));

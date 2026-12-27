@@ -233,6 +233,11 @@ impl Layer {
         &self.source
     }
 
+    /// Byte range of the `// @checks` body in [`Self::source`], excluding its header.
+    pub fn checks_range(&self) -> Option<Range<usize>> {
+        self.edits.iter().zip(&self.starts).find_map(|(edit, &start)| (edit.kind == "checks").then_some(start..start + edit.body.len()))
+    }
+
     pub fn info(&self) -> &LayerInfo {
         &self.info
     }
