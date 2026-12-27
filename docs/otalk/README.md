@@ -91,30 +91,55 @@ leave normal startup, default handlers and the person’s data alone.
 
 [Run the pilot](PILOT.md) for examples of the command line and editing API.
 
+The lead runs Rust commands and larger tests in the shared checkout.
+For a private headless run, `/usr/bin/python3 tools/dev/otalk --build`
+builds the host and session tools with `jato dev` and finds the executables
+for that run. It leaves the calling shell’s environment unchanged.
+
+For separate tools, use [HACKING’s target discovery example](../HACKING.md#finding-the-dev-programs-for-tsession).
+Add `-p olo-activity -p olo-screenshot` when you need the desktop helpers.
+Export the discovered target as `CARGO_TARGET_DIR` before running the
+scripts. The host is `$CARGO_TARGET_DIR/debug/otalk`. Jato dev chooses
+the build location and rejects `--target-dir`.
+
 - `/usr/bin/python3 tools/dev/otalk --build --story --reload` starts a private headless desktop, exercises the Hours change, collects window trees, reviews and pictures and ends that desktop. The command prints the directory containing the evidence.
-- `/usr/bin/python3 -IB tools/dev/otalk --controls --reload` reads the saved correction check, repeats it through native fields and compares the data service's records before and after a fresh suite.
+- `/usr/bin/python3 -IB tools/dev/otalk --build --controls --reload` reads the saved correction check, repeats it through native fields and compares the data service's records before and after a fresh suite.
 - `/usr/bin/python3 -IB tools/dev/otalk-upgrade` checks cold, running and skipped versions, including a pending preview.
 - `/usr/bin/python3 -IB tools/dev/otalk-embedded --stale-review` runs the embedded terminal, live preview and approval checks with five local stand-ins. Add `--pictures --fractional` for every theme and scale. Use `--rex-client PATH` separately to test handing the selected tab to Olo Rex Client.
 - `/usr/bin/python3 -IB tools/dev/otalk-faults` runs disposable interruption tests. It needs Linux user and mount namespaces and local loopback. An overshoot of the intended write is inconclusive and stops the run.
 - `/usr/bin/python3 -IB tools/dev/otalk-faults --case editor` saves and reverts a layer while the watcher waits to publish it. It checks the file, the active revision, the next save and all six records.
-- `/usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --typing --watch` times editor saves on a private release desktop. It checks the typed note in the focused window and the project order, subtotals and calculation in both windows. Add `--profiles 25 --edits 1` to measure first edits across 25 new profiles.
-- `/usr/bin/python3 tools/dev/otalk billing` and `/usr/bin/python3 tools/dev/otalk notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
+- For [performance measurements](MEASUREMENTS.md#reproduce-a-measurement), `/usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --typing --watch` times editor saves on a private release desktop. It checks the typed note in the focused window and the project order, subtotals and calculation in both windows. Add `--profiles 25 --edits 1` to measure first edits across 25 new profiles.
+- `/usr/bin/python3 tools/dev/otalk --build billing` and `/usr/bin/python3 tools/dev/otalk --build notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
 - `/usr/bin/python3 tools/dev/ui-lint --dev --tiles --all-themes otalk` checks the pilot windows at the standard tile sizes.
-- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to check all thirteen packages in an empty home. The pre-push hook runs this check on the release binary from the commit it tests.
+- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to check all thirteen packages in an empty home.
 - `/usr/bin/python3 -IB tools/dev/otalk-game --tiles --menus --scenes` plays Sam on a private desktop with a test speaker. It switches to DeskCalc with Super+Tab, adds Kite Hollow, checks jump height and visits the dedication. A test edit adds shortcuts to the animals, pizza, water and flagpole in the disposable profile. Build the matching Palette beside app_server for the menu check.
 - `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes` resizes running apps, checks the controls and saves pictures. Add `--language de` for the German Hours and Billing layouts. Use `tools/dev/otalk-embedded --desktop-menus` with the same build of Deskbar and Command Palette to check the title tab, both Deskbar menus and search.
-- `/usr/bin/python3 tools/dev/otalk-pilot --archive /var/tmp/otalk-pilot.tar.gz` tests a release binary and writes a separate archive. The host supplies the app source. The archive stays local.
 
-For the game, run `otalk guide games`. Build `olo-activity` and `olo-screenshot` alongside the host. Pass `--desktop-dir target/release` to `tools/dev/otalk-pilot --archive PATH` to include both helpers. If you set `CARGO_TARGET_DIR`, use its `release` directory instead.
-
-Use `jato dev build -p olo-otalk` and `jato dev test -p otalk-kit`
-while editing. For the headless scripts, use `jato cargo build -p olo-otalk`
-to put the binary in the project's target directory. Run
-`jato cargo test -p olo-otalk -p otalk-kit -p otalk-examples` to check
-the examples and controls afresh. Use `cargo fmt -p olo-otalk -- --check`,
+For the game, run `otalk guide games`. For the host and examples,
+use `jato dev test -p olo-otalk -p otalk-examples TESTNAME` with the
+affected packages and test filter. Use `jato dev test --cargo-profile -p otalk-kit --lib`
+for the native gallery. Report any tests Jato skips.
+Check the source with `cargo fmt -p olo-otalk -- --check`,
 `jato dev check -p olo-otalk --all-targets` and
 `jato dev clippy -p olo-otalk --all-targets --no-deps -- -D warnings`.
 Add each affected package with `-p`. On a machine without Jato, use
 `cargo build`, `cargo test`, `cargo fmt`, `cargo check` and `cargo clippy`.
 Run `/usr/bin/python3 -IB tools/tests/test_otalk.py` for the Python
 scripts and package selection.
+
+### Prepare a pilot archive
+
+When preparing the pilot for distribution, the lead builds the release
+host and both helpers together. Restore the checkout’s usual Cargo
+environment first if you exported a dev target for the scripts above.
+Replace `PATH` with a new archive path in a private directory.
+
+```sh
+release="${CARGO_TARGET_DIR:-target}/release"
+jato cargo build --release --locked -p olo-otalk -p olo-activity -p olo-screenshot &&
+    /usr/bin/python3 tools/dev/otalk-pilot --binary "$release/otalk" --desktop-dir "$release" --archive PATH
+```
+
+Without Jato, use `cargo build` with the same arguments.
+The tool checks the binary and writes a local archive. The host supplies
+the app source. Preparing the pilot does not publish an Olo release.

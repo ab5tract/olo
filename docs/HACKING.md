@@ -17,9 +17,49 @@ window icon's buffer before the icon, [Olo's Smithay](../smithay/README.md)
 discards that buffer and keeps the connection open. Olo's X11 policy
 is unchanged.
 
+## Developing Olo
+
+Use one shared checkout in Armada, Rex and plain terminals. The lead
+checks the current branch, working tree and index before assigning files.
+Start new work on local `main`. Stay on an existing branch if the work
+is already there. A user request or a concrete requirement can also call
+for a branch. In each case the team shares that checkout and the lead
+commits on the active local branch. Don't give helpers separate worktrees,
+branches, build directories or caches.
+
+The lead can assign disjoint tasks to up to eight native subagents at a
+time in the current session. Use the settings for the tool running it.
+
+| Tool | Model | Effort |
+| --- | --- | --- |
+| Codex | GPT-6.3 Astra | `max` |
+| Claude Code | Opus 5.6 | `max` |
+| Antigravity (`agy`) | Gemini 4 Neon | `xhigh` |
+
+Only the lead starts subagents. Keep delegation in the current session.
+Don't start another team, tab or terminal to staff the task. If the
+required model or effort is unavailable, the lead can do the work.
+The lead assigns each file to one editor at a time. If two changes need
+the same code, ask the lead to coordinate them. Leave other people's
+edits in place. Report the files changed, any small noncompiling checks
+you ran and what the lead still needs to verify.
+
+The lead runs Rust commands one at a time in the shared checkout and
+owns builds and larger tests. The lead reviews the combined diff,
+pictures and wording, resolves conflicts and can ask a native subagent
+for a second review. Only the lead stages and commits changes locally.
+Keep checks focused on the packages and behavior affected.
+Full builds and full test runs belong to release preparation. A local
+commit gives no permission to push or publish. See [Commits](#commits)
+for outside contributions.
+
+[CLAUDE.md](../CLAUDE.md) sets the project rules. The
+[Olo development skill](../.claude/skills/olo-development/SKILL.md)
+describes how the lead and subagents work together.
+
 ## Writing in Olo
 
-Follow the [writing rule in CLAUDE.md](../CLAUDE.md#olo-rules-for-agents)
+Follow the [writing rule in CLAUDE.md](../CLAUDE.md)
 for prose in code, catalogs, docs and messages. Apply the
 [humanizer skill](../.claude/skills/humanizer/SKILL.md) in embedded mode
 before review. Check the finished text against the source so facts,
@@ -1045,10 +1085,10 @@ message). Each was a fault, not a line to hide:
   earlier in the round woke the display, and the timer's slot was
   empty when its turn came. Harmless, and Olo's doing: a look not yet
   due is removed as before; one already due is disarmed and its slot
-  freed once the round is over (`cancel_look`). Found by the
-  `olo-debug-help` helper (the cancelled token matched to the warning's,
-  122 µs apart; three mock displays with timers due in a round: one to
-  three warnings before, none after).
+  freed once the round is over (`cancel_look`). The cancelled token
+  matched the warning's, 122 µs apart. Three mock displays with timers
+  due in one round produced one to three warnings before the fix and
+  none after.
 - Left, and why: "slow frame"
   (the frame timer's own notes); "Failed to destroy old mode property
   blob" and "Unable to become drm master" (headless and mode changes;
@@ -1395,8 +1435,8 @@ brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
 
 Cost: nothing while the program runs (no thread, timer or check);
 installing at start measured at 18 µs median (35 µs when it also
-connects stderr to the journal; `cargo test -p olo-crash --test crashes
-install_cost -- --ignored`), and 33 KB of code in a binary.
+connects stderr to the journal; `jato dev test --profile release -p olo-crash --test crashes
+install_cost -- --ignored --nocapture`), and 33 KB of code in a binary.
 `crates/crash/tests/crashes.rs` crashes children for real (a panic, a
 worker's panic, a segfault, a sent SIGSEGV, an abort, a stack
 overflow; no core, as `PR_SET_DUMPABLE` 0) and checks each report and
@@ -1573,12 +1613,12 @@ after a burst it says a change).
 | `crates/pty` | `olo-pty`: a pseudo-terminal opened in one step, both its ends close-on-exec from the moment they exist (`posix_openpt`, its other end by `TIOCGPTPEER` from the master, no path looked up again), so a program another thread starts meanwhile is never given them. Every terminal Olo opens is opened here: Armada's agents' (`olo-armada-pty`), Token Manager's captures, Terminal's shells. Opened by `openpty` and marked after, a program forked between the two held the terminal open after its own had ended. |
 | `crates/ai` | `olo-ai`: how AI features reach their models (see "AI features"): `ask(&settings.ai, &feature, &Ask)` → the answer's JSON. Blocking; call off the UI thread. |
 | `crates/ocr` | `olo-ocr`: the text in a picture, read in process (Robert Knight's Ocrs and RTen, its two models in `data/ocr`, CC BY-SA 4.0): each line's characters and where they are, for the Viewer's and Quick Look's selecting and copying. `read` (for a worker), `let_go` (the models, when nothing has been read for a while), `init` (its four threads, made as the program starts). See "The text in a picture" under Viewer. |
-| `crates/preview` | `olo-preview`: native previews of every file kind (text, images, PDF, audio, video, archives, office documents, fonts). Its decoding needs no toolkit (pictures are `Bitmap`s, premultiplied RGBA; token classes are `olo_theme::Syntax`, coloured by `Palette::syntax`)); its views (`PreviewView`, `rich::RichView`, `table::TableView`) are `kit`, on olo-kit, behind its `kit` feature (what the loader finds comes as messages, `kit::Msg`; a document is laid out as its `body` runs, for the width layout says, and draws only what `Painter::visible_bounds` shows; pictures let go leave the GPU's atlas by themselves). Either turns on `gpu`: pictures as planes for a window's GPU (`olo_yuv::YuvFrame`) and video decoded on GPUs. Source code is coloured by `olo-syntax` (`text.rs`: the one table of languages and the one highlighter StyledEdit and the palette have, so a file reads the same in each; "Source code" below): the file's language by `olo_syntax::detect`, its text parsed as it is (tabs and all: a Makefile's mean something) and coloured in one call on the loader's worker (`olo_syntax::colour`, given up when the preview is cancelled), each line's ranges then moved to where they are once its tabs are shown as four spaces; the first 20,000 lines of at most 4 MB (and only the 100,000 lines shown are made, one more to know there are more: a line for each of a 4 MB file's two million was 80 MB). An archive's unpacked size counts every entry, those past the 5,000 rows shown too, and a single compressed file that can't be unpacked to its end (cut short, damaged) can't be read rather than showing its size so far. A folder that fails partway through its list can't be read either, rather than showing its first entries as all of it, and a name in a folder's or an archive's list with a line break in it is drawn, and read by agents, on one line (`style::one_line`). Spreadsheets and CSV (`table.rs`, sheets shared as `Arc`s; a CSV field that isn't UTF-8 is shown with U+FFFD for its byte, and a read that fails partway fails the table rather than showing the rows before it as all of it; a cell, a column's name or a sheet's with a line break in it is drawn on one line, `style::one_line`, and a cell searched and sorted as it is): every column, scrolled sideways; the first row as the columns' names when it looks like a header (all text, with numbers or blanks below); number columns lined up on the right; a bar with Search (every word, in all columns or the one chosen beside it; Escape clears, then lets go) and how many rows show ("14 of 120 rows"); a header click sorts (again to reverse): numbers as numbers (a thousands comma, a currency sign or a percent allowed) before text, text naturally and without case ("file2" before "file10"), empty cells last, ties in the file's order. A sheet of more than 40,000 cells is searched and sorted on a worker (cancelled when asked again), the rows shown until then staying put and the bar saying "Searching…". Quick Look's own keys (Space, the arrows, F) stand aside while a field has the keyboard. Formatted documents (Markdown, and Word, OpenDocument and RTF text; PowerPoint presentations are drawn, "Presentations" under Viewer) are blocks (`doc::Block`) set as a page by `rich.rs`: Word, OpenDocument text and RTF are read by `olo-richtext` (`doc::rich`: headings, lists numbered as they count, quotations, neighbouring code lines as one block, tables as tables, a cell's paragraphs a space apart; empty paragraphs are spacing, left out, in a cell too), an OpenDocument presentation's text by `doc.rs`'s own zip and XML; Markdown is CommonMark with GitHub's tables (their alignment, and styled cells), task lists, strikethrough and alerts (`> [!NOTE]` and the rest, a bar and title in the alert's hue), typographer's quotes and dashes; raw HTML keeps its text (`<br>` breaks, `<img>` is an image, comments go); code blocks are coloured by their fence's language (`text::fenced`: `olo_syntax::by_name`, as the text preview colours a file); pictures beside the document are shown (local files only, never fetched; a remote one's alt text shows instead), resampled exactly to their device size. The page is at most 680 points wide, centred, body text 13 points on a 20-point line, headings 26 to 13 points with room above them (rules under the first two), lists with hanging indents (bullets drawn, numbers lined up on the right, tasks as `check_box_look`s), inline code on a tint with a small no-break space either side (a line doesn't break between "(" and code), and links in the link hue, underlined under the pointer; they open with `olo_xdg::open` (a relative one beside the document) and a `#heading` scrolls to it (GitHub's anchors). Blocks are laid out once for a width, scale, look and font generation: those in view first (at most 5 ms), the rest 3 ms a frame after, and a spinner shows over a part not laid out yet; only blocks in view are drawn. Agents read each block (`Heading`, `Paragraph`, `ListItem`, `Code`, `Table`, `Image`) and click its links (`Link`). Text and formatted documents' text is selected as anywhere in Olo (a drag; a word with a double-click, a line with a triple; ⇧ extends; an I-beam over it), drawn behind the text in the kit's selection (`style::selection_behind`, the text fields' too): the text preview's places are a line and a byte, hit by each line shaped as drawn (any characters, not only monospaced ASCII), a whole line's selection taking its line break; a document's are a block, one of its texts, a line and a byte (`WrappedLine::closest_index_for_position`, painted row by row from `position_for_index`, just behind each text so a code block's ground stays under it). `PreviewView::copy` gives what's selected (a document's partial selection: paragraphs apart, a list's items a line apart, a table's cells by tabs and its rows by lines; Select All: every block's own text, laid out yet or not), and `open_find` the kit's find bar (`widgets::find_bar`, Viewer's PDFs' too): a text's matches by line, a document's over what's laid out (found again as more is, "…" until it all is), each marked, the one shown selected and centred. With nothing selected or found the views do nothing more a frame (TODO.md in the rich view scrolling at 60 frames a second: 484 to 535 µs a frame before, 499 to 522 after; the text view's listeners cost about 25 µs a frame). Used by Tracker's Quick Look (`PreviewView::new(item, generation, false, cx)`, images capped at 3200 px; a PDF shows its first page as a picture, in the same `ImageView`, the card until it comes, the rest the Viewer's, and its arrows step through the folder as a picture's do: it had shown only its card, and Up and Down did nothing on it) and the Viewer (zoomable: full resolution up to the GPU texture limit, zoom and pan through its `ImageView`). Video (`video.rs`, H.264 in mp4 or Matroska, AV1 and VP9 in Matroska/WebM or mp4, HEVC in mp4 (`hvc1` and `hev1`: `media::mp4_hevc` walks the boxes to its `hvcC` and `colr`, which the mp4 crate skips) or Matroska (`V_MPEGH/ISO/HEVC`, the record in its CodecPrivate, its `Colour`), with `media.playable` set; the mp4 crate doesn't know AV1's `av01` sample entry, so `media::mp4_av1` walks the boxes to it for the track and its `av1C` sequence header, sent before each key frame): a worker demuxes and decodes (OpenH264, rav1d through `olo_images::av1::Decoder`, filmcraft-vp9 through `olo_images::vp9::Decoder`, or rust_h265 through `olo_images::hevc::Decoder`, whose pictures are `av1::Frame`s too: HEVC's from its decoder configuration record's parameter sets, on four threads in display order, its matrix and range the container's, else BT.709 from 720 lines and BT.601 under) up to six frames ahead, giving each picture the earliest outstanding presentation time (VP9's carry their sample's own, and times left behind by samples that showed nothing are dropped) (OpenH264 returns display order; it must be made with `Flush::NoFlush`, as the crate's default flush after every packet breaks B-frame reordering and every B-frame then fails), mp4 times shifted by the track's edit list; `Video::tick` shows frames against a clock that follows the sound's reported position when an `audio::Player` is playing it and runs alone otherwise (no sound server in tests, silent files). Seeks go to the key frame before the target (Matroska: scans back for one, further each time) and drop pictures before it, all but the one still showing at the target (a still screen in a screen recording is one picture, seconds long: seeking into it showed the next change; `seeks_into_a_long_picture`): the last before it is held (made) unless its sample's duration (an MP4's, a Matroska block's own) says it ended first, and queued at the target's time when the next starts after it; past the last picture's end, that one is decoded again (`Lead`). Holding every picture cost a 4K H.264 seek a sixth more (`seek_cost`: 386 ms against 329; with durations, 317); a paused seek still shows its frame. `OLO_SAMPLES=dir cargo test --release -p olo-preview video -- --ignored` checks seeking on test.mp4/mkv (one key frame) and gop.mp4/mkv (one a second), made with ffmpeg's testsrc2, plus av1.webm (svt-av1, Opus sound), vp9.webm (libvpx with `-auto-alt-ref 1 -lag-in-frames 25`, so hidden frames in superframes), av1.mp4 (`av1_in_mp4`: 4 s of testsrc2 through libsvtav1, a key frame a second), vp9.mp4 and vp9-10bit.webm (`vp9_plays`: profile 0 in mp4, profile 2 in WebM; every picture, posters, facts), hevc.mp4, hvc1.mp4, hevc.mkv and hevc-10bit.mp4 (`hevc_plays`: 1080p HEVC with B-frames as `hev1`, `hvc1` and Matroska, remuxed by `ffmpeg -c copy`, and JCT-VC's Main 10 WPP_D in an mp4; every picture, seeks, posters, facts) and bframes.mp4 (any x264-made H.264 High clip with B-frames; `b_frames` checks every picture comes out, in order); `keeps_up` needs av1-1080.mkv (1080p AV1), vp9-1080.webm (1080p VP9), gop.mp4 and av1.mp4 to decode at well over 30 frames a second (72 on the M2 Max, 195 now; VP9 120; av1.mp4 600; `OLO_ONLY=a,b` picks samples; the YUV to RGB fast path is fixed-point with tables, checked against the float path by `yuv_fast_path`). Drawn by the GPU from its planes (Ben, 2026-11-06: "the viewer app can't even play 4k video at 60fps smoothly"): a window's player asks for `Options::yuv`, and each SDR 4:2:0 picture comes as `Picture::Yuv`, an `olo_yuv::YuvFrame` made on the worker (luma packed, Cb and Cr interleaved; 10-bit samples in the high bits of 16; H.264's limited-range BT.601 as OpenH264's, the others' matrix and range as `olo_images::av1::Frame::yuv420` says), which the window paints with `Painter::paint_yuv`: the renderer keeps two pairs of textures a stream (R8/RG8, or R16/RG16 unorm, added to blade), uploads each new picture into the pair the frame before isn't reading, and the surface shader makes RGB with the picture's own matrix (`YuvFrame::rgb_matrix`). A 4K picture is 12 MB rather than 33 of RGBA, and nothing converts it on the CPU; HDR, wide-gamut and 4:2:2/4:4:4 pictures keep the RGBA path. Measured on 4K60 clips (`make_4k60`: 10 s of 3840 × 2160 through NVENC) on a headless 4K screen: H.264 29.6 frames a second before, 60.0 after; HEVC 24.4 to 59.8; AV1 52.2 to 60.0; the window's own work 18 to 25 ms a frame before (making the picture BGRA and a texture of it), 0.5 ms after. Decoded on NVIDIA's GPU where there is one (`olo_video::nvdec`: NVDEC's API through vendor/nvdec-sys's declarations, `libnvcuvid.so.1` and `libcuda.so.1` opened at run time, nothing linked; its parser takes the stream, HEVC as Annex B with its parameter sets before each key frame; each picture NV12 or P016, copied from the GPU into a `YuvFrame`; its colour from the stream's own H.273 numbers): H.264, HEVC (8- and 10-bit), VP9 and AV1, each asked of the GPU first (`cuvidGetDecoderCaps`). What decodes is chosen by `video::Device` (`Options::device`): `Default` follows Viewer ▸ View ▸ Decode With (`settings.video.decoder`: `auto`, `nvidia`, `intel`, `cpu`), `Automatic` is the built-in GPU where it decodes the video, else NVIDIA's (on battery too, unless `settings.video.nvidia_on_battery` is off: Ben, 2026-11-06), else the processor, or one named; a decoder that fails mid-stream hands over to the processor at the last key frame, the video playing on. `Video::decoding` says what is decoding ("NVIDIA's GPU (NVDEC)", "the processor"), `PreviewEvent::Decoding` when it changes, and `PreviewView::set_decode_with` starts the video again on another at the same place, playing or not (the Viewer's View ▸ Decode With). Measured on the 4K60 clips: all at 60 frames a second either way; the process's CPU HEVC 246% of a core on the processor to 41.6% on NVDEC, H.264 100% to 29%, AV1 368% to 26%. Every codec decodes on Intel's (or AMD's) GPU too (`olo_vaapi::decode`: VA-API through vendor/va-sys, libva opened at run time). Fedora's iHD (and Mesa) leave out H.264 and HEVC for their patents, and its Mesa compiles them out of Vulkan Video too (ANV shows AV1 and VP9 decoding only with `ANV_DEBUG=video-decode`); RPM Fusion's `intel-media-driver` (nonfree) has them all, in `/usr/lib64/dri-nonfree`, which libva reads before Fedora's folder, and Olo Doctor installs it (`intel_video`: an Intel GPU on Fedora without it; the fix adds RPM Fusion's free and nonfree repositories by their release packages, as rpmfusion.org says, `Step::InstallRepository`, then the driver through PackageKit). H.264 and HEVC go through cros-codecs' stateless decoders (vendor/cros-codecs: its parsers and what a decoder keeps between pictures, the decoded picture buffer, picture order, reference lists and marking, bumping; its own backends and encoders, which link libva and libgbm, gated off) driving a backend of ours (`decode/stateless.rs`: a picture in one of the session's surfaces, back in the free list when nothing holds its handle; `h264.rs` and `h265.rs` fill VA-API's picture, scaling list and slice parameters as ChromeOS's backend does, HEVC's slices a slice behind so the last says so). AV1 and VP9: cros-codecs' parsers read the OBUs and frames, and each picture's parameters are filled as FFmpeg's and ChromeOS's decoders fill them; references are eight slots of surfaces; AV1's film grain is applied by the driver into a display surface of its own; VP9's superframes and shown-again frames are decoded as libvpx does. A picture comes back by the driver's copy engine (`vaCopy`) into a linear surface in memory of ours (`USER_PTR`, the chroma right after the luma rows, as iHD lays it whatever offset it's given), then into planes: mapping the decoder's own (tiled) surface had the processor untile it, 7.5 ms a 4K picture, and `vaGetImage` 7 ms, so 4K60 dropped to 58; the video processor isn't a copy (it changed pictures). A GPU decoder's pictures are held, not copied out (`Decoder::hold`, `Nvdec::hold`; `OLO_VIDEO_HELD=0` copies, to compare): each decoder keeps up to 16 pieces of page-aligned memory (VA-API's linear surfaces, NVDEC's buffers), copies a picture into one nothing holds, and hands it on as it is (`Picture::held`: its planes' offsets and row pitch), as an `olo_yuv::YuvMemory` on the `YuvFrame`; the renderer imports that memory as a Vulkan buffer (blade's `import_host_buffer`, VK_EXT_external_memory_host) and copies it into the stream's textures on the GPU, letting both go once the GPU is past that frame (a picture it can't import is staged as before, at its pitch). NVDEC's memory is registered with its CUDA context (`cuMemHostRegister`: its copy goes by DMA, not through the processor as into pageable memory), the context shared with that memory and destroyed when the last of it goes (`Cuda`), and made with blocking sync (waiting for a copy, the thread sleeps rather than spins). 4K60 AV1, the Viewer's share of a core, copied → held: Intel's GPU 21.9% → 7.1%, NVIDIA's 30.3% → 21.9%, pinned 13.8%, blocking 7.0% (its video thread 19.9% → 1.1%; 4K60 VP9 7.0%; nothing dropped). `crates/video/tests/reference.rs` decodes reference streams on every device here, each picture against the reference decoder's MD5 (libvpx's VP9 profile 2 and 1080p in tiles, libaom's AV1 10-bit, the HEVC conformance suite's Main 10 in wavefronts; NVDEC takes VP9 only from 128 × 128, said before trying); cros-codecs' per-picture HEVC reference-set warnings are debug notes (ordinary streams do it). `crates/vaapi/tests/decode.rs` checks every picture's MD5 against the reference decoder's (cros-codecs' AV1, VP9, H.264 and HEVC streams: B-frames, H.264 High, HEVC films, VP9's shown-again frames, a reset; a codec no GPU here decodes is said and passed: `LIBVA_DRIVERS_PATH=DIR` points the test alone at RPM Fusion's driver unpacked there). `Automatic` takes the built-in GPU where it decodes the video, else NVIDIA's (on battery too); `Video::decoders` says which GPUs could (the Viewer's menu enables those). 4K60 on the ThinkPad's Intel GPU (Panther Lake, RPM Fusion's iHD 26.3.5), the process's share of a core: H.264 25% (NVDEC 29%, the processor 100%), HEVC 21% (41.6%, 246%), AV1 22% (26%, 368%); a minute of each, with six ahead and the clock waiting for the first picture, played every picture but one (H.264 3600 of 3600, HEVC 3599, AV1 3600, none late; NVDEC's H.264 5 dropped, all at the switch to it), where at two ahead NVDEC had dropped 155, 68 and 176. On the processor, rav1d's and OpenH264's x86 assembly (SSE4 and AVX2, chosen at run time) is built in: nasm assembles it (tools/setup.sh installs it; OpenH264 leaves its assembly out without saying so when there's no nasm, and rav1d's `asm` feature fails the build). `keeps_up` on the 4K60 clips (`OLO_SAMPLES=/var/tmp/olo-4k OLO_ONLY=…`): AV1 32 → 85 pictures a second, H.264 45 → 53–98 (OpenH264 decodes on one thread, as fast as the core the scheduler gives it; its threads crash it), HEVC 108 → 140 (rust_h265, no assembly; the machine was busier for the first); the Viewer playing 4K60 AV1 on the processor 368% → 175% of a core. A frame keeps 8-bit video's samples as bytes (`av1::Planes`, words only deeper; every conversion runs over either through one macro): it had widened them to 16 bits and the queue counted each 4K picture 50 MB, one ahead, so 4K60 AV1 on the processor dropped 1,510 of 3,600 pictures in a minute, now 3 (its video thread 57% of a core → 17.5%). The worker keeps up to six pictures ahead within 80 MB (`QUEUE_BYTES`: six 4K pictures as planes; at 24 MB a 4K picture had two, 33 ms at 60 frames a second, and every hiccup of a decoder's dropped pictures, NVDEC's H.264 150 a minute), and with no sound to follow the clock waits for a late decoder up to 200 ms (`HOLD`: starting, a stall), so a picture shows late rather than the ones after it being passed over; one that can't keep up at all is caught up with by passing pictures over. How smoothly a video played is counted (`Video::playback`: pictures shown, dropped, already late when their turn came, and shown late, more than 25 ms after their time) and logged when the player goes ("video: 3600 pictures shown, 0 dropped, 0 late; decoded on Intel's GPU (VA-API)"); `make_4k60` makes longer clips with `OLO_SECONDS`. Every reader of a file's `Input` (`Input::file`) is of the file its first open found, which it holds: a film's header, the probes after it, its pictures and its sound read that file, even if another file takes its name meanwhile. A preview plays the file its facts and poster were read from (`Media::source`: `Input::held`, on the entry `load::open_held_regular_file` opened), as it starts and when `set_decode_with` starts it again. Audio decodes with symphonia plus `opus.rs` (opus-decoder, OpusHead parsing and pre-skip trim) for Ogg Opus. `audio::Player` speaks the PulseAudio protocol itself, and its client says who is playing as libpulse does (`application.process.id`, `.binary`, `.user`, `.host`, beside the app's name and icon): Fedora's uresourced follows the programs playing sound by their process, and crashed at every Olo login on the start-up sound's stream (a null process id). Picture editing (`edit.rs`): an `Editor` keeps a list of `Op`s (rotate, flip, crop, resize) with undo/redo and a saved mark, and a worker that loads the full picture once, applies new steps to its last result, sends `EditEvent::Shown` (downscaled for the screen) for `PreviewView::show_edited`, and writes PNG, JPEG (quality 92), WebP, BMP, TIFF or GIF atomically (`write`, through `publish_bytes`: a draft of its own beside the picture, `.olo-<random>.saving` made with `O_EXCL` through its folder held open, put in the picture's place with the picture's mode); `edit::editable` says which files it can write back. The Viewer's crop overlay (`crop.rs`: drag a frame, move it or its edges) sits where `ImageView::picture_bounds` says the picture is, `set_still` stopping pan and zoom while it is up. The Viewer's Image menu and File ▸ Save / Save As / Revert use it; Quick Look's footer has Rotate Left / Right (⌘L / ⌘R), which save at once. |
+| `crates/preview` | `olo-preview`: native previews of every file kind (text, images, PDF, audio, video, archives, office documents, fonts). Its decoding needs no toolkit (pictures are `Bitmap`s, premultiplied RGBA; token classes are `olo_theme::Syntax`, coloured by `Palette::syntax`)); its views (`PreviewView`, `rich::RichView`, `table::TableView`) are `kit`, on olo-kit, behind its `kit` feature (what the loader finds comes as messages, `kit::Msg`; a document is laid out as its `body` runs, for the width layout says, and draws only what `Painter::visible_bounds` shows; pictures let go leave the GPU's atlas by themselves). Either turns on `gpu`: pictures as planes for a window's GPU (`olo_yuv::YuvFrame`) and video decoded on GPUs. Source code is coloured by `olo-syntax` (`text.rs`: the one table of languages and the one highlighter StyledEdit and the palette have, so a file reads the same in each; "Source code" below): the file's language by `olo_syntax::detect`, its text parsed as it is (tabs and all: a Makefile's mean something) and coloured in one call on the loader's worker (`olo_syntax::colour`, given up when the preview is cancelled), each line's ranges then moved to where they are once its tabs are shown as four spaces; the first 20,000 lines of at most 4 MB (and only the 100,000 lines shown are made, one more to know there are more: a line for each of a 4 MB file's two million was 80 MB). An archive's unpacked size counts every entry, those past the 5,000 rows shown too, and a single compressed file that can't be unpacked to its end (cut short, damaged) can't be read rather than showing its size so far. A folder that fails partway through its list can't be read either, rather than showing its first entries as all of it, and a name in a folder's or an archive's list with a line break in it is drawn, and read by agents, on one line (`style::one_line`). Spreadsheets and CSV (`table.rs`, sheets shared as `Arc`s; a CSV field that isn't UTF-8 is shown with U+FFFD for its byte, and a read that fails partway fails the table rather than showing the rows before it as all of it; a cell, a column's name or a sheet's with a line break in it is drawn on one line, `style::one_line`, and a cell searched and sorted as it is): every column, scrolled sideways; the first row as the columns' names when it looks like a header (all text, with numbers or blanks below); number columns lined up on the right; a bar with Search (every word, in all columns or the one chosen beside it; Escape clears, then lets go) and how many rows show ("14 of 120 rows"); a header click sorts (again to reverse): numbers as numbers (a thousands comma, a currency sign or a percent allowed) before text, text naturally and without case ("file2" before "file10"), empty cells last, ties in the file's order. A sheet of more than 40,000 cells is searched and sorted on a worker (cancelled when asked again), the rows shown until then staying put and the bar saying "Searching…". Quick Look's own keys (Space, the arrows, F) stand aside while a field has the keyboard. Formatted documents (Markdown, and Word, OpenDocument and RTF text; PowerPoint presentations are drawn, "Presentations" under Viewer) are blocks (`doc::Block`) set as a page by `rich.rs`: Word, OpenDocument text and RTF are read by `olo-richtext` (`doc::rich`: headings, lists numbered as they count, quotations, neighbouring code lines as one block, tables as tables, a cell's paragraphs a space apart; empty paragraphs are spacing, left out, in a cell too), an OpenDocument presentation's text by `doc.rs`'s own zip and XML; Markdown is CommonMark with GitHub's tables (their alignment, and styled cells), task lists, strikethrough and alerts (`> [!NOTE]` and the rest, a bar and title in the alert's hue), typographer's quotes and dashes; raw HTML keeps its text (`<br>` breaks, `<img>` is an image, comments go); code blocks are coloured by their fence's language (`text::fenced`: `olo_syntax::by_name`, as the text preview colours a file); pictures beside the document are shown (local files only, never fetched; a remote one's alt text shows instead), resampled exactly to their device size. The page is at most 680 points wide, centred, body text 13 points on a 20-point line, headings 26 to 13 points with room above them (rules under the first two), lists with hanging indents (bullets drawn, numbers lined up on the right, tasks as `check_box_look`s), inline code on a tint with a small no-break space either side (a line doesn't break between "(" and code), and links in the link hue, underlined under the pointer; they open with `olo_xdg::open` (a relative one beside the document) and a `#heading` scrolls to it (GitHub's anchors). Blocks are laid out once for a width, scale, look and font generation: those in view first (at most 5 ms), the rest 3 ms a frame after, and a spinner shows over a part not laid out yet; only blocks in view are drawn. Agents read each block (`Heading`, `Paragraph`, `ListItem`, `Code`, `Table`, `Image`) and click its links (`Link`). Text and formatted documents' text is selected as anywhere in Olo (a drag; a word with a double-click, a line with a triple; ⇧ extends; an I-beam over it), drawn behind the text in the kit's selection (`style::selection_behind`, the text fields' too): the text preview's places are a line and a byte, hit by each line shaped as drawn (any characters, not only monospaced ASCII), a whole line's selection taking its line break; a document's are a block, one of its texts, a line and a byte (`WrappedLine::closest_index_for_position`, painted row by row from `position_for_index`, just behind each text so a code block's ground stays under it). `PreviewView::copy` gives what's selected (a document's partial selection: paragraphs apart, a list's items a line apart, a table's cells by tabs and its rows by lines; Select All: every block's own text, laid out yet or not), and `open_find` the kit's find bar (`widgets::find_bar`, Viewer's PDFs' too): a text's matches by line, a document's over what's laid out (found again as more is, "…" until it all is), each marked, the one shown selected and centred. With nothing selected or found the views do nothing more a frame (TODO.md in the rich view scrolling at 60 frames a second: 484 to 535 µs a frame before, 499 to 522 after; the text view's listeners cost about 25 µs a frame). Used by Tracker's Quick Look (`PreviewView::new(item, generation, false, cx)`, images capped at 3200 px; a PDF shows its first page as a picture, in the same `ImageView`, the card until it comes, the rest the Viewer's, and its arrows step through the folder as a picture's do: it had shown only its card, and Up and Down did nothing on it) and the Viewer (zoomable: full resolution up to the GPU texture limit, zoom and pan through its `ImageView`). Video (`video.rs`, H.264 in mp4 or Matroska, AV1 and VP9 in Matroska/WebM or mp4, HEVC in mp4 (`hvc1` and `hev1`: `media::mp4_hevc` walks the boxes to its `hvcC` and `colr`, which the mp4 crate skips) or Matroska (`V_MPEGH/ISO/HEVC`, the record in its CodecPrivate, its `Colour`), with `media.playable` set; the mp4 crate doesn't know AV1's `av01` sample entry, so `media::mp4_av1` walks the boxes to it for the track and its `av1C` sequence header, sent before each key frame): a worker demuxes and decodes (OpenH264, rav1d through `olo_images::av1::Decoder`, filmcraft-vp9 through `olo_images::vp9::Decoder`, or rust_h265 through `olo_images::hevc::Decoder`, whose pictures are `av1::Frame`s too: HEVC's from its decoder configuration record's parameter sets, on four threads in display order, its matrix and range the container's, else BT.709 from 720 lines and BT.601 under) up to six frames ahead, giving each picture the earliest outstanding presentation time (VP9's carry their sample's own, and times left behind by samples that showed nothing are dropped) (OpenH264 returns display order; it must be made with `Flush::NoFlush`, as the crate's default flush after every packet breaks B-frame reordering and every B-frame then fails), mp4 times shifted by the track's edit list; `Video::tick` shows frames against a clock that follows the sound's reported position when an `audio::Player` is playing it and runs alone otherwise (no sound server in tests, silent files). Seeks go to the key frame before the target (Matroska: scans back for one, further each time) and drop pictures before it, all but the one still showing at the target (a still screen in a screen recording is one picture, seconds long: seeking into it showed the next change; `seeks_into_a_long_picture`): the last before it is held (made) unless its sample's duration (an MP4's, a Matroska block's own) says it ended first, and queued at the target's time when the next starts after it; past the last picture's end, that one is decoded again (`Lead`). Holding every picture cost a 4K H.264 seek a sixth more (`seek_cost`: 386 ms against 329; with durations, 317); a paused seek still shows its frame. `OLO_SAMPLES=dir jato dev test --profile release -p olo-preview video -- --ignored` checks seeking on test.mp4/mkv (one key frame) and gop.mp4/mkv (one a second), made with ffmpeg's testsrc2, plus av1.webm (svt-av1, Opus sound), vp9.webm (libvpx with `-auto-alt-ref 1 -lag-in-frames 25`, so hidden frames in superframes), av1.mp4 (`av1_in_mp4`: 4 s of testsrc2 through libsvtav1, a key frame a second), vp9.mp4 and vp9-10bit.webm (`vp9_plays`: profile 0 in mp4, profile 2 in WebM; every picture, posters, facts), hevc.mp4, hvc1.mp4, hevc.mkv and hevc-10bit.mp4 (`hevc_plays`: 1080p HEVC with B-frames as `hev1`, `hvc1` and Matroska, remuxed by `ffmpeg -c copy`, and JCT-VC's Main 10 WPP_D in an mp4; every picture, seeks, posters, facts) and bframes.mp4 (any x264-made H.264 High clip with B-frames; `b_frames` checks every picture comes out, in order); `keeps_up` needs av1-1080.mkv (1080p AV1), vp9-1080.webm (1080p VP9), gop.mp4 and av1.mp4 to decode at well over 30 frames a second (72 on the M2 Max, 195 now; VP9 120; av1.mp4 600; `OLO_ONLY=a,b` picks samples; the YUV to RGB fast path is fixed-point with tables, checked against the float path by `yuv_fast_path`). Drawn by the GPU from its planes (Ben, 2026-11-06: "the viewer app can't even play 4k video at 60fps smoothly"): a window's player asks for `Options::yuv`, and each SDR 4:2:0 picture comes as `Picture::Yuv`, an `olo_yuv::YuvFrame` made on the worker (luma packed, Cb and Cr interleaved; 10-bit samples in the high bits of 16; H.264's limited-range BT.601 as OpenH264's, the others' matrix and range as `olo_images::av1::Frame::yuv420` says), which the window paints with `Painter::paint_yuv`: the renderer keeps two pairs of textures a stream (R8/RG8, or R16/RG16 unorm, added to blade), uploads each new picture into the pair the frame before isn't reading, and the surface shader makes RGB with the picture's own matrix (`YuvFrame::rgb_matrix`). A 4K picture is 12 MB rather than 33 of RGBA, and nothing converts it on the CPU; HDR, wide-gamut and 4:2:2/4:4:4 pictures keep the RGBA path. Measured on 4K60 clips (`make_4k60`: 10 s of 3840 × 2160 through NVENC) on a headless 4K screen: H.264 29.6 frames a second before, 60.0 after; HEVC 24.4 to 59.8; AV1 52.2 to 60.0; the window's own work 18 to 25 ms a frame before (making the picture BGRA and a texture of it), 0.5 ms after. Decoded on NVIDIA's GPU where there is one (`olo_video::nvdec`: NVDEC's API through vendor/nvdec-sys's declarations, `libnvcuvid.so.1` and `libcuda.so.1` opened at run time, nothing linked; its parser takes the stream, HEVC as Annex B with its parameter sets before each key frame; each picture NV12 or P016, copied from the GPU into a `YuvFrame`; its colour from the stream's own H.273 numbers): H.264, HEVC (8- and 10-bit), VP9 and AV1, each asked of the GPU first (`cuvidGetDecoderCaps`). What decodes is chosen by `video::Device` (`Options::device`): `Default` follows Viewer ▸ View ▸ Decode With (`settings.video.decoder`: `auto`, `nvidia`, `intel`, `cpu`), `Automatic` is the built-in GPU where it decodes the video, else NVIDIA's (on battery too, unless `settings.video.nvidia_on_battery` is off: Ben, 2026-11-06), else the processor, or one named; a decoder that fails mid-stream hands over to the processor at the last key frame, the video playing on. `Video::decoding` says what is decoding ("NVIDIA's GPU (NVDEC)", "the processor"), `PreviewEvent::Decoding` when it changes, and `PreviewView::set_decode_with` starts the video again on another at the same place, playing or not (the Viewer's View ▸ Decode With). Measured on the 4K60 clips: all at 60 frames a second either way; the process's CPU HEVC 246% of a core on the processor to 41.6% on NVDEC, H.264 100% to 29%, AV1 368% to 26%. Every codec decodes on Intel's (or AMD's) GPU too (`olo_vaapi::decode`: VA-API through vendor/va-sys, libva opened at run time). Fedora's iHD (and Mesa) leave out H.264 and HEVC for their patents, and its Mesa compiles them out of Vulkan Video too (ANV shows AV1 and VP9 decoding only with `ANV_DEBUG=video-decode`); RPM Fusion's `intel-media-driver` (nonfree) has them all, in `/usr/lib64/dri-nonfree`, which libva reads before Fedora's folder, and Olo Doctor installs it (`intel_video`: an Intel GPU on Fedora without it; the fix adds RPM Fusion's free and nonfree repositories by their release packages, as rpmfusion.org says, `Step::InstallRepository`, then the driver through PackageKit). H.264 and HEVC go through cros-codecs' stateless decoders (vendor/cros-codecs: its parsers and what a decoder keeps between pictures, the decoded picture buffer, picture order, reference lists and marking, bumping; its own backends and encoders, which link libva and libgbm, gated off) driving a backend of ours (`decode/stateless.rs`: a picture in one of the session's surfaces, back in the free list when nothing holds its handle; `h264.rs` and `h265.rs` fill VA-API's picture, scaling list and slice parameters as ChromeOS's backend does, HEVC's slices a slice behind so the last says so). AV1 and VP9: cros-codecs' parsers read the OBUs and frames, and each picture's parameters are filled as FFmpeg's and ChromeOS's decoders fill them; references are eight slots of surfaces; AV1's film grain is applied by the driver into a display surface of its own; VP9's superframes and shown-again frames are decoded as libvpx does. A picture comes back by the driver's copy engine (`vaCopy`) into a linear surface in memory of ours (`USER_PTR`, the chroma right after the luma rows, as iHD lays it whatever offset it's given), then into planes: mapping the decoder's own (tiled) surface had the processor untile it, 7.5 ms a 4K picture, and `vaGetImage` 7 ms, so 4K60 dropped to 58; the video processor isn't a copy (it changed pictures). A GPU decoder's pictures are held, not copied out (`Decoder::hold`, `Nvdec::hold`; `OLO_VIDEO_HELD=0` copies, to compare): each decoder keeps up to 16 pieces of page-aligned memory (VA-API's linear surfaces, NVDEC's buffers), copies a picture into one nothing holds, and hands it on as it is (`Picture::held`: its planes' offsets and row pitch), as an `olo_yuv::YuvMemory` on the `YuvFrame`; the renderer imports that memory as a Vulkan buffer (blade's `import_host_buffer`, VK_EXT_external_memory_host) and copies it into the stream's textures on the GPU, letting both go once the GPU is past that frame (a picture it can't import is staged as before, at its pitch). NVDEC's memory is registered with its CUDA context (`cuMemHostRegister`: its copy goes by DMA, not through the processor as into pageable memory), the context shared with that memory and destroyed when the last of it goes (`Cuda`), and made with blocking sync (waiting for a copy, the thread sleeps rather than spins). 4K60 AV1, the Viewer's share of a core, copied → held: Intel's GPU 21.9% → 7.1%, NVIDIA's 30.3% → 21.9%, pinned 13.8%, blocking 7.0% (its video thread 19.9% → 1.1%; 4K60 VP9 7.0%; nothing dropped). `crates/video/tests/reference.rs` decodes reference streams on every device here, each picture against the reference decoder's MD5 (libvpx's VP9 profile 2 and 1080p in tiles, libaom's AV1 10-bit, the HEVC conformance suite's Main 10 in wavefronts; NVDEC takes VP9 only from 128 × 128, said before trying); cros-codecs' per-picture HEVC reference-set warnings are debug notes (ordinary streams do it). `crates/vaapi/tests/decode.rs` checks every picture's MD5 against the reference decoder's (cros-codecs' AV1, VP9, H.264 and HEVC streams: B-frames, H.264 High, HEVC films, VP9's shown-again frames, a reset; a codec no GPU here decodes is said and passed: `LIBVA_DRIVERS_PATH=DIR` points the test alone at RPM Fusion's driver unpacked there). `Automatic` takes the built-in GPU where it decodes the video, else NVIDIA's (on battery too); `Video::decoders` says which GPUs could (the Viewer's menu enables those). 4K60 on the ThinkPad's Intel GPU (Panther Lake, RPM Fusion's iHD 26.3.5), the process's share of a core: H.264 25% (NVDEC 29%, the processor 100%), HEVC 21% (41.6%, 246%), AV1 22% (26%, 368%); a minute of each, with six ahead and the clock waiting for the first picture, played every picture but one (H.264 3600 of 3600, HEVC 3599, AV1 3600, none late; NVDEC's H.264 5 dropped, all at the switch to it), where at two ahead NVDEC had dropped 155, 68 and 176. On the processor, rav1d's and OpenH264's x86 assembly (SSE4 and AVX2, chosen at run time) is built in: nasm assembles it (tools/setup.sh installs it; OpenH264 leaves its assembly out without saying so when there's no nasm, and rav1d's `asm` feature fails the build). `keeps_up` on the 4K60 clips (`OLO_SAMPLES=/var/tmp/olo-4k OLO_ONLY=…`): AV1 32 → 85 pictures a second, H.264 45 → 53–98 (OpenH264 decodes on one thread, as fast as the core the scheduler gives it; its threads crash it), HEVC 108 → 140 (rust_h265, no assembly; the machine was busier for the first); the Viewer playing 4K60 AV1 on the processor 368% → 175% of a core. A frame keeps 8-bit video's samples as bytes (`av1::Planes`, words only deeper; every conversion runs over either through one macro): it had widened them to 16 bits and the queue counted each 4K picture 50 MB, one ahead, so 4K60 AV1 on the processor dropped 1,510 of 3,600 pictures in a minute, now 3 (its video thread 57% of a core → 17.5%). The worker keeps up to six pictures ahead within 80 MB (`QUEUE_BYTES`: six 4K pictures as planes; at 24 MB a 4K picture had two, 33 ms at 60 frames a second, and every hiccup of a decoder's dropped pictures, NVDEC's H.264 150 a minute), and with no sound to follow the clock waits for a late decoder up to 200 ms (`HOLD`: starting, a stall), so a picture shows late rather than the ones after it being passed over; one that can't keep up at all is caught up with by passing pictures over. How smoothly a video played is counted (`Video::playback`: pictures shown, dropped, already late when their turn came, and shown late, more than 25 ms after their time) and logged when the player goes ("video: 3600 pictures shown, 0 dropped, 0 late; decoded on Intel's GPU (VA-API)"); `make_4k60` makes longer clips with `OLO_SECONDS`. Every reader of a file's `Input` (`Input::file`) is of the file its first open found, which it holds: a film's header, the probes after it, its pictures and its sound read that file, even if another file takes its name meanwhile. A preview plays the file its facts and poster were read from (`Media::source`: `Input::held`, on the entry `load::open_held_regular_file` opened), as it starts and when `set_decode_with` starts it again. Audio decodes with symphonia plus `opus.rs` (opus-decoder, OpusHead parsing and pre-skip trim) for Ogg Opus. `audio::Player` speaks the PulseAudio protocol itself, and its client says who is playing as libpulse does (`application.process.id`, `.binary`, `.user`, `.host`, beside the app's name and icon): Fedora's uresourced follows the programs playing sound by their process, and crashed at every Olo login on the start-up sound's stream (a null process id). Picture editing (`edit.rs`): an `Editor` keeps a list of `Op`s (rotate, flip, crop, resize) with undo/redo and a saved mark, and a worker that loads the full picture once, applies new steps to its last result, sends `EditEvent::Shown` (downscaled for the screen) for `PreviewView::show_edited`, and writes PNG, JPEG (quality 92), WebP, BMP, TIFF or GIF atomically (`write`, through `publish_bytes`: a draft of its own beside the picture, `.olo-<random>.saving` made with `O_EXCL` through its folder held open, put in the picture's place with the picture's mode); `edit::editable` says which files it can write back. The Viewer's crop overlay (`crop.rs`: drag a frame, move it or its edges) sits where `ImageView::picture_bounds` says the picture is, `set_still` stopping pan and zoom while it is up. The Viewer's Image menu and File ▸ Save / Save As / Revert use it; Quick Look's footer has Rotate Left / Right (⌘L / ⌘R), which save at once. |
 | `crates/fakesound` | `olo-fakesound`: a sound server for tests (enough of the PulseAudio protocol for Olo's players, the sound panel and the AirPods service; it plays nothing and says what it hears: HACKING, "To test sound"). A package of its own with only what it uses (`pulseaudio`, `olo-crash`, `olo-sync`): as a binary of olo-preview it was built again, to the same bytes, for every change to anything olo-preview depends on. |
 | `crates/dnf-fake` | `olo-dnf-fake` (`dnf-fake`): a stand-in PackageKit for tests, OS Updates' updates and repositories on a bus of the test's own ("OS Updates", Testing). A package of its own for the same reason as olo-fakesound (it was olo-system's, which it doesn't use); its test drives olo-system's own client of it. |
 | `crates/pacman` | `olo-pacman`: Arch's packages read natively for OS Updates ("OS Updates on Arch"): pacman.conf and what it includes, the local database, a repository's list (tar, gzip's or zstd's), `vercmp` as pacman's, the updates as `pacman -Qu` finds them, the lists fetched into Olo's own copy (`refresh`), pacman's log as transactions (`history`), changes made through libalpm, opened with `dlopen` (`alpm`), Arch's security tracker read and matched (`security`), packaging histories from Arch's GitLab and CachyOS's GitHub (`changes`), and what follows an update (`care`: Arch's news, `.pacnew` files, orphans, the cache, services on replaced libraries). Nothing links libalpm: releases are built on Fedora. |
 | `crates/remote-desktop` | `olo-remote-desktop`: Remote Desktop's service (issue #152; see "Remote Desktop's service"). It speaks RDP with IronRDP's server on the ticked networks' own addresses, signs devices in with NLA and the Remote Desktop password from the login keyring, and sends `REMOTE-1` as H.264, the session's sound and its clipboard's text. app_server's private socket gives it the display. Its command line is behind `olo remote-desktop status`, `disconnect` and `off`. |
-| `crates/richtext` | `olo-richtext`: formatted text documents in and out, natively (zip and quick-xml): Word (`.docx`: styles, numbering, hyperlinks' relationships), OpenDocument text (`.odt`: automatic and named styles, nested lists, `text:s` for runs of spaces) and RTF (`rtf.rs`: a reader of groups and control words (font and colour tables, the style sheet's names for kinds or else `\outlinelevel`, lists from the list table or Word 95's `\pn`, links from `HYPERLINK` fields, tables from `\intbl` paragraphs, `\cell` and `\row` (`\trhdr` a header), any Windows code page by `\ansicpg` or a font's `\fcharset`, `\u` with its fallbacks skipped, surrogate pairs, PNG and JPEG pictures where they are in the text, the header and footer; notes, hidden text and unknown `\*` destinations left out), and a writer of plain ASCII with a style sheet, a list table per numbered list and every paragraph's look spelled out, as RTF readers take a paragraph's look from its own words, not its style; the reader takes each kind's look off again). A `Document` of `Paragraph`s (kind: body, title, heading 1–3, quote, code; a list, bulleted or numbered, and its level; an indent; alignment; a `Picture` alone, placed by the alignment; or a `Table` in the flow: rows of cells of paragraphs, the first row maybe a header, the columns' widths if they have their own (`widths`, shares of the table after `tidy`: Word's `w:gridCol`s, OpenDocument's column styles, RTF's first row's `\cellx` edges), and each cell's end (`ends`: the character formatting at the end of a cell, which a program that keeps a row as one line gives the tab between two cells; RTF writes one with formatting as a group that starts again from `\plain` around the cell's `\cell` (`{\plain\b \cell}`), and a plain one bare unless the cell's paragraph is code; Word writes it as the last paragraph's mark, `w:pPr`'s `w:rPr`, and the Word reader leaves out a tracked change's record of the formatting before it (`w:rPrChange`, `w:pPrChange`, a table's); OpenDocument has no place for it), written ruled across the page in each format) of `Span`s (bold, italic, underline, struck out, size, colour, font, monospace, link, or a picture in the line in place of text, in the span's style (a picture in a link takes no blue or underline from it): Word's inline `w:drawing` in its run, OpenDocument's `as-char` frame, RTF's `\pict` in its run's group, which starts again from `\plain` when the picture has formatting of its own or is in code, as a cell's end does; an OpenDocument frame outside any paragraph, anchored to the page, is read as a picture paragraph where it stands; a font family whose name says it is monospaced, such as Consolas or Fira Code, reads back as `monospace` with no family, in text and cells' ends alike, though the writers write it as named), indents beyond the levels in points (`left`, `first`, `right`; read as whole levels and the rest) and tab stops (`Tab`: left, centre, right, decimal), and the document's font. `read`/`write` go by the file's extension; `Document::tidy` runs same-styled spans together (never a picture span) and makes a line break a new paragraph (in cells too), gives every row a cell for each column and every cell a paragraph, keeps a cell's end for each cell (none when all are plain), and makes a paragraph that is one plain picture span, set only by its alignment, a picture paragraph, so a document has one form in the model whichever file it came from. Every RTF file the writer makes carries a mark right after its first line, `{\*\olomark1 <64 hex digits>}` and a line end: SHA-256 over the tag `olo-richtext rtf mark 1` and a zero byte, every byte before the mark and every byte after it. `check_mark` checks a file's mark against its bytes: the first line exactly as the writer writes it, the mark right after it and exactly as written, version 1, the mark's control word nowhere else (read as the reader reads, so `\\olomark` in the text is text), the digest equal, the file at most `MARK_LIMIT` (256 MiB), and the check not stopped (its `stop` is asked before each mebibyte read, inside a long control word or number too); otherwise `Unmarked` says why (`Absent`, `Version`, `Changed`, `Elsewhere`, `Twice`, `TooLarge`, `Stopped`). It says nothing of who wrote a file, since anyone can make the digest, and a file an older Olo wrote has no mark (`Absent`), as another program's has none. `testdata/rtf-mark-1.rtf` is a file this build wrote, kept: a build that changes the writer or the mark's version adds one of its own, and every one must still pass. Light on purpose (StyledEdit links it; `preview` is far heavier), and round-trip tested; its files open in LibreOffice as they look in StyledEdit (`OLO_RICHTEXT_OUT=dir cargo test -p olo-richtext writes_samples` writes a sample of each; `OLO_RICHTEXT_READ=file cargo test -p olo-richtext reads_named_file -- --nocapture` prints how another program's file reads). |
+| `crates/richtext` | `olo-richtext`: formatted text documents in and out, natively (zip and quick-xml): Word (`.docx`: styles, numbering, hyperlinks' relationships), OpenDocument text (`.odt`: automatic and named styles, nested lists, `text:s` for runs of spaces) and RTF (`rtf.rs`: a reader of groups and control words (font and colour tables, the style sheet's names for kinds or else `\outlinelevel`, lists from the list table or Word 95's `\pn`, links from `HYPERLINK` fields, tables from `\intbl` paragraphs, `\cell` and `\row` (`\trhdr` a header), any Windows code page by `\ansicpg` or a font's `\fcharset`, `\u` with its fallbacks skipped, surrogate pairs, PNG and JPEG pictures where they are in the text, the header and footer; notes, hidden text and unknown `\*` destinations left out), and a writer of plain ASCII with a style sheet, a list table per numbered list and every paragraph's look spelled out, as RTF readers take a paragraph's look from its own words, not its style; the reader takes each kind's look off again). A `Document` of `Paragraph`s (kind: body, title, heading 1–3, quote, code; a list, bulleted or numbered, and its level; an indent; alignment; a `Picture` alone, placed by the alignment; or a `Table` in the flow: rows of cells of paragraphs, the first row maybe a header, the columns' widths if they have their own (`widths`, shares of the table after `tidy`: Word's `w:gridCol`s, OpenDocument's column styles, RTF's first row's `\cellx` edges), and each cell's end (`ends`: the character formatting at the end of a cell, which a program that keeps a row as one line gives the tab between two cells; RTF writes one with formatting as a group that starts again from `\plain` around the cell's `\cell` (`{\plain\b \cell}`), and a plain one bare unless the cell's paragraph is code; Word writes it as the last paragraph's mark, `w:pPr`'s `w:rPr`, and the Word reader leaves out a tracked change's record of the formatting before it (`w:rPrChange`, `w:pPrChange`, a table's); OpenDocument has no place for it), written ruled across the page in each format) of `Span`s (bold, italic, underline, struck out, size, colour, font, monospace, link, or a picture in the line in place of text, in the span's style (a picture in a link takes no blue or underline from it): Word's inline `w:drawing` in its run, OpenDocument's `as-char` frame, RTF's `\pict` in its run's group, which starts again from `\plain` when the picture has formatting of its own or is in code, as a cell's end does; an OpenDocument frame outside any paragraph, anchored to the page, is read as a picture paragraph where it stands; a font family whose name says it is monospaced, such as Consolas or Fira Code, reads back as `monospace` with no family, in text and cells' ends alike, though the writers write it as named), indents beyond the levels in points (`left`, `first`, `right`; read as whole levels and the rest) and tab stops (`Tab`: left, centre, right, decimal), and the document's font. `read`/`write` go by the file's extension; `Document::tidy` runs same-styled spans together (never a picture span) and makes a line break a new paragraph (in cells too), gives every row a cell for each column and every cell a paragraph, keeps a cell's end for each cell (none when all are plain), and makes a paragraph that is one plain picture span, set only by its alignment, a picture paragraph, so a document has one form in the model whichever file it came from. Every RTF file the writer makes carries a mark right after its first line, `{\*\olomark1 <64 hex digits>}` and a line end: SHA-256 over the tag `olo-richtext rtf mark 1` and a zero byte, every byte before the mark and every byte after it. `check_mark` checks a file's mark against its bytes: the first line exactly as the writer writes it, the mark right after it and exactly as written, version 1, the mark's control word nowhere else (read as the reader reads, so `\\olomark` in the text is text), the digest equal, the file at most `MARK_LIMIT` (256 MiB), and the check not stopped (its `stop` is asked before each mebibyte read, inside a long control word or number too); otherwise `Unmarked` says why (`Absent`, `Version`, `Changed`, `Elsewhere`, `Twice`, `TooLarge`, `Stopped`). It says nothing of who wrote a file, since anyone can make the digest, and a file an older Olo wrote has no mark (`Absent`), as another program's has none. `testdata/rtf-mark-1.rtf` is a file this build wrote, kept: a build that changes the writer or the mark's version adds one of its own, and every one must still pass. Light on purpose (StyledEdit links it; `preview` is far heavier), and round-trip tested; its files open in LibreOffice as they look in StyledEdit (`OLO_RICHTEXT_OUT=dir jato dev test -p olo-richtext writes_samples -- --nocapture` writes a sample of each; `OLO_RICHTEXT_READ=file jato dev test -p olo-richtext reads_named_file -- --nocapture` prints how another program's file reads). |
 | `crates/syntax` | `olo-syntax`: source code coloured by syntax, in process, for every place Olo shows code (StyledEdit, Quick Look and the Viewer, the palette's answers: one table, so a file is the same language and the same colours in each; Ben, 2026-12-02: "unify them to use the same probably tree sitter is best"). Tree-sitter's grammars for 82 languages and formats, each compiled in, with its highlight query (its crate's, or `queries/`: `queries/README.md` says whose each is) whose captures map to the palette's token classes (`class_of`: `function.method.call` a function, `variable` plain inside a string). Most grammars are crates; those with no crate Olo can use are kept in `grammars/` and compiled by `build.rs`: Olo's own (Alloy `.al`, Crumpet `.crum`, Ply `.ply` and otalk `.otalk` with a shared grammar, EBNF `.ebnf`, `gitignore`, `gitattributes`, `dotenv`, `gherkin`, `udev`: a `grammar.js` each, its generated `src/parser.c` checked in, made again by `tools/dev/grammars` with tree-sitter's CLI of the crate's version) and casey's `just` as published. `LANGUAGES`; `detect(path, first_line)`: a whole name (`Makefile`, `.gitignore`), the extension, the longest the table has (`project.nuget.cache` is JSON by `nuget.cache`; a dot file's name is its extension), a name with more to it (`file_names` with a `*`: `Dockerfile.*`, `.env.*`, `requirements*.txt`), where it is (`.git/config`), then its first line (a `#!` line's interpreter, `env -S` and versions too; `<?xml`); an extension two languages share is told by the first line or the folder (`shared`: `.m` MATLAB or Objective-C, `.cls` LaTeX or Apex, `.pod` Perl's documentation or a Podman unit, `.rules` polkit's JavaScript or udev's). `by_name` (an id, alias or extension: what a Markdown fence says). A `Highlighter` keeps one text's tree: `edit(&Edit)` per change (`Edit::new` with the lines it's on, or `Edit::in_text` counting them), `job(text)` the parse to run on a worker (one out at a time; a language's query compiles in its first, up to half a second for Swift's; `run_unless(stop)` gives up when told), `done(parsed)` takes the tree (edits made meanwhile applied to it; what changed: `Changed`), `classes(text, range)` the query over just those bytes. `colour(lang, text, most, stop)` is all of that in one call, for a text shown whole and never edited (a preview, a snippet): each line's stretches. **Which rule wins**: what's inside paints over what it's in, and of two rules for the same node the later wins, as in tree-sitter's own highlighter and Neovim's (a query begins `(identifier) @variable` and goes on to the particular); a few grammars' queries were written when the first won (the rule for any name comes last in them), and the table marks those `first_wins` (Go, Nix, Pascal, Device Tree, JSON, Batch, Emacs Lisp); `queries/README.md` says how to tell. Until 2026-12-02 the first won for every language, so in Python, JavaScript, C, Java, Ruby, C# and Zig a function's name showed plain: read a new grammar's query for where its rule for any name sits, and give its sample a function's name to hold it (`samples_colour_in_each_language`). **A rule's own conditions**: `#eq?`, `#match?` and `#any-of?` are tree-sitter's; `#lua-match?` (a Lua pattern, made a regular expression), `#has-ancestor?` and `#has-parent?` are Neovim's, which many queries are written with, and are checked here (`Test`); a condition Olo doesn't know colours nothing rather than everything; `#set! priority` is kept. Joined queries go base first (C's, then C++'s; JavaScript's, then TypeScript's; HTML's, then Svelte's; CSS's, then SCSS's; C's, then what GLSL's file adds after its `; inherits: c`). The data formats (TOML, YAML, INI, properties, JSON, XML, `.env`) read alike: a key is an attribute, a section a heading (a few rules of Olo's after their own). **Adding a language**: its crate in `Cargo.toml` (it must build against the `tree-sitter` here: one that depends on an older `tree-sitter` can't be used, since two can't be linked; `tree-sitter-language` is fine), a line in `LANGUAGES` in its place by id, a sample with what must be coloured in the test, its names in `detect`'s test if they're unusual. With no crate: a grammar in `grammars/` (`grammars/README.md`). Each grammar is in every program that colours code (StyledEdit, the palette, Tracker, the Viewer): 79 come to some 80 MB of tables in each, read from disk only where used. 100,000 lines of Rust: parsed in a second, a keystroke's reparse 16 ms (both on the worker), a screenful coloured in 0.35 ms. The kit's `code` module puts it in the editor. |
 | `crates/print` | `olo-print`: printing, natively. `Page`s of `Item`s (text at a baseline with its font, size, colour, width and lines; rectangles; lines; pictures, a PNG, JPEG, GIF or WebP file's bytes in a box), in points from the top left, made into a PDF by `pdf` (krilla: fonts found by fontdb, Olo's own for text naming none, embedded and subset, text stays text; a character the font lacks drawn from a face that has it, `ttf-parser` telling; bold from a variable font's default instance stroked as well as filled, as browsers print it). `ipp`: CUPS spoken to over IPP on `/run/cups/cups.sock` (else `localhost:631`; `OLO_CUPS_SOCKET` for a test's stand-in, as `talks_to_cups` has): `printers()` (name, description, state, paper), `default_printer()`, `print(printer, pdf, &Job)` (copies, paper, pages, sides). `panel::PrintPanel`: the Print window (printer or PDF File, paper, copies, pages; the printers asked for on a worker); `Paper`, `PAPERS` and `local_paper()` (US Letter where it is used, else A4). |
 | `apps/<name>` | One crate per application, binary named `olo-<name>`. Picked up by the workspace glob. |
@@ -1590,7 +1630,77 @@ after a burst it says a change).
 | `data/session` | `olo.desktop` for the login screen (installed by `tools/install-session.sh`). |
 | `tools/` | `install-session.sh` (release build → `~/.local`, session entry → `/usr/share/wayland-sessions`, an atomic system's `/usr/local/share/wayland-sessions`), `dev/tsession` (headless UI testing), `genicon.py`/`genicons.sh`/`mkicons.py`/`iconsheet.py` (icons, see [ICONS.md](ICONS.md)), `mkbrand.py` (the brand's pictures, see [BRAND.md](BRAND.md)), `dev/readme-shots` (the README's and website's 4K screenshots, on an Agent Screen). |
 
-Build: `jato build -p olo-<app>` (plus `jato build --bin olo-app-server` once, for headless testing; use `jato` for every `build`, `check`, `test`, `clippy`, `bench`, `run`, `dev`, and `cargo` subcommand, and `jato rust-analyzer shim install` once per user/PATH — verified with `jato rust-analyzer shim status` — to share a cache-backed `rust-analyzer` across worktrees; falls back to bare `cargo` only when `jato` is not installed). Between small edits, when the installed `jato` supports semantic queries (`jato diag --help`), prefer the instant CLI semantic queries backed by that warm `jato rust-analyzer` daemon: `jato diag <FILE>` instead of repeated `jato check`/`cargo check`, and `jato def <FILE:LINE:COL>`, `jato refs <FILE:LINE:COL>`, `jato hover <FILE:LINE:COL>`, and `jato symbols <FILE>` for fast semantic navigation (otherwise fall back to `jato check -p olo-<app>`). For full `rustc` borrowck/macro checks of one package (or when an open editor holds an unsaved buffer), run `jato check -p olo-<app>` (add `--tests` when editing test targets or `--all-targets` for all package targets; `jato diag --check` runs a workspace-wide `jato check --workspace --all-targets --message-format=json`), and keep `jato check -p`, `jato test -p`, and `jato clippy -p` for final gates.
+### Building the affected packages
+
+Check `jato --version` for Jato 0.23 or later. Use `jato dev` during
+development. The lead selects the affected packages and test filters.
+A change to one app usually needs that app and a headless session.
+A kit change may need checks in several apps.
+
+```sh
+jato dev check -p PKG --all-targets
+jato dev build -p PKG
+jato dev test -p PKG --lib TESTNAME
+jato dev run -p PKG --bin NAME -- ARGS
+jato dev clippy -p PKG
+jato dev bench -p PKG
+```
+
+For tests that depend on Cargo's profile settings, use
+`jato dev test --cargo-profile -p PKG TESTNAME`. Jato can reuse a
+previous pass. Report skipped runs as skipped. To force a live run,
+use `jato dev test -p PKG TESTNAME -- --nocapture`. This matters when
+the test needs to write a fixture or sample the environment again.
+
+Reserve `jato cargo` for final release tests and builds or to work
+around a specific Jato dev bug. Record the version, command, symptom
+and workaround. Use Cargo directly for `cargo metadata`,
+`cargo fmt -p PKG`, custom aliases such as `cargo ui-lint`, and actions
+Jato doesn't support. If Jato is unavailable, use the matching Cargo
+command and report that fallback.
+
+#### Finding the dev programs for tsession
+
+Jato dev chooses its own target directory. It ignores `CARGO_TARGET_DIR`
+and rejects `--target-dir` and `--artifact-dir`. Get the path from the
+`olo-app-server` executable in Cargo's build messages, then export it
+for [tsession](../tools/dev/tsession) and `tools/dev/ui-lint --dev`.
+This Bash example builds OTalk and its headless session tools. Replace
+`olo-otalk` with the package you need for a different app.
+
+```bash
+target=$(
+    set -o pipefail
+    jato dev build --cargo-profile --message-format=json-render-diagnostics \
+        -p app_server -p olo-session -p olo-bus -p olo-preview -p olo-fakesound -p olo-otalk |
+        /usr/bin/python3 -IB -c '
+import json, sys
+from pathlib import Path
+root = None
+for line in sys.stdin:
+    if not line.startswith("{"):
+        continue
+    message = json.loads(line)
+    if message.get("reason") != "compiler-artifact":
+        continue
+    program = message.get("executable")
+    if program and "bin" in message["target"]["kind"]:
+        path = Path(program)
+        if path.is_absolute() and path.parts[-2:] == ("debug", "olo-app-server"):
+            root = path.parent.parent
+if root is None:
+    sys.exit("No olo-app-server executable in the build output")
+print(root)'
+) && export CARGO_TARGET_DIR="$target"
+```
+
+Continue only if the command succeeds. The two parent directories take
+you from `debug/olo-app-server` to the target directory. Use a private
+profile. Leave the person's desktop and the host's live agent services
+alone.
+
+#### Build costs and toolchain
+
 How long a release build takes after a change (ThinkPad, 16 threads,
 2026-11-05, the whole workspace): the kit (then olo-ui) 92 s, app_server 47
 s, a leaf app 2.8 s. A kit change is bound by CPU, not by any one step:
@@ -1598,19 +1708,16 @@ olo-ui 21 s, then some 35 apps compiled and linked at once, about 1,000
 CPU-seconds in all (olo-portal alone, with the machine to itself, is 15
 s, half of it local ThinLTO). Tried and not kept: `incremental = true`
 (103 s, 46 s, 3.4 s) and one codegen unit a crate (159 s, 190 s, 6.1 s);
-the linker is mold (`.cargo/config.toml`) and builds go through `jato`
-(which restores whole builds, caches build scripts/C/asm and hermetic
-tests, queues concurrent builds, and shares `rust-analyzer`). While
-working on one app, build just it (`jato build -p olo-<app>`, or
-`jato build --release -p olo-<app>` when measuring), and the workspace
-once at the end, for the session's upgrade.
+the linker is mold (`.cargo/config.toml`). When measuring performance,
+the lead builds only the packages being measured with
+`jato dev build --profile release -p PKG`.
 Previously builds went through [kache](https://github.com/kunobi-ninja/kache) (`kache doctor`, `olo-kache`); `tools/setup.sh` still checks `kache`'s login service independently if installed.
 **The toolchain** is a nightly, pinned to a date in `rust-toolchain.toml`
 (Ben, 2026-11-15: "just switch to nightly"): for cargo's workspace-wide
 feature unification (`.cargo/config.toml`, `[resolver]
 feature-unification = "workspace"`, `[unstable]`), which stable doesn't
 have. Without it cargo unified features over the packages each command
-asked for, so `cargo build -p A` and `-p B` built serde, tracing,
+asked for, so building A and B separately built serde, tracing,
 image… with different features and every Olo crate above them again
 under a new hash: 59 builds of olo-kit's library and 127 of its
 examples lived in `target/release` at once, 310 GB of `target/` used
@@ -1618,11 +1725,11 @@ within two days. Now any selection builds the units `--workspace` does.
 Pinned, not `nightly`: each new compiler rebuilds everything and misses
 all of kache's store. To move it on: install the new date (`rustup
 toolchain install nightly-YYYY-MM-DD --profile minimal -c rustfmt -c
-clippy -c rust-src`), change the file, build the workspace and run the
-tests; the next sweep removes what the old one built. Measured after the
-switch: `cargo build --release -p olo-kache`, then `-p olo-weather -p
-olo-doctor`, used the one build of olo-kit's library the workspace's had
-(three selections, one unit). The front end runs on eight threads too
+clippy -c rust-src`), change the file and check the affected packages.
+The lead verifies the whole workspace during release preparation. The
+next sweep removes what the old compiler built. After the switch, the
+release builds of olo-kache, olo-weather and olo-doctor reused the
+workspace's olo-kit library. The front end runs on eight threads too
 (`-Zthreads=8` in `.cargo/config.toml`'s rustflags; Ben: "just use
 Zthreads"): a release compile of olo-kit is code generation's, 30 s
 with or without it (kache bypassed, `KACHE_DISABLED=1`); what it
@@ -1635,9 +1742,8 @@ links at once ran a 30 GiB laptop out of memory. Release builds the same
 olo-kache's 290 MB, 258 had been debug info. The line tables stay in the
 executable, not split out (`split-debuginfo`): an installed copy's crash
 report needs them, and `target/` is swept. A release's programs keep
-their symbol table and not the line tables (`tools/release.sh`, below). On ben's machine,
-`~/.cargo/config.toml` sets kache as rustc's wrapper; the workspace's
-`.cargo/config.toml` links with mold. kache's store keeps under its own
+their symbol table and not the line tables (`tools/release.sh`, below).
+On machines that use kache, its store keeps under its own
 limit (5% of the disk, at most 100 GiB, unless `local_max_size` in
 `~/.config/kache/config.toml` says; Kache ▸ Settings), except for what
 target folders still share with it. The target directory is swept by `tools/dev/sweep`: cargo never
@@ -1804,21 +1910,20 @@ so use this API only on a worker or in a command-line program.
 Activation still checks the saved source before the windows vote
 and again before replacing their active revision.
 
-To exercise an edit without changing your own profile, run these in the
-checkout. The first command builds the host and headless session tools.
-Each test prints the directory containing its reports.
+After [building OTalk and setting the target directory](#finding-the-dev-programs-for-tsession),
+the lead can exercise an edit in a private profile. Each test prints
+the directory containing its reports. Add `--build` to the first command
+to build its programs as part of that run.
 
 ```sh
-/usr/bin/python3 -IB tools/dev/otalk --build --story --reload
+/usr/bin/python3 -IB tools/dev/otalk --story --reload
 /usr/bin/python3 -IB tools/dev/otalk --controls --reload
 /usr/bin/python3 -IB tools/dev/otalk-upgrade
 /usr/bin/python3 -IB tools/dev/otalk-faults
 ```
 
-While editing use `jato dev check -p olo-otalk --all-targets` and
-`jato dev test -p olo-otalk` with the affected crates. Run
-`jato cargo test -p olo-otalk` for a fresh result. Run `cargo fmt` directly.
-Without Jato, use `cargo check` and `cargo test` with the same arguments.
+During development, use `jato dev check -p olo-otalk --all-targets` and
+`jato dev test -p olo-otalk TESTNAME`. Include affected library crates.
 The [developer guide](otalk/README.md#developer-commands) lists the
 catalog, package, control and layout checks. Run the
 [release measurements](otalk/MEASUREMENTS.md) for performance work.
@@ -4079,7 +4184,7 @@ WPP, dependent slices, unequal bit depths) and identical on two real
 against 93 and 68) and with threads (250 and 341 at four), and reading
 the range extensions too. Keep its
 dependencies permissive: zenavif / rav1d-safe were dropped for being
-AGPL. `OLO_SAMPLES=dir cargo test -p olo-images -- --ignored` decodes
+AGPL. `OLO_SAMPLES=dir jato dev test -p olo-images -- --ignored` decodes
 example.avif and example.heic from `dir`. Lottie animations
 (`olo_images::lottie`: Telegram's animated stickers, `.tgs`, gzipped
 Lottie JSON; `open` gives a `.tgs`'s first frame) are read by velato and
@@ -4102,13 +4207,13 @@ block's BlockAdditional, `Frame::additional`) and decoded in order by a
 `Player` on two VP9 decoders, the second's luma the alpha as it is, 0
 to 255 (`Frame::luma_into_alpha`, a table; libvpx's decoders copy it
 so, and read as video's limited range Chromium's test file's 68 came
-out 61). `OLO_SAMPLES=dir cargo test -p olo-images webm -- --ignored`
+out 61). `OLO_SAMPLES=dir jato dev test -p olo-images webm -- --ignored`
 plays `bear-vp9a.webm` from `dir`. Colour emoji are the Interface Kit's text
 system's, drawn with the text; `olo-emoji` (`crates/emoji`) finds and
 paints clusters itself where that's wanted (Telegram's messages of
 emoji alone, shown big): it shapes with harfrust and paints COLRv0/v1
 with tiny-skia (Noto Color Emoji is COLRv1); render test images with
-`EMOJI_OUT=/var/tmp/dir cargo test -p olo-emoji`. Which characters
+`EMOJI_OUT=/var/tmp/dir jato dev test -p olo-emoji -- --nocapture`. Which characters
 start an emoji (`starts_emoji`: pictographs, the symbols shown as emoji
 by default such as ✋ ⚡ ✨, and any asked to be one with U+FE0F, a
 keycap or, for ☝ ⛹ ✌ ✍, a skin tone) is the same everywhere: the
@@ -4657,13 +4762,9 @@ a quotation or a bulleted, numbered or task list, by their marks.
    Check it with `tsession review` at each scale (see "Layout review"
    under Testing) and by looking, with the longest names the view may
    be given.
-9. **Plain, concrete UI wording**: Alerts, empty states, subtitles,
-   tooltips, status lines, and docs follow `CLAUDE.md` ("Plain, concrete
-   writing"). State what happened or what a control does in
-   plain active sentences; avoid buzzwords (`seamless`, `unified`,
-   `first-class`), inanimate human verbs (`wears`, `lives`, `speaks`),
-   binary contrasts, colon reveals, filler platitudes, and em dashes in
-   short UI text.
+9. **Plain, concrete UI wording.** Follow [Writing in Olo](#writing-in-olo)
+   for alerts, empty states, subtitles, tooltips, status lines and docs.
+   State what happened or what a control does in plain active sentences.
 
 ## The kit (crates/kit, `olo-kit`)
 
@@ -7363,7 +7464,7 @@ it.
   worker sleeps until app_server answers, a picture's time comes or
   it is told something (two changing windows, release: 24.7 wake-ups
   a second before, looked at or not; 4.0 now while looked at, none
-  while not, and no window read; `cargo run -p olo-capture --example
+  while not, and no window read; `jato dev run -p olo-capture --example
   live` measures it in a test desktop). `Cell::icon_text(g, icon, fallback,
   text)`: a list cell's 16-point icon and name, which names its row.
   `image_view::from_bgra` makes a picture of pixels in the kit's own order
@@ -8193,8 +8294,8 @@ tiny-skia: the logo pre-scaled offline to each scale's width
 points: 256 to 512 pixels) and the icons at 64
 points from the set's sizes, both pixel for pixel (between-scales take
 the next size down, centred: never resampled); a frame only as a stage
-is reached and through the fade. `OLO_VEIL_SHEET=/var/tmp/veil.png cargo
-test -p app_server --lib veil_sheet` draws its stages at 1, 1.5 and 2×.
+is reached and through the fade. `OLO_VEIL_SHEET=/var/tmp/veil.png jato dev
+test -p app_server --lib veil_sheet -- --nocapture` draws its stages at 1, 1.5 and 2×.
 The same is **Olo's start-up screen** as a session starts: olo-session
 tells its first app_server (`OLO_STARTING`, in a real session; a test's
 with `OLO_STARTUP_VEIL=1`), which shows "Starting Olo" with its own
@@ -8250,7 +8351,7 @@ olo|swell` (beside Preferences), which plays one so and exits (the
 panel says the rule under it);
 `olo_says_o_l_o` checks the "l" moves the chord's energy from the
 "o"'s second formant (700–950 Hz) to its own (1050–1300 Hz) and back
-(`OLO_STARTUP_WAV=FILE cargo test -p olo-notifications startup_wav`
+(`OLO_STARTUP_WAV=FILE jato dev test -p olo-notifications startup_wav -- --nocapture`
 writes both out to listen to). Before the
 session, the boot shows the same picture (Plymouth's theme) and Olo's
 own login screen asks who: "The login screen and boot splash" below.
@@ -8363,7 +8464,7 @@ Chromium and Electron programs (Chrome, Slack) move themselves into a
 scope of their own as they start (`app-com.google.Chrome-<pid>.scope`,
 `app-slack-<pid>.scope`), which wins. Where there's no systemd (a test
 session's bus) the call fails quietly and the program stays where it
-was. `cargo test -p olo-xdg scope -- --ignored` makes one real scope,
+was. `jato dev test -p olo-xdg scope -- --ignored` makes one real scope,
 for a 3-second `sleep`.
 
 * **Other programs** (Chrome, GTK and Qt apps, terminals) connect to
@@ -8938,15 +9039,13 @@ the `PATH` of what it starts) and its own data first (`OLO_DATA`, set
 by its entry), and it has no `build-dir`, so it watches no tree and
 never offers an upgrade: it stays as it was kept. It shares the
 person's settings and state with the current build, so it comes up as
-their desktop. Build the old tree in a worktree of its own with its
-own `CARGO_TARGET_DIR` under /var/tmp, never in the tree the session
-watches; once it's kept, the worktree and its target can go. To see
-that a kept build runs without logging out, start its session
-headless from its own folder: a folder whose `release` is a link to
-its `bin/` as `CARGO_TARGET_DIR`, `OLO_DATA` as its entry sets it, and
-its own tree's `tsession start NAME --session --shell --home` a
-scratch home (the one from before the kits, 2026-11-12: its desktop,
-Deskbar and DeskCalc came up from `~/.local/olo-kept/before-kits`). A
+their desktop. Use the programs and data from the kept build. To check
+it without logging out, start a headless session with a scratch home.
+Point `CARGO_TARGET_DIR` at a private directory under `/var/tmp` whose
+`release` symlink points at the kept `bin/`. Set `OLO_DATA` as its entry
+does and use the matching `tsession start NAME --session --shell --home
+HOME`. With the build from before the kits (2026-11-12) the desktop,
+Deskbar and DeskCalc came up from `~/.local/olo-kept/before-kits`. A
 kept build is there to fall back to (one from before the kits, which
 runs GPUI, Olo Doctor suggests removing), not to measure against: Olo's
 speed is measured in absolute terms (a frame's work against its budget,
@@ -8955,19 +9054,20 @@ build from just before it (Ben, 2026-11-16: "GPUI should be gone we
 don't care about it anymore just make sure we are performant in
 absolute terms").
 
-Install for the login screen with `tools/install-session.sh` (as
-yourself; it asks for sudo once). It builds release binaries into
-`~/.local/bin` (so upgrades need no root), icons into
-`~/.local/share/olo`, and the session entry into
-`/usr/share/wayland-sessions/olo.desktop` (Exec is the installed
-path; no TryExec, as the greeter can't look inside a private home):
-where GDM and SDDM always look, as GDM reads
-`/usr/local/share/wayland-sessions` only when its `XDG_DATA_DIRS` names
-it (on Fedora a Flatpak's environment generator does; a machine without
-one listed no Olo). On an atomic system, whose `/usr` can't be written,
-it goes in `/usr/local/share/wayland-sessions`; an entry in the other
-place is removed. `OLO_SKIP_UI_LINT=1` leaves out the live layout lint
-before installing (`tools/setup.sh` does; the hooks run it).
+For an authorized first install or a change to the login entry or udev
+rules, run `tools/install-session.sh` as yourself. It asks for sudo once.
+It installs release programs in `~/.local/bin` so upgrades need no root,
+icons in `~/.local/share/olo` and the login entry in
+`/usr/share/wayland-sessions/olo.desktop`. The entry sets `Exec` to the
+installed path and omits `TryExec` because the greeter can't look inside
+a private home. Both GDM and SDDM look in this directory. GDM reads
+`/usr/local/share/wayland-sessions` only if `XDG_DATA_DIRS` includes it.
+On Fedora, Flatpak's environment generator adds it. A machine without
+Flatpak once listed no Olo. On an atomic system with a read-only `/usr`
+the entry goes in `/usr/local/share/wayland-sessions`. An entry in the other
+place is removed. The installer runs `tools/dev/panel-lint`. During setup,
+`tools/setup.sh` sets `OLO_SKIP_UI_LINT=1` to skip the additional live
+layout check. The lead runs that check separately during QA.
 
 **Upgrades from the build tree** (`crates/session/src/upgrade.rs`): the
 installer records the tree's `target/release` in
@@ -9677,7 +9777,7 @@ computer: the firmware's own logo still comes first, before Linux.
 
 **Testing.** Never with the real PAM, the machine's seat or its boot:
 
-* `cargo test -p olo-login --test remote`
+* `jato dev test -p olo-login --test remote`
   (`the_login_screen_goes_only_to_the_enrolled_persons_device`): the
   daemon in `--test DIR` with `DIR/root/etc/olo/remote-desktop-before-sign-in`,
   the test as the service (on `DIR/remote-desktop.sock`; in a test the
@@ -9698,21 +9798,21 @@ computer: the firmware's own logo still comes first, before Linux.
   device the same way: listen on `DIR/remote-greeter.sock`, then send
   `{"type":"login_screen","device":{"name":…,"network":…}}` on
   `DIR/remote-desktop.sock` and keep the connection open.
-* `cargo test -p olo-login` (`a_login_from_start_to_finish`: the daemon
+* `jato dev test -p olo-login` (`a_login_from_start_to_finish`: the daemon
   with `--test DIR`, a greeter asking who and which sessions, a wrong
   password and the right one through a worker's PAM conversation on a
   stand-in stack, `DIR/pam/olo-login` as `pam_exec` of a script, the
-  session started, run and ended); `cargo test -p olo-greet`.
+  session started, run and ended); `jato dev test -p olo-greet`.
 * The greeter on a screen: `olo-login --daemon --test DIR` with
   `DIR/pam/olo-login` (a stand-in stack) and `DIR/root` (`etc/passwd`,
   `usr/share/wayland-sessions`, `var/lib/AccountsService/icons`), then
   `olo-greeter` in a tsession with `OLO_LOGIN_SOCKET=DIR/greeter.sock`;
   review it at every scale, light and dark.
-* The boot splash: `cargo test -p app_server plymouth` (the frames match
+* The boot splash: `jato dev test -p app_server plymouth` (the frames match
   the watermark above the row, the field sits on the row to a pixel on
   screens of either parity, the first bullet where the kit's text
-  starts, the measures the kit's); `OLO_PLYMOUTH_SHEET=DIR cargo test
-  -p app_server plymouth_sheet` draws it as two-step would, at each
+  starts, the measures the kit's); `OLO_PLYMOUTH_SHEET=DIR jato dev test
+  -p app_server plymouth_sheet -- --nocapture` draws it as two-step would, at each
   scale; and `tools/dev/plymouth-check [--scale S] [--size WxH] [--keep
   DIR]` tries it in the real Plymouth: a start-up image of this kernel
   (dracut as you, the theme appended) booted in a VM of its own, its
@@ -9723,31 +9823,27 @@ computer: the firmware's own logo still comes first, before Linux.
 
 ## Testing: headless sessions
 
-Every crate's tests at once: `cargo test --release --workspace
---no-fail-fast` (1,546 pass, none fail, 2026-11-08). Nothing is left
-out: Smithay is its own
-dev-dependency with `renderer_test`, so its doc examples build in a
-workspace run (`-p smithay` alone still builds it without the features
-the workspace gives it). The tests marked `#[ignore]` (live, timing,
-sample-file and fixture-making ones) are in
-[IGNORED-TESTS.md](IGNORED-TESTS.md), each with how to run it without
-touching the person's session and how it last went. Run it after a change that crosses
-crates, and before saying a change is done.
+During development the lead runs the tests for the affected packages.
+Use `tools/dev/test-changed [BASE]` to select them, or
+`jato dev test -p PKG TESTNAME` to isolate one failure. When a change
+crosses crates, include the callers affected by it.
+
+The lead runs the whole workspace only during release preparation, using
+`tools/dev/test-budget`. Smithay is its own dev-dependency with
+`renderer_test` so its doc examples build in a workspace run. A run of
+`-p smithay` alone lacks the features the workspace gives it.
+[IGNORED-TESTS.md](IGNORED-TESTS.md) lists the `#[ignore]` tests for
+live sessions, timing, sample files and fixtures, how to run each safely
+and how it last went.
 
 ### What earns a test its keep
 
-A test stays because it would catch a fault a person or another
-program would meet, and proves it by failing without the fix (run it on
-the code before — a plain `jato test -p PKG TESTNAME`: a cached pass is
-keyed on the test binary's own content and every file it touched, so a
-changed binary is never replayed, and a failure is never cached; keep the
-output. `JATO_CACHE_TESTS=0` is for timing runs, where a replay would
-skew the numbers, and it makes the run serial). It drives what the code
-is for — a window someone uses (through `tsession`), a command, a
-protocol another program speaks (a socket, a frame, a file an older build
-reads), a file on disk, a format something else parses, an API another
-crate calls —
-and checks what comes out, not how it got there. Two tests for one
+A test stays because it catches a fault a person or another program
+would meet. Have the lead run a regression before and after the fix
+with the same test filter. Keep the failure output. Drive the window
+someone uses (through `tsession`), a command, a protocol another program
+speaks, a file on disk, a format something else parses or an API another
+crate calls. Check what comes out. Two tests for one
 behaviour (a window's words as drawn and the model behind them) are one
 too many, and a name says the behaviour ("a name taken keeps both"),
 never the review or round that found it. TEST-AUDIT, which read every
@@ -9806,9 +9902,9 @@ run, its name saying what it guards:
 #[ignore = "race: the store's lock is given up on, by repetition"]
 ```
 
-and `tools/dev/race-tests [PACKAGE…]` runs the marked ones — each through
-`jato test -p PACKAGE NAME -- --ignored`, so a failure names its test as
-usual. They run when the item touches that code and its reviewer asks,
+`tools/dev/race-tests [PACKAGE…]` runs each marked test through
+`jato dev test --cargo-profile -p PACKAGE NAME -- --ignored --nocapture`.
+The lead runs them on request when a change touches that code,
 never as a loop and never before every commit (Ben, 2026-11-30: "make the
 race test part of a race test group or something that only runs when
 explicitly requested and only request it when it is relevant").
@@ -9824,49 +9920,38 @@ race.
 
 ### The suite's goal, and the loop
 
-`tools/dev/test-budget` builds the test binaries (untimed: compiling is
-not the suite's time), then runs the whole suite with every test forced to
-run (no cached pass replayed, and parallel), times the run, and prints the
-slowest tests and programs, the time said beside the suite's goal of five
-minutes (Ben, 2026-11-30: "the test suite needs to run in <5 minutes";
-2026-12-10: "omg tests shouldn't fail due to a five minute budget that's
-an spirational goal not a reason to have them fail and re-run"). Over the
-goal is a line of its report, never a failure: it exits 1 only where a
-test or test program failed, the programs didn't build, the run didn't
-end, or (`--run-only`) what it would run isn't what was built. The
-report says how many cores others used meanwhile (the processors' busy
-time over the run less the run's own processes', `RUSAGE_CHILDREN`).
-It runs before a release, in the release's own checkout on this host
-and in the dev profile (`tools/publish-release.sh`'s steps 2 and 2b: its build beside the
-release's, then its run alone) — never
-per item. The run has an end of its own (four times the goal, twenty
-minutes at least): a test that leaves a process running keeps the run's
-output open and `jato test` reading it for good, and a release's run sat
-seven hours on one (2026-12-01: `title_service`'s service, left when a
-check failed before the line that ended it). Past it the run is stopped
-with everything it started (its own process group), and what was still
-running is named. **A test ends what it starts however it ends**: a
-guard whose `Drop` kills and waits for the child (`title_service.rs`'s
-`Service`), never a `kill` at the end of the happy path.
+During release preparation, `tools/publish-release.sh` calls
+`tools/dev/test-budget` once for the full suite in the dev profile.
+It builds the test programs with `jato cargo test --workspace --no-run`
+before starting the timer, then runs `jato cargo test --workspace
+--no-fail-fast`. Only after the suite passes does the publisher build
+the release artifacts in the container.
 
-Its two halves run apart where the caller wants the build beside other
-work and the run beside nothing (the release: its suite's build beside
-the release's own, then both halves alone, the second build compiling
-nothing where Jato's record of the first holds): `--build-only` builds and
-writes down what it made (`target/test-budget-built.json`: the tree's
-HEAD, a digest of `git status` and `git diff HEAD`, each file Git keeps
-or would by size and time written, and each test program by device,
-inode, size and times); `--run-only` builds nothing. It refuses,
-running nothing, where that record isn't there, the tree or a file in it
-isn't as it was (a file touched is one Cargo builds again), or a program
-is missing or another; a line of Cargo's saying it compiles before the
-first test program starts refuses the run and ends what of it still
-runs; and after it each program must be the one made. (On 2026-12-08 a
-release's timed phase built the workspace again, 676 s against its 300,
-and only the time said so.) `--build-only` says where Jato didn't keep
-the build whole (`jato why`'s "not stored"), the likeliest reason a run
-would find it must build again. `--repo PATH` tests another tree (a
-release's copy) with this program. Every run starts its tests with
+The report lists the slowest tests and programs and compares the total
+with the five-minute goal. Exceeding that goal alone doesn't fail a run
+(Ben, 2026-12-10). A build failure, failed test or program, or timeout
+does. The report estimates how many cores other processes used during
+the run by subtracting the suite's CPU time (`RUSAGE_CHILDREN`) from
+total processor busy time.
+
+The deadline is four times the goal, at least twenty minutes.
+On 2026-12-01 a `title_service` test left its service running after a
+failed check. The release waited seven hours.
+At the deadline, the runner stops the whole process group and names
+what was still running. **A test ends what it starts even on failure.**
+Use a guard whose `Drop` kills and waits for the child, as `Service`
+does in `title_service.rs`.
+
+The combined run counts any extra compilation after the timer starts
+and reports it. Rustdoc compiles doctests as it runs them. To diagnose
+an unexpected rebuild, `--build-only` records the commit, local changes,
+file sizes and modification times, and each test program's identity in
+`target/test-budget-built.json`. A separate `--run-only` checks the
+record before it starts and fails if Cargo recompiles before the first
+test or a test program changes. A timed phase once rebuilt the workspace
+and took 676 s against the 300 s goal (2026-12-08).
+
+`--repo PATH` selects the release copy. Each test starts with
 Olo's own number of open files, `olo_crash::OPEN_FILES_LIMIT` (a stock
 1,024 failed a release's tests; never more, and never above the hard
 limit, which it leaves as it is), and its summary says what they ran
@@ -9885,21 +9970,20 @@ crashed) is named itself. Any failure fails the run.
 `tools/dev/test-budget --read OUTPUT` judges a kept output the same way
 and does nothing else.
 
-**An item's run is `tools/dev/test-changed [BASE]`**: it maps what changed
-(the working tree, and the commits since BASE, default HEAD) to its
-packages and modules (a vendored crate's change, out of the workspace,
-to the workspace's packages that use it: `cargo test -p taffy` is
-refused, and vendor/README.md puts each patch's test in olo-interface),
-runs those packages' fast tests, and the live tests
-of the modules that changed, saying what it ran and why: **each in one
-run per workspace** (`jato test --no-fail-fast -p A -p B …`),
-never a run a package (each builds with its own features, so what they
-share was compiled fourteen times over, one after another: Ben,
-2026-12-01, "it should do all in parallel"). The tool runs changes in
-`tools/armada-elevation` separately with
-`--manifest-path tools/armada-elevation/Cargo.toml` and keeps testing
-other workspaces if one fails. `tools/dev/test-changed --self-test`
-checks the commands on a made-up tree without building anything.
+**Selecting tests during development.** `tools/dev/test-changed [BASE]`
+looks at the working tree and commits since BASE (default HEAD). It maps
+the changed files to packages and modules. For vendored code, it selects
+the packages that use it. For example, Taffy is outside the workspace,
+so its patch tests live in olo-interface (see vendor/README.md).
+
+The tool reports what it chose and why. It groups fast tests by
+workspace (`jato dev test --cargo-profile --no-fail-fast -p A -p B …`)
+and runs the live tests of changed modules. Testing packages one at a
+time once compiled shared dependencies fourteen times. Changes in
+`tools/armada-elevation` use `--manifest-path tools/armada-elevation/Cargo.toml`.
+A failure in one workspace leaves the others running.
+`tools/dev/test-changed --self-test` checks the commands against a
+made-up tree without building anything.
 
 For a change under `data/words/`, even a deletion, the gate runs
 olo-kit-base and the workspace packages whose tests use the kit's words,
@@ -9919,13 +10003,13 @@ of the package's default run.
 If a live test needs a program from another package, list its module
 path and the program’s package and binary in `live_helpers` in
 `tools/dev/test-changed`. Deskbar’s return test needs `olo-app-server`
-and `olo-bus`, for example. After the fast tests, one `jato build` per
+and `olo-bus`, for example. After the fast tests, one `jato dev build --cargo-profile` per
 workspace builds the selected helpers in the same dev target. Where
 none are needed, the tool skips that build. If the build fails, the
 tool reports failure, skips that workspace’s live tests and continues
 with the next workspace.
 
-`jato test -p PACKAGE` runs the fast tests alone (Ben, the same evening:
+`jato dev test -p PACKAGE` runs the fast tests alone (Ben, the same evening:
 "we shouldn't be doing a full suite of live tests each time, we should
 only run live tests for the changed area -- always focused"). A live
 test that can't be tried where it runs returns early, passing, with a
@@ -9954,9 +10038,10 @@ in a test the way Rex keeps its panes' file (`kept_panes::on`:
 `!cfg!(test)` and not the demo), or is given its folder.
 
 For a second pass with a populated home, set `TMPDIR` to an absolute
-path on disk. Run `tools/dev/test-changed --populated-home BASE` for the
-same fast packages, `tools/dev/stay-home --populated PKG…` for a list,
-or `tools/dev/stay-home --populated --workspace` for the root workspace.
+path on disk. Use `tools/dev/test-changed --populated-home BASE` for
+the same fast packages or `tools/dev/stay-home --populated PKG…` for a
+list. Reserve `tools/dev/stay-home --populated --workspace` for release
+preparation.
 This pass runs the test executables built by Jato. It skips ignored
 tests, doctests and the journal check.
 
@@ -9978,10 +10063,11 @@ account's processes private and lets the kernel reap children that
 start a separate session. PID 1 belongs to sam there. System's
 `io_read_where_it_can_be` assumes root owns PID 1 and can fail here.
 
-Never open windows on the user's screen. `tools/dev/tsession` runs a
-headless app_server (offscreen, 2560×1600 device pixels at 2× by
-default, i.e. 1280×800 logical; drawn in software, below) and drives
-it:
+Never open windows on the user's screen. After
+[setting the target directory](#finding-the-dev-programs-for-tsession),
+use `tools/dev/tsession` to run and drive a headless app_server. It
+draws in software and defaults to 2560 × 1600 device pixels at 2×,
+or 1280 × 800 logical points.
 
 ```sh
 T=tools/dev/tsession
@@ -9989,7 +10075,7 @@ $T start mine --light          # unique session name per developer/agent
 $T start mine --session [--shell]   # under olo-session (with Deskbar + desktop)
 $T start mine --session --home /var/tmp/olo-dev/mine-home   # sandbox HOME
 $T reload mine                 # in-place reload (test upgrades: rebuild, then reload)
-$T run mine olo-myapp       # binaries from target/debug (log in /var/tmp/olo-dev/mine/)
+$T run mine olo-myapp       # programs in "$CARGO_TARGET_DIR/debug" by default
 $T start two 2560x1600,1920x1080   # two screens, HEADLESS-1 and -2 (each offers a few modes)
 $T shot mine /tmp/x.png        # full screenshot (device pixels) of the pointer's screen
 $T shot two /tmp/y.png --output HEADLESS-2
@@ -10299,8 +10385,8 @@ says so first, `display::runs_an_app`, and takes its display through
 caught, whichever thread made it). Anything else that asks for
 the display (a test measuring text, a service laying something out)
 gets it without, whatever `WAYLAND_DISPLAY` the shell it was started
-from has (an agent's has the person's). Until 2026-11-20 every `cargo
-test` connected its test programs to the person's compositor and made
+from has (an agent's has the person's). Until 2026-11-20 every test
+run connected its programs to the person's compositor and made
 a GPU context there with every graphics driver on the computer loaded;
 it was found when NVIDIA's, its card not answering, crashed the kit's
 tests as they exited. A program that asks for the display before its
@@ -10719,7 +10805,7 @@ HDR as the panel itself has it (in the person's session, with their
 agreement; sudo for the AUX channel): its HDR registers (DPCD
 0x340–0x35F, each bit named) in SDR, with HDR on through app_server and
 off again, and whether the panel showed a picture each time.
-The kit's `hdr_card` example (`cargo build --release -p olo-kit --example hdr_card`,
+The kit's `hdr_card` example (`jato dev build -p olo-kit --example hdr_card`,
 run on a display of the person's only when they ask) opens a test card
 drawn in HDR10 for looking at a panel by eye: SDR's white beside 400,
 1,000 and 1,600 cd/m², and 0.1 to 10 cd/m² below (decoded, the top
@@ -10737,7 +10823,7 @@ straight to a plane; a display's description says how app_server draws
 for it (PQ in BT.2020 with SDR's white as the reference, its own
 primaries and light as the target, in HDR; else its primaries at gamma
 2.2), and programs are told when it changes (`image_description_changed`,
-`preferred_changed`). `cargo run --release -p app_server --example
+`preferred_changed`). `jato dev run -p app_server --example
 color_probe` (in a test session) prints what's offered and shows a window
 tagged PQ: PQ's 100 cd/m² shows as sRGB's 185 where untagged it's 130.
 
@@ -10823,11 +10909,11 @@ and 12 ms in three runs, two waits of 2.3 and 2.7 ms on that lock in
 `strace`; per thread, 4.5, 5.0 and 5.5 ms, what's left being the
 frame that first draws them, and app_server's memory the same).
 
-`tools/dev/bench` is the speed benchmark, every app against the 120 Hz
-budget (rule 9). On release builds (`cargo build --release --workspace`,
-then `cargo build --release -p olo-kit --examples` for the kit's
-gallery; `TSESSION_PROFILE=release` makes tsession run them) it
-starts a session of its own ("bench": a 3456×2234 screen, a 16" MacBook
+`tools/dev/bench` measures every app against the 120 Hz budget (rule 9).
+For a full run during release preparation, use the release programs
+and `jato cargo build --release -p olo-kit --examples` for the kit's
+gallery. `TSESSION_PROFILE=release` selects these builds. The benchmark starts
+its own session ("bench", a 3456×2234 screen, a 16" MacBook
 Pro's, at 120 Hz, with the shell; realtime as the person's session is,
 `OLO_REALTIME=1`, unless `--no-realtime`: at its nice it measured the
 computer's other work, two StyledEdit runs in five skipping a frame in
@@ -11295,7 +11381,7 @@ again: side by side (Display's settings beside its panel's facts,
 Performance's thresholds two by two), in tabs (Performance: Supervisor,
 Watchdog), not scrolled.
 
-### Tiling layouts (`tools/dev/ui-lint --tiles`)
+### Tiling layouts (`tools/dev/ui-lint --dev --tiles APP`)
 
 Every window that tiles adapts to each layout Olo's tiling puts it in,
 out of the box (Ben, 2026-11-19, after Calendar broke in a quarter:
@@ -11451,22 +11537,18 @@ a list too narrow for its columns keeps what matters side by side
 (kache's crate and result, the project after them) and narrows them
 there, the rest scrolling sideways.
 
-`tools/dev/ui-lint --tiles` tiles each window that tiles into each
-layout in turn, as a person's tiling puts it (`Arrange`), and reviews
-it there, every tab, at the session's first scale: a least size more
-than a layout's tile is an error, and so is everything the review
-finds. Run it on the smallest screen and on the person's, each at its
-own scale: `--screens 2560x1600@2,$(tools/dev/ui-lint
---person-screens)` (`--person-screens` reads their screens' sizes and
-scales from their session's app_server, `outputs`, and asks it nothing
-else). The pre-push hook runs it so, after the ordinary lint, on the
-apps the push changed. `--layouts L,…` runs those layouts alone (the
-hook's narrow ones at 1.5×, below). An entry named in `NOT_TILED` isn't
-tiled, its line saying why in place of its layouts: Armada's Hosts,
-whose Manage Hosts stays where it opened as Armada is tiled, over its
-tabs (app_server centres a window's dialog over it at the window's
-first placing alone, `recentre_children`; in docs/TODO.md, builder-8's
-find, 2026-12-09). `--shots DIR` keeps a picture of
+The lead runs `tools/dev/ui-lint --dev --tiles APP` for each affected
+app. It uses `Arrange` to tile each eligible window in every layout
+and reviews every tab at the session's first scale. A window whose
+minimum size exceeds the tile fails the check. Test the smallest screen
+and the person's screens at their own scales with
+`--screens 2560x1600@2,$(tools/dev/ui-lint --person-screens)`.
+`--person-screens` reads only screen sizes and scales from app_server's
+`outputs` request. Use `--layouts L,…` to isolate a failure. Windows in
+`NOT_TILED` have a reason listed beside them. One example is
+Armada's Hosts window, whose Manage Hosts dialog stays over the tabs
+when Armada is tiled. app_server centres a dialog only on first placement
+(`recentre_children`, docs/TODO.md, 2026-12-09). `--shots DIR` captures
 each window in each layout and tab (DIR/APP-LAYOUT[-TAB].png, in a
 folder for each screen with `--screens`), each taken once the window
 has drawn that tab: a frame it began after the tab was chosen, handed
@@ -11546,17 +11628,16 @@ on 737131e03, again on 60a33c40b and 0fb62a2cd): 1280x800@1, 2880x1800@2
 and 3840x2160@2 found nothing that 2560x1600@2 didn't. Two screens did:
 - 1920x1200@1.5: Armada's Fleet in a vertical third, “· 1 blocked”
   11.8 pt from the window's right edge, where a width rounds otherwise
-  at 1.5×. The hook runs that screen in its three narrow layouts (a
-  vertical half, a quarter, a vertical third), which keep it in 136 s
-  for every entry, where all six take 302 s.
+  at 1.5×. Checking every entry in three narrow layouts (a vertical
+  half, a quarter and a vertical third) took 136 s, compared with 302 s
+  for all six.
 - 3024x1964@2, the lint's default screen: its horizontal third is a
   tile 327 pt tall, and there Providers' label ran 10 pt past its box
   and Activity's Save 1 pt under it (46 findings, mended in f42d8e364
-  and de7b4a9b5). The hook's first run, plain on that screen, doesn't
-  tile; `--tiles --layouts "a horizontal third"` on it would keep that
-  kind of fault.
+  and de7b4a9b5). Use `--tiles --layouts "a horizontal third"` on this
+  screen to check for that fault.
 
-### The layout lint (`olo_kit::lint`, `tools/hooks/ui-lint`)
+### The layout lint (`olo_kit::lint`, `tools/dev/panel-lint`)
 
 A window's view drawn as it will be shown, without a session
 (`olo_kit::lint`, the `lint` feature): the window is opened as an app
@@ -11610,98 +11691,98 @@ instead (`agent::tree`, 1× light), as it opens and with each of its
 tabs clicked: for indexes made from what windows show (Preferences'
 settings).
 
-**Every app, live** (`tools/dev/ui-lint [APP…] [--review] [--scales …]
-[--screen WxH | --screens WxH@S,…] [--jobs N] [--no-cache] [--tiles
-[--shots DIR]]`; for `--tiles`, "Tiling layouts" above): every app at
-once (on each of `--screens` in turn, each at its own scale), each in a
-headless session of its own with a copy of the made-up home and its own
-sound server, three quarters of the processors' worth at a time (20 s
-for all of them on the ThinkPad, from 5 min 43 s one by one); the look
-and scale are set in one request and the app asked again until it has
-drawn them (`WindowReview::scale` and `dark`) and no window is on its
-way to another size (`resizing`: a window that follows what it shows
-is laid out for what just came before it's that tall, and what's found
-then is of a window nobody is shown; on a busy machine the lint once
-took Power's Graphics tab so, 22 points past its pane), never slept
-for. The look is first changed once app_server shows the app's window
-(drawn, no size on its way: `list_windows`' `content` and `settling`),
-not when the app first answers: an app answers for what it has drawn
-itself before app_server has its first frame, and a change of scale
-then once had Disk Usage reviewed at its least (`first-frame-check`,
-above). `tsession review` asks again the same way. An app
-whose build and lint are as when it last came out clean isn't run
-again (`~/.cache/olo-dev/ui-lint.json`: its binary's, app_server's and
-the fake sound server's size, time and inode, and of what runs beside it
-(`BESIDE`: Armada's daemon and `oa`, the profile's and the static ones
-a release carries, and the seed's scripts), the lint's scripts, the
-screen, scales and --review; one entry for each app and way of running
-it, so the hook's runs on several screens don't put out each other's);
-one with errors always is. **Only the tree's own builds are linted**: an
-entry whose program, or what the lint runs beside it (app_server, the
-fake sound server, OS Updates' `dnf-fake`, Armada's daemon and `oa`),
-isn't built in `TARGET/PROFILE` fails at once in words that name it and
-the `jato build -p …` that builds it, counted as an error, with nothing
-started for it, and is never "unchanged since it was clean"; and
-tsession, given `TSESSION_TREE_ONLY` by the lint, runs no program from
-the PATH. (On 2026-12-08 a `--dev` lint of every app, in a tree that had
-built only Armada's packages, ran the installed desktop's programs from
-the PATH and said "0 errors" of all of them.) The pre-push's release
-build is the whole workspace, of which every entry's program is a
-binary. `ui-lint --self-test` holds it. Each Olo app
-with a window opened in a headless session of its own (a MacBook's screen, 3024 × 1964 at 2×, or `--screen`'s:
-run it at the screen you're on too, and at 2560 × 1600, 1280 × 800
-points), a made-up home from `fixture-home`, its own D-Bus,
-demo data where the app has it), every window and every tab of its tab
-views reviewed at 1, 1.5 and 2×, light and dark, through its socket:
-the same checks on the real app. Errors fail it; `--review` lists the
-review findings too. An app named picks its other looks with it
-(`armada`: "Armada", "Armada's Hosts" and the rest), as the pre-push
-names an app by its folder. A name no entry has fails the run, named,
-before anything starts (one of several was dropped without a word, and
-the run passed on the rest: builders 2 and 8, 2026-12-09); the pre-push
-passes on only the folders an entry is named by (and "OS Updates" for
-`updates`, "Token Manager" and "Token Manager on a host" for `pool`, which
-it never linted). Release builds (`cargo build --release
---workspace` first). Preferences' panels run one by one
+**Live layout checks.** Use `tools/dev/ui-lint --dev APP…` during
+development. Add `--review` for findings that need a closer look,
+`--tiles` to tile the windows and `--shots DIR` to keep pictures.
+The lead runs the full live lint on release artifacts during release
+preparation. Use `--screen WxH` or `--screens WxH@S,…` to set screen
+sizes. The lint checks each screen in turn. Other options include
+`--scales …`, `--jobs N` and `--no-cache`.
+
+Each app gets its own headless session, copy of the made-up home and
+sound server. Running on three quarters of the processors took 20 s for
+all apps on the ThinkPad, down from 5 min 43 s one by one. The lint
+waits until app_server shows the first frame and the window settles
+(`list_windows` reports `content` and `settling`). Changing scale too
+early once made it review Disk Usage at its minimum size. It sets the
+look and scale together and checks `WindowReview::scale`, `dark` and
+`resizing` until the result matches. Reviewing during a resize once
+put Power's Graphics tab 22 points past its pane. `tsession review`
+also waits for the requested state.
+
+The lint caches clean results in `~/.cache/olo-dev/ui-lint.json` or a
+file keyed by `CARGO_TARGET_DIR` when set. It checks the app, app_server,
+the fake sound server and companion programs by size, time and inode.
+For Armada that includes the daemon and `oa`, both the local and static
+builds, and the seed scripts. The lint scripts, screen, scales and
+`--review` setting also count. An app that failed always runs again.
+
+**Only the selected builds are linted.** A missing program under
+`TARGET/PROFILE` fails the entry before it starts. The error names the
+program and the package to build. This includes companion programs such
+as OS Updates' `dnf-fake`. The lint sets `TSESSION_TREE_ONLY` to keep
+tsession from picking up installed programs. On 2026-12-08 a `--dev`
+run that had built only Armada's packages took the remaining apps from
+the installed desktop and reported "0 errors". `ui-lint --self-test`
+checks this case.
+
+The default screen is 3024 × 1964 at 2×. Each app gets a private D-Bus
+and demo data where available. The lint reviews each window and tab
+through the app's socket at 1×, 1.5× and 2× in light and dark modes.
+Naming an app includes its other entries. For example, `armada` includes
+"Armada" and "Armada's Hosts". For `updates` use "OS Updates". For
+`pool` include "Token Manager" and "Token Manager on a host". A name
+that matches no entry stops the run before any app starts. An earlier
+version dropped unknown names and passed the remaining entries
+(2026-12-09). Preferences' panels run one by one
 (`prefs:touchpad`), and so does each section of each app's pane
 (`prefs:rex`, its first; `prefs:rex:appearance`: `PANES` there, which a
 test of Preferences' holds to `Panel::sections`, since a sidebar's rows
 aren't tabs the lint clicks and a pane it didn't name was never looked
 at live).
 
-**Formatting**: the whole workspace is rustfmt's, each file by the
-`rustfmt.toml` nearest it: Olo's own at the root (lines up to 200 wide,
-`use_small_heuristics = "Max"`: a builder chain or a match arm on one
-line), upstream's in smithay/ (110 wide), so merges from it stay small
-(vendor/ isn't formatted at all).
-`cargo fmt` (not `--all`: that formats path dependencies too, vendor/'s,
-which stay as their authors wrote them) formats everything;
-`cargo fmt --check` says whether it is.
+**Formatting and hooks.** Use `cargo fmt -p PKG` and
+`cargo fmt -p PKG --check` directly. Rustfmt reads the nearest
+`rustfmt.toml`. Olo allows lines up to 200 columns with
+`use_small_heuristics = "Max"`. Smithay keeps its upstream 110 columns.
+Avoid `--all` because it also formats path dependencies under `vendor/`.
 
-**With every commit and push** (`tools/hooks`, installed by
-`tools/setup.sh`, or `tools/hooks/install`): the pre-commit hook formats
-the Rust staged (rustfmt, as above; vendor/ left alone) and stages it
-again, and, when something the lint builds is staged (the packages
-`tools/hooks/ui-lint` tests and every package of ours they depend on, as
-cargo says: `tools/hooks/lint-covers`; an app it doesn't draw, a daemon
-or the docs waits for nothing), runs `tools/hooks/ui-lint` (expanding the
-`ui-lint` alias through `jato test` so Jato's test cache hits, with bare
-`cargo` fallback) on what is committed: in place, or, where the working tree holds more of what the
-lint builds than is staged (a subagent mid-edit in a crate it builds),
-in a checkout of HEAD with what is staged applied
-(`/var/tmp/olo-precommit/tree`, `tools/hooks/checkout-at`, its builds
-kept); the pre-push hook runs `tools/dev/ui-lint` on the apps the push changed
-(all of them when the kits, or what they're built on, did), after a release build of the
-workspace, then again tiled (`--tiles`) on the smallest screen and the
-person's, and neither when none of them has a window the lint opens.
-They read the commit pushed, in a checkout of its own
-(`tools/hooks/checkout-at`), so work goes on in the tree meanwhile.
+Olo relies on the lead for verification. There are no project Git commit
+or push hooks and no GitHub Actions workflows. For individual files, use
+`rustfmt --config skip_children=true PATH` so a module doesn't pull in
+a teammate's changes. Check the focused tests, pictures and wording,
+stage the intended changes, then inspect `git diff --cached` and run
+`git diff --cached --check`. Keep unrelated edits out of the index.
 
-`tools/hooks/ui-lint` also checks every Preferences panel in German,
-including its Reset state. Before a push, the live lint checks the same
-affected entries in German on a 1920 × 1200 screen at 1.5×, with all six
-tiles available to windows that tile. A change to the German catalog
-checks every entry in that language.
+For a new clone without filters, run `git lfs install --local --skip-repo`.
+With Git LFS 3.7.1 the stock filter can still install hooks when staging
+a picture. Setup changes only the stock `git-lfs filter-process` command
+to prevent it doing so. To make that change by hand, first check
+`git config --get filter.lfs.process`. If it prints `git-lfs filter-process`,
+run `git config --local filter.lfs.process 'git -c core.hooksPath=/dev/null lfs filter-process'`.
+This setting applies only to the filter. It leaves custom filters
+and the repository's hook path alone.
+
+Before an authorized push, run the journal and README checks below on
+the exact commit when those files changed. Verify the remote and
+destination branch. For example, after checking the tip of local
+`main` for a push to `origin/main`, use the same commit for both steps.
+
+```sh
+tip=$(git rev-parse HEAD) &&
+git lfs push origin "$tip" &&
+git push origin "$tip:refs/heads/main"
+```
+
+For an existing or required branch, use the agreed destination instead.
+The LFS step uploads the files referenced by the commit. If it fails,
+resolve the problem before updating the remote branch.
+
+**German layouts.** By default `tools/dev/panel-lint` also checks
+Preferences panels in German, including Reset. For an affected app, use
+`tools/dev/ui-lint --dev --language de --check-words APP`. During
+release preparation check the German layouts on a 1920 × 1200 screen at
+1.5×, including all six layouts for windows that tile.
 
 The German run passes `--check-words`. The kit's existing review
 records visible text and checks it against the catalog. English copy
@@ -11713,66 +11794,37 @@ Text without a catalog match is reported for review, since
 it can be a device name or other data. The unit lint checks every
 Preferences window title.
 
-The checks are `tools/hooks/prepush-checks SHA BASE`, and **push with
-`tools/dev/push`** (in the background), which runs them before git
-connects to the remote and then pushes the commit checked: git runs a
-pre-push hook with the remote's connection open, and checks that take
-minutes on a busy computer (a release build, the lint waiting for
-room) left it idle until GitHub closed it, losing two pushes whose
-checks passed ("Connection to github.com closed by remote host", exit
-141, 2026-11-24). A commit that passes is written down with where it
-parts from the remote's and the checks' own hash
-(`.git/olo-prepush-passed`), and the hook passes it at once; a plain
-`git push` checks in the hook, as before. One run at a time uses a
-checkout. The script resolves `OLO_PREPUSH_TREE` from the repository root
-and holds an exclusive lock on the sibling file `TREE.in-use` through
-checkout, build, and lint. The lock releases when the checks exit and
-the file stays in place for the next run. Choose a checkout separate
-from the repository's other worktrees. A new checkout can go inside
-the invoking worktree if it is separate from any others. If another
-run holds the lock, wait for it to finish or give the second run a
-checkout of its own. Then, when what keeps a desktop at rest is
-among what's pushed (the kits, Terminal, Deskbar, the widgets'
-providers), `tools/dev/rest-check` on those release builds: a spinner
-in a tab's title and what waits in an app changing, each ten times a
-second, and the desktop must stay at rest but for who shows it ("A
-change is news only to who shows it", under Fast and light; 45 s). Each
-run's desktop is its own (`restcheck-UID-RANDOM`), and its folders are
-new for the run. Its scratch home goes under `TSESSION_DIR`, or else an
-absolute `TMPDIR` outside `/tmp`, or else `/var/tmp`. tsession keeps the
-desktop's folder under `TSESSION_DIR`, or `/var/tmp/olo-dev` when that
-is unset. A run stops and removes only what it started. Where it can
-measure nothing (its desktop didn't start), it says what stopped it in
-`tsession`'s words and exits 2, and the push says it couldn't run,
-never that the desktop didn't stay at rest. A finding stops it
-(`OLO_SKIP_UI_LINT=1` to push regardless, saying why). Each says how
-long its parts took. With everything built, the commit's lint takes
-8 s and a push 4 s: what's waited for beyond that is compiling. The
-lint's tests are built on the dev profile (incremental, sharing what
-everyday builds make): under a minute after a change to
-olo-kit-base, which everything is built on, where the release build
-they used to be took seven. Preferences, 32 s alone in a release
-build, is the longest of each. A layout problem
-found by looking that the lint missed is a missing check: add it, and
-show it fires on the old layout.
+**Checking idle work.** When a change affects the kits, Terminal,
+Deskbar or the widget providers, the lead runs `tools/dev/rest-check`.
+During release preparation, use `TSESSION_PROFILE=release` with the
+candidate programs. The test updates a spinner in a tab's title and a
+notification ten times a second. Only programs showing a change should
+do work (see "Fast and light"). Each run starts its own desktop
+(`restcheck-UID-RANDOM`) and removes only what it started.
+Its scratch home goes under `TSESSION_DIR`, an absolute `TMPDIR` outside
+`/tmp` or, by default, `/var/tmp`. The desktop's own folder goes under
+`TSESSION_DIR` or `/var/tmp/olo-dev`. If the desktop fails to start, the
+check reports the error from `tsession` and exits 2. That exit means it
+couldn't measure idle work.
 
-`tools/hooks/ui-lint` runs every `ui_lint` test (via `jato test`,
-falling back to `cargo` when `jato` is absent), the ones marked live too
-(`-- --include-ignored`, the end of the `ui-lint` alias: Preferences'
-are `#[ignore = "live: rendering, headless windows"]`, out of the
-package's default run, and this is the run that is for them. From the
-day they were marked, 2026-11-30, until 2026-12-02 the alias ran them
-as "10 ignored": no commit between was linted for a panel of
-Preferences, the settings index wasn't checked, and Notifications grew
-taller than the smallest screen unseen. When a lint run's last lines say
-tests were ignored, it didn't run them). An argument of cargo's
-(`--no-fail-fast`) goes through the script, which puts it before the
-alias's `--`; what follows a `--` of your own goes to the test binaries.
-It draws the kit's own (a form of its
-widgets is clean; controls put over each other are found) and every
-Preferences panel at its size with made-up long display names and the
-panels' test data (no app_server, no devices: their links answer with
-it under `cfg(test)`), and Train for Your Palm full screen at 1280 × 800
+**Focused layout tests.** If inspecting a picture reveals a layout fault
+that passed the lint, add a check and show it fails on the old layout.
+The lead runs `tools/dev/panel-lint` explicitly when a change affects
+these layouts. It runs the `ui_lint` tests, including the live ones,
+with `jato dev test --cargo-profile`.
+The `cargo ui-lint` alias ends with `-- --include-ignored` because
+the default package run skips Preferences' live rendering tests.
+From 2026-11-30 to 2026-12-02 the alias ran them
+as "10 ignored". The settings index went unchecked and Notifications
+grew taller than the smallest screen. Check how many tests actually ran.
+The script puts Cargo arguments such as `--no-fail-fast` before the
+alias's `--` and sends arguments after your own `--` to the test binaries.
+
+The tests draw a form with the kit's widgets and check that the lint
+catches overlapping controls. They draw every Preferences panel at its
+own size with made-up long display names and the panels' test data.
+Under `cfg(test)` the panels get their answers without app_server or
+devices. The tests also draw Train for Your Palm full screen at 1280 × 800
 and a MacBook's 1512 × 982, every step in every state
 (`palm_trainer::lint_states`: fresh, a touch judged, the longest miss,
 done, Esc pressed once; training; each of the summary's outcomes; the
@@ -11792,7 +11844,7 @@ Go through each finding: fix it in the kit or the view, or, when it is
 meant, tell the review why (`own_grid`, `band`) so the next run is
 quiet.
 
-Memory: measure release builds (`cargo build --release -p APP`, then
+Memory: measure release builds (`jato dev build --profile release -p APP`, then
 `grep -E 'VmRSS|RssAnon|RssShmem' /proc/PID/status`; RssShmem is GPU
 buffers on Asahi). Baselines (October 2026, 2× headless): DeskCalc 54 MB
 RSS (15 MB heap, 13 MB GPU); Terminal 79 MB idle, +29 MB for a full
@@ -11817,46 +11869,31 @@ in, as before (a segmented control's slot, a well in the page).
 
 ## Screenshot journal
 
-`docs/journal/` is Olo's visual history (images in Git LFS). Whenever
-something visible changes — a new app or window, a look-and-feel fix, a
-theme — add an entry and commit it with the change:
+`docs/journal/` is Olo's visual history. Git LFS holds the images. When
+a window, app or theme changes visibly, agree with the lead who will
+add the entry. For a fix, include a before and an after. The lead commits
+the journal entry with the change.
 
 ```sh
-tools/journal.py add mine "Deskbar: team menu" "What changed and why"   # from a tsession
-tools/journal.py add /tmp/before.png "Menu padding before the fix"        # an existing image
-tools/journal.py add mine "Tracker toolbar" --crop 40 30 600 440         # logical-pixel crop
+/usr/bin/python3 tools/journal.py add mine "Deskbar: team menu" "What changed and why"
+/usr/bin/python3 tools/journal.py add /var/tmp/before.png "Menu padding before the fix"
+/usr/bin/python3 tools/journal.py add mine "Tracker toolbar" --crop 40 30 600 440
 ```
 
-For fixes, journal a before and an after.
+`entries.json` keeps one entry per line. Git's `union` merge rule in
+`.gitattributes` keeps both sides of edits to that file and `README.md`.
+If entries arrive out of order or a day's heading appears twice, run
+`/usr/bin/python3 tools/journal.py redo` and review the result. If two
+edits changed the same entry, `redo` names the duplicate for you to
+resolve. `/usr/bin/python3 tools/journal.py check [REV]` reports problems
+and exits 1. `tools/dev/test-changed` checks journal changes. The lead
+can also check the precise commit with `tools/journal.py check SHA`.
 
-Two items' entries join with no conflict: `entries.json` is written one
-entry a line (the comma leading each after the first) and it and
-`README.md` merge by git's own `union` (`.gitattributes`), by
-cherry-pick, rebase, merge or a stash's return alike. After a join run
-`tools/journal.py redo`: it puts `README.md` in order (two new entries
-can come in either order, a day's heading twice) and mends what union
-ran together (an item written in the indented form of before
-2026-12-08, joined to one entry a line). `tools/journal.py check [REV]`
-says what is off and exits 1; `tools/dev/test-changed` runs it for any
-change under `docs/journal/`, and the push's checks
-(`tools/hooks/prepush-checks`) of the pushed commit alone. Union keeps
-both sides' lines where both changed the same one: an entry both changed
-is there twice, and `redo` names it for you to keep one. The lead lands
-a builder's commit as it is, by cherry-pick (it joins); where `check`
-then says README.md is out of order, the lead runs `redo` and commits
-README.md as it wrote it in its own commit beside `docs/TODO.md`,
-amending nobody's. The lead never writes `entries.json`: where `redo`
-would change it (a clash, an old form run together), the item goes back
-to its builder, who runs `redo` at its rebase.
-
-The push's checks read their list of changed files as a here-string,
-`grep -q PATTERN <<< "$changed"`, never `echo "$changed" | grep -q`:
-under `set -o pipefail`, `grep -q` leaving at its first match kills a
-writer with more to write than a pipe holds (64 KiB, a thousand-odd
-names), and the test reads that as no match. On such a push the test
-for UI code would have said "no UI change", passed it, and run no lint
-(found by reading, push-pipes). Any shell script under pipefail tests a
-long list the same way.
+Shell checks on a long list of changed paths should use
+`grep -q PATTERN <<< "$changed"`. With `set -o pipefail`, exiting at the
+first match in `echo "$changed" | grep -q PATTERN` can break the pipe
+when more than 64 KiB is waiting to be written. The pipeline then reports
+no match. This could once have skipped the UI checks on a large push.
 
 The whole journal as one page to share (every image embedded, 69 MB) is
 built when it is wanted, `tools/journal_html.py [OUT.html] [--last N]`,
@@ -11866,20 +11903,24 @@ LFS with every entry, which is what used up the repository's LFS budget
 
 ## Commits
 
-Small, focused commits with a descriptive message ending in the
-`Co-Authored-By` trailer the session uses.
+The lead reviews `git diff --cached`, leaves unrelated changes in place
+and commits each coherent change on local `main` or the branch selected
+under [Developing Olo](#developing-olo). Describe what changed and why.
+Keep the session's `Co-Authored-By` trailer. If the work has a
+[GitHub issue](../.claude/skills/github-issues/SKILL.md), use a
+non-closing reference such as `Ref #123`. Keep public comments as
+drafts until authorized.
 
-Each of the project's own items on its Work board has a public GitHub
-issue, kept current as the item moves from design to release. A card
-for an outside pull request keeps that pull request instead. A commit
-for one stage of an item with an issue says `Ref #N`, and the commit
-that finishes it says `Fixes #N`, which closes the issue when `main` is
-pushed. Only the project's lead lands commits on `main` in
-`benmyles/olo`. An outside contributor may merge to `main` in their own
-fork, and sends work back as a pull request (CLAUDE.md, "GitHub issues"
-and "Outside contributors' pull requests"). Issues and pull requests
-slated for the coming release are in the `Next release` milestone,
-which takes the release's tag as its name once the release is out.
+The team doesn't open internal pull requests. For an
+[external pull request](../.claude/skills/external-pr/SKILL.md), the lead
+reviews the proposal and selects the wanted patches. The lead applies
+them in the shared checkout and assigns follow-up changes to subagents.
+Resolve conflicts here. Preserve each contributor's Git authorship,
+record the PR number and original commit IDs, and keep our own fixes
+separate. The lead verifies and commits the result locally. Leave the
+contributor's fork and GitHub unchanged. Pushing, publishing a release,
+installing software and changing a live session each require separate
+authorization.
 
 ## Preferences (apps/preferences)
 
@@ -12410,7 +12451,7 @@ lint at a time).
   NetworkManager does): `tsession run NAME OLO_NM_BUS=… OLO_NET_ROOT=…
   OLO_NET_ADMIN=direct olo-preferences network --tab Ethernet`. Shaping
   was tried as root in a network namespace of its own (`sudo unshare -n`,
-  `cargo run --example shape`: `lo` sent 100 ms later pinged 200 ms,
+  `jato dev run --example shape`: `lo` sent 100 ms later pinged 200 ms,
   received 50 ms later 100 ms, both 300 ms, 50% loss received lost 72%
   of pings, both ways crossing it; cleared, as before). A new enterprise (802.1X) network's Join… opens a sheet
   (`EnterpriseForm`, main's `Win::Enterprise`): PEAP / TTLS with an inner
@@ -12841,7 +12882,7 @@ lint at a time).
   SSID`, `strength N`, `portal [URL]`, `portal off`, `state`) changes
   the world under a test (captive portals: see Deskbar's tray). Run
   Deskbar or Preferences against one with `tsession run NAME
-  OLO_NM_BUS=ADDRESS olo-deskbar`, and `cargo run -p olo-system
+  OLO_NM_BUS=ADDRESS olo-deskbar`, and `jato dev run -p olo-system
   --example links` prints the links as the watch sees them (`--time`:
   how long a read takes). No
   login keyring: no secret is read or put back, and the vaults stay.
@@ -15240,8 +15281,8 @@ them, still applies to each display without its own).
 Settings from before modes kept auto-tiling's ons and offs
 (`TilingSettings::auto`), which `upgrade` reads into `modes` on load.
 Each change shows its OSD (`osd::Indicator::Mode`: the mode's icon, name
-and `WindowingMode::detail`; `OLO_OSD_SHEET=/var/tmp/osd.png cargo test
--p app_server osd_sheet` draws every indicator at every scale to look
+and `WindowingMode::detail`; `OLO_OSD_SHEET=/var/tmp/osd.png jato dev test
+-p app_server osd_sheet -- --nocapture` draws every indicator at every scale to look
 at). The arranging commands (tiling, Tile All, Cascade, Fan Out) leave Focus for Standard first (`arranging`), saying so.
 
 Focus shows one window at a time on its display, zoomed: the front one
@@ -18024,11 +18065,10 @@ The look shown in place of "none" is the last the program asked for
 part of the first rule: in Chrome and Slack a pointer hidden over a
 video sometimes stayed gone until it left the window and came back
 (Chrome sends a cursor only when it changes or the pointer enters, so
-one request refused or lost leaves it wrong till then). **Its cause
-was the proxy's**, found with the `olo-debug-help` skill the same day:
-after app_server restarts (every upgrade), olo-wlproxy dropped the
-cursor shapes of a Chrome or Slack that had lived through it ("An
-object is made again…", under the proxy above). In a test session
+one request refused or lost leaves it wrong till then). **The proxy
+dropped cursor shapes** from Chrome or Slack after app_server restarted
+on upgrade. See
+"An object is made again…" under the proxy above. In a test session
 without a restart Chrome asks with the right serial and is obeyed in
 every case tried (a click, the wheel, a key, a context menu, full
 screen and back, a window opening over the still pointer), which is
@@ -18200,8 +18240,8 @@ Chrome, GTK 4.16 text), and how Olo does it:
   five runs each; `rounding_cost`). The 4-point grid above still holds
   for what is *drawn* from a size (a divider at a column's edge): this
   is only where nodes are put.
-  `tools/dev/ui-lint --review --scales 1,1.25,1.5,1.75,2` checks every
-  app at all five.
+  `tools/dev/ui-lint --dev --review --scales 1,1.25,1.5,1.75,2 APP`
+  checks the affected app at all five scales.
 - **Clients draw at the device size.** The Interface Kit asks app_server for
   wp-fractional-scale-v1 and wp-viewporter on every surface, draws into
   a buffer of `round(size × scale)` pixels and sets the viewport's
@@ -18408,7 +18448,7 @@ as Haiku's CursorManager does: 22 logical pixels, the icon's top-left
 cursor-shape-v1 requests) to them, caches each name per scale and look,
 and hands the backend a buffer whose pixels land one-to-one on the
 screen. Clients that set a cursor surface still get theirs. To see every
-cursor: `OLO_CURSOR_SHEET="$TMPDIR/c.png" jato test -p olo-hvif sheet`.
+cursor: `OLO_CURSOR_SHEET="$TMPDIR/c.png" jato dev test -p olo-hvif sheet -- --nocapture`.
 
 **A cursor theme instead.** Preferences ▸ Appearance ▸ Pointer lists
 Olo and the Xcursor themes installed on the computer, such as Adwaita.
@@ -19397,7 +19437,7 @@ Keyboard, and goes off with the displays. The brightness, keyboard and
 volume keys and Ctrl+⌘A show `osd.rs`'s
 panel low on the screen under the pointer for 1.6 s (in a real session
 the worker reports the volume it set; headless simulates a volume).
-`OLO_OSD_SHEET=/tmp/o.png cargo test -p app_server osd_sheet` draws
+`OLO_OSD_SHEET=/tmp/o.png jato dev test -p app_server osd_sheet -- --nocapture` draws
 every state.
 
 ## Approving without asking (app_server approve.rs, Deskbar approve.rs)
@@ -19528,7 +19568,7 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   the PAM stand-in (`OLO_PAM_CONFDIR`/`OLO_PAM_SERVICE`, given to
   `tsession run` itself: it doesn't pass them on), `OLO_SUDO_REAL` and
   `OLO_POLKIT_HELPER` (with the polkit agent's `--self-test`), the
-  windows run headless. `jato run -p olo-fido --example soft-set-up
+  windows run headless. `jato dev run -p olo-fido --example soft-set-up
   [PASSWORD]` (with `OLO_FIDO_SOFT` and
   the session's `XDG_CONFIG_HOME`) sets the soft key up as Preferences
   does, sealing PASSWORD ("test"), for a window to wait on it.
@@ -19542,10 +19582,10 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   secret. A wrong PIN says how many tries are left. A key that wants
   its PIN at every use (`alwaysUv`) is listed as unusable: a touch
   couldn't stand for the password.
-  `cargo run -p olo-fido --example info` asks every key plugged in what it
+  `jato dev run -p olo-fido --example info` asks every key plugged in what it
   is, without a touch; `--example touch` runs setting up's two touches on
   the first key plugged in (nothing kept, no password), every CTAPHID
-  message printed with when, to see what a key does. `cargo test -p olo-fido` (both PIN protocols
+  message printed with when, to see what a key does. `jato dev test -p olo-fido` (both PIN protocols
   against the soft key, cancelling, sealing).
 * **Olo Doctor** (`security_keys`): a key plugged in whose FIDO node isn't
   the person's to open is a finding, its fix
@@ -19587,7 +19627,7 @@ binaries, no linux-enable-ir-emitter.
   similarity), into 128 numbers, compared by cosine similarity (a match
   at 0.42, above SFace's own 0.363, for the margin infrared and a lock
   want). The grey goes into all three channels. On the public-domain
-  NASA portraits (`OLO_FACE_SAMPLES=DIR cargo test -p olo-face
+  NASA portraits (`OLO_FACE_SAMPLES=DIR jato dev test -p olo-face
   recognises -- --ignored`): two photographs of Armstrong five years
   apart 0.59, other men 0.09 to 0.26; 25 ms to find a face, 28 to
   recognise it.
@@ -19652,7 +19692,7 @@ binaries, no linux-enable-ir-emitter.
   (busd), a debug `olo-faced serve --bus A --root DIR --models DIR
   --camera-dir FRAMES` (pictures for frames: only on its command line,
   never from its environment; a debug build takes the PAM stand-in,
-  `OLO_PAM_CONFDIR`), and `cargo run -p olo-face --example client
+  `OLO_PAM_CONFDIR`), and `jato dev run -p olo-face --example client
   status|enroll|verify|forget|pam` with `OLO_FACE_BUS`; `pam` runs PAM's
   check with the module first in a stand-in stack. Tried so: a wrong
   password refused; five looks enrolled from crops of one portrait in
@@ -20791,7 +20831,7 @@ a value already in whole lux. Other sensors use their reported scale.
 
 ### Checking a convertible
 
-`jato test -p app_server --test convertible` starts headless displays
+`jato dev test -p app_server --test convertible` starts headless displays
 and real Wayland clients. It checks window restoration, HDR brightness,
 settings from an older client and two built-in panels. The power and
 sensor tests in the library also exercise sleep, unfolding, closing
@@ -20984,7 +21024,7 @@ that takes `INPUT_PROP_PRESSUREPAD` away, and the plugin clears the
 pressure axis's resolution (docs/TOUCHPAD.md). Plugins and quirks are
 read when libinput starts, so `start_libinput` makes a new libinput
 context when the filter's settings change.
-`cargo test -p app_server touch_filter` runs the plugin in mlua against
+`jato dev test -p app_server touch_filter` runs the plugin in mlua against
 scripted frames; `examples/touch_filter_probe.rs` runs it on a real
 device (root, read-only).
 The filter also runs a **palm model** (`use_palm_model`, on by default;
@@ -22623,7 +22663,7 @@ its request, for the app's Cancel and for holding an upgrade off.
   where wlproxy, passing on only the globals it knows, never shows it).
   To look at what a source gives, `tsession run NAME …/examples/grab
   [--display NAME] [--window ID | --workspace N] [--fit WxH] [--frames
-  K] OUT` (`cargo build --release -p olo-capture --example grab`)
+  K] OUT` (`jato dev build --profile release -p olo-capture --example grab`)
   writes its frames (fitted, with --fit) as OUT-1.ppm, OUT-2.ppm, …
   (each after the first once what's captured changed). Measured
   (release, a headless 1920 × 1200 session
@@ -22934,7 +22974,7 @@ tells app_server (`Request::RemoteControlEnd`), which closes the libei
 connection ("The remote control session ended.") and lets go of keys
 left down.
 
-To try it: `cargo run -p olo-portal --example remote_test -- unix:path=BUS
+To try it: `jato dev run -p olo-portal --example remote_test -- unix:path=BUS
 [HOLD]` against `olo-portal --bus unix:path=BUS` in a test session (a
 `dbus-daemon --session --address=unix:path=BUS` of its own): it asks
 for the keyboard and pointer (answer the dialog in the session), types
@@ -23086,7 +23126,7 @@ offer).
   ↓ go to the next file; Space or P plays and pauses. Quick Look's keys
   are the same (Tracker's `quicklook.rs`, and Viewer following a panel,
   `follow_keys`, leaves ← and → to it). Tried headless with a clip of
-  Olo's own making (`cargo run -p olo-video --example test_clip OUT.mp4`:
+  Olo's own making (`jato dev run -p olo-video --example test_clip OUT.mp4`:
   each second its own colour): paused at second 4, → 14, → 24, ← 14,
   the same file.
 - Playback speed (Ben, 2026-11-09: "in quick look and viewer add the
@@ -23383,7 +23423,7 @@ painted: the band is more than what shows), and its slide comes back
 after an upgrade in place (`Shown::page`, `start_at_page`). Agents read
 each slide as an `Image` named "Page 2 of 15: " and its words
 (`Deck::words`). The made deck its tests draw (`pptx::tests::deck`;
-`cargo test --release -p olo-preview pptx_fixture -- --ignored
+`jato dev test --profile release -p olo-preview pptx_fixture -- --ignored
 --nocapture` with `OLO_FIXTURE_PPTX=FILE` writes it and its slides'
 pictures, with `OLO_PPTX=FILE OLO_PPTX_OUT=DIR` draws a deck of your
 own and says how long each slide took, `OLO_PPTX_SIZE=WxH` at a size).
@@ -24883,7 +24923,7 @@ it for as long as the test says, in the newer way or only the older;
 it can refuse, never come for the film, or leave; it keeps what it
 was asked and what it fetched; a screen mirrored on it is opened with
 the pairing's key and the sound with ours, and kept: `mirror::fake`).
-To look at what shows while a film plays, `cargo run --release -p
+To look at what shows while a film plays, `jato dev run -p
 olo-airplay --example fake-receiver [SECONDS [NAME…]]` is that
 receiver run by hand (the loopback only; it prints where to pair with
 it and where to play to it; `OLO_AIRPLAY_KEEP=DIR` writes each showing
@@ -24949,7 +24989,7 @@ A label measured to size buttons is measured as it shows: Rex sized
 its count's buttons by "Clone 9" and "Set Up 9" in English, which no
 catalog had, so they're `tr!("Clone {}", 9)` there now.
 
-**The lint in a language**: `OLO_LANGUAGE=de tools/hooks/ui-lint` draws every
+**The lint in a language**: `OLO_LANGUAGE=de tools/dev/panel-lint` draws every
 window in German (`lint::program` starts the words layer; before, a run
 "in German" checked English), so a translation is held to the same
 rules as English: nothing past its room, no field's column too narrow,
@@ -24974,8 +25014,8 @@ infinitive; a narrow no-break space before `:` `;` `?` `!` and
 no-break spaces inside « », as French sets them) have every one
 of Olo's words: those the same as in English (names, paths) as
 themselves, so coverage says all. Each is clean in the layout lint and
-the live one in its language (`OLO_LANGUAGE=es tools/hooks/ui-lint
---no-fail-fast`, `tools/dev/ui-lint --language es`: the apps and
+the live one in its language (`OLO_LANGUAGE=es tools/dev/panel-lint
+--no-fail-fast`, `tools/dev/ui-lint --dev --language es APP`: the apps and
 Armada's seed in that language, every line saying "in es", its results
 kept apart from English's; the caller's `OLO_LANGUAGE` is no language
 of the live lint's, which is English without `--language`): where a
@@ -25098,7 +25138,7 @@ field's choices, a box's title, an alert's words: `words::note`).
 
 **Olo's word list** (`data/words/en.txt`, 4,083 words on
 2026-11-19) is what `tools/dev/words gather --write` finds: both layout
-lints run with `OLO_WORDS_SEEN` (`tools/hooks/ui-lint` opens Preferences',
+lints run with `OLO_WORDS_SEEN` (`tools/dev/panel-lint` opens Preferences',
 DiskBackup's and the kit's windows; `tools/dev/ui-lint` every app's,
 and their menus, built as an app starts), and the literals handed to
 widgets in the apps' code that no window either lint opens shows
@@ -26888,7 +26928,7 @@ build tree, which mustn't be installed again).
   (written beside it as `.partial`, 0755, then renamed). Nothing is
   shelled out to; the download's share shows under the suggestion as it
   goes (`Msg::Progress`: a fix run as the person tells how it's going as
-  the root helper's does). Olo doesn't take them away again. `cargo test
+  the root helper's does). Olo doesn't take them away again. `jato dev test
   -p olo-doctor installs_from_github -- --ignored` installs both, for
   real, into a scratch folder.
 - **A build kept from before the kits, removed** (Ben, 2026-11-16:
@@ -27393,23 +27433,42 @@ filename changes. Setup and `--from` installs don't write that record.
 The first normal update from an older release downloads the wallpapers
 once more. Later updates skip them until the pack changes.
 
-`jato test --release -p olo-release a_real_release -- --ignored` with
-`OLO_RELEASE=OUT/olo-VERSION-ARCH.tar.zst` finds, checks and unpacks
-what the script made as Setup does (into a folder beside it, removed)
-and says what's missing.
+To verify release artifacts as Setup would, the publisher sets
+`OLO_RELEASE=OUT/olo-VERSION-ARCH.tar.zst` and runs
+`jato cargo test --release -p olo-release a_real_release -- --ignored --nocapture`.
+The test checks and unpacks the archive into a temporary sibling
+directory, reports missing files and removes the directory.
 
-**Publishing** (`tools/publish-release.sh NOTES.md [--dry-run]
-[--from-nothing] [--new-image]`, a switch it doesn't know refused, run in
-the background: Ben, 2026-11-24, "add a script/tool or something to
-publish the release more reliably … make sure you always run it in the
-background"): `NOTES.md` must begin with a concise 1 to 3 sentence summary before its
-first heading, contain no hidden format or control characters, and use no em dashes,
-en dashes, or spaced double hyphens in prose;
-`publish-release.sh` runs `/usr/bin/python3 -I tools/release-notes-check`
-and `/usr/bin/python3 -I tools/readme-changelog.py check`
-before building anything and stops if either check fails. From a clean HEAD that is on origin (a dry
-run takes one that isn't yet, and says so), it builds the
-workspace in release in a **Fedora 44 container**
+**Preparing a release.** Keep draft notes as changes land. Aim for a
+release from `main` around 6 PM Seattle time when a candidate is ready.
+Skip a night if necessary. The lead coordinates QA on the exact candidate,
+including direct upgrades, and resolves open P0 and P1 findings before
+publication. Use the release pipeline once. It builds the workspace
+and runs the full suite from a fixed copy of the candidate commit.
+This snapshot isolates the release from ongoing edits in the shared
+checkout. A second local workspace build would duplicate the work.
+
+The lead checks affected layouts, tiles and translations on dev builds.
+Exercise idle behavior, carried programs and OTalk in private sessions
+when they change. Before publishing, repeat the checks with the actual
+release artifacts. Include the live and German layout runs, all tiling
+layouts, `tools/dev/rest-check`, `tools/dev/carried-build-check` and
+the [OTalk checks](otalk/README.md#developer-commands).
+
+**Publishing.** Get authorization before publishing. Run
+`tools/publish-release.sh NOTES.md [--dry-run] [--from-nothing] [--new-image]`
+in the background and follow its log through completion. Use
+`OLO_NO_HOST_UPGRADE=1` to leave the host alone. Respect the host upgrade
+hold and notification rules in [CLAUDE.md](../CLAUDE.md).
+
+Start `NOTES.md` with a one to three sentence summary before the first
+heading. Keep hidden format and control characters out. Avoid em dashes,
+en dashes and spaced double hyphens in prose. The publisher runs
+`/usr/bin/python3 -I tools/release-notes-check` and
+`/usr/bin/python3 -I tools/readme-changelog.py check` before building
+and stops if either fails. It requires a clean HEAD on origin. A dry run
+can use a local commit and reports when it does. Once the suite passes,
+the script builds the workspace in a **Fedora 44 container**
 (`tools/release-image/Dockerfile`: the oldest Fedora a release is for,
 with Olo's build libraries, the pinned toolchain and its musl targets,
 zig), through Jato, in a target folder and a Jato cache of the
@@ -27477,12 +27536,12 @@ commit builds with the tools' own copy and says so. Each release's log
 says which pin differs from the digest its registry gives for that tag
 now (`tools/dev/image-pins fresh`, which asks the registries and never
 fails the release); a different digest says the tag has moved, not
-which image is newer. To move a pin, run `tools/dev/image-pins
-fresh`, put the digest it prints in `tools/image-pins` and in each
-`FROM` that names that tag, run `crates/release`'s tests and the host
-tests that build the image (`apps/armada`'s `host_setup`, live), and
-commit the change on its own. A new Fedora 44 digest changes the key
-of the release's prepared image, so the next release prepares its
+which image is newer. To move a pin, put the digest from
+`tools/dev/image-pins fresh` in `tools/image-pins` and each `FROM`
+that names that tag. The lead runs the release crate's tests and the
+live `host_setup` tests in `apps/armada` that build the image, then
+commits the pin change separately. A new Fedora 44 digest changes the
+key of the prepared image, so the next release prepares its
 machine again.
 
 Where its containers run is chosen by trying each runner in turn, the
@@ -27536,25 +27595,14 @@ untracked and ignored files counted, and the log says so ("the commit
 copied to the machine's own disk … git status clean"); a difference
 stops the run, in words. The containers see the copy at the checkout's
 path, so what they build names the same paths; `dist` is copied back
-out. **Where the build goes, the suite goes**: a build in
-a machine has its suite run in that machine too. It runs there as the
-machine's own user, `sam`, in the commit's copy: a computer as
-people have it, which an agent's session is not (38 of its tests can't run in one:
-ARMADA-HOST-6). Its suite is built offline (`CARGO_NET_OFFLINE=true`,
-from the registry's copy: a crate the copy lacks fails the run, named
-by cargo, rather than being fetched), with a Jato budget of its own
-(`JATO_MAX_SIZE`; the log says what the test build measured). A build
-that fetched is one Jato doesn't keep, and Jato's default budget, a
-tenth of the disk, evicted the build's own results: either way
-test-budget's timed phase built the workspace again (676 s against its
-300, 2026-12-08), which its `--run-only` now refuses. Its time and its
-slowest tests and binaries are in the log, passed or not (a green
-suite's own output is deleted); where it fails, its own output is copied
-out to `$WORK/suite`. The upload is this computer's. It runs holding every place of the host's
-build slot, which the script doesn't take itself: its caller does, `oa
-slot exec build --places 4 -- tools/publish-release.sh …` (all four at
-once, in turn). Its suite's time is the suite's alone that way, and
-beside four builders at once a test of it failed outright.
+out. When the build runs in a virtual machine, the suite runs there
+too, as the machine's own user `sam`. An agent session lacks the
+environment 38 of these tests need (ARMADA-HOST-6). The suite runs
+offline (`CARGO_NET_OFFLINE=true`) with its own Jato budget
+(`JATO_MAX_SIZE`). If the copied registry lacks a crate, Cargo names
+it and the run fails. The publisher logs the result and copies failed
+suite output from the machine to `$WORK/suite`. The host handles the
+upload.
 
 **README visual changelog** (`tools/readme-changelog.py add` and `check`):
 The top of `README.md` holds a Visual Changelog between `<!-- visual-changelog:start -->`
@@ -27569,29 +27617,22 @@ Run `tools/readme-changelog.py add --tag TAG --from-notes NOTES.md --item IMG::L
 before a release to curate exact shots, or let `tools/publish-release.sh` step `9b`
 update `README.md` automatically after publishing (pass `OLO_NO_README_UPDATE=1` to skip it;
 `--dry-run` exercises the update into `$WORK/readme-dryrun/` without modifying the working tree).
-`tools/hooks/prepush-checks` runs `tools/readme-changelog.py check --rev SHA` whenever
-`README.md`, `docs/readme/`, or `tools/readme-changelog.py` changes, checking release count,
-non-LFS images, orphaned changelog folders, and Olo writing rules.
+Before an authorized push, the lead runs `tools/readme-changelog.py check --rev SHA`
+when `README.md`, `docs/readme/` or `tools/readme-changelog.py` changes.
+It checks the release count, non-LFS images, orphaned changelog folders
+and Olo writing rules.
 
 **What a release's machine keeps** (Ben, 2026-12-09: "how can we make
 the release go faster?"). Every release made all of it again. On
 2026-12-08 that was 6 minutes for the machine, 2 for its packages, 19
 for the suite's build and 18 for the container image and the release's
-build, of 55. Its order is: the machine; the two builds side by side,
-the suite's test programs (`test-budget --build-only`, in the dev
-profile, as the machine's `sam`) and the release (`jato build --release
---workspace` in the container), each taking what the other
-leaves of the processors, the log saying for each how many compilations
-its Jato cache gave back and how many it made (`jato stats`' counts
-before and after), the machine's memory at its peak and any that ran
-out; then the suite alone, its two halves (`test-budget`): a build that
-compiles nothing where Jato's record of step 2's holds, and where it
-doesn't (a build script's nested Cargo, until Jato counts that Cargo's
-files as the build's own: dry run 2, 2026-12-10) compiles, untimed, and
-the log says so with Jato's reason; then the timed run, which builds
-nothing and refuses where what it would run isn't what was built; then
-the files and their checks as before. The log's `times:`
-line, before its last, says how long each part took. What is kept:
+build, of 55. The publisher runs `test-budget` once, including the
+untimed test build and timed suite. After it succeeds, the publisher
+builds the artifacts with `jato cargo build --release` in the container,
+using the release scripts' target and package selections. The `times:`
+line near the end of the log gives the duration of each step.
+
+The machine keeps the following resources.
 - **A prepared image**: Fedora 44 with podman and what
   `tools/needs.txt` lists, the release's container image made in it
   (`tools/release-image`), and the limits below set in it, kept as
@@ -27608,11 +27649,10 @@ line, before its last, says how long each part took. What is kept:
   once.
 - **A kept disk**: `armada-vm`'s `kept/release.img` (`up --attach
   release:256`), raw and sparse here, btrfs in the machine at
-  `/home/sam/olo-release`: the suite's Jato cache (70 GiB budget), the
-  release's (60 GiB), the registry's copy (two: the suite's, and the
-  release's own from the same blocks, since two Cargo homes on one
-  registry unpack one crate at once and one fails), and the two builds'
-  targets (subvolumes, made empty at each start and removed at each end,
+  `/home/sam/olo-release`. The suite's Jato cache has a 70 GiB budget
+  and the release build's cache has 60 GiB. Each has a copy of the
+  registry backed by the same blocks. The two builds use separate
+  target subvolumes, empty at the start and removed at the end (with
   the freed space given back here by `fstrim`). The suite's target is bound
   at the copy's own `target/`, so its tests find what they built where
   they always have. At rest it holds the caches and the registry, and the
@@ -27622,9 +27662,7 @@ line, before its last, says how long each part took. What is kept:
   the next release builds from nothing. One release at a time has it
   (QEMU's lock; the script checks first). A build that fails with the
   cache in use says so in the log, and `--from-nothing` empties the two
-  Jato caches first. The log records Jato's `stored_bytes` and
-  `limit_bytes` before and after both builds, even if one fails. The disk
-  usage includes the indexes too.
+  Jato caches first.
 - **Host programs**. Rex, DiskBackup, Token Manager and Armada build
   programs for x86_64 and aarch64 Linux. If a nested Cargo command fails
   or leaves a missing or empty executable, the build stops with the
@@ -27632,20 +27670,17 @@ line, before its last, says how long each part took. What is kept:
   Each nested Cargo compiles its C with Zig into caches of its own, one
   pair for each program and machine, in `olo/zig/ID` under the cache
   root: `$XDG_CACHE_HOME` when it is absolute, else `~/.cache`. ID is a
-  hash of the checkout and its target folder, so each worktree has its
-  own. In Zig's shared `~/.cache/zig`, a script examined files that
-  another script's Zig, or another worktree's build, had changed, and
-  Jato didn't store the build: Armada's scripts ran again on each build.
+  hash of the checkout and its target folder. In Zig's shared
+  `~/.cache/zig`, one script examined files that another build had
+  changed. Jato couldn't store the result, so Armada's scripts ran
+  again on each build.
   Kept under the target folder, the caches still kept Jato from storing
   it, so the cache root is taken to be outside the checkout and the
   target folder. Make `olo/zig` under the cache root once, before its
   first build (`mkdir -p ~/.cache/olo/zig` where `XDG_CACHE_HOME` is
-  unset). Jato checks the entries of each folder a build script made,
-  so where one worktree's script made it, each other worktree's first
-  build there keeps the first worktree's build from being put back
-  whole once.
-  Pre-push runs `tools/dev/carried-build-check` when the push changes one
-  of the four build scripts, `tools/carried.rs` or the check itself. It
+  unset). Jato checks the entries of each folder a build script made.
+  When one of the four build scripts, `tools/carried.rs` or the check
+  itself changes, the lead runs `tools/dev/carried-build-check`. It
   tries all three failures and removes the two generated files to check
   that Cargo replaces them, and checks that each script gives its nested
   Cargo Zig caches of its own. Without Zig, Rex builds its Rust-only
@@ -27679,8 +27714,8 @@ by (the first with neither a release nor a tag), and each still names
 the commit its release was built from; drafts and pre-releases are
 neither counted nor deleted. So the list a desktop can go back through
 (`olo_release::list`) is three long.
-Last, where the computer it runs on is itself a Rex host with Olo's
-pieces on it (the dev server), it puts the release's own there
+On an authorized host upgrade, if this machine is a Rex host with Olo's
+tools installed, the publisher updates the host's copies
 (`tools/dev/host-upgrade [--dry-run]`; Ben, 2026-11-26: "as you build
 the new releases please upgrade the services, skills etc on this rex
 host automatically for me so that the agents working on stuff relying on
@@ -28046,7 +28081,7 @@ instructions in `EchoCanceller::cancel`). A GPU doesn't fit: a frame is
 well under a millisecond of work, shorter than a round trip to a GPU
 queue, and every frame depends on the one before.
 
-`cargo test --release -p olo-voice -- --nocapture --test-threads=1`
+`jato dev test --profile release -p olo-voice -- --nocapture --test-threads=1`
 prints what each stage does on synthetic speech (CMU Flite voices,
 `tests/data`), room noise, music and the other person's voice over a
 synthetic echo path: noise and echo taken out, the voice's level kept
@@ -29119,7 +29154,7 @@ from <email address> if it's from email"). Extension 1.15.5. Tested: `codes::tes
 (`a_sign_in_link_by_mail`, `whose_tab_a_link_is`), `mime`'s
 `a_messages_links`, the service end to end (the mail test above: a
 page waiting, the message delivered, `{"say": "link", …}` to its
-tab), and in Chrome in a test session (the phone service, `cargo run
+tab), and in Chrome in a test session (the phone service, `jato dev run
 -p olo-mail --example imap_standin` as the mailbox, a page with a code
 field: the offer shown, and taken, the tab at the link's address).
 **Check for Codes** (Ben, 2026-11-18: "if i don't want to wait i can
@@ -29147,7 +29182,7 @@ passwords it should open or activate the passwords app and take me to
 that specific login". (A click used to fill at once, so there was
 nothing to choose and then open.) Extension 1.15.5.
 
-**How well codes are found in real mail**: `cargo run --release -p
+**How well codes are found in real mail**: `jato dev run -p
 olo-phone --example mail_codes [MONTHS] [--misses]` runs
 `find_mail` over every message of the accounts set up that says it
 carries a code (any mailbox, read only: `Session::mailboxes`,
@@ -30239,7 +30274,7 @@ client at another bus, where `udisks-fake --address ADDRESS` (in
 olo-system) plays UDisks2 with four made-up disks (an NVMe system
 disk, an empty SD card, a USB stick, an encrypted USB disk whose
 passphrase is `secret`), real job progress and cancelling, and pipes
-that drain at 256 MB/s for images. `cargo test -p olo-system --test
+that drain at 256 MB/s for images. `jato dev test -p olo-system --test
 udisks_fake` runs everything against it when `OLO_TEST_BUS` names a
 private bus (busd), and skips otherwise. Reading the real UDisks
 read-only (`--list`) is fine.
@@ -30309,7 +30344,7 @@ displayed as UTF-8. `saved_paths` records those paths separately. An
 older version can read the other entries but loses the extra paths
 when it saves the window again.
 Test against a fixture home (`fallocate` files under /var/tmp) with
-`tsession run NAME HOME=… target/debug/olo-disk-usage DIR`.
+`tsession run NAME HOME=… olo-disk-usage DIR`.
 
 The freedesktop Trash helpers Tracker, DiskUsage, To-Do and Agent
 Screens share are `olo_xdg::trash`. **A place in the Trash is reserved,
@@ -31546,7 +31581,7 @@ over.
 Testing: olo-termd runs in the session's runtime directory, so a
 headless session gets its own. Kill only the Terminal or olo-termd
 you started, found by `XDG_RUNTIME_DIR` in `/proc/PID/environ`.
-`cargo test -p olo-terminal` covers the wire format (with descriptor
+`jato dev test -p olo-terminal` covers the wire format (with descriptor
 passing) and replays (scrollback, `clear`, the alternate screen, modes,
 images).
 
@@ -31720,7 +31755,7 @@ the password field waits until pam_fprintd gives up (as in the polkit
 agent); with a terminal, pam_fprintd's "Place your finger…" also prints
 there. Testing: debug builds take `OLO_SUDO_REAL` as the sudo to run, so
 a test stands in a script; never test against the real sudo or
-fingerprint reader. `cargo test -p olo-terminal sudo`.
+fingerprint reader. `jato dev test -p olo-terminal sudo`.
 
 ## The person's own session (`olo_xdg::session`)
 
@@ -31759,7 +31794,7 @@ is on), not by what it was handed when it started.** A test never sets
 `OLO_REAL_SESSION`, and tsession takes it out of what it runs; on a
 test's display it wouldn't count anyway.
 
-`cargo test -p olo-doctor way_here -- --ignored --nocapture` prints
+`jato dev test -p olo-doctor way_here -- --ignored --nocapture` prints
 which way Doctor would ask for root in the environment it's run in
 (to find out why a program says it can't): run it with another
 program's environment (`/proc/PID/environ`) to ask in its place.
@@ -31949,7 +31984,7 @@ To try the prompts by hand, use a private bus with a throwaway daemon,
 never the session's: start one (`dbus-broker-launch` with a listening
 socket handed over as `LISTEN_FDS`, a permissive config) and
 `gnome-keyring-daemon --foreground --components=secrets` with its own
-`HOME` and `XDG_RUNTIME_DIR`; then `KEYRING_TEST_BUS=unix:path=… cargo
+`HOME` and `XDG_RUNTIME_DIR`; then `KEYRING_TEST_BUS=unix:path=… jato dev
 test -p olo-system real_daemon -- --ignored` (makes a keyring, wrong
 then right password, cancel), or `olo-polkit-agent --keyring-test
 unix:path=…` in a headless session and a Secret Service client calling
@@ -32341,13 +32376,13 @@ the switch that once handed them back to GNOME Keyring is gone.
 Measured (release, a private bus): idle while serving, 0.0% of a core
 and no wakeups (`tools/dev/cost`, 5 s); a lookup through libsecret
 (`secret-tool`, its start-up included) 7.6 ms against GNOME Keyring's
-8.0. Tests: `cargo test -p olo-secrets` (the store sealed and opened,
+8.0. Tests: `jato dev test -p olo-secrets` (the store sealed and opened,
 replacing by attributes, a libsecret-style client and the service
 agreeing over 64 DH sessions, the kernel keyring); and against a real
 GNOME Keyring with libsecret's own client, on a private bus that never
 reaches the person's (`tools/dev/private-keyring start`, which now uses
 `dbus-daemon` when busd isn't installed and keeps the display out):
-`KEYRING_TEST_BUS=$DBUS_SESSION_BUS_ADDRESS cargo test -p olo-secrets
+`KEYRING_TEST_BUS=$DBUS_SESSION_BUS_ADDRESS jato dev test -p olo-secrets
 --test takeover -- --ignored` takes over (3 copied from two keyrings,
 the password asked once, GNOME Keyring gone; 4.7 s), answers 300
 `secret-tool lookup`s (encrypted sessions, 2.4 s), stores, replaces,
@@ -33271,7 +33306,7 @@ settings stay out of yours, and `PULSE_SERVER` at an `olo-fakesound`
 socket to hear what it plays. A Deskbar or Preferences in the test
 session needs `DBUS_SESSION_BUS_ADDRESS` set to the private bus too, or
 its bell's click reaches your own notification service. Unit tests:
-`cargo test -p olo-notifications`.
+`jato dev test -p olo-notifications`.
 
 ## The command palette (apps/palette)
 
@@ -34144,7 +34179,7 @@ focusing the view as a whole, whose first element is its root: given
 there, the list never had it (request 89, path-click: Armada's file
 managers showed their selection in the colour of a list without the
 keyboard, and the arrows went nowhere). Its tests run in the
-crate they test (`jato test -p olo-folder-view`). Both Tracker and
+crate they test (`jato dev test -p olo-folder-view`). Both Tracker and
 Folder View use `tools/dev/test_dir.rs` for private test folders.
 `tools/dev/words` gathers Folder View's words as it does for an app.
 
@@ -34713,7 +34748,7 @@ taking something out needs one.
 through `list`), says when one is protected by a password, and for a
 single compressed file what it unpacks to and how big.
 
-**Tests.** `cargo test -p olo-archive`: every format written round
+**Tests.** `jato dev test -p olo-archive`: every format written round
 trips (contents, the executable bit, links but in 7-Zip, times), a
 password asked for and checked (zip, 7-Zip), a tar made by hand to
 write outside (`../`, absolute paths, links out, a file through a link)
@@ -35206,148 +35241,6 @@ tested on few computers. **When a kind of hardware gets a new home in
 Olo (a new section here, a new place per-machine data lives), say so in
 that skill**: it is the map a stranger's agent follows.
 
-**Help with Olo's development: the pair flow** (Ben, 2026-11-30;
-CLAUDE.md, "Who does the work"; the `olo-pair` skill;
-`tools/dev/pair`, `tools/dev/follow`). The lead (a Claude Code session)
-pairs with one builder, **the pi harness at `max` thinking with a 500k
-context** on an endpoint configured on this host (until 2026-11-30 the
-Codex CLI on GPT-6.2 Sol at `max`), which works in this checkout on
-`main` with no sandbox and no prompts, one item and one commit at a
-time; one **QA agent, Claude Opus 5.5 at
-`xhigh`**, stands by and tests each landing on a build of `main` in a
-headless test desktop of its own, and reports what it finds; **Codex Astra 6.2 at `xhigh`**
-reads a complex item. Nothing else is started. It follows ShiftUp V2's
-pair flow (`~/src/shiftup-v2`, `scripts/pair.py`), adapted:
-
-- `tools/dev/pair builder start` runs **pi** as a command tab (`olo agent
-  start --command … -- pi --agent-dir … --approve --offline --session-id
-  ID --model PROVIDER/MODEL --thinking max -- PROMPT`). Its endpoint,
-  model and limits are in `~/.config/olo-pair/pi-builder.json`, and its
-  key in a file of its own beside it (read once from Olo Passwords):
-  neither is in the repository, which is public. The launcher writes pi
-  an agent folder of its own (`/var/tmp/olo-pair/builder/pi-agent`:
-  `models.json` with one OpenAI-compatible provider whose `apiKey` is
-  `!cat KEYFILE`, so pi reads the key at each request and it is on no
-  command line and in no environment the agents service keeps;
-  `settings.json` with the model, `max` and compaction), and the
-  person's `~/.pi` is untouched. pi asks no permission for its tools
-  (its own docs: it "does not ask for approval before every tool
-  call"), so the leash is the same as Codex's. Olo's agents service
-  doesn't read pi's screen (it knows claude, codex and agy), so no
-  turn's end reaches the lead from it: pi sends each one with `olo
-  agent escalate` (its brief), and `tools/dev/pair last builder` shows
-  its screen. `--session-id` is given at start and again at resume, so
-  the same pi session goes on.
-- `tools/dev/pair builder start --model gpt-6.3-astra` starts a Codex
-  builder at high effort. The older choices are `gpt-6.2-sol` and
-  `gpt-6.2-astra`. The command runs `olo agent start codex --model
-  gpt-6.3-astra --effort high --no-auto
-  --dangerously-bypass-approvals-and-sandbox --desktop none --cwd
-  /home/ben/src/olo … -- -c project_doc_max_bytes=262144 --disable
-  multi_agent --disable multi_agent_v2 --disable memories --disable
-  computer_use`, a child tab of the lead's named `olo-builder`.
-  CLAUDE.md (which `AGENTS.md` links to) is longer than the 32 KiB
-  Codex reads of a project's rules by default, hence the larger limit;
-  the brief tells it to read the whole anyway. `.agents/skills` links to
-  `.claude/skills`, where Codex looks for a project's skills. Its
-  environment holds `OLO_SUBAGENT=builder` (so `tools/dev/agents` and
-  `tools/dev/pair` refuse it), git config that sends every push nowhere,
-  `/var/tmp` for every temporary folder, a PATH without Rex's desktop
-  bridge, and none of the person's display (`WAYLAND_DISPLAY`,
-  `OLO_SOCKET` unset).
-- `tools/dev/pair qa start` is one `olo agent start claude --model
-  claude-opus-5-5 --effort xhigh --permission-mode auto` in its folder
-  (`/var/tmp/olo-pair/qa`), auto-memory off, no plugins, the tools that
-  start agents or publish refused, the host's secrets denied to its
-  file tools, `--desktop none`, the QA tree added to what it reads, and
-  the backstop list `.claude/skills/olo-pair/not-without-asking.txt`
-  (`--approve-all-but`): what it runs that matches goes to the lead.
-  The list matches a command where one begins (`Bash: `, after `;`,
-  `&`, `|`, a parenthesis or a path), so the words of a finding it
-  escalates are never taken for a command. It stands by (Ben,
-  2026-11-30: "don't have it looping continuously just have it standing
-  by to qa new stuff as it lands in main"): each landing it tests in a
-  `tsession --session --shell` of the QA tree with a home of its own,
-  which has its own Rex server, agents folder and Token Manager port, so
-  inside it anything may be pressed. (It first walked the installed
-  release on an Agent Screen of this host's; the apps on a host's
-  screen run as the host's account, with its files and settings:
-  `screen-pane`'s `Screen::run` gives them the screen's display, not a
-  home of their own.)
-- Both agents' tab ids and conversation ids are kept in
-  `/var/tmp/olo-pair/WHO/meta.json`, so `tools/dev/pair resume WHO`
-  starts a fresh tab on the same conversation after a restart of this
-  host. `say` goes through `tools/dev/agents say` (`--enter --paste
-  --verify`, then the field read until it clears).
-- `tools/dev/pair snapshot` writes the working tree as a commit object
-  through an index of its own (`GIT_INDEX_FILE`): HEAD, the index and
-  the files are left alone, and the snapshot can be diffed, reviewed and
-  later compared with what was committed (`tools/dev/pair same SNAP`:
-  the same paths, each the same mode and content; the lead's
-  `docs/TODO.md` commits between don't count).
-- `tools/dev/pair qa land [--at COMMIT] TEXT` moves the QA tree
-  (`/var/tmp/olo-pair/qa-tree`, a detached worktree made the first
-  time, refused if anyone changed a file in it) to the landed commit,
-  builds it as `tsession` runs it (`jato build --workspace`), and only
-  then tells the QA agent `LANDED: HASH — TEXT`.
-- `tools/dev/follow --once --timeout SECS` is the lead's watch: `olo
-  agent watch --all --follow`, each event of the lead's own children
-  printed whole, its cursor kept in `/var/tmp/olo-pair/follow` so the
-  next watch starts where this one ended; another lead's children, an
-  exit after a turn already told, and a turn that ended only to wait
-  (`WAITING:`) are left out.
-
-`tools/dev/agents` stays for what is used of it (the Codex reviewer,
-the checked send); its minder, builders, second investigator, second
-code reviewer and looks are retired (the `olo-agents` skill keeps the
-account of them).
-
-**The Codex reviewer** (`tools/dev/pair review "WHAT IT IS, WHAT
-CHANGED" SNAP`, which runs `tools/dev/astra-review` on `HEAD..SNAP`;
-`astra-review` is `agents review --by astra`):
-`astra-review --about "WHAT IT IS, WHAT CHANGED" --working [PATH…]`
-(or `… FROM..TO [PATH…]`) writes the diff, and what the commits
-said of themselves, into a folder of the review's own and starts Astra
-6.2 at `xhigh` in the Codex CLI (`codex -m gpt-6.2-astra -c
-model_reasoning_effort="xhigh" -s workspace-write -a never`, its agents
-and hooks off: its sandbox reads the disk, writes only that folder, and
-has no network; it is never asked leave and asks none) as a child tab
-of the caller's. "Only that folder" takes two settings
-more than `workspace-write` (`sandbox_workspace_write.exclude_slash_tmp`
-and `.exclude_tmpdir_env_var`): Codex lets /tmp and whatever TMPDIR
-names be written, and TMPDIR here is /var/tmp, where the tree under
-review and everything else of ours is (found by its own review; `codex
-sandbox -c … -- sh -c 'touch …'` shows what a sandbox may write).
-`--dry-run` says what would be reviewed (the files, the lines, the
-review's name) and starts nothing. Its brief: what is wrong (logic,
-error paths, races, waits with no end, memory taken on another
-process's word), what it breaks elsewhere (callers, an older build
-meeting a newer one), the project's rules, what the tests don't hold,
-each with a case in which it goes wrong and how sure it is; then what
-it checked and found sound. The review and the diff it read are kept in
-`/var/tmp/olo-reviews/astra-HASH/`, keyed by the diff bytes, commit
-list, reviewer, model, effort, canonical tree and base commit: the same
-change asked again prints the review written. What the tool holds to,
-each from its own second review (2026-11-27, 27 findings, most of this
-tool): the diff is taken in bytes with every asking of git checked (a
-new file with an accented name was left out without a word; a range
-that began with a dash was an option); a range is two commits, resolved
-once, and the reviewer is told the last one's id, since the tree moves
-on under it; one asking owns a review from its start to its keeping (a
-lock beside the kept review: a second asking waits and reads the
-first's); a review written whose front door ended before keeping it is
-kept by the next asking, never removed with its folder; a result is put
-in its place whole or not at all (`publish`), and only a file with
-something in it is a result (`whole`); a helper is ended once and its
-stop checked. A child tab's question is answered by the agents service
-and nothing else (`answer`: the service's own reading of the box, each
-choice whole with its kind, asked by its meaning and for that very box,
-`--box`; where it declines nothing is done; a choice that is kept for
-good is never given from here). For a trial of the tool itself,
-`OLO_AGENTS_DIR` and `OLO_REVIEWS_DIR` name other folders (outside the
-repository: inside it, they are part of "what isn't committed", a new
-change at every asking). `--tree DIR` reviews another checkout.
-
 While the person controls a screen (Take Control), the viewer writes
 `NAME.control` (its pid) in the screens' folder, and `olo-screen`
 refuses every action on that screen (`history::ACTIONS` but `start`,
@@ -35583,7 +35476,7 @@ until its answer passes, by who has it, who asked and its serial), where
 busd answered nothing: a zbus caller has no timeout of its own and
 waited for good (Preferences ▸ Network's worker, its stand-in
 NetworkManager stopped mid-call; `crates/bus/tests/no_reply.rs`). It
-costs nothing measurable: `cargo run --release -p olo-bus --example
+costs nothing measurable: `jato dev run --profile release -p olo-bus --example
 calls -- ADDRESS` times calls through a running bus (about 110 µs to
 the bus and 140 µs to a peer here, before and after, 20,000 each), and
 the bus stays at 7.5 MB through 400,000.
@@ -35958,11 +35851,9 @@ also, in the rex app itself you should see the screens in the activity
 sidebar nested level under the agent that is controlling them, and when
 selecting one it should show the same pane we show in the agent screens
 app for the screen with the history/stats/passwords and live view etc."
-What is here is the ground for that (the design's steps 1, 3 and 4:
-`/var/tmp/olo-agents/screens/design.md` while it is being built); what
-shows it to the person comes next (TODO: Rex's client end, its hub and
-socket, the hosts in Agent Screens' sidebar, the rows and the pane in
-Rex).
+The first changes covered steps 1, 3 and 4 of the design. The remaining
+work at that stage included Rex's client, hub and socket, the hosts in
+Agent Screens' sidebar, and the rows and pane in Rex.
 
 - **One pane, in a crate of its own** (`olo-screen-pane`: `ScreenPane`,
   the Live, History, Stats and Passwords tabs as Agent Screens had them,
@@ -36149,7 +36040,7 @@ refused as any change (the copy is read only). Tried headless
 (Passwords started as on a screen, a fixture store, `olo-keychain-ask`
 asking as Chrome's extension does): one passkey, an assertion at once
 and the line in the history; two, the question; the build before, the
-question for one. To try it: `cargo test -p
+question for one. To try it: `jato dev test -p
 olo-passwords fixture -- --ignored` writes a store with a few items
 (`OLO_FIXTURE_VAULT`, `OLO_FIXTURE_KEY`).
 
@@ -36315,7 +36206,7 @@ reserves is quoted and escaped, and a percent sign is doubled, so the
 path stays in one word. Deskbar reads the program from the parsed words
 (`exec_words`), never from the raw line. Test
 it with a fixture HOME (`tsession run NAME HOME=… XDG_DATA_HOME=…
-target/debug/olo-chrome`), never Ben's profile.
+olo-chrome`), never Ben's profile.
 
 If Google's Chrome package is installed at
 `/opt/google/chrome/google-chrome` and Olo has no copy of its own, the
@@ -37150,7 +37041,7 @@ out as they are read, the newest held back until a look finds nothing
 more (a line's continuations come after it), and what has gone out is
 let go of; without it nothing goes out until all is read, each line
 whole (`Printer`). (BUG-13: a follower saw nothing for the minute the
-whole journal took, and `--since 10s` was a usage error.) Tests: `cargo test -p olo-logs` (synthetic journal files
+whole journal took, and `--since 10s` was a usage error.) Tests: `jato dev test -p olo-logs` (synthetic journal files
 in both layouts); `-- --include-ignored` also reads this machine's
 journal and highlights every line in it.
 
@@ -37809,7 +37700,7 @@ ProcessController put their bars in its tray.
   series for each engine beside the card's own (`gpu-render`,
   `gpu-media`; `gpu1-render`, `gpu1-encode`, `gpu1-decode`), and a
   program's share of an NVIDIA card is the most of the three it
-  uses. `cargo test -p olo-system watch_nvidia -- --ignored
+  uses. `jato dev test -p olo-system watch_nvidia -- --ignored
   --nocapture` prints the card's engines a line a second, to run
   beside something that encodes on it (olo-video's
   `nvenc_cost_by_codec`); it never wakes a sleeping card. A worker (`deskbar-widgets`) reads each widget when
@@ -39025,7 +38916,7 @@ of google calendars (eg from multiple google accounts) as well as any
 number of fastmail calendars … aggregate all the connected calendar
 sources into one unified calendar view, and also support read and write
 actions". The app (apps/calendar) isn't there yet; this is what it
-stands on, each part tested by itself (`cargo test -p olo-calendar`):
+stands on, each part tested by itself (`jato dev test -p olo-calendar`):
 
 - **`ical`**: iCalendar as text. `Line` (name, parameters, value; folded
   at 75 octets, never inside a character; `Line::text` escapes),
@@ -39221,7 +39112,7 @@ things stand with the servers.
   lists (`account::watched`, `olo_kit::watch`): an account added or
   removed shows in its window at once, and what was kept of a removed
   one's calendars is let go.
-- **Trying it with no account of anyone's**: `cargo run --release -p
+- **Trying it with no account of anyone's**: `jato dev run -p
   olo-calendar --example standin [DAY]` is the stand-in server by
   itself with the demo's calendars; it prints its address. With
   `OLO_CALENDAR_SERVER=URL` (every account's server),
@@ -39659,7 +39550,7 @@ event deleted, one made by a double-click among the hours.
 Ben, 2026-11-18: "a beautiful olo native todo app that supports
 reminders / due dates / simple kanban style board / attaching links,
 images, etc. / beautiful styled deskbar widgets". The app (apps/todo) is
-below; this is what it stands on, each part tested by itself (`cargo
+below; this is what it stands on, each part tested by itself (`jato dev
 test -p olo-todo`):
 
 - **Where to-dos are kept: a vdir**, the layout vdirsyncer and todoman
@@ -39854,7 +39745,7 @@ actions". Why it's built as it is: docs/MAIL-STUDY.md. The crate began
 as the one-time codes' reader (the phone service's `Watch`, Preferences'
 `check`: above, "The phone"); Mail's engine is beside that, native
 throughout (rustls with the system's certificates, nothing shelled
-out to), each part tested by itself (`jato test -p olo-mail`):
+out to), each part tested by itself (`jato dev test -p olo-mail`):
 
 - **`imap`**: the rest of IMAP on `Session`: `list_all` (every
   mailbox, its delimiter and special-use flags), `open_box` (EXAMINE to
@@ -40667,7 +40558,7 @@ own (`OLO_KEYCHAIN_SOCKET`; the default is the person's Passwords') and
 a fake 1Password on a socket of its own (`onepassword-fake --socket
 NAME --accounts DIR`, `OLO_1PASSWORD_SOCKET=NAME`,
 `OLO_1PASSWORD_DATA=DIR`). `olo-keychain-ask` (an example of
-olo-keychain: `cargo build -p olo-keychain --example olo-keychain-ask`)
+olo-keychain: `jato dev build -p olo-keychain --example olo-keychain-ask`)
 asks a test's Passwords one thing as Chrome's extension would (a
 passkey to make or sign with) and prints the answer's kind alone; it
 wants `OLO_KEYCHAIN_SOCKET`, so it never reaches the person's.
@@ -40785,7 +40676,7 @@ person's approval. It runs in two steps, each on its own thread:
   valid-from that reads as a month and year becomes a `MonthYear`
   ("MM/YYYY"); any other keeps its value. An item synced before that
   with such a field empty is fetched again, once, its vault changed or
-  not (`has_unread`). `cargo run -p olo-onepassword --example
+  not (`has_unread`). `jato dev run -p olo-onepassword --example
   card_shapes [VAULT ITEM]` shows what the 1Password app gives for each
   card (or one item): every field's id, label, type and section, and its
   value's shape only ("NN/NNNN"), never a value or a title, and how its
@@ -40888,7 +40779,7 @@ behaves as 1Password does: archived items can't be read, and a vault with
 choice, back to the setup panel. It never touches 1Password: pending
 deletions go with the rest.
 
-`cargo test -p olo-passwords` covers the store (sealing, wrong keys,
+`jato dev test -p olo-passwords` covers the store (sealing, wrong keys,
 conflicts, races, accounts, reset) and syncing against the in-process fake
 (both ways, conflicts, nothing to do, 1Password down, that a plan
 changes nothing and names every change, archived items and an
@@ -40897,15 +40788,15 @@ client has an ignored test for a private keyring:
 `tools/dev/private-keyring start` (busd if installed with `cargo install
 busd --root /var/tmp/olo-dev/busd`, else dbus-daemon, plus its own
 gnome-keyring), then
-`DBUS_SESSION_BUS_ADDRESS=unix:path=/var/tmp/olo-dev/keyring/bus cargo test
+`DBUS_SESSION_BUS_ADDRESS=unix:path=/var/tmp/olo-dev/keyring/bus jato dev test
 -p olo-system secrets -- --ignored`; it refuses any other bus.
 
 ```sh
-target/debug/onepassword-fake --socket olo-fake --accounts $acc &
+"$CARGO_TARGET_DIR/debug/onepassword-fake" --socket olo-fake --accounts $acc &
 tools/dev/tsession start pw 2560x1600 --light --home $home
 tools/dev/tsession run pw HOME=$home OLO_1PASSWORD_SOCKET=olo-fake OLO_1PASSWORD_DATA=$acc \
     OLO_KEYCHAIN_SOCKET=$sock OLO_NO_FINGERPRINT=1 \
-    OLO_PAM_CONFDIR=$dir OLO_PAM_SERVICE=exec target/debug/olo-passwords
+    OLO_PAM_CONFDIR=$dir OLO_PAM_SERVICE=exec olo-passwords
 ```
 (`run` doesn't pass `OLO_PAM_*` on by itself; give them as above, with
 `$dir` set up as for the lock screen; `$acc`, `$home` and `$sock` are
@@ -41224,10 +41115,10 @@ with `olo-polkit-agent --keyring-test` on the guest login bus.
 
 `PROGRAMS` contains the stripped dev programs named in the script and
 the `olo-passwords` test executable as `olo-guest-fixture`. Build the
-latter with `jato test --locked -p olo-passwords --bin olo-passwords
+latter with `jato dev test --locked -p olo-passwords --bin olo-passwords
 --no-run`. Its ignored `guest_fixture` makes a version 1 vault for sam
 only in the new guest. Never run the guest script on the build machine.
-Use a separate Cargo target for each checkout. The driver checks the
+Keep each build in its own `PROGRAMS` directory. The driver checks the
 reload markers before boot and compares the files against SHA256SUMS
 in the guest. The report includes that manifest, the log and pictures.
 
@@ -41293,12 +41184,12 @@ so, the alert goes, a quiet notification says how ("Allowed with Touch
 ID"), and the request goes on. None of the three where nobody sits at
 the computer (`olo_system::env::readers_here`: see Agent Screens); a test's soft
 key or face service (`key_here`, `face_here`) does. Tried headless: the
-soft key set up in the session (`cargo run -p olo-fido --example
+soft key set up in the session (`jato dev run -p olo-fido --example
 soft-set-up`), Passwords debug with it and the PAM stand-in; `op item
 list` showed the alert with the sentence, the key's touch 2.5 s later
 took it away and op printed the list; with a key that never touches,
 Allow still answered it and the key's wait ended with it. A look and
-Touch ID through stand-ins on the session's own bus (`cargo run -p
+Touch ID through stand-ins on the session's own bus (`jato dev run -p
 olo-system --example fake-readers -- --bus ADDRESS --finger
 match|no-match|none --face match|no-face|none`, with `OLO_FACE_BUS` and,
 debug builds, `OLO_FPRINT_BUS` at that address: it prints what it's
@@ -41480,9 +41371,9 @@ output that isn't text (a document) comes back as bytes. The host's
 name (`Carried`): Agent Screens' pictures; before, any `….png` path in
 any answer was read and sent, an item's value naming one too.
 
-`cargo test -p olo-op -p olo-passwords` covers templates, env
+`jato dev test -p olo-op -p olo-passwords` covers templates, env
 files, masking, arguments, references and item JSON. To try it, run
-Passwords as above and `op` from `target/debug/olo-op` through an `op`
+Passwords as above and `op` from `"$CARGO_TARGET_DIR/debug/olo-op"` through an `op`
 link in a scratch folder with the session's `WAYLAND_DISPLAY` and
 `XDG_RUNTIME_DIR`.
 
@@ -43702,12 +43593,12 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   (`open`, each account's `recent`, and `served`, each try with its
   `outcome`).
 
-Tests: `cargo test -p olo-token-pool` runs the gateway and the proxy
+Tests: `jato dev test -p olo-token-pool` runs the gateway and the proxy
 against a fake provider (`Upstreams::fake`, standing in for every host;
 `OLO_POOL_NO_TUNNEL` refuses tunnels, so nothing reaches the network).
 `tests/clients.rs` runs the real Claude Code and Codex through the proxy,
 signed in with fake subscriptions: `CLAUDE_BIN=$(readlink -f
-~/.local/bin/claude) CODEX_BIN=$(readlink -f ~/.local/bin/codex) cargo
+~/.local/bin/claude) CODEX_BIN=$(readlink -f ~/.local/bin/codex) jato dev
 test -p olo-token-pool --test clients -- --ignored --nocapture`
 (`CODEX_LOG` for Codex's own log). Run it when either client updates:
 Codex 0.166 asks `/backend-api/wham/accounts/check` before a turn (the
@@ -44288,7 +44179,7 @@ five); `cancel` (only while downloading: the daemon can't stop RPM),
 daemon refuses an attribute it doesn't know (`excluded_pkgs`), so
 `REPO_ATTRS` is the list it takes; `mirrors(id)` is asked for alone (a
 Fedora repository has a hundred). Read-only against the real daemon,
-from the cache (`cargo test -p olo-system --lib dnf::live --
+from the cache (`jato dev test -p olo-system --lib dnf::live --
 --ignored --nocapture`): 517 updates, 167 advisories, 39 repositories,
 7zip resolved in 2 s.
 
@@ -44423,7 +44314,7 @@ address, a history to undo (old versions still there), offline
 transactions, Fedora 46 (47 isn't out: its metadata is a 404), and a
 check that finds one more update; downloads and RPM's steps signalled
 as the daemon does, a run cancellable while it downloads. `--repos
-DIR` reads the .repo files there as /etc/yum.repos.d. `cargo test -p
+DIR` reads the .repo files there as /etc/yum.repos.d. `jato dev test -p
 olo-system --test dnf_fake` with `OLO_TEST_BUS` set runs the client
 against it. In a test session: `dnf-fake --address
 unix:path=/var/tmp/olo-dev/NAME/bus --repos DIR`, then `tsession run
@@ -44685,9 +44576,9 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
   Other runs report these tests as ignored.
 
   ```sh
-  jato test -p olo-system --lib -- --ignored undo_only_removes_what_doctor_installed
-  jato test -p olo-pacman --lib -- --ignored what_is_reviewed_is_what_is_committed pacman_applies_the_requested_sandbox_options a_rebuild_past_its_replacement_is_replaced a_conflict_or_a_hold_does_not_offer_to_replace_a_rebuild incoming_packages_claim_the_same_file
-  jato test -p olo-updates --bin olo-updates -- --ignored the_preview_lists_what_is_replaced changes_wait_for_the_review
+  jato dev test -p olo-system --lib -- --ignored undo_only_removes_what_doctor_installed
+  jato dev test -p olo-pacman --lib -- --ignored what_is_reviewed_is_what_is_committed pacman_applies_the_requested_sandbox_options a_rebuild_past_its_replacement_is_replaced a_conflict_or_a_hold_does_not_offer_to_replace_a_rebuild incoming_packages_claim_the_same_file
+  jato dev test -p olo-updates --bin olo-updates -- --ignored the_preview_lists_what_is_replaced changes_wait_for_the_review
   ```
 
 ## Speed Test (apps/speedtest; olo_net::tcp_info)
@@ -44924,7 +44815,7 @@ compiles, the settings), with no window.
 daemon with work in flight, a pool, a clean-up): nothing of the
 person's kache is read or touched, and Save, Restart and Clean Up do
 nothing. `OLO_KACHE_DIR` and `OLO_KACHE_CONFIG` point it at another
-store and settings file. `tools/dev/ui-lint` runs the demo. `cargo test
+store and settings file. `tools/dev/ui-lint` runs the demo. `jato dev test
 -p olo-kache`: the daemon's answer, a day of builds by the hour,
 projects and slowest, the live log read as it grows (a half-written
 line left for next time, a rotation read from the start), the pool's
@@ -45343,13 +45234,11 @@ The stand-ins ask their terminal for what their agents ask
 Codex the mouse, every move of it, and the kitty protocol's keys) and
 read as they read (a report of the mouse read away, a key that is no
 answer written down): they asked for none of it until 2026-11-27, and
-the check passed for three days over the bug above. The stand-ins draw
-what the agents themselves draw, checked against them: a real one in the agents' tmux
-on a specimen task (a command it needs leave for: `cp` in a scratch
-folder), its screens kept as it asks and as it waits
-(`tools/dev/agents peek NAME 40 > claude-asking.txt`), and read as Olo
-reads them by `olo_agent_screen`'s `read_screens` (`OLO_SCREENS=FILE:…
-cargo test -p olo-agent-screen read_screens -- --ignored --nocapture`).
+the check passed for three days over the bug above. Compare the
+stand-ins with saved screens of a specimen task as the agent asks and
+waits for permission. The `olo_agent_screen` test reads the screens the
+way Olo does. Run it with `OLO_SCREENS=FILE:… jato dev test -p
+olo-agent-screen read_screens -- --ignored --nocapture`.
 Claude Code 2.1.331 and Antigravity 1.5.16 so, 2026-11-24: Claude
 Code's question has a third answer now, "Yes, and switch to auto mode",
 never Return's; at work and at rest it shows its field and its mode
@@ -45918,7 +45807,7 @@ once over a slow or laggy link").
   typed into a line that reads a secret or draws a mask is ever drawn;
   what is drawn is what the host then shows; nothing is left at the
   end; and enough is drawn at once to be of use. `PLAY_ONLY=N
-  PLAY_SAY=1 cargo test -p olo-rex sessions_played -- --nocapture`
+  PLAY_SAY=1 jato dev test -p olo-rex sessions_played -- --nocapture`
   plays one and says what happens in it. They found eight faults as
   the model was written, three of which would have drawn what was typed
   at a prompt that echoes nothing (`played.rs` names them). And the
@@ -46150,7 +46039,7 @@ what it does today:
   `src/link.rs`): the app's build script builds the helper for
   x86_64 and aarch64 Linux, statically (musl: it runs on any Linux of
   its machine), with the toolchain's own linker (`rust-lld`: no C
-  compiler for another machine), by one `cargo build` each into
+  compiler for another machine). Each target gets a separate build in
   `target/rex-link` (the same for every profile), and the app carries
   both (about 600 kB each). The targets are in `rust-toolchain.toml`,
   so rustup fetches them. The folders it is built from are named as
@@ -47340,8 +47229,8 @@ Rex server, as every Rex client offers its own
     `OLO_AGENT_CONTEXT_TEST_AUTH_DIR` to a private absolute directory
     inside test scratch, with private `claude.json`, `codex.json` and
     `agy-unified.json` (or `agy-legacy.json`) from dedicated test
-    accounts. Use `OLO_AGENT_CONTEXT_LIVE=claude,codex,agy jato test -p
-    olo-agent-context --test live -- --ignored` or select a subset.
+    accounts. Use `OLO_AGENT_CONTEXT_LIVE=claude,codex,agy jato dev test -p
+    olo-agent-context --test live -- --ignored --nocapture` or select a subset.
     Each CLI gets a private copy of its test sign-in, a disposable home
     and a cleared session environment. The default integration tests
     exercise this setup with stand-in CLIs and synthetic sign-ins.
@@ -47609,7 +47498,7 @@ reviewed and fixed here:
   A malformed message is an error, never a panic, and nothing is
   allocated as large as a peer says: pieces, frames and every list
   (`MAX_ITEMS` over all its frames) are bounded.
-- *Measured* (`cargo run --release -p olo-rex-sync --example bench`,
+- *Measured* (`jato dev run --profile release -p olo-rex-sync --example bench`,
   two ends joined by a socket pair, this computer):
 
   | Change | On the wire | Time |
@@ -48447,8 +48336,7 @@ connected to, is off). The port a pane's program listens on and
   pointer's x, 12 points in at least. `tools/dev/rex-slow/tree.py`
   chooses each setting from both rows as a person does, reads the tick
   from the menu opened again, and reads both rows' menus whole, Open in
-  Tracker offered (`REX_TREE_TARGET`: where the tree's builds are, a
-  worktree's kept by Jato elsewhere).
+  Tracker offered (`REX_TREE_TARGET` names the build directory).
 - **Open in Tracker for an agent** (Ben, 2026-11-28: "if i righ click
   on an agent in the rex activity sidebar it should also have the open
   in tracker option there and open in that agent's working directory
@@ -48501,7 +48389,7 @@ connected to, is off). The port a pane's program listens on and
   redundant Bash JSON input is omitted). What says when and how a
   thing went stands beside the thing: a turn's time after its name
   ("You  14:52:10", "Claude Code  claude-opus-5-5 · 14:52:12"), a tool's
-  result after its preview ("jato test -p olo-rex  ✓ 2s"), the same 13
+  result after its preview ("jato dev test -p olo-rex  ✓ 2s"), the same 13
   points of ground between their ink at every scale; a preview too long
   for its row is cut and its result still shows (`summary_width`: its
   characters at the monospace's one advance, not a line laid out for
@@ -49156,9 +49044,8 @@ agents through the night, could not move to it.
     first two sections ("What is here", a table from the need to the
     command, and "Messages between agents"), and the note every agent
     on a host is given before it begins (`olo_agent_context`'s
-    `SECTION`, a line of its own). `tools/dev/codex-say` and the
-    `olo-codex-message` skill, which reached only Codex and wanted its
-    session id, are gone; CLAUDE.md has the rule.
+    `SECTION`, a line of its own). The previous command reached only
+    Codex and required its session ID.
   - *Escalation is an event, not typing.* `olo agent escalate [ID]
     "TEXT"` writes a beside event (`event: "escalation"`,
     `SubagentEventLog::push_beside`) that wakes the parent's `watch` at
@@ -49747,8 +49634,7 @@ agents through the night, could not move to it.
   its turn in that time was "done, no shell, `waiting_on: someone`"
   for a moment, the old list of processes beside the new file. A live
   test met it two times in five under the suite's own load, and
-  whoever goes by `waiting_on` to tell a turn's end from a wait on
-  the agent's own run (the leads' own watchers: `tools/dev/agents`)
+  a watcher using `waiting_on` to distinguish a finished turn from a wait
   took a working agent for a finished one at that moment. (`olo agent
   run` itself ends at the turn's end whatever still runs under the
   agent, and closes its tab: TODO.) Found by a second investigator, on six failures
@@ -49832,7 +49718,7 @@ agents through the night, could not move to it.
     with a prompt that loads, is asked the folder's trust and stands at
     its empty prompt is told at rest by none of them, and its turn's
     end answers the start (with the rule as it was, the test fails on
-    the first). The suite is behind a feature: `jato test -p
+    the first). The suite is behind a feature: `jato dev test -p
     olo-rex-link --features agents --test agents`, whole, after any
     change to the service (without the feature it isn't built, and an
     assertion in it stood stale for a commit). `agents_live.rs`
@@ -50318,7 +50204,7 @@ so the app says how things stand and Preferences draws it:
   app isn't running; the app back, the page fills in by itself and the
   server's window does not come back. It prints each step, keeps a
   picture of each (`/var/tmp/olo-rex-pane-check`, or the folder named),
-  and ends 0 on `PASS`. About 90 s; needs `jato build -p olo-rex -p
+  and ends 0 on `PASS`. About 90 s; needs `jato dev build -p olo-rex -p
   olo-preferences -p app_server`. Run it after any change to the manage
   socket, `rex_live`, or what either program does with a host's page
   (and no `jato` command while it runs: AGENT-NOTES).
@@ -50826,7 +50712,7 @@ Rex socket touched; used by `tools/dev/ui-lint --tiles`; with
 be signed in to or on, for Remote Access's pictures in its pane; its
 prompts and paths name nobody). Point at a
 scratch Rex server (`rex server run --listen unix:///var/tmp/.../rex.sock`)
-via `REX_SERVER_SOCKET`. `cargo test -p olo-rex-vt -p olo-rex-client -p olo-rex`
+via `REX_SERVER_SOCKET`. `jato dev test -p olo-rex-vt -p olo-rex-client -p olo-rex`
 runs VT round-trips, inline APC nonce verification, and live scratch
 `rex server run` bootstrap + `GHOSTSNP` -> `RenderState` E2E tests.
 `tools/dev/rex-check` runs the client contracts one case per line. The
@@ -55318,7 +55204,7 @@ refused in words, never said listed short; the app throws away what
 came of it.
 
 Tests: the stream's scope, links, bounds, pipes and the follow
-(`jato test -p olo-armada-core home_files`; a stream let go leaves no
+(`jato dev test -p olo-armada-core home_files`; a stream let go leaves no
 inotify watch, read from `/proc/self/fdinfo`), `relative_to_home`
 (`olo-armada-proto`), and in the app a file manager back after a reload
 as it was (a link out said as one), one whose host connects again, a
@@ -55867,15 +55753,15 @@ a File Manager went to another folder, it is only said. A panel that
 shows another folder by then says nothing: the reason is about "this
 folder".
 
-Tests: `jato test -p olo-armada-core --lib -- home_files` (each act's
+Tests: `jato dev test -p olo-armada-core --lib -- home_files` (each act's
 scope, a link never followed, a swap for a link during an act,
 conflicts, Undo's identities, the Trash's records, downloads and Find);
-in the app, `jato test -p olo-armada --bin olo-armada home_download` (a
+in the app, `jato dev test -p olo-armada --bin olo-armada home_download` (a
 hostile manifest writes nothing outside the destination, a file arriving
 in sight, what a crash left) and `home_ops` (a File Manager's changes
 against a daemon that is really there, with what passes between them
 held, changed or cut off at a chosen point); and the promise's own
-(`jato test -p olo-kit-base promise`).
+(`jato dev test -p olo-kit-base promise`).
 
 ### A mark that turns (ARMADA-HOST-13, 2026-12-08)
 
@@ -56862,20 +56748,19 @@ isn't done until it has run against the real one:
   every trace (nothing of the run's outlives its tracer).
 - **A case** is a function with one assertion about what the agent, a
   lead or a person sees, kept with what it saw in `RUN/CASE/` (the
-  daemon's events, each agent's screen, view and transcript). Each
-  bundle adds its own; the lead runs a bundle's before its commit, and
-  all of them before a release.
+  daemon's events, each agent's screen, view and transcript). Add cases
+  for the behavior that changed. The lead runs the affected cases during
+  development and the full set during release preparation.
 - **On the static daemon a release carries, too: `run --carried`**
   (the tree's `target/armadad/ARCH-unknown-linux-musl/…/release`, as
-  `jato build -p olo-armada` makes it; refused in words where it isn't
+  `jato dev build -p olo-armada` makes it; refused in words where it isn't
   built). A run's own build is glibc's; a host runs the static, musl
   one, whose library differs where libc does (`Metadata::created()` is
   never a time there: v2026.12.08.2 recorded no Codex or Antigravity
   conversation, every case having passed on glibc). Before a release,
-  each harness's resume cases (`resume-proven`, `new-follows`,
-  `clear-follows`) run on it; and a bundle whose work reads the file
-  system, the clock, users or anything else libc gives runs its cases
-  on it once, said in its READY.
+  `clear-follows`) run on it. When a change uses the file system, clock,
+  user accounts or other libc facilities, the lead runs the affected
+  cases on the static build too and records any cases left untested.
 - **Codex out of quota: `tools/dev/mock-openai`** (Ben, 2026-12-08: "fyi
   codex may run out of quota, if it does then test it with a mock openai
   server instead of the real thing but don't let it hold things up").
@@ -57382,7 +57267,7 @@ in it is a fixture, a demo or a painted stand-in):
   remove-the-account script's real `loginctl disable-linger` turned off
   the lingering of the account the tests ran as, the fleet's own, at
   every run of the app's tests).
-  Its live tests (`host_setup::tests`, ignored but by name: `jato test
+  Its live tests (`host_setup::tests`, ignored but by name: `jato dev test
   -p olo-armada -- --ignored --test-threads=3 host_setup::tests::`) run
   against hosts in containers, Fedora
   (`tools/dev/armada-host/Containerfile`, let mount a `/proc` of their
@@ -62126,7 +62011,7 @@ name: …"), and counts no error. Armada's own name for the account it
 sets up and for its skill (olo-agent-armada, whose folder the seed
 writes) is no word of the seed's. The self-test asks as "sam" and as a
 name nothing holds, and runs Armada as the tree built it with a person
-of the account's name on its lead and its board: `jato build -p
+of the account's name on its lead and its board: `jato dev build -p
 olo-armada -p app_server -p olo-fakesound -p olo-armadad`, then
 `tools/dev/ui-lint --dev --self-test` (where Armada isn't built in the
 profile asked, that case fails in words, with the line that builds it).

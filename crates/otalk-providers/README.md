@@ -122,5 +122,5 @@ grants. Give the latter to a tool proposing a lens for this app.
 
 Only the trusted Rust operations above write to native sources. The
 live runtime's generic mutations return a read-only error. Use
-`jato cargo test -p otalk-providers -- --include-ignored` to run the
+`jato dev test -p otalk-providers -- --include-ignored` to run the
 interoperability suite including the loopback servers.

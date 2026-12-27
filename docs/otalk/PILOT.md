@@ -1,10 +1,9 @@
 # Running the otalk pilot
 
-Use the `otalk` binary from a pilot bundle or build it with
-`jato cargo build -p olo-otalk -p olo-screenshot -p olo-activity`. Use
-`cargo build -p olo-otalk -p olo-screenshot -p olo-activity` on a computer
-without Jato. In a source build the executable is `target/debug/otalk`,
-or `$CARGO_TARGET_DIR/debug/otalk` when a separate target directory is set.
+Use the `otalk` binary from the pilot bundle. To try the source in an Olo
+checkout, the lead can run `/usr/bin/python3 tools/dev/otalk --build`
+for a private headless session. See the [developer commands](README.md#developer-commands)
+for the host, Activity and Screenshot builds.
 
 Olo’s regular release script takes executables whose names start with
 `olo-`. The pilot has its own executable and data directory. Extract a

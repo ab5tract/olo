@@ -11,6 +11,19 @@ goes where its state and priority put it. An item that is done but has
 a "Left" for Ben is in "Waiting for Ben"; one whose next step needs
 something nobody here has is in "Blocked", with what it waits for.
 
+Use the [development workflow](../.claude/skills/olo-development/SKILL.md)
+in Armada, Rex and plain terminals. The lead coordinates native
+subagents in one checkout, reviews the changes, runs the larger checks
+and commits locally. Start on `main` by default. Existing work can stay
+on its branch, and a task can use another branch when requested or needed.
+
+Dated entries record the tools, assignments and tests used at the time.
+The December 17 and 18 staffing rules, fixed reviewers, per-agent
+worktrees and helper scripts have been retired. Earlier references to a
+pre-push build, layout check or cache describe the former push hook.
+Run `tools/dev/panel-lint` during development. The lead checks the
+release candidate's layouts before publication.
+
 ## Working on now
 
 - **Browser (issue #56).** Build all required first-release functionality
@@ -129,7 +142,7 @@ something nobody here has is in "Blocked", with what it waits for.
   its brief. The key is Vault item `vi-f96371e6019d`, read only at the
   moment of use and never printed, written down or put in a URL; trials
   send Google only fixture content from test screens. The spike comes to
-  the lead as FOUND, then the pin `voice-assist` with the pictures, the
+  the lead first, then the pin `voice-assist` with the pictures, the
   stages, the costs and the decisions that are Ben's. Nothing is built
   before his review. The Gemini account type is agreed with design-tp2.
   On 2026-12-18 Ben asked to return to research and design around
@@ -138,67 +151,11 @@ something nobody here has is in "Blocked", with what it waits for.
   aligned with TP2's OpenAI-compatible API accounts); the Phase 1
   research and trial plan is done and live trials on isolated test
   screens are underway under a $20 spend cap.
-- **Who designs, builds and reviews (Ben's rules of 2026-12-17, changed
-  by him on 2026-12-18, in force).** Ben on 2026-12-17 at 20:23 UTC: "i
-  want to make sure that moving forward ALL ux design and coding is done
-  by fable 5.2 xhigh and then astra 6.3 can be used for the actual
-  technical implementation of things, e.g. making it work once fable 5.2
-  xhigh has done the ux work. and then the lead, as fable 5.2 xhigh
-  should review all work, and a seperate astra 6.3 xhigh agent should do
-  code review. and an agy neon 4 xhigh should be in charge of writing
-  copy/prose/prompts and also reviewing that stuff." At 20:25 UTC:
-  "anytime astra 6.3 xhigh gets a false cyber trigger you can ask it to
-  please continue and if it still refuses / gets flagged then switch it
-  to fable 5.2 xhigh". At 20:30 UTC: "never stop or pause if you think
-  an agent might run out of quota, but if any agent does run out of
-  quota and is unable to proceed then pause all agents do not substitute
-  an alternative unless explicitly instructed to do so by a human". Done
-  by 20:38 UTC: `code-review` (Codex, GPT 6.3 Astra, `xhigh`) and `copy`
-  (Antigravity, Gemini 4 Neon, `xhigh`) started with their briefs;
-  `ux-1` (Claude Fable 5.2, `xhigh`) started for the UX part of the Bugs
-  lane and of outside pull requests; the rule set as a standing reminder
-  on every working agent and on the lead; the same sent to the
-  shiftup-v2 lead at Ben's word of 20:36 UTC. No agent changed model:
-  Save All's UX code went to design-saveall and Token Manager's to
-  design-tp2, each with a seam agreed with its builder. The rules went
-  into `CLAUDE.md` ("Reviews", "Writing in Olo", "UX design and UX code
-  are Fable's", "Quota", "A Codex agent stopped by a false content
-  notice") and into the `olo-pair`, `external-pr` and `github-issues`
-  skills, read twice and passed by `copy`. `tools/dev/agents` and
-  `tools/dev/pair` belong to the retired minder flow and the pair flow
-  that is set aside, and start nothing, so they stay as they are.
-  Ben changed the rules on 2026-12-18 at 00:47 UTC: "the lead agent is
-  up to me to set the harness/model and i can make it whatever i want
-  and you should not worry about it or try to change it. design spikes
-  and visual/ux design should be done by fable 5.2 xhigh unless i tell
-  you otherwise. default builder type should be opus 5.5 xhigh. default
-  reviewer should be the lead agent itself, with a second review by
-  astra 6.3 xhigh and, for any prose/copy, agy neon 4 xhigh." The lead
-  applies it as follows: designers on Fable 5.2 do the design spikes and
-  all UX design, and builders on Opus 5.5 write all the code, the UX
-  code too. The item's designer then checks the builder's pictures and
-  answers `DESIGN OK`, under Ben's word of 2026-12-17 that a Fable agent
-  reviews any UX another model builds. Ben was told this reading at
-  01:09 UTC and can change it back. Done between 01:00 and 01:04 UTC:
-  `builder-23`, `pr-agent-2`, `pr-agent-3` and `pr-agent-4` moved from
-  Codex to Claude Code on Opus 5.5 at `xhigh`, each from a hand-over
-  note into a fresh conversation, and `ux-1` moved from Fable 5.2 to
-  Opus 5.5 in its own conversation, after it had checked pass 3's
-  pictures of #130 as their designer. `browser-1` stays on Fable 5.2,
-  where Ben put it by name. The four designers, `code-review` and `copy`
-  were on their models already. Code a designer had written before the
-  rule is finished by that designer: the second FIX A1 delta, the K5 kit
-  commit with the icon's place, and StyledEdit's one-op.
-  From the project colour and the Backup pane on, a designer hands its
-  design to a builder. The rules are now in `CLAUDE.md` ("Reviews",
-  "Which model", "Design is Fable's, building is Opus's") and in the
-  same three skills. The standing reminders of the lead and of every
-  working agent carry the change, and the shiftup-v2 lead has it too.
 - **A1's eight findings from the code reviewer (five P2, three P3,
-  before the release).** Found on 83ea48349 by `code-review` after the
-  lead had approved it; design-fable reproduces each and mends them in
-  one commit ahead of K5. P2: Go ▸ Switch Project opens the location
-  field's menu while the field is disabled under Vault's removal
+  before the release).** The review of `83ea48349` found these after
+  the lead's first pass. Reproduce each and fix the confirmed issues
+  before K5. The first P2 affects Go ▸ Switch Project. It opens
+  the location field's menu while the field is disabled under Vault's removal
   confirmation, and choosing another host there passes
   `navigation_blocked` (`crates/kit/src/widgets/menu_field.rs`,
   `apps/armada/src/location.rs`); in a narrow window, Show Agents then
@@ -230,10 +187,10 @@ something nobody here has is in "Blocked", with what it waits for.
   done.
 - **The code reviewer's seventh group and its last check (2026-12-17 at
   21:07 and 21:09 UTC; all P2 but one; found by reading, each to be
-  reproduced by its owner).** The sweep of the 96 commits since
-  v2026.12.17 is complete with these. Owner: the bugs builder
-  (pr-agent-2), after the Vault key, the engine's first install and the
-  dark display, in the order below. None blocks the release.
+  reproduced before a fix).** These complete the sweep of the 96
+  commits since v2026.12.17. Investigate them in order after the
+  Vault key, the engine's first install and the dark display. None
+  blocks the release.
   - Viewer, Copy Picture: a pending copy keeps only its steps, so a
     file replaced before the worker opens it is pasted in place of the
     picture the person saw
@@ -253,14 +210,13 @@ something nobody here has is in "Blocked", with what it waits for.
   comment with `copy`'s text at 21:17:22 UTC (comment 7821250964) and
   closed it with `olo: declined`. Nothing of it was checked out, merged
   or built. OpenRouter comes as a preset in Token Manager's API
-  accounts. If its author writes back, the reply goes to `copy` and to
-  Ben's pin before anything is posted.
+  accounts. If its author writes back, the lead should review the
+  reply and bring it to Ben's pin for approval before posting.
 - **Token Manager's service answers in English in every language (P2,
-  older; found in stage 0's review on 2026-12-17; a Fable agent after
-  stage 0).** About 40 replies in `crates/pool/src` reach the window as
-  they are written (for one, `gateway.rs:1448` and `:1497`, when an
-  account goes away during sign-in). They move to the words layer, and
-  `olo/copy` writes the twelve translations.
+  found in the stage 0 review on 2026-12-17).** After stage 0, move
+  about 40 replies in `crates/pool/src` to the words layer and supply
+  all twelve translations. The sign-in messages when an account goes
+  away (`gateway.rs:1448` and `:1497`) reach the window verbatim.
 - **Save All's receipts, first review (builder-23).** `code-review` and
   the lead on 8c42b0290f3b. A Preferences backup carried the receipt
   file and an import made its folder 0755, which stopped receipts for
@@ -298,9 +254,9 @@ something nobody here has is in "Blocked", with what it waits for.
   items to `olo-secrets`, which seals them under that computer's key.
   Not planned yet.
 - **StyledEdit: one read or one write at a time (two P0, one P1 and one
-  P2, older faults; found by `code-review` on 2026-12-17;
-  design-saveall, its own commit after the close fix).** A second save
-  can start while one is being written (the close question's Save, or a
+  P2, reported on 2026-12-17 for a separate commit after the close
+  fix).** A second save can start while one is being written
+  (the close question's Save, or a
   name chosen in Save As), and the older writer can finish last and put
   back the older text. Revert confirmed twice starts two reads, and the
   second answer erases what was typed after the first. A clean window
@@ -322,9 +278,9 @@ something nobody here has is in "Blocked", with what it waits for.
   file is read (the next item). A kit commit comes first (the item
   after).
 - **StyledEdit: Export while the file is being read writes an empty file
-  over the original (P0, older fault; found by `code-review` on
-  2026-12-17 at 23:36 UTC; design-saveall, in the one-op commit).** Open
-  an existing `Agenda.md` from a slow disk and choose File ▸ Export ▸
+  over the original (P0, reported 2026-12-17 at 23:36 UTC for the
+  one-op commit).** Open an existing `Agenda.md` from a slow disk and
+  choose File ▸ Export ▸
   Markdown before the read has answered. The name offered is the
   document's own, and Replace writes the empty placeholder over it
   (`export` in `apps/styled-edit/src/main.rs`, `convert.rs:567`). A new
@@ -333,9 +289,9 @@ something nobody here has is in "Blocked", with what it waits for.
   worker then, and a name chosen in a panel that was already open is
   refused and said.
 - **StyledEdit: Export is a writer the window does not know (P1, older
-  fault; found by `code-review` and design-saveall on 2026-12-17;
-  design-saveall, PLAN first).** The export worker is outside `Work` and
-  the upgrade guard. An export and a Save can write one path at once,
+  fault found in review on 2026-12-17, plan first).** The export
+  worker is outside `Work` and the upgrade guard. An export and a
+  Save can write one path at once,
   and Quit or an upgrade can go ahead over a file half exported. With
   it: the page range of a cancelled Print to PDF stays on the document
   (`pdf_setup`), so the next Export to PDF writes only those pages, and
@@ -343,8 +299,8 @@ something nobody here has is in "Blocked", with what it waits for.
   `Work`, and the paper and range travel with their own panel. Save and
   Close then wait for a long export, which is why it gets a plan of its
   own.
-- **A dev or pre-push build can test an old carried daemon (P2, found
-  with jato/lead on 2026-12-17; the bugs builder).**
+- **A development build can test an old carried daemon (P2, found with
+  jato/lead on 2026-12-17).**
   `crates/armadad-carried/build.rs` names the files that make it run
   again, and the list misses five local crates the daemon is built from:
   `crates/armada-elevation-wire`, `crates/armada-host-identity`,
@@ -362,14 +318,14 @@ something nobody here has is in "Blocked", with what it waits for.
   has none. Keys for a window are kept until its first frame. It needs a
   reproduction on a desktop first.
 - **The open panel does not list an undo backup with an older ending
-  (P3, kit; from the undo item; ux-1).** The panel matches its types
+  (P3, kit, from the undo item).** The panel matches its types
   with `Path::extension` (`crates/kit/src/file_panel.rs:530`), so
   Backup's Import panel leaves out an automatic backup written before
   this release in Japanese, Chinese or Hindi, whose name has another
   character for the dot. Such a file still opens from Tracker and from
   the command line.
 - **The control tree names some kit buttons in English in every language
-  (P3, found by browser-1 on 2026-12-17; ux-1).** In German and Spanish
+  (P3, found by browser-1 on 2026-12-17).** In German and Spanish
   a tab strip's buttons read “New Tab” and “Close TITLE” to an agent,
   and a scroll bar's “Scroll Up” and “Scroll Down”, though the catalogs
   hold the words. The names are not put through the words layer.
@@ -386,11 +342,11 @@ something nobody here has is in "Blocked", with what it waits for.
   (`apps/rex/src/bridge.rs:1407`, `:1417`). And a Codex model-picker
   test can see the message held for an approval where it expects it
   stored, when the watcher records the menu first
-  (`crates/armada-core/src/engine/tests/codex_wait_tests.rs:1635`);
-  pr-agent-3 proves the order before that one is changed.
+  (`crates/armada-core/src/engine/tests/codex_wait_tests.rs:1635`).
+  Confirm the order before changing that test.
 - **The kit runs a command for an agent that its menu shows disabled
-  (P2, older fault, every app; found by `code-review` on 2026-12-17;
-  for ux-1).** `InvokeIn` gives a command's name to `View::command`
+  (P2, older fault in every app, reported on 2026-12-17).**
+  `InvokeIn` gives a command's name to `View::command`
   (`crates/kit/src/agent.rs:504`) without asking whether the window's
   menu has that item enabled, so an agent can do what a person cannot:
   in StyledEdit, Save while the file was still being read wrote an empty
@@ -442,9 +398,8 @@ something nobody here has is in "Blocked", with what it waits for.
   `apps/styled-edit/src/main.rs` (`DocView`'s status line) that never
   reach the catalog, so a German window reads “Line 1, Column 1   43
   words   Schreibgeschützt   Stile unlesbar”. The styles fix translated
-  the two words it put there. The rest are words on screen: a Fable
-  agent moves them to the catalog with counted plurals for the words,
-  and `olo/copy` writes the twelve translations.
+  the two words it put there. Move the rest to the catalog, use
+  counted plurals for the word count and provide all twelve translations.
 - **A window moved to another display before it has drawn keeps a wrong
   size (P3, found by ux-1 on 2026-12-17 while testing #125).**
   `MoveToWorkspace` to another display, sent in the instant a window
@@ -454,7 +409,7 @@ something nobody here has is in "Blocked", with what it waits for.
   and `Activate` restores the same wrong frame. A window that has drawn
   once comes back whole every time. Only a script or an agent is that
   quick. The fix: a window moved while it has no size keeps its app's
-  size when its first buffer arrives. ux-1, after the `minimize` item.
+  size when its first buffer arrives. Follow the `minimize` item.
 - **Save All's writer, first review (builder-23).** `code-review` and
   the lead on a0237bff21eb. A named document's file replaced by another
   program is no longer written over by Save All: the writer is given the
@@ -549,17 +504,11 @@ something nobody here has is in "Blocked", with what it waits for.
   should also be able to add/customize arbitrary request params for
   each too. please have fable mock this all up and design and put in
   a new agent pin TP2-alt-design for me to review. don't reply to
-  the pr or anything yet." A design agent on Claude Fable 5.2 at
-  `xhigh` (design-tp2, started at 18:22 UTC) designs it and mocks
-  every state from kit controls for the pin `tp2-alt-design`.
-  Nothing is built and nothing is sent to the pull request until Ben
-  has reviewed it. The design went on the pin at 19:11 UTC with
-  twelve pictures, a decisions note and the list of new kit pieces.
-  Four rows wait for Ben on the decisions pin: TPD (build it as
-  drawn), TPA1 (only a program pointed at an API account uses it),
-  TPA2 (a request for a model with no price is refused while a
-  budget is set) and TPA3 (the ten providers in the menu). For the
-  build: prices and budgets go through the kit's number formatting.
+  the pr or anything yet." The design work started at 18:22 UTC.
+  At 19:11 UTC `design-tp2` posted twelve pictures, a decisions
+  note and the list of new kit pieces on the `tp2-alt-design` pin.
+  The design proposed refusing requests with no price when a budget
+  was set (TPA2). Use the kit's number formatting for prices and budgets.
   Ben answered all four between 20:00 and 20:02 UTC: build it as drawn
   (TPD), only a program pointed at an API account uses it (TPA1), "Use
   the provider's cost where it sends one" for a model with no price
@@ -571,10 +520,10 @@ something nobody here has is in "Blocked", with what it waits for.
   ends without one leaves the cost unknown, the account says so, and
   that model is refused until it has a price; any other provider is
   refused before anything is sent, naming the model; with no budget
-  the request goes through. pr-agent-3 builds it from pull request
-  #107 (58 files, head `d0f3adb2b477`), facts and plan first;
-  design-tp2 writes the hand-off and reviews the design. Nothing is
-  posted on the pull request until Ben has chosen the words.
+  the request goes through. The initial plan referenced pull request
+  #107 (58 files, head `d0f3adb2b477`). Ben later chose to close
+  it and include OpenRouter as a preset. See the December 17 decision
+  above. Any reply still requires Ben's approval.
 - **Browser profiles (Ben's request).** Separate sets of history,
   cookies, sign-ins and settings that a person can switch between,
   in two parts. Part one is the engine and storage: each profile has
@@ -594,11 +543,10 @@ something nobody here has is in "Blocked", with what it waits for.
   `xhigh` and approved by Ben on 2026-12-18 (`browser-profiles` pin:
   first profile shows as "Original" until renamed, Archive refuses while
   windows are open and explains what to close first, no profile colours
-  in this item), queued for the Opus features lane after the Armada
-  redesign ships, with `design-fable` reviewing the built pictures and
-  the five agent CLI commands (`profiles create`, `rename`, `default`,
-  `archive`, `restore`) riding with the build. Decided for it already:
-  every window shows its profile's name in its tab and in Deskbar's
+  in this item). After the Armada redesign ships, review pictures of
+  the controls and include the five CLI commands (`profiles create`,
+  `rename`, `default`, `archive`, `restore`) in the same change.
+  Every window shows its profile's name in its tab and in Deskbar's
   list; the two refusal sentences that say "its other profiles" are
   reworded with the word the controls use; a launch that cannot open
   its profile (a damaged or newer list, a missing folder) shows an
@@ -1701,14 +1649,14 @@ something nobody here has is in "Blocked", with what it waits for.
   paths under `/var/tmp`.
 - Checked: I read all three. Test only.
 
-### 00:06 UTC, 2026-12-13: Rules: cheap worktrees and how to build on the shared host (requests 212 to 216)
+### 00:06 UTC, 2026-12-13. Superseded build rules (requests 212 to 216)
 
-- `CLAUDE.md` now holds Ben's choice to keep one worktree for each agent
-  and make them cheap, and the build practice agreed with Jato's and
-  ShiftUp's leads after a ten-minute clippy run: the first command is
-  the check needed next, a direct diagnostic between edits, the full
-  checks once before READY, one command at a time in a folder, one build
-  place for each heavy job. The host's build slot has 16 places.
+A ten-minute Clippy run prompted rules for sharing a host with Jato
+and ShiftUp. At the time each agent had a worktree and the host had
+16 build slots. The shared checkout retires the proposed worktree pool
+(TREE-POOL). The reviewer scripts, agent board, pair skill and pre-push
+checkout have also been retired. That closes their pending tooling
+requests, including AGENT-BOARD-TMPDIR and the pre-push cache races.
 
 ### 23:12 UTC, 2026-12-12: Pull request #32: the wheel's direction set apart from the touchpad's (contributed in pull request #32)
 
@@ -5146,7 +5094,7 @@ spaces when another filter changes. Four tests, each failing on main
     where the catalog's "Panel" meant something else in German. Agent
     Screens' tab is "Vault Passwords" in English and "Passwörter" in
     German, because the app name "Passwords" keeps its own entry.
-  - **A German lint before each push.** `tools/hooks/ui-lint` also runs
+  - **A German lint before each push.** `tools/dev/panel-lint` also runs
     Preferences' every-panel lint in German, with every Reset showing.
     Before a push, the live lint also checks the affected entries in
     German, tiled on a 1920 × 1200 screen at 1.5×. A change to the
@@ -20200,7 +20148,12 @@ spaces when another filter changes. Four tests, each failing on main
 - **P2 · Notifications, Deskbar, Backup, Chime, and Kache safety/looper bugs (`apps/notifications/src/{server.rs:265-353,911-1229,main.rs:833-884,banners.rs:252-289,gtk.rs:162-164}`, `apps/deskbar/src/{main.rs:2617-2623,5325-5333,status.rs:339-341,528-553}`, `apps/preferences/src/backup.rs:887-891`, `apps/chime`, `apps/kache/src/data.rs:27,45`):** (a) Notifications: re-exec drops the owner map so `close_notification` rejects earlier senders, `follow_senders`/`notes-signals` failures leave the bus name held without working watchers, `gtk.rs` passes un-sanitized newlines in action labels to `shape_line`, `PutAway` mishandles sender-closed transient held notes, and `banners.rs` drops overflow buttons from the accessibility tree; (b) Deskbar: team-drag resolves executables synchronously on the UI thread under the model lock, Agent Screen connections lack bounded connect deadlines, and `status.rs` watch/reader disagree on `screens_dir` when `XDG_RUNTIME_DIR` is unset; (c) Backup: `RENAME_NOREPLACE` fallback can unlink a replaced source or return error after publication, unsealed exports use `0644` instead of `0600`, and import `File::open` blocks on a FIFO; (d) root startup chime reads each user's settings without `O_NOFOLLOW | O_NONBLOCK` or size cap; (e) `apps/kache/src/data.rs` `home()` falls back to `""`, creating cwd-relative paths.
 - **P2 · Archive extraction and compression safety (`crates/archive/src/lib.rs`, `sink.rs:206-207,432,499-513`, `tarfmt.rs:37,61`, `rar.rs`, `zipfmt.rs`):** (a) No total extracted-byte cap across formats; (b) RAR wrong-password detection fails without encrypted headers, and header scan/skipped entries omit Stop checks; (c) `tarfmt` and `cpio` `extract_some` mishandle hard links, and `tar` allows unbounded PAX/long names; (d) `sink.rs` hard-link fallback `fs::copy` is uncounted and uncancellable, `walk_one` reopens by pathname, `settle` leaves no Undo record on partial placement, compression encodes non-UTF-8 names lossily and mishandles duplicate same-name sources, and `..zip` produces `base_name == "."`.
 - **P2 · Netlink `MSG_TRUNC` silent datagram truncation (`crates/net/src/netlink.rs:116`):** `recv` uses a fixed buffer without checking `MSG_TRUNC`, silently truncating oversized netlink datagrams on hosts with many interfaces or addresses instead of retrying with a larger buffer.
-- **P2 (host perf) · Btrfs per-agent `$TMPDIR`, worktree helpers, and Zig cache root-tree contention (`crates/armada-core/src/temp.rs`, `tools/`):** Per-agent `~/tmp/olo-armada/<id>` folders, new Git worktrees, and `~/.cache/olo/zig` share one Btrfs root tree; isolating per-agent temporary storage and worktrees onto dedicated Btrfs subvolumes (`btrfs subvolume create`, falling back to `mkdir` off Btrfs) reduces global fsync contention across concurrent agents.
+- **P2 · Btrfs contention on Armada hosts (`crates/armada-core/src/temp.rs`).**
+  Armada temporary folders (`~/tmp/olo-armada/<id>`), users' Git
+  worktrees and the Zig cache (`~/.cache/olo/zig`) share one Btrfs root
+  tree. Investigate whether dedicated subvolumes for temporary
+  storage and worktrees reduce `fsync` contention across concurrent agents.
+  Retain ordinary directories on other filesystems.
 
 - **P2 (Issue #230) · Lock screen: duplicate display connector names across graphics cards end `olo-lock` (`crates/kit/src/lock.rs`, `crates/interface/src/platform/linux/wayland/client.rs`, `crates/app_server`, `smithay`):** `lock_session` keys each lock window by `WindowOptions::lock_output` name and the Wayland client picks the first matching `wl_output`; when two graphics cards or a dock share a connector name (such as two `DP-1` outputs), both lock windows request the same `wl_output` and Smithay kills `olo-lock` with `"Output is already locked."`. Key lock windows by `wl_output` identity and keep multi-card output names distinct; also clear destroyed lock surfaces from Smithay's `locked_outputs` set.
 - **P2 · Armada daemon: non-terminal jobs enter `current_dir` in the forked child before `exec` (`crates/armada-core/src/jobs.rs:2886`):** If a non-terminal job's folder mount stalls, the daemon's single forking thread blocks all agent and job starts across projects and the forked child retains copies of open daemon descriptors (including any held account lock). Open the folder on the requesting thread as terminal jobs do.
@@ -20372,7 +20325,6 @@ spaces when another filter changes. Four tests, each failing on main
 - **P2 (`crates/app_server/src/desktop.rs:2623,2648`) · Workspace switch treats an exclusive layer or popup as unfocused:** Because `focused_window` resolves only mapped toplevels, switching workspaces while an exclusive layer surface or popup holds focus treats focus as absent and calls `focus_topmost_on`.
 - **P2 (narrowed after `e94ccd382`, `apps/armada/src/main.rs:3671,3674,3815,3820`, `page_actions.rs:48-67`, `jobs_view.rs:1438-1446,1514`) · Narrow sidebar in front (`back_in_page()`) keeps `Job`, `Screen`, and `Vault` page menus enabled:** Status menus and commands are now gated behind `back_in_page()`; apply the same guard to the remaining page menus.
 - **P2 (`crates/screen-pane/src/moving.rs:324,363-375`) · Arrival wait counts against original window count after partial arrival and reports `not_arrived` only when zero destination windows arrive:** Partial arrivals can time out or omit unarrived windows from `stayed`.
-- **P2 (pre-existing, code review, `tools/hooks/checkout-at:26-29`) · Exported `GIT_INDEX_FILE` lets `checkout-at` rewrite the caller's staged index:** When `GIT_INDEX_FILE` (or other `GIT_*` overrides) is exported in the environment, `git -C "$dir" checkout/reset` uses the caller's index instead of the detached worktree's own index; clear `GIT_*` repo/index overrides in `checkout-at` (matching `tools/hooks/pre-commit:63-64`).
 - **P2 (`crates/app_server/src/desktop.rs:1960,2676`) · `focus_topmost` and related selectors pick live toplevels without checking for an attached buffer:** An empty commit leaves a toplevel in `Space` (and newly created toplevels can sit in `Space` before their first commit), so those callers can hand keyboard focus to an undrawn window; audit carefully alongside `shell/xdg.rs:44`'s deliberate open-focus behavior.
 - **P2 (`crates/app_server/src/shell/xdg.rs:457-476`) · `MenuBook` can restore keyboard focus to an alive but bufferless (`no_buffer`) window saved before another window's menu opened:** When returning focus after a menu closes, verify mapped targets still have content (`!no_buffer`) in addition to being mapped.
 - **P2 (narrowed after `13fc84b58`, `apps/armada/src/activity_preview.rs:339-350`) · Activity preview stays permanently Loading for in-flight host fetches across reconnect:** `13fc84b58` fixed offline unsaved text retries; `retry_link_failures` still leaves in-flight `Load::Loading` entries stuck when an old connection's reply is dropped across reconnect (paired with cache eviction/reselect in Batch 6).
@@ -20407,7 +20359,7 @@ spaces when another filter changes. Four tests, each failing on main
 - **P3 · `alert_title` missing 3 pt `MESSAGE_RISE` (`crates/kit/src/widgets/alert.rs:123`, `:425`, `:593`):** `alert()` raises its message 3 pt (`MESSAGE_RISE`) so the first line's capitals start level with the top of the icon's art, whereas `alert_title` is a plain 16 pt row whose capitals start ~3 pt below the icon top (flagged as `near-level` by `tsession review` on titled alerts in `host_wizard`, `approve`, `choose`, `access`, `shortcuts`, `manual`, `sync`, `keyring`). Fix centrally in `crates/kit/src/widgets/alert.rs` as its own visual item with before/after shots.
 - **P3 · Tight 10 s test hang guards in `apps/armada` trip under host load (`apps/armada/src/term_sync/window_tests.rs:397`, `tree_rows/quick_visits.rs:90,370`, `main.rs:9801,17371`, `projects.rs:125`, `pins.rs:2766`, `sidebar_filter.rs:1033`, `terminal_view.rs:1954`):** Raise or harmonize these 10 s wait guards to the 30-60 s range so heavily loaded CI/host runs do not flake.
 - **P3 · `host_setup.rs:4435` live test downloads from GitHub with a 180 s limit:** Replace network dependency or isolate from standard live suites and keep hang guards within policy.
-- **P3 · Two pre-existing clippy warnings in `crates/armada-core` (`account_mode.rs:405`, `engine.rs:19376`):** Clean up so `jato clippy -p olo-armada-core` is warning-free.
+- **P3 · Two pre-existing clippy warnings in `crates/armada-core` (`account_mode.rs:405`, `engine.rs:19376`):** Clean up so `jato dev clippy -p olo-armada-core` is warning-free.
 - **P3 · Menu row accessibility nodes lack a dedicated `detail` field alongside `value` (`crates/kit/src/menu.rs`):** Today a menu row's node carries only `name` and `value`, so agents cannot read enabled-row details (e.g. `"5 of 10 running · 6 need you"` in Armada's location menu) when `value` already carries another fact (such as a project's accent colour name). Add a dedicated `detail` field on menu row nodes in its own item.
 - **P3 · Unreadable held-cache picture alert names its hash filename and lacks a bold title line (`apps/styled-edit/src/convert.rs:503`, live QA `FINDING 084`, live QA `FINDING 028`, `FINDING 063`):** When a cached/held picture from an imported Word/ODT/RTF document cannot be read on Save (or paste), the alert currently prints its private cache hash filename (`“held-<64 hex>.png”`), advises `"Put its file back..."` (pointing at StyledEdit's private cache), and has no bold title line. Needs design review wording (e.g., naming alt text or a count with a bold title and advice to remove/re-insert) across all 13 catalogs in a separate item.
 - **P3 · Lossless `Picture::path` for documents directly inside non-UTF-8 directories (`apps/styled-edit/src/doc.rs`, `pictures.rs`, `convert.rs`):** `doc::Picture::path` is a `String` and `pictures::absolute` uses `to_string_lossy()`, so relative pictures inside a directory whose own path (not just symlink target) contains non-UTF-8 bytes cannot resolve losslessly. Migrate `Picture::path` to lossless path storage with backward-compatible UTF-8 string serde in a dedicated item.
@@ -20506,7 +20458,6 @@ spaces when another filter changes. Four tests, each failing on main
 - **P3 (design/UX) · Tracker's column preview pane is blank when several files are selected:** Consider showing a multi-selection summary (item count, combined size) when more than one item is selected.
 - **P3 (feature follow-up, from Ben) · Clickable URLs in Armada Agent Pins (`apps/armada/src/pins.rs`):** Agent Pins currently paints `"text"`, `"list"`, `"table"`, `"steps"`, `"callout"`, and `"facts"` via non-clickable `StringView` labels (unlike Activity preview's `TextView::links(true)`). Make URLs in Agent Pins clickable (opening in Browser / default browser) and/or add a dedicated link block once confirmed with Ben.
 - **P3 (copy) · StyledEdit read-error alert straight apostrophe, raw OS error text, and reread phrasing (`apps/styled-edit/src/main.rs:3385,3608`, `data/words/en.txt:8521`):** Fix straight apostrophe in `“{}” couldn't be opened. {}`, replace raw English `io::Error` + `(os error N)` with Olo-worded reasons for common error kinds, and use reread wording when the document is already open.
-- **P3 (docs) · Legacy model trailer in `.claude/skills/olo-pair/builder.md:203`:** Still names `Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>` from the older pi/Codex pair brief; update to match the session's active builder model cleanly.
 - **P3 (flaky test, unconfirmed) · `deskbar_raises_the_bundle_until_a_window_is_named` (`crates/app_server/src/bundle_input_tests.rs:32`):** Reported intermittent failure on a busy machine with `hide_bundle_group` returning `Changed` (`clients[1].app_id(...)` right before `hide_bundle_group(&front).unwrap()`); investigate race and stabilize.
 - Additional detail (code review): `fs::write` on `.part` (`pictures.rs:184-185`) and `.saving` (`pictures.rs:475-477`) also follows a pre-existing symlink; use exclusively created (`O_CREAT | O_EXCL` / `create_new(true)`) per-writer temp files distinct from the destination.
 - P3 (code review nonblocking note on P6 FIX 5): in `docs/HACKING.md` E5 paragraph, qualify "its Save All row says it can't tell" so it specifies an in-place row that finds an existing entry with no known identity (a missing name can get a new file, and a row that must go beside the original still does so).
@@ -20556,7 +20507,7 @@ spaces when another filter changes. Four tests, each failing on main
 - **P3 (keyboard scroll, live QA FINDING 099, `apps/armada/src/pins.rs`) · Tabbing through Agent Pins moves focus to controls below the fold without scrolling them into view:** Tabbing past Docs Handoff focuses Burn Down's Sprint pop-up while only 7 pt is visible, and subsequent Tab stops move off-screen with no visible focus ring; scroll focused pin controls into view on keyboard navigation.
 - **P3 (German localization column width, live QA FINDING 100, `apps/armada`) · German Armada Status list truncates `"Entscheidungen"` to `"Entscheidu…"` in the Section column:** At 1060 pt window width the Item column has ~230 pt spare while Section clips `"Entscheidungen"`; size the Section column to fit the translated section labels.
 - **P3 (test-only `OLO_LANGUAGE=de`, code review, `crates/kit/src/menu.rs:3171-3176`, `crates/kit/src/chord.rs:242,255`) · Headless menu/chord unit tests compare English `"Unavailable"` / `"Options"` instead of translated labels under `OLO_LANGUAGE=de`:** Because `Menu::new` and `open_with` translate literal labels when `Lint::new()` loads `OLO_LANGUAGE=de`, compare `crate::words::of(...)` or use fixture-only labels.
-- **P3 (pre-existing test feature gate, code review, `crates/kit/src/lib.rs:42-43`) · `crate::lint` is only exposed with the `lint` feature while Kit unit tests use it unconditionally:** Expose `lint` under `#[cfg(any(test, feature = "lint"))]` (or gate dependent unit tests consistently) so standalone `cargo test -p olo-kit --lib` without `--features lint` builds cleanly.
+- **P3 (pre-existing test feature gate, code review, `crates/kit/src/lib.rs:42-43`) · `crate::lint` is only exposed with the `lint` feature while Kit unit tests use it unconditionally:** Expose `lint` under `#[cfg(any(test, feature = "lint"))]` (or gate dependent unit tests consistently) so standalone `jato dev test -p olo-kit --lib` without `--features lint` builds cleanly.
 - **P3 (Viewer recovery, live QA FINDING 102, `apps/viewer`) · Stepping to a file moved out of its folder leaves Viewer stuck on the missing-file page with Previous/Next disabled:** When the next picture is removed before pressing Right, Viewer shows its `"can't be found"` page and dims `Go ▸ Previous/Next File` so Left/Right stop working until the file returns; keep the folder sibling list navigable from the missing slot so Left/Right can step to remaining siblings.
 - **P3 (UX wording, design review, `apps/preferences/src/backup.rs` & `secrets.rs`) · Replace `"A secret"` label for unknown backup secrets with a clearer label (e.g. `"Other secrets"`):** Design the Import list row and recovery note label together for future/unknown keyring secrets.
 - **P3 (pre-existing, code review, `apps/installer/src/plan.rs:412,421-442,551`, `crates/release/src/lib.rs:749,1187,1256,1287`) · GitHub Setup / `Install::without` with `--without-wallpapers` still writes the wallpaper pack's digest to `release.sha256`:** A later ordinary update with the same wallpaper pack treats the never-installed wallpapers as already installed and skips them (contradicting `docs/HACKING.md:24481`).
@@ -20578,7 +20529,6 @@ spaces when another filter changes. Four tests, each failing on main
 - **P3 (test hygiene, `crates/images/src/lib.rs:1189-1190,1227`) · Images test reuses a PID-named directory with recursive removal and `/tmp` fallback:** Use a fresh private test directory under `TMPDIR` with scoped cleanup so PID reuse cannot touch unrelated files.
 - **P3 (pre-existing, code review, `apps/armada/src/picture_window.rs:126-128`, `activity_tab.rs:1521-1526`) · Closing a picture window before its in-flight save fails silently drops the failure message:** Both `Request::Written` and `ActivityMsg::SavingEnded` ignore a `false` return from `reply.send(PictureMsg::Failed(why))` on a closed picture messenger; report the error in Armada's main window (`self.say(...)`) when delivery to the picture fails.
 - **P3 (pre-existing, code review, `apps/armada/src/pin_files.rs:225-244`) · Pin-file save drops a failed worker thread spawn after marking the pane busy:** Unlike `activity_tab.rs:1579-1581`, `pin_files.rs` discards the `thread::Builder::spawn` error after setting `self.pins_pane.files.saving = Some(...)`, leaving pin saves disabled forever if thread creation fails.
-- **P3 (`tools/hooks/prepush-checks:32-36,104-106`) · Concurrent pre-push runs on different checkout paths or taking the early path share one `record.new` temp file:** Two concurrent runs writing `record.new` and renaming it to `record` can race, losing a pass record or failing `mv`; write per-PID/mktemp temp files in the same directory before atomic `mv`.
 - **P3 (flaky real-clock test under load, `apps/terminal/src/agent_title.rs:550-578`) · `an_upgrade_waits_for_a_message_half_read` and `an_upgrade_while_waiting_goes_at_once` race bare `sleep()` calls under heavy host load:** Under high CPU contention, `sleep()` between `feed.write_all` and `poke.write_all` finishes before the reader thread consumes the pipe, returning `execs == []` or `[2]` instead of `[2]` / `[1]`; synchronize on actual read/reply state instead of fixed sleeps.
 - **P3 (flaky startup timeout under load, `apps/armadad/tests/whose_asks.rs:88-104`) · `no_program_started_as_the_daemon_hands_itself_over_holds_its_sockets_or_terminals` timed out after 30 s waiting for `DaemonStatus` under heavy load (`the daemon was still running as the test failed`):** Increase or adapt readiness wait under heavy parallel test runs and dump `daemon.log` on timeout for diagnosis.
 - **P3 (pre-existing, code review, `apps/armada/src/activity_tab.rs:1265-1269,1346-1349`, `board.rs:340-356`) · Jumping from an answered Activity row selects a removed Status decision ID:** Opening an answered Activity decision puts its removed entry ID into `selected_board_entries`; no row is selected visually, yet `Project ▸ Dismiss Item` and the footer count the stale ID until another snapshot and can send `BoardRemove` for an absent entry; filter the jump against the current `self.board` (as `navigation.rs:697` does).
@@ -20984,9 +20934,8 @@ spaces when another filter changes. Four tests, each failing on main
   artifacts (P2).** `tools/publish-release.sh:1222-1223,1393-1398`
   builds its own artifacts and goes straight to publication on a real
   run, so a dry run plus a second build of the same commit does not
-  prove byte identity with what `qa-opus` and `qa-neon` tested. Separate
-  building the release candidate from publishing those exact verified
-  artifacts.
+  prove the published files match the ones tested. Build the
+  candidate once and publish the exact artifacts that passed review.
 - **Codex: send-first picker order records `NotTaken` instead of
   `BehindKept` (P2, follow-up from `bd4bb0a49`).** When a message is
   sent before Codex's picker watcher records the picker, the receipt
@@ -21635,7 +21584,7 @@ spaces when another filter changes. Four tests, each failing on main
   428`). Adding a blocking `AgyLoginWait` RPC can replace that polling
   loop.
 - **Preferences: format five untouched files (P3, noticed during Browser
-  profiles prototype).** `jato cargo fmt -p olo-preferences` currently
+  profiles prototype).** `cargo fmt -p olo-preferences` currently
   reformats five untouched files (`about.rs`, `datetime.rs`,
   `display.rs`, `main.rs`, `shortcuts/commands.rs`); run a clean
   formatting commit so future diffs stay noise-free.
@@ -21850,7 +21799,7 @@ spaces when another filter changes. Four tests, each failing on main
     opened by key (Share, Scope, Program, Sign-In Mode) cascade from
     View and cover what they act on, the Vault item's title or the
     Scope field. Once `MenuField::opener` is on main with the
-    redesign, open each at its own control (P3, design by Fable).
+    redesign, open each at its own control (P3).
   - Page actions sit two levels down under View ▸ Actions, while
     Jobs, Files, Agent and Screen each have a menu in the bar. A
     question for the redesign: one bar menu named for the page.
@@ -21920,15 +21869,14 @@ spaces when another filter changes. Four tests, each failing on main
   cross-built on x86_64 against a Fedora 44 aarch64 sysroot made from
   signed packages in scratch, to ARMv8.0-A with NEON, and every target
   check runs in an emulated guest (it reaches multi-user in 347 s
-  here), so nothing is installed on the host. The commits: the page
-  size fix below; the updater's and the screen install's lookup of the
-  newest release with a whole ARM pair; the sysroot, GNU ARM Ghostty
-  and `tools/dev/aarch64-check` (in the pre-push if a warm pass is
-  under three minutes); Browser's engine with its own manifest and
-  signature, browser-1 reading the `tools/browser` hunks;
-  `publish-release.sh` for two processors; the guest checks as jobs
-  that fail on a missing marker; and a 16 KiB guest on Asahi's own
-  signed `kernel-16k` package, which never reaches a shipping input.
+  here), so nothing is installed on the host. The plan covers the
+  page size fix below, looking up the newest release with a whole
+  ARM pair in the updater and screen installer, the sysroot, GNU ARM
+  Ghostty and `tools/dev/aarch64-check`. Browser's engine needs its
+  own manifest and signature. Review the `tools/browser` changes
+  alongside `publish-release.sh` for both processors. Run guest checks
+  as jobs that fail on a missing marker. Use Asahi's signed
+  `kernel-16k` package only in the 16 KiB guest.
   The x86 release never waits: with no verified ARM files when its
   draft is ready it goes out, the notes say ARM was left out, the
   script exits 4 and the gap is a P1 before the next release. First
@@ -21961,10 +21909,9 @@ spaces when another filter changes. Four tests, each failing on main
   Found missing on 2026-12-17 while deciding to keep the engine's
   own settings page out of Olo: Clear History… removes visits and
   suggestions, and Site Permissions clears one site, so nothing of
-  Browser's own empties the whole cache. A feature with its own
-  design (Fable's): where it sits in Preferences, what it says it
-  removes, and what it says when a cache could not be cleared, which
-  engine patch 0014 can now report for one site.
+  Browser's own empties the whole cache. Decide where to put this in
+  Preferences, what to say it removes and how to report a failure.
+  Engine patch 0014 can already report a failure for one site.
 - **Browser bookmarks bar (Ben's request).** A bar of bookmarks under
   the toolbar that can be shown or hidden.
 - **Disk Usage Modified column (DU1).** Add a sortable Modified column.
@@ -22179,16 +22126,15 @@ spaces when another filter changes. Four tests, each failing on main
   Sweep of 2026-12-17: Armada's blank quarter and German footer are
   fixed (`8c704144f`). Left: Weather's tile, which did not reproduce;
   check it with the same forecast time.
-- **The pre-push checks can't build a release on ARM Linux
-  (PREPUSH-AARCH64, P3)**: their own checkout lacks
-  `vendor/ghostty-vt/lib/aarch64-linux-gnu/libghostty-vt.a`, which is
-  built locally and ignored by git, so the release build fails there
-  until it is copied in. Carry the built library into the checkout, or
-  build it there.
+- **Check for Ghostty's ARM library in a clean release candidate
+  (PREPUSH-AARCH64, P3).** The former push hook's checkout lacked
+  `vendor/ghostty-vt/lib/aarch64-linux-gnu/libghostty-vt.a`. Git ignored
+  that local build output. Verify that the ARM release build supplies
+  the library or builds it from source.
 - **Five rustfmt differences on main (FMT-BASELINE, P3)**: `rustfmt`
   wants four folded lines in `prune.rs` and a module order swapped in
-  `ownership.rs`. Builders leave them out of their commits; fix them in
-  one commit of their own.
+  `ownership.rs`. Keep these unrelated changes in a separate formatting
+  commit.
 - **Tracker's Get Info and preview labels are English
   (TRACKER-INFO-WORDS, P3)**: in German and Japanese, Get Info's labels
   (Size, Where, Came from, Deleted, Created, Modified, Permissions), the
@@ -22215,10 +22161,6 @@ spaces when another filter changes. Four tests, each failing on main
   bar 4 points past Armada's Screens window while the tabs' panel was
   12 points tall and blank, its text still in the tree. Flag text the
   tree has that is laid out with no room to show it.
-- **Builders can't keep their board under Armada (AGENT-BOARD-TMPDIR,
-  P3)**: `tools/dev/agent-board` refuses a `--file` outside `/var/tmp`,
-  while an Armada agent keeps its scratch in its own `TMPDIR`
-  (`~/tmp/olo-armada/…`). Accept the agent's `TMPDIR` too.
 - **Rex's Started column has 2 points to spare in Hindi (P3, a note)**:
   "12:00 अपराह्न" takes 78 of its 80 points. Widen the column if Started
   ever gains words.
@@ -22289,14 +22231,6 @@ spaces when another filter changes. Four tests, each failing on main
   (`4a4dbba95`, `e4a723cff`). Left: To Do still writes beside its
   executable (`crates/todo/src/demo.rs:111`); StyledEdit, Mesa,
   Session and Rex need a run with a populated home.
-- **Worktrees handed out from a small pool (TREE-POOL, P3, lead
-  tooling)**: after Ben's choice on 2026-12-12 to keep a worktree for
-  each agent and make them cheap. Today the lead makes a worktree by
-  hand for each new agent and removes build folders from lists. A small
-  tool that hands an agent a clean worktree at a named commit, records
-  who holds it and what it holds on disk, and takes it back when its
-  item is accepted. Plan first; nothing removes a worktree whose HEAD no
-  branch holds.
 - **Account Pool comparison.** Compare model, quota and reset time
   with Antigravity on the same computer when a live comparison is
   available. Retain checks for existing status settings and creating
@@ -22483,15 +22417,6 @@ spaces when another filter changes. Four tests, each failing on main
   and default actions. Find includes grids and folded text. Provide
   read-only `oa pin outline TREE` and `oa pin find TREE WORDS`.
   Keep the existing format and support older apps and hosts.
-- **The retired reviewers' tools go** (Ben, 2026-12-07: "don't worry
-  about any codex reviews -- actually remove that from the olo
-  workflow/rules and instead just make the rule that the lead agent
-  reviews the work of subagents"; the rules and the pair skill say so
-  since that day). Left in the tree, for a builder between items:
-  `tools/dev/pair review` and its help, `tools/dev/astra-review`, what
-  `tools/dev/pair self-test` and `tools/dev/follow` (`--quiet astra-`)
-  still know of a reviewer, `/var/tmp/olo-reviews` in the docs, and
-  the retired `olo-agents` skill's pages that describe review rounds.
 - **Armada is tested for real, every bundle** (Ben, 2026-12-08: "also
   make sure that all the work gets tested for real, including all the
   stuff that integrates with the harnessees they should be tested live
@@ -22501,17 +22426,14 @@ spaces when another filter changes. Four tests, each failing on main
   that was). So: a live suite in the tree, `tools/dev/armada-live`, on
   a scratch daemon built from the tree (never the host's own, never
   its Token Pool) with the real Claude Code, Codex and Antigravity as
-  agents, signed in in place with nothing copied, the smallest model
-  and prompts of a line; each bundle adds its cases (first start, an
-  approval reported and answered natively, a turn's end whole, a
+  agents, signed in in place with nothing copied. Use short prompts.
+  Each change adds its cases (first start, an approval reported
+  and answered natively, a turn's end whole, a
   message given without the input box, who typed, `oa wait`, a file
   in and out, a pin pressed with a file, a reminder after a real
-  compaction); the app used in a `tsession` against real agents, with
-  pictures; the lead runs every case itself before a commit and the
-  whole suite before a release; and on the host's own daemon after a
-  build is put there. The rule is
-  `/var/tmp/olo-armada-lead/items/LIVE-TESTS.md` on that host; the
-  first builder makes the tool with ARMADA-HOST-1 C.
+  compaction). The lead checks the app in a private `tsession` and
+  reviews its pictures. Run the relevant cases during development and
+  the full suite for a release. See [Armada live checks](HACKING.md#tested-for-real-toolsdevarmada-live-2026-12-08).
 - **Decided by Ben, 2026-12-08, 05:04 UTC ("all as recommended" to
   the lead's table of eight):** D1 to D6 are recorded at their items
   (ARMADA-HOST-9 stages 2 and 3, `oa prune`, MCP connectors,
@@ -22594,9 +22516,9 @@ spaces when another filter changes. Four tests, each failing on main
   said); path limits no longer kept named in `oa status` and the app;
   auto mode never over a mode a manifest names; other accounts still
   kept out, tested; `~/tmp` itself cleaned only once Set Up has shown
-  a person what is in it. Two READYs: A (agents start without bwrap,
-  its code gone), read twice and run live by the lead, then B (auto
-  mode, Set Up, `~/tmp`, the words). **Found by builder-4 and taken to
+  a person what is in it. The plan had two stages. Stage A removed
+  bwrap and tested agent launch. Stage B covered auto mode, Set Up,
+  `~/tmp` and wording. **Found by builder-4 and taken to
   Ben by itself when the facts are in:** with no sandbox any agent can
   ask a person's open terminal's key socket to sign with that
   person's own SSH keys, up to what their desktop asks; a check by
@@ -23600,7 +23522,7 @@ spaces when another filter changes. Four tests, each failing on main
   - [ ] The screen helper's own "Update Olo on this host to watch its
     screens live." (`screen_stream.rs`) can show in Armada, where the
     remedy is Set Up Agent Screens.
-  - [ ] `crates/rex-vt` fails `jato clippy --all-targets -D warnings`
+  - [ ] `crates/rex-vt` fails `jato dev clippy -p olo-rex-vt --all-targets -- -D warnings`
     at `HEAD` with the pinned toolchain (`field_reassign_with_default`
     twelve times, `chunks_exact_to_as_chunks` twice,
     `should_implement_trait` once, in `terminal.rs` and
@@ -23762,13 +23684,6 @@ spaces when another filter changes. Four tests, each failing on main
     screens were set up by then, `engine.rs`). Wanted: the folder on
     every agent's `PATH` whether or not it is there yet, or `oa screen
     start` saying the full path.
-  - [ ] **The pre-push checks' checkout is one path for every account**
-    (`tools/hooks/prepush-checks`: `/var/tmp/olo-prepush/tree` unless
-    `OLO_PREPUSH_TREE` says otherwise). From a second account on one
-    computer it is another account's worktree: `tools/dev/push` ended
-    "gitfile does not point to a valid repository" (the lead,
-    2026-12-08, pushing `d46edc07e`; pushed with the variable naming a
-    folder of its own). Wanted: a default of the account's own.
   - [ ] **"Approval sent." after "No, Exit"** on a folder's trust (the
     status line, seen in ARMADA-HOST-1 C's pictures): nothing was
     approved. The answer's own word. With C2's pass.
@@ -24077,10 +23992,9 @@ spaces when another filter changes. Four tests, each failing on main
     that draws a paste later than that is told `delivered` at once and
     the 3 s check that clears a text not taken never runs. Mostly it
     is taken soon after; where it isn't, the receipt is wrong.
-    builder-4's next item, in a worktree of its own while C waits on
-    `MAIN`: "empty again" counts only on a screen drawn after the
-    typing (an output count kept by the session, marked at the
-    typing), with a test whose fake draws late.
+    Record the session's output count at the keystroke and count
+    "empty again" only on a later screen. Test with a stand-in that
+    delays its first redraw.
   - [ ] **Auto Approve with Full Permissions on, for a lead too**
     (Ben, 2026-12-08, 07:18 UTC, request 66: "also the auto approve
     should work for the lead agent too even with full permissions on
@@ -25255,9 +25169,8 @@ spaces when another filter changes. Four tests, each failing on main
   "also, copy/pasting files from the user's desktop into an agent /
   terminal needs to work. there also needs to be a way for an agent to
   send files to the user. probably should have an Inbox tab in the app
-  where received items, like files, are stored.").** builder-3,
-  building (plan agreed 2026-12-07, pinned for Ben as `plan-host-2`),
-  in its own worktree beside ARMADA-HOST-1; the item is
+  where received items, like files, are stored.").** The plan agreed
+  on 2026-12-07 was pinned as `plan-host-2`. The item was recorded in
   `/var/tmp/olo-armada-lead/items/ARMADA-HOST-2.md` on that host. The
   measure is Rex: ⌘V of copied files or a picture and a drop on a pane
   put each file on the host and type its path (`apps/rex/src/ui.rs`
@@ -25807,33 +25720,26 @@ spaces when another filter changes. Four tests, each failing on main
 - **Fullscreen clear & `wlproxy` replay non-critical follow-ups (Round 2 review `astra-04b1dd260f`, 2026-11-28; reviewer's words):**
   - *`wlproxy` physical output identity matching across restarts (`crates/wlproxy/src/client.rs:1272`):* Match surviving `wl_output` globals across `app_server` restarts by a stable identity such as connector name when available (retiring ambiguous globals and advertising fresh ones) so unplugging monitor A while disconnected never maps monitor B onto A's client global.
   - *Delayed DMA-BUF fence null-commit ordering (`crates/app_server/src/shell/mod.rs:286`):* Associate fullscreen unmap cleanup with protocol unmap at request time (or tag with a fullscreen generation) so a fence-delayed null commit behind an older DMA-BUF cannot clear a newer fullscreen request queued before the fence signals.
-- **`tools/dev/agents`, the helpers as Claudes: what the reviews of the switch found that isn't its doing, or isn't closed by a list of commands (Round 1 reviews `astra-eff41dd932` and `agyrev-e637184885`, 2026-11-29; reviewers' words):**
-  - *A reviewer's shell is held by its commands' names, not by a sandbox (Astra #1, Opus #1; `claude_review_settings`, `REVIEW_READING`, `REVIEW_NOT`):* "Give the shell a read-only view of the checkout and dependency sources, with only the review output writable." "A sturdier fix, if bubblewrap is on the hosts, is to turn on Claude Code's Bash sandbox in its settings, so that writes from the shell follow the same Edit rules." (Done since: `find`, `awk`, `sort`, `uniq`, `xxd`, `sed` and `git grep` off its list, `git … --output` and `rg --pre` refused, its file tools writing `review.md` alone, `--restricted`. Left: whatever else an allowed name can be made to do, and what Claude Code's own checks of a command do and don't catch, which no review could run to see. The same of an investigator's and a builder's shell in a tree that isn't theirs to change: "Run mutation-capable commands in the investigator's scratch worktree and expose the lead's checkout read-only to those processes", Astra #3.)
-  - *No child of its own, held at the service (Astra #7; `crates/rex-link/src/agentd`):* "Disabling Claude's Agent and Workflow tools leaves an investigator's Bash tool available. The worker deny list omits native agent creation, and the Rex service permits children to start descendants … Enforce the worker's no-child role at the service boundary." (Not denied by name in a builder's settings: a builder working on the agents service itself starts children against a service of its own under /var/tmp.)
-  - *A helper's settings are a file in its own folder, read again when it is resumed (Astra #8, Opus #5):* "Those arguments name the settings *file* in helper-writable scratch, so even a correct mode string cannot establish which grants a resumed helper receives … Keep the settings in a parent-controlled location or pass the generated JSON by value." (Done since: no helper's file tools write its own `settings.json`, `brief.md` or `meta.json`, and `resume` refuses a record in another role's mode. Left: its shell can.)
-  - *The tmux fallback reads a Claude's screen by Antigravity's marks (Astra #10, #11, #12; `answer`, `state`, the folder-trust handler):* "The session selector searches for 'in this conversation'. Claude can offer 'during this session', which the selector misses. Conversely, the numeric-choice guard … permits Claude's 'allow all edits during this session (shift+tab)' label … Classify the full label by meaning and reject unknown, persistent, and mode-switching choices." "Python checks only the last line for Claude and reserves the spinner fallback for agy … a slow review can return 'finished a turn' before the report exists. Use the existing Claude screen classification for tmux." "On a clean account it cannot acknowledge the repository or a subsequent additional-directory prompt … Have the tmux trust handler verify the exact cwd and additional directories from the launch receipt." (Only where there is no Rex pane: in one, the service's own reading of the screen is used.)
-  - *A folder's name with a `*` in it widens a rule (Astra #15; `_path_rules`):* "A literal asterisk in a supported Unix worktree or scratch name becomes a wildcard in a file permission, extending it to neighboring paths … Escape literal directory components or reject unrepresentable paths."
-  - *The minder's stall check by each child's own deadline (Astra #13; `minder.md`):* "Keep one background watch, track each active worker's next stall check, and bound the watch by the earliest outstanding deadline." (Done since: its watch is 14 minutes, under the 15 a stall is given, and it looks at the others' `quiet_secs` after any event. Left: a deadline for each.)
-  - *The person's own Claude settings reach the minder and the investigator (Opus #15, Astra #2):* "Permission arrays merge across scopes, so any user-level allow, such as `Bash(jato:*)`, adds to the role's list. The checks can't see this." (The reviewer and the looks are `--restricted` and take none. The other two run in auto mode with the person's `env`, which is how they reach the Token Pool: restricted, they would need it given them.)
-  - *From its Round 2 (`astra-a0ede25a9a`, 2026-11-29), set aside after the last round; reviewer's words:*
-    - *A receipt of before a change of launch policy is replayed as it was (#2; `resume`, `crates/rex-link/src/agentd/ops.rs` replay):* "Rex replays the saved argument list, so the reviewer starts without `--restricted` and the minder gets the old shared `--add-dir` folders back. Even replacing the settings file would leave those arguments intact. Record a launch-policy version in the parent receipt. Refuse native replay for an older or unversioned receipt for these roles, or rebuild the current arguments with the saved conversation ID." (The minder started on 2026-11-29 before these fixes is such a one: it is left running, its children under it, and is not to be resumed once stopped.)
-    - *A local record gone while its helper runs (#1):* "Use the parent receipt for reuse and check the named helper's liveness directly before removing its directory. Cover missing and disagreeing local records." (Done since: the reuse checks read the parent's record first. Left: `names()` and `room()` go by the local one.)
-    - *Both of an investigator's folders against every checkout (#4):* "Validate the resolved helper and work directories against the protected checkout and linked worktrees before any cleanup, archive or launch." (Done since: its scratch is refused in the repository, over the helpers' home, the reviews or the scratch roots, and the helpers' home is refused in the repository. Left: other linked worktrees.)
-    - *A review trusts the checkout it reads, for good (#7):* "Rex writes its cwd and every additional directory to the account's Claude trust store … Later interactive sessions inherit that trust even after collection removes the reviewer. Use the checkout's explicit read grants without registering it for persistent trust, or scope the trust record to the reviewer."
-    - *A check of formatting that changes nothing is refused an investigator with the rest (#11):* "a formatting check in its private trial worktree is refused even when it only reports differences … preserve a read-only format check."
-    - *Progress by what a worker wrote, not by its terminal's last byte (#15, #14):* "Rex computes `quiet_secs` from the latest terminal output … A worker waiting on a hung operation can redraw its elapsed time throughout the watch … Compare meaningful output or transcript progress, ignoring spinner and clock changes as `progress()` already does." And in tmux: "every invocation creates a new progress table … Keep the progress timestamp across waits."
-    - *The code review's front door through to its launcher, in the checks (#16):* "Use an isolated two-commit fixture, clear the child marker for the simulated lead, and exercise dispatch with a fake launcher." (Done since: the marker cleared, a checkout of one commit skipped. Left: the fixture and the dispatch.)
-    - *A checkout's path with a space in it (#18):* "Following the brief sends `/var/tmp/QA` as the directory and `build` as the next Git argument … Shell-quote the tree in the instructions and verify that the same quoted invocation matches the reviewer's permission rule."
-    - *A cargo argument named like a subcommand (#19):* "A toolchain-selected test of an integration target named exactly `install` matches the install deny. Match the toolchain selector as one argument, or emit literal rules for supported selectors."
-  - *From the Opus Round 2 (`agyrev-622eb523a1`, 2026-11-29), set aside after the last round; reviewer's words:*
-    - *A plugin of the person's loads into a `--restricted` helper (#2; `launch_review`, `launch_opus`):* "Seen in this very session: a plugin's MCP server (`cc-plugin-easel`, tool `mcp__easel__chart`) came up despite `--restricted --strict-mcp-config`. The generated settings … turn off only `rust-analyzer-lsp`. A plugin can bring hooks, and hooks run without permission rules. Its MCP tool is not on the allow list, so `dontAsk` should refuse it … Whether a plugin's hooks run here is to check." (It is not among `~/.claude/settings.json`'s `enabledPlugins` nor `installed_plugins.json`: find what brings it, and the switch for none.)
-    - *`olo agent start CLI --resume ID` is the service's resume by another name (#5):* "the deny on `olo agent resume` doesn't cover `olo agent start <cli> --resume ID` … which is left to auto mode's judgment."
-    - *The looks' Write tool in auto mode (#10):* "In auto mode the Write tool isn't held to 'there' (the classifier is)": whether `--restricted`'s holding of the file tools to the working directories is all that keeps a look's writes in its folder, to check by trying one.
-- **Jato semantic-query launcher non-critical follow-ups (Round 2 review `astra-cf17b3756b`, 2026-11-28; reviewer's words):**
-  - *What removes a helper's folder, from Astra's review of `forget` (`astra-13e0f545e3`, 2026-11-29; its 1, 2, 4, 5 and 6 are fixed, `trimmed_and_ours`):* "Automatic cleanup can delete another lead's replacement … `tools/dev/agents:3768` removes by name outside the lock held by `forget` … Lead A's automatic tidy can check a week-old trimmed builder … While it is paused, A forgets the builder and lead B starts a new builder of the same name in the freed directory. The pending tidy then removes B's new folder … The build sweep has the same gap between its liveness check and removal of `target/` … Acquire the shared lifecycle lock for each destructive sweep and recheck the generation, ownership, liveness and retention condition under it before removal." And of its 1: "Record a pending resume in the parent receipt before the service call so an interrupted hand-over is known" (`forget` now refuses while a live child has the helper's name; the receipt still learns the new id only after the service answers).
-  - *Whose a trimmed helper is, from Opus's half of that review (`agyrev-cd655524ad`):* "A builder started by a minder M has `owner_window = W_M`. That window is in the lead's `owned_wins` only while M's own entry, live or exited, is still listed. The service trims exited records oldest first … For each builder, the lead is refused" (likely; and the week's tidy refuses it too). "Smallest fix: When a minder starts a helper … copy the minder's own trusted `owner_window` (the lead's window) into the helper's trusted record as, say, `lead_window`. Then accept `lead_window in owned_wins` in the trimmed branch, still requiring `ended`." And to check: "`owner_window` is compared as a bare window id … No session id is recorded or compared … At start, record the service's `session_id` beside `owner_window`".
-  - *Refresh saved `settings.json` on native `resume()` (`tools/dev/agents:3663`):* Re-emit a helper's `settings.json` under the lock before native `olo agent resume` so resumed pre-upgrade helpers pick up new `DENY` rules and capability changes.
-  - *Check running `jato rust-analyzer` daemon executable vs probed CLI binary (`tools/dev/agents:234`):* On Linux, verify a live daemon's executable matches the probed `jato` binary before advertising CLI semantic queries between a binary upgrade and the lead's one-time `jato rust-analyzer stop`.
+- **Rex service findings from the November 2026 helper reviews.**
+  The helper launcher has been retired. Check the following in Rex
+  itself, using an isolated service.
+  - Check whether `crates/rex-link/src/agentd` can enforce a restriction
+    on starting descendants. Disabling an agent's own tools still
+    left it able to ask the service to start a child.
+  - Check how `resume` and `olo agent start CLI --resume ID` apply
+    launch restrictions. `agentd/ops.rs` replayed the original
+    arguments even after those restrictions changed. A saved receipt
+    may need a policy version or a fresh argument list.
+  - Check whether adding a checkout or extra read directories to a
+    session leaves them permanently trusted in the account's Claude
+    settings after the session ends.
+  - Check `quiet_secs` with a stalled command that redraws a clock or
+    spinner. The last terminal byte can mask a lack of progress.
+  - Earlier reviews (`astra-a0ede25a9a`, `agyrev-622eb523a1`,
+    `astra-13e0f545e3`) also found races in the former launcher's
+    cleanup, stale settings on resume and rules that accepted more
+    shell arguments than intended. Those findings concerned the
+    retired launcher.
 - **Mail’s unread count at 1.25× (P3).** The number 5 and the label
   “5 unread” sit one pixel apart vertically. Align them in light and
   dark themes. The same offset appears in German and in v2026.12.16.2.
@@ -26009,16 +25915,6 @@ spaces when another filter changes. Four tests, each failing on main
 - **Rex minded-subagent notifications non-critical follow-ups (Round 2 reviews `astra-51c1ceff75`, `opus-look`, `agy-look`, 2026-11-28; reviewers' words):**
   - *Shared-minder escalation forwarding (Astra R2 #3):* backend done in Wave 1D (`wire::Told::Escalation`, `olo-rex-link agent follow --escalations` / `CAP_ESCALATION`); desktop UI display in `apps/rex` left for Wave 2A (`rex-ui-screens`).
   - *Pre-existing Preferences / kit visual polish (Opus R2 #2–#6, Neon-look R2 #2–#3):* (1) Disabled `CheckBox` contrast in dark mode and 1× light mode ("Draw the disabled checkbox frame in the disabled-text colour … In dark, move the disabled-text role one more step toward the panel colour so it's clearly below the secondary-text role, as it already is in light"; Neon-look: "Match the disabled checkbox text contrast to the window's disabled button text (`Use Default`, `Defaults`, `Revert`)"). (2) Two different reset idioms in neighbouring boxes (`Use Default` button in `Keep It Going` vs. frame `Reset` link in `Notifications`; aligning `Reset`'s right ink edge by ~1 pt). (3) Narrow editable `TextField` draws a trailing `…` ellipsis instead of clipping at the inner right padding (`rex-narrow-*-2x.png`). (4) Narrow `General` tab pane right gutter slightly wider than left gutter (`rex-narrow-*-2x.png`).
-- **`tools/dev/agents` non-critical hardening remainders (Round 2 code reviews `astra-36ecf4e49a` & `agyrev-89352811d0`, 2026-11-27; reviewers' words):**
-  - "Require a certain parent before every native launch and bind the launch to that verified window. A failed service probe inside Rex should report the failure instead of silently selecting the shared tmux server."
-  - "Give each tmux lead a stable identity and socket namespace, pass that identity to its minder, and filter management by it. Exclude the minder itself from its child watch."
-  - "Record the exact test-session owner at creation and match that owner before stopping a session" (avoid prefix match `agy-ui` hitting `agy-ui-kit`).
-  - "Give reviewer commands a read-only view of the reviewed tree with only scratch writable, or constrain the permitted argument forms" (`sort -o` etc. in `READING_RO`).
-  - "Version the launch policy and recreate the settings and arguments for the saved role when resuming an older record."
-  - "Provide session-local trust for [Opus] launch and use one component to answer the startup prompt" (avoid `hasTrustDialogAccepted` in `.claude.json`).
-  - "Provide a migration using verified Rex ancestry and the original cwd, or an explicit reconciliation operation for ambiguous old records" (pre-cutover records missing `root`).
-  - "Record the orchestration minder's ID/window and check that it is still the live parent before deferring" (promoted builder after minder exit).
-  - "Give [a tmux minder] a report or escalation file in its own folder that the lead's tmux watch actually recognizes."
 - **Rex's Host window and its confirmations, as two reviewers saw them
   beside the limits tweak** (2026-11-27; there before it; their words).
   Opus: "All three confirmations: the 30 pt alert stripe is empty. The
@@ -26540,14 +26436,9 @@ spaces when another filter changes. Four tests, each failing on main
     Inspection uses A's `last_pid` on the live process table, finds B's
     conversation lock … For exited entries, read only the recorded
     session and transcript."
-  - 12, 13, 17, 20 (`tools/dev/agents resume` and its record): "Only
-    fall back on positive evidence that the exact record is missing";
-    "Fallback resume can move the worker to a different checkout …
-    Persist the original working directory and reuse its saved
-    settings"; "A fallback launch bypasses worker admission checks";
-    "`seen()` reads the whole metadata object, spends time reading the
-    screen and status, then writes that old object back. A concurrent
-    stop can store `cli_session` and `ended` in between."
+  - Findings 12, 13, 17 and 20 concerned the retired launcher. Its
+    fallback could resume a worker in a different checkout and its
+    status refresh could overwrite a concurrent stop.
   - 14: "Locate agent P, then let it exit while later items in the
     batch are inspected. Phase two still reports `alive: true`. If P
     has been reused, its replacement's descendants can be attached to
@@ -26667,8 +26558,7 @@ spaces when another filter changes. Four tests, each failing on main
   the wide filter stays until one is written that goes by the program's
   own name, an interpreter's script by its path's parts, the helper's
   installed names, and the resolved Codex home, with both reviews'
-  cases as its tests. `tools/dev/agents` has its own copy of the test
-  for an older service (`at_rest`): to go when no such service is left.
+  cases as its tests.
 - **A command cut short on an agent's screen with no mark that says
   so** (the same review, its 3): "In the supported older Claude layout,
   a Bash command can show `cargo test &&` on one row and `cargo fmt` on
@@ -26951,10 +26841,10 @@ spaces when another filter changes. Four tests, each failing on main
   - *Merging it*: the pictures are LFS files and GitHub's LFS budget
     refuses new ones ("GitHub's LFS budget is used up", below), and the
     pages can't go without them (the site's builder stops at a picture
-    that isn't there). It is all on the local branch `site-refresh`:
-    once the budget is raised, `git switch main && git merge
-    site-refresh && tools/dev/push`, then `tools/deploy-website.sh`
-    (which asks before it signs in to Cloudflare: the person's).
+    that isn't there). The changes were on `site-refresh`. Once the
+    LFS budget permits, the lead can review and integrate them.
+    Deployment through `tools/deploy-website.sh` requires the person's
+    authorization to sign in to Cloudflare.
   - *Not pictured*, for want of a demo: Passwords (an empty vault),
     Activity Monitor, the Log Viewer and OS Updates (each can only show
     the computer it runs on: a demo for each, then a picture), DiskBackup,
@@ -29410,12 +29300,9 @@ spaces when another filter changes. Four tests, each failing on main
   too. if it's a window with a max size … just center it at the max
   size. and just make sure you test all these dragging scenarios in
   all the different tiling and non tiling modes … this might be a good
-  one to put an astra 6.2 agent on in a different worktree"). **In
-  hand**: a Codex agent (`tools/dev/agents`, named `snap-tiles`) in
-  the worktree /home/ben/worktrees/olo/snap-tiles (branch
-  `snap-tiles`, from e770d16cb), run from that worktree's own
-  `tools/dev/agents`; its brief is its folder's `brief.md`
-  (/var/tmp/olo-agents/snap-tiles). The swap pad's new picture (two
+  one to put an astra 6.2 agent on in a different worktree").
+  **November 2026 progress.** The `snap-tiles` branch started at
+  `e770d16cb`. The swap pad's new picture (two
   tabbed windows, an arrow each way) passed its checkpoint and both
   reviewers' looks, whose points went back to it (tabs narrower with
   the zoom mark, the pad 112 × 88, even margins, dark outlines), and
@@ -29434,10 +29321,8 @@ spaces when another filter changes. Four tests, each failing on main
   check failed only on slow-frame warnings it puts down to the
   machine's load (0.8 ms of CPU in a 14 ms frame): to see again on a
   quiet machine. Checked since (11:00): its crates' tests, the
-  standard drag suite and `chord-check` pass in my own runs
-  (`chord-check` looks for the apps in the tree's own `target`: in a
-  worktree built elsewhere, link that folder there for the run); both
-  reviewers saw the final pictures, and four points went back to it
+  standard drag suite and `chord-check` passed. Both reviewers
+  saw the final pictures and raised four points
   (the inactive mini tab's colour in dark, plain tabs under 1.5×, a
   cut title's ellipsis, the swap pad framed as the place pads are).
   Declined, as how the pads were before or by design: the whole
@@ -29448,16 +29333,14 @@ spaces when another filter changes. Four tests, each failing on main
   columns each from its own card, Weather's rain line three points
   tall, its sections' uneven gaps, "now" drawn in the colour of
   "Feels like", a hyphen for a minus, the assistant's suggestions as
-  links): for those apps' own pass. To do when it says done: read the whole diff, run its checks
-  (`tools/dev/snap-check`, `chord-check`, the crates' tests), picture
-  every state at 1×, 1.5× and 2× in light and dark, both reviewers,
-  the docs (HACKING's snapping and Zoom sections, the report), then
-  commit on the branch and bring it to main.
-  **Blocked** (2026-11-24): that worktree, its uncommitted work and the
-  agent's folder are on the laptop the work moved from, not on the dev
-  server, and the branch was never pushed. To go on: on the laptop, in
-  that worktree, commit and push the branch `snap-tiles`; then the
-  review above, here.
+  links). Keep these for the individual apps' design work.
+  **Blocked since 2026-11-24.** The laptop holds the uncommitted
+  changes and report. The branch never reached the dev server.
+  Recover the changes before continuing. The lead should review
+  the diff, check `tools/dev/snap-check`, `chord-check` and the
+  affected crates, and inspect every state in light and dark at 1×,
+  1.5× and 2×. Check HACKING's snapping and Zoom sections against
+  the result before integrating it.
 
 - **Token Pool sends exactly what Claude Code and Codex send, and counts
   and spends every reset credit** (Ben, 2026-11-19, with pictures of the
@@ -29776,10 +29659,8 @@ spaces when another filter changes. Four tests, each failing on main
   words (the windowing mode's on-screen line). App names not in the
   list stay English everywhere ("Logs", "Disk Usage", "Drive Setup"):
   to decide with the names that are translated ("Kalender",
-  "Aktivitätsanzeige"). Bulk translation went to Codex agents when the
-  catalogs were in a crate; `tools/dev/agents` wants a crate, and
-  `data/words` isn't one: the tool to take a data folder, one agent to
-  a file.
+  "Aktivitätsanzeige"). For bulk translation, assign each catalog
+  in `data/words` to one editor at a time.
   **From the two looks at these pictures** (2026-11-20; real, and not
   this change's): a form's menus each begin after their own label, so
   five in a column begin at five places, and longer words show it
@@ -29918,7 +29799,7 @@ spaces when another filter changes. Four tests, each failing on main
   arms fall between pixels; the kit hints its text with skrifa's
   autohinter, vertically only (`text_system.rs`). To draw app_server's
   the same way, tabs' titles compared before and after at every scale
-  (`OLO_CAPS_SHEET=DIR cargo test -p app_server --lib caps_to_look_at
+  (`OLO_CAPS_SHEET=DIR jato dev test -p app_server --lib caps_to_look_at
   -- --ignored` writes every cap).
 
 - ~~**Two more rules for a paragraph's breaks**~~ Done (2026-11-24;
@@ -31467,15 +31348,12 @@ spaces when another filter changes. Four tests, each failing on main
   … 22 commits touched them during this window. In six, the catalogs
   were the only shared-crate change. Shipping catalogs as versioned data
   would let a wording edit bypass recompilation of dependent apps. A
-  one-string edit is a good benchmark"). The catalogs are compiled into
-  olo-kit-base (`crates/kit-base/src/words.rs`), so every word added
-  rebuilds the 41 apps built on it, and the pre-push hook builds the
-  whole workspace in release (`tools/hooks/pre-push`). Read at start
-  instead, as versioned data (from the build's or the installed share
-  folder), a catalog change would rebuild nothing. Measure first, with a
-  one-string edit: the builds it costs now and after, against a read at
-  each app's start (and what in-place reload, tests and agents' screens
-  need); then do it if it pays.
+  one-string edit is a good benchmark"). In 2026 the catalogs were
+  compiled into olo-kit-base. Every edit rebuilt 41 dependent apps,
+  and the former push hook built the whole workspace in release.
+  The proposal was to read versioned catalogs at startup and measure
+  both build cost and startup time, including in-place reloads,
+  tests and agent screens.
   **Measured, and done** (2026-11-20; HACKING, "Words in the person's
   language", "The catalogs are data, read at start"). A one-word edit
   of the German catalog, release, this computer: 48 crates built again,
@@ -31786,10 +31664,10 @@ spaces when another filter changes. Four tests, each failing on main
   at a time where narrow, its welcome without its picture where short).
   Viewer (a PDF window 400 wide, its tools folding into a menu; Codex
   subagent). Every app is clean tiled into each layout on the smallest
-  screen and the person's three (45 apps on 4 screens, 56.5 s), and
-  the pre-push hook keeps it so: it lints what a push changed tiled too,
-  on those screens (`ui-lint --tiles --screens`, the person's read from
-  their session). To try: upgrade from Deskbar's tray, then tile any
+  screen and the person's three (45 apps on 4 screens, 56.5 s).
+  The former push hook checked tiled windows on those screens
+  (`ui-lint --tiles --screens`). To try, upgrade from Deskbar's tray
+  and tile any
   app into a half, a quarter or a third.
 
 - **Deskbar's fold arrows: ▸ closed, ▾ open** (Ben, 2026-11-19: "For

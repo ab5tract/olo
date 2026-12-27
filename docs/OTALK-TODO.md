@@ -483,7 +483,7 @@ Apply the relevant checks to each completed bundle. Use the repository’s curre
 
 - [x] **R1. Integrate with Olo’s build and test tools.**
   - [x] Add package discovery and affected-test selection for `.otalk`, spec, catalog, fixture and API changes. Confirm [test-changed](../tools/dev/test-changed) selects the right crates even when no Rust file changed.
-  - [x] Use `jato dev` while editing and `jato cargo test` for fresh results. At bundle completion run formatting, targeted compiler checks, Clippy and the relevant tests together. Document the normal Cargo fallback when Jato is absent.
+  - [x] Have the lead run formatting with `cargo fmt` and targeted compiler checks, Clippy and relevant tests with `jato dev`, one command at a time. Reserve `jato cargo` for release preparation or a specific Jato dev bug. Document the normal Cargo fallback when Jato is absent.
   - [x] Cover parser errors, type checking, incremental builds, VM limits, layer ordering, data invariants, permissions, migrations, agent protocol and crash recovery with focused tests.
   - [x] Exercise one installation end to end from a clean Olo checkout with no Ply3 checkout. Repeat with no agent running. Keep stand-ins for remote systems and use isolated, disposable profiles under `/var/tmp`.
   - [x] Verify a normal Rust app builds and runs without an otalk package or service. Check the desktop’s startup path when the experiment is disabled.
@@ -530,8 +530,8 @@ Apply the relevant checks to each completed bundle. Use the repository’s curre
 
 - [ ] **S3. Review the candidate.**
   - [x] Update the Olo Book, Hacking guide, developer examples, word catalogs, test instructions and draft release notes for the parts actually shipped.
-  - [x] Assemble the review package with scope, base, patch identity, tests, measurements, pictures and unresolved decisions. Follow the repository’s lead-first review order before commit approval.
-  - [x] Have independent QA exercise the exact candidate, including the no-Ply3 installation, agent flow, data restore, denied access, safe start and direct upgrade. Record the evidence and remaining issues.
+  - [x] Give the lead the scope, base, patch identity, tests, measurements, pictures and unresolved decisions. The lead reviews the combined changes, verifies them and commits locally on the selected branch.
+  - [x] Have the lead coordinate independent QA on the exact candidate, including the no-Ply3 installation, agent flow, data restore, denied access, safe start and direct upgrade. Record the evidence and remaining issues.
   - [ ] For an Olo publication, run the existing release checks including [release-upgrade](../tools/dev/release-upgrade) through the normal release process. A pilot build does not authorize a release or a change to anyone’s session.
 
 ## T. Expansion decision

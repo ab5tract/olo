@@ -122,15 +122,25 @@ The values in a percentile column can come from different edits.
 
 ## Reproduce a measurement
 
-Use a private release target under `/var/tmp`. Keep the same target for
-all commands. Each script prints the path of its reports. These are
-performance probes for the pilot. Routine checks use the dev profile.
-Without Jato, use `cargo build --release` with the same arguments.
+For routine headless checks use `/usr/bin/python3 tools/dev/otalk --build`.
+For a performance probe, the lead builds the affected packages with the
+release profile. In the [target discovery example](../HACKING.md#finding-the-dev-programs-for-tsession),
+replace the build command with the first command below. Keep the pipe
+into Python. The example exports the parent of the `release` directory
+as `CARGO_TARGET_DIR` for the scripts.
+Each script prints the path of its reports.
 
 ```sh
-export CARGO_TARGET_DIR="$(mktemp -d /var/tmp/otalk-release.XXXXXXXX)"
-jato cargo build --release --locked -p olo-otalk -p app_server -p olo-session -p olo-bus -p olo-fakesound
-jato cargo build --release --locked -p otalk-providers --example burst
+jato dev build --release --locked --message-format=json-render-diagnostics -p olo-otalk -p app_server -p olo-session -p olo-bus -p olo-fakesound
+jato dev build --release --locked --message-format=json-render-diagnostics -p otalk-providers --example burst
+```
+
+Build the example only for `otalk-burst`. If the second command reports
+a different target, pass its `release/examples/burst` executable to
+`otalk-burst --provider PATH`. Keep the desktop target for all scripts.
+Without Jato, use `cargo build` with the same arguments.
+
+```sh
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --series novel
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --edits 25 --typing --series novel
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --series alternating

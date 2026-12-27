@@ -84,12 +84,15 @@ An app depends on `olo-kit` alone and names everything through it
 
 `crates/kit/examples/book.rs` counts the primes below a number: on a
 worker, showing how far it has got, stopping when told. It has one of
-everything. Run it in a test session (never on the person's screen):
+everything. Build the headless session tools and export `CARGO_TARGET_DIR`
+as in [HACKING](HACKING.md#finding-the-dev-programs-for-tsession).
+Use Jato's reported example path if it puts the example in a different
+build directory. Run it only in a test session.
 
 ```
-cargo build -p olo-kit --example book
+jato dev build --cargo-profile --message-format=json-render-diagnostics -p olo-kit --example book
 T=/usr/bin/python3\ tools/dev/tsession
-$T start bk --scale 2 && $T run bk target/debug/examples/book
+$T start bk --scale 2 && $T run bk "$CARGO_TARGET_DIR/debug/examples/book"
 $T shot bk /var/tmp/bk.png && $T review bk
 ```
 
@@ -1587,7 +1590,7 @@ their screen).
 
 **Does it look right?**
 
-- `tsession start NAME --scale 2`, `tsession run NAME target/debug/…`,
+- `tsession start NAME --scale 2`, `tsession run NAME "$CARGO_TARGET_DIR/debug/…"`,
   `tsession shot NAME out.png`, `tsession zoom …`. Then `tsession
   scale NAME 1`, `1.5`, `1.25`, `1.75` *while it runs*, and `tsession
   theme NAME dark`. It must be perfect at every one.
@@ -1597,9 +1600,9 @@ their screen).
   shows). A finding at one scale only is a real bug until shown
   otherwise. While the book's example was written it found the chart's
   bars one device pixel off their frame at 1.5× and nowhere else.
-- `cargo ui-lint`: the kit's forms and every Preferences panel through
-  the same review with no display, at 1×, 1.5× and 2×, light and dark
-  (the pre-commit hook runs it). Add a test for a new widget
+- Run `tools/dev/panel-lint` during development. It checks the kit's
+  forms and every Preferences panel without a display at 1×, 1.5×
+  and 2× in light and dark. Add a test for a new widget
   (`crates/kit/tests/lint.rs`: `Lint::new().window(&options, |cx|
   View { .. })`, then `assert_clean`). A test that presses what a
   window drew opens it with `olo_kit::open_window` under a `Lint`
@@ -1608,8 +1611,9 @@ their screen).
   `cx.headless_button_with` for one with Shift, ⌘ or Ctrl held, as a
   list's multiple selection reads them), with whatever else must land
   before the next frame in the same step.
-- `tools/dev/ui-lint`: the same of every app, live, each in a session
-  of its own (the pre-push hook runs it).
+- `tools/dev/ui-lint --dev` checks running apps, each in a session
+  of its own. The lead runs the broader layout checks on the release
+  candidate before publication.
 - Changing something global (a metric, hinting, how a control draws)?
   `tools/dev/kit-compare OLD NEW`: two builds of the same window,
   pixel for pixel, at every scale and theme, to show it changed what
@@ -1640,9 +1644,10 @@ their screen).
 - Reload in place: `tsession start NAME --session`, rebuild, `tsession
   reload NAME`: its windows come back as they were.
 
-**Is it fast?** On release builds (`TSESSION_PROFILE=release`), with
-the machine quiet, before and after, with the numbers in the commit
-message.
+**When to measure.** Measure a performance change or a slowdown you
+observe. Build the affected packages with `jato dev build --profile release -p
+PACKAGE` and set `TSESSION_PROFILE=release`. Use a quiet machine and
+record the results in the commit message.
 
 - `tools/dev/cost PID [SECONDS]`: the process's share of a core, its
   wakeups, and each window's frames with their cost. At rest: 0
@@ -1670,16 +1675,16 @@ message.
 - [ ] `tsession review` finds nothing at 1×, 1.5× and 2× (1.25× and
       1.75× where drawing depends on the scale), light and dark, with
       the scale changed while it ran and every tab visited.
-- [ ] One picture of each batch of shots looked at with your own eyes.
+- [ ] Review every changed window and state in the pictures.
 - [ ] Agents can read and drive it: the tree names what's there.
 - [ ] It comes back after `tsession reload`.
-- [ ] What per-frame, per-event or idle work changed is measured
-      before and after on release builds; the numbers are in the
-      commit message.
+- [ ] For performance work, include the measurements in the handoff.
 - [ ] New widget or behaviour another app could use: in `crates/kit`,
       with an example, a lint test, and its paragraph in HACKING.md.
-- [ ] `cargo build --release --workspace` (the person's session then
-      offers it; never install or reload it yourself).
+- [ ] Run focused checks and tests with `jato dev`. The lead reviews
+      the changes, builds the affected packages, runs the larger
+      checks and commits locally on the working branch. Full workspace
+      tests and builds with `jato cargo` belong to final release preparation.
 - [ ] The docs say what the code now does: HACKING.md, this book, and
       docs/TODO.md for what was left.
 - [ ] A journal entry for anything visible (`tools/journal.py add`).
