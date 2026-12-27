@@ -3665,6 +3665,9 @@ Claude Code und Codex nutzen ihre eigenen Anmeldungen, solange er aus ist. Nicht
 Clean Up
 Aufräumen
 
+Clean Up All
+Alles aufräumen
+
 Clean Up Microphone Sound
 Mikrofonton säubern
 
@@ -11416,6 +11419,12 @@ In Fenster verschieben
 
 Move Here
 Hierher bewegen
+
+Move Icon
+Symbol verschieben
+
+Move Icons
+Symbole verschieben
 
 Move Tab Left
 Tab nach links bewegen
@@ -34497,6 +34506,9 @@ Bei nur einer automatischen Kachel keinen Abstand lassen
 
 Snap at screen edges
 An Bildschirmrändern einrasten
+
+Snap to Grid
+Am Raster einrasten
 
 Spacing
 Abstände

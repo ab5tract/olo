@@ -86,8 +86,9 @@ pub enum ToHub {
     Changed(Vec<watch::Change>),
     /// Preferences ▸ Tracker changed (or was first read).
     Settings(olo_protocol::TrackerSettings),
-    /// Deskbar moved (Preferences ▸ Deskbar ▸ Place): redraw any open desktop window.
-    Deskbar(olo_protocol::deskbar::Spot),
+    /// Deskbar moved (Preferences ▸ Deskbar ▸ Place), folded or unfolded
+    /// (`DeskbarSettings::is_folded`): redraw any open desktop window.
+    Deskbar(olo_protocol::deskbar::Spot, bool),
     /// A panel changed the space available for desktop icons.
     FreeAreas,
     /// A picture is ready: a thumbnail, an AppImage's icon.
@@ -1443,8 +1444,8 @@ impl Hub {
                     self.refresh();
                 }
             }
-            ToHub::Deskbar(spot) => {
-                if desktop::set_deskbar_spot(spot) {
+            ToHub::Deskbar(spot, folded) => {
+                if desktop::set_deskbar(spot, folded) {
                     self.desktop_refresh();
                 }
             }
@@ -1748,11 +1749,11 @@ fn main() {
                 *u = s.tiling.ungrouped_apps.clone();
             }
             *OWN_WORKSPACE.lock().unwrap_or_else(|e| e.into_inner()) = s.tiling.app_workspace(APP_ID);
-            to_hub(ToHub::Deskbar(s.deskbar.spot()));
+            to_hub(ToHub::Deskbar(s.deskbar.spot(), s.deskbar.is_folded()));
             to_hub(ToHub::Settings(s.tracker))
         });
         let desktop_arg = args.iter().any(|a| a == "--desktop");
-        desktop::set_deskbar_spot(current.deskbar.spot());
+        desktop::set_deskbar(current.deskbar.spot(), current.deskbar.is_folded());
         let settings = current.tracker;
         shared().show_navigator.store(settings.show_navigator, Ordering::Relaxed);
         columns::follow_settings(&settings);

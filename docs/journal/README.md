@@ -65,6 +65,17 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *01:25* — Before (left) and after (right). The password lock was only in Security ▸ Screen Lock, where it counted whole minutes from the last input. It is in Screen Saver ▸ Fade now as well. On both pages the slider sets when the screen locks after the screen saver starts: immediately, 5 seconds later, or up to 3 hours later. The line under it says how long the computer goes unused before it locks, or that the displays turn off first. Run module is now called Start after.
 
 ![Screen Saver: the password lock counts from its start](2026-12-27/012524-screen-saver-the-password-lock-counts-from-its-s.png)
+### The desktop's grid takes a folded Deskbar's column
+
+*12:26* — With Deskbar folded away, the icons start at the screen's edge, and Snap to Grid and Clean Up use the column Deskbar keeps free while it's open. The button that unfolds it stays clear of the first icon.
+
+![The desktop's grid takes a folded Deskbar's column](2026-12-27/122627-the-desktop-s-grid-takes-a-folded-deskbar-s-colu.png)
+
+### Snap to Grid and Clean Up on the desktop
+
+*09:57* — The desktop's menu has Snap to Grid, off by default. With it on, a dropped icon lands in the nearest free cell of the grid. Clean Up moves each icon you placed to its nearest free cell, so a group keeps its shape. Hold Shift as you open the menu for Clean Up All, which puts every icon back on the grid in name order.
+
+![Snap to Grid and Clean Up on the desktop](2026-12-27/095752-snap-to-grid-and-clean-up-on-the-desktop.png)
 
 ## 2026-12-26
 

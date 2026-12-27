@@ -3663,7 +3663,10 @@ Claude Code and Codex use their own sign-ins while it’s off. Nothing is resta
 बंद रहने तक Claude Code और Codex अपने लॉगिन इस्तेमाल करते हैं। कुछ भी रीस्टार्ट नहीं होता।
 
 Clean Up
-साफ़ करें
+व्यवस्थित करें
+
+Clean Up All
+सब व्यवस्थित करें
 
 Clean Up Microphone Sound
 माइक्रोफ़ोन की आवाज़ साफ़ करें
@@ -11416,6 +11419,12 @@ Move Group to Window
 
 Move Here
 यहाँ ले जाएँ
+
+Move Icon
+आइकन ले जाएँ
+
+Move Icons
+आइकन ले जाएँ
 
 Move Tab Left
 टैब बाएँ ले जाएँ
@@ -34498,6 +34507,9 @@ Skip spacing for a single auto-tiled window
 
 Snap at screen edges
 स्क्रीन के किनारों पर स्नैप करें
+
+Snap to Grid
+ग्रिड पर स्नैप करें
 
 Spacing
 खाली जगह

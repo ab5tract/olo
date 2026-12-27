@@ -3665,6 +3665,9 @@ Claude Code et Codex utilisent leurs propres connexions tant qu’il est éteint
 Clean Up
 Ranger
 
+Clean Up All
+Tout ranger
+
 Clean Up Microphone Sound
 Nettoyer le son du micro
 
@@ -11416,6 +11419,12 @@ Déplacer le groupe dans la fenêtre
 
 Move Here
 Déplacer ici
+
+Move Icon
+Déplacer l’icône
+
+Move Icons
+Déplacer les icônes
 
 Move Tab Left
 Déplacer l’onglet à gauche
@@ -34501,6 +34510,9 @@ Ignorer l’espacement pour une seule fenêtre en mosaïque automatique
 
 Snap at screen edges
 Aimanter aux bords de l’écran
+
+Snap to Grid
+Aimanter à la grille
 
 Spacing
 Espacement
