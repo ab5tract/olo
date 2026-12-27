@@ -394,12 +394,15 @@ impl WindowCore {
             (true, None, kept) => Some(kept.unwrap_or_default()),
         };
         let asked = node.scroll.as_ref().filter(|h| h.asked()).cloned();
+        let rows_changed = node.scroll.as_ref().is_some_and(|h| h.0.rows_changed.take());
         if node.scroll.as_ref().map(|h| h.id()) != was {
             // (Its view's own, kept while it wasn't shown: the scale may
             // have changed meanwhile.)
             if let Some(handle) = &node.scroll {
                 handle.snap(self.gfx.scale_factor);
             }
+            self.reshaped();
+        } else if rows_changed {
             self.reshaped();
         }
         // (Asked to go somewhere by whoever built it: once it's laid

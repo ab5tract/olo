@@ -5570,6 +5570,16 @@ it.
   for forms on the panel so the values clear the scrollbar. When the
   bar hides, the form uses the full width again. A heading above the
   view can reserve `vertical_bar_space()` for the bar and its gap.
+  Wheel turns scroll smoothly by default. For whole vertical rows, set
+  `ScrollHandle::wheel_row_pitch` before building the scroller. The pitch
+  must divide the full scroll distance. For uneven rows, pass increasing
+  offsets from zero through the maximum to `wheel_row_starts` as an
+  `Arc<[i32]>`. Both use device pixels. Measure again when the scale or
+  layout changes. A zero pitch or empty slice restores smooth scrolling.
+  Thumb drags, touchpad gestures and horizontal turns still move freely.
+  Use `ScrollView::clip_bottom(points)` to hide a partial last row from
+  drawing and hit testing. The scroll range and thumb size stay the same.
+  Pass zero between stops to show the full view and keep its wrapper.
   `auto_hide(true)` shows the vertical bar only while what it holds
   overflows (panes side by side); its content scrolls (clipped to the
   view, measured) with the bar hidden too, so the bar comes as soon as
@@ -21123,6 +21133,11 @@ for libinput's notches and synthetic ones alike), its value and its
 headless at 1× and 2× (a page reporting `scrollY` in its title, and
 StyledEdit's view compared shot to shot), a notch moves Chrome 48, 96
 and 24 CSS px and StyledEdit 48, 96 and 24 points at 1, 2 and 0.5.
+High-resolution wheels can split one notch across several reports.
+`WheelAxis` keeps each axis's fractional units until they add up to a
+whole unit. At 0.55× speed, eight reports of 15 units send 66 units in
+all, the same as one report of 120. Changing direction or speed or
+leaving the surface clears the remainder.
 `{"type":"frames"}`'s `wheel` says the last notch as it came (value,
 120ths, the speed) and as it went (value, 120ths, to which kind of
 program): a person's mouse whose notches feel short is read there. Chromium is recognised before

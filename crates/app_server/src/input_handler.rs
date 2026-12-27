@@ -146,7 +146,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (asus_keys.rs).
         let pressed = evt.state() == KeyState::Pressed;
         let swap = &self.settings.keyboard.swap_alt_super;
-        let key = match self.asus_rows.route(|| evt.device().id(), key, pressed, Event::time(&evt).micros(), self.settings.keyboard.asus_display_key(), |key| as_swapped(swap, || evt.device().name(), key)) {
+        let key = match self.asus_rows.route(
+            || evt.device().id(),
+            key,
+            pressed,
+            Event::time(&evt).micros(),
+            self.settings.keyboard.asus_display_key(),
+            |key| as_swapped(swap, || evt.device().name(), key),
+        ) {
             crate::asus_keys::Route::Pass => key,
             crate::asus_keys::Route::Modifier(sent) => sent,
             crate::asus_keys::Route::Swallow => return KeyAction::None,
@@ -333,10 +340,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let app = focused.as_ref().map(|w| w.app_id());
         if !self.app_chords.is_empty() {
             let id = app.as_deref().unwrap_or_default();
-            let local = olo_protocol::app_keys::LOCAL_CHORDS.contains(&id) && focused.as_ref().and_then(|w| w.wl_surface()).is_some_and(|surface| {
-                use smithay::wayland::{compositor, xdg_toplevel_tag::XdgToplevelTagSurfaceData};
-                compositor::with_states(&surface, |s| s.data_map.get::<XdgToplevelTagSurfaceData>().is_some_and(|d| d.tag().is_some_and(|t| t.split_whitespace().any(|t| t == olo_protocol::app_keys::LOCAL_CHORDS_TAG))))
-            });
+            let local = olo_protocol::app_keys::LOCAL_CHORDS.contains(&id)
+                && focused.as_ref().and_then(|w| w.wl_surface()).is_some_and(|surface| {
+                    use smithay::wayland::{compositor, xdg_toplevel_tag::XdgToplevelTagSurfaceData};
+                    compositor::with_states(&surface, |s| {
+                        s.data_map.get::<XdgToplevelTagSurfaceData>().is_some_and(|d| d.tag().is_some_and(|t| t.split_whitespace().any(|t| t == olo_protocol::app_keys::LOCAL_CHORDS_TAG)))
+                    })
+                });
             self.chord_focus(id, local);
         }
         let focus = app.as_deref().map_or(crate::keymap::Focus::Olo, |id| crate::keymap::Focus::of(id, &self.settings.keyboard.terminal_apps, &self.settings.keyboard.browser_apps));
@@ -1808,8 +1818,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let k = self.settings.wheel_speed.clamp(0.25, 4.0);
         let (value, d) = if v != 0.0 { (v, v120) } else { (h, h120) };
         self.last_wheel = Some((olo_protocol::WheelNotch { value, v120: d.unwrap_or(0.0) as i32, speed: k, ..Default::default() }, std::time::Instant::now()));
-        let scale = |d: Option<f64>| d.map(|d| (d * k).round());
-        ((h * k, v * k), (scale(h120), scale(v120)))
+        let [x, y] = &mut self.wheel_axes;
+        let (h, h120) = x.scale(h, h120, k);
+        let (v, v120) = y.scale(v, v120, k);
+        ((h, v), (h120, v120))
     }
 
     /// Fingers back on the touchpad, a click or another scroll: a glide

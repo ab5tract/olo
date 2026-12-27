@@ -233,6 +233,13 @@ impl Bar {
         g.agent(agent::Node { role: "ScrollBar", name: Some("Scroll Bar".into()), value: Some(SharedString::from(format!("{at:.2}"))), bounds: geo.track, enabled, ..Default::default() });
     }
 
+    fn measured(&self, forward: bool, page: bool, scale: f32) -> Option<f32> {
+        if !self.vertical {
+            return None;
+        }
+        self.handle.measured_row_offset(forward, page, scale).map(|y| -f32::from(y))
+    }
+
     fn mouse_down(&self, e: &MouseDownEvent, cx: &mut WindowCx) {
         let geo = self.geometry(cx.listener_bounds(), cx.scale_factor());
         if geo.max <= 0.5 {
@@ -243,7 +250,10 @@ impl Bar {
         match part {
             Part::Back | Part::Forward => {
                 let forward = part == Part::Forward;
-                let at = self.row.map_or_else(|| offset + if forward { LINE } else { -LINE }, |row| next_row(offset, row, forward, 1.));
+                let at = match self.row {
+                    Some(row) => next_row(offset, row, forward, 1.),
+                    None => self.measured(forward, false, cx.scale_factor()).unwrap_or(offset + if forward { LINE } else { -LINE }),
+                };
                 self.set(at, cx);
             }
             Part::Track => {
@@ -251,7 +261,7 @@ impl Bar {
                 let before = geo.knob.is_some_and(|k| if self.vertical { e.position.y < k.top() } else { e.position.x < k.left() });
                 let at = match self.row {
                     Some(row) => next_row(offset, row, !before, (view / row - 1.).round().max(1.)),
-                    None => offset + if before { -view } else { view } * 0.9,
+                    None => self.measured(!before, true, cx.scale_factor()).unwrap_or(offset + if before { -view } else { view } * 0.9),
                 };
                 self.set(at, cx);
             }
@@ -281,6 +291,7 @@ impl Bar {
         cx.on_next_frame(move |cx| {
             cx.with_node(node, |cx| {
                 let now = std::time::Instant::now();
+                let scale = cx.scale_factor();
                 let Some(held) = cx.node_state::<BarState>().held.as_mut() else { return };
                 let (part, since) = (held.part, held.since);
                 let previous = held.last;
@@ -291,6 +302,13 @@ impl Bar {
                         let steps = |at: std::time::Instant| (at.saturating_duration_since(since + HOLD).as_secs_f32() * HELD_SPEED / row).floor();
                         if steps(now) > steps(previous) {
                             bar.set(next_row(offset, row, part == Part::Forward, 1.), cx);
+                        }
+                    } else if let Some(next) = bar.measured(part == Part::Forward, false, scale) {
+                        let elapsed = now.saturating_duration_since(previous.max(since + HOLD)).as_secs_f32();
+                        if next != offset && elapsed * HELD_SPEED >= (next - offset).abs() {
+                            bar.set(next, cx);
+                        } else {
+                            held.last = previous;
                         }
                     } else {
                         let dir = if part == Part::Back { -1.0 } else { 1.0 };
@@ -490,6 +508,7 @@ pub struct ScrollView {
     sticky: Option<(usize, f32, Element)>,
     /// Room above and below what scrolls, inside the frame (`margin`).
     margin: (f32, f32),
+    clip_bottom: Option<f32>,
     children: SmallVec<[Element; 4]>,
 }
 
@@ -508,6 +527,7 @@ impl ScrollView {
             on_scroll: None,
             sticky: None,
             margin: (0.0, 0.0),
+            clip_bottom: None,
             children: SmallVec::new(),
         }
     }
@@ -520,6 +540,14 @@ impl ScrollView {
     /// shown are whole.
     pub fn margin(mut self, top: f32, bottom: f32) -> Self {
         self.margin = (top.max(0.0), bottom.max(0.0));
+        self
+    }
+
+    /// Hide the bottom of the viewport without changing the scroll range
+    /// or the thumb. Pass zero to show it all while keeping the same
+    /// content wrapper, for example when scrolling between whole rows.
+    pub fn clip_bottom(mut self, points: f32) -> Self {
+        self.clip_bottom = Some(points.max(0.0));
         self
     }
 
@@ -640,9 +668,10 @@ impl IntoElement for ScrollView {
             Some((_, height, _)) if sticking => *height,
             _ => 0.0,
         };
-        let has_sticky = self.sticky.is_some();
-        let mut content = if has_sticky {
-            div().absolute().left(px(0.0)).top(px(-cut)).right(px(0.0)).bottom(px(0.0))
+        let clip = self.sticky.is_some() || self.clip_bottom.is_some();
+        let trim = self.clip_bottom.unwrap_or_default();
+        let mut content = if clip {
+            div().absolute().left(px(0.0)).top(px(-cut)).right(px(0.0)).bottom(px(-trim))
         } else {
             div().absolute().left(px(inset)).top(px(inset + above)).right(px(right)).bottom(px(bottom + below))
         };
@@ -709,7 +738,7 @@ impl IntoElement for ScrollView {
         .absolute()
         .inset_0();
         let content = content.children(self.children);
-        let content = if has_sticky { div().absolute().left(px(inset)).top(px(inset + cut + above)).right(px(right)).bottom(px(bottom + below)).overflow_hidden().child(content) } else { content };
+        let content = if clip { div().absolute().left(px(inset)).top(px(inset + cut + above)).right(px(right)).bottom(px(bottom + below + trim)).overflow_hidden().child(content) } else { content };
         let mut root = div().relative().size_full().child(backdrop).child(content);
         if let Some((_, height, header)) = self.sticky
             && sticking

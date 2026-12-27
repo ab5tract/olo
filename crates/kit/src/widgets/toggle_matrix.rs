@@ -621,6 +621,8 @@ impl IntoElement for ToggleMatrix {
         // Layout can clamp the scroll offset before the bounds callback.
         // Remember which row was at the top, or whether we were at the end.
         let pitch = grid.rows.overflow().then(|| points(grid.rows.edge(1)));
+        let step = pitch.map(pixels).unwrap_or_default();
+        state.scroll.wheel_row_pitch(if step <= grid.rows.viewport { step } else { 0 });
         let restore = state.row_pitch.get().zip(pitch).and_then(|(before, after)| {
             let at = state.scroll.offset().y;
             let limit = state.scroll.max_offset().height;

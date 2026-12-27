@@ -434,6 +434,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// The last wheel notch as it came and as it went (`Reply::Frames`'s
     /// `wheel`), and when.
     pub last_wheel: Option<(olo_protocol::WheelNotch, std::time::Instant)>,
+    pub(crate) wheel_axes: [crate::scroll::WheelAxis; 2],
     pub pointer_track: crate::cursor::Track,
     /// When `tick` last did its work (at most every `TICK`).
     pub last_tick: Option<std::time::Instant>,
@@ -2081,6 +2082,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             pointer_track: Default::default(),
             input_counts: Default::default(),
             last_wheel: None,
+            wheel_axes: Default::default(),
             last_tick: None,
             tick_owed: false,
             seat_name,

@@ -151,6 +151,7 @@ fn initial(settings: Option<Settings>, language: PreparedLanguage) -> Appearance
         crate::tip::set_delay(s.tip_delay_ms);
         crate::when::set_twenty_four_hour(s.clock.twenty_four_hour);
         olo_interface::set_natural_swiping(s.touchpad.natural_swiping());
+        olo_interface::set_wheel_speed(s.wheel_speed);
         crate::widgets::strip::set_dot_fade(s.unread_dot_fade());
     }
     // (The words' language with the look: before any window is made.)
@@ -278,6 +279,7 @@ fn look(settings: Settings) {
     crate::tip::set_delay(settings.tip_delay_ms);
     // (And which way a swipe goes Back: the touchpad's natural swiping.)
     olo_interface::set_natural_swiping(settings.touchpad.natural_swiping());
+    olo_interface::set_wheel_speed(settings.wheel_speed);
     // (And whether a tab's red dot fades once read, and over how long.)
     crate::widgets::strip::set_dot_fade(settings.unread_dot_fade());
     // (And the clock's 12 or 24 hours: every time said again in them.)

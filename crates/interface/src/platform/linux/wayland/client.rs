@@ -67,6 +67,7 @@ use crate::{
 };
 use crate::{
     SharedString,
+    platform::WHEEL_NOTCH,
     platform::linux::{
         LinuxClient, get_xkb_compose_state, is_within_click_distance,
         layout::{self, MIN_KEYCODE},
@@ -81,9 +82,6 @@ use crate::{
 };
 
 const UNKNOWN_KEYBOARD_LAYOUT_NAME: SharedString = SharedString::new_static("unknown");
-
-/// Olo: how far a wheel's notch scrolls, in points (the egui kit's).
-const WHEEL_NOTCH: f32 = 48.0;
 
 #[derive(Clone)]
 pub struct Globals {
@@ -1457,12 +1455,18 @@ impl WaylandClient {
 
 impl LinuxClient for WaylandClient {
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
-        self.0.borrow().outputs.iter().map(|(id, output)| Rc::new(WaylandDisplay { id: id.clone(), name: output.name.clone(), bounds: output.bounds_in_points(), arrival: output.arrival }) as Rc<dyn PlatformDisplay>).collect()
+        self.0
+            .borrow()
+            .outputs
+            .iter()
+            .map(|(id, output)| Rc::new(WaylandDisplay { id: id.clone(), name: output.name.clone(), bounds: output.bounds_in_points(), arrival: output.arrival }) as Rc<dyn PlatformDisplay>)
+            .collect()
     }
 
     fn display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
         self.0.borrow().outputs.iter().find_map(|(object_id, output)| {
-            (object_id.protocol_id() == id.0).then(|| Rc::new(WaylandDisplay { id: object_id.clone(), name: output.name.clone(), bounds: output.bounds_in_points(), arrival: output.arrival }) as Rc<dyn PlatformDisplay>)
+            (object_id.protocol_id() == id.0)
+                .then(|| Rc::new(WaylandDisplay { id: object_id.clone(), name: output.name.clone(), bounds: output.bounds_in_points(), arrival: output.arrival }) as Rc<dyn PlatformDisplay>)
         })
     }
 
@@ -2885,7 +2889,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         // Olo: a wheel's notches eased in over the frames
                         // to come, as the egui kit's (48 points a notch).
                         drop(state);
-                        window.add_wheel(point(discrete.x * WHEEL_NOTCH, discrete.y * WHEEL_NOTCH), position, modifiers);
+                        window.add_wheel(point(discrete.x * WHEEL_NOTCH, discrete.y * WHEEL_NOTCH), position, modifiers, wl_pointer.version() >= 8);
                         return;
                     }
                     // Fingers on the touchpad, then (app_server's glide,

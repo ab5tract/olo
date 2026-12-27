@@ -6,6 +6,22 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### One wheel turn leaves four whole shifts in view
+
+*10:41*
+
+The grid moves by two complete rows at this wheel speed. The column headings stay put. Drag the thumb to stop anywhere between rows.
+
+![One wheel turn leaves four whole shifts in view](2026-12-27/104146-one-wheel-turn-leaves-four-whole-shifts-in-view.png)
+
+### Roster stopped partway through a shift
+
+*10:41*
+
+One turn of the wheel left part of the Midday shift under the headings and cut off the bottom of Shift 6.
+
+![Roster stopped partway through a shift](2026-12-27/104146-roster-stopped-partway-through-a-shift.png)
+
 ### Quiz spells out the count in German
 
 *10:20*
