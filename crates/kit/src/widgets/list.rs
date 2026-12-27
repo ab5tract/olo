@@ -547,10 +547,7 @@ impl ListModel {
                 let row = before.as_deref().map_or(Some(shown), |before| before.get(shown).copied())?;
                 shown_of.get(row).copied().filter(|&s| s != usize::MAX)
             };
-            let state = &mut m.state;
-            state.selected = state.selected.iter().filter_map(|&s| follow(s)).collect();
-            state.anchor = state.anchor.and_then(follow);
-            state.cursor = state.cursor.and_then(follow);
+            m.state.remap_rows(follow);
         }
         let cursor = m.state.cursor();
         m.sorted = Some(Sorted { order: order.clone(), by: sort });
@@ -1979,6 +1976,8 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
                     None if alone => {
                         m.state.selected.clear();
                         m.state.anchor = None;
+                        m.state.cursor = None;
+                        m.state.roving = false;
                     }
                     _ => {}
                 }

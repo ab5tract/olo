@@ -4046,6 +4046,14 @@ starting with it; a space continues a name but starts nothing, so Space
 is Quick Look only while no name is being typed). An empty list says
 why (`empty_text("No lines match.")`).
 
+When sorting, filtering or refreshing changes row positions, call
+`ListState::remap_rows` with a function from each old row index to its
+new index. Return `None` for items that left the list. Activity uses the
+process ID and start time to follow a process across readings. The
+selection, Shift anchor and keyboard cursor follow their own items,
+even when the cursor sits outside the selection. Remap when the row
+order changes and before deciding which actions to enable.
+
 A submenu keeps the keyboard however it opened: one opened by the
 pointer resting on its item asks for its grab with the serial its menu
 did (no new press), and Smithay's replaced pointer grab then ended the
