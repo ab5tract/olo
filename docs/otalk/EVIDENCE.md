@@ -5,11 +5,99 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The [r8 checks](#eighth-pilot-checks) cover private windows, editor
+The [r9 checks](#ninth-pilot-checks) cover Sam, game controls,
+sound, and pictures. The [r8 checks](#eighth-pilot-checks) cover private windows, editor
 timings and shutdown. The [r7 checks](#seventh-pilot-checks) cover the desktop menus, embedded
 Rex and automatic layout. The [r5 archive](#fifth-pilot-archive) and
 [build record](#fifth-pilot-build) document the earlier release-profile
 measurements. These results do not replace the opt-in user trials.
+
+## Ninth pilot checks
+
+The [local pilot for Linux x86_64](PILOT.md#play-sam-and-change-the-course)
+includes Sam and the O Rings version 2. The archive has SHA-256
+`1697e2e3de49a36468bb0ccba875e282ecf20bd8808c5e5e29ef059c5ad040ff`. The extracted host has SHA-256
+`b915d7d510a9a99817c670f771598b9bf4d7d5d1261d83e9a7fb0587bdbd8434`. The pilot tool checked 15 workspace packages
+and opened 13 apps in a fresh home. We verified all 129 file hashes
+after extraction. The portrait in the package matches the original PNG.
+
+### Playing and changing Sam
+
+- The [game](../../data/otalk/apps/sam) passed 43 checks, including
+  backward jumps, a bark in either direction, cats, acorns, a rare
+  pizza, [half a heart from a bowl](../journal/2026-12-26/192245-sam-splashes-in-biscuit-bay.png)
+  and the [flagpole finish](../journal/2026-12-26/192245-for-sir-samwise.png).
+  Ten starts per course produced more than one pair of bowl locations
+  on each of the three original courses, Kite Hollow and Sandbar.
+  Each run had two distinct bowls. Leaving the window kept both in place.
+- The [game driver](../../tools/dev/otalk-game) ran with
+  `--tiles --menus --scenes`. It checked 408 pictures in each of the
+  development and release builds. It used all three themes and five
+  scales. The game passed. Six advisories in each run concerned the
+  separate window menu. We measured the full “Change Game” label and
+  found at most one pixel of difference between the top and bottom
+  margins. Another 90 German cases covered the portrait and Windmill
+  Pass. We checked the translated labels for full and empty bowls,
+  the extra life, the safety star and the ring sparkle on the native
+  control tree.
+- Super+Tab switched between Sam and DeskCalc. Arrows worked after
+  switching back, including before the first mouse click. A bark opened
+  a stream on the isolated test speaker. A muted bark opened none.
+  After we resumed a paused slide, the speaker reported a nonzero
+  signal for the landing. We did not check physical output or clipping.
+- The [embedded Rex test](../../tools/dev/otalk-embedded) used
+  `--game --pictures --fractional`. A stand-in recorded the terminal
+  input. The driver submitted Kite Hollow through the client.
+  We reviewed the prompt, the entered
+  text, the offer and the accepted change in 60 combinations. Sam
+  could play course four in the original window. This test used no
+  external provider account.
+- An agent also used the public client to add a second jump and a
+  crescent sprite to the cat. Two checks failed before the change.
+  All 45 passed with the layer enabled. Disabling it restored both
+  original source files byte for byte and left the layer editable.
+  Neither edit requested new access. Each of the 137 marked definitions
+  in the base game parsed on its own.
+
+### Saved games and regressions
+
+We paused and closed Sam in r8 with two hearts and one ring, reopened
+it in r8 and upgraded it. The first version of the change passed its
+source checks but fell back to version 1 when the window opened. We
+kept the original whole-heart counter and added a separate half-heart
+flag. The upgraded game stayed on version 2 through two launches with
+all the earlier state intact. A rollback at half a heart now gives
+version 1 one hit before the game ends. Returning to the newer game
+after a fatal hit in the old game correctly shows zero hearts.
+
+The two closed-profile upgrades covered the base alone and a profile
+with the original Kite Hollow. With the guide’s example layer, X
+barked, the sound gained an echo and the collar changed color. The
+base passed 43 checks, 44 with either layer and 45 with both. Both
+profiles also passed a safe-mode probe. The longer Sandbar course passed
+16 checks on version 1 and 44 on version 2.
+
+Rust checks covered keyboard focus, cancellation after a sound
+request, two files arriving together, picture limits and comparison
+archives. An 8 MiB file used to overflow a comparison when its bytes
+were written as decimal numbers in JSON. Compare now sends the
+pictures in a separate bounded archive. A decorative picture stays
+visible and has no label in the control tree.
+
+Across nine Rust packages, 598 tests passed. The packed-source check
+first caught a Quiz edit for the next build while the suite was running.
+All 13 source tests passed against the exact r9 files. The Python
+drivers passed 33 tests. A copy of the game with a sprite that used
+`theme.pane` had 44 inconclusive checks without an open window.
+After the fix all 44 passed. The checks cover all 15 color roles in
+light and dark mode. A native window’s custom colors take precedence.
+
+The [layout matrix](../../tools/dev/otalk-layouts) also passed 3,048
+cases for the 15 other apps and examples, including the five alternate
+native apps. These checks used disposable profiles. The [pilot
+decision](DECISION.md) still calls for human trials. The [r8 editor
+measurements](MEASUREMENTS.md#eighth-pilot-build) remain above the
+proposed 100 ms target.
 
 ## Eighth pilot checks
 

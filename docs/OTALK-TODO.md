@@ -2,7 +2,7 @@
 
 [Vision and architecture deck](otalk.html) · [Verification record](otalk/EVIDENCE.md) · [Run the pilot](otalk/PILOT.md)
 
-**December 26, 2026.** The [r8 x86_64 pilot](otalk/EVIDENCE.md#eighth-pilot-checks)
+**December 26, 2026.** The [r9 x86_64 pilot](otalk/EVIDENCE.md#ninth-pilot-checks)
 has 299 of 310 steps verified across 55 complete deliverables out of 60.
 Try [Change Game](otalk/PILOT.md#play-sam-and-change-the-course) to add
 a fourth course, sprite art and a jump rule to Sam in the same window.
