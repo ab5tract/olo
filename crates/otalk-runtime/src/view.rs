@@ -3,9 +3,11 @@
 mod breakdown;
 mod composites;
 pub(crate) mod data_table;
+mod date_picker;
 mod playfield;
 pub(crate) mod rows;
 mod stepper;
+pub(crate) mod toggle_matrix;
 mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -49,6 +51,18 @@ pub struct Node {
     pub rules: Vec<String>,
 }
 impl Node {
+    pub(crate) fn is_input(&self) -> bool {
+        matches!(self.kind.as_str(), "Field" | "Editor" | "Stepper" | "DatePicker")
+    }
+
+    /// An item with this control inside uses the ordinary Tab order,
+    /// even without a change handler. Tab skips a read-only date but
+    /// still visits a read-only matrix so the user can browse its cells.
+    pub fn needs_row_tab_order(&self) -> bool {
+        self.is_input()
+            || matches!(self.kind.as_str(), "Button" | "Check" | "Switch" | "Choices" | "Slider" | "CommandMenu" | "Rows" | "ItemList" | "Breakdown" | "ToggleMatrix" | "DataTable" | "Table")
+    }
+
     /// A secret field always uses the single-line password control.
     pub fn multiline(&self) -> bool {
         self.props.get("secret") != Some(&J::Bool(true)) && (self.kind == "Editor" || self.kind == "Field" && self.props.get("many_lines") == Some(&J::Bool(true)))
@@ -78,10 +92,7 @@ impl Node {
             && self.callbacks.is_empty()
             && !self.props.contains_key("name")
             && self.children.iter().any(|child| {
-                matches!(child.kind.as_str(), "Field" | "Editor" | "Stepper")
-                    && child.props.get("name") == self.props.get("label")
-                    && child.props.get("hidden") != Some(&J::Bool(true))
-                    && child.props.get("away") != Some(&J::Bool(true))
+                child.is_input() && child.props.get("name") == self.props.get("label") && child.props.get("hidden") != Some(&J::Bool(true)) && child.props.get("away") != Some(&J::Bool(true))
             })
         {
             return "";
@@ -110,6 +121,8 @@ pub(crate) enum Target {
     Direct,
     Table(String),
     Count { from: i64, to: i64, live: bool },
+    Date(date_picker::Bounds),
+    Toggle(toggle_matrix::Bounds),
     Step(i64),
 }
 
@@ -127,6 +140,8 @@ pub struct Builder {
     keys: HashSet<String>,
     parts: HashMap<(u16, String), usize>,
     sprites: playfield::Budget,
+    calendar_day: Option<i32>,
+    has_matrix: bool,
 }
 
 impl Builder {
@@ -153,7 +168,12 @@ impl Builder {
                 None => format!("{}[{}]", node.kind, self.nodes.len()),
             };
         }
-        if node.key.len() > 2048 {
+        let mut longest = node.key.len();
+        if node.kind == "ToggleMatrix" {
+            self.has_matrix = true;
+            longest += toggle_matrix::longest_suffix(&node);
+        }
+        if longest > 2048 {
             return too_much("The control ID is too long.");
         }
         if !self.keys.insert(node.key.clone()) {
@@ -165,11 +185,20 @@ impl Builder {
     fn inactive(&self) -> bool {
         self.stack.iter().any(|n| n.props.get("disabled") == Some(&J::Bool(true)) || n.props.get("away") == Some(&J::Bool(true)))
     }
-    pub fn finish(self, revision: u64) -> Res<(View, HashMap<u64, Callback>)> {
+    pub fn finish(self, vm: &mut Vm, revision: u64) -> Res<(View, HashMap<u64, Callback>)> {
         if !self.stack.is_empty() {
             return stop("The view has an unfinished container.");
         }
-        Ok((View { nodes: self.nodes, revision }, self.calls))
+        if let Some(day) = self.calendar_day
+            && date_picker::visible(&self.nodes)
+        {
+            crate::native::wake_at_midnight(vm, day);
+        }
+        let view = View { nodes: self.nodes, revision };
+        if self.has_matrix {
+            toggle_matrix::check_ids(vm, &view, &self.keys)?;
+        }
+        Ok((view, self.calls))
     }
 }
 
@@ -196,9 +225,13 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
     let mut handlers = vec![];
     let mut views = HashMap::new();
     let mut table = (node.kind == "DataTable").then(data_table::Input::default);
+    let picker = node.kind == "DatePicker";
     for (idx, v) in used.args.iter().zip(args) {
         let arg = &element.args[*idx as usize];
         let name = arg.name.to_string();
+        if picker && name == "marks" && v.as_list().len() > date_picker::MAX_MARKS {
+            return stop(format!("Give DatePicker at most {} marks.", date_picker::MAX_MARKS));
+        }
         if let Some(input) = &mut table {
             let slot = match name.as_str() {
                 "headings" => Some(&mut input.headings),
@@ -301,7 +334,7 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
     if node.kind == "Labeled" && node.props.get("label").and_then(J::as_str).is_none_or(|label| label.trim().is_empty()) {
         return stop("Give `Labeled` a visible label.");
     }
-    if matches!(node.kind.as_str(), "Field" | "Editor" | "Stepper")
+    if node.is_input()
         && node.props.get("name").and_then(J::as_str).is_none_or(str::is_empty)
         && let Some(parent) = builder(vm)?.stack.last().filter(|n| n.kind == "Labeled")
         && let Some(label) = parent.props.get("label").and_then(J::as_str)
@@ -319,21 +352,35 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
         vm.charge(64)?;
         node.props.insert("hidden".into(), true.into());
     }
+    if picker || node.kind == "Stepper" {
+        if builder(vm)?.stack.iter().any(|n| n.props.get("away") == Some(&J::Bool(true))) {
+            vm.charge(64)?;
+            node.props.insert("away".into(), true.into());
+        }
+        if node.label().trim().is_empty() && node.props.get("hidden") != Some(&J::Bool(true)) {
+            return stop(format!("Give {} a name or put it inside Labeled.", node.kind));
+        }
+    }
+    let dates = if picker { Some(date_picker::prepare(vm, &mut node)?) } else { None };
+    let matrix = if node.kind == "ToggleMatrix" {
+        // A parent can disable the grid. A missing callback alone still
+        // lets the user read the cells with the keyboard.
+        if builder(vm)?.inactive() {
+            vm.charge(64)?;
+            node.props.insert("disabled".into(), true.into());
+        }
+        Some(toggle_matrix::prepare(vm, &mut node, &mut handlers)?)
+    } else {
+        None
+    };
     let count = if node.kind == "Stepper" {
         if let Some((name, _)) = handlers.iter_mut().find(|(name, _)| name == "edit") {
             vm.charge(64)?;
             *name = "change".into();
             node.props.insert("live".into(), true.into());
         }
-        if builder(vm)?.stack.iter().any(|n| n.props.get("away") == Some(&J::Bool(true))) {
-            vm.charge(64)?;
-            node.props.insert("away".into(), true.into());
-        }
         if !handlers.iter().any(|(name, _)| name == "change") {
             handlers.retain(|(name, _)| name != "enter");
-        }
-        if node.label().trim().is_empty() && node.props.get("hidden") != Some(&J::Bool(true)) {
-            return stop("Give Stepper a name or put it inside Labeled.");
         }
         Some(stepper::Range::read(vm, &mut node)?)
     } else {
@@ -348,9 +395,11 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
         for (name, function) in handlers {
             let id = callback_id();
             let parent = b.stack.last_mut().expect("open control");
-            let target = match (name.as_str(), count) {
-                ("pick", _) if table.is_some() => Target::Table(parent.key.clone()),
-                ("change", Some(range)) => Target::Count { from: range.from, to: range.to, live: parent.props.get("live") == Some(&J::Bool(true)) },
+            let target = match (name.as_str(), count, dates, matrix) {
+                ("pick", _, _, _) if table.is_some() => Target::Table(parent.key.clone()),
+                ("change", Some(range), _, _) => Target::Count { from: range.from, to: range.to, live: parent.props.get("live") == Some(&J::Bool(true)) },
+                ("change", _, Some(bounds), _) => Target::Date(bounds),
+                ("change", _, _, Some(bounds)) => Target::Toggle(bounds),
                 _ => Target::Direct,
             };
             b.calls.insert(id, Callback { function, origin: origin.clone(), target });

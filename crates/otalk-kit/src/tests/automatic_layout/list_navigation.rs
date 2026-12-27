@@ -1069,3 +1069,99 @@ fn tab_prefers_the_selected_job_over_the_scrolled_position() {
     assert_eq!(read(w, "Events"), "1/1/0");
     w.close();
 }
+
+#[test]
+fn a_click_inside_a_date_or_a_drag_between_cells_leaves_the_row_alone() {
+    let _lint = Lint::new();
+    for row in ["ListItem", "Row"] {
+        let source = r#"app Jobs {
+            state opens = 0
+            state day: Date? = date(2028, 1, 31)
+            view { Panel {
+                ItemList {
+                    ROW(name: "Edit", press: () => opens += 1) {
+                        DatePicker(day, name: "Visit", width: 180, change: d => day = d)
+                    }
+                    ROW(name: "Browse", press: () => opens += 10) {
+                        ToggleMatrix(["Ana"], ["Monday", "Tuesday"], [[false, true]], width: 320, height: 72, change: (r,c,on) => opens += 100)
+                    }
+                }
+                Text("{opens}", name: "Opens")
+            } }
+        }"#
+        .replace("ROW(", &format!("{row}("));
+        let hub = open_source(&source);
+        let w = &hub.windows[&1];
+        room(w, 840, 560, 1.);
+        click_button(w, "Visit");
+        let field = read(w, "Opens");
+        let from = center(w, "Ana, Monday");
+        let to = center(w, "Ana, Tuesday");
+        click_at(w, from, olo_kit::MouseButton::Left, true);
+        click_at(w, to, olo_kit::MouseButton::Left, false);
+        wait(w);
+        assert_eq!((field, read(w, "Opens")), ("0".into(), "0".into()), "{row}");
+        for at in [center(w, "Visit"), from] {
+            let blank = olo_kit::point(px(500.), at.y);
+            for (start, end) in [(at, blank), (blank, at)] {
+                click_at(w, start, olo_kit::MouseButton::Left, true);
+                click_at(w, end, olo_kit::MouseButton::Left, false);
+                wait(w);
+                assert_eq!(read(w, "Opens"), "0", "{row} from {start:?} to {end:?}");
+            }
+        }
+        for at in [center(w, "Visit"), from] {
+            for down in [true, false] {
+                click_at(w, olo_kit::point(px(500.), at.y), olo_kit::MouseButton::Left, down);
+            }
+        }
+        wait(w);
+        assert_eq!(read(w, "Opens"), "11", "{row}");
+        w.close();
+        let disabled = open_source(&source.replace("change:", "disabled:true, change:"));
+        let w = &disabled.windows[&1];
+        let nodes = room(w, 840, 560, 1.);
+        for name in ["Visit", "Ana, Monday"] {
+            let n = named(&nodes, name);
+            let inside = olo_kit::point(px(n.x + n.width / 2.), px(n.y + n.height / 2.));
+            click_at(w, inside, olo_kit::MouseButton::Left, true);
+            click_at(w, olo_kit::point(px(500.), inside.y), olo_kit::MouseButton::Left, false);
+        }
+        wait(w);
+        assert_eq!(read(w, "Opens"), "0", "disabled inputs in {row}");
+        w.close();
+    }
+}
+
+#[test]
+fn return_in_a_row_control_reaches_the_default_button() {
+    let _lint = Lint::new();
+    let app = r#"app Jobs {
+        state log = ""
+        state day: Date? = date(2028, 1, 31)
+        view { Panel {
+            ItemList {
+                ROW(id:"job",name:"Open",press:()=>log+="a") { CONTROL }
+            }
+            Button("Save",kind:.main,press:()=>log+="s")
+            Text("Seen {log}",name:"Events",id:"events")
+        } }
+    }"#;
+    for row in ["ListItem", "Row"] {
+        let app = app.replace("ROW", row);
+        for control in [r#"DatePicker(day,name:"Visit",width:220,change:d=>day=d)"#, r#"ToggleMatrix(["Morning"],["Open"],[[true]],width:220,height:96)"#] {
+            let hub = open_source(&app.replace("CONTROL", control));
+            let w = &hub.windows[&1];
+            type_key(w, "tab");
+            type_key(w, "enter");
+            assert_eq!(read(w, "Events"), "Seen a");
+            type_key(w, "tab");
+            type_key(w, "enter");
+            assert_eq!(read(w, "Events"), "Seen as");
+            type_key(w, "shift-tab");
+            type_key(w, "space");
+            assert_eq!(read(w, "Events"), "Seen asa");
+            w.close();
+        }
+    }
+}

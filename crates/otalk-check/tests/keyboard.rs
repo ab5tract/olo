@@ -1104,3 +1104,71 @@ fn a_read_only_rows_view_and_a_disabled_parent_do_not_capture_tab() {
     }"#;
     replay(app, &[press("Tab"), press("Space"), expect("events", "1")]);
 }
+
+#[test]
+fn a_read_only_picker_or_matrix_keeps_each_job_in_the_tab_order() {
+    let app = r#"app Jobs {
+        state log = ""
+        view job(i:Int) {
+            if i == 0 { ListItem(id:"first",press:()=>log+="a") { Text("First") } }
+            if i == 1 { ListItem(id:"second",press:()=>log+="b",double_press:()=>log+="d") { Text("Second") } }
+            if i == 2 { ListItem { CONTROL } }
+        }
+        view { Panel {
+            LIST
+            Text(log,id:"events")
+            Button("Save",kind:.main,press:()=>log+="s")
+        } }
+    }"#;
+    for list in [r#"ItemList { job(0); job(1); job(2) }"#, r#"Rows(3,height:90,id:"jobs",row:i=>job(i))"#] {
+        for (control, focusable) in [
+            (r#"DatePicker(date(2028,1,31),name:"Visit")"#, false),
+            (r#"DatePicker(date(2028,1,31),name:"Visit",disabled:true,change:d=>log+="wrong")"#, false),
+            (r#"ToggleMatrix(["Day"],["On"],[[true]])"#, true),
+            (r#"ToggleMatrix(["Day"],["On"],[[true]],locked:"Final",change:(r,c,on)=>log+="wrong")"#, true),
+            (r#"ToggleMatrix(["Day"],["On"],[[true]],disabled:true,change:(r,c,on)=>log+="wrong")"#, false),
+        ] {
+            let source = app.replace("LIST", list).replace("CONTROL", control);
+            let mut steps = vec![press("Tab"), press("Tab"), press("Enter"), expect("events", "bd"), press("Tab")];
+            if focusable {
+                steps.extend([press("Space"), expect("events", "bd"), press("Tab")]);
+            }
+            steps.extend([press("Space"), expect("events", "bds")]);
+            replay(&source, &steps);
+        }
+    }
+}
+
+#[test]
+fn return_in_a_row_control_reaches_the_default_button() {
+    let app = r#"app Jobs {
+        state log = ""
+        state day: Date? = date(2028, 1, 31)
+        view { Panel {
+            ItemList {
+                ROW(id:"job",name:"Open",press:()=>log+="a") { CONTROL }
+            }
+            Button("Save",kind:.main,press:()=>log+="s")
+            Text("Seen {log}",name:"Events",id:"events")
+        } }
+    }"#;
+    for row in ["ListItem", "Row"] {
+        let app = app.replace("ROW", row);
+        for control in [r#"DatePicker(day,name:"Visit",width:220,change:d=>day=d)"#, r#"ToggleMatrix(["Morning"],["Open"],[[true]],width:220,height:96)"#] {
+            replay(
+                &app.replace("CONTROL", control),
+                &[
+                    press("Tab"),
+                    press("Enter"),
+                    expect("events", "Seen a"),
+                    press("Tab"),
+                    press("Enter"),
+                    expect("events", "Seen as"),
+                    press("Shift+Tab"),
+                    press("Space"),
+                    expect("events", "Seen asa"),
+                ],
+            );
+        }
+    }
+}

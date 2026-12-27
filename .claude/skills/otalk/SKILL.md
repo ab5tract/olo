@@ -37,6 +37,10 @@ layout, keep its structure and the IDs of controls the person uses.
   and limits. Use `edit` in place of `change` when Save depends on what
   the user types. Keep the last valid count and disable Save when the
   handler receives `none`. See Pantry and Fieldbook.
+* Bind `DatePicker(day, change: d => day = d)` to a `Date?` in a
+  `Labeled` group. Olo handles typing, the calendar and date limits.
+  A blank or invalid date gives `none`. If the date is required,
+  disable Save while `day == none`. Use `YYYY-MM-DD` in checks.
 * Put commands in a `Toolbar` or `CommandMenu`, document tabs in
   `TabBar` and final actions in `ActionBar`. Mark the primary button
   `.main` and deletion `.destructive`. Give a long button a `short`
@@ -47,6 +51,11 @@ layout, keep its structure and the IDs of controls the person uses.
   Set `query` from a field with `search: true`. Use stable keys if rows
   can move. The host sorts and filters, and `select` gets the original
   index. Use `Dashboard` and `Metric` for a set of summary figures.
+* Use `ToggleMatrix` for a grid of independent checkboxes. Supply row
+  and column names and one list of booleans per row. Store the new
+  value from `change: (r, c, on) => cells[r][c] = on`. If rows or
+  columns can move, supply stable `row_keys` or `column_keys`. Use
+  at most 128 rows, 128 columns and 4,096 cells.
 * Pair a `Bar` with its status `Text` in a `Toolbar`. The track runs
   under both labels. Use `Progress` for a task with counts, `Trend`
   for percentage history and `Breakdown` to compare quantities.

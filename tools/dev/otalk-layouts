@@ -16,8 +16,8 @@ helper = Path(__file__).with_name("otalk")
 otalk = runpy.run_path(str(helper if helper.is_file() else Path.cwd() / "tools/dev/otalk"))
 DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
          "pantry", "fieldbook", "sam")
-GERMAN = ("hours", "billing", "pantry", "fieldbook")
-APPS = ("hours", "billing", "notebook", "planner", "availability", "starter", *DEMOS)
+GERMAN = ("hours", "billing", "pantry", "fieldbook", "roster")
+APPS = ("hours", "billing", "notebook", "planner", "availability", "starter", "roster", *DEMOS)
 THEMES = ("light", "dark", "night")
 SCALES = (1, 1.25, 1.5, 1.75, 2)
 TILES = {
@@ -41,6 +41,81 @@ FIELD_COUNTS = {
     "fieldbook-over": 1000, "fieldbook-blur": 1000, "fieldbook-original": 4, "fieldbook-corrected": 4,
 }
 RECIPES = ("Lemon couscous", "Chickpea salad", "Mint yogurt dip", "Spiced pita chips", "Garlic hummus", "Honey yogurt")
+
+
+# The same date and shifts in every language make selection and focus
+# comparable across the inline month, its popup and the compact grid.
+ROSTER = """app Roster {
+    state day: Date? = date(2028, 1, 31)
+    state shifts = false
+    state closed = false
+    state locked = false
+    state slots = filled(3, with: filled(7, with: false))
+    state edits = 0
+
+    action assign(row: Int, column: Int, on: Bool) {
+        slots[row][column] = on
+        edits += 1
+    }
+
+    view for line roster {
+        Panel(density: .compact) {
+            if shifts {
+                ToggleMatrix(["Morning shift", "Midday shift", "Evening shift"],
+                    ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+                    slots, id: "grid", name: "Schedule", current: 1,
+                    short_rows: ["AM", "Noon", "PM"], short_columns: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+                    disabled: closed, locked: if locked { "Published" } else { "" }, change: assign)
+            } else {
+                Form {
+                    Labeled("Date", id: "when") {
+                        DatePicker(day, id: "start", earliest: date(2028, 1, 20), latest: date(2028, 3, 10),
+                            marks: [date(2028, 2, 29)], mark: "Booked", disabled: closed, change: d => day = d)
+                    }
+                }
+            }
+            ActionBar {
+                Text(if shifts { "{edits}" } else { day?.iso ?? "?" }, id: "value", name: "Selection")
+                Check(closed, "Closed", id: "closed", change: b => closed = b)
+                if shifts {
+                    Check(locked, "Locked", id: "lock", change: b => locked = b)
+                } else {
+                    Button("Shifts", id: "next", kind: .main, disabled: closed || day == none, press: () => shifts = true)
+                }
+            }
+        }
+    }
+}
+"""
+ROWS = ("Morning shift", "Midday shift", "Evening shift")
+COLUMNS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+ROSTER_WORDS = {
+    "when.label": ("Date", "Datum"), "start.mark": ("Booked", "Gebucht"), "next.label": ("Shifts", "Schichten"),
+    "closed.label": ("Closed", "Geschlossen"), "lock.label": ("Locked", "Gesperrt"), "value.name": ("Selection", "Auswahl"),
+    "grid.name": ("Schedule", "Dienstplan"), "grid.locked": ("Published", "Veröffentlicht"),
+}
+for axis, english, german in (
+    ("rows", ROWS, ("Frühdienst", "Mittagsdienst", "Abenddienst")),
+    ("columns", COLUMNS, ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")),
+    ("short_rows", ("AM", "Noon", "PM"), ("Früh", "Mittag", "Abend")),
+    ("short_columns", ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"), ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")),
+):
+    ROSTER_WORDS.update({f"grid.{axis}.{i}": pair for i, pair in enumerate(zip(english, german, strict=True))})
+
+
+def roster_source(folder):
+    (folder / "app.otalk").write_text(ROSTER)
+    (folder / "spec.md").write_text("# Roster\nPlan a week of shifts.\n\n## How it works\n- Choose the date and assign a shift. {roster}\n")
+    (folder / "checks.otalk").write_text("""check roster "Choose leap day and assign the first shift." {
+    fill("Date", with: "2028-02-29")
+    expect screen.text("Selection") == "2028-02-29"
+    click("Shifts")
+    click("Morning shift, Monday")
+    expect screen.text("Selection") == "1"
+}
+""")
+    for i, language in enumerate(("en", "de")):
+        save(folder / "catalogs" / f"{language}.json", {key: pair[i] for key, pair in ROSTER_WORDS.items()})
 
 
 def dimensions(value):
@@ -96,6 +171,12 @@ def captions(app, language):
     # “Project” and “Draft total” have no catalog entries.
     if language == "en":
         return {}
+    if app == "roster":
+        return dict(ROSTER_WORDS.values()) | {
+            "Calendar for {}": "Kalender für {}", "Tuesday, February 29, 2028": "Dienstag, 29. Februar 2028",
+            "Tuesday, 29 February 2028": "Dienstag, 29. Februar 2028", "Wednesday, January 19, 2028": "Mittwoch, 19. Januar 2028",
+            "Wednesday, 19 January 2028": "Mittwoch, 19. Januar 2028",
+        }
     folder = otalk["ROOT"] / "data/otalk/apps" / app / "catalogs"
     english = json.loads((folder / "en.json").read_text())
     translated = json.loads((folder / f"{language}.json").read_text())
@@ -390,17 +471,18 @@ def fieldbook_totals(nodes, content, text, *, saved=False):
             yield "Mallard should pass American coot only after saving the new sighting."
 
 
+def light(pixel):
+    def channel(byte):
+        level = byte / 255
+        return level / 12.92 if level <= .04045 else ((level + .055) / 1.055) ** 2.4
+
+    r, g, b = map(channel, pixel[:3])
+    return .2126 * r + .7152 * g + .0722 * b
+
+
 def night_operators(path, window, nodes, scale):
     """Check the actual symbols after the compositor warms the display."""
     from PIL import Image
-
-    def light(pixel):
-        def channel(byte):
-            level = byte / 255
-            return level / 12.92 if level <= .04045 else ((level + .055) / 1.055) ** 2.4
-
-        r, g, b = map(channel, pixel[:3])
-        return .2126 * r + .7152 * g + .0722 * b
 
     left, top = (window["content"][a] - window["frame"][a] for a in ("x", "y"))
     with Image.open(path) as image:
@@ -447,6 +529,121 @@ def keypad_errors(nodes, content, state):
             yield f"DeskCalc key {key['name']} touches another key."
 
 
+def roster_cell(text, row, column):
+    return f"{text(ROWS[row])}, {text(COLUMNS[column])}"
+
+
+def roster_contrast(path, window, nodes, scale, text, state):
+    """Check the flat cells and the current column on the composited desktop."""
+    from PIL import Image
+
+    cells = {n["name"]: n for n in nodes if n["role"] == "CheckBox" and n.get("name")}
+    left, top = (window["content"][a] - window["frame"][a] for a in ("x", "y"))
+    with Image.open(path) as image:
+        def color(x, y):
+            return image.getpixel((round((left + x) * scale), round((top + y) * scale)))[:3]
+
+        samples = {}
+        for r, row in enumerate(ROWS):
+            for c, column in enumerate(COLUMNS):
+                cell = cells.get(roster_cell(text, r, c))
+                if not visible(cell, window["content"]):
+                    continue
+                sample = color(cell["x"] + cell["width"] / 2, cell["y"] + cell["height"] / 2)
+                key = pressed(cell)
+                if samples.setdefault(key, sample) != sample:
+                    yield f"The column or cursor changed the fill of {row}, {column}."
+                    return
+        if len(samples) != 2:
+            yield "The shift grid needs both on and off cells."
+            return
+        # Sample the bare panel to the left of the weekday headings.
+        panel = light(color(7, 42)) + .05
+        for on, minimum in [(False, 1.15 if state == "roster-disabled" else 1.25),
+                            (True, 1.6 if state == "roster-disabled" else 2.)]:
+            sample = light(samples[on]) + .05
+            ratio = max(sample, panel) / min(sample, panel)
+            if ratio < minimum:
+                kind = "filled" if on else "empty"
+                yield f"The {kind} shift cells have {ratio:.2f} to 1 contrast against the panel. Expected at least {minimum} to 1."
+
+
+def leap_day(nodes, text):
+    names = (text("Tuesday, February 29, 2028"), text("Tuesday, 29 February 2028"))
+    return next((n for n in nodes if n["role"] == "Button" and n.get("name") in names), None)
+
+
+def roster_errors(state, nodes, area, text):
+    def shown(role, name):
+        return next((n for n in nodes if n["role"] == role and n.get("name") == name and visible(n, area)), {})
+
+    closed = state in ("roster-closed", "roster-disabled")
+    flag = shown("CheckBox", text("Closed"))
+    if not flag or pressed(flag) != closed:
+        yield "Closed should match the controls it disables."
+    value = shown("Label", text("Selection")).get("value")
+    if state in ("roster", "roster-invalid", "roster-date", "roster-closed"):
+        bad = state == "roster-invalid"
+        field = shown("TextInput", text("Date"))
+        calendar = shown("Button", text("Calendar for {}").format(text("Date")))
+        start = shown("Button", text("Shifts"))
+        if field.get("enabled") != (not closed) or calendar.get("enabled") != (not closed):
+            yield "Date and its calendar button should be available together."
+        if start.get("enabled") != (not closed and not bad):
+            yield "Shifts should require an open day and a valid date."
+        if value != ("2028-01-31" if state == "roster" else "?" if bad else "2028-02-29"):
+            yield f"The schedule received a different date, “{value}”."
+        if sum(n["role"] == "Error" and bool(visible(n, area)) for n in nodes) != int(bad):
+            yield "Only an invalid date should show one error."
+        if bad and (field.get("value") != "2027-02-29" or not field.get("focused")):
+            yield "Date should retain the invalid spelling and keyboard focus."
+        if state == "roster" and area["height"] >= 500 and area["width"] >= 720:
+            early = shown("Button", text("Wednesday, January 19, 2028")) or shown("Button", text("Wednesday, 19 January 2028"))
+            if not early or early["enabled"] or early.get("clickable"):
+                yield "The day before the first permitted date should be visible and unavailable."
+        if state in ("roster-date", "roster-closed"):
+            day = leap_day(nodes, text)
+            if area["height"] < 240 and day:
+                yield "The short window should keep the month in a popup."
+            if area["height"] >= 500 and area["width"] >= 720 and not day:
+                yield "The wide window should show the month below Date."
+            if day and (not visible(day, area) or not pressed(day) or day.get("enabled") != (not closed)
+                        or text("Booked") not in (day.get("value") or "")):
+                yield "Leap day should be selected, marked and available only when open."
+        return
+
+    locked = state.startswith("roster-locked")
+    editable = not (closed or locked)
+    table = next((n for n in nodes if n["role"] == "Table" and visible(n, area)), {})
+    title = table.get("name") or ""
+    if not title.startswith(text("Schedule") + ", ") or re.findall(r"\d+", title) != ["3", "7"]:
+        yield "The schedule should announce its name, three shifts and seven days."
+    lock = shown("CheckBox", text("Locked"))
+    if value != "2" or not lock or pressed(lock) != locked:
+        yield "The schedule should keep both edits when locked or closed."
+    notice = shown("Label", text("Published"))
+    if locked != bool(notice):
+        yield "Only a locked schedule should say it was published."
+    last = shown("RowHeader", text(ROWS[-1]))
+    if notice and last and not 4 <= notice["y"] - (last["y"] + last["height"]) <= 16:
+        yield "Published should sit one gap below the evening shift."
+    cursor = {"roster-disabled": None, "roster-locked": (1, 2), "roster-locked-empty": (0, 1)}.get(state, (1, 1))
+    for column, day in enumerate(COLUMNS):
+        header = shown("ColumnHeader", text(day))
+        if not header or pressed(header) != (column == 1):
+            yield f"Expected all weekday headings and only Tuesday marked. Check {day}."
+        for row, shift in enumerate(ROWS):
+            label = shown("RowHeader", text(shift))
+            name = roster_cell(text, row, column)
+            cell = shown("CheckBox", name)
+            if not label or not cell or pressed(cell) != ((row, column) in ((0, 0), (1, 1))):
+                yield f"Missing heading or wrong checkbox state for “{name}”."
+            elif cell.get("enabled") != editable or bool(cell.get("clickable")) != editable:
+                yield f"Wrong edit permissions for “{name}”."
+            elif bool(cell.get("focused")) != (cursor == (row, column)):
+                yield f"Unexpected keyboard focus at “{name}”."
+
+
 def check_controls(app, nodes, content, text, *, opening=False):
     # Scrollable lists can legitimately have rows below the viewport. Check
     # the controls and labels the current task needs, each by its own role.
@@ -479,7 +676,9 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield f"Cannot reach the {name} editor."
         elif not opening and (editor.get("value") != ("Ferry" if app == "notebook-search" else DRAFT) or not editor.get("focused")):
             yield f"The {name} editor lost the draft or keyboard focus."
-    if app == "hours":
+    if app == "roster" or app.startswith("roster-"):
+        yield from roster_errors(app, nodes, content, text)
+    elif app == "hours":
         tracks = [n for n in nodes if n["role"] == "Graph" and visible(n, content)]
         if opening and len(tracks) != 4:
             yield "The four days in Atlas should fit beside the editor at launch."
@@ -1429,6 +1628,122 @@ class Layouts(otalk["Session"]):
         read("2^3^2")
         press("C", "")
 
+    def roster(self, capture, layouts, mode):
+        def focus(name):
+            return self.wait_for(f"keyboard focus on {name}", lambda w, tree: any(
+                n.get("name") == name and n.get("focused") and visible(n, w["content"]) for n in tree))
+
+        def fill(iso, accepted):
+            self.activate("Date", "TextInput")
+            self.kit("key", 29, 30)  # Ctrl+A
+            self.ipc("insert_text", text=iso)
+            self.reading("Date", iso, "TextInput")
+            self.reading("Selection", accepted)
+
+        def closed(value):
+            self.activate("Closed", "CheckBox")
+            return self.wait_for("the schedule to close" if value else "the schedule to reopen", lambda w, n:
+                pressed(control(n, "CheckBox", self.text("Closed"))) == value)
+
+        sizes = ["330x207", "360x560", "840x560"]
+        self.activate("Date", "TextInput")
+        self.kit("key", 56, 108)  # Alt+Down
+        self.kit("key", 109)  # Page Down
+        self.wait_for("the leap day cursor", lambda w, n: (leap_day(n, self.text) or {}).get("focused"))
+        self.reading("Selection", "2028-01-31")
+        self.kit("key", 1)  # Escape
+        window, nodes = focus(self.text("Date"))
+        self.reading("Selection", "2028-01-31")
+        self.kit("click", *disk_point(window, leap_day(nodes, self.text)))
+        self.reading("Selection", "2028-02-29")
+        focus(self.text("Date"))
+        fill("2027-02-29", "?")
+        capture("roster-invalid", sizes)
+        fill("2028-02-29", "2028-02-29")
+        capture("roster-date", layouts)
+        closed(True)
+        capture("roster-closed", sizes)
+        closed(False)
+        self.settled("330x207", mode, self.scale)
+        self.roster_popup()
+        self.kit("key", 106)  # Right
+        self.kit("key", 28)  # Enter
+        self.reading("Selection", "2028-03-01")
+        focus(self.text("Date"))
+
+        self.activate("Shifts")
+        cell = roster_cell(self.text, 1, 1)
+        self.activate(roster_cell(self.text, 0, 0), "CheckBox")
+        self.reading("Selection", "1")
+        self.kit("key", 106)
+        focus(roster_cell(self.text, 0, 1))
+        self.kit("key", 108)
+        focus(cell)
+        self.kit("key", 57)  # Space
+        self.reading("Selection", "2")
+        self.kit("key", 15)  # Tab
+        focus(self.text("Closed"))
+        self.kit("key", 42, 15)  # Shift+Tab
+        focus(cell)
+        capture("roster-shifts", layouts)
+        self.activate("Locked", "CheckBox")
+        window, tree = self.wait_for("locked shifts", lambda w, n: pressed(control(n, "CheckBox", self.text("Locked"))))
+        locked = next((n for n in tree if n.get("name") == cell), None)
+        self.kit("click", *disk_point(window, locked))
+        focus(cell)
+        self.kit("key", 57)
+        capture("roster-locked-filled", ["330x207"])
+        self.kit("key", 103)  # Up
+        focus(roster_cell(self.text, 0, 1))
+        capture("roster-locked-empty", ["330x207"])
+        self.kit("key", 108)  # Down
+        focus(cell)
+        self.kit("key", 106)
+        focus(roster_cell(self.text, 1, 2))
+        capture("roster-locked", sizes)
+        self.activate("Locked", "CheckBox")
+        self.wait_for("editable shifts", lambda w, n: control(n, "CheckBox", cell))
+        window, tree = closed(True)
+        disabled = next((n for n in tree if n.get("name") == cell), None)
+        self.kit("click", *disk_point(window, disabled))
+        capture("roster-disabled", sizes)
+
+    def roster_popup(self, mode=None):
+        title = self.text("Calendar for {}").format(self.text("Date"))
+        if mode:
+            self.activate("Date", "TextInput")
+            self.kit("key", 56, 108)
+        else:
+            self.activate(title)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            for tree in self.menu(tree=True):
+                day = leap_day(tree["nodes"], self.text)
+                if (tree["title"] == title and tree.get("surface") is not None and day and day.get("focused")
+                        and self.menu(window_picture=tree["surface"]).get("ready")):
+                    name = f"popup-{mode}-{self.scale:g}" if mode else "calendar-popup"
+                    save(self.out / f"{name}.json", tree)
+                    if not pressed(day) or not day["enabled"] or self.text("Booked") not in (day.get("value") or ""):
+                        raise RuntimeError("The compact calendar lost the selected, booked day.")
+                    if mode:
+                        self.review_month(name, tree["surface"], mode)
+                    return
+            time.sleep(.05)
+        raise TimeoutError(f"Cannot find the focused day in “{title}”.")
+
+    def review_month(self, name, surface, mode):
+        reviews = [r for r in self.menu(review_menus=True) if r.get("surface") == surface
+                   and r["scale"] == self.scale and r["dark"] == (mode != "light")]
+        save(self.out / f"{name}.review.json", reviews)
+        if not reviews or any(f["level"] == "error" for r in reviews for f in r["findings"]):
+            self.summary[-1]["errors"].append(f"Check the {name} calendar review.")
+        self.wait_for_picture(surface, time.monotonic() + 25, name)
+        self.ipc("screenshot", path=str(self.out / f"{name}.png"), as_shown=True)
+        self.kit("key", 1)
+        self.wait_for("Escape to close the calendar", lambda w, n:
+            (control(n, "TextInput", self.text("Date")) or {}).get("focused")
+            and all(t.get("surface") != surface for t in self.menu(tree=True)))
+
     def prepare(self, app, window, nodes, mode, capture_cases):
         def click(item, owner=None):
             c = (owner or window)["content"]
@@ -1517,7 +1832,7 @@ class Layouts(otalk["Session"]):
         name = f"{mode}-{scale:g}-{layout}"
         if app in ("diskusage-inside", "diskusage-picker"):
             name = app.removeprefix("diskusage-") + "-" + name
-        if app.startswith(("calculator-", "fieldbook-", "pantry-", "tracker-")):
+        if app.startswith(("calculator-", "fieldbook-", "pantry-", "roster-", "tracker-")):
             name = app.split("-", 1)[1] + "-" + name
         if app == "notebook-search":
             name = "search-" + name
@@ -1541,6 +1856,8 @@ class Layouts(otalk["Session"]):
                 errors.append("tsession review did not match the settled window.")
             self.wait_for_picture(window["surface"], time.monotonic() + 25, name)
             self.frame_picture(name, window, mode, scale)
+            if app.startswith("roster-locked") or app == "roster-disabled":
+                errors.extend(roster_contrast(self.out / f"{name}.png", window, nodes, scale, self.text, app))
             if mode == "night" and app in ("calculator", "calculator-scientific"):
                 errors.extend(night_operators(self.out / f"{name}.png", window, nodes, scale))
         self.summary.append(dict(app=self.out.name, case=name, language=self.env["OLO_LANGUAGE"], content=window["content"], frame=window["frame"],
@@ -1558,9 +1875,12 @@ class Layouts(otalk["Session"]):
             installed = self.cli("demo", app, "--no-open")
             if [entry["id"] for entry in installed["installed"]] != [app]:
                 raise RuntimeError(f"Expected an isolated installation of {app}.")
-        elif app == "starter":
-            folder = self.scratch / "starter"
-            target = self.cli("create", "Counter", "local", folder)["id"]
+        elif app in ("starter", "roster"):
+            folder = self.scratch / app
+            name = "Roster" if app == "roster" else "Counter"
+            target = self.cli("create", name, "local", folder)["id"]
+            if app == "roster":
+                roster_source(folder)
             self.cli("install", folder)
         scales = SCALES if args.matrix else (args.scale,)
         modes = THEMES if args.matrix else (args.theme,)
@@ -1577,6 +1897,8 @@ class Layouts(otalk["Session"]):
                 return control(nodes, "TextInput", self.text(EDITORS[app]))
             if app in PROVIDERS:
                 return any(PROVIDERS[app] in (n.get("name") or "") for n in nodes)
+            if app == "roster":
+                return control(nodes, "TextInput", self.text("Date"))
             if app == "billing":
                 return any(n["role"] == "CheckBox" for n in nodes)
             if app in DEMOS:
@@ -1616,7 +1938,12 @@ class Layouts(otalk["Session"]):
                     self.appearance(mode)
                     for layout in sizes:
                         self.record(state, layout, mode, scale, args.all_sizes or layout == requested or len(sizes) == 1)
+                        if state == "roster-date" and layout == "330x207":
+                            self.roster_popup(mode)
 
+        if app == "roster":
+            self.roster(capture_cases, layouts, modes[-1])
+            return
         if app == "pantry":
             self.pantry(modes[-1], capture_cases)
         elif app == "fieldbook":
@@ -1681,7 +2008,7 @@ class Layouts(otalk["Session"]):
         self.env["OLO_DATA"] = str(otalk["ROOT"] / "data")
         self.env["OLO_REX_MANAGE_SOCK"] = str(self.scratch / "no-management")
         atlas = self.profile
-        if any(app not in DEMOS for app in args.apps):
+        if any(app not in DEMOS and app != "roster" for app in args.apps):
             self.cli("init", "atlas")
         self.scale = SCALES[0] if args.matrix else args.scale
         try:
@@ -1702,6 +2029,8 @@ class Layouts(otalk["Session"]):
                 self.out = root / app
                 self.out.mkdir()
                 self.profile = self.scratch / app if app in DEMOS else atlas
+                if app == "roster":
+                    self.profile = self.scratch / "roster-profile"
                 self.pid = None
                 try:
                     self.sweep(app, args)

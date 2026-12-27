@@ -95,13 +95,15 @@ pub struct Preview {
     pub height: f64,
 }
 
-// Keep hidden edits until Save. Only the visible tree can leave the
-// preview, and passwords lose their backing values before any step.
+// Keep hidden edits and cursors between steps. Strip passwords before
+// replay and remove hidden and folded controls from the exported view.
 fn prepare_controls(nodes: &mut Vec<Node>, export: bool) {
-    nodes.retain(|node| node.props.get("away") != Some(&Value::Bool(true)) && (!export || node.props.get("hidden") != Some(&Value::Bool(true))));
+    if export {
+        nodes.retain(|node| node.props.get("away") != Some(&Value::Bool(true)) && node.props.get("hidden") != Some(&Value::Bool(true)));
+    }
     for node in nodes {
         if node.props.get("secret") == Some(&Value::Bool(true)) {
-            node.props.retain(|key, _| matches!(key.as_str(), "secret" | "name" | "disabled" | "focus" | "hidden"));
+            node.props.retain(|key, _| matches!(key.as_str(), "secret" | "name" | "disabled" | "focus" | "hidden" | "away"));
             node.children.clear();
         } else {
             prepare_controls(&mut node.children, export);
@@ -173,7 +175,9 @@ pub fn preview_with(program: Arc<Program>, fixture: &Fixture, steps: &[Step], ot
         ensure!(Instant::now() < deadline, "The preview timed out.");
         match step {
             Step::Click { key } => {
-                enabled(&view, key)?;
+                if view.toggle_checked(key).is_none() {
+                    enabled(&view, key)?;
+                }
                 perform(&mut app, fixture, &view, view.click_key(key, &mut focus)?, &mut focus)?;
             }
             Step::Fill { key, text } => {
@@ -221,7 +225,11 @@ pub fn preview_with(program: Arc<Program>, fixture: &Fixture, steps: &[Step], ot
             }
             Step::Advance { millis } => app.advance(*millis)?,
             Step::Expect { key, text } => {
-                let actual = control(&view, key)?.text();
+                let actual = match view.toggle_checked(key) {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => control(&view, key)?.text(),
+                };
                 ensure!(actual == text, "“{key}” showed “{actual}”. The check expected “{text}”.");
                 continue;
             }

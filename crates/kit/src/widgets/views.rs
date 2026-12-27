@@ -420,8 +420,16 @@ const ERROR_MARK: f32 = 12.0;
 /// Agents read the whole row, mark and words, as one "Error" with the
 /// words as its name.
 pub fn inline_error(text: impl Into<SharedString>) -> Element {
+    error_row(text, true)
+}
+
+/// Draw the same error when its owner omits the whole control from the agent tree.
+pub fn inline_error_unlabelled(text: impl Into<SharedString>) -> Element {
+    error_row(text, false)
+}
+
+fn error_row(text: impl Into<SharedString>, labelled: bool) -> Element {
     let text: SharedString = crate::words::of(text);
-    let said = text.clone();
     let line = style::PLAIN_SIZE * style::LINE_HEIGHT;
     let mark = canvas(move |g, b| {
         let baseline = style::paragraph_baseline(g, b.top(), line, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL));
@@ -432,15 +440,9 @@ pub fn inline_error(text: impl Into<SharedString>) -> Element {
     .h(px(line))
     .flex_shrink_0();
     let p = theme::palette();
-    div()
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(ERROR_GAP))
-        .agent("Error", said)
-        .child(mark)
-        .child(div().flex_1().min_w_0().child(StringView::new(text).color(style::c(olo_theme::readable(p.failure, p.panel_background, 4.5))).wrap(true).unlabelled()))
-        .into_element()
+    let row = div().flex().flex_row().items_start().gap(px(ERROR_GAP));
+    let row = if labelled { row.agent("Error", text.clone()) } else { row };
+    row.child(mark).child(div().flex_1().min_w_0().child(StringView::new(text).color(style::c(olo_theme::readable(p.failure, p.panel_background, 4.5))).wrap(true).unlabelled())).into_element()
 }
 
 /// A warning in place, built as [`inline_error`] is: the amber triangle

@@ -4,10 +4,14 @@
 
 #[path = "automatic_layout/breakdown.rs"]
 mod breakdown;
+#[path = "automatic_layout/date_picker.rs"]
+mod date_picker;
 #[path = "automatic_layout/item_list.rs"]
 mod item_list;
 #[path = "automatic_layout/list_navigation.rs"]
 mod list_navigation;
+#[path = "automatic_layout/toggle_matrix.rs"]
+mod toggle_matrix;
 #[path = "automatic_layout/toolbar.rs"]
 mod toolbar;
 
@@ -2112,6 +2116,7 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
     let small_dashboard = MANIFEST.replace(".regular", ".compact");
     let large_dashboard = MANIFEST.replace(".regular", ".relaxed");
     let document = itinerary();
+    let calendar = olo_kit::tr!("Calendar for {}", "Done on");
     for (source, anchor) in [
         (FORM, "Save draft"),
         (BAR, "Save shipment"),
@@ -2122,6 +2127,7 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
         (PANES, "Filter"),
         (LEDGER, "Hours A"),
         (DAY, "Booked"),
+        (date_picker::LOG, calendar.as_str()),
         (READINGS, "Spanish phrases"),
         (SUBJECTS, "Photo title"),
         (FIELDS, "Heading"),
@@ -2130,6 +2136,7 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
         (DOWNLOAD, "Transfer"),
         (UTILITIES, "Keys"),
         (breakdown::SCORES, "Scores"),
+        (toggle_matrix::PATTERN, "Knock, Step 2"),
         (PORTIONS, "Portions"),
         (ARCADE, "Coin"),
         (COMPONENTS, "Heading"),

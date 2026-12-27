@@ -35,12 +35,13 @@ pub(crate) struct Catalog {
     layers: Vec<Span>,
     bindings: HashMap<(u32, u32), Vec<Binding>>,
     generated: Option<bool>,
+    window_language: Option<&'static str>,
 }
 
 enum Binding {
     Caption { property: String, message: Message },
     Headings(BTreeMap<usize, (String, String)>),
-    Choices(BTreeMap<usize, (String, String)>),
+    Labels { property: String, labels: BTreeMap<usize, (String, String)> },
 }
 
 // The runtime expands a composite before the host knows the language.
@@ -83,8 +84,8 @@ impl Binding {
                     *s = localized;
                 }
             }
-            Self::Choices(labels) => {
-                if let Some(Value::Array(options)) = node.props.get_mut("options") {
+            Self::Labels { property, labels } => {
+                if let Some(Value::Array(options)) = node.props.get_mut(property) {
                     for (&i, (source, translated)) in labels {
                         if let Some(Value::String(text)) = options.get_mut(i)
                             && text == source
@@ -309,6 +310,21 @@ fn written_date(text: &str) -> Option<String> {
 }
 
 impl Catalog {
+    pub(crate) fn for_window(load: impl FnOnce(&str) -> Result<Self>) -> Result<Self> {
+        let language = words::current().code;
+        Ok(Self { window_language: Some(language), ..load(language)? })
+    }
+
+    pub(crate) fn refresh(&mut self, load: impl FnOnce(&str) -> Result<Self>) {
+        let Some(previous) = self.window_language else { return };
+        let language = words::current().code;
+        if previous != language {
+            // A window can outlive its published revision. Show the source
+            // captions if that revision is no longer available.
+            *self = Self { window_language: Some(language), ..load(language).unwrap_or_default() };
+        }
+    }
+
     pub(crate) fn load(profile: &Path, app: &str, revision: &str, language: &str) -> Result<Self> {
         if language == "en" {
             return Ok(Self::default());
@@ -415,6 +431,28 @@ fn translate_amounts(node: &mut Node) {
     }
 }
 
+// A matrix can show a message only in one state. Bind the text in
+// `if locked { "Unlock to edit." } else { "" }` to its own catalog key.
+fn matrix_message(expr: &Expr) -> Option<&Expr> {
+    let ExprKind::If(condition) = &expr.kind else { return Some(expr) };
+    fn branch(block: &Block) -> Option<&Expr> {
+        let [s] = block.body.as_slice() else { return None };
+        let StmtKind::Expr(expr) = &s.kind else { return None };
+        Some(expr)
+    }
+    let yes = branch(&condition.then)?;
+    let no = branch(condition.other.as_ref()?)?;
+    let blank = |e: &Expr| matches!(&e.kind,ExprKind::Text(parts) if parts.is_empty()) || literal(e) == Some("");
+    let text = if blank(yes) {
+        no
+    } else if blank(no) {
+        yes
+    } else {
+        return None;
+    };
+    literal(text).map(|_| text)
+}
+
 fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &Words, layers: &[Span]) -> Vec<Binding> {
     let Ok(expression) = parse_expr(text) else { return vec![] };
     let ExprKind::Call(target, args, _) = expression.kind else { return vec![] };
@@ -431,7 +469,9 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
         .enumerate()
         .filter_map(|(i, arg)| {
             let property = arg.name.as_deref().or_else(|| definition.args.get(i).map(|p| p.name.as_ref()))?;
-            if matches!((definition.name.as_ref(), property), ("DataTable", "headings") | ("Choices", "options"))
+            let matrix = definition.name.as_ref() == "ToggleMatrix";
+            let axis = matrix && matches!(property, "rows" | "columns" | "short_rows" | "short_columns");
+            if (axis || matches!((definition.name.as_ref(), property), ("DataTable", "headings") | ("Choices", "options")))
                 && let ExprKind::List(headings) = &arg.value.kind
             {
                 let labels = headings
@@ -441,16 +481,19 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
                         let key = format!("{prefix}.{property}.{column}");
                         let source = literal(expr)?;
                         let target = caption(language.get(&key)?)?;
-                        (english.get(&key)? == source).then(|| (column, (source.into(), target.into())))
+                        (english.get(&key)? == source && (!axis || target.len() <= 512)).then(|| (column, (source.into(), target.into())))
                     })
                     .collect();
-                return Some(if property == "options" { Binding::Choices(labels) } else { Binding::Headings(labels) });
+                return Some(if property == "headings" { Binding::Headings(labels) } else { Binding::Labels { property: property.to_owned(), labels } });
             }
-            if !matches!(property, "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "action" | "cancel_label" | "detail" | "empty" | "unit") {
-                return None;
-            }
+            let caption = match property {
+                "mark" if definition.name.as_ref() == "DatePicker" => &arg.value,
+                "empty" | "locked" | "problem" if matrix => matrix_message(&arg.value)?,
+                "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "action" | "cancel_label" | "detail" | "empty" | "unit" => &arg.value,
+                _ => return None,
+            };
             let key = format!("{prefix}.{property}");
-            let message = Message::bind(&arg.value, offset, program, &key, english, language, layers)?;
+            let message = Message::bind(caption, offset, program, &key, english, language, layers)?;
             Some(Binding::Caption { property: property.to_owned(), message })
         })
         .collect()
@@ -481,6 +524,83 @@ mod tests {
     }
 
     #[test]
+    fn a_window_refreshes_date_and_shift_captions_only_when_its_language_changes() {
+        test_language::in_language("en", || {
+            let mut vm = runtime(
+                r#"app Roster {
+                    view {
+                        DatePicker(date(2028,2,29), id:"start", name:"Date", marks:[date(2028,2,29)], mark:"Booked")
+                        ToggleMatrix(["Morning shift"],["Monday"],[[true]], id:"grid", name:"Schedule")
+                    }
+                }"#,
+            );
+            let mut loads = Vec::new();
+            let mut load = |code: &str| -> Result<Catalog> {
+                loads.push(code.to_owned());
+                Ok(if code == "de" {
+                    catalog(
+                        code,
+                        json!({"start.mark":"Booked","grid.rows.0":"Morning shift","grid.columns.0":"Monday"}),
+                        json!({"start.mark":"Gebucht","grid.rows.0":"Frühdienst","grid.columns.0":"Montag"}),
+                    )
+                } else {
+                    Catalog::default()
+                })
+            };
+            let mut captions = Catalog::for_window(&mut load).unwrap();
+            for code in ["en", "de", "de", "en"] {
+                words::set(code);
+                let mut view = vm.render(840., 560.).unwrap();
+                captions.refresh(&mut load);
+                captions.translate(&mut view, vm.program());
+                let (mark, cell) = if code == "de" { ("Gebucht", "Frühdienst, Montag") } else { ("Booked", "Morning shift, Monday") };
+                assert_eq!(view.nodes[0].props["mark"], mark);
+                assert_eq!(view.nodes[1].toggle_cell_name(0, 0).as_deref(), Some(cell));
+                assert_eq!(view.nodes[1].toggle_cell_value(0, 0), Some(true));
+            }
+            assert_eq!(loads, ["en", "de", "en"]);
+        });
+    }
+
+    #[test]
+    fn matrix_names_and_messages_follow_their_source_and_keys_stay_stable() {
+        let mut vm = runtime(
+            r#"app Rhythm {
+            state name = "Tap"
+            state locked = true
+            view {
+                ToggleMatrix(["Tap",name],["Step 1","Step 2"],[[false,true],[true,false]],
+                    name:"Pattern",id:"beat",short_rows:["T","Tap"],short_columns:["A","B"],
+                    row_keys:["Tap","Other"],column_keys:["A","B"],current:1,
+                    locked:if locked { "Unlock to edit." } else { "" }, problem:"Try again.")
+                ToggleMatrix([],["One"],[],name:"Plan",id:"plan",empty:"No tasks.")
+            }
+        }"#,
+        );
+        let mut words = catalog(
+            "de",
+            json!({"beat.rows.0":"Tap","beat.rows.1":"Tap","beat.columns.1":"Step 2","beat.name":"Pattern","beat.short_rows.0":"T","beat.short_columns.0":"A",
+                   "beat.row_keys.0":"Tap","beat.column_keys.0":"A","beat.locked":"Unlock to edit.","beat.problem":"Try again.","plan.empty":"No tasks."}),
+            json!({"beat.rows.0":"Klopf","beat.rows.1":"Klopf","beat.columns.1":"Schritt 2","beat.name":"Muster","beat.short_rows.0":"K","beat.short_columns.0":"E",
+                   "beat.row_keys.0":"Klopf","beat.column_keys.0":"E","beat.locked":"Zum Bearbeiten entsperren.","beat.problem":"Erneut versuchen.","plan.empty":"Keine Aufgaben."}),
+        );
+        let mut view = vm.render(330., 207.).unwrap();
+        words.translate(&mut view, vm.program());
+        let n = &view.nodes[0];
+        assert_eq!(n.label(), "Muster");
+        assert_eq!(n.toggle_cell_name(0, 1).as_deref(), Some("Klopf, Schritt 2"));
+        assert_eq!(n.toggle_cell_name(1, 1).as_deref(), Some("Tap, Schritt 2"));
+        assert_eq!(n.toggle_cell_key(0, 0).as_deref(), Some("beat/cell/Tap/A"));
+        assert!(n.toggle_column_selected(1));
+        assert_eq!(n.toggle_cell_value(0, 1), Some(true));
+        assert_eq!(n.props["short_rows"], json!(["K", "Tap"]));
+        assert_eq!(n.props["short_columns"], json!(["E", "B"]));
+        assert_eq!(n.props["locked"], "Zum Bearbeiten entsperren.");
+        assert_eq!(n.props["problem"], "Erneut versuchen.");
+        assert_eq!(view.nodes[1].props["empty"], "Keine Aufgaben.");
+    }
+
+    #[test]
     fn translated_labels_name_only_the_inputs_that_inherited_them() {
         let mut vm = runtime(
             r#"app Route {
@@ -498,6 +618,34 @@ mod tests {
         assert_eq!(view.nodes[0].children[0].label(), "Ziel");
         assert_eq!(view.nodes[1].children[0].label(), "Destination");
         assert_eq!(view.nodes[2].children[0].label(), "Notizen");
+    }
+
+    #[test]
+    fn a_date_mark_translates_only_its_declared_caption() {
+        let mut vm = runtime(
+            r#"app Visits {
+            state note = "Saved outing"
+            view {
+                Labeled("Date", id: "when") {
+                    DatePicker(none, id: "visit", marks: [date(2028, 2, 29)], mark: "Saved outing")
+                }
+                DatePicker(date(2028, 2, 29), name: "Archive", id: "record", mark: note)
+            }
+        }"#,
+        );
+        let mut words = catalog(
+            "de",
+            json!({"when.label":"Date","visit.mark":"Saved outing","record.mark":"Saved outing"}),
+            json!({"when.label":"Datum","visit.mark":"Gespeicherte Exkursion","record.mark":"Gespeicherte Exkursion"}),
+        );
+        let mut view = vm.render(840., 560.).unwrap();
+        words.translate(&mut view, vm.program());
+        let date = &view.nodes[0].children[0];
+        assert_eq!(date.label(), "Datum");
+        assert_eq!(date.props["mark"], "Gespeicherte Exkursion");
+        assert_eq!(date.props["marks"], json!(["2028-02-29"]));
+        assert_eq!(view.nodes[1].props["mark"], "Saved outing");
+        assert_eq!(view.nodes[1].text(), "2028-02-29");
     }
 
     #[test]

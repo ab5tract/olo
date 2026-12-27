@@ -127,11 +127,24 @@ control, put its steps in `draft_steps`. They run on the draft after
 the shared steps. Here the draft alone has the `counter-hint` label.
 Both lists together can contain up to 1024 steps.
 
+For a `DatePicker`, use an ISO date in a preview step such as
+`{"op":"fill","key":"day","text":"2028-02-29"}`. Try an invalid
+date too. If a date is required, check that Save stays disabled.
+
 The preview shows both view trees at the same size. Each `effects` list
 describes proposed writes on synthetic data. Code changes cannot grant
 access. If a change needs more access, the person who owns the profile
 must review it. A passing assertion says nothing about the appearance
 of the window. Review that separately on an isolated Olo screen.
+
+Each `ToggleMatrix` in a preview has all its cells in `values`.
+Use a cell ID such as `shifts/cell/jo/mon` for `click` and `expect`.
+After `cell/`, give the row key and then the column key. Without keys,
+use `@0` for the first entry. Escape `%`, `/` and `@` in a supplied key
+as `%25`, `%2F` and `%40`. Keep the full ID within 2,048 UTF-8 bytes.
+Use `"true"` as the expected text for a checked cell. In a saved
+check, `screen.checked("Monday")` tests whether `current` highlights
+the Monday column.
 
 Include multiple edits in one batch. A `replace` needs one exact match.
 Use `setting` with a legal value or `null` for the default. To remove a

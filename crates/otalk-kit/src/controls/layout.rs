@@ -129,6 +129,7 @@ pub(super) struct Flow<'a> {
     pub(super) center: bool,
     pub(super) heading: bool,
     pub(super) list_row: bool,
+    pub(super) action_row: bool,
     pub(super) row_label: bool,
     pub(super) headline: bool,
     pub(super) featured: bool,
@@ -137,6 +138,8 @@ pub(super) struct Flow<'a> {
     pub(super) solo: bool,
     pub(super) document: bool,
     pub(super) problem: bool,
+    pub(super) month_space: Option<f32>,
+    pub(super) pane_end: bool,
     pub(super) meter: bool,
     pub(super) keypad: bool,
     pub(super) math_keypad: bool,
@@ -166,11 +169,11 @@ impl Flow<'_> {
 
     pub(super) fn unstyled(self) -> Self {
         // A title and caption in a plain Column still share the row's pitch.
-        Self { width: self.width, viewport: self.viewport, line_height: self.line_height, item_font: self.item_font, ..Default::default() }
+        Self { width: self.width, viewport: self.viewport, line_height: self.line_height, item_font: self.item_font, action_row: self.action_row, ..Default::default() }
     }
 
     fn inside(self, width: f32) -> Self {
-        Self { width, density: self.density, labels: self.labels, stacked: self.stacked, ..self.unstyled() }
+        Self { width, density: self.density, labels: self.labels, stacked: self.stacked, month_space: self.month_space, ..self.unstyled() }
     }
 }
 
@@ -207,6 +210,7 @@ fn natural(n: &Node) -> f32 {
         "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
         "Check" | "Switch" => check_box_width(n.string("label")),
         "Stepper" => stepper::width(n),
+        "DatePicker" => date_picker::width(),
         "Icon" => n.number("size").unwrap_or(m::LABEL_ROW),
         "Field" | "Slider" | "Bar" => m::BUTTON_MIN_WIDTH,
         "Space" => 0.,
@@ -377,6 +381,7 @@ fn fills(n: &Node) -> bool {
             | "Editor"
             | "ItemList"
             | "Breakdown"
+            | "ToggleMatrix"
             | "Preview"
             | "Keypad"
             | "Split"
@@ -386,7 +391,13 @@ fn fills(n: &Node) -> bool {
             | "Panel"
             | "Workspace"
     ) || n.flag("many_lines")
-        || (matches!(n.kind.as_str(), "Pane" | "Form" | "Section") && children(n).any(|c| fills(c) && automatic(c)))
+        || ((matches!(n.kind.as_str(), "Pane" | "Form" | "Section") || (matches!(n.kind.as_str(), "Row" | "Column") && !scrolls(n))) && children(n).any(|c| automatic(c) && fills(c)))
+}
+
+// A custom group has no intrinsic height when all its children use the
+// remaining space. Pass that request up to the surrounding stack.
+pub(super) fn fill_stack(n: &Node, row: bool) -> bool {
+    automatic(n) && (!row || (n.number("width").is_none() && n.number("fill_width").is_none())) && fills(n)
 }
 
 fn automatic(n: &Node) -> bool {
@@ -508,13 +519,20 @@ impl Controls {
         let width = flow.width.max(1.);
         let count = children(n).count();
         let mut root = div().flex().min_w_0().min_h_0().gap(px(gap));
-        if measure {
+        let edge = matches!(kind, "Panel" | "Pane" | "Form" | "ActionBar");
+        if measure || edge {
             let key = n.key.clone();
             let list = kind == "ItemList";
             // Only reveal a cursor that was in sight before the tile changed.
             let keep = if list { self.scroll[&key].item_to_keep(cx) } else { None };
             let measure_height = list;
             root = root.on_bounds_changed(cx.listener(move |w: &mut Window, b: &Bounds<Pixels>, cx| {
+                if edge {
+                    w.controls.month.measured(&key, b, false, cx);
+                }
+                if !measure {
+                    return;
+                }
                 let next = Room { width: f32::from(b.size.width).round(), list_height: measure_height.then(|| f32::from(b.size.height)) };
                 if next.width > 0. && w.controls.rooms.insert(key.clone(), next) != Some(next) {
                     if list
@@ -592,10 +610,16 @@ impl Controls {
                 root = root.flex_col().gap(px(0.));
                 let mut inside = flow.inside(width);
                 inside.wrap = n.kind == "Confirmation";
+                let pane = matches!(kind, "Panel" | "Pane");
+                let mut panel_inset = 0.;
+                if flow.month_space.is_some() && matches!(kind, "Form" | "Section") && date_picker::contains(n) {
+                    root = root.flex_shrink_0();
+                }
                 if matches!(kind, "Panel" | "Workspace") {
                     // Give the list room for whole rows beneath its toolbar.
                     let commands = shallow && children(n).next().is_some_and(|first| first.kind == "Toolbar") && children(n).any(fills);
                     let inset = if commands { m::SPACING } else { inset };
+                    panel_inset = inset;
                     if n.number("pad").is_none() {
                         root = root.p(px(inset));
                     }
@@ -619,6 +643,13 @@ impl Controls {
                 if solo {
                     root = root.child(stretch(div(), 1.));
                 }
+                if pane && self.month.single {
+                    let last = n.visible_children(flow.viewport.0, height).rfind(|c| !matches!(c.kind.as_str(), "Title" | "Commands"));
+                    // A flexible sibling consumes the remaining height.
+                    // It can shrink to zero before the footer moves.
+                    let flexible = children(n).any(|c| c.number("grow").is_some_and(|grow| grow > 0.) || fills(c) && automatic(c));
+                    inside.month_space = if flexible { None } else { last.and_then(|child| self.month.available(n, child, panel_inset)) };
+                }
                 let mut packed = false;
                 let mut visible = n.visible_children(flow.viewport.0, height).filter(|c| !matches!(c.kind.as_str(), "Title" | "Commands")).peekable();
                 let mut joined = false;
@@ -632,6 +663,7 @@ impl Controls {
                     } else {
                         let mut cell = inside;
                         cell.solo = solo;
+                        cell.pane_end = pane && visible.peek().is_none() && !matches!(c.kind.as_str(), "Panel" | "Pane" | "Form" | "ActionBar" | "DatePicker");
                         cell.math_keypad = previous == "Readout" && c.kind == "Keypad" && keypad::arithmetic(c);
                         cell.document = n.kind == "Pane" && n.string("kind") == "document" && c.kind == "TabBar" && visible.peek().is_some_and(|next| next.kind == "Editor");
                         joined |= cell.document;

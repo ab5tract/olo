@@ -37886,6 +37886,29 @@ Decrease {}
 Increase {}
 {} erhöhen
 
+Enter a valid date.
+Geben Sie ein gültiges Datum ein.
+
+Use {} or a later date.
+Wählen Sie {} oder ein späteres Datum.
+
+Use {} or an earlier date.
+Wählen Sie {} oder ein früheres Datum.
+
+Press Enter to use this date.
+Mit der Eingabetaste übernehmen Sie dieses Datum.
+
+Marked
+Markiert
+
+{n} rows
+one: {n} Zeile
+other: {n} Zeilen
+
+{n} columns
+one: {n} Spalte
+other: {n} Spalten
+
 Some unsaved text was lost
 Ungesicherter Text ging teilweise verloren
 

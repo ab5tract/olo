@@ -56,15 +56,22 @@ struct BarState {
 pub struct ScrollBar {
     handle: ScrollHandle,
     vertical: bool,
+    row: Option<f32>,
 }
 
 impl ScrollBar {
     pub fn vertical(handle: &ScrollHandle) -> ScrollBar {
-        ScrollBar { handle: handle.clone(), vertical: true }
+        ScrollBar { handle: handle.clone(), vertical: true, row: None }
     }
 
     pub fn horizontal(handle: &ScrollHandle) -> ScrollBar {
-        ScrollBar { handle: handle.clone(), vertical: false }
+        ScrollBar { handle: handle.clone(), vertical: false, row: None }
+    }
+
+    /// Move by whole rows on arrows and page clicks. Thumb drags stay continuous.
+    pub(super) fn row_height(mut self, height: Pixels) -> Self {
+        self.row = Some(f32::from(height));
+        self
     }
 }
 
@@ -73,6 +80,26 @@ impl ScrollBar {
 struct Bar {
     handle: ScrollHandle,
     vertical: bool,
+    row: Option<f32>,
+}
+
+fn next_row(offset: f32, row: f32, forward: bool, count: f32) -> f32 {
+    // A thumb drag may have left part of a row at the top. Count
+    // the nearest edge in the direction of travel as the first step.
+    let index = offset / row;
+    let index = if (index - index.round()).abs() < 0.0001 { index.round() } else { index };
+    if forward { (index.floor() + count) * row } else { (index.ceil() - count) * row }
+}
+
+#[test]
+fn scroll_bar_arrows_finish_a_partial_row_before_stepping_to_the_next() {
+    for step in [24., 38. / 1.5, 52. / 1.75] {
+        for (place, up, down) in [(7., 6., 8.), (7.3, 7., 8.), (7.9, 7., 8.)] {
+            assert_eq!(next_row(place * step, step, false, 1.), up * step);
+            assert_eq!(next_row(place * step, step, true, 1.), down * step);
+            assert_eq!(next_row(place * step, step, true, 3.), (down + 2.) * step);
+        }
+    }
 }
 
 /// The bar's parts: the arrows at each end and the track between.
@@ -214,12 +241,19 @@ impl Bar {
         let Some(part) = self.part_at(&geo, e.position) else { return };
         let (offset, _, view) = self.offsets();
         match part {
-            Part::Back => self.set(offset - LINE, cx),
-            Part::Forward => self.set(offset + LINE, cx),
+            Part::Back | Part::Forward => {
+                let forward = part == Part::Forward;
+                let at = self.row.map_or_else(|| offset + if forward { LINE } else { -LINE }, |row| next_row(offset, row, forward, 1.));
+                self.set(at, cx);
+            }
             Part::Track => {
                 // A page towards the click.
                 let before = geo.knob.is_some_and(|k| if self.vertical { e.position.y < k.top() } else { e.position.x < k.left() });
-                self.set(offset + if before { -view } else { view } * 0.9, cx);
+                let at = match self.row {
+                    Some(row) => next_row(offset, row, !before, (view / row - 1.).round().max(1.)),
+                    None => offset + if before { -view } else { view } * 0.9,
+                };
+                self.set(at, cx);
             }
             Part::Knob => {}
         }
@@ -249,12 +283,20 @@ impl Bar {
                 let now = std::time::Instant::now();
                 let Some(held) = cx.node_state::<BarState>().held.as_mut() else { return };
                 let (part, since) = (held.part, held.since);
-                let dt = now.duration_since(held.last).as_secs_f32().min(0.05);
+                let previous = held.last;
                 held.last = now;
                 if now.duration_since(since) > HOLD {
-                    let dir = if part == Part::Back { -1.0 } else { 1.0 };
                     let (offset, _, _) = bar.offsets();
-                    bar.set(offset + dir * HELD_SPEED * dt, cx);
+                    if let Some(row) = bar.row {
+                        let steps = |at: std::time::Instant| (at.saturating_duration_since(since + HOLD).as_secs_f32() * HELD_SPEED / row).floor();
+                        if steps(now) > steps(previous) {
+                            bar.set(next_row(offset, row, part == Part::Forward, 1.), cx);
+                        }
+                    } else {
+                        let dir = if part == Part::Back { -1.0 } else { 1.0 };
+                        let dt = now.duration_since(previous).as_secs_f32().min(0.05);
+                        bar.set(offset + dir * HELD_SPEED * dt, cx);
+                    }
                 }
                 bar.scroll_on(cx);
             });
@@ -288,7 +330,7 @@ impl Bar {
 
 impl IntoElement for ScrollBar {
     fn into_element(self) -> Element {
-        let bar = Bar { handle: self.handle.clone(), vertical: self.vertical };
+        let bar = Bar { handle: self.handle.clone(), vertical: self.vertical, row: self.row };
         let (ground, knob, pressed, moved) = (bar.clone(), bar.clone(), bar.clone(), bar);
         // The track and arrows under, the knob over them: only the knob
         // is drawn again as its scroller moves (and neither for the view
@@ -353,7 +395,7 @@ impl Arrow {
 /// own (BeOS's corner of a scroll view with both). Left blank, the panel's
 /// colour, the two bars' last arrows read as run into each other
 /// (Gemini's look at wide panels at 2×, 2026-11-28).
-fn corner_tile(g: &mut Painter, r: Bounds<Pixels>, p: &olo_theme::Palette) {
+pub(super) fn corner_tile(g: &mut Painter, r: Bounds<Pixels>, p: &olo_theme::Palette) {
     let bg = p.panel_background;
     let inner = style::inset(g, r, 1.0);
     style::fill_rect(g, inner, style::c(bg));

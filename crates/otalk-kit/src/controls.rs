@@ -3,6 +3,7 @@
 
 mod art;
 mod components;
+mod date_picker;
 mod game;
 pub(crate) mod keypad;
 mod layout;
@@ -10,6 +11,7 @@ pub(crate) mod lists;
 pub(crate) mod platform;
 mod readings;
 mod stepper;
+pub(crate) mod toggle_matrix;
 use layout::Flow;
 
 use std::{
@@ -76,7 +78,9 @@ pub(crate) struct Controls {
     pub(crate) previews: std::sync::Arc<HashMap<String, std::sync::Arc<olo_kit::RenderImage>>>,
     pub(crate) inputs: Inputs,
     scroll: HashMap<String, Scroller>,
+    matrices: HashMap<String, toggle_matrix::Binding>,
     rooms: HashMap<String, layout::Room>,
+    month: date_picker::Layout,
 }
 
 struct Scroller {
@@ -104,6 +108,9 @@ impl Controls {
     }
 
     pub(crate) fn end_selection(&self) {
+        for binding in self.matrices.values() {
+            binding.grid.cancel_press();
+        }
         for scroller in self.scroll.values() {
             scroller.selection.release();
         }
@@ -111,14 +118,21 @@ impl Controls {
 
     pub(crate) fn sync(&mut self, view: &View, owner: &std::sync::Arc<()>, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
         self.inputs.update(view, saved, serial, cx);
-        if !self.rooms.is_empty() {
+        self.month.single = self.inputs.single_date(view);
+        if !self.rooms.is_empty() || !self.month.is_empty() {
             let live: HashSet<_> = view.walk().map(|n| n.key.as_str()).collect();
             self.rooms.retain(|key, _| live.contains(key.as_str()));
+            self.month.retain(&live);
         }
-        let scrolling = || view.walk().filter_map(|n| if scrolls(n) { Some(n) } else { layout::preview_form(n) });
-        let present: HashSet<_> = scrolling().map(|n| n.key.as_str()).collect();
-        self.scroll.retain(|key, _| present.contains(key.as_str()));
+        let scrolling = || view.walk().filter_map(|n| if scrolls(n) || n.kind == "ToggleMatrix" { Some(n) } else { layout::preview_form(n) });
+        let present: HashSet<_> = scrolling().map(|n| (n.key.as_str(), n.kind == "ToggleMatrix")).collect();
+        self.scroll.retain(|key, _| present.contains(&(key.as_str(), false)));
+        self.matrices.retain(|key, _| present.contains(&(key.as_str(), true)));
         for node in scrolling() {
+            if node.kind == "ToggleMatrix" {
+                self.matrices.entry(node.key.clone()).or_default().sync(node, owner);
+                continue;
+            }
             let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller {
                 handle: ScrollHandle::new(),
                 list: None,
@@ -236,6 +250,8 @@ impl Controls {
         let Some(control) = Control::lookup(kind) else {
             return StringView::new(format!("Unknown control “{kind}”")).cut(true).into_element();
         };
+        let mut flow = flow;
+        flow.action_row |= (presses || twice) && matches!(kind, "Row" | "ListItem");
         let mut element = match control {
             Control::Playfield => game::playfield(n),
             Control::Commands | Control::Sprite => return div().hidden(),
@@ -245,11 +261,13 @@ impl Controls {
             Control::Readout => keypad::readout(n, &self.inputs, cx),
             Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs, flow.math_keypad),
             Control::Help => StringView::new(n.string("content").to_owned()).small(true).dim(true).lines(4).into_element(),
+            Control::DatePicker => date_picker::draw(n, &self.inputs, self.month.inline(n, flow.month_space), flow.problem, cx),
             Control::Problem => olo_kit::widgets::inline_error(n.string("content").to_owned()),
             Control::Preview => readings::preview(n, self.previews.get(&key).cloned()),
             Control::Trend => readings::trend(n, flow.short()),
             Control::Breakdown => readings::breakdown(n, &self.scroll[&key], flow.width, flow.shallow(), cx).relative().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()),
             Control::Stepper => stepper::draw(n, &self.inputs, cx),
+            Control::ToggleMatrix => toggle_matrix::draw(n, &self.matrices[&key], row, cx),
             Control::Keypad
             | Control::Workspace
             | Control::Confirmation
@@ -281,6 +299,8 @@ impl Controls {
                         .background(theme::palette().list_background)
                         .child(content.flex_shrink_0())
                         .into_element()
+                } else if layout::fill_stack(n, row) {
+                    stack.flex_1().min_h_0().min_w_0()
                 } else {
                     stack
                 }
@@ -428,6 +448,15 @@ impl Controls {
         // A callback can replace a slider with an icon under the same
         // source key before mouse-up. Retire the slider's held state.
         element = dimensions(element, n).id(olo_kit::ElementId::named_usize(key.clone(), control as usize));
+        if flow.action_row && matches!(control, Control::DatePicker | Control::ToggleMatrix) {
+            // A press and its release must both belong to this control,
+            // or both to its row. A drag across the boundary does neither.
+            element = element.occlude();
+        }
+        if flow.pane_end {
+            let tail = key.clone();
+            element = element.on_bounds_changed(cx.listener(move |w: &mut Window, b, cx| w.controls.month.measured(&tail, b, false, cx)));
+        }
         if n.flag("hidden") {
             element = element.agent_hidden();
         }

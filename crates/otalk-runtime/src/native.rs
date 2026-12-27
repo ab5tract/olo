@@ -57,6 +57,14 @@ fn day(v: &Value) -> i32 {
         _ => 0,
     }
 }
+
+/// Redraw a view at the start of the next local day, unless another
+/// control already needs an earlier update.
+pub(crate) fn wake_at_midnight(vm: &mut Vm, day: i32) {
+    let left = (time::start_of(day + 1).saturating_sub(vm.now)).max(1000);
+    vm.redraw_every = Some(vm.redraw_every.map_or(left, |e| e.min(left)));
+}
+
 fn num(f: fn(f64) -> f64, a: &[Value]) -> Res {
     Ok(Value::num(f(a[0].as_num())))
 }
@@ -564,10 +572,8 @@ pub fn find(key: &str) -> Option<Native> {
             Ok(Value::Time(0, vm.now))
         },
         "today" => |vm, _, _| {
-            // Schedule a view redraw at midnight when the current date changes.
             let d = time::date_of(vm.now);
-            let left = (time::start_of(d + 1).saturating_sub(vm.now)).max(1000);
-            vm.redraw_every = Some(vm.redraw_every.map_or(left, |e| e.min(left)));
+            wake_at_midnight(vm, d);
             Ok(Value::Date(0, d))
         },
         "date" => |_, _, a| {

@@ -144,21 +144,23 @@ impl PopupButton {
 // which record a drag source represents. Check again at delivery.
 pub(crate) enum Guard {
     Other,
-    Stepper(Option<(u32, u32)>),
+    Field(Option<(u32, u32)>),
     Choice(String),
     Source(String),
     Table(u64),
     Breakdown(BreakdownPick),
     Item(Box<crate::controls::lists::Target>),
+    Matrix((u32, u32), Box<olo_kit::widgets::ToggleChange>),
     Picker(Arc<Picker>),
     Button(Box<PopupButton>),
 }
 
 impl Guard {
-    pub(crate) fn current(&self, target: &Node, args: &[Value], view: &View) -> bool {
+    pub(crate) fn resolve(&self, target: &Node, args: &mut [Value], view: &View) -> bool {
         match self {
             Self::Other => true,
-            Self::Stepper(origin) => target.kind == "Stepper" && crate::worker::input_origin(target) == *origin,
+            Self::Matrix(origin, edit) => *origin == (target.start, target.end) && crate::controls::toggle_matrix::resolve(target, edit, args),
+            Self::Field(origin) => matches!(target.kind.as_str(), "Stepper" | "DatePicker") && crate::worker::input_origin(target) == *origin,
             Self::Choice(label) => option(target, args) == Some(label),
             Self::Source(key) => args.first().and_then(Value::as_str).is_some_and(|text| view.walk().any(|n| n.key == *key && source(n) == Some(text))),
             Self::Breakdown(pick) => args.first().is_some_and(|argument| pick.current(target, argument)),
@@ -217,7 +219,7 @@ impl Gestures {
         Some(match name {
             "choose" => Guard::Choice(option(target, args)?.to_owned()),
             "drop" => Guard::Source(self.held.as_ref()?.key.clone()),
-            "change" | "enter" if target.kind == "Stepper" => Guard::Stepper(crate::worker::input_origin(target)),
+            "change" | "enter" if matches!(target.kind.as_str(), "Stepper" | "DatePicker") => Guard::Field(crate::worker::input_origin(target)),
             "select" | "select_key" if target.kind == "Breakdown" => Guard::Breakdown(BreakdownPick::new(target, args.first()?)?),
             "pick" if target.kind == "DataTable" => Guard::Table(target.props.get("order_revision")?.as_u64()?),
             _ => Guard::Other,
@@ -454,14 +456,14 @@ mod tests {
         let mut view = View { nodes: vec![source_control()], ..View::default() };
         let held = Guard::Source("note".into());
         let chosen = Guard::Choice("Archive".into());
-        let drag = [json!("one")];
-        let choice = [json!(1)];
-        assert!(held.current(&Node::default(), &drag, &view));
-        assert!(chosen.current(&view.nodes[0], &choice, &view));
+        let mut drag = [json!("one")];
+        let mut choice = [json!(1)];
+        assert!(held.resolve(&Node::default(), &mut drag, &view));
+        assert!(chosen.resolve(&view.nodes[0], &mut choice, &view));
         view.nodes[0].props.insert("drag".into(), json!("two"));
         view.nodes[0].props.insert("context".into(), json!(["Archive", "Delete"]));
-        assert!(!held.current(&Node::default(), &drag, &view));
-        assert!(!chosen.current(&view.nodes[0], &choice, &view));
+        assert!(!held.resolve(&Node::default(), &mut drag, &view));
+        assert!(!chosen.resolve(&view.nodes[0], &mut choice, &view));
     }
 
     #[test]
@@ -472,11 +474,11 @@ mod tests {
         assert!(gestures.guard(&table, "pick", &[]).is_none());
         table.props.insert("order_revision".into(), json!(u64::MAX));
         let pick = gestures.guard(&table, "pick", &[]).unwrap();
-        assert!(pick.current(&table, &[], &view));
+        assert!(pick.resolve(&table, &mut [], &view));
         table.props.insert("order_revision".into(), json!(u64::MAX - 1));
-        assert!(!pick.current(&table, &[], &view));
+        assert!(!pick.resolve(&table, &mut [], &view));
         table.props.remove("order_revision");
-        assert!(!pick.current(&table, &[], &view));
+        assert!(!pick.resolve(&table, &mut [], &view));
         table.kind = "Table".into();
         assert!(matches!(gestures.guard(&table, "pick", &[]), Some(Guard::Other)));
     }

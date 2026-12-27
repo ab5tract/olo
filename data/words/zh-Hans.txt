@@ -37522,6 +37522,27 @@ Decrease {}
 Increase {}
 增加{}
 
+Enter a valid date.
+请输入有效的日期。
+
+Use {} or a later date.
+请选择 {} 当天或之后的日期。
+
+Use {} or an earlier date.
+请选择 {} 当天或之前的日期。
+
+Press Enter to use this date.
+按回车键使用此日期。
+
+Marked
+已标记
+
+{n} rows
+other: {n} 行
+
+{n} columns
+other: {n} 列
+
 Some unsaved text was lost
 部分未保存的文字已丢失
 

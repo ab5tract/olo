@@ -12506,6 +12506,13 @@ They couldn’t be read there.
 They changed while they were read.
 Decrease {}
 Increase {}
+Enter a valid date.
+Use {} or a later date.
+Use {} or an earlier date.
+Press Enter to use this date.
+Marked
+{n} rows
+{n} columns
 Some unsaved text was lost
 OTalk couldn’t keep every draft while the app was changing.
 unverified

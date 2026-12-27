@@ -58,14 +58,7 @@ pub(super) fn item(n: &Node) -> bool {
 }
 
 pub(super) fn nested(n: &Node) -> bool {
-    shown(n)
-        && (!n.callbacks.is_empty()
-            || !n.string("drag").is_empty()
-            || matches!(
-                n.kind.as_str(),
-                "Button" | "Check" | "Switch" | "Slider" | "Choices" | "Stepper" | "Field" | "Editor" | "DatePicker" | "CommandMenu" | "Rows" | "ItemList" | "Table" | "DataTable" | "Breakdown"
-            )
-            || n.children.iter().any(nested))
+    shown(n) && (!n.callbacks.is_empty() || !n.string("drag").is_empty() || n.needs_row_tab_order() || n.children.iter().any(nested))
 }
 
 pub(super) fn heading(n: &Node) -> bool {

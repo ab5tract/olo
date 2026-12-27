@@ -106,3 +106,36 @@ fn enum_completions_follow_the_apps_own_cases() {
     assert_eq!(idx.complete("Density.a"), ["Density.all"]);
     assert!(idx.complete("Missing.re").is_empty());
 }
+
+#[test]
+fn control_suggestions_replace_the_mistyped_argument_and_compile() {
+    for (body, old, new) in [
+        (r#"DatePicker(day,name:"Day",update:d=>day=d)"#, "update", "change"),
+        (r#"DatePicker(day,name:"Day",from:date(2028,2,1))"#, "from", "earliest"),
+        (r#"DatePicker(day,name:"Day",to:date(2028,2,29))"#, "to", "latest"),
+        (r#"DatePicker(date:day,name:"Day")"#, "date", "value"),
+        (r#"ToggleMatrix(["Ana"],["Monday"],cells,update:(r,c,on)=>cells[r][c]=on)"#, "update", "change"),
+        (r#"ToggleMatrix(["Ana"],["Monday"],cells:cells)"#, "cells", "values"),
+    ] {
+        let app = format!("app Shifts {{\n state day: Date? = none\n state cells = [[false]]\n view {{ Text(\"Arrivée\"); {body} }}\n}}");
+        let failed = compile(Inputs { app: &app, ..Default::default() }).unwrap_err();
+        let map = SourceMap::new("shifts", "draft", &failed.source, failed.checks_from);
+        let diagnostics = failed.diagnostics(&map);
+        let fix = diagnostics.iter().find_map(|d| d.replacement.as_ref()).unwrap_or_else(|| panic!("{}", failed.show()));
+        let start = app.find(&format!("{old}:")).unwrap();
+        assert_eq!(fix.at.start.byte, start);
+        assert_eq!(fix.at.end.byte, start + old.len());
+        assert_eq!(fix.text, new);
+        index(&otalk_lang::apply_fixes(&failed.problems, &app));
+    }
+}
+
+#[test]
+fn completion_explains_the_shape_of_the_date_and_checkbox_inputs() {
+    let operation = |name: &str| guide::operations(name).into_iter().find(|op| op.name == name).unwrap();
+    let picker = operation("DatePicker");
+    assert!(picker.description.contains("512") && picker.description.contains("Labeled"));
+    let matrix = operation("ToggleMatrix");
+    assert!(matrix.description.contains("128 rows") && matrix.description.contains("4,096 cells"));
+    assert!(matrix.description.contains("one boolean per column"));
+}

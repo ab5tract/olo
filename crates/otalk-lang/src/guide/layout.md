@@ -76,7 +76,7 @@ beside a field travel with that field.
 ```otalk
 app Delivery {
     state place = "Ferry building"
-    state day = "Friday"
+    state day: Date? = date(2028, 2, 28)
     state hour = "09:00"
     state saved = ""
     view {
@@ -88,7 +88,9 @@ app Delivery {
                     }
                     FieldRow {
                         Labeled("Day") {
-                            Field(day, id: "day", change: text => day = text)
+                            DatePicker(day, id: "day", earliest: date(2028, 2, 1),
+                                latest: date(2028, 2, 29), marks: [date(2028, 2, 29)],
+                                mark: "Market day", change: d => day = d)
                         }
                         Labeled("Time") {
                             Field(hour, id: "hour", change: text => hour = text)
@@ -98,13 +100,27 @@ app Delivery {
             }
             ActionBar {
                 Text(saved, name: "Status", style: .caption)
-                Button("Save", kind: .main, disabled: place.trim() == "",
-                    press: () => saved = "{day} at {hour}")
+                Button("Save", kind: .main, disabled: place.trim() == "" || day == none,
+                    press: () => { if let due = day { saved = "{due.iso} at {hour}" } })
             }
         }
     }
 }
 ```
+
+A `DatePicker` accepts a typed date or a day from the calendar. If the
+window has one date field and enough room, Olo can show the month
+below the field. Otherwise it opens a popup. Press Alt+Down to enter
+the calendar. Move with the arrows, choose with Enter or Space and
+cancel with Escape.
+
+The limits `earliest` and `latest` include both end dates. Start with a
+date in range or `none`. The `change` handler receives `none` for blank,
+invalid or out-of-range input. Omit `change` for a read-only date.
+
+Use `marks` for up to 512 dates and `mark` for their shared description.
+Marking a day leaves it selectable if it falls within the limits. In a
+check, use `fill("day", with: "2028-02-29")` to enter a date.
 
 Use `Toolbar` for navigation and commands above the content. `TabBar`
 reserves room for actions like Close and shares the rest among buttons
@@ -422,6 +438,48 @@ For a settings window put a `Preview` and a `Form` in a `Split`. The
 form scrolls independently when space is short. Put a unit, such as
 “seconds”, directly after a field inside `Labeled` for a short value.
 `Preview` accepts the token returned by `capture_screen`.
+
+## Edit a grid of checkboxes
+
+Use `ToggleMatrix` to assign shifts by name and weekday. Give each row
+one boolean per column. The `change` handler gets the row and column
+indices in the order shown, starting at zero, and the new checked state.
+
+```otalk
+app Shifts {
+    state cells = [[true, false], [false, true]]
+    view {
+        Panel {
+            ToggleMatrix(["Ana", "Jo"], ["Monday", "Tuesday"], cells,
+                id: "shifts", name: "Shifts", current: 0,
+                row_keys: ["ana", "jo"], column_keys: ["mon", "tue"],
+                short_columns: ["M", "Tu"],
+                change: (r, c, on) => cells[r][c] = on)
+        }
+    }
+}
+```
+
+The headings stay in view as the grid scrolls. Supply `short_rows` or
+`short_columns` for narrow spaces. Checks and screen readers use the
+full names. Try `click("Jo, Monday")` and `expect screen.checked("Jo, Monday")`.
+
+Tab enters the grid once. Arrows move the cursor. Home and End reach
+the ends of the row. Ctrl+Home and Ctrl+End reach the first and last
+cells. Space toggles a cell.
+
+`current` highlights a column independently of the cursor. Use
+`-1` for no highlight. When reordering, move each heading, its key and
+its values together so the cursor follows the same cell.
+
+Use at most 128 rows, 128 columns and 4,096 cells. Supply one short
+name or key per heading when you use these lists. Keys must be unique
+within each list. Each heading, short name and key needs nonblank text
+of at most 512 UTF-8 bytes without control characters.
+
+Set `empty` for a grid with no cells and `problem` to explain an error.
+Omit `change` or set a `locked` message to allow browsing without
+edits. Tab skips a disabled grid.
 
 ## Built-in desktop views
 

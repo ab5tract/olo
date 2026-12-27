@@ -151,6 +151,10 @@ fn a_rejected_stepper_change_cancels_the_following_submit() {
 
 // Hold the first commit until the window has queued all the edits and Save.
 fn queued_counts(app: &str, reject: &[bool], drive: impl FnOnce(&WindowHandle<Window>)) -> Hub {
+    queued_at(app, reject, None, drive)
+}
+
+fn queued_at(app: &str, reject: &[bool], clock: Option<i64>, drive: impl FnOnce(&WindowHandle<Window>)) -> Hub {
     use std::{collections::VecDeque, sync::Mutex};
     struct Hold {
         replies: Arc<Mutex<VecDeque<mpsc::Receiver<bool>>>>,
@@ -176,6 +180,7 @@ fn queued_counts(app: &str, reject: &[bool], drive: impl FnOnce(&WindowHandle<Wi
         let program = compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
         Ok(otalk_runtime::Runtime::with_host(Arc::new(program), Box::new(Hold { replies: worker.clone(), rendering: false }))?)
     });
+    let desktop = if let Some(now) = clock { desktop.clock(now) } else { desktop };
     let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
     hub.open(None);
     let window = &hub.windows[&1];
@@ -194,6 +199,80 @@ fn queued_counts(app: &str, reject: &[bool], drive: impl FnOnce(&WindowHandle<Wi
     lint::until_drawn(window, "the count changes and Save", |w, _| w.running.is_none() && w.queue.is_empty());
     assert!(replies.lock().unwrap().is_empty());
     hub
+}
+
+const SWAP: &str = r#"app Teams {
+    state other = false
+    state edited = "none"
+    view {
+        Panel {
+            if other {
+                ToggleMatrix(["Ana"], ["Monday"], [[false]], id: "grid", name: "Team B", change: (r,c,on) => edited = "B")
+            } else {
+                ToggleMatrix(["Ana"], ["Monday"], [[false]], id: "grid", name: "Team A", change: (r,c,on) => edited = "A")
+            }
+            Text(edited, name: "Edited")
+        }
+        Commands("Teams") { Button("Switch", id: "swap", press: () => other = !other) }
+    }
+}"#;
+
+#[test]
+fn a_held_click_cannot_cross_a_change_of_teams_or_workers() {
+    let _lint = Lint::new();
+    for new_worker in [true, false] {
+        // An identical revision keeps the old worker. Change the source
+        // after both grids so their spans and headings stay the same.
+        let open = |app: &str| {
+            let program = Arc::new(compile(Inputs { app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show())));
+            move || Ok(otalk_runtime::Runtime::new(program.clone())?)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = Desktop::new("olo.otalk-teams", "Teams", open(SWAP)).revisions(dir.path().join("active"), open(&format!("{SWAP}\n")));
+        let mut host = Participant::pause(desktop, 1);
+        let w = host.hub.windows[&1].clone();
+        let at = center(&w, "Ana, Monday");
+        if !new_worker {
+            host.stage().unwrap();
+            host.release(Ok(()));
+            wait(&w);
+        }
+        let owner = || on(&w, |w, _| w.picture.as_ref().unwrap().owner.clone());
+        let before = owner();
+        click_at(&w, at, olo_kit::MouseButton::Left, true);
+        if new_worker {
+            host.stage().unwrap();
+            host.release(Ok(()));
+        } else {
+            press(&w, "otalk:swap");
+        }
+        wait(&w);
+        assert_eq!(!Arc::ptr_eq(&before, &owner()), new_worker);
+        click_at(&w, at, olo_kit::MouseButton::Left, false);
+        wait(&w);
+        assert_eq!(read(&w, "Edited"), "none", "new worker: {new_worker}");
+        for down in [true, false] {
+            click_at(&w, at, olo_kit::MouseButton::Left, down);
+        }
+        wait(&w);
+        assert_eq!(read(&w, "Edited"), if new_worker { "A" } else { "B" });
+        w.close();
+    }
+}
+
+#[test]
+fn a_queued_matrix_change_cannot_reach_another_team_with_the_same_cell_names() {
+    let _lint = Lint::new();
+    let hub = queued_counts(SWAP, &[false], |w| {
+        let at = center(w, "Ana, Monday");
+        press(w, "otalk:swap");
+        for down in [true, false] {
+            click_at(w, at, olo_kit::MouseButton::Left, down);
+        }
+    });
+    let w = &hub.windows[&1];
+    assert_eq!(read(w, "Edited"), "none");
+    w.close();
 }
 
 #[test]
@@ -985,4 +1064,283 @@ fn a_mixed_list_click_checks_the_job_again_after_a_count_change() {
     assert_eq!(state["count"], 9);
     assert_eq!(state["sent"], 0);
     w.close();
+}
+
+fn focus_date_control(w: &WindowHandle<Window>, name: &'static str) {
+    lint::drawn(w, move |cx| {
+        let field = cx.agent_nodes().iter().position(|n| n.name.as_ref().is_some_and(|s| s.as_ref() == name)).unwrap();
+        assert!(cx.focus_agent_node(field));
+    });
+}
+
+#[test]
+fn a_date_queued_behind_a_record_switch_cannot_reach_the_new_record() {
+    let _lint = Lint::new();
+    let app = r#"app Visits {
+        state first: Date? = none
+        state second: Date? = none
+        state front = true
+        view { Column {
+            if front { DatePicker(first, name:"First", change:day=>first=day) }
+            if !front { DatePicker(second, name:"Second", change:day=>second=day) }
+            Button("Switch", id:"switch", press:()=>front=!front)
+        } }
+    }"#;
+    let hub = queued_counts(app, &[false], |w| {
+        focus_date_control(w, "First");
+        press(w, "otalk:switch");
+        on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("2028-02-29".into())));
+    });
+    let w = &hub.windows[&1];
+    assert!(on(w, |w, _| w.picture.as_ref().unwrap().state["second"].is_null()));
+    press(w, "otalk:switch");
+    wait(w);
+    assert_eq!(read(w, "First"), "2028-02-29");
+    w.close();
+}
+
+#[test]
+fn save_retries_a_rejected_date_only_if_the_app_kept_the_old_day() {
+    let _lint = Lint::new();
+    let app = r#"app Visits {
+        state done: Date? = date(2028,1,31)
+        state saved: Date? = none
+        state edits = 0
+        state note = ""
+        view { Column {
+            DatePicker(done, name:"Done", id:"done", change:d=>{ done=d; edits+=1 })
+            Field(note, name:"Note", id:"note", change:t=>{ note=t; if t=="replace" { done=date(2028,2,1) } })
+            Button("Save", id:"save", press:()=>saved=done)
+        } }
+    }"#;
+    for (note, day, edits) in [("keep", "2028-02-29", 1), ("replace", "2028-02-01", 0)] {
+        let hub = queued_counts(app, &[true], |w| {
+            focus_date_control(w, "Done");
+            press(w, "select-all");
+            on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("2028-02-29".into())));
+            focus_date_control(w, "Note");
+            on(w, move |_, cx| cx.headless_text_input(TextInputEvent::Insert(note.into())));
+        });
+        let w = &hub.windows[&1];
+        assert_eq!(read(w, "Note"), note);
+        press(w, "otalk:save");
+        wait(w);
+        let state = on(w, |w, _| w.picture.as_ref().unwrap().state.clone());
+        assert_eq!(state["saved"], day);
+        assert_eq!(state["edits"], edits);
+        assert!(!on(w, |w, _| w.controls.inputs.has_pending_edit()));
+        w.close();
+    }
+}
+
+#[test]
+fn a_failed_day_does_not_replace_a_newer_local_edit_waiting_for_space() {
+    let _lint = Lint::new();
+    let app = r#"app Visits {
+        state done: Date? = date(2028,1,31)
+        state saved: Date? = none
+        state edits = 0
+        state note = ""
+        view { Column {
+            DatePicker(done, name:"Done", id:"done", change:d=>{done=d; edits+=1})
+            Field(note, name:"Note", id:"note", change:t=>note=t)
+            Button("Save", id:"save", press:()=>saved=done)
+        } }
+    }"#;
+    for (replacement, edits) in [("2028-02-28", 1), ("2028-01-31", 0)] {
+        let hub = queued_counts(app, &[true], |w| {
+            on(w, |w, _| w.edits.limit = 1);
+            focus_date_control(w, "Done");
+            press(w, "select-all");
+            on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("2028-02-29".into())));
+            focus_date_control(w, "Note");
+            on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("ab".into())));
+            focus_date_control(w, "Done");
+            press(w, "select-all");
+            on(w, move |_, cx| cx.headless_text_input(TextInputEvent::Insert(replacement.into())));
+            lint::until_drawn(w, "the newer date to stay local", move |w, cx| w.edits.deferred > 0 && json!(w.controls.inputs.save(cx))["done"]["draft"] == replacement);
+        });
+        let w = &hub.windows[&1];
+        assert_eq!(read(w, "Note"), "ab");
+        assert_eq!(read(w, "Done"), replacement);
+        press(w, "otalk:save");
+        wait(w);
+        let state = on(w, |w, _| w.picture.as_ref().unwrap().state.clone());
+        assert_eq!(state["saved"], replacement);
+        assert_eq!(state["edits"], edits);
+        w.close();
+    }
+}
+
+#[test]
+fn a_date_rejected_under_tighter_limits_does_not_block_a_following_action() {
+    let _lint = Lint::new();
+    let source = r#"app Schedule {
+        state done: Date? = ORIGINAL
+        state last = date(2028,3,1)
+        state left = false
+        state changes = 0
+        view { Column {
+            DatePicker(done, name:"Done", id:"done", latest:last, change:d=>{done=d; changes+=1})
+            Button("Tighten", id:"tighten", press:()=>last=date(2028,2,1))
+            Button("Back", id:"back", press:()=>left=true)
+        } }
+    }"#;
+    for (original, changes) in [("none", 0), ("date(2028,1,31)", 1)] {
+        let hub = queued_counts(&source.replace("ORIGINAL", original), &[false], |w| {
+            focus_date_control(w, "Done");
+            press(w, "select-all");
+            press(w, "otalk:tighten");
+            on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("2028-02-29".into())));
+        });
+        let w = &hub.windows[&1];
+        let entered = olo_kit::widgets::month::Day::parse_entry(&read(w, "Done"), 2028);
+        assert_eq!(entered, Some(olo_kit::widgets::month::Day::new(2028, 2, 29)));
+        let explained = lint::nodes(w).iter().any(|n| n.role == "Error" && !n.offscreen);
+        press(w, "otalk:back");
+        wait(w);
+        let state = on(w, |w, _| w.picture.as_ref().unwrap().state.clone());
+        assert_eq!(state["left"], true);
+        assert_eq!(state["changes"], changes);
+        assert!(state["done"].is_null());
+        assert!(!on(w, |w, _| w.controls.inputs.has_pending_edit()));
+        assert!(explained);
+        w.close();
+    }
+}
+
+#[test]
+fn a_hidden_retry_cannot_erase_a_new_date() {
+    let _lint = Lint::new();
+    let source = r#"app Schedule {
+        state done: Date? = ORIGINAL
+        state showing = true
+        state saved: Date? = none
+        state edits = 0
+        view { Column {
+            if showing { DatePicker(done, name:"Done", id:"done", change:d=>{done=d; edits+=1}) }
+            Field("", name:"Note", change:t=>showing=false)
+            Button("Show", id:"show", press:()=>{ REPLACE showing=true })
+            Button("Save", id:"save", press:()=>saved=done)
+        } }
+    }"#;
+    for (date, entry, replace, saved, edits) in [
+        ("date(2028,1,31)", "2028-02-29", "done=date(2028,2,1);", "2028-02-01", 0),
+        ("date(2028,1,31)", "31 Feb 2028", "done=date(2028,2,1);", "2028-02-01", 0),
+        ("none", "2028-02-29", "done=date(2028,2,1);", "2028-02-01", 0),
+        ("none", "2028-02-29", "done=date(2028,2,29);", "2028-02-29", 0),
+        ("none", "2028-02-29", "", "2028-02-29", 1),
+        ("date(2028,1,31)", "2028-02-29", "", "2028-02-29", 1),
+    ] {
+        let app = source.replace("ORIGINAL", date).replace("REPLACE", replace);
+        let hub = queued_counts(&app, &[true], |w| {
+            focus_date_control(w, "Done");
+            press(w, "select-all");
+            on(w, move |_, cx| cx.headless_text_input(TextInputEvent::Insert(entry.into())));
+            focus_date_control(w, "Note");
+            on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("hide".into())));
+        });
+        let w = &hub.windows[&1];
+        assert_eq!(on(w, |w, _| w.picture.as_ref().unwrap().state["showing"].clone()), false);
+        press(w, "otalk:show");
+        wait(w);
+        press(w, "otalk:save");
+        wait(w);
+        let state = on(w, |w, _| w.picture.as_ref().unwrap().state.clone());
+        assert_eq!(state["saved"], saved, "{entry} with {replace}");
+        assert_eq!(state["edits"], edits);
+        w.close();
+    }
+}
+
+#[test]
+fn a_short_date_keeps_its_year_if_the_window_reopens_before_or_after_rejection() {
+    use olo_kit::widgets::month::Day;
+
+    let _lint = Lint::new();
+    let app = r#"app Visits {
+        state done: Date? = none
+        state saved: Date? = none
+        state edits = 0
+        view { Column {
+            DatePicker(done, name:"Done", id:"done", change:d=>{ done=d; edits+=1 })
+            Button("Save", id:"save", press:()=>saved=done)
+        } }
+    }"#;
+    let noon = |day: Day| day.number() * 86_400_000 + 43_200_000;
+    let mut pending = None;
+    let hub = queued_at(app, &[true], Some(noon(Day::new(2028, 12, 31))), |w| {
+        focus_date_control(w, "Done");
+        on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("1 Jan".into())));
+        lint::until_drawn(w, "the submitted date", |w, _| w.running.is_some() && w.controls.inputs.has_pending_edit());
+        pending = on(w, |w, cx| w.save_state(cx));
+        on(w, |w, cx| w.enqueue(Task::Refresh, None, cx));
+    });
+    let w = &hub.windows[&1];
+    let rejected = on(w, |w, cx| w.save_state(cx));
+    w.close();
+
+    let program = Arc::new(compile(Inputs { app, ..Default::default() }).unwrap());
+    let desktop = Desktop::new("olo.otalk-counts", "Counts", move || Ok(otalk_runtime::Runtime::new(program.clone())?)).clock(noon(Day::new(2029, 1, 1)));
+    let options = Arc::new(desktop.options);
+    for state in [pending.unwrap(), rejected.unwrap()] {
+        let mut restored = Hub::new(options.clone(), Proxy::new(|_| {}));
+        restored.open(Some(serde_json::from_str(&state).unwrap()));
+        let w = &restored.windows[&1];
+        wait(w);
+        assert_eq!(read(w, "Done"), Day::new(2028, 1, 1).date(true, true));
+        assert_eq!(on(w, |w, _| w.picture.as_ref().unwrap().state["edits"].clone()), 0);
+        press(w, "otalk:save");
+        wait(w);
+        let state = on(w, |w, _| w.picture.as_ref().unwrap().state.clone());
+        assert_eq!(state["saved"], "2028-01-01");
+        assert_eq!(state["edits"], 1);
+        w.close();
+    }
+}
+
+#[test]
+fn a_save_waits_for_both_a_date_and_a_count_after_focus_has_moved() {
+    let _lint = Lint::new();
+    let app = r#"app Deliveries {
+        state done: Date? = date(2028,1,31)
+        state count = 2
+        state edits = 0
+        state saved = ""
+        state releases = 0
+        action save() { if let day = done { saved = "{day.iso}/{count}" } }
+        on key(k) { if k.ctrl && k.name == "s" { save() } }
+        on key_up(k) { if k.ctrl && k.name == "s" { releases += 1 } }
+        view { Column {
+            DatePicker(done, name:"Done", id:"done", change:d=>{ done=d; edits+=1 })
+            Stepper(count, name:"Count", id:"count", to:20, change:v=>{ count=v; edits+=1 })
+            Field("", id:"note", name:"Note", change:t=>{})
+            Button("Save", id:"save", press:save)
+            Text("{saved}/{edits}/{releases}", name:"Stored")
+        } }
+    }"#;
+    for shortcut in [false, true] {
+        for reject in [[true, false], [false, true], [true, true]] {
+            let hub = queued_counts(app, &reject, |w| {
+                focus_date_control(w, "Done");
+                press(w, "select-all");
+                on(w, |_, cx| cx.headless_text_input(TextInputEvent::Insert("2028-02-29".into())));
+                press(w, "otalk:count/increase");
+                focus_date_control(w, "Note");
+                if shortcut {
+                    save_count_shortcut(w);
+                } else {
+                    press(w, "otalk:save");
+                }
+            });
+            let w = &hub.windows[&1];
+            assert_eq!(read(w, "Stored"), if reject == [true, true] { "/0/0" } else { "/1/0" });
+            press(w, "otalk:save");
+            wait(w);
+            assert_eq!(read(w, "Stored"), "2028-02-29/3/2/0");
+            let saved = on(w, |w, cx| json!(w.controls.inputs.save(cx)));
+            assert_eq!(saved["note"]["focused"], true);
+            w.close();
+        }
+    }
 }

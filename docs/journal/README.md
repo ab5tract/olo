@@ -6,6 +6,22 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Assign shifts in an OTalk grid
+
+*07:47*
+
+The column heading marks Tuesday. The outline follows the keyboard cursor. Press Space to change one shift, or use the arrow keys to read a locked schedule.
+
+![Assign shifts in an OTalk grid](2026-12-27/074736-assign-shifts-in-an-otalk-grid.png)
+
+### Choose a date in an OTalk form
+
+*07:47*
+
+The Roster test app marks a booking on February 29. Type a date or press Alt+Down to browse the calendar. In a short window the calendar opens below the field in a popup.
+
+![Choose a date in an OTalk form](2026-12-27/074735-choose-a-date-in-an-otalk-form.png)
+
 ### Sam lands on his paws in Sunset Run
 
 *07:46*

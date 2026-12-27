@@ -300,6 +300,76 @@ class PilotTest(unittest.TestCase):
         self.assertTrue(errors([*nodes[:-1], dict(nodes[-1], value="1 1/2 cups")]))
         self.assertTrue(errors([*nodes[:-2], dict(nodes[-2], checked=True), nodes[-1]]))
 
+    def test_roster_calendar_keeps_the_date_and_its_translated_mark(self):
+        driver = script("otalk-layouts")
+        words = driver["captions"]("roster", "de")
+        area = dict(width=840, height=560)
+        label = dict(x=20, y=40, width=90, height=24, role="Label", enabled=True)
+        field = dict(label, role="TextInput", name="Datum", value="2028-02-29")
+        button = dict(label, role="Button", clickable=True)
+        day = dict(button, name="Dienstag, 29. Februar 2028", value="Gebucht", selected=True)
+        controls = [dict(label, role="CheckBox", name="Geschlossen"), dict(button, name="Kalender für Datum"),
+                    dict(button, name="Schichten"), dict(label, name="Auswahl", value="2028-02-29"), field]
+
+        def errors(nodes, size=area):
+            return list(driver["check_controls"]("roster-date", nodes, size, lambda t: words.get(t, t)))
+
+        self.assertFalse(errors([*controls, day]))
+        self.assertTrue(errors([*controls, dict(day, value="Booked")]))
+        self.assertTrue(errors(controls))
+        self.assertFalse(errors(controls, dict(width=330, height=207)))
+        self.assertTrue(errors([*controls, day], dict(width=330, height=207)))
+
+    def test_roster_checks_cell_contrast_and_opaque_fills_across_the_current_column(self):
+        check = script("otalk-layouts")["roster_contrast"]
+        frame = dict(x=50, y=40, width=340, height=237)
+        window = dict(frame=frame, content=dict(x=55, y=65, width=330, height=207))
+        nodes = [dict(role="CheckBox", name=f"Morning shift, {day}", x=100 + i * 30,
+                      y=60, width=20, height=20, checked=i == 0)
+                 for i, day in enumerate(("Monday", "Tuesday", "Wednesday"))]
+
+        def errors(tuesday, wednesday):
+            colors = {(24, 134): (20, 20, 20), (230, 190): (80, 140, 255),
+                      (290, 190): tuesday, (350, 190): wednesday}
+            with patch("PIL.Image.open") as opened:
+                opened.return_value.__enter__.return_value.getpixel.side_effect = colors.__getitem__
+                return list(check("grid", window, nodes, 2, str, "roster-disabled"))
+
+        visible, faint = (55, 55, 55), (25, 25, 25)
+        self.assertFalse(errors(visible, visible))
+        self.assertIn("contrast", errors(faint, faint)[0])
+        self.assertIn("changed the fill", errors((55, 60, 65), visible)[0])
+
+    def test_roster_review_distinguishes_disabled_cells_from_a_locked_keyboard_cursor(self):
+        driver = script("otalk-layouts")
+        frame = dict(width=330, height=207)
+        row = dict(x=4, y=8, width=20, height=20, enabled=True)
+        head = [dict(row, role="Table", name="Schedule, 3 rows, 7 columns"),
+                dict(row, role="Label", name="Selection", value="2")]
+        head.extend(dict(row, role="ColumnHeader", name=day, selected=i == 1) for i, day in enumerate(driver["COLUMNS"]))
+        head.extend(dict(row, role="RowHeader", name=shift) for shift in driver["ROWS"])
+        cells = [dict(row, role="CheckBox", name=f"{shift}, {day}", enabled=False, checked=(i, j) in ((0, 0), (1, 1)))
+                 for i, shift in enumerate(driver["ROWS"]) for j, day in enumerate(driver["COLUMNS"])]
+        closed = dict(row, role="CheckBox", name="Closed", checked=True)
+        locked = dict(row, role="CheckBox", name="Locked", checked=False)
+
+        def errors(state, *extra):
+            return list(driver["check_controls"](state, [*head, *cells, *extra], frame, str))
+
+        self.assertFalse(errors("roster-disabled", closed, locked))
+        cells[9]["focused"] = True
+        self.assertTrue(errors("roster-disabled", closed, locked))
+        closed["checked"], locked["checked"] = False, True
+        notice = dict(row, role="Label", name="Published", y=37)
+        self.assertFalse(errors("roster-locked", closed, locked, notice))
+        for y in (26, 150):
+            self.assertTrue(errors("roster-locked", closed, locked, dict(notice, y=y)))
+        cells[9]["clickable"] = True
+        self.assertTrue(errors("roster-locked", closed, locked, notice))
+        cells[9]["clickable"] = False
+        cells[8]["checked"], cells[9]["checked"] = False, True
+        self.assertTrue(errors("roster-locked", closed, locked, notice))
+
     def test_the_desktop_lint_opens_each_layout_demo_in_its_own_profile(self):
         with tempfile.TemporaryDirectory() as home:
             apps = script("ui-lint", TSESSION_DIR=home)["apps"](home)

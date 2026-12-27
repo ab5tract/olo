@@ -37887,6 +37887,29 @@ Decrease {}
 Increase {}
 {} बढ़ाएँ
 
+Enter a valid date.
+मान्य तारीख डालें।
+
+Use {} or a later date.
+{} या उसके बाद की तारीख चुनें।
+
+Use {} or an earlier date.
+{} या उससे पहले की तारीख चुनें।
+
+Press Enter to use this date.
+इस तारीख का इस्तेमाल करने के लिए Enter दबाएँ।
+
+Marked
+चिह्नित
+
+{n} rows
+one: {n} पंक्ति
+other: {n} पंक्तियाँ
+
+{n} columns
+one: {n} कॉलम
+other: {n} कॉलम
+
 Some unsaved text was lost
 बिना सहेजे कुछ पाठ खो गया
 

@@ -52,6 +52,10 @@ impl Stepper {
         }
     }
 
+    pub(super) fn repeat_serial(&self) -> Option<u64> {
+        if self.rejected { Some(u64::MAX) } else { self.submitted.map(|(sent, _)| sent) }
+    }
+
     pub(super) fn needs_retry(&self, preedit: Option<&str>) -> bool {
         // A saved composition reopens as ordinary text. Its validity may
         // differ from the last number or invalid entry the app received.
@@ -161,31 +165,6 @@ impl Inputs {
         };
         Some((parent, increase, self.step_enabled(parent, increase, cx)?))
     }
-
-    pub(crate) fn has_count_edit(&self, cx: &WindowCx) -> bool {
-        self.fields.values().any(|i| i.stepper.is_some() && (i.pending.is_some() || i.child.composing(cx)))
-    }
-
-    // A held shortcut can wait for an edit already on its way. Only
-    // a new press may submit a draft or retry a failed edit.
-    pub(crate) fn counts_for_repeat(&self, cx: &WindowCx) -> Option<Box<[u64]>> {
-        let mut waiting = Vec::new();
-        for input in self.fields.values() {
-            let Some(stepper) = &input.stepper else { continue };
-            if stepper.rejected || input.child.composing(cx) {
-                return None;
-            }
-            if let Some((serial, _)) = stepper.submitted {
-                waiting.push(serial);
-            } else if let Some(serial) = input.pending {
-                if serial == u64::MAX {
-                    return None;
-                }
-                waiting.push(serial);
-            }
-        }
-        Some(waiting.into_boxed_slice())
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -216,19 +195,7 @@ impl Window {
         self.finish_count(key, Commit::Step(increase), cx)
     }
 
-    // A rejected blur leaves the draft in its field. Save can also arrive
-    // before the worker has answered changes to several different fields.
-    pub(crate) fn commit_counts_for_action(&mut self, view: &View, cx: &mut Cx<Self>) -> Result<Box<[u64]>, ()> {
-        let mut pending = Vec::new();
-        for node in view.walk().filter(|n| n.kind == "Stepper" && !n.flag("away") && n.callbacks.contains_key("change")) {
-            if let Some(serial) = self.commit_count(&node.key, cx)? {
-                pending.push(serial);
-            }
-        }
-        Ok(pending.into_boxed_slice())
-    }
-
-    fn commit_count(&mut self, key: &str, cx: &mut Cx<Self>) -> Result<Option<u64>, ()> {
+    pub(super) fn commit_count(&mut self, key: &str, cx: &mut Cx<Self>) -> Result<Option<u64>, ()> {
         let Some(input) = self.controls.inputs.fields.get(key) else { return Ok(None) };
         if input.child.composing(cx) {
             return Err(());
@@ -325,7 +292,7 @@ impl Window {
     }
 
     fn send_count(&mut self, key: &str, value: Option<i64>, keep_text: bool, cx: &mut Cx<Self>) -> Option<u64> {
-        let serial = self.submit_count(key, value, cx);
+        let serial = self.submit_change(key, value, cx);
         let Some(Input { stepper: Some(stepper), pending, .. }) = self.controls.inputs.fields.get_mut(key) else { return None };
         let Some(serial) = serial else {
             stepper.rejected = stepper.live;

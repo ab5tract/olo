@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, atomic::Ordering};
 
 use anyhow::{Result, bail, ensure};
-use otalk_check::{Expectation, Options, Report, Runner, StopFlag, affected, compare_reports};
-use otalk_lang::{Inputs, Program, SourceIndex};
+use otalk_check::{Expectation, Options, Report, Runner, Status, StopFlag, affected, compare_reports};
+use otalk_lang::{Inputs, Problem, Program, SourceIndex, Span};
 use otalk_package::{Draft, Effective, LiveInputs, Registry};
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ impl Trial<'_> {
         effective.verify(&program)?;
         let locations = map(app, &draft.id, &program.source, program.ends, effective);
         let index = SourceIndex::new(&program, &locations);
-        let diagnostics = crate::inspect::spec_diagnostics(&index, effective);
+        let mut diagnostics = crate::inspect::spec_diagnostics(&index, effective);
         if diagnostics.iter().any(|d| d.severity == "error") {
             return Ok(ResultSet::invalid(json!(diagnostics)));
         }
@@ -116,6 +116,15 @@ impl Trial<'_> {
             "layers_plan":live.resolved_layer_summary(draft,&previous.effective,effective)});
         let after = self.checks(program.clone(), new_opts, "draft");
         self.running()?;
+        // A bad view can stop every check at the same control. Map
+        // each distinct app error once, using the draft's source map.
+        let mut seen = BTreeSet::new();
+        for evidence in &after.evidence {
+            let (Status::Inconclusive, Some([start, end]), Some(message)) = (evidence.status, evidence.span, evidence.actual.as_deref()) else { continue };
+            if start < end && end as usize <= program.ends && seen.insert((start, end, message)) {
+                diagnostics.push(Problem::new(Span { start, end }, message).diagnostic(&locations));
+            }
+        }
         let baseline = if effective.checks == previous.effective.checks {
             old.clone()
         } else {
@@ -126,7 +135,7 @@ impl Trial<'_> {
                 Err(failed) => {
                     let base = map(app, &old_opts.revision, &old.source, old.ends, &previous.effective);
                     let locate = |at| earlier.locate(at, &base, &locations, program.ends);
-                    let diagnostics: Vec<_> = failed.problems.iter().map(|problem| problem.diagnostic_with(locate)).collect();
+                    diagnostics.extend(failed.problems.iter().map(|problem| problem.diagnostic_with(locate)));
                     let mut result = ResultSet::invalid(json!(diagnostics));
                     result.result["summary"] = summary;
                     result.result["report"] = json!(after);

@@ -1724,3 +1724,31 @@ fn draft_diagnostics_use_the_composed_notebook_module_even_when_it_does_not_comp
     assert_eq!(registry.status("notebook")?.revision, base);
     Ok(())
 }
+
+#[test]
+fn a_bad_control_in_a_draft_layer_gets_one_editable_runtime_diagnostic() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let base = registry.propose(otalk_package::Package::create("meter", "Meter", "local")?)?;
+    let live = otalk_tools::activate(&registry, &base, "install")?;
+    let client = Client::new(profile.path());
+    for (id, body) in [("dates", r#"DatePicker(none, name:"Day", earliest:date(2028,3,1), latest:date(2028,2,29))"#), ("shifts", r#"ToggleMatrix(["Éva"],["Mon","Tue"],[[true]])"#)] {
+        let mut layer = meter_layer(id, "Plan", "Arrivée", false);
+        let text = format!("{}{body}\n", layer["text"].as_str().unwrap());
+        layer["text"] = json!(text);
+        let draft = success(&client, json!({"version":1,"id":id,"app":"meter","op":"batch","base":live.revision,"edits":[layer]})).result;
+        assert_eq!(draft["valid"], false);
+        let evidence = draft["report"]["evidence"].as_array().unwrap();
+        assert_eq!(evidence.len(), 2);
+        assert!(evidence.iter().all(|e| e["status"] == "inconclusive" && e["actual"] == evidence[0]["actual"]));
+        let diagnostics = draft["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{draft:#}");
+        assert_eq!(diagnostics[0]["message"], evidence[0]["actual"]);
+        let at = &diagnostics[0]["at"];
+        assert_eq!(at["file"], format!("layers/{id}.otalk"));
+        assert_eq!(at["revision"], draft["draft"]);
+        assert_eq!(at["start"]["byte"], text.find(body).unwrap());
+        assert_eq!(at["end"]["byte"], text.find(body).unwrap() + body.len());
+    }
+    Ok(())
+}

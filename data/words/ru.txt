@@ -38617,6 +38617,33 @@ Decrease {}
 Increase {}
 Увеличить {}
 
+Enter a valid date.
+Введите корректную дату.
+
+Use {} or a later date.
+Выберите {} или более позднюю дату.
+
+Use {} or an earlier date.
+Выберите {} или более раннюю дату.
+
+Press Enter to use this date.
+Нажмите Enter, чтобы выбрать эту дату.
+
+Marked
+Отмечено
+
+{n} rows
+one: {n} строка
+few: {n} строки
+many: {n} строк
+other: {n} строки
+
+{n} columns
+one: {n} столбец
+few: {n} столбца
+many: {n} столбцов
+other: {n} столбца
+
 Some unsaved text was lost
 Часть несохранённого текста потеряна
 

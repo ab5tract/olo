@@ -37522,6 +37522,27 @@ Decrease {}
 Increase {}
 {} 늘리기
 
+Enter a valid date.
+유효한 날짜를 입력하세요.
+
+Use {} or a later date.
+{} 또는 그 이후의 날짜를 선택하세요.
+
+Use {} or an earlier date.
+{} 또는 그 이전의 날짜를 선택하세요.
+
+Press Enter to use this date.
+Return 키로 이 날짜를 확정합니다.
+
+Marked
+표시됨
+
+{n} rows
+other: {n}행
+
+{n} columns
+other: {n}열
+
 Some unsaved text was lost
 저장하지 않은 텍스트 일부가 손실되었습니다
 

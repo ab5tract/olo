@@ -37890,6 +37890,29 @@ Diminuer {}
 Increase {}
 Augmenter {}
 
+Enter a valid date.
+Saisissez une date valide.
+
+Use {} or a later date.
+Choisissez le {} ou une date ultérieure.
+
+Use {} or an earlier date.
+Choisissez le {} ou une date antérieure.
+
+Press Enter to use this date.
+Appuyez sur Entrée pour utiliser cette date.
+
+Marked
+Date marquée
+
+{n} rows
+one: {n} ligne
+other: {n} lignes
+
+{n} columns
+one: {n} colonne
+other: {n} colonnes
+
 Some unsaved text was lost
 Une partie du texte non enregistré a été perdue
 

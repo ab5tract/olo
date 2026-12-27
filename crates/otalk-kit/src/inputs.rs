@@ -1,6 +1,7 @@
 //! Native input identity outlasts a VM render. The revision of the latest
 //! local edit protects text typed while a worker was answering.
 
+mod date_picker;
 mod stepper;
 
 use std::{
@@ -32,6 +33,7 @@ enum Role {
     Editor,
     Readout,
     Stepper,
+    DatePicker,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -52,7 +54,12 @@ pub(crate) struct SavedInput {
 
 impl SavedInput {
     fn matches(&self, identity: Identity, secret: bool) -> bool {
-        !secret && self.active.identity.map_or(self.detached.is_empty(), |id| id == identity)
+        if secret || self.active.date.is_some() != (identity.role == Role::DatePicker) {
+            return false;
+        }
+        // A generated key alone cannot tell which record owned a date.
+        let legacy = self.detached.is_empty() && (self.active.date.is_none() || identity.origin.is_none());
+        self.active.identity.map_or(legacy, |id| id == identity)
     }
 }
 
@@ -61,6 +68,8 @@ struct SavedField {
     // Older snapshots identified fields by key alone.
     #[serde(default)]
     identity: Option<Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date: Option<Box<date_picker::SavedDate>>,
     draft: Option<String>,
     // The count's spelling alone cannot tell us whether the app saw the edit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -106,6 +115,9 @@ impl Drafts {
         }
         let mut field = field.into_owned();
         field.focused = false;
+        if let Some(date) = &mut field.date {
+            date.month_focus = false;
+        }
         // One render can remove several fields in HashMap order.
         let at = self.entries.partition_point(|d| d.edited_at > edited_at);
         self.entries.insert(at, Detached { key: key.to_owned(), serial, edited_at, field, stepper });
@@ -159,6 +171,7 @@ pub(crate) enum ChildInput {
 
 struct Input {
     child: ChildInput,
+    date: Option<Box<date_picker::Picker>>,
     stepper: Option<Box<stepper::Stepper>>,
     secret: bool,
     identity: Identity,
@@ -181,6 +194,7 @@ impl Inputs {
             if is_input(node) {
                 let role = match node.kind.as_str() {
                     "Stepper" => Role::Stepper,
+                    "DatePicker" => Role::DatePicker,
                     "Editor" => Role::Editor,
                     _ if displays.contains_key(node.key.as_str()) => Role::Readout,
                     _ => Role::Field,
@@ -210,23 +224,34 @@ impl Inputs {
                 stepper.published(serial, retry);
             }
             // A successful change can remove the field that sent it.
-            if input.pending.is_some_and(|n| n <= serial) {
-                input.pending = retry.then_some(u64::MAX);
+            if let Some(sent) = input.pending.filter(|&n| n <= serial) {
+                if retry {
+                    input.rejected(sent);
+                } else {
+                    input.pending = None;
+                }
             }
             if present.get(key.as_str()) == Some(&(input.identity, input.secret)) {
                 return true;
             }
             // The input method and pointer can no longer reach this view.
-            // Keep the draft and any count still waiting for its callback.
+            // Keep unfinished text, including a date the app saw as empty.
             input.child.cancel_drag(cx);
             if input.child.composing(cx) {
                 input.child.cancel_composition(cx);
             }
+            let correction = input.date.as_mut().is_some_and(|date| {
+                // The change may have hidden its own picker, leaving
+                // no node to echo the date we sent.
+                date.published(serial);
+                date.close(cx);
+                date.needs_correction()
+            });
             if input.secret {
                 if let ChildInput::Line(line) = &input.child {
                     line.update(cx, TextField::clear_secret);
                 }
-            } else if let Some(pending) = input.pending {
+            } else if let Some(pending) = input.pending.or(correction.then_some(u64::MAX)) {
                 self.detached.keep(key, pending, input.edited_at, Cow::Owned(input.capture(cx)), input.stepper.take());
             }
             false
@@ -288,6 +313,14 @@ impl Inputs {
                 saved_focus = Some(&node.key);
             }
             input.focus = focus;
+            if input.date.is_some() {
+                if let Some(draft) = &returning {
+                    input.pending = (draft.serial != u64::MAX).then_some(draft.serial);
+                    input.edited_at = draft.edited_at;
+                }
+                input.update_date(node, saved, serial, cx);
+                continue;
+            }
             if saved.is_some_and(|s| s.draft.is_some()) {
                 // Keep a recovered edit local until the next user edit.
                 // Replaying its callback could repeat a committed action.
@@ -381,6 +414,32 @@ impl Inputs {
         }
     }
 
+    pub(crate) fn has_field_edit(&self, cx: &WindowCx) -> bool {
+        self.fields.values().any(|i| (i.stepper.is_some() || i.date.is_some()) && (i.pending.is_some() || i.child.composing(cx)))
+    }
+
+    // A held shortcut can wait for an edit already on its way. Only
+    // a new press may submit a draft or retry a failed edit.
+    pub(crate) fn edits_for_repeat(&self, cx: &WindowCx) -> Option<Box<[u64]>> {
+        let mut waiting = Vec::new();
+        for input in self.fields.values() {
+            let serial = if let Some(stepper) = &input.stepper {
+                stepper.repeat_serial().or(input.pending)
+            } else if input.date.as_ref().is_some_and(|picker| picker.enabled()) {
+                input.pending
+            } else {
+                continue;
+            };
+            if serial == Some(u64::MAX) || input.child.composing(cx) {
+                return None;
+            }
+            if let Some(serial) = serial {
+                waiting.push(serial);
+            }
+        }
+        Some(waiting.into_boxed_slice())
+    }
+
     pub(crate) fn has_pending_edit(&self) -> bool {
         self.fields.values().any(|input| input.pending.is_some())
     }
@@ -402,9 +461,7 @@ impl Inputs {
             if let Some(stepper) = &mut input.stepper {
                 stepper.failed(serial);
             }
-            if input.pending == Some(serial) {
-                input.pending = Some(u64::MAX);
-            }
+            input.rejected(serial);
         }
     }
 
@@ -430,9 +487,14 @@ impl Inputs {
         self.fields.values().any(|i| i.child.dragging(cx))
     }
 
-    pub(crate) fn cancel_drags(&self, cx: &mut WindowCx) {
+    pub(crate) fn deactivate(&self, cx: &mut WindowCx) {
         for input in self.fields.values() {
             input.child.cancel_drag(cx);
+            if input.date.as_ref().is_some_and(|date| date.in_month(cx))
+                && let ChildInput::Line(field) = &input.child
+            {
+                field.focus(cx);
+            }
         }
     }
 
@@ -513,7 +575,7 @@ impl Inputs {
     }
 
     pub(crate) fn editing(&self, cx: &WindowCx) -> bool {
-        self.focused(cx).is_some()
+        self.fields.values().any(|i| i.child.focused(cx) || i.date.as_ref().is_some_and(|picker| picker.in_month(cx)))
     }
 
     fn focused(&self, cx: &WindowCx) -> Option<&Input> {
@@ -568,8 +630,23 @@ impl Inputs {
     }
 }
 
+impl Window {
+    // A command can arrive after focus moved or while several fields
+    // still await replies. Wait for each field's latest change.
+    pub(crate) fn commit_fields_for_action(&mut self, view: &View, cx: &mut Cx<Self>) -> Result<Box<[u64]>, ()> {
+        let mut waiting = Vec::new();
+        for node in view.walk().filter(|n| matches!(n.kind.as_str(), "Stepper" | "DatePicker") && !n.flag("away") && n.callbacks.contains_key("change")) {
+            let serial = if node.kind == "Stepper" { self.commit_count(&node.key, cx)? } else { self.commit_date(&node.key, cx)? };
+            if let Some(serial) = serial {
+                waiting.push(serial);
+            }
+        }
+        Ok(waiting.into_boxed_slice())
+    }
+}
+
 pub(crate) fn is_input(node: &Node) -> bool {
-    matches!(node.kind.as_str(), "Field" | "Editor" | "Stepper")
+    matches!(node.kind.as_str(), "Field" | "Editor" | "Stepper" | "DatePicker")
 }
 
 fn single_line(node: &Node) -> bool {
@@ -577,7 +654,18 @@ fn single_line(node: &Node) -> bool {
 }
 
 impl Input {
+    fn rejected(&mut self, serial: u64) {
+        if let Some(date) = &mut self.date {
+            date.rejected(serial, &mut self.pending);
+        } else if self.pending == Some(serial) {
+            self.pending = Some(u64::MAX);
+        }
+    }
+
     fn capture(&self, cx: &WindowCx) -> SavedField {
+        if let Some(date) = self.save_date(cx) {
+            return date;
+        }
         let composing = self.child.composing(cx);
         let draft = (self.pending.is_some() || composing).then(|| self.child.text(cx).to_owned());
         let (selection, offset) = match &self.child {
@@ -585,7 +673,7 @@ impl Input {
             ChildInput::Document(doc) => (doc.read(cx).selection(), Some(doc.read(cx).position())),
         };
         let retry_count = self.stepper.as_ref().is_some_and(|stepper| stepper.needs_retry(if composing { draft.as_deref() } else { None }));
-        SavedField { identity: Some(self.identity), draft, retry_count, selection, offset, focused: self.child.focused(cx) }
+        SavedField { identity: Some(self.identity), date: None, draft, retry_count, selection, offset, focused: self.child.focused(cx) }
     }
 
     // A committed word already schedules a render. Cancellation restores the
@@ -613,7 +701,10 @@ impl Input {
         let secret = node.flag("secret");
         let readout = identity.role == Role::Readout;
         let stepper = (node.kind == "Stepper").then(Box::<stepper::Stepper>::default);
-        let child = if stepper.is_some() {
+        let date = (identity.role == Role::DatePicker).then(|| Box::new(date_picker::Picker::new(node)));
+        let child = if let Some(picker) = &date {
+            ChildInput::Line(date_picker::field(node, picker, cx))
+        } else if stepper.is_some() {
             ChildInput::Line(stepper::field(node, &text, cx))
         } else if single_line(node) {
             let field = text_field(cx, |f| {
@@ -640,7 +731,7 @@ impl Input {
             cx.subscribe(&page, move |w: &mut Window, _: &Edited, cx| w.edited(&key, cx));
             ChildInput::Document(page)
         };
-        Self { child, stepper, secret, identity, watches_cancel: false, focus: false, pending: None, edited_at: 0, reveal: None }
+        Self { child, date, stepper, secret, identity, watches_cancel: false, focus: false, pending: None, edited_at: 0, reveal: None }
     }
 
     fn enabled(&self, cx: &WindowCx) -> (bool, bool, bool, bool, bool, bool) {

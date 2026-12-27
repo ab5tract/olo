@@ -37891,6 +37891,29 @@ Diminuir {}
 Increase {}
 Aumentar {}
 
+Enter a valid date.
+Digite uma data válida.
+
+Use {} or a later date.
+Escolha {} ou uma data posterior.
+
+Use {} or an earlier date.
+Escolha {} ou uma data anterior.
+
+Press Enter to use this date.
+Pressione Enter para usar esta data.
+
+Marked
+Data marcada
+
+{n} rows
+one: {n} linha
+other: {n} linhas
+
+{n} columns
+one: {n} coluna
+other: {n} colunas
+
 Some unsaved text was lost
 Parte do texto não salvo foi perdida
 

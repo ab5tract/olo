@@ -37522,6 +37522,27 @@ Decrease {}
 Increase {}
 {}を増やす
 
+Enter a valid date.
+有効な日付を入力してください。
+
+Use {} or a later date.
+{}以降の日付を選択してください。
+
+Use {} or an earlier date.
+{}以前の日付を選択してください。
+
+Press Enter to use this date.
+Return キーでこの日付を確定します。
+
+Marked
+マーク済み
+
+{n} rows
+other: {n}行
+
+{n} columns
+other: {n}列
+
 Some unsaved text was lost
 未保存のテキストの一部が失われました
 

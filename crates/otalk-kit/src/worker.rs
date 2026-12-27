@@ -364,6 +364,9 @@ impl Request {
             if let Some(p) = &mut probe {
                 p.rendered();
             }
+            if let Some((profile, app)) = &self.options.authoring {
+                vm.catalog.refresh(|language| Catalog::load(profile, app, &vm.revision, language));
+            }
             vm.catalog.translate(&mut view, vm.vm.program());
             if self.options.embedded {
                 prepare_sample(&mut view.nodes);
@@ -439,8 +442,11 @@ impl Worker {
 
     pub(crate) fn build(options: &Options, id: u64, opening: Opening, before: Option<String>, stop: &Cancellation, notify: Notify, display: otalk_runtime::WindowDisplay) -> Result<Box<Self>> {
         let build = if matches!(opening, Opening::Window) { &options.build } else { &options.revisions.as_ref().context("No revision source is configured.")?.1 };
-        let catalog =
-            if let (Some((profile, app)), Some(revision)) = (&options.authoring, &before) { Catalog::load(profile, app, revision, olo_kit::words::current().code)? } else { Catalog::default() };
+        let catalog = if let (Some((profile, app)), Some(revision)) = (&options.authoring, &before) {
+            Catalog::for_window(|language| Catalog::load(profile, app, revision, language))?
+        } else {
+            Catalog::default()
+        };
         let started = (options.timings.is_some() && !options.private && !options.preview).then(crate::timing::monotonic_us);
         let coordinated = matches!(opening, Opening::Coordinated(_));
         let pending = match opening {
@@ -642,11 +648,11 @@ impl Worker {
                 let callback = current.and_then(|n| n.callbacks.get("change")).context("This field no longer accepts changes.")?;
                 self.vm.invoke(*callback, &[Value::String(text)])?;
             }
-            Task::Action { key, kind, name, args, guard, owner } => {
+            Task::Action { key, kind, name, mut args, guard, owner } => {
                 // An order or popup can be meaningful only in the worker
                 // that issued it. A replacement VM can reuse its numbers.
                 ensure!(owner.is_none_or(|worker| Arc::ptr_eq(&worker, &self.identity)), "This control is no longer available.");
-                let target = self.shown.walk().find(|node| node.key == key && node.kind == kind && guard.current(node, &args, &self.shown));
+                let target = self.shown.walk().find(|node| node.key == key && node.kind == kind && guard.resolve(node, &mut args, &self.shown));
                 // Return sends both halves of a double-click. The first
                 // may have removed the row or navigated out of its slice.
                 if target.is_none() && matches!(&guard,gestures::Guard::Item(item) if item.retired(&self.shown)) {

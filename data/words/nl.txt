@@ -37886,6 +37886,29 @@ Decrease {}
 Increase {}
 {} verhogen
 
+Enter a valid date.
+Voer een geldige datum in.
+
+Use {} or a later date.
+Kies {} of een latere datum.
+
+Use {} or an earlier date.
+Kies {} of een eerdere datum.
+
+Press Enter to use this date.
+Druk op Enter om deze datum te gebruiken.
+
+Marked
+Gemarkeerd
+
+{n} rows
+one: {n} rij
+other: {n} rijen
+
+{n} columns
+one: {n} kolom
+other: {n} kolommen
+
 Some unsaved text was lost
 Een deel van de niet-opgeslagen tekst is verloren gegaan
 

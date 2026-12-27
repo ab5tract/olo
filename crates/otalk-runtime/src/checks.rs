@@ -1,6 +1,8 @@
 //! The check machine suspends at each simulated input. Inputs reach the same
 //! callback table and event handlers that the window worker uses.
 
+mod date_picker;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -14,6 +16,7 @@ use crate::{
     runtime::init,
     text,
     value::Value,
+    view::toggle_matrix,
     vm::{Flow, Machine, Res, Vm, stop},
 };
 
@@ -100,6 +103,7 @@ enum Hit<'a> {
     Item(&'a Node),
     Stepper(&'a Node),
     Menu(&'a Node),
+    Toggle { row: usize, column: usize },
 }
 
 fn hit<'a>(parent: Option<Hit<'a>>, n: &'a Node) -> Option<Hit<'a>> {
@@ -156,17 +160,41 @@ fn empty_label(node: &Node) -> Option<&str> {
 }
 
 /// Read a previously rendered view, including inside a collection predicate.
-pub(crate) fn observe(vm: &Vm, name: Step, first: &str) -> Res {
+pub(crate) fn observe(vm: &mut Vm, name: Step, first: &str) -> Res {
     match name {
-        Step::ScreenHas => Ok(Value::bool(
-            visible(vm).any(|n| Lookup::Name.matches(n, first) || Lookup::Value.matches(n, first) || empty_label(n) == Some(first) || matching_labels(options(n), first).next().is_some()),
+        Step::ScreenHas => Ok(Value::bool(visible(vm).any(|n| {
+            Lookup::Name.matches(n, first)
+                || Lookup::Value.matches(n, first)
+                || empty_label(n) == Some(first)
+                || matching_labels(options(n), first).next().is_some()
+                || (n.kind == "ToggleMatrix" && toggle_matrix::matches(n, first).next().is_some())
+        }))),
+        Step::ScreenCount => Ok(Value::int(
+            visible(vm)
+                .map(|n| {
+                    usize::from(Lookup::Name.matches(n, first) || empty_label(n) == Some(first))
+                        + matching_labels(options(n), first).count()
+                        + if n.kind == "ToggleMatrix" { toggle_matrix::matches(n, first).count() } else { 0 }
+                })
+                .sum::<usize>() as i64,
         )),
-        Step::ScreenCount => {
-            Ok(Value::int(visible(vm).map(|n| usize::from(Lookup::Name.matches(n, first) || empty_label(n) == Some(first)) + matching_labels(options(n), first).count()).sum::<usize>() as i64))
-        }
         Step::ScreenValue | Step::ScreenText | Step::ScreenNumber => {
-            let node = named_first(|by| visible(vm).filter(move |n| by.matches(n, first))).max_by_key(|n| n.props.contains_key("name"));
-            let text = node.filter(|n| n.props.get("secret") != Some(&J::Bool(true))).map(Node::text).or_else(|| visible(vm).filter_map(empty_label).find(|label| *label == first));
+            let hits = |by: Lookup| {
+                visible(vm).filter_map(move |n| {
+                    if by.matches(n, first) {
+                        Some((n, n.text(), n.props.contains_key("name")))
+                    } else if n.kind == "ToggleMatrix" && matches!(by, Lookup::Name) {
+                        toggle_matrix::matches(n, first).next().map(|(text, _)| (n, text, true))
+                    } else {
+                        None
+                    }
+                })
+            };
+            let text = named_first(hits)
+                .max_by_key(|(_, _, named)| *named)
+                .filter(|(n, _, _)| n.props.get("secret") != Some(&J::Bool(true)))
+                .map(|(_, text, _)| text)
+                .or_else(|| visible(vm).filter_map(empty_label).find(|label| *label == first));
             Ok(match name {
                 Step::ScreenValue => text.map_or(Value::None, Value::text),
                 Step::ScreenNumber => text.and_then(text::first_num).map_or(Value::None, Value::num),
@@ -178,10 +206,14 @@ pub(crate) fn observe(vm: &Vm, name: Step, first: &str) -> Res {
                 visible(vm).filter_map(move |node| {
                     let named = by.matches(node, first);
                     let option = matches!(by, Lookup::Name) && matching_labels(options(node), first).next().is_some();
-                    (named || option).then_some((node, named, option))
+                    let matrix = if node.kind == "ToggleMatrix" && matches!(by, Lookup::Name) { toggle_matrix::matches(node, first).map(|(_, on)| on).reduce(|a, b| a || b) } else { None };
+                    (named || option || matrix.is_some()).then_some((node, named, option, matrix.unwrap_or(false)))
                 })
             };
-            let checked = named_first(hits).any(|(n, named, option)| {
+            let checked = named_first(hits).any(|(n, named, option, toggle)| {
+                if toggle {
+                    return true;
+                }
                 if n.kind == "ActivityBrowser" {
                     return option && n.props.get("section").and_then(J::as_str) == Some(first);
                 }
@@ -194,9 +226,13 @@ pub(crate) fn observe(vm: &Vm, name: Step, first: &str) -> Res {
         Step::ScreenNames => {
             let role = |kind: &str| first.is_empty() || kind.eq_ignore_ascii_case(first);
             let mut names = Vec::new();
-            for n in visible(vm) {
+            let view = vm.screen.clone();
+            for n in view.visible_nodes() {
                 if (role(&n.kind) || n.props.get("role").and_then(J::as_str) == Some(first)) && !n.label().is_empty() {
                     names.push(Value::text(n.label()));
+                }
+                if n.kind == "ToggleMatrix" {
+                    toggle_matrix::names(vm, n, first, &mut names)?;
                 }
                 if role("ListItem") && n.kind == "Breakdown" {
                     names.extend(options(n).iter().filter_map(J::as_str).filter(|s| !s.is_empty()).map(Value::text));
@@ -230,6 +266,8 @@ impl Runtime {
         self.focus.counts.clear();
         self.focus.steps.clear();
         self.focus.lists.clear();
+        self.focus.matrices.clear();
+        self.focus.dates.clear();
         self.checking = false;
         self.cancel_tasks();
         outcome.map_err(|mut e| {
@@ -246,10 +284,11 @@ impl Runtime {
             let Some((key, rows)) = self.focus.next_slice(&self.vm.screen) else { break };
             self.set_visible(&key, rows, 0..1);
         }
-        if self.focus.counts.is_empty() {
+        let date_bytes: usize = self.focus.dates.values().filter_map(date_picker::DateEntry::invalid).map(str::len).sum();
+        if self.focus.counts.is_empty() && date_bytes == 0 {
             self.focus.update(&self.vm.screen);
         } else {
-            self.vm.charge(self.focus.counts.values().map(|draft| draft.text.len()).sum())?;
+            self.vm.charge(date_bytes + self.focus.counts.values().map(|draft| draft.text.len()).sum::<usize>())?;
             self.focus.replay(std::sync::Arc::make_mut(&mut self.vm.screen));
         }
         self.vm.refresh = false;
@@ -336,7 +375,7 @@ impl Runtime {
             }
             Step::Type => {
                 let Some((field, result)) = self.vm.screen.focused_input(&self.focus) else { return stop("The check needs a focused field.") };
-                let prefix = if result && first.starts_with(Node::starts_readout_number) { "" } else { field.text() };
+                let prefix = if result && first.starts_with(Node::starts_readout_number) { "" } else { self.focus.entry_text(field) };
                 let action = field.input(format!("{prefix}{first}"), &mut self.focus)?;
                 self.perform(action)?;
             }
@@ -379,7 +418,7 @@ impl Runtime {
                     self.key(first, false)?;
                 }
             }
-            Step::ScreenHas | Step::ScreenCount | Step::ScreenValue | Step::ScreenText | Step::ScreenNumber | Step::ScreenNames | Step::ScreenChecked => return observe(&self.vm, name, first),
+            Step::ScreenHas | Step::ScreenCount | Step::ScreenValue | Step::ScreenText | Step::ScreenNumber | Step::ScreenNames | Step::ScreenChecked => return observe(&mut self.vm, name, first),
             Step::PutFile => {
                 self.vm.charge(first.len() + second.len())?;
                 self.sandbox.files.insert(first.into(), second.into());
@@ -469,6 +508,8 @@ pub struct InputFocus {
     counts: BTreeMap<FieldKey, CountDraft>,
     steps: BTreeMap<String, DraftStep>,
     lists: BTreeMap<String, ListCursor>,
+    matrices: BTreeMap<String, toggle_matrix::Cursor>,
+    dates: BTreeMap<FieldKey, date_picker::DateEntry>,
 }
 
 // A generated position can belong to different fields in conditional branches.
@@ -498,6 +539,7 @@ struct ChoiceMenu {
 enum FocusTarget {
     Field(FieldKey),
     Clear(FieldKey),
+    Date { key: FieldKey, month: bool },
     Control { key: String, kind: String },
     List(String),
 }
@@ -505,7 +547,7 @@ enum FocusTarget {
 impl FocusTarget {
     fn key(&self) -> &str {
         match self {
-            Self::Field((key, _)) | Self::Clear((key, _)) | Self::Control { key, .. } | Self::List(key) => key,
+            Self::Field((key, _)) | Self::Date { key: (key, _), .. } | Self::Clear((key, _)) | Self::Control { key, .. } | Self::List(key) => key,
         }
     }
 }
@@ -718,12 +760,18 @@ impl InputFocus {
     /// entries when the keyboard leaves a live count.
     pub fn finish_count(&mut self) {
         self.menu = None;
+        if let Some(FocusTarget::Date { month, .. }) = &mut self.target {
+            *month = false;
+        }
         self.counts.retain(|_, draft| draft.invalid);
     }
 
     /// A direct preview command has already passed callback validation.
     pub fn command_applied(&mut self, node: &Node, action: &str, args: &[J]) {
         self.finish_count();
+        if node.kind == "DatePicker" && action == "change" {
+            self.dates.remove(&node.field_key());
+        }
         if node.live_count() && action == "change" {
             if matches!(args, [J::Null]) {
                 self.counts.insert(node.field_key(), CountDraft { text: String::new(), invalid: true });
@@ -733,16 +781,23 @@ impl InputFocus {
         }
     }
 
-    /// Apply local count edits to a fresh check or preview. Each render
-    /// keeps its own callback IDs and the app keeps the last valid integer.
+    /// Apply local edits to a fresh check or preview. Each render keeps
+    /// its own callback IDs and the app owns the typed values.
     pub fn replay(&mut self, view: &mut View) {
         self.update(view);
-        if self.counts.is_empty() {
+        if self.counts.is_empty() && self.dates.values().all(|d| d.invalid().is_none()) {
             return;
         }
         self.counts.retain(|key, draft| draft.invalid || matches!(&self.target, Some(FocusTarget::Field(target)) if key == target));
         let mut stack: Vec<_> = view.nodes.iter_mut().collect();
         while let Some(node) = stack.pop() {
+            if node.kind == "DatePicker"
+                && node.props.get("away") != Some(&J::Bool(true))
+                && node.props.get("hidden") != Some(&J::Bool(true))
+                && let Some(text) = self.dates.get(&node.field_key()).and_then(date_picker::DateEntry::invalid)
+            {
+                node.props.insert("reading".into(), J::String(text.to_owned()));
+            }
             if node.live_count()
                 && let Some(draft) = self.counts.get(&node.field_key())
             {
@@ -784,8 +839,23 @@ impl InputFocus {
         let mut next = None;
         let mut found = false;
         let active = self.active_list().map(str::to_owned);
-        for node in view.tab_stops_from(active.as_deref()) {
-            if matches!(node.kind.as_str(), "Field" | "Editor" | "Stepper") {
+        for node in view.focus_candidates(active.as_deref()) {
+            if node.kind == "ToggleMatrix" {
+                if let Some(cursor) = self.matrices.get_mut(&node.key) {
+                    cursor.sync(node);
+                } else {
+                    let mut cursor = toggle_matrix::Cursor::default();
+                    cursor.sync(node);
+                    self.matrices.insert(node.key.clone(), cursor);
+                }
+                if !node.tab_stop() {
+                    continue;
+                }
+            }
+            if node.kind == "DatePicker" {
+                self.sync_date(node);
+                found |= matches!(&self.target, Some(FocusTarget::Date { key, .. }) if node.matches_field(key));
+            } else if node.is_input() {
                 if node.props.get("focus") == Some(&J::Bool(true)) {
                     let key = node.field_key();
                     if !self.requests.contains(&key) {
@@ -838,7 +908,22 @@ impl InputFocus {
                     && (kind != "ListItem" || self.focused_item.as_ref().is_none_or(|row| view.item_list(node).is_some_and(|parent| row.find(parent).is_some())));
             }
         }
+        // Disabled fields and folded panes leave the Tab order. Only a
+        // control that left the view altogether loses its cursor.
+        if self.matrices.values().any(|c| !c.present) || self.dates.values().any(|d| !d.present) {
+            for node in view.walk() {
+                if node.kind == "DatePicker" {
+                    self.sync_date(node);
+                } else if node.kind == "ToggleMatrix"
+                    && let Some(cursor) = self.matrices.get_mut(&node.key)
+                {
+                    cursor.present = true;
+                }
+            }
+        }
         self.lists.retain(|_, cursor| std::mem::take(&mut cursor.present));
+        self.matrices.retain(|_, cursor| std::mem::take(&mut cursor.present));
+        self.retain_dates();
         self.requests = requests;
         if !found || next.is_some() {
             self.target = next;
@@ -906,6 +991,14 @@ enum Commit {
 }
 
 impl InputAction {
+    // A locked grid still accepts the keyboard. Only its editable cells
+    // have a change callback.
+    fn toggle(node: &Node, row: usize, column: usize) -> Self {
+        let Some(&change) = node.callbacks.get("change") else { return Self::default() };
+        let Some(on) = node.toggle_cell_value(row, column) else { return Self::default() };
+        Self::invoke(change, vec![row.into(), column.into(), (!on).into()])
+    }
+
     /// Resolve a direct preview command against the current callback table.
     pub fn invoke(id: u64, args: Vec<J>) -> Self {
         Self { callback: Some((id, args)), ..Self::default() }
@@ -925,13 +1018,18 @@ impl InputAction {
         if focus.counts.is_empty() || (self.callback.is_none() && matches!(self.commit, Commit::Callback)) {
             return Ok(());
         }
-        let source = if let Some((callback, _)) = &self.callback {
+        let source = if let Some((callback, args)) = &self.callback {
             let Some((node, hit, name)) = visible_with(before, None, hit).find_map(|(node, hit)| node.callbacks.iter().find(|(_, id)| *id == callback).map(|(name, _)| (node, hit, name))) else {
                 return Ok(());
             };
-            // Editing text leaves other drafts alone. A step already
+            // Check the command against the frame that supplied its indices
+            // before a count edit can replace or reorder the matrix.
+            if node.kind == "ToggleMatrix" && name == "change" {
+                toggle_matrix::Bounds::of(node).check(args)?;
+            }
+            // Editing a field leaves other drafts alone. A step already
             // submits the displayed count plus the step.
-            if (name == "change" && matches!(node.kind.as_str(), "Field" | "Editor")) || (matches!(hit, Some(Hit::Stepper(_))) && name != "enter") {
+            if (name == "change" && node.is_input()) || (matches!(hit, Some(Hit::Stepper(_))) && name != "enter") {
                 return Ok(());
             }
             Some((node, name, hit))
@@ -995,6 +1093,17 @@ impl View {
         visible_with(self, (), |_, _| ()).map(|(node, _)| node)
     }
 
+    /// Read a checkbox by its exact matrix key without expanding the view.
+    pub fn toggle_checked(&self, key: &str) -> Option<bool> {
+        if !key.contains("/cell/") {
+            return None;
+        }
+        self.visible_nodes().find_map(|n| {
+            let (row, column) = n.toggle_cell_at_key(key)?;
+            n.toggle_cell_value(row, column)
+        })
+    }
+
     /// Click a visible control by its key, even if another control has that caption.
     pub fn click_key(&self, key: &str, focus: &mut InputFocus) -> Res<InputAction> {
         self.click(Lookup::Key, key, 1, false, focus)
@@ -1010,8 +1119,8 @@ impl View {
             visible_with(self, None, hit).flat_map(move |(n, hit)| {
                 let clickable = match n.kind.as_str() {
                     "ActivityBrowser" => false,
-                    "DataTable" | "Breakdown" | "Choices" => n.callbacks.contains_key(press),
-                    "Field" | "Editor" | "Stepper" => n.callbacks.contains_key("change"),
+                    "DataTable" | "Breakdown" | "Choices" | "ToggleMatrix" => n.callbacks.contains_key(press),
+                    _ if n.is_input() => n.callbacks.contains_key("change"),
                     "Text" if matches!(hit, Some(Hit::Cell { .. })) => true,
                     "ListItem" if matches!(hit, Some(Hit::Item(list)) if list.kind == "Breakdown") => true,
                     _ => !n.callbacks.is_empty() || steps.contains_key(&n.key),
@@ -1022,7 +1131,9 @@ impl View {
                 let labels = if matches!(by, Lookup::Name) && n.callbacks.contains_key(select) { options(n) } else { &[] };
                 let mut choices = matching_labels(labels, name).peekable();
                 let control = (clickable && by.matches(n, name) && choices.peek().is_none()).then_some((n, hit, None));
-                choices.map(move |i| (n, hit, Some(i))).chain(control)
+                let matrix = (n.kind == "ToggleMatrix" && n.callbacks.contains_key("change") && !matches!(by, Lookup::Value)).then_some(n);
+                let cells = matrix.into_iter().flat_map(move |n| toggle_matrix::cells(n, name, matches!(by, Lookup::Name))).map(move |(row, column)| (n, Some(Hit::Toggle { row, column }), None));
+                choices.map(move |i| (n, hit, Some(i))).chain(control).chain(cells)
             })
         });
         let Some((n, hit, choice)) = selected else { return stop("The check could not find an enabled control to click.") };
@@ -1063,11 +1174,16 @@ impl View {
                 "shift":false,"ctrl":false,"right":false,"twice":double})],
             ));
         }
+        if let Some(Hit::Toggle { row, column }) = hit {
+            focus.matrices.entry(n.key.clone()).or_default().place(n, row, column);
+            focus.target = Some(FocusTarget::Control { key: n.key.clone(), kind: n.kind.clone() });
+            return Ok(InputAction::toggle(n, row, column));
+        }
         if let Some(Hit::Stepper(parent)) = hit {
             focus.target = Some(FocusTarget::Field(parent.field_key()));
         }
-        if matches!(n.kind.as_str(), "Field" | "Editor" | "Stepper") {
-            focus.target = Some(FocusTarget::Field(n.field_key()));
+        if n.is_input() {
+            focus.target = Some(n.input_target());
             return Ok(InputAction::default());
         }
         let (event, args) = if let Some(index) = choice {
@@ -1086,7 +1202,7 @@ impl View {
         Ok(InputAction::invoke(id, args))
     }
 
-    /// Commit a field or count by its exact key and leave the keyboard there.
+    /// Commit an input by its exact key and leave the keyboard there.
     pub fn fill_key(&self, key: &str, text: &str, focus: &mut InputFocus) -> Res<InputAction> {
         self.fill(Lookup::Key, key, text, focus)
     }
@@ -1096,16 +1212,16 @@ impl View {
         let Some((n, _)) = node else { return stop("The check could not find the field.") };
         let action = n.input(text.to_owned(), focus)?;
         focus.menu = None;
-        focus.target = Some(FocusTarget::Field(n.field_key()));
+        focus.target = Some(n.input_target());
         Ok(action)
     }
 
     fn inputs(&self) -> impl Iterator<Item = (&Node, bool)> {
-        visible_with(self, false, |result, n| result || n.readout_entry().is_some_and(|(_, selected)| selected)).filter(|(n, _)| matches!(n.kind.as_str(), "Field" | "Editor" | "Stepper"))
+        visible_with(self, false, |result, n| result || n.readout_entry().is_some_and(|(_, selected)| selected)).filter(|(n, _)| n.is_input())
     }
 
     fn focused_input(&self, focus: &InputFocus) -> Option<(&Node, bool)> {
-        let FocusTarget::Field(key) = focus.target.as_ref()? else { return None };
+        let (FocusTarget::Field(key) | FocusTarget::Date { key, month: false }) = focus.target.as_ref()? else { return None };
         self.inputs().find(|(n, _)| n.matches_field(key) && n.callbacks.contains_key("change"))
     }
 
@@ -1114,6 +1230,10 @@ impl View {
     }
 
     fn tab_stops_from(&self, active: Option<&str>) -> impl Iterator<Item = &Node> {
+        self.focus_candidates(active).filter(|n| n.kind != "ToggleMatrix" || n.tab_stop())
+    }
+
+    fn focus_candidates(&self, active: Option<&str>) -> impl Iterator<Item = &Node> {
         // A count owns its step buttons. A menu and a simple list each
         // have one stop. Keep an empty list in the order until Tab leaves it.
         visible_with(self, None, |owner, node| {
@@ -1124,6 +1244,10 @@ impl View {
             })
         })
         .filter_map(move |(n, owner)| {
+            // Remember each matrix cursor while the grid is disabled or empty.
+            if n.kind == "ToggleMatrix" {
+                return Some(n);
+            }
             // Keep the list's place if its own action disabled the group.
             // Tab can still leave it for the next enabled control.
             if matches!(n.kind.as_str(), "ItemList" | "Rows") && active == Some(&n.key) {
@@ -1160,7 +1284,7 @@ impl View {
         focus.finish_count();
         focus.target = Some(match next.kind.as_str() {
             "Field" if clear => FocusTarget::Clear(next.field_key()),
-            "Field" | "Editor" | "Stepper" => FocusTarget::Field(next.field_key()),
+            _ if next.is_input() => next.input_target(),
             "Breakdown" => FocusTarget::List(next.key.clone()),
             "ItemList" | "Rows" if next.keyboard_list() => FocusTarget::List(next.key.clone()),
             _ => FocusTarget::Control { key: next.key.clone(), kind: next.kind.clone() },
@@ -1197,7 +1321,8 @@ impl View {
         Some((action, target))
     }
 
-    fn control_key(&self, focus: &mut InputFocus, key: &str, plain: bool) -> Option<(InputAction, &Node)> {
+    fn control_key(&self, focus: &mut InputFocus, key: &str, modifiers: &[&str]) -> Option<(InputAction, &Node)> {
+        let plain = modifiers.is_empty();
         let target = focus.target.as_ref()?;
         if plain
             && key == "Space"
@@ -1208,10 +1333,21 @@ impl View {
             return Some((InputAction::invoke(n.callbacks["change"], vec!["".into()]), n));
         }
         let FocusTarget::Control { key: id, kind } = target else { return None };
-        if !matches!(kind.as_str(), "Slider" | "Choices") {
+        if !matches!(kind.as_str(), "Slider" | "Choices" | "ToggleMatrix") {
             return None;
         }
         let n = self.tab_stops().find(|n| n.key == *id && n.kind == *kind)?;
+        if n.kind == "ToggleMatrix" {
+            let cursor = focus.matrices.get_mut(id)?;
+            if plain && key == "Space" {
+                let (row, column) = cursor.cell();
+                return Some((InputAction::toggle(n, row, column), n));
+            }
+            if modifiers.iter().all(|m| m.eq_ignore_ascii_case("ctrl") || m.eq_ignore_ascii_case("super")) && cursor.navigate(n, key, !plain) {
+                return Some((InputAction::default(), n));
+            }
+            return None;
+        }
         if plain && key == "Space" && n.kind == "Choices" && n.uses_menu() {
             let chosen = n.chosen();
             let options = options(n);
@@ -1289,6 +1425,9 @@ impl View {
         let mut parts = combination.split('+').collect::<Vec<_>>();
         let key = parts.pop().unwrap_or_default();
         let name = if key.len() == 1 { key.to_ascii_lowercase() } else { key.into() };
+        if down && let Some((action, node)) = self.date_key(focus, key, &parts) {
+            return (action, Some(node));
+        }
         if down && let Some(result) = self.menu_key(focus, key) {
             return result;
         }
@@ -1300,7 +1439,7 @@ impl View {
             focus.finish_count();
         }
         // A game captures these keys before any control except a text input.
-        let editing = matches!(focus.target, Some(FocusTarget::Field(_)));
+        let editing = matches!(focus.target, Some(FocusTarget::Field(_) | FocusTarget::Date { .. }));
         let captured = down
             && parts.is_empty()
             && matches!(key, "Space" | "Enter" | "Up" | "Down" | "Left" | "Right")
@@ -1309,7 +1448,7 @@ impl View {
             && visible_with(self, (), |_, _| ()).any(|(n, _)| n.kind == "Playfield");
         if down
             && !captured
-            && let Some((action, node)) = self.control_key(focus, key, parts.is_empty())
+            && let Some((action, node)) = self.control_key(focus, key, &parts)
         {
             return (action, Some(node));
         }
@@ -1322,6 +1461,12 @@ impl View {
         let mut rows = None;
         if down && !captured && parts.iter().all(|part| part.eq_ignore_ascii_case("shift")) {
             if key == "Tab" {
+                // Leaving a month returns to its field even if Tab finds no other stop.
+                if let Some(FocusTarget::Date { month, .. }) = &mut focus.target
+                    && std::mem::take(month)
+                {
+                    return (InputAction { rows: self.tab(focus, !parts.is_empty()), ..InputAction::default() }, None);
+                }
                 // The window also receives Tab before the kit moves focus.
                 rows = self.tab(focus, !parts.is_empty());
             }
@@ -1341,7 +1486,7 @@ impl View {
                 if field.props.get("secret") == Some(&J::Bool(true)) {
                     return (InputAction::default(), Some(field));
                 }
-                if let Ok(action) = field.input(format!("{} ", field.text()), focus) {
+                if let Ok(action) = field.input(format!("{} ", focus.entry_text(field)), focus) {
                     return (action, Some(field));
                 }
             }
@@ -1485,11 +1630,12 @@ impl Node {
 
     // Committing a count can replace the options or reorder the rows
     // while keeping the control and its callback at the same source span.
-    fn keeps_pick(&self, current: &Node, event: &str, args: &[J]) -> bool {
+    fn keeps_pick(&self, current: &Node, event: &str, args: &mut [J]) -> bool {
         let index = || usize::try_from(args.first()?.as_u64()?).ok();
         let at = |name: &str, i: usize| self.props.get(name)?.get(i);
         let unchanged = |name: &str, i: usize| at(name, i) == current.props.get(name).and_then(|values| values.get(i));
         match (self.kind.as_str(), event) {
+            ("ToggleMatrix", "change") => toggle_matrix::rebind(self, current, args),
             ("Choices", "change") => index().is_some_and(|i| i < options(self).len()) && self.label() == current.label() && self.chosen() == current.chosen() && options(self) == options(current),
             ("Breakdown", "select_key") => {
                 args.first().is_some_and(|key| key.is_string() && [self, current].iter().all(|node| node.props.get("keys").and_then(J::as_array).is_some_and(|keys| keys.contains(key))))
@@ -1568,13 +1714,7 @@ impl Node {
         self.props.get("away") != Some(&J::Bool(true))
             && self.props.get("hidden") != Some(&J::Bool(true))
             && !matches!(self.kind.as_str(), "Title" | "Commands")
-            && (!self.callbacks.is_empty()
-                || self.props.contains_key("drag")
-                || matches!(
-                    self.kind.as_str(),
-                    "Button" | "Check" | "Switch" | "Field" | "Editor" | "Stepper" | "Choices" | "Slider" | "CommandMenu" | "Rows" | "ItemList" | "Breakdown" | "DataTable" | "Table"
-                )
-                || self.children.iter().any(Self::nested_control))
+            && (!self.callbacks.is_empty() || self.props.contains_key("drag") || self.needs_row_tab_order() || self.children.iter().any(Self::nested_control))
     }
 
     fn keyboard_list(&self) -> bool {
@@ -1629,8 +1769,9 @@ impl Node {
     fn tab_stop(&self) -> bool {
         let handles = |event: &str| self.callbacks.contains_key(event);
         match self.kind.as_str() {
-            "Field" | "Editor" | "Stepper" | "Check" | "Switch" | "Slider" => handles("change"),
+            "Field" | "Editor" | "Stepper" | "DatePicker" | "Check" | "Switch" | "Slider" => handles("change"),
             "Choices" => handles("change") && !options(self).is_empty(),
+            "ToggleMatrix" => self.props.get("disabled") != Some(&J::Bool(true)) && self.toggle_cell_value(0, 0).is_some(),
             "CommandMenu" => self.children.iter().any(|n| n.kind == "Button" && n.props.get("hidden") != Some(&J::Bool(true)) && n.tab_stop()),
             "Breakdown" if self.props.contains_key("sum") => !self.children.is_empty() && self.props.get("disabled") != Some(&J::Bool(true)),
             "Breakdown" => handles("select") && !options(self).is_empty(),
@@ -1677,6 +1818,10 @@ impl Node {
         (!named).then_some((self.start, self.end))
     }
 
+    fn input_target(&self) -> FocusTarget {
+        if self.kind == "DatePicker" { FocusTarget::Date { key: self.field_key(), month: false } } else { FocusTarget::Field(self.field_key()) }
+    }
+
     fn field_key(&self) -> FieldKey {
         (self.key.clone(), self.field_origin())
     }
@@ -1693,6 +1838,9 @@ impl Node {
 
     fn input(&self, text: String, focus: &mut InputFocus) -> Res<InputAction> {
         let Some(&id) = self.callbacks.get("change") else { return stop("That field is read-only.") };
+        if self.kind == "DatePicker" {
+            return focus.edit_date(self, text);
+        }
         if self.kind == "Stepper" {
             let integer = |key: &str| self.props.get(key).and_then(J::as_i64);
             let count = self.parse_count(&text);

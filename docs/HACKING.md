@@ -1709,6 +1709,21 @@ and size flag to `widgets::buttons::button_baseline`. Draw the text with
 `style::label_on_baseline_fit`. The Collector in DiskUsage uses this
 to line up its count with both normal and small buttons.
 
+A `DatePicker` pairs a native field with `widgets::month::MonthPicker`.
+Keep its cursor and selection separate. Alt+Down moves focus to the
+calendar. A `MonthAction::Browse` can move the cursor across months.
+Only `Pick` commits a day. Escape returns to the field. With room for
+one calendar, the form shows it below the field. The same control opens
+a popup when the form shrinks or contains several date fields.
+
+For a grid of checkboxes, keep a `widgets::ToggleMatrixState` for each
+`widgets::ToggleMatrix`. The widget pins both sets of headings while
+the cells scroll. Give each heading a stable key so a sort keeps the
+cursor on the same cell. A `ToggleChange` carries both keys, both
+indices and the requested value. Use `current` to highlight a column
+without moving the cursor. Omit the change handler for a read-only
+grid that still accepts arrow keys.
+
 Tracker, DiskUsage, Activity and Screenshot expose their native views
 as Rust libraries. The otalk host verifies each installed base against
 its bundled source before mounting a view. It keeps the same child while
@@ -1768,8 +1783,10 @@ request that adds a course to Sam. Use
 game before and after adding the layer. Run
 `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes`
 to test each app through live theme and scale switches. Use
-`--language de` for Hours, Billing, Pantry and Fieldbook. For a restored
-DiskUsage window, run
+`--language de` for Hours, Billing, Pantry, Fieldbook and Roster.
+Run `/usr/bin/python3 -IB tools/dev/otalk-layouts roster --small` to check
+the calendar popup and shift grid in an isolated test app.
+For a restored DiskUsage window, run
 `/usr/bin/python3 -IB tools/dev/otalk-collector --language de --matrix --tiles`.
 It scans a temporary folder, checks that the list shows a whole row
 and exercises the Collector menus without moving or deleting files.

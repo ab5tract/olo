@@ -545,7 +545,7 @@ impl Runtime {
             }
             let mut builder = vm.build.take().expect("active view");
             let mut tables = std::mem::take(&mut builder.tables);
-            let (view, callbacks) = builder.finish(revision)?;
+            let (view, callbacks) = builder.finish(vm, revision)?;
             tables.capture(&view);
             weight.bytes = tables.bytes;
             Ok((view, callbacks, tables))
@@ -589,6 +589,16 @@ impl Runtime {
                 if !matches!(args, [value] if (live && value.is_null()) || value.as_i64().is_some_and(|n| (from..=to).contains(&n))) {
                     return stop("Enter a whole number between the two limits.");
                 }
+                args
+            }
+            Target::Date(bounds) => {
+                if !matches!(args, [value] if bounds.accepts(value)) {
+                    return stop("Use an available date in YYYY-MM-DD format or send null to clear the field.");
+                }
+                args
+            }
+            Target::Toggle(bounds) => {
+                bounds.check(args)?;
                 args
             }
             Target::Step(n) => {

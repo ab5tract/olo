@@ -224,3 +224,15 @@ fn a_reordered_partial_list_never_activates_the_old_position() {
     assert_eq!(model.browse(11, false), Some(11));
     assert_eq!(model.active().unwrap().key.id, "M");
 }
+
+#[test]
+fn a_read_only_picker_or_matrix_keeps_each_job_in_the_tab_order() {
+    for kind in ["DatePicker", "ToggleMatrix"] {
+        let mut list = items("A B", "");
+        let control = Node { kind: kind.into(), ..Default::default() };
+        list.children.push(Node { kind: "ListItem".into(), children: vec![control], ..Default::default() });
+        assert!(Slice::read(&list).mixed, "{kind}");
+        list.children[2].children[0].props.insert("away".into(), true.into());
+        assert!(!Slice::read(&list).mixed, "{kind}");
+    }
+}
