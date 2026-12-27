@@ -77,7 +77,7 @@ impl Client {
 
 pub(crate) fn apply(door: &Door, request: Request, edits: Vec<Mutation>, preview: bool, now: i64) -> Result<Outcome> {
     ensure!((1..=4096).contains(&edits.len()), "Supply a batch of 1 to 4096 records.");
-    if !preview && let Some(ids) = door.replay_batch(&request, edits.iter().map(|e| (&e.change, &e.reason, e.expected)), now)? {
+    if let Some(ids) = door.replay_batch(&request, edits.iter().map(|e| (&e.change, &e.reason, e.expected)), now)? {
         return Ok(Outcome::Accepted(ids));
     }
     let mut granted = vec![];
