@@ -42,6 +42,25 @@ def paws(nodes):
     return int(x), int(y)
 
 
+def sky_gaps(path, window, field, scale):
+    """Count exposed playfield pixels under Sam’s opaque 640 × 360 sky."""
+    x, y = ((window["content"][a] - window["frame"][a] + field[a]) * scale for a in ("x", "y"))
+    w, h = (field[a] * scale for a in ("width", "height"))
+    inset = 2 * int(scale)  # paint_well draws two lines on each side.
+    side = (w - (h - 2 * inset) * 640 / 360) / 2
+    check(side > inset + 4 and h > 2 * inset + 4, f"Expected side borders around the sky in {path}.")
+    # The window crop and content can round separately at fractional scales.
+    left, right = round(x + side) + 2, round(x + w - side) - 2
+    top, bottom = round(y + inset) + 2, round(y + h - inset) - 2
+    with Image.open(path) as image:
+        pixels = image.load()
+        mid = round(y + h / 2)
+        # Sample both borders so the check works with the night tint too.
+        blue = pixels[round(x + side / 2), mid][:3]
+        check(blue == pixels[round(x + w - side / 2), mid][:3], f"Different playfield borders in {path}.")
+        return [(col, row) for row in range(top, bottom) for col in range(left, right) if pixels[col, row][:3] == blue]
+
+
 def verify_kite(path, window, node):
     # The menu tree alone cannot tell whether a custom Sprite painted any pixels.
     x, y = (round(window["content"][a] - window["frame"][a] + node[a]) for a in ("x", "y"))
@@ -178,9 +197,15 @@ class Game(layouts["Layouts"]):
                 report["errors"].append(f"Cannot reach {' or '.join(labels)}.")
         if find(tree, "Resume") and not visible(control(tree, "Button", "Restart"), window["content"]):
             report["errors"].append("Cannot restart the paused game.")
+        path = self.out / (report["case"] + ".png")
+        if case in ("blur", "layered") and size == "330x207" and (field := find(tree, "Olo dunes")):
+            gaps = sky_gaps(path, window, field, self.scale)
+            report["sky_gaps"] = len(gaps)
+            if gaps:
+                report["errors"].append(f"The playfield shows through the sky at {len(gaps)} pixels, starting at {gaps[0]}.")
         report.update(window=window["id"], surface=window["surface"], paws=paws(tree))
         save(self.root / "summary.json", self.summary)
-        return window, tree, self.out / (report["case"] + ".png")
+        return window, tree, path
 
     def jump(self, peak, case):
         self.key(SPACE)

@@ -243,7 +243,18 @@ impl Art<'_, '_> {
     }
 }
 
-fn pixel_art(art: &mut Art<'_, '_>, sprite: &Node, w: f32, h: f32) {
+// Snap each edge once. Computing a run’s far edge by adding its width
+// can round it a pixel short of the next run at a half-pixel boundary.
+fn pixel_edges(origin: Pixels, extent: Pixels, count: usize, scale: f32) -> [Pixels; 65] {
+    let mut edges = [px(0.); 65];
+    for (i, edge) in edges[..=count].iter_mut().enumerate() {
+        let position = f32::from(origin) + f32::from(extent) * (i as f32 / count as f32);
+        *edge = px((position * scale).round() / scale);
+    }
+    edges
+}
+
+fn pixel_art(sprite: &Node, bounds: Box2, scale: f32, mut paint: impl FnMut(Box2, Hsla)) {
     let (Some(rows), Some(palette)) = (sprite.props.get("pixels").and_then(Value::as_array), sprite.props.get("palette").and_then(Value::as_array)) else { return };
     let row_width = rows.first().and_then(Value::as_str).map_or(0, str::len);
     if !(1..=64).contains(&row_width) || rows.len() > 64 {
@@ -251,8 +262,9 @@ fn pixel_art(art: &mut Art<'_, '_>, sprite: &Node, w: f32, h: f32) {
     }
     let colors: Vec<_> =
         palette.iter().take(16).map(|v| v.as_str()?.strip_prefix('#').and_then(|s| u32::from_str_radix(s, 16).ok().map(|c| if s.len() == 6 { ink(c) } else { style::c(c.to_be_bytes()) }))).collect();
-    let unit_x = w / row_width as f32;
-    let unit_y = h / rows.len() as f32;
+    let xs = pixel_edges(bounds.left(), bounds.size.width, row_width, scale);
+    let ys = pixel_edges(bounds.top(), bounds.size.height, rows.len(), scale);
+    let flipped = sprite.flag("flipped");
     for (j, row) in rows.iter().enumerate() {
         let chars = row.as_str().unwrap_or_default().as_bytes();
         if chars.len() != row_width {
@@ -266,8 +278,11 @@ fn pixel_art(art: &mut Art<'_, '_>, sprite: &Node, w: f32, h: f32) {
                 i += 1;
             }
             if let Some(Some(c)) = (ch as char).to_digit(16).and_then(|i| colors.get(i as usize)) {
-                let block = art.rect(start as f32 * unit_x, j as f32 * unit_y, (i - start) as f32 * unit_x, unit_y);
-                style::fill_rect(art.g, block, *c);
+                let (left, right) = if flipped { (row_width - i, row_width - start) } else { (start, i) };
+                if xs[right] > xs[left] && ys[j + 1] > ys[j] {
+                    let block = Bounds::from_corners(point(xs[left], ys[j]), point(xs[right], ys[j + 1]));
+                    paint(block, *c);
+                }
             }
         }
     }
@@ -283,11 +298,16 @@ fn draw_sprite(scene: &mut Art<'_, '_>, sprite: &Node, clip: Box2) {
         return;
     }
     let name = sprite.string("image");
-    let custom = sprite.props.contains_key("pixels");
-    let (sw, sh) = if custom {
-        (w, h)
-    } else {
-        match name {
+    let limit = ContentMask { bounds: clip.intersect(&b) };
+    scene.g.with_content_mask(Some(limit), |g| {
+        if sprite.props.contains_key("pixels") {
+            // These image pixels are already on the device grid. Keep
+            // the kit’s line-spacing review on the surrounding controls.
+            pixel_art(sprite, b, g.scale_factor(), |block, color| g.paint_quad(olo_kit::fill(block, color)));
+            return;
+        }
+        let flipped = sprite.flag("flipped");
+        let (sw, sh) = match name {
             "sam" => (52., 42.),
             "toaster" => (52., 40.),
             "flag" => (46., 86.),
@@ -295,11 +315,7 @@ fn draw_sprite(scene: &mut Art<'_, '_>, sprite: &Node, clip: Box2) {
             "toast" => (32., 32.),
             "spark" => (22., 22.),
             _ => (w, h),
-        }
-    };
-    let flipped = sprite.flag("flipped");
-    let limit = ContentMask { bounds: clip.intersect(&b) };
-    scene.g.with_content_mask(Some(limit), |g| {
+        };
         let mut art = Art {
             g,
             ox: f32::from(if flipped { b.right() } else { b.left() }),
@@ -307,13 +323,7 @@ fn draw_sprite(scene: &mut Art<'_, '_>, sprite: &Node, clip: Box2) {
             sx: f32::from(b.size.width) / sw * if flipped { -1. } else { 1. },
             sy: f32::from(b.size.height) / sh,
         };
-        if custom {
-            // A one-pixel run in a sprite is image data. Keep the kit's
-            // line-spacing checks on the well and surrounding controls.
-            olo_kit::review::unrecorded(art.g, |g| pixel_art(&mut Art { g, ..art }, sprite, w, h))
-        } else {
-            art.draw(name, sprite.props.get("frame").and_then(Value::as_i64).unwrap_or_default(), w, h);
-        }
+        art.draw(name, sprite.props.get("frame").and_then(Value::as_i64).unwrap_or_default(), w, h);
     });
     if !sprite.flag("hidden") {
         let label = if sprite.string("name").is_empty() { name } else { sprite.string("name") };
@@ -362,4 +372,53 @@ pub(super) fn playfield(n: &Node) -> Element {
     .paint_key(key)
     .size_full();
     div().flex().min_w_0().min_h_0().child(scene).agent("Group", title(n)).agent_value(n.string("value").to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sprite(rows: &[&str], flipped: bool) -> Node {
+        let mut sprite = Node::default();
+        sprite.props.insert("pixels".into(), Value::Array(rows.iter().map(|s| Value::from(*s)).collect()));
+        sprite.props.insert("palette".into(), Value::Array(vec![Value::from("#ffffff"), Value::from("#202020")]));
+        sprite.props.insert("flipped".into(), Value::Bool(flipped));
+        sprite.props.insert("w".into(), Value::from(640));
+        sprite.props.insert("h".into(), Value::from(360));
+        sprite
+    }
+
+    #[test]
+    fn adjacent_sprite_rows_meet_on_the_same_device_pixel() {
+        let sprite = sprite(&["0"; 36], false);
+        let bounds = Bounds::new(point(px(82.33), px(70.)), size(px(165.33), px(93.)));
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let edge = |v: Pixels| (f32::from(v) * scale).round();
+            let mut next = edge(bounds.top());
+            pixel_art(&sprite, bounds, scale, |block, _| {
+                assert_eq!(edge(block.top()), next, "at {scale}×");
+                next = edge(block.bottom());
+            });
+            assert_eq!(next, edge(bounds.bottom()));
+        }
+    }
+
+    #[test]
+    fn sprite_runs_meet_in_both_directions_and_keep_transparent_cells_clear() {
+        for flipped in [false, true] {
+            let sprite = sprite(&["0001011110..101000"], flipped);
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                let bounds = Bounds::new(point(px(-7.5), px(13.25)), size(px(93.), px(8.)));
+                let edge = |v: Pixels| (f32::from(v) * scale).round() as i32;
+                let mut runs = Vec::new();
+                pixel_art(&sprite, bounds, scale, |block, _| runs.push((edge(block.left()), edge(block.right()))));
+                runs.sort_unstable();
+                let (a, b) = if flipped { (6, 8) } else { (10, 12) };
+                let x = |i| edge(px(-7.5 + 93. * i as f32 / 18.));
+                let painted: Vec<_> = runs.iter().flat_map(|&(l, r)| l..r).collect();
+                let expected: Vec<_> = (x(0)..x(a)).chain(x(b)..x(18)).collect();
+                assert_eq!(painted, expected, "at {scale}×, flipped = {flipped}");
+            }
+        }
+    }
 }

@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Kite Hollow in a small window
+
+*06:49*
+
+At 1.75×, each row of pixels in the sky meets the next. The dark blue of the playfield stays in the side borders.
+
+![Kite Hollow in a small window](2026-12-27/064900-kite-hollow-in-a-small-window.png)
+
 ### Review saved items in DiskUsage
 
 *04:15*
