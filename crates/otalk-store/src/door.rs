@@ -153,6 +153,12 @@ impl Door {
         self.zone = self.store.zone();
     }
 
+    pub(crate) fn page_zone(&mut self) -> Arc<str> {
+        let (zone, key) = self.store.page_zone();
+        self.zone = zone;
+        key
+    }
+
     /// An open client can keep its app code while a provider migrates its
     /// records. Never reinterpret edits staged under a previous mapping.
     pub fn refresh_binding(&mut self) -> Result<()> {
@@ -218,10 +224,16 @@ impl Door {
     /// A filter, count or page can inspect rows that never reach the app.
     /// Only the caller knows which revisions the app actually saw.
     pub fn unobserved(&mut self, find: &Find, now: i64) -> Result<Vec<Seen>> {
-        self.read_with(find, now, Self::rows)
+        self.unobserved_at(find, now, now)
     }
 
-    fn read_with(&mut self, find: &Find, now: i64, load: impl FnOnce(&Self, &Connection, &Via, &Find) -> Result<Vec<(Row, bool)>>) -> Result<Vec<Seen>> {
+    // The first page sets the rolling end date. Each read still checks
+    // the grant against the current time.
+    pub(crate) fn unobserved_at(&mut self, find: &Find, now: i64, as_of: i64) -> Result<Vec<Seen>> {
+        self.read_with(find, now, as_of, Self::rows)
+    }
+
+    fn read_with(&mut self, find: &Find, now: i64, as_of: i64, load: impl FnOnce(&Self, &Connection, &Via, &Find) -> Result<Vec<(Row, bool)>>) -> Result<Vec<Seen>> {
         self.refresh_binding()?;
         self.waits = false;
         let generation = self.store.gate_count();
@@ -235,7 +247,7 @@ impl Door {
         let Some(f) = self.translated(&via, find)? else { return Ok(vec![]) };
         let (rows, out) = self.store.read_records(f.id.as_deref(), f.between.is_some() || f.each, |c| {
             let rows = load(self, c, &via, &f)?;
-            let out = self.show(&via, find, &f, &rows, now, Some(c))?;
+            let out = self.show(&via, find, &f, &rows, as_of, Some(c))?;
             Ok((rows, out))
         })?;
         if generation != self.store.gate_count() || self.store.permission(&self.ready, &access, &self.scope, now, Purpose::Dispatch)? != May::Yes {
@@ -1211,7 +1223,7 @@ mod tests {
             let rev = db.revision("Event", &id)?;
             let find = Find { kind: "Event".into(), id: exact.then(|| id.clone()), between: (!exact).then_some((0, 3_600_000)), ..Default::default() };
             let access = db.access_revision();
-            let shown = app.read_with(&find, 0, |app, c, via, query| {
+            let shown = app.read_with(&find, 0, 0, |app, c, via, query| {
                 let (base, _) = crate::data::target(c, Space::LIVE, "Event", &id)?;
                 let rows = app.rows(c, via, query)?;
 

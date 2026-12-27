@@ -119,6 +119,21 @@ create table mine(
 create unique index mine_now on mine(kind, id) where next is null;
 ";
 
+struct LocalZone {
+    value: TimeZone,
+    follows_system: bool,
+    pages: Option<Arc<str>>,
+}
+
+impl LocalZone {
+    fn replace(&mut self, value: TimeZone) {
+        if self.value != value {
+            self.value = value;
+            self.pages = None;
+        }
+    }
+}
+
 pub struct Inner {
     pub path: PathBuf,
     space: Space,
@@ -126,7 +141,7 @@ pub struct Inner {
     // the database. The writer must checkpoint after all readers close.
     readers: Mutex<Vec<Connection>>,
     write: Mutex<Connection>,
-    zone: Mutex<(TimeZone, bool)>,
+    zone: Mutex<LocalZone>,
     /// Per-kind generation counters incremented on writes.
     pub(crate) counts: Mutex<HashMap<Arc<str>, u64>>,
     pub(crate) bindings: Mutex<HashMap<i64, Arc<crate::Ready>>>,
@@ -232,7 +247,7 @@ impl Store {
             space,
             write: Mutex::new(c),
             readers: Mutex::default(),
-            zone: Mutex::new((TimeZone::system(), std::env::var_os("TZ").is_none())),
+            zone: Mutex::new(LocalZone { value: TimeZone::system(), follows_system: std::env::var_os("TZ").is_none(), pages: None }),
             counts: Mutex::default(),
             bindings: Mutex::default(),
             caller: Mutex::default(),
@@ -275,17 +290,28 @@ impl Store {
     }
 
     pub fn zone(&self) -> TimeZone {
-        self.0.zone.lock().expect("the zone").0.clone()
+        self.0.zone.lock().expect("the zone").value.clone()
+    }
+
+    // A zone name alone cannot distinguish two sets of local clock rules.
+    // Readers share a page key for as long as the rules stay the same.
+    pub(crate) fn page_zone(&self) -> (TimeZone, Arc<str>) {
+        let mut zone = self.0.zone.lock().expect("the zone");
+        let key = zone.pages.get_or_insert_with(|| new_id().into()).clone();
+        (zone.value.clone(), key)
     }
 
     pub fn set_zone(&self, zone: TimeZone) {
-        *self.0.zone.lock().expect("the zone") = (zone, false);
+        let mut current = self.0.zone.lock().expect("the zone");
+        current.replace(zone);
+        current.follows_system = false;
+        drop(current);
         self.invalidate();
     }
 
     /// A fixture or explicit TZ keeps its chosen zone.
     pub fn follows_system_zone(&self) -> bool {
-        self.0.zone.lock().expect("the zone").1
+        self.0.zone.lock().expect("the zone").follows_system
     }
 
     /// Read the replacement file directly. A cached system lookup can
@@ -296,8 +322,8 @@ impl Store {
         let name = name.strip_prefix("/usr/share/zoneinfo").ok().and_then(Path::to_str).unwrap_or("localtime");
         let updated = TimeZone::tzif(name, &std::fs::read(path)?)?;
         let mut zone = self.0.zone.lock().expect("the zone");
-        if zone.1 {
-            zone.0 = updated;
+        if zone.follows_system {
+            zone.replace(updated);
             drop(zone);
             self.invalidate();
         }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use otalk_lang::access::Access;
+use otalk_lang::lens::How;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -34,6 +35,14 @@ pub struct Cursor {
     pub sequence: i64,
     pub offset: u32,
     query: String,
+}
+
+impl Cursor {
+    // Earlier clients preserve only sequence, offset and the opaque query
+    // string. Keep the first page's time in that string for rolling ranges.
+    fn as_of(&self) -> Option<i64> {
+        self.query.split_once('/')?.0.parse().ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,10 +77,21 @@ impl Door {
         self.check_fields(&find.kind, query.fields.iter().chain(query.sort.iter()).map(String::as_str))?;
         let via = self.readable(&find.kind)?;
         let local = self.local_page(&via.kind);
+        let expands = via.lenses.iter().any(|lens| lens.one_by_one);
+        let uses_zone = expands || find.between.is_some() || via.lenses.iter().any(|lens| lens.fields.iter().any(|(_, how)| matches!(how, How::Day(_) | How::Minute(_))));
+        let as_of = (expands && find.id.is_none()).then(|| query.cursor.as_ref().and_then(Cursor::as_of).unwrap_or(now));
+        let zone = uses_zone.then(|| self.page_zone());
         let view = (self.ready.version.id, &self.scope, find, &query.fields, &query.sort, query.descending, &via.fields);
-        let fingerprint = match &local {
-            None => crate::batch::digest(&view)?,
-            Some(marker) => crate::batch::digest(&(view, marker))?,
+        let fingerprint = match (&zone, &local) {
+            (Some(key), _) => {
+                let stamp = crate::batch::digest(&(view, &local, key, as_of))?;
+                match as_of {
+                    Some(at) => format!("{at}/{stamp}"),
+                    None => stamp,
+                }
+            }
+            (None, Some(marker)) => crate::batch::digest(&(view, marker))?,
+            (None, None) => crate::batch::digest(&view)?,
         };
         let offset = query.cursor.as_ref().map_or(0, |c| c.offset);
         let check = |sequence: i64| -> Result<()> {
@@ -100,7 +120,7 @@ impl Door {
         } else {
             let sequence = self.page_sequence()?;
             check(sequence)?;
-            let mut rows = self.unobserved(find, now)?;
+            let mut rows = self.unobserved_at(find, now, as_of.unwrap_or(now))?;
             ensure!(sequence == self.page_sequence()?, "The records changed during the query.");
             if let Some(field) = &query.sort {
                 rows.sort_by(|a, b| {
