@@ -2889,17 +2889,24 @@ impl SecurityKeySettings {
     /// Settings from a client built before `touches`: the number stays as
     /// chosen, unless the client turned typing on or off.
     pub fn keep_touches(&mut self, current: &Self) {
-        let kept = self.touches.is_none() && (self.three_touches_type_omitted.0 || self.three_touches_type == (current.touches() > 0));
+        let kept = self.touches_omitted() || self.touches.is_none() && self.three_touches_type == (current.touches() > 0);
         self.set_touches(if kept { current.touches() } else { self.touches() });
+    }
+
+    /// Whether these say nothing of when a touch types: they are from before
+    /// there was a choice, or from a client that left it out.
+    pub fn touches_omitted(&self) -> bool {
+        self.touches.is_none() && self.three_touches_type_omitted.0
     }
 
     /// Settings kept from before `touches` (a backup's, or as they were when
     /// a window opened), to be put back as they were: three touches or
     /// never, whichever they say. Where they say neither, `current`'s
-    /// number stays.
-    pub fn put_back_touches(&mut self, current: &Self) {
-        if self.touches.is_none() {
-            self.set_touches(if self.three_touches_type_omitted.0 { current.touches() } else { self.touches() });
+    /// number stays, and where that isn't known, they still say neither.
+    pub fn put_back_touches(&mut self, current: Option<&Self>) {
+        let said = (!self.touches_omitted()).then(|| self.touches());
+        if let Some(touches) = said.or(current.map(Self::touches)) {
+            self.set_touches(touches);
         }
     }
 }

@@ -95,3 +95,42 @@ fn an_import_exits_by_what_it_left() {
     assert!(out.contains("imported 2 files"), "{out}");
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "b1");
 }
+
+/// A backup from before there was a choice of when a security key's touch
+/// types, put in with no app_server running: the choice here is in the file
+/// for its next start, and all else is the backup's. (Fault: the file said
+/// nothing of it, which app_server takes for three touches, so a key typed
+/// again where Never was chosen.)
+#[test]
+fn an_older_backup_leaves_the_touches_chosen_here() {
+    let dir = test_dir::new("olo-preferences-backup-");
+    let base = dir.path();
+    for d in ["home", "config/olo", "cache", "state", "run"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let settings = base.join("config/olo/app_server.json");
+    let now = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&settings).unwrap()).unwrap();
+    let file = base.join("home/settings.olo-backup");
+    let file = file.to_str().unwrap();
+    for (n, keys) in ["", r#","security":{"keys":{"later":1.50}}"#].into_iter().enumerate() {
+        let older = format!(r#"{{"startup_sound":false{keys}}}"#);
+        std::fs::write(&settings, &older).unwrap();
+        let _ = std::fs::remove_file(file);
+        let (code, _, err) = run(base, &["--export", file]);
+        assert_eq!(code, 0, "{err}");
+
+        for (here, touches) in
+            [(r#"{"three_touches_type":false,"touches":0}"#, Some(0)), (r#"{"three_touches_type":true,"touches":1}"#, Some(1)), (r#"{"three_touches_type":false}"#, Some(0)), ("{}", None)]
+        {
+            std::fs::write(&settings, format!(r#"{{"startup_sound":true,"security":{{"keys":{here}}}}}"#)).unwrap();
+            let (code, _, err) = run(base, &["--import", file]);
+            assert_eq!(code, 0, "{err}");
+            let mut expected: serde_json::Value = serde_json::from_str(&older).unwrap();
+            if let Some(touches) = touches {
+                expected["security"]["keys"]["touches"] = touches.into();
+                expected["security"]["keys"]["three_touches_type"] = (touches > 0).into();
+            }
+            assert_eq!(now(), expected, "backup {n} over {here}");
+        }
+    }
+}

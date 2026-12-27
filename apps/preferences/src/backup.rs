@@ -2350,7 +2350,9 @@ pub fn settings_here() -> Option<olo_protocol::Settings> {
 /// before they went by the keyboard's layout stay on their keys, and a
 /// keyboard that goes by its computer's layout goes by this one's. A
 /// security key's touches from before their number could be chosen are three
-/// or never, whatever is chosen here. Blocks: it may compile the layout.
+/// or never, whatever is chosen here. From before there was a choice at all
+/// they are the ones here, and still left out where `now` isn't known.
+/// Blocks: it may compile the layout.
 pub fn for_here(settings: &mut olo_protocol::Settings, now: Option<&olo_protocol::Settings>) {
     // (Older ones have their shortcuts elsewhere.)
     settings.migrate();
@@ -2365,7 +2367,7 @@ pub fn for_here(settings: &mut olo_protocol::Settings, now: Option<&olo_protocol
     {
         (keyboard.layout, keyboard.variant) = (now.layout.clone(), now.variant.clone());
     }
-    settings.security.keys.put_back_touches(&now.map(|n| n.security.keys.clone()).unwrap_or_default());
+    settings.security.keys.put_back_touches(now.map(|n| &n.security.keys));
 }
 
 /// app_server's command shortcuts, and the settings beside them.
@@ -2484,6 +2486,32 @@ fn without_commands(settings: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     keyboard.remove("commands")?;
     settings.insert("keyboard".into(), serde_json::value::to_raw_value(&keyboard).ok()?);
     serde_json::to_vec_pretty(&settings).ok().map(Zeroizing::new)
+}
+
+/// A backup's `settings` from before there was a choice of when a security
+/// key's touch types, with the choice in the settings file here. app_server
+/// takes a file without one for three touches, so typing would be on again
+/// after its next start, where Never was chosen. None: the settings say it, or
+/// nothing here does. An error: what is here can't be read.
+fn with_touches_here(settings: &[u8], roots: &[(&'static str, PathBuf)], files: &dyn Files) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    use serde_json::{from_slice, from_str, value::to_raw_value};
+    let omitted = |settings: &olo_protocol::Settings| settings.security.keys.touches_omitted();
+    if !from_slice(settings).is_ok_and(|settings| omitted(&settings)) {
+        return Ok(None);
+    }
+    let Some((here, _)) = settings_beside(roots, files)? else { return Ok(None) };
+    // (Damaged ones say none to app_server either.)
+    let Some(here) = from_slice::<olo_protocol::Settings>(&here).ok().filter(|here| !omitted(here)) else { return Ok(None) };
+    let mut keys = here.security.keys;
+    keys.put_back_touches(None);
+    let within = |fields: &Fields, name: &str| fields.get(name).map_or_else(|| Ok(Fields::new()), |inner| from_str(inner.get()));
+    let mut settings: Fields = from_slice(settings)?;
+    let mut security = within(&settings, "security")?;
+    let mut said = within(&security, "keys")?;
+    said.extend(from_str::<Fields>(to_raw_value(&keys)?.get())?);
+    security.insert("keys".into(), to_raw_value(&said)?);
+    settings.insert("security".into(), to_raw_value(&security)?);
+    Ok(Some(Zeroizing::new(serde_json::to_vec_pretty(&settings)?)))
 }
 
 // A child between fork and exec holds a copy of each open file. Unlock
@@ -2802,13 +2830,17 @@ pub fn import_only(roots: &[(&'static str, PathBuf)], src: &Path, passphrase: Op
             // (Only this file's folder: the state folder is locked already, and
             // waiting for that would never end.)
             let held = if holds { Some(hold_config_folder(here.files, root, &dest, &guard.0)?) } else { None };
-            if here.files.same(root, &dest, held.as_ref(), &bytes, mode) {
+            // (In the file alone: a running app_server knows better than the
+            // file what is chosen, and is asked after this.)
+            let filled = if desktop { with_touches_here(&bytes, roots, here.files)? } else { None };
+            let bytes = filled.as_ref().unwrap_or(&bytes);
+            if here.files.same(root, &dest, held.as_ref(), bytes, mode) {
                 let there = held.as_ref().map_or(Ok(true), |held| held.is_at(root, &dest))?;
                 return if there { Ok(None) } else { Err(io::ErrorKind::Interrupted.into()) };
             }
             let there = held.as_ref().map_or_else(|| Destination::open(root, &dest, false)?.path.symlink_metadata(), |held| held.path.symlink_metadata());
             let new = there.is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            here.files.write(root, &dest, held.as_ref(), &bytes, mode).map(|()| Some(new))
+            here.files.write(root, &dest, held.as_ref(), bytes, mode).map(|()| Some(new))
         };
         // (Then it goes into that one, unless the person has cancelled.)
         let put = loop {
@@ -5312,21 +5344,29 @@ mod tests {
 
     /// A backup from before the number of a security key's touches could be
     /// chosen says three or never, and that is what comes back. One from
-    /// before there was a choice says neither, and the one made here stays.
-    /// (Fault: with one touch chosen here, a backup that said three left it
-    /// at one.)
+    /// before there was a choice says neither, and the one made here stays,
+    /// also when app_server didn't say what that is. (Faults: with one touch
+    /// chosen here, a backup that said three left it at one. One that said
+    /// neither turned typing on over Never where app_server didn't answer.)
     #[test]
     fn an_older_backups_touches_are_put_back() {
         let on = serde_json::json!({ "security": { "keys": { "three_touches_type": true } } });
         let off = serde_json::json!({ "security": { "keys": { "three_touches_type": false } } });
         let mut here = olo_protocol::Settings::default();
-        for chosen in [0, 1, 3] {
+        for (chosen, older) in [(0, false), (1, false), (3, false), (0, true), (3, true)] {
             here.security.keys.set_touches(chosen);
+            if older {
+                here.security.keys.touches = None;
+            }
             for (backup, back) in [(&on, 3), (&off, 0), (&serde_json::json!({ "security": {} }), chosen), (&serde_json::json!({}), chosen)] {
-                let mut settings: olo_protocol::Settings = serde_json::from_value(backup.clone()).unwrap();
-                for_here(&mut settings, Some(&here));
-                let keys = settings.security.keys;
-                assert_eq!((keys.touches, keys.three_touches_type), (Some(back), back > 0), "{backup} over {chosen}");
+                for answered in [true, false] {
+                    let mut settings: olo_protocol::Settings = serde_json::from_value(backup.clone()).unwrap();
+                    for_here(&mut settings, answered.then_some(&here));
+                    crate::keep_server_support(&mut settings, &here);
+                    let keys = settings.security.keys;
+                    let case = format!("{backup} over {chosen}, an older app_server: {older}, it answered: {answered}");
+                    assert_eq!((keys.touches, keys.three_touches_type), ((!older).then_some(back), back > 0), "{case}");
+                }
             }
         }
     }
@@ -6065,6 +6105,44 @@ mod tests {
                 // (The undo backup was made under Token Manager's lock.)
                 left.retain(|file| file != "pool.lock");
                 assert_eq!(left, had, "{case}");
+            }
+        }
+    }
+
+    /// app_server saves Never as an older backup is about to go in: that is
+    /// what stays, not what was chosen when the import began. Where the file
+    /// can't be read by then, nobody knows what was chosen, and nothing is
+    /// changed. (Fault: a key would type again after the next start.)
+    #[test]
+    fn an_older_backup_leaves_the_touches_saved_last() {
+        for readable in [true, false] {
+            let [(_theirs, theirs), (_ours, ours)] = [(); 2].map(|()| dirs("touches-saved"));
+            let (keys, cancel, backup) = (Memory::default(), AtomicBool::new(false), theirs[0].1.with_file_name("theirs.olo-backup"));
+            let me = on(&keys, &self::here("/home/local", "local"));
+            write_atomic(&theirs[0].1.join("app_server.json"), b"{}", 0o600).unwrap();
+            export(&theirs, &backup, &Seal::Open, &me, &|_, _| {}, &cancel).unwrap();
+
+            let settings = ours[0].1.join("app_server.json");
+            let save = |touches: u8| write_atomic(&settings, format!(r#"{{"security":{{"keys":{{"touches":{touches}}}}}}}"#).as_bytes(), 0o600).unwrap();
+            save(1);
+            let files = Steps(Mutex::new(|step: &str, _: Option<&File>| {
+                if step == "the lock" {
+                    save(0);
+                    if !readable {
+                        std::fs::remove_file(&settings).unwrap();
+                        std::os::unix::fs::symlink("gone", &settings).unwrap();
+                    }
+                }
+                Ok(())
+            }));
+            let made = import(&ours, &backup, None, &Here { files: &files, ..me }, &|_, _| {}, &cancel);
+            if readable {
+                made.unwrap();
+                let now: olo_protocol::Settings = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+                assert_eq!(now.security.keys.touches, Some(0));
+            } else {
+                let why = refused(made, "the choice can't be read");
+                assert!(why.contains("app_server.json") && settings.is_symlink(), "{why}");
             }
         }
     }

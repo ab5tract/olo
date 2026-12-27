@@ -458,14 +458,17 @@ fn touches_of_two_security_keys_are_no_row() {
         std::mem::swap(&mut hands.yubikey, &mut other);
         hands.strokes(&mut rig, true, &CODE[1..]);
         assert_eq!(code(window.take_strokes(&mut rig)), TYPED);
-        // Another one plugged in under the name the first had.
+        // One unplugged, and another that gets its name, in the first three
+        // seconds the computer is on.
         choose(&mut rig, 2);
-        hands.now += 10 * SECOND;
-        hands.touch(&mut rig, true);
-        rig.state.on_device_removed::<Threaded>(hands.yubikey.clone());
-        hands.yubikey = yubikey("event1");
+        hands.now = 0;
+        hands.yubikey = yubikey("event9");
         rig.state.on_device_added::<Threaded>(hands.yubikey.clone());
         hands.touch(&mut rig, true);
+        rig.state.on_device_removed::<Threaded>(hands.yubikey.clone());
+        rig.state.on_device_added::<Threaded>(hands.yubikey.clone());
+        hands.touch(&mut rig, true);
+        assert!(hands.now < 3 * SECOND);
         assert_eq!(window.take_strokes(&mut rig), [], "a touch of the key unplugged counted");
         // Unplugged as it types.
         choose(&mut rig, 1);

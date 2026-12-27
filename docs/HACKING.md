@@ -19853,8 +19853,11 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   beside it. A client that sends that alone, or neither, keeps the number
   chosen unless it turns typing on or off (`keep_touches`). A backup's, and
   what Revert and Undo kept from before app_server was upgraded, is put back
-  as three or never (`put_back_touches`). With an app_server from before
-  `touches` the menu has three touches and Never alone.
+  as three or never (`put_back_touches`). A backup that says neither leaves
+  the number chosen here, and an import writes that into the settings file
+  too (`with_touches_here`), since app_server takes a file that says neither
+  for three. With an app_server from before `touches` the menu has three
+  touches and Never alone.
   While a window waits for the key a touch answers that instead (FIDO),
   typing nothing at all.
 * **Testing**: never with the person's key or password. Debug builds take

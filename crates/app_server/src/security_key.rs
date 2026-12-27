@@ -151,6 +151,10 @@ impl Taps {
     /// `device` is unplugged: the keys it held down, to let go of. (The next
     /// one plugged in may get its name, and none of its touches.)
     pub fn unplugged(&mut self, device: &str) -> Vec<u32> {
+        if self.row_of == device {
+            self.row = 0;
+            self.row_of.clear();
+        }
         let at = self.keys.iter().position(|k| k.device == device);
         at.map(|at| self.keys.swap_remove(at).down).unwrap_or_default()
     }
