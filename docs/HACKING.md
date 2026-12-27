@@ -1691,9 +1691,19 @@ resolves which panes, commands and callbacks are available. The kit
 measures their content, including translated labels. A `Workspace`
 automatically gives a document or the selected record more room.
 `olo_kit::review::drawn_text` returns the painted text bounds. Test
-alignment there as well as on the control rectangles. Use
+alignment there as well as on the control rectangles. A window whose
+worker chooses controls after a resize sets `review::LayoutPending`
+while it still shows the previous view. The review reports `resizing`
+until the worker delivers the new layout or the request fails. Use
 `Slider::name` when a shared caption row labels a slider. The control
 keeps its accessible name and undo label without a second painted title.
+
+A `Stepper` uses two `olo_kit::widgets::buttons::step_button` controls and one
+native `TextField` with `text_field::Align::Center`. The field owns the
+Tab stop. A button press leaves the keyboard in the field. Include the
+two limits in the width calculation so that a change in the number of
+digits leaves the buttons in place. The kit uses `StringView::beside`
+to align captions and readings of different sizes in a toolbar.
 
 Tracker, DiskUsage, Activity and Screenshot expose their native views
 as Rust libraries. The otalk host verifies each installed base against
@@ -33789,6 +33799,13 @@ inside one, and do nothing when there is nothing to delete or put in.
 `text_field.rs`'s `an_input_method_replaces_whole_letters_round_the_caret`
 sends a field such replacements in text of two-byte letters
 (`WindowCx::headless_text_input`).
+
+When a form needs to replace a field during composition, wait for the
+input method to commit or cancel. A commit sends the usual edit event.
+On cancellation the field emits `widgets::text_field::CompositionCancelled`
+without sending `Changed`. An ordinary field restores the previous text
+and selection. A password field keeps no such copy. OTalk uses this
+event when a field switches between one line and several lines.
 
 ## Other toolkits' programs (app_server toolkits.rs, state.rs; olo_theme::toolkit)
 

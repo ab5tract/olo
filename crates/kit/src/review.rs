@@ -21,6 +21,12 @@ use olo_kit_base::{
 #[derive(Default)]
 pub(crate) struct NotReviewed(pub(crate) bool);
 
+/// A worker is still laying out this window at its new size. Set the
+/// flag while the old content is visible and clear it on success or
+/// failure. This lets a reviewer wait without delaying the next frame.
+#[derive(Default)]
+pub struct LayoutPending(pub bool);
+
 /// Closer than this, two things count as lined up (a rounding).
 const SAME: f32 = 0.5;
 
@@ -461,7 +467,7 @@ pub(crate) fn review_parts(cx: &mut WindowCx, dark: bool, parts: &mut Parts) -> 
         height: 0.0,
     }));
     let fit = (checks::overflow_depth(parts, scale), checks::bottom_slack(parts, w, h));
-    let resizing = cx.commit_is_held() || (cx.resize_pending() && !cx.held_state().held() && cx.root_view::<Frame>().is_some_and(Frame::awaiting_fit));
+    let resizing = cx.window_state::<LayoutPending>().0 || cx.commit_is_held() || (cx.resize_pending() && !cx.held_state().held() && cx.root_view::<Frame>().is_some_and(Frame::awaiting_fit));
     (WindowReview { title: cx.window_title().to_string(), width: w as u32, height: h as u32, scale, dark, layer: None, surface: cx.surface_id(), resizing, menu: false, findings }, fit)
 }
 

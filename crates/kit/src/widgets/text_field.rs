@@ -56,10 +56,14 @@ pub enum TextFieldEvent {
     Entered,
 }
 
+/// The input method discarded its marked text.
+pub struct CompositionCancelled;
+
 /// Which side the text keeps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
     Left,
+    Center,
     Right,
 }
 
@@ -97,6 +101,7 @@ pub struct TextField {
     color: Option<Hsla>,
     align: Align,
     name: SharedString,
+    unlabelled: bool,
     may_shorten: bool,
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
@@ -190,6 +195,7 @@ impl TextField {
             color: None,
             align: Align::Left,
             name: SharedString::default(),
+            unlabelled: false,
             may_shorten: false,
             undo: Vec::new(),
             typed: None,
@@ -470,6 +476,14 @@ impl TextField {
         let name = crate::words::of_name(name);
         if self.name != name {
             self.name = name;
+            cx.notify();
+        }
+    }
+
+    /// Omit the field from the agent tree when its owner hides the whole control.
+    pub fn set_unlabelled(&mut self, on: bool, cx: &mut Cx<Self>) {
+        if self.unlabelled != on {
+            self.unlabelled = on;
             cx.notify();
         }
     }
@@ -1266,6 +1280,7 @@ impl TextField {
         if !self.replace(range, text, cx) {
             // The restored text still has to replace the painted preedit.
             self.show_caret(cx);
+            cx.emit(CompositionCancelled);
             cx.notify();
         }
         self.typed = None;
@@ -1341,6 +1356,7 @@ impl TextInput for TextField {
         if self.marked.is_some() {
             self.end_marked();
             self.show_caret(cx);
+            cx.emit(CompositionCancelled);
             cx.notify();
         }
     }
@@ -1426,10 +1442,10 @@ impl View for TextField {
             // (A selection dragged out of the field goes on following
             // the pointer.)
             .on_drag_move(cx.listener(Self::on_mouse_move))
-            .agent("TextInput", self.name.clone())
-            .agent_value(self.said())
-            .agent_clickable(true)
             .child(cx.canvas(Self::paint).size_full());
+        if !self.unlabelled {
+            root = root.agent("TextInput", self.name.clone()).agent_value(self.said()).agent_clickable(true);
+        }
         if let Some(handle) = self.scroller.clone().filter(|_| self.multiline) {
             root = self.scrolled(root, &handle, cx);
         }
@@ -1559,10 +1575,9 @@ impl TextField {
         } else {
             px(0.0)
         };
-        // The line's capitals centred in the field, its baseline on a
-        // device pixel; its left at the inset (less the scroll), or its
-        // right.
+        // A long line scrolls from the left edge in every alignment.
         let left = match field.align {
+            Align::Center if !over => bounds.center().x - line.width * 0.5,
             Align::Right if !over => bounds.right() - line.width,
             _ => bounds.origin.x - scroll_x,
         };
@@ -1573,7 +1588,7 @@ impl TextField {
         let drawn = Bounds { origin: point(left, top), size: size(line.width, height) };
         let selected = field.to_shown(field.selected.start)..field.to_shown(field.selected.end);
         let (caret, caret_on) = (field.to_shown(field.caret()), field.caret_on && field.enabled);
-        let (hint, marked, right) = (field.hint.clone(), field.marked.clone(), field.align == Align::Right);
+        let (hint, marked) = (field.hint.clone(), field.marked.clone());
         let tip = over && !focused && !field.password;
         // Wider than the field and not being edited: cut short with "…",
         // as a label is (`style::fit`), and whole in the tip; edited, it
@@ -1606,8 +1621,11 @@ impl TextField {
             }
             if text.is_empty() && !hint.is_empty() && marked.is_none() {
                 let ink = field.hint_ink(&palette);
-                let align = if right { style::Align::Right } else { style::Align::Left };
-                let x = if right { bounds.right() } else { bounds.origin.x };
+                let (x, align) = match field.align {
+                    Align::Left => (bounds.left(), style::Align::Left),
+                    Align::Center => (bounds.center().x, style::Align::Center),
+                    Align::Right => (bounds.right(), style::Align::Right),
+                };
                 style::label(g, x, bounds.center().y, align, hint.clone(), size_px, style::ui_font(olo_interface::FontWeight::NORMAL), ink);
             }
             if focused && selected.is_empty() && caret_on {
@@ -1873,6 +1891,32 @@ mod input_method_tests {
     }
 
     #[test]
+    fn centered_digits_place_the_caret_under_the_pointer() {
+        use olo_interface::{MouseButton, point, px};
+
+        let _lint = crate::lint::Lint::new();
+        let window =
+            crate::open_window(crate::WindowOptions::new("Count", 241., 80.), |cx| Form { field: text_field(cx, |f| f.name("Count").align(super::Align::Center).with_text("12")), changes: 0 });
+        let field = || crate::lint::nodes(&window).into_iter().find(|n| n.role == "TextInput").unwrap();
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            crate::lint::drawn(&window, move |cx| cx.set_headless_scale(scale));
+            crate::lint::until_drawn(&window, "the scaled count", move |_, cx| cx.scale_factor() == scale);
+            let line = crate::lint::drawn(&window, crate::review::drawn_text).into_iter().find(|t| t.label == "12").unwrap();
+            let field = field();
+            assert!((line.rect.center().x - (field.x + field.width * 0.5)).abs() * scale <= 0.51, "{scale}×");
+        }
+        let field = field();
+        let at = point(px(field.x + field.width * 0.5), px(field.y + field.height * 0.5));
+        let deadline = Instant::now() + crate::lint::DRAWN_GUARD;
+        for down in [true, false] {
+            on(&window, deadline, move |_, cx| cx.headless_button(at, MouseButton::Left, down)).recv_timeout(crate::lint::DRAWN_GUARD).unwrap();
+        }
+        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("3".into())));
+        assert_eq!(on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned()), "132");
+        window.close();
+    }
+
+    #[test]
     fn changing_a_fields_font_and_label_keeps_its_composition() {
         let wait = crate::lint::DRAWN_GUARD;
         let deadline = Instant::now() + wait;
@@ -1915,8 +1959,10 @@ mod input_method_tests {
         let wait = crate::lint::DRAWN_GUARD;
         let deadline = Instant::now() + wait;
         let _lint = crate::lint::Lint::new();
-        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), |cx| {
+        let (cancelled, cancellations) = mpsc::channel();
+        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), move |cx| {
             let field = text_field(cx, |f| f.with_text("123").max_len(3));
+            cx.subscribe(&field, move |_: &mut Form, _: &super::CompositionCancelled, _| cancelled.send(()).unwrap());
             cx.subscribe(&field, |form: &mut Form, event: &TextFieldEvent, _| {
                 if matches!(event, TextFieldEvent::Changed) {
                     form.changes += 1;
@@ -1951,6 +1997,7 @@ mod input_method_tests {
         ready.recv_timeout(wait).unwrap();
         let (selection, changes) = crate::lint::drawn(&window, |cx| cx.update_main_view(|form: &mut Form, cx| (form.field.read(cx).selection(), form.changes)).unwrap());
         assert_eq!((after_commit.as_str(), selection, changes), ("123", 3..3, 0));
+        assert_eq!(cancellations.try_iter().count(), 2, "Both Insert and Unmark were rejected by the length limit");
         on(&window, deadline, |_, cx| cx.headless_key("backspace")).recv_timeout(wait).unwrap();
         on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("4".into())));
         assert_eq!(on(&window, deadline, painted), "124");

@@ -1081,6 +1081,16 @@ pub(super) fn dims_itself() -> bool {
     theme::palette().mode == olo_theme::ThemeMode::Dark
 }
 
+/// One side of an integer stepper. The field between the buttons
+/// handles keyboard input and owns the group's single tab stop.
+pub fn step_button(id: impl Into<olo_interface::ElementId>, increase: bool) -> super::Control {
+    control(id, m::CONTROL_HEIGHT, m::CONTROL_HEIGHT, move |g, r, s| {
+        let label = if increase { "+" } else { "−" };
+        paint_button(g, r, s, label, ButtonFace::default(), style::PLAIN_SIZE, false, None, None, None);
+    })
+    .look(increase)
+}
+
 /// A push button's face, with no label, as it stands in `s` (raised;
 /// sunk while pressed): for a control of an app's own drawing that is a
 /// button while the pointer is on it, as a [`GlyphButton`] is (Rex's
