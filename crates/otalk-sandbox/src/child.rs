@@ -154,7 +154,7 @@ fn answer(result: Result<Output, Stop>, wake: Option<i64>, trace: Vec<String>, t
 }
 
 fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet, Stop> {
-    let Command { op, options, budget_ms } = command;
+    let Command { op, options, budget_ms, wake_time } = command;
     let sound = sound && op.may_sound();
     drop(vm.take_tones());
     vm.set_deadline(Instant::now() + Duration::from_millis(budget_ms.min(300_000)));
@@ -180,8 +180,12 @@ fn apply(vm: &mut Runtime, command: Command, sound: bool) -> Result<wire::Packet
         Operation::Event(name, args) => vm.event(&name, &args)?,
         Operation::Key(key, down) => vm.key(&key, down)?,
         Operation::ReleaseKeys(key) => vm.release_keys(key.as_deref()),
-        Operation::Advance(millis) => vm.advance(millis)?,
-        Operation::AdvanceTimed(millis) => output = Output::Timings(vm.advance_timed(millis)?),
+        Operation::Advance(millis) => vm.advance_with(millis, wake_time, None)?,
+        Operation::AdvanceTimed(millis) => {
+            let mut timings = Default::default();
+            vm.advance_with(millis, wake_time, Some(&mut timings))?;
+            output = Output::Timings(timings);
+        }
         Operation::Setting(name, value) => vm.setting(&name, value)?,
         Operation::Settings => output = Output::Json(vm.settings()?),
         Operation::ImportWindow(snapshot) => vm.import_window(&snapshot)?,
@@ -272,6 +276,9 @@ pub fn worker() -> Result<()> {
                 packet.send(&mut *socket)?;
                 wire::receive(&mut *socket)?
             };
+            if command.wake_time.is_some() {
+                ensure!(capabilities.wake_time && matches!(command.op, Operation::Advance(_) | Operation::AdvanceTimed(_)), "Unexpected desktop wake time.");
+            }
             if let Operation::ResetCheck { clock: time, seed: random, zone: region, settings: next } = command.op {
                 ensure!(capabilities.check_reset && bridge.isolated && passed, "The worker cannot start another check.");
                 (clock, seed, zone, settings) = (time, random, region, next);
@@ -352,7 +359,7 @@ mod tests {
         wire::announce(&mut current, false, false)?;
         for (greeting, expected) in [(prior, false), (current, true)] {
             let capabilities = wire::agree(&mut greeting.as_slice())?;
-            let command = Command { op: Operation::Event("focus".into(), vec![]), options: Default::default(), budget_ms: 1000 };
+            let command = Command { op: Operation::Event("focus".into(), vec![]), options: Default::default(), budget_ms: 1000, wake_time: None };
             let mut response = Vec::new();
             apply(&mut vm, command, capabilities.tones)?.send(&mut response)?;
             let packet: J = wire::receive(&mut response.as_slice())?;

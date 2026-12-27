@@ -27,6 +27,39 @@ app Draft {
 }
 ```
 
+## Keep a steady beat
+
+`wait` counts from the task’s scheduled time, `now()`. If the worker
+woke up late, `wake_time()` gives the task the time on the desktop
+clock at that wake. Reading it never starts a timer.
+
+The worker samples the clock when it advances timers for input or a
+scheduled wake. An offer reads the last sample. A live edit starts
+from the clock of the last rendered frame. Before the first advance
+and in checks, `wake_time()` matches `now()`.
+
+Set each deadline from the previous one. Use `wake_time()` to skip
+expired beats and `wait(due - now())` to reach the next deadline.
+
+```otalk
+app CountIn {
+    state beat = 0
+    on open { start countIn(wake_time() + 500ms) }
+    task countIn(first: Time) {
+        var due = first
+        for n in 1...4 {
+            if due > wake_time() { wait(due - now()) }
+            if wake_time() < due + 500ms { beat = n }
+            due = due + 500ms
+        }
+    }
+    view { Panel { Progress("Beats", beat, 4) } }
+}
+```
+
+If the first wake comes 1,270 ms after opening, the window skips beat
+1, shows beat 2 and waits for beat 3 at 1,500 ms.
+
 ## Desktop tasks
 
 Start desktop tasks in response to a user action. The host runs them on

@@ -566,6 +566,7 @@ pub fn find(key: &str) -> Option<Native> {
         "Map.contains" => |_, _, a| Ok(Value::bool(map(&a[0]).is_some_and(|m| m.contains_key(&Key(a[1].clone()))))),
 
         // Time
+        "wake_time" => |vm, _, _| Ok(Value::Time(0, vm.wake_time.unwrap_or(vm.now).max(vm.now))),
         "now" => |vm, _, a| {
             let every = a[0].as_int().max(16);
             vm.redraw_every = Some(vm.redraw_every.map_or(every, |e| e.min(every)));

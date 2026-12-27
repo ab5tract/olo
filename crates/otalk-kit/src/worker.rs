@@ -699,7 +699,7 @@ fn advance(vm: &mut Runtime, clock: &mut i64, now: i64, probe: Option<&mut crate
     if now >= *clock {
         let through = vm.next_wake().unwrap_or(now).clamp(*clock, now);
         let elapsed = through.saturating_sub(*clock);
-        let result = if probe.is_some() { vm.advance_timed(elapsed) } else { vm.advance(elapsed).map(|_| None) };
+        let result = vm.advance_with(elapsed, (now > through).then_some(now), probe.is_some());
         // A desktop prompt can finish after the original wake, even when
         // the code handling its reply fails.
         *clock = vm.clock();
@@ -1127,6 +1127,38 @@ mod tests {
             let mut worker = result.worker.unwrap();
             assert_eq!(worker.vm.render(480., 320.)?.nodes[0].text(), expected, "{event}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_wake_exposes_elapsed_time_without_moving_deadlines() -> Result<()> {
+        let guide = otalk_lang::guide::topic("tasks").unwrap();
+        let source = guide
+            .split("```otalk\n")
+            .skip(1)
+            .filter_map(|block| block.split_once("```"))
+            .map(|(code, _)| code)
+            .find(|code| code.contains("app CountIn"))
+            .expect("the CountIn example in the tasks guide");
+        let program = compile(Inputs { app: source, ..Default::default() }).map_err(|e| anyhow!(e.show()))?;
+        let mut runtime = Runtime::local(otalk_runtime::Runtime::new(Arc::new(program))?);
+        let mut clock = 0;
+        runtime.open()?;
+        advance(&mut runtime, &mut clock, 0, None)?;
+        assert_eq!(runtime.next_wake(), Some(500));
+        advance(&mut runtime, &mut clock, 1270, None)?;
+        runtime.render(480., 300.)?;
+        assert_eq!(clock, 500);
+        assert_eq!(runtime.state()["beat"], 2);
+        assert_eq!(runtime.next_wake(), Some(1500));
+        advance(&mut runtime, &mut clock, 1500, None)?;
+        runtime.render(480., 300.)?;
+        assert_eq!(runtime.state()["beat"], 3);
+        assert_eq!(runtime.next_wake(), Some(2000));
+        advance(&mut runtime, &mut clock, 2800, None)?;
+        runtime.render(480., 300.)?;
+        assert_eq!(runtime.state()["beat"], 3);
+        assert_eq!(runtime.next_wake(), None);
         Ok(())
     }
 

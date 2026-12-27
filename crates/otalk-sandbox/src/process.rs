@@ -177,6 +177,7 @@ impl Compiler {
         process.defer_empty_checks = self.peer.defer_empty_checks;
         process.window_import = self.peer.window_import;
         process.task_timings = self.peer.task_timings;
+        process.sends_wake_time = self.peer.wake_time && process.broker.program.calls("wake_time");
         process.desktop_clock = self.peer.desktop_clock;
         process.supports_tones = self.peer.tones && !isolated;
         process.initial_settings = self.peer.initial_settings;
@@ -231,6 +232,7 @@ pub struct Process {
     defer_empty_checks: bool,
     window_import: bool,
     pub task_timings: bool,
+    sends_wake_time: bool,
     desktop_clock: bool,
     supports_tones: bool,
     initial_settings: bool,
@@ -299,6 +301,7 @@ impl Process {
             defer_empty_checks: false,
             window_import: false,
             task_timings: false,
+            sends_wake_time: false,
             desktop_clock: false,
             supports_tones: false,
             initial_settings: false,
@@ -354,6 +357,7 @@ impl Process {
         let mut next = Self::connected(broker, clock, socket, self.child.take());
         next.window_import = self.window_import;
         next.task_timings = self.task_timings;
+        next.sends_wake_time = self.sends_wake_time;
         next.desktop_clock = self.desktop_clock;
         next.defer_empty_checks = self.defer_empty_checks;
         next.initial_settings = self.initial_settings;
@@ -545,6 +549,10 @@ impl Process {
     }
 
     pub fn command(&mut self, op: Operation) -> Result<Output, Stop> {
+        self.command_at(op, None)
+    }
+
+    pub fn command_at(&mut self, op: Operation, wake_time: Option<i64>) -> Result<Output, Stop> {
         if !self.broker.startup.allows(matches!(op, Operation::Open), matches!(op, Operation::Render(..) | Operation::RenderWindow(..))) {
             return Err(error("Finish opening the window before starting another action."));
         }
@@ -574,8 +582,12 @@ impl Process {
             clock = clock.saturating_add(delta);
         }
         let sound = op.may_sound();
-        let command =
-            Command { op, options: std::mem::take(&mut self.options), budget_ms: self.deadline.map_or(300_000, |end| end.saturating_duration_since(Instant::now()).as_millis().min(300_000) as u64) };
+        let command = Command {
+            op,
+            wake_time: if self.sends_wake_time { wake_time } else { None },
+            options: std::mem::take(&mut self.options),
+            budget_ms: self.deadline.map_or(300_000, |end| end.saturating_duration_since(Instant::now()).as_millis().min(300_000) as u64),
+        };
         let packet = match wire::encode(&command) {
             Ok(packet) => packet,
             Err(e) => {
@@ -871,7 +883,33 @@ mod tests {
         assert_eq!(start.source, app);
         assert!(start.display.is_none());
         assert_eq!((start.clock, start.seed, start.isolated), (25, 91, false));
+        assert!(!vm.sends_wake_time);
         drop(vm);
+    }
+
+    #[test]
+    fn only_a_program_using_the_wake_time_needs_the_extra_timestamp() -> Result<()> {
+        struct Silent;
+        impl Host for Silent {}
+
+        for (current, uses_time) in [(false, true), (true, false), (true, true)] {
+            let app = if uses_time { r#"app Watch { view { Text(wake_time().clock) } }"# } else { r#"app Watch { view { Text(now().clock) } }"# };
+            let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap());
+            let code = Process::source(&program, vec![])?;
+            let mut greeting = Vec::new();
+            wire::announce(&mut greeting, false, false)?;
+            if !current {
+                greeting[12..].copy_from_slice(&7_u32.to_be_bytes());
+            }
+            let peer = wire::agree(&mut greeting.as_slice())?;
+            let (socket, mut worker) = UnixStream::pair()?;
+            let compiler = Compiler { socket, child: Starting(None), peer };
+            let binding = WindowBinding { host: Box::new(Silent), clock: 0, seed: 1, zone: "UTC".into() };
+            wire::send(&mut worker, &Message::Answer(Answer { result: Ok(Output::Done), wake: None, stopped_at: None, trace: vec![], tones: vec![] }))?;
+            let vm = compiler.initialize(program, code, binding, Arc::default())?;
+            assert_eq!(vm.sends_wake_time, current && uses_time);
+        }
+        Ok(())
     }
 
     #[test]

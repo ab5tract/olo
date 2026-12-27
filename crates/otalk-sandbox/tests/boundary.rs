@@ -10,6 +10,7 @@ fn main() -> anyhow::Result<()> {
     incompatible_hosts()?;
     inherited_limit()?;
     task_timings()?;
+    observed_wakes()?;
     timer_context()?;
     failed_advance_clock()?;
     published_window()?;
@@ -718,6 +719,56 @@ fn failed_advance_clock() -> Result<()> {
     Ok(())
 }
 
+fn observed_wakes() -> Result<()> {
+    let app = r#"app Music {
+        state began = now()
+        state late = false
+        state input = false
+        state next = false
+        state ticks = 0
+        state zero = 0
+        offer fn sawLastWake() -> Bool "Did the timer observe the last wake?" { wake_time() == began + 1270ms }
+        on open { start beat() }
+        on focus { input = wake_time() == began + 270ms }
+        on every 300ms {
+            if ticks == 1 { zero = 1 / zero }
+            ticks += 1
+        }
+        task beat() {
+            wait(240ms)
+            late = wake_time() == began + 270ms && now() == began + 240ms
+            wait(40ms)
+            next = wake_time() == now() && now() == began + 280ms
+        }
+        view { Text("{ticks}") }
+    }"#;
+    let program = Arc::new(otalk_lang::compile(Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    for (local, timed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let host = Box::new(Authority(ledger.clone()));
+        let mut vm = if local { Runtime::local(otalk_runtime::Runtime::configured(program.clone(), host, 0, 1, "UTC")?) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC")? };
+        vm.open()?;
+        vm.advance(0)?;
+        ensure!(vm.next_wake() == Some(240));
+        let timings = vm.advance_with(240, Some(270), timed)?;
+        ensure!(timings.is_some() == timed && vm.clock() == 240 && vm.next_wake() == Some(280));
+        ensure!(ledger.lock().unwrap().time == 240);
+        vm.event("focus", &[])?;
+        vm.advance(40)?;
+        vm.render(400., 200.)?;
+        let state = vm.state();
+        ensure!(state["late"] == true && state["next"] == true && state["input"] == true, "{state}");
+        ensure!(vm.next_wake() == Some(300));
+        vm.advance_with(20, Some(1_000), timed)?;
+        vm.render(400., 200.)?;
+        ensure!(vm.state()["ticks"] == 1 && vm.clock() == 300 && vm.next_wake() == Some(600));
+        ensure!(vm.advance_with(300, Some(1270), timed).is_err());
+        ensure!(vm.clock() == 600 && vm.next_wake() == Some(900));
+        ensure!(vm.offer_from("observer", "sawLastWake", &[])? == true, "lost observation after timer error, local {local}, timed {timed}");
+    }
+    Ok(())
+}
+
 fn timer_context() -> Result<()> {
     struct Clock;
     impl Host for Clock {
@@ -737,6 +788,9 @@ fn timer_context() -> Result<()> {
             state width = 0.0
             state dark = false
             state accent = #000000
+            state stagedOnTime = false
+            offer fn late() -> Bool "Did the last wake run late?" {{ wake_time() > now() }}
+            on updated {{ stagedOnTime = wake_time() == now() }}
             task later() {{ wait(800ms); finished = true }}
             {open}
             fn period() -> Duration {{ if {condition} {{ 1s }} else {{ 2s }} }}
@@ -760,12 +814,15 @@ fn timer_context() -> Result<()> {
             old.set_theme(true, [("accent".into(), 0x234567ff)].into());
             old.open()?;
             old.key("Right", true)?;
-            old.advance(990)?;
+            old.advance_with(990, Some(1250), false)?;
             old.render(320., 200.)?;
             ensure!(old.next_wake() == Some(1000));
+            ensure!(old.offer_from("observer", "late", &[])? == true);
             for to in [true, false] {
                 let mut next = clock(to, condition, false)?;
                 next.transfer_window(&old)?;
+                next.render(320., 200.)?;
+                ensure!(next.state()["stagedOnTime"] == true && next.offer_from("observer", "late", &[])? == false);
                 ensure!(next.next_wake() == Some(1000), "{condition}, local source {from}, local target {to}");
                 next.event("focus", &[])?;
                 next.advance(10)?;
@@ -810,10 +867,14 @@ fn timer_context() -> Result<()> {
             next.open()?;
             next.key("Right", true)?;
             next.advance(0)?;
-            next.advance(500)?;
+            next.advance_with(500, Some(770), false)?;
             next.render(740., 430.)?;
             ensure!(next.next_wake() == Some(800));
+            ensure!(next.offer_from("observer", "late", &[])? == true);
             ensure!(next.transfer_window(&old).is_err());
+            ensure!(next.offer_from("observer", "late", &[])? == true, "lost wake on failed transfer, local {to}");
+            ensure!(next.advance(-1).is_err());
+            ensure!(next.offer_from("observer", "late", &[])? == true, "lost wake on invalid interval, local {to}");
             ensure!(next.clock() == 500 && next.next_wake() == Some(800));
             next.event("focus", &[])?;
             next.advance(300)?;

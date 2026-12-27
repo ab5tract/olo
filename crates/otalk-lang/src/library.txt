@@ -116,6 +116,7 @@ mut Map<K, V>.remove(key: K) | Delete entry for `key`
 mut Map<K, V>.clear() | Remove all entries
 
 # time
+fn wake_time() -> Time | Last time the worker sampled the clock for input or a timer. A late wake can put it ahead of `now()`. Checks use `now()`.
 fn now(every: Duration = 1s) -> Time | Current timestamp; views calling it redraw on the given interval
 fn today() -> Date | Current local date
 fn date(year: Int, month: Int, day: Int) -> Date | Construct a `Date`

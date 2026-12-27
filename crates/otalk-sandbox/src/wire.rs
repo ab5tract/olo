@@ -34,6 +34,7 @@ const TONES: u32 = 1024;
 const INITIAL_SETTINGS: u32 = 2048;
 const WINDOW_CONTEXT: u32 = 4096;
 const INITIAL_DISPLAY: u32 = 8192;
+const WAKE_TIME: u32 = 1 << 14;
 const KEY_RELEASE: u32 = 1 << 15;
 const RENDER_WINDOW: u32 = 1 << 16;
 const ADVANCE_CLOCK: u32 = 1 << 17;
@@ -50,6 +51,7 @@ pub fn announce(w: &mut impl Write, prepare_window: bool, defer_empty_checks: bo
         | INITIAL_SETTINGS
         | WINDOW_CONTEXT
         | INITIAL_DISPLAY
+        | WAKE_TIME
         | KEY_RELEASE
         | RENDER_WINDOW
         | ADVANCE_CLOCK;
@@ -75,6 +77,7 @@ pub struct Capabilities {
     pub initial_settings: bool,
     pub window_context: bool,
     pub initial_display: bool,
+    pub wake_time: bool,
     pub key_release: bool,
     pub render_window: bool,
     pub advance_clock: bool,
@@ -98,6 +101,7 @@ pub fn agree(r: &mut impl Read) -> Result<Capabilities> {
         initial_settings: word(12) & INITIAL_SETTINGS != 0,
         window_context: word(12) & WINDOW_CONTEXT != 0,
         initial_display: word(12) & INITIAL_DISPLAY != 0,
+        wake_time: word(12) & WAKE_TIME != 0,
         key_release: word(12) & KEY_RELEASE != 0,
         render_window: word(12) & RENDER_WINDOW != 0,
         advance_clock: word(12) & ADVANCE_CLOCK != 0,
@@ -229,6 +233,8 @@ pub struct Command {
     pub op: Operation,
     pub options: Options,
     pub budget_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_time: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -381,6 +387,7 @@ mod tests {
                 && current.initial_settings
                 && current.window_context
                 && current.initial_display
+                && current.wake_time
                 && current.key_release
                 && current.render_window
                 && current.advance_clock
@@ -403,6 +410,7 @@ mod tests {
                 && !prior.initial_settings
                 && !prior.window_context
                 && !prior.initial_display
+                && !prior.wake_time
                 && !prior.key_release
                 && !prior.render_window
                 && !prior.advance_clock
@@ -419,7 +427,7 @@ mod tests {
         assert!(!peer(VERSION, VERSION, REQUIRED & !SCOPED_CALLS));
         assert!(!peer(VERSION, VERSION, REQUIRED & !WINDOW_STATE));
         assert!(!peer(VERSION, VERSION, REQUIRED & !ISOLATED_CHECKS));
-        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | 0x4000));
+        assert!(peer(VERSION - 1, VERSION + 1, REQUIRED | (1 << 31)));
         assert!(agree(&mut &greeting[..15]).is_err());
     }
 
@@ -437,6 +445,30 @@ mod tests {
         assert_eq!(serde_json::to_vec(&app).unwrap(), start);
         assert_eq!(serde_json::to_vec(&init).unwrap(), window);
         assert_eq!(serde_json::to_vec(&next).unwrap(), reset);
+    }
+
+    #[test]
+    fn an_earlier_worker_can_report_failed_clocks_without_observing_wakes() {
+        let flags = REQUIRED | TASK_TIMINGS | KEY_RELEASE | RENDER_WINDOW | ADVANCE_CLOCK;
+        let peer = [MAGIC, VERSION.to_be_bytes(), VERSION.to_be_bytes(), flags.to_be_bytes()].concat();
+        let features = agree(&mut peer.as_slice()).unwrap();
+        assert!(features.task_timings && features.key_release && features.render_window && features.advance_clock);
+        assert!(!features.wake_time);
+    }
+
+    #[test]
+    fn earlier_advances_round_trip_without_the_observed_time() {
+        let prior = br#"{"op":{"Advance":240},"options":{"clock":null,"theme":null,"visible":[],"limits":null},"budget_ms":1000}"#;
+        let mut command: Command = serde_json::from_slice(prior).unwrap();
+        assert_eq!(command.wake_time, None);
+        assert_eq!(serde_json::to_vec(&command).unwrap(), prior);
+        command.wake_time = Some(1000);
+        let mut packet = Vec::new();
+        send(&mut packet, &command).unwrap();
+        let received: Command = receive(&mut packet.as_slice()).unwrap();
+        assert_eq!(received.wake_time, Some(1000));
+        assert!(matches!(received.op, Operation::Advance(240)));
+        assert_eq!(received.budget_ms, 1000);
     }
 
     #[test]

@@ -228,6 +228,7 @@ impl Runtime {
         self.switch_clock(millis);
     }
     fn switch_clock(&mut self, millis: i64) {
+        self.vm.wake_time = None;
         self.vm.now = millis;
         self.vm.host.clock(millis);
     }
@@ -865,6 +866,7 @@ impl Runtime {
     fn restore_in(&mut self, state: &J, settings: bool, context: WindowContext) -> Res<()> {
         WindowContext::check_size(context.size)?;
         let now = self.vm.now;
+        let observed = self.vm.wake_time;
         let size = std::mem::replace(&mut self.vm.size, context.size);
         let dark = std::mem::replace(&mut self.vm.dark, context.dark);
         let colors = std::mem::replace(&mut self.vm.colors, context.colors);
@@ -873,6 +875,7 @@ impl Runtime {
         self.switch_clock(context.clock);
         self.restore_values(state, settings, context.opened).inspect_err(|_| {
             self.switch_clock(now);
+            self.vm.wake_time = observed;
             self.vm.size = size;
             self.vm.dark = dark;
             self.vm.colors = colors;

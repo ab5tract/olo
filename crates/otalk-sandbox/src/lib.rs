@@ -32,6 +32,8 @@
 //! live window. The worker applies them only if it accepts the snapshot.
 //! Bit thirteen lets a window supply its measured size and palette to
 //! initializers in Start or Initialize. Omit them for older workers.
+//! Bit fourteen carries the time the desktop worker woke up. A late
+//! wake still advances the VM only to the next scheduled deadline.
 //! Bit sixteen lets the kit request a visible window before the worker
 //! replaces the last view and its callbacks. Checks still use Render.
 //! Bit seventeen reports the clock reached by Advance or AdvanceTimed
@@ -367,20 +369,28 @@ impl Runtime {
         })
     }
     pub fn advance(&mut self, millis: i64) -> Res<()> {
-        self.turn(|engine| match engine {
-            Engine::Local(vm) => vm.advance(millis),
-            Engine::Child(p) => done(p, Operation::Advance(millis)),
-        })
+        self.advance_with(millis, None, false).map(|_| ())
     }
     /// Older workers advance normally and return no measurements.
     pub fn advance_timed(&mut self, millis: i64) -> Res<Option<TaskTimings>> {
+        self.advance_with(millis, None, true)
+    }
+    /// Report a late wake in the same request that advances the clock.
+    pub fn advance_with(&mut self, millis: i64, wake_time: Option<i64>, timed: bool) -> Res<Option<TaskTimings>> {
         self.turn(|engine| match engine {
-            Engine::Local(vm) => vm.advance_timed(millis).map(Some),
-            Engine::Child(p) if p.task_timings => match p.command(Operation::AdvanceTimed(millis))? {
+            Engine::Local(vm) => {
+                let mut times = timed.then(TaskTimings::new);
+                vm.advance_with(millis, wake_time, times.as_mut())?;
+                Ok(times)
+            }
+            Engine::Child(p) if timed && p.task_timings => match p.command_at(Operation::AdvanceTimed(millis), wake_time)? {
                 Output::Timings(times) => Ok(Some(times)),
                 _ => Err(error("The worker did not return task timings.")),
             },
-            Engine::Child(p) => done(p, Operation::Advance(millis)).map(|()| None),
+            Engine::Child(p) => match p.command_at(Operation::Advance(millis), wake_time)? {
+                Output::Done => Ok(None),
+                _ => Err(error("The worker did not complete the advance.")),
+            },
         })
     }
     pub fn key(&mut self, key: &str, down: bool) -> Res<()> {

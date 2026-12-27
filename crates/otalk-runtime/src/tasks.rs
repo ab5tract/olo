@@ -59,14 +59,14 @@ impl Runtime {
     /// Advance by elapsed milliseconds. The host sleeps until next_wake and
     /// renders only after a wake or an incoming event.
     pub fn advance(&mut self, millis: i64) -> Res<()> {
-        self.advance_with(millis, None)
+        self.advance_with(millis, None, None)
     }
 
     /// Measure only the task slices executed by this call. Suspended time,
     /// file panels and the host's transaction checks are outside the timer.
     pub fn advance_timed(&mut self, millis: i64) -> Res<TaskTimings> {
         let mut tasks = TaskTimings::new();
-        self.advance_with(millis, Some(&mut tasks))?;
+        self.advance_with(millis, None, Some(&mut tasks))?;
         Ok(tasks)
     }
 
@@ -79,18 +79,21 @@ impl Runtime {
         }
     }
 
-    fn advance_with(&mut self, millis: i64, times: Option<&mut TaskTimings>) -> Res<()> {
+    /// A late desktop wake still runs one deadline at a time. The task and
+    /// the following input can read the observed time until the next advance.
+    pub fn advance_with(&mut self, millis: i64, wake_time: Option<i64>, times: Option<&mut TaskTimings>) -> Res<()> {
         self.vm.tones.clear();
-        self.advance_due(millis, times).inspect_err(|_| self.vm.tones.clear())
-    }
-
-    fn advance_due(&mut self, millis: i64, mut times: Option<&mut TaskTimings>) -> Res<()> {
         if self.startup.pending() {
             return stop("Finish opening the window before starting tasks.");
         }
         if millis < 0 {
             return stop("A time interval cannot be negative.");
         }
+        self.vm.wake_time = wake_time;
+        self.advance_due(millis, times).inspect_err(|_| self.vm.tones.clear())
+    }
+
+    fn advance_due(&mut self, millis: i64, mut times: Option<&mut TaskTimings>) -> Res<()> {
         let mut end = self.vm.now.saturating_add(millis);
         let mut remaining = self.vm.limits.jobs.saturating_mul(16).max(1);
         let mut voices = Vec::new();
