@@ -250,6 +250,8 @@ struct Model {
     drag: Option<Drag>,
     /// The row the left button last went down on (None: past the rows).
     pressed: Option<usize>,
+    // A cancelled band gets no mouse-up to repaint the overlay.
+    band_cancellations: u64,
     rows_revision: u64,
     /// How many rows it had and how tall each was, as last shown.
     rows: usize,
@@ -287,7 +289,11 @@ struct Model {
 impl Model {
     fn cancel_row_press(&mut self) {
         self.link_pressed = None;
-        if matches!(self.drag, Some(Drag::Press { .. })) {
+        self.pressed = None;
+        if let Some(Drag::Press { band, .. }) = &self.drag {
+            if *band {
+                self.band_cancellations += 1;
+            }
             self.drag = None;
         }
     }
@@ -340,6 +346,7 @@ impl ListModel {
             typing: TypeSelect::default(),
             drag: None,
             pressed: None,
+            band_cancellations: 0,
             rows_revision: 0,
             rows: 0,
             row_height: m::LIST_ROW,
@@ -652,7 +659,8 @@ impl ListModel {
     /// in the same list).
     pub fn let_go(&self) {
         let mut m = self.0.borrow_mut();
-        (m.drag, m.link_pressed, m.pressed) = (None, None, None);
+        m.cancel_row_press();
+        m.drag = None;
     }
 
     /// Put away the held interaction and invalidate input handlers built
@@ -1555,7 +1563,10 @@ impl<V: View> IntoElement for ColumnListView<V> {
                 }
             }
         })
-        .paint_key(style::key(model.0.borrow().mark))
+        .paint_key({
+            let m = model.0.borrow();
+            style::key((m.mark, m.band_cancellations))
+        })
         .absolute()
         .inset_0()
         .on_any_mouse_down(move |e, cx| {
@@ -1692,18 +1703,17 @@ impl<V: View> IntoElement for ColumnListView<V> {
                 cx.invalidate_owner();
             });
         }
-        root = root
-            .child(
-                div()
-                    .absolute()
-                    .left(px(edge))
-                    .top(px(parts.head))
-                    .right(px(parts.bar))
-                    .bottom(px(hbar))
-                    .child(ground)
-                    .child(list.child(content).children(over.into_iter().map(|(_, e)| e)))
-                    .child(pointer),
-            );
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(edge))
+                .top(px(parts.head))
+                .right(px(parts.bar))
+                .bottom(px(hbar))
+                .child(ground)
+                .child(list.child(content).children(over.into_iter().map(|(_, e)| e)))
+                .child(pointer),
+        );
         if self.header {
             root = root.child(div().absolute().left(px(edge)).top(px(edge)).right(px(edge)).h(px(parts.head - edge)).child(header(&self.id, &model, &columns, &handlers, parts, sideways)));
         }
@@ -2527,6 +2537,43 @@ mod live_tests {
         let selected = drawn(&window, |cx| cx.update_main_view(|v: &mut LiveRows, _| v.list.selected_rows()).unwrap());
         window.close();
         assert_eq!(selected, [1, 0]);
+    }
+
+    #[test]
+    fn moving_the_pressed_row_erases_an_already_drawn_band_before_release() {
+        use olo_kit_base::layout_review::Parts;
+        let _lint = Lint::new();
+        let original = theme::palette();
+        for (_, palette) in crate::lint::looks() {
+            theme::set_palette(palette);
+            let window = live_rows();
+            for &scale in crate::lint::SCALES {
+                drawn(&window, move |cx| cx.set_headless_scale(scale));
+                crate::lint::until_drawn(&window, "the list at the new scale", move |_, cx| cx.scale_factor() == scale);
+                let at = drawn(&window, |cx| cx.update_main_view(|v: &mut LiveRows, _| v.list.row_bounds(0).center()).unwrap());
+                let to = point(at.x + px(40.0), at.y + px(24.0));
+                drawn(&window, move |cx| cx.headless_button(at, MouseButton::Left, true)).recv_timeout(DRAWN_GUARD).unwrap();
+                // Record only what repaints. A full refresh would erase a stale band.
+                drawn(&window, move |cx| {
+                    cx.set_paint_ext(Some(Box::new(Parts::default())));
+                    cx.headless_move(to, Some(MouseButton::Left), Default::default())
+                })
+                .recv_timeout(DRAWN_GUARD)
+                .unwrap();
+                let before = drawn(&window, |cx| cx.set_paint_ext(Some(Box::new(Parts::default()))).unwrap().downcast::<Parts>().unwrap());
+                let band = before.fills.iter().find(|f| (f.rect.width() - 40.0).abs() < 0.1 && (f.rect.height() - 24.0).abs() < 0.1).expect("painted selection band");
+                window.update(|v, cx| {
+                    v.ranks.swap(0, 2);
+                    cx.invalidate();
+                });
+                let after = drawn(&window, |cx| cx.set_paint_ext(None).unwrap().downcast::<Parts>().unwrap());
+                assert!(after.scrolls.iter().any(|r| r.contains(band.rect.center())), "the overlay still shows the old band");
+                assert!(!after.fills.iter().any(|f| f.rect == band.rect));
+                drawn(&window, move |cx| cx.headless_button(to, MouseButton::Left, false)).recv_timeout(DRAWN_GUARD).unwrap();
+            }
+            window.close();
+        }
+        theme::set_palette(original);
     }
 
     #[test]
