@@ -146,6 +146,40 @@ fn a_status_left_behind_reaches_no_other_process() {
     }
 }
 
+/// The PID and start time remain in /proc until the parent waits, even
+/// though the recorder has exited. An old status may omit the start time.
+#[test]
+fn recording_status_ignores_an_unreaped_recorder() {
+    let status = Status::new();
+    let mut recorder = status.process(None);
+    let id = olo_system::process::Id::now(recorder.id() as i32);
+    let held = id.hold().unwrap().unwrap();
+    status.say(recorder.id(), id.start);
+    assert_eq!(said(&status.run(&["--recording"]))["pid"], recorder.id());
+    recorder.kill().unwrap();
+    assert!(held.ended_within(HANG_GUARD).unwrap());
+    let reports = [id.start, None].map(|start| {
+        status.say(recorder.id(), start);
+        said(&status.run(&["--recording"]))
+    });
+    assert_eq!(let_go(recorder).signal(), Some(libc::SIGKILL));
+    assert_eq!(reports, [Value::Null, Value::Null]);
+}
+
+/// A missing status is normal when the recorder finishes before its bar
+/// opens. A status that can't be read needs a diagnostic instead.
+#[test]
+fn controls_report_an_unreadable_status() {
+    let status = Status::new();
+    assert!(status.run(&["--controls"]).status.success());
+    assert_eq!(said(&status.run(&["--recording"])), Value::Null);
+    std::fs::create_dir(status.beside("json")).unwrap();
+    for command in ["--controls", "--recording"] {
+        let ran = status.run(&[command]);
+        assert!(ran.status.code() == Some(1) && !ran.stderr.is_empty() && ran.stdout.is_empty(), "{command}: {ran:?}");
+    }
+}
+
 /// A recorder that was going before an upgrade says neither when it started
 /// nor, given a relative `--to`, in which folder. It is stopped and paused
 /// all the same, and the file meant is the one in its own folder.
@@ -1178,6 +1212,26 @@ fn paused_controls_close_when_the_recorder_is_killed() {
     assert!(closed, "the paused controls outlived the recorder");
 }
 
+/// Both ways of starting a video should work as soon as the old recorder
+/// dies, even if its parent hasn't waited and the paused status remains.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn an_unreaped_recorder_leaves_the_display_free() {
+    let starts = ["--record", "--toggle-record"].map(|command| {
+        let desk = Desktop::new();
+        let mut first = desk.record("a", &CLIP);
+        assert!(desk.run("b", &["--pause"]).status.success());
+        desk.find("paused recording", || (desk.going()["paused"] == true).then_some(()));
+        let held = olo_system::process::Id::now(first.id() as i32).hold().unwrap().unwrap();
+        first.kill().unwrap();
+        assert!(held.ended_within(desk.deadline.saturating_duration_since(Instant::now())).unwrap());
+        let ran = desk.run("b", &[command, "--sound", "none", "--encoder", "cpu", "--countdown", "0", "--seconds", "1", "--to", "new.mp4"]);
+        assert_eq!(test_child::wait(&mut first, desk.deadline).signal(), Some(libc::SIGKILL));
+        (command, ran, olo_video::read::Video::open(&desk.at("b/new.mp4")).is_ok())
+    });
+    assert!(starts.iter().all(|(_, ran, saved)| ran.status.success() && *saved), "{starts:?}");
+}
+
 /// The controls are of a recording that goes. While a region is dragged out
 /// there is none yet, however long that takes, and a second press of the
 /// shortcut then starts none and brings no controls of its own.
@@ -1396,6 +1450,42 @@ fn restart_keeps_the_recording_when_only_one_column_or_row_remains() {
         let video = olo_video::read::Video::open(&desk.at("a/clip.mp4")).unwrap();
         assert_eq!((video.width, video.height), if rotation == 90 { (240, 60) } else { (60, 240) });
     }
+}
+
+/// The region starts at pixel 500. After rotation only 400 pixels remain
+/// across the display. Assuming 1× would put the region back on screen.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn restart_keeps_the_recording_when_the_scale_is_unknown() {
+    let desk = Desktop::new();
+    desk.session(&["scale", "s", "2"]);
+    let recorder = desk.record("a", &["--to", "clip.mp4", "--region", "250,50,60,50"]);
+    desk.rotate(90);
+
+    // Drop only Restart's Outputs request. A replacement recorder would
+    // reach the real server and find that the region is off screen.
+    let socket = desk.at("restart.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut restart = desk.command("b", &["--restart"]).env("OLO_SOCKET", &socket).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let (connection, _) = desk.find("scale request", || listener.accept().ok());
+    connection.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(&connection), &mut line).unwrap();
+    assert!(matches!(serde_json::from_str(&line), Ok(olo_protocol::Request::Outputs)), "{line}");
+    let server = &desk.env.iter().find(|(name, _)| name == "OLO_SOCKET").unwrap().1;
+    std::fs::remove_file(&socket).unwrap();
+    std::os::unix::fs::symlink(server, &socket).unwrap();
+    drop(connection);
+
+    let status = test_child::wait(&mut restart, desk.deadline);
+    let ran = restart.wait_with_output().unwrap();
+    assert_eq!(desk.going()["pid"], recorder.id(), "{ran:?}");
+    assert!(status.code() == Some(1) && ran.stdout.is_empty() && !ran.stderr.is_empty(), "{ran:?}");
+    assert!(desk.run("b", &["--stop"]).status.success());
+    desk.ended(recorder);
+    let video = olo_video::read::Video::open(&desk.at("a/clip.mp4")).unwrap();
+    assert_eq!((video.width, video.height), (120, 100));
 }
 
 /// Record… in Screenshot's window records what it says or nothing. With no

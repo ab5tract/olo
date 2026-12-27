@@ -287,6 +287,10 @@ pub fn mark(title: &str, of: Option<Id>) -> Did {
 
 use olo_protocol::recording::{Going, going};
 
+pub(super) fn read_status() -> Result<Option<Going>, String> {
+    olo_protocol::recording::try_going().map_err(|e| format!("can't read the recording status: {e}"))
+}
+
 fn going_path() -> PathBuf {
     olo_protocol::recording::path_for(&olo_protocol::recording::this_display())
 }
@@ -362,7 +366,7 @@ pub fn recorder_of(g: &Going) -> Id {
 /// all along. Such a status may have a path from the recorder's own folder:
 /// here it is whole.
 pub(super) fn current(of: Option<Id>) -> Result<Option<(Going, Held)>, String> {
-    let Some(mut g) = going() else { return Ok(None) };
+    let Some(mut g) = read_status()? else { return Ok(None) };
     let id = recorder_of(&g);
     if of.is_some_and(|of| of != id) {
         return Ok(None);
@@ -370,7 +374,7 @@ pub(super) fn current(of: Option<Id>) -> Result<Option<(Going, Held)>, String> {
     if id.is_known() {
         return Ok(id.hold().map_err(cant_reach)?.map(|recorder| (g, recorder)));
     }
-    let now = Id::now(id.pid);
+    let now = Id { pid: id.pid, start: olo_protocol::program::started(id.pid).map_err(cant_reach)? };
     if !now.is_known() {
         return Ok(None);
     }
@@ -1238,17 +1242,17 @@ fn shown_on(source: &Source, captured: &str) -> Option<String> {
 }
 
 /// The scale of display `name` (pixels a point).
-fn scale_of(name: &str) -> f64 {
-    let reply = olo_protocol::Client::connect().ok().and_then(|mut c| c.request(&olo_protocol::Request::Outputs).ok());
-    let Some(olo_protocol::Reply::Outputs { outputs }) = reply else { return 1.0 };
-    outputs.iter().find(|o| o.name == name).map_or(1.0, |o| o.scale)
+fn scale_of(name: &str) -> Option<f64> {
+    let reply = olo_protocol::Client::connect().ok()?.request(&olo_protocol::Request::Outputs).ok()?;
+    let olo_protocol::Reply::Outputs { outputs } = reply else { return None };
+    outputs.iter().find(|o| o.name == name).map(|o| o.scale).filter(|scale| scale.is_finite() && *scale > 0.0)
 }
 
 /// The scale of the display window `id` is on.
 fn window_scale(id: u64) -> f64 {
     let reply = olo_protocol::Client::connect().ok().and_then(|mut c| c.request(&olo_protocol::Request::ListWindows).ok());
     let Some(olo_protocol::Reply::Windows { windows }) = reply else { return 1.0 };
-    windows.iter().find(|w| w.id == id).and_then(|w| w.output.clone()).map_or(1.0, |o| scale_of(&o))
+    windows.iter().find(|w| w.id == id).and_then(|w| w.output.as_deref()).and_then(scale_of).unwrap_or(1.0)
 }
 
 /// Points (`r`, from the display's top left) at `scale`: its pixels.
@@ -1273,8 +1277,7 @@ fn display_for(args: &[String], recorded: Option<&str>) -> Source {
 
 /// Region `r` (points) of the display that `capture` is of, in its pixels.
 /// Restart checks the size here before it discards the current recording.
-fn on_display(r: [f64; 4], capture: &Capture) -> Result<[u32; 4], String> {
-    let scale = scale_of(capture.name());
+fn on_display(r: [f64; 4], capture: &Capture, scale: f64) -> Result<[u32; 4], String> {
     let crop = in_pixels(r, scale);
     let (w, h) = capture.size().ok_or("app_server gave no size")?;
     let Some([_, _, cw, ch]) = crop_within(Some(crop), w, h) else {
@@ -1480,9 +1483,10 @@ fn record(args: &[String], asked: Asked, controls: bool) -> Result<Option<Made>,
     }
     let pointer = !has("--no-pointer");
     let mut capture = Capture::new(&source, pointer)?;
+    let scale = if asked.region.is_some() { scale_of(capture.name()).unwrap_or(1.0) } else { 1.0 };
     if let Some(r) = region {
         // (Before anything says that it records, or is written.)
-        crop = Some(on_display(r, &capture)?);
+        crop = Some(on_display(r, &capture, scale)?);
     }
     let woken = Woken::new()?;
     stop_on_signals();
@@ -1510,7 +1514,7 @@ fn record(args: &[String], asked: Asked, controls: bool) -> Result<Option<Made>,
         recording: false,
         recorded_ms: 0,
         as_of: 0,
-        args: with_to(again(args, picked, crop, scale_of(capture.name())), &path),
+        args: with_to(again(args, picked, crop, scale), &path),
         output: shown_on(&source, capture.name()),
     };
     // (An older `--discard` leaves a flag that names no recorder, where the
@@ -2491,7 +2495,10 @@ pub fn restart(of: Option<Id>) -> Did {
         if asked.window.is_none() && (g.output.is_some() || asked.region.flatten().is_some()) {
             let capture = Capture::new(&display_for(&args, g.output.as_deref()), false)?;
             if let Some(Some(r)) = asked.region {
-                on_display(r, &capture)?;
+                // Guessing 1× can make a region outside a rotated display
+                // look as though it still fits. Keep the video if we can't tell.
+                let scale = scale_of(capture.name()).ok_or_else(|| format!("can't tell the scale of {}", capture.name()))?;
+                on_display(r, &capture, scale)?;
             }
             set_display(&mut args, capture.name());
         }
@@ -2626,8 +2633,16 @@ pub fn zoom_to(args: &[String]) -> i32 {
 /// `--recording`: what's being recorded on this display, as JSON (null:
 /// nothing).
 pub fn status() -> i32 {
-    println!("{}", serde_json::to_string_pretty(&going()).unwrap_or_default());
-    0
+    match read_status() {
+        Ok(g) => {
+            tell_out(serde_json::to_string_pretty(&g).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            warn(e);
+            1
+        }
+    }
 }
 
 #[cfg(test)]

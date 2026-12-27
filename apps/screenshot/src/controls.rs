@@ -21,7 +21,7 @@ use olo_kit::{
     size, style, theme,
     widgets::{Button, SMALL_BUTTON_HEIGHT, StringView, button_width},
 };
-use olo_protocol::recording::{CONTROLS_NAMESPACE, Going, going};
+use olo_protocol::recording::{CONTROLS_NAMESPACE, Going};
 
 use olo_system::process::Id;
 
@@ -70,6 +70,7 @@ struct Controls {
     going: Going,
     ended: bool,
     check_exit: bool,
+    retry_read: bool,
     busy: Option<Busy>,
     /// The bar's size as last laid out (points), to fit the window to it.
     size: (f32, f32),
@@ -117,7 +118,7 @@ impl Controls {
     /// a change to it.
     fn look_again(&mut self, cx: &mut Cx<Self>) {
         self.look += 1;
-        let watch = if self.check_exit { None } else { self.watch.as_ref() };
+        let watch = if self.check_exit || self.retry_read { None } else { self.watch.as_ref() };
         if let Some(within) = look_within(watch, &self.path) {
             cx.after(within, Msg::Look(self.look));
         }
@@ -126,11 +127,23 @@ impl Controls {
     /// The recording as its status has it now.
     fn follow(&mut self, cx: &mut Cx<Self>) {
         if !self.ended {
+            // A read error says nothing about whether the recorder ended.
+            // Keep its buttons and report the error once while we retry.
+            let status = recording::read_status();
+            if let Err(e) = &status
+                && !self.retry_read
+            {
+                eprintln!("olo-screenshot: {e}");
+            }
+            self.retry_read = status.is_err();
             self.look_again(cx);
-            if let Some(g) = going().filter(|now| recorder_of(now) == recorder_of(&self.going)) {
-                self.going = g;
-                self.schedule(cx);
-                cx.invalidate();
+            let Ok(status) = status else { return };
+            if let Some(g) = status.filter(|now| recorder_of(now) == recorder_of(&self.going)) {
+                if self.tick == 0 || self.going != g {
+                    self.going = g;
+                    self.schedule(cx);
+                    cx.invalidate();
+                }
                 return;
             }
         }
@@ -174,12 +187,6 @@ impl View for Controls {
                 self.ended = true;
                 self.follow(cx);
             }
-            Msg::Look(n) if n == self.look && self.check_exit && exited(self.going.pid) => {
-                self.ended = true;
-                self.follow(cx);
-            }
-            // (Drawn again only for a change.)
-            Msg::Look(n) if n == self.look && going().as_ref() == Some(&self.going) => self.look_again(cx),
             Msg::Look(n) if n == self.look => self.follow(cx),
             Msg::Look(_) => {}
             Msg::Done { busy, goes_on } => {
@@ -190,6 +197,7 @@ impl View for Controls {
                     // asked to end and hasn't yet is still being discarded.)
                     self.busy = Some(Busy::Discarding);
                 }
+                cx.invalidate();
                 self.follow(cx);
             }
             Msg::Tick(n) if n == self.tick => {
@@ -267,14 +275,6 @@ impl View for Controls {
     }
 }
 
-/// Without the pidfd watch, `going` catches a missing or reused PID but
-/// can still find an unreaped recorder. Its state follows the last ')' in
-/// /proc/PID/stat, since the process name can contain parentheses.
-fn exited(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else { return false };
-    matches!(stat.rsplit(|&b| b == b')').next().and_then(|tail| tail.get(1)), Some(b'Z' | b'X' | b'x'))
-}
-
 /// `--controls [PID@START]`: shown while the recording on this display
 /// goes, or that recorder's and no other: it starts them once its status is
 /// there, and may have ended before they look.
@@ -319,7 +319,7 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
                     _ => Msg::CheckExit,
                 });
             });
-            let mut c = Controls { going: first, ended: false, check_exit: watcher.is_err(), busy: None, size: (0.0, 0.0), tick: 0, path, watch, look: 0 };
+            let mut c = Controls { going: first, ended: false, check_exit: watcher.is_err(), retry_read: false, busy: None, size: (0.0, 0.0), tick: 0, path, watch, look: 0 };
             // (Read again: it may have changed before it was watched.)
             c.follow(cx);
             c
