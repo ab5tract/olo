@@ -811,7 +811,8 @@ impl DiskUsage {
         }
         let Some(saved) = self.restore.take() else { return };
         let t = scan.tree.read().unwrap();
-        let folder = saved.folder.as_deref().and_then(|f| t.find(f));
+        // A file may have replaced this folder since the last scan.
+        let folder = saved.folder.as_deref().and_then(|f| t.find(f)).filter(|&id| t.nodes[id as usize].dir);
         let collected: Vec<NodeId> = saved.collected.iter().filter_map(|c| t.find(c)).collect();
         drop(t);
         if let Some(f) = folder {

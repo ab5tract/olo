@@ -359,6 +359,46 @@ mod tests {
     }
 
     #[test]
+    fn a_file_cannot_replace_the_folder_being_restored() {
+        fn read(root: &Path) -> Scan {
+            let (tick, next) = std::sync::mpsc::channel();
+            let scan = crate::scan::start(root.to_owned(), move || {
+                let _ = tick.send(());
+            });
+            while scan.running() {
+                next.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            }
+            scan
+        }
+
+        let scratch = crate::test_dir::new("disk-usage-restore-");
+        let root = scratch.path();
+        let reports = root.join("Reports");
+        let notes = root.join("Notes");
+        std::fs::create_dir(&reports).unwrap();
+        std::fs::write(&notes, "Draft").unwrap();
+        let mut original = pane();
+        let scan = read(root);
+        original.folder = scan.tree.read().unwrap().find(&reports).unwrap();
+        let note = scan.tree.read().unwrap().find(&notes).unwrap();
+        original.scan = Some(scan);
+        original.collect(note);
+        let saved = original.otalk_save();
+
+        std::fs::rename(&reports, root.join("Archive")).unwrap();
+        std::fs::write(&reports, "Summary").unwrap();
+        let mut restored = pane();
+        restored.scan = Some(read(root));
+        restored.restore = Some(serde_json::from_value(saved).unwrap());
+        restored.restore();
+        assert_eq!(restored.folder, ROOT);
+        assert_eq!(restored.state(), "ready");
+        let tree = restored.scan.as_ref().unwrap().tree.read().unwrap();
+        assert!(tree.children(restored.folder, 0).contains(&tree.find(&reports).unwrap()));
+        assert_eq!(restored.collected, vec![tree.find(&notes).unwrap()]);
+    }
+
+    #[test]
     fn a_host_reload_restores_one_collected_ancestor_after_the_scan() {
         let mut view = measured();
         view.folder = 1;
