@@ -816,14 +816,16 @@ fn play_asked(args: &[String]) -> Result<(), PlayError> {
         now = next;
     }
     let _ = std::fs::remove_file(airplay::path_of(pid));
-    let last = play.finish();
-    if !now.state.over() && last.state.over() {
-        said(&last);
-        if last.state == State::Failed {
-            let why = last.why.unwrap_or_else(|| "the receiver didn't confirm the stop".into());
-            return Err(PlayError::Stop { receiver: name, why });
-        }
-        now = last;
+    if let Err(error) = play.finish()
+        && !now.state.over()
+    {
+        let why = error.to_string();
+        now.position = now.position_now();
+        now.state = State::Failed;
+        now.rate = 0.0;
+        now.why = Some(why.clone());
+        said(&now);
+        return Err(PlayError::Stop { receiver: name, why });
     }
     // (Left before it had played a moment of it: it didn't play, as far
     // as the person who asked can tell.)

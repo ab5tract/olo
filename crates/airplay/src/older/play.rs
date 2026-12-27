@@ -19,7 +19,7 @@ use plist::Value;
 use super::{BPLIST, Credentials, Link};
 use crate::{
     pairing::{self, Closer},
-    play::{Error, Options, Pauses, Play, Shared, State, What, brief, kind_of, lists as pl, media, never_began, serve::Served},
+    play::{Error, Finish, Options, Pauses, Play, Shared, State, StopError, What, brief, kind_of, lists as pl, media, never_began, serve::Served},
 };
 
 /// How often it's asked how the film goes.
@@ -59,29 +59,24 @@ pub(super) const NEVER_CAME: &str = "the receiver took it and never came for it 
 const GOODBYE: Duration = Duration::from_secs(2);
 
 struct Session {
-    shared: Arc<Shared>,
     closer: Closer,
-    keep: Option<JoinHandle<()>>,
+    keep: JoinHandle<()>,
     stopped: Receiver<Result<u16, pairing::Error>>,
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
+impl Finish for Session {
+    fn finish(self: Box<Self>) -> Result<(), StopError> {
         // The pending poll and /stop share one deadline. Closing the
         // socket wakes the worker if either answer is missing.
         let result = self.stopped.recv_timeout(GOODBYE);
         self.closer.close();
-        if let Some(keep) = self.keep.take() {
-            let _ = keep.join();
+        let _ = self.keep.join();
+        match result {
+            Ok(Ok(200..=299)) => Ok(()),
+            Ok(Ok(status)) => Err(StopError::Refused(status)),
+            Ok(Err(e)) => Err(StopError::Unconfirmed(Some(e))),
+            Err(_) => Err(StopError::Unconfirmed(None)),
         }
-        // Shared::over preserves a film's own ending or earlier failure.
-        let why = match result {
-            Ok(Ok(200..=299)) => return,
-            Ok(Ok(status)) => Error::Refused("to stop", status).to_string(),
-            Ok(Err(e)) => format!("the receiver didn't confirm the stop ({e})"),
-            Err(_) => "the receiver didn't confirm the stop".into(),
-        };
-        self.shared.over(State::Failed, Some(why));
     }
 }
 
@@ -126,7 +121,7 @@ pub fn play(at: SocketAddr, credentials: &Credentials, what: &What, options: &Op
         let _ = says.send(status);
     };
     let keep = std::thread::Builder::new().name("airplay-keep".into()).spawn(keeping).map_err(|e| Error::Receiver(pairing::Error::Io(e.to_string())))?;
-    let session = Session { shared: shared.clone(), closer, keep: Some(keep), stopped };
+    let session = Session { closer, keep, stopped };
     Ok(Play::of(shared, link, Box::new(session), served))
 }
 
@@ -236,6 +231,31 @@ mod tests {
     }
 
     #[test]
+    fn a_late_poll_cannot_confirm_a_stop() {
+        use std::io::Write as _;
+        let (tv, at, credentials) = fake::paired("1234");
+        let (_dir, path, _) = film();
+        let options = Options { wait: Duration::from_secs(1), ..quick() };
+        let play = play(at, &credentials, &What::File(path), &options).unwrap();
+        until(&play, |n| n.state == State::Playing);
+        let (send, poll) = channel();
+        tv.lock().unwrap().poll = Some(send);
+        let mut stream = poll.recv_timeout(HANG).unwrap();
+        play.remote().interrupt();
+        let stopping = std::thread::spawn(move || play.finish());
+        // Withhold the poll reply until the sender closes the connection
+        // or tries to reuse it. Only the poll gets a 200.
+        let reused = fake::asked_to_stop(&mut stream);
+        if reused {
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\nHTTP/1.1 500 Failed\r\nContent-Length: 0\r\n\r\n").unwrap();
+        }
+        let result = stopping.join().unwrap();
+        assert!(matches!(result, Err(StopError::Unconfirmed(_))), "{result:?}");
+        assert!(!reused);
+        assert!(tv.lock().unwrap().playing);
+    }
+
+    #[test]
     fn a_refused_playback_check_is_reported() {
         let (tv, at, credentials) = fake::paired("1234");
         tv.lock().unwrap().refuse = Some("/playback-info");
@@ -266,7 +286,7 @@ mod tests {
         let play = play(at, &credentials, &What::File(path), &Options { from: 90.0, ..quick() }).unwrap();
         let now = until(&play, |n| n.state.over() || n.state == State::Playing);
         assert_eq!(now.state, State::Failed);
-        assert_eq!(play.finish(), now);
+        assert!(matches!(play.finish(), Err(StopError::Unconfirmed(_))));
         assert!(now.why.unwrap().contains("500"));
     }
 
@@ -281,7 +301,7 @@ mod tests {
         tv.lock().unwrap().refuse = Some("/stop");
         tv.lock().unwrap().speed = 1e6;
         assert_eq!(until(&play, |n| n.state.over()).state, State::Ended);
-        assert_eq!(play.finish().state, State::Ended);
+        assert_eq!(play.finish(), Err(StopError::Refused(500)));
         let tv = tv.lock().unwrap();
         assert_eq!((tv.fetched[0].0.as_str(), &tv.fetched[0].1), ("film.mp4", &bytes));
         assert_eq!(tv.asked.last().map(String::as_str), Some("POST /stop"));
@@ -342,6 +362,6 @@ mod tests {
         tv.lock().unwrap().close();
         let over = until(&play, |n| n.state.over());
         assert_eq!((over.state, over.why.as_deref()), (State::Left, Some("it was stopped at the receiver")));
-        assert_eq!(play.finish(), over);
+        assert_eq!(play.finish(), Err(StopError::Refused(500)));
     }
 }

@@ -119,6 +119,25 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Why an older AirPlay receiver didn't confirm a request to stop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StopError {
+    Refused(u16),
+    Unconfirmed(Option<pairing::Error>),
+}
+
+impl std::fmt::Display for StopError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(status) => Error::Refused("to stop", *status).fmt(f),
+            Self::Unconfirmed(Some(e)) => write!(f, "the receiver didn't confirm the stop ({e})"),
+            Self::Unconfirmed(None) => f.write_str("the receiver didn't confirm the stop"),
+        }
+    }
+}
+
+impl std::error::Error for StopError {}
+
 /// Told each thing said to the receiver and by it.
 pub type Trace = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -229,7 +248,7 @@ impl Shared {
     /// How it's doing, changed (when it was learnt, too).
     pub(crate) fn set(&self, change: impl FnOnce(&mut Now)) {
         let mut now = self.now.lock().unwrap();
-        if now.state.over() {
+        if now.state.over() || self.stopping() {
             return;
         }
         let before = now.clone();
@@ -248,6 +267,12 @@ impl Shared {
 
     pub(crate) fn stopping(&self) -> bool {
         self.stop.load(Relaxed)
+    }
+
+    fn interrupt(&self) {
+        let _now = self.now.lock().unwrap();
+        self.stop.store(true, Relaxed);
+        self.changed.notify_all();
     }
 
     pub(crate) fn state(&self) -> State {
@@ -343,9 +368,16 @@ impl Pauses for Mutex<Control> {
 pub struct Play {
     shared: Arc<Shared>,
     control: Arc<dyn Pauses>,
-    /// The session with the receiver: dropped, it says goodbye.
-    session: Option<Box<dyn Send>>,
+    session: Option<Box<dyn Finish>>,
     served: Option<Served>,
+}
+
+/// Cast and HomeKit close the session on drop. Older AirPlay also
+/// reports whether the receiver acknowledged the stop.
+pub(crate) trait Finish: Send {
+    fn finish(self: Box<Self>) -> Result<(), StopError> {
+        Ok(())
+    }
 }
 
 /// An AirPlay play's session.
@@ -369,9 +401,7 @@ pub struct Remote {
 impl Remote {
     /// Whoever waits in [`Play::next`] is woken, to stop the play.
     pub fn interrupt(&self) {
-        let _now = self.shared.now.lock().unwrap();
-        self.shared.stop.store(true, Relaxed);
-        self.shared.changed.notify_all();
+        self.shared.interrupt();
     }
 
     /// Pause it, or go on (the receiver says when it has).
@@ -383,7 +413,7 @@ impl Remote {
 impl Play {
     /// A play begun some other way (a Chromecast's), its session handed
     /// over.
-    pub(crate) fn of(shared: Arc<Shared>, control: Arc<dyn Pauses>, session: Box<dyn Send>, served: Option<Served>) -> Play {
+    pub(crate) fn of(shared: Arc<Shared>, control: Arc<dyn Pauses>, session: Box<dyn Finish>, served: Option<Served>) -> Play {
         Play { shared, control, session: Some(session), served }
     }
 
@@ -588,30 +618,30 @@ impl Play {
         self.served.as_ref().map(Served::sent)
     }
 
-    /// Stop and return the last playback report. If an older AirPlay
-    /// receiver fails to confirm the stop, an active play ends in Failed.
-    pub fn finish(self) -> Now {
-        let shared = self.shared.clone();
-        drop(self);
-        shared.now()
+    /// Stop the film. Only older AirPlay reports a stop error here.
+    /// The last playback report describes the film itself.
+    pub fn finish(mut self) -> Result<(), StopError> {
+        self.end()
     }
 
-    /// Stop and discard the final report.
+    fn end(&mut self) -> Result<(), StopError> {
+        let Some(session) = self.session.take() else { return Ok(()) };
+        self.shared.interrupt();
+        // Keep serving the file until the session closes.
+        session.finish()
+    }
+
+    /// Stop and discard the result.
     pub fn stop(self) {}
 }
 
 impl Drop for Play {
     fn drop(&mut self) {
-        {
-            let _now = self.shared.now.lock().unwrap();
-            self.shared.stop.store(true, Relaxed);
-            self.shared.changed.notify_all();
-        }
-        // (The file served for as long as there is a session to play it.)
-        self.session = None;
-        self.served = None;
+        let _ = self.end();
     }
 }
+
+impl Finish for Session {}
 
 impl Session {
     fn start(shared: Arc<Shared>, control: Arc<Mutex<Control>>, closer: Closer, options: Options, older: bool, came: Option<Box<dyn Fn() -> bool + Send>>) -> Result<Self, Error> {

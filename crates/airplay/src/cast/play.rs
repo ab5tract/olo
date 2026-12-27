@@ -244,6 +244,8 @@ struct Session {
     keep: Option<JoinHandle<()>>,
 }
 
+impl play::Finish for Session {}
+
 impl Drop for Session {
     fn drop(&mut self) {
         // The film is what's stopped, by its number, and never the app:

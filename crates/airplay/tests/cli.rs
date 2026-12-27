@@ -1138,22 +1138,106 @@ fn a_confirmed_film_stop_is_quiet() {
     stop_film(None, None);
 }
 
-fn stop_film(refuse: Option<&'static str>, lose_reply: Option<&'static str>) {
+#[test]
+fn stopping_a_cast_film_is_quiet() {
+    let dir = test_dir::with_limit("ap-cast-", 107 - "/bus".len());
+    let tv = Arc::new(Mutex::new(cast::fake::Tv { film: cast::fake::HANG, ..Default::default() }));
+    let address = format!("cast:{}", cast::fake::serve(tv.clone()));
+    let url = "https://example.invalid/film.mp4?ticket=private-test";
+    let (output, last, notified) = film_command(dir.path(), &address, url, |pid| {
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGINT) }, 0);
+    });
+    assert!(tv.lock().unwrap().asked.iter().any(|a| a.starts_with("STOP ")));
+    assert_eq!(last["state"], "stopped", "{last:?}");
+    assert!(output.status.success() && !notified);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("private-test"));
+}
+
+#[test]
+fn a_failed_poll_does_not_undo_a_confirmed_stop() {
     use olo_airplay::older::fake;
+    use std::io::Write as _;
+    let dir = test_dir::with_limit("ap-poll-", 107 - "/bus".len());
+    let state = dir.path();
+    let (tv, address, film) = older_film(state);
+    let (output, last, notified) = film_command(state, &address, film.to_str().unwrap(), |pid| {
+        let (send, poll) = std::sync::mpsc::channel();
+        tv.lock().unwrap().poll = Some(send);
+        let mut stream = poll.recv_timeout(cast::fake::HANG).unwrap();
+        // The owner removes its record as it enters finish().
+        let record = state.join(format!("run/olo-state/airplay/{pid}.json"));
+        assert!(record.is_file());
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGINT) }, 0);
+        cast::fake::until("the owner began stopping", || !record.exists());
+        stream.write_all(b"HTTP/1.1 500 Failed\r\nContent-Length: 0\r\n\r\n").unwrap();
+        assert!(fake::asked_to_stop(&mut stream));
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    assert_eq!(last["state"], "stopped", "{last:?}");
+    assert!(output.status.success() && !notified);
+}
+
+#[test]
+fn a_refused_stop_after_the_film_ends_is_quiet() {
+    let dir = test_dir::with_limit("ap-end-", 107 - "/bus".len());
+    let state = dir.path();
+    let (tv, address, film) = older_film(state);
+    let (output, last, notified) = film_command(state, &address, film.to_str().unwrap(), |_| {
+        let mut tv = tv.lock().unwrap();
+        tv.refuse = Some("/stop");
+        tv.speed = 1e6;
+    });
+    assert_eq!(tv.lock().unwrap().asked.last().map(String::as_str), Some("POST /stop"));
+    assert_eq!(last["state"], "ended", "{last:?}");
+    assert!(output.status.success() && !notified);
+}
+
+fn stop_film(refuse: Option<&'static str>, lose_reply: Option<&'static str>) {
     let dir = test_dir::with_limit("ap-stop-", 107 - "/bus".len());
     let state = dir.path();
+    let (tv, address, film) = older_film(state);
+    let (output, last, notified) = film_command(state, &address, film.to_str().unwrap(), |pid| {
+        {
+            let mut tv = tv.lock().unwrap();
+            tv.refuse = refuse;
+            tv.lose_reply = lose_reply;
+        }
+        assert!(run(state, &["stop", "--pid", &pid.to_string()]).0);
+    });
+    let tv = tv.lock().unwrap();
+    assert_eq!(tv.asked.iter().filter(|a| *a == "POST /stop").count(), 1);
+    assert_eq!(tv.playing, refuse.is_some());
+    if refuse.is_some() || lose_reply.is_some() {
+        assert!(!output.status.success(), "{last:?}");
+        assert_eq!(last["state"], "failed");
+        let why = last["why"].as_str().unwrap();
+        assert!(why.contains("stop") && (refuse.is_none() || why.contains("500")), "{why}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(why));
+        assert!(notified);
+    } else {
+        assert!(output.status.success() && !notified);
+        assert_eq!(last["state"], "stopped");
+    }
+}
+
+fn older_film(state: &std::path::Path) -> (Arc<Mutex<olo_airplay::older::fake::Tv>>, String, std::path::PathBuf) {
+    use olo_airplay::older::fake;
     let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
     let address = format!("older:{}", fake::serve(tv.clone()));
     assert!(run(state, &["pair", "Den", "--code", "0451", "--at", &address]).0);
     let film = state.join("film.mp4");
     std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
+    (tv, address, film)
+}
+
+fn film_command(state: &std::path::Path, address: &str, film: &str, on_playing: impl FnOnce(u32)) -> (std::process::Output, serde_json::Value, bool) {
     // Only the test's socket can hear a notification attempt.
     let socket = state.join("bus");
     let bus = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     bus.set_nonblocking(true).unwrap();
     let mut child = command(state, "")
         .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", socket.display()))
-        .args(["play", "Den", film.to_str().unwrap(), "--at", &address, "--json", "--notify"])
+        .args(["play", "Den", film, "--at", address, "--json", "--notify"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1162,12 +1246,7 @@ fn stop_film(refuse: Option<&'static str>, lose_reply: Option<&'static str>) {
     let next = |line: std::io::Result<String>| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap();
     let playing = lines.by_ref().map(next).find(|v| v["state"] != "loading").unwrap();
     assert_eq!(playing["state"], "playing");
-    {
-        let mut tv = tv.lock().unwrap();
-        tv.refuse = refuse;
-        tv.lose_reply = lose_reply;
-    }
-    assert!(run(state, &["stop", "--pid", &child.id().to_string()]).0);
+    on_playing(child.id());
     let mut notified = false;
     cast::fake::until("the play command ended", || {
         notified |= bus.accept().is_ok();
@@ -1176,20 +1255,7 @@ fn stop_film(refuse: Option<&'static str>, lose_reply: Option<&'static str>) {
     let output = child.wait_with_output().unwrap();
     let last = lines.map(next).collect::<Vec<_>>();
     assert_eq!(last.len(), 1, "{last:?}");
-    let tv = tv.lock().unwrap();
-    assert_eq!(tv.asked.iter().filter(|a| *a == "POST /stop").count(), 1);
-    assert_eq!(tv.playing, refuse.is_some());
-    if refuse.is_some() || lose_reply.is_some() {
-        assert!(!output.status.success(), "{last:?}");
-        assert_eq!(last[0]["state"], "failed");
-        let why = last[0]["why"].as_str().unwrap();
-        assert!(why.contains("stop") && (refuse.is_none() || why.contains("500")), "{why}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains(why));
-        assert!(notified);
-    } else {
-        assert!(output.status.success() && !notified);
-        assert_eq!(last[0]["state"], "stopped");
-    }
+    (output, last.into_iter().next().unwrap(), notified)
 }
 
 #[test]

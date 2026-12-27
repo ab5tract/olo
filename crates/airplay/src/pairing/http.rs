@@ -16,6 +16,7 @@ pub struct Http {
     cipher: Option<Cipher>,
     /// What has come (deciphered) and isn't a whole answer yet.
     came: Vec<u8>,
+    pending_reply: bool,
 }
 
 fn io(e: std::io::Error) -> Error {
@@ -31,7 +32,7 @@ impl Http {
     pub fn connect(to: SocketAddr, wait: Duration) -> Result<Http, Error> {
         let stream = TcpStream::connect_timeout(&to, wait).map_err(io)?;
         let _ = stream.set_nodelay(true);
-        Ok(Http { stream, wait, host: to.to_string(), cipher: None, came: Vec::new() })
+        Ok(Http { stream, wait, host: to.to_string(), cipher: None, came: Vec::new(), pending_reply: false })
     }
 
     /// From here on what is sent and read is enciphered (after
@@ -63,6 +64,12 @@ impl Http {
 
     /// A password challenge and the reply to it share one deadline.
     pub(crate) fn exchange_since(&mut self, since: Instant, first: &str, head: &[(&str, &str)], body: &[u8]) -> Result<Answer, Error> {
+        // After an incomplete exchange a late reply could be mistaken
+        // for the answer to the next request on this connection.
+        if self.pending_reply {
+            return Err(Error::Unexpected("incomplete answer"));
+        }
+        self.pending_reply = true;
         let mut message = String::from(first);
         for (name, value) in head {
             message.push_str(&format!("\r\n{name}: {value}"));
@@ -120,6 +127,7 @@ impl Http {
         };
         let body = self.came[response.from..end].to_vec();
         self.came.drain(..end);
+        self.pending_reply = false;
         Ok(Answer { status: response.status, head: response.fields, body })
     }
 

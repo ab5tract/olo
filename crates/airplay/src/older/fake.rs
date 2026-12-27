@@ -38,6 +38,8 @@ pub struct Tv {
     pub refuse: Option<&'static str>,
     /// Close the control connection instead of sending this reply.
     pub lose_reply: Option<&'static str>,
+    /// Hand the connection to the test to answer the next playback poll.
+    pub poll: Option<std::sync::mpsc::Sender<TcpStream>>,
     /// The code it shows.
     pub code: String,
     signing: SigningKey,
@@ -91,6 +93,7 @@ impl Tv {
             leaves: false,
             refuse: None,
             lose_reply: None,
+            poll: None,
             asked: Vec::new(),
             fetched: Vec::new(),
             list: String::new(),
@@ -146,6 +149,25 @@ pub fn serve(tv: Arc<Mutex<Tv>>) -> SocketAddr {
     at
 }
 
+/// Did the sender ask to stop the film or close the connection?
+pub fn asked_to_stop(stream: &mut TcpStream) -> bool {
+    stream.set_read_timeout(Some(HANG)).unwrap();
+    let mut bytes = Vec::new();
+    let mut buf = [0; 1024];
+    loop {
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            assert!(bytes.is_empty());
+            return false;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if let Some((line, ..)) = request(&bytes) {
+            assert_eq!(line, "POST /stop HTTP/1.1");
+            return true;
+        }
+    }
+}
+
 /// What one connection has come to in pairing and proving.
 #[derive(Default)]
 struct Proof {
@@ -191,6 +213,12 @@ fn connection(mut stream: TcpStream, tv: &Arc<Mutex<Tv>>) {
                 (401, Vec::new())
             } else {
                 tv.asked.push(format!("{method} {path}"));
+                if path == "/playback-info"
+                    && let Some(test) = tv.poll.take()
+                {
+                    let _ = test.send(stream);
+                    return;
+                }
                 answer(&mut tv, &mut proof, &path, &body)
             }
         };
