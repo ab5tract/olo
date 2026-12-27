@@ -27,6 +27,26 @@ struct BladeAtlasState {
     textures_made: u64,
 }
 
+/// The program ends (or its GPU goes): what the atlas took of the GPU's
+/// memory is given back first, as each window gives back its own. The GPU
+/// went with it still taken, and said so on stderr for each block of it
+/// ("Memory block wasn't deallocated") after the last window of any app.
+impl Drop for BladeAtlasState {
+    fn drop(&mut self) {
+        // (Panicking, the GPU isn't waited for or taken down either.)
+        if std::thread::panicking() {
+            return;
+        }
+        let BladeAtlasStorage { monochrome_textures, polychrome_textures, subpixel_textures, deep_textures } = &mut self.storage;
+        for textures in [monochrome_textures, polychrome_textures, subpixel_textures, deep_textures] {
+            for mut texture in textures.drain().flatten() {
+                texture.destroy(&self.gpu);
+            }
+        }
+        self.upload_belt.destroy(&self.gpu);
+    }
+}
+
 #[cfg(gles)]
 unsafe impl Send for BladeAtlasState {}
 
@@ -486,5 +506,32 @@ mod tests {
         assert_eq!(atlas.0.lock().textures_made, 1);
         frame(&atlas);
         gpu.destroy_command_encoder(&mut encoder);
+    }
+
+    /// A program that ends gives back all of the GPU's memory its atlas
+    /// took: glyphs, pictures and what they were copied from. What isn't
+    /// is told on stderr by the GPU's allocator, which is where a person
+    /// sees it, so a child does it and its stderr is read. Needs a GPU
+    /// (nothing is said without one).
+    #[test]
+    fn a_program_that_ends_leaves_no_gpu_memory_taken() {
+        const CHILD: &str = "OLO_TEST_ATLAS_ENDS";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "platform::blade::blade_atlas::tests::a_program_that_ends_leaves_no_gpu_memory_taken";
+            let _one = ONE_GPU.lock().unwrap_or_else(|e| e.into_inner());
+            let child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let (out, said) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+            assert!(child.status.success() && out.contains("1 passed"), "{out}{said}");
+            assert!(!said.contains("deallocated"), "{said}");
+            return;
+        }
+        let Ok(gpu) = (unsafe { gpu::Context::init(gpu::ContextDesc { presentation: false, ..Default::default() }) }) else { return };
+        let atlas = BladeAtlas::new(&Arc::new(gpu));
+        let bytes = vec![255u8; 2048 * 2048 * 4];
+        for (n, side) in [(1, 16), (2, 2048)] {
+            let key = AtlasKey::Image(RenderImageParams { image_id: ImageId(n), frame_index: 0, deep: false });
+            let size = Size { width: DevicePixels(side), height: DevicePixels(side) };
+            atlas.get_or_insert_with(&key, &mut || Ok(Some((size, Cow::Borrowed(&bytes[..(side * side * 4) as usize]))))).unwrap();
+        }
     }
 }
