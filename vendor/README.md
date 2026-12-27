@@ -459,7 +459,15 @@ and carries its licence:
   recovery::tests` and a fullscreen transition with a static window.
   Drop this patch when upstream reports those outcomes and handles
   failed replacement and teardown safely.
+  Refused memory and a refused submission panic only once the
+  allocator's or the queue's lock is let go (`allocate_memory`,
+  `submit`). The renderer catches such a panic and draws on, so a
+  poisoned lock would fail every later frame and panic again as the
+  program ends. `hold_queue`, `release_queue` and `refuse_memory` are
+  for tests: they make the GPU late or have it refuse memory. Check with
+  `jato dev test -p olo-interface --lib offscreen_frame -- --ignored`.
 - **blade-util 0.3.0** (MIT, same authors): its buffer belt (per-frame
   GPU buffers): chunks are made a power of two in size, so a frame that
   grows reuses them rather than making a new one every frame (none is
-  ever freed).
+  ever freed). `BufferBelt::take` moves a belt's chunks into a belt of
+  their own, for whoever destroys them once the GPU is done with them.

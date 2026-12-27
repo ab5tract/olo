@@ -2116,6 +2116,16 @@ a channel. The app reads it since #246. An app of 2026.12.23 or before does not,
 writes at most 32 warnings in all (`note` in `quic_server.rs`). Keep that bound when you add a log
 line to the bridge.
 
+### Lavapipe never refuses memory, so a test asks for the refusal (2026-12-27, #290)
+
+Mesa 26.2.7's lavapipe answers every allocation with success, and its heap is the whole
+machine's memory. With too little address space (`RLIMIT_AS`) it keeps the failed mapping and
+its drawing thread ends the program with a segmentation fault. To try what a refusal leaves
+behind, use `gpu::Context::refuse_memory`, which has the allocator refuse. To try a GPU that is
+late, use `hold_queue` and `release_queue`: lavapipe keeps to the semaphore, so the frame stays
+unfinished for as long as the test needs. Tests that do either run in a program of their own
+(`platform/blade/alone.rs`).
+
 ### A view drawn offscreen in a test is laid out, not drawn (2026-12-09, ARMADA-HOST-3)
 
 `olo_kit::offscreen::draw` (an Agent Armada pin drawn for its agent) needs a Blade context:

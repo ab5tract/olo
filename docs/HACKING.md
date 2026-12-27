@@ -7301,7 +7301,9 @@ it.
   that the driver makes of 2 MB pieces it may wait for (kernel/
   TUNING.md): 26 textures for 200 pictures replaced, now 1, and a
   picture replaced in 93 µs where it took 292 (the atlas's test, which
-  needs a GPU).
+  needs a GPU). A texture nothing shows any more, and the whole atlas as
+  the program ends, is given back once the GPU is done with the last
+  frame drawn from it.
 - A closed window lets go of its callbacks (and the views they hold) as
   it drops, not once the platform's tidying task runs: a view that
   answers something as it's released (a portal dialog cancelled) does
@@ -10978,7 +10980,10 @@ holds them: an sRGB texture encoded the shaders' sRGB colours twice,
 every one lighter). Every failure is `Err` in words, never a crash or
 a window left open: no Blade context (`Offscreen` on the headless
 platform lays out and says "it was laid out, not drawn"), a GPU that
-refused it or was lost, a frame not read back in time. What it costs:
+refused it or was lost, a frame not read back in time. What such a late
+frame is drawn with is kept until the GPU is done with it, though its
+window or the program's last window is gone (`once_drawn`: a thread
+waits, never the display thread). What it costs:
 one frame's drawing on the display thread, between the windows' own,
 and the copy and encoding on its thread; nothing at rest.
 

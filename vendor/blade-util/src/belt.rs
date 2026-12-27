@@ -33,6 +33,25 @@ impl BufferBelt {
         }
     }
 
+    /// Olo: this belt's buffers in a belt of their own, and none left in
+    /// this one: for whoever destroys them once the GPU is done with them.
+    pub fn take(&mut self) -> Self {
+        let BufferBeltDescriptor {
+            memory,
+            min_chunk_size,
+            alignment,
+        } = self.desc;
+        Self {
+            desc: BufferBeltDescriptor {
+                memory,
+                min_chunk_size,
+                alignment,
+            },
+            buffers: mem::take(&mut self.buffers),
+            active: mem::take(&mut self.active),
+        }
+    }
+
     /// Destroy this belt.
     pub fn destroy(&mut self, gpu: &gpu::Context) {
         for (buffer, _) in self.buffers.drain(..) {

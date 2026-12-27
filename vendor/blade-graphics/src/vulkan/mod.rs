@@ -80,6 +80,8 @@ struct MemoryManager {
     allocator: gpu_alloc::GpuAllocator<vk::DeviceMemory>,
     slab: slab::Slab<gpu_alloc::MemoryBlock<vk::DeviceMemory>>,
     valid_ash_memory_types: u32,
+    /// Olo: `Context::refuse_memory`.
+    refuse: bool,
 }
 
 struct Queue {
@@ -386,6 +388,63 @@ pub struct SyncPoint {
     progress: u64,
 }
 
+/// Olo: the GPU's queue held (`Context::hold_queue`).
+#[doc(hidden)]
+#[must_use]
+pub struct QueueHold(vk::Semaphore);
+
+impl Context {
+    /// Olo: for tests of what a frame may still read while the GPU is late.
+    /// The GPU begins nothing submitted from now on until `release_queue`.
+    #[doc(hidden)]
+    pub fn hold_queue(&self) -> QueueHold {
+        let mut timeline =
+            vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+        let info = vk::SemaphoreCreateInfo::default().push_next(&mut timeline);
+        let semaphore = unsafe { self.device.core.create_semaphore(&info, None).unwrap() };
+        let mut timeline = vk::TimelineSemaphoreSubmitInfo::default().wait_semaphore_values(&[1]);
+        // (Everything later in the queue waits for this too.)
+        let wait = vk::SubmitInfo::default()
+            .wait_semaphores(std::slice::from_ref(&semaphore))
+            .wait_dst_stage_mask(&[vk::PipelineStageFlags::ALL_COMMANDS])
+            .push_next(&mut timeline);
+        let queue = self.queue.lock().unwrap();
+        unsafe {
+            self.device
+                .core
+                .queue_submit(queue.raw, &[wait], vk::Fence::null())
+                .unwrap()
+        };
+        QueueHold(semaphore)
+    }
+
+    /// Olo: the GPU goes on (`hold_queue`). Returns once it has finished
+    /// all it was given.
+    #[doc(hidden)]
+    pub fn release_queue(&self, hold: QueueHold) {
+        let signal = vk::SemaphoreSignalInfo::default()
+            .semaphore(hold.0)
+            .value(1);
+        let queue = self.queue.lock().unwrap();
+        unsafe {
+            self.device
+                .timeline_semaphore
+                .signal_semaphore(&signal)
+                .unwrap();
+            self.device.core.queue_wait_idle(queue.raw).unwrap();
+            self.device.core.destroy_semaphore(hold.0, None);
+        }
+    }
+
+    /// Olo: for tests of what a refusal leaves behind. While `refuse`, the
+    /// allocator is asked for more than any GPU has, and refuses it.
+    #[doc(hidden)]
+    pub fn refuse_memory(&self, refuse: bool) {
+        let mut manager = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+        manager.refuse = refuse;
+    }
+}
+
 #[hidden_trait::expose]
 impl crate::traits::CommandDevice for Context {
     type CommandEncoder = CommandEncoder;
@@ -565,7 +624,11 @@ impl crate::traits::CommandDevice for Context {
                 .core
                 .queue_submit(queue.raw, &[vk_info], vk::Fence::null())
         };
-        if encoder.check_gpu_crash(ret).is_none() {
+        if ret.is_err() {
+            // Olo: the queue is let go first. Most refusals panic here, and
+            // a poisoned queue would fail each frame and wait after it.
+            drop(queue);
+            let _ = encoder.check_gpu_crash(ret);
             // No submission will signal the semaphore that present waits on.
             encoder.present = None;
             encoder.present_damage.clear();
