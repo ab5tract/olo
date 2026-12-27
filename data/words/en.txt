@@ -12527,3 +12527,8 @@ Add again or remove from Collector.
 Some items changed. Add them again or remove them (×).
 From an older save. Add them again or remove them (×).
 it changed since the scan
+Experimental
+Enable OTalk
+New App…
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+Close all OTalk windows before turning off OTalk.

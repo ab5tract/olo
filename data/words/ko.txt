@@ -37584,3 +37584,18 @@ From an older save. Add them again or remove them (×).
 
 it changed since the scan
 검사 후 항목이 변경되었습니다
+
+Experimental
+실험 기능
+
+Enable OTalk
+OTalk 사용
+
+New App…
+새 앱…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+OTalk 시범 버전을 설치하면 OTalk 앱을 실행하고 Deskbar 메뉴에서 ‘새 앱…’을 선택할 수 있습니다.
+
+Close all OTalk windows before turning off OTalk.
+OTalk을 끄기 전에 OTalk 창을 모두 닫으세요.

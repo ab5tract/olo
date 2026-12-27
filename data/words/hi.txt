@@ -37951,3 +37951,18 @@ From an older save. Add them again or remove them (×).
 
 it changed since the scan
 स्कैन के बाद आइटम बदल गया है
+
+Experimental
+प्रायोगिक
+
+Enable OTalk
+OTalk चालू करें
+
+New App…
+नया ऐप…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+OTalk का पायलट संस्करण इंस्टॉल होने पर आप इसके ऐप चला सकते हैं और Deskbar मेनू से “नया ऐप…” चुन सकते हैं।
+
+Close all OTalk windows before turning off OTalk.
+OTalk बंद करने से पहले उसकी सभी विंडो बंद करें।

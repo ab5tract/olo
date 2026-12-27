@@ -37955,3 +37955,18 @@ Gli elementi provengono da un salvataggio precedente. Aggiungili di nuovo o rimu
 
 it changed since the scan
 l’elemento è cambiato dopo la scansione
+
+Experimental
+Sperimentale
+
+Enable OTalk
+Attiva OTalk
+
+New App…
+Nuova app…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+Se installi la versione pilota di OTalk, puoi avviare le sue app e scegliere “Nuova app…” dal menu della Deskbar.
+
+Close all OTalk windows before turning off OTalk.
+Chiudi tutte le finestre di OTalk prima di disattivarlo.

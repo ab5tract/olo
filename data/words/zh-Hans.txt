@@ -37584,3 +37584,18 @@ From an older save. Add them again or remove them (×).
 
 it changed since the scan
 扫描后该项目已更改
+
+Experimental
+实验性功能
+
+Enable OTalk
+启用 OTalk
+
+New App…
+新建应用…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+安装 OTalk 试验版后，你可以运行 OTalk 应用，也可以在 Deskbar 菜单中选择“新建应用…”。
+
+Close all OTalk windows before turning off OTalk.
+停用 OTalk 前，请先关闭所有 OTalk 窗口。

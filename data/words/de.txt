@@ -37950,3 +37950,18 @@ Diese Einträge stammen aus einem älteren Speicherstand. Fügen Sie sie erneut 
 
 it changed since the scan
 das Objekt hat sich seit dem Scan geändert
+
+Experimental
+Experimentell
+
+Enable OTalk
+OTalk aktivieren
+
+New App…
+Neue App …
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+Ist die Pilotversion von OTalk installiert, können Sie OTalk-Apps starten und im Deskbar-Menü „Neue App …“ wählen.
+
+Close all OTalk windows before turning off OTalk.
+Schließen Sie alle OTalk-Fenster, bevor Sie OTalk deaktivieren.

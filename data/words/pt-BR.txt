@@ -37955,3 +37955,18 @@ Os itens foram salvos em uma versão anterior. Adicione-os de novo ou remova-os 
 
 it changed since the scan
 o item mudou desde a verificação
+
+Experimental
+Experimental
+
+Enable OTalk
+Ativar OTalk
+
+New App…
+Novo aplicativo…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+Com a versão piloto do OTalk instalada, você pode abrir seus aplicativos e escolher “Novo aplicativo…” no menu da Deskbar.
+
+Close all OTalk windows before turning off OTalk.
+Feche todas as janelas do OTalk antes de desativá-lo.

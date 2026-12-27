@@ -38685,3 +38685,18 @@ From an older save. Add them again or remove them (×).
 
 it changed since the scan
 объект изменился после сканирования
+
+Experimental
+Эксперименты
+
+Enable OTalk
+Включить OTalk
+
+New App…
+Новое приложение…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+После установки пилотной версии OTalk доступны её приложения и пункт «Новое приложение…» в меню Deskbar.
+
+Close all OTalk windows before turning off OTalk.
+Перед отключением OTalk закройте все его окна.

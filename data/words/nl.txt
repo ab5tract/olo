@@ -37950,3 +37950,18 @@ Deze items komen uit een oudere versie. Voeg ze opnieuw toe of haal ze weg (×).
 
 it changed since the scan
 het item is sinds de scan gewijzigd
+
+Experimental
+Experimenteel
+
+Enable OTalk
+OTalk inschakelen
+
+New App…
+Nieuwe app…
+
+With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
+Als de pilotversie van OTalk is geïnstalleerd, kunt u de apps starten en in het Deskbar-menu ‘Nieuwe app…’ kiezen.
+
+Close all OTalk windows before turning off OTalk.
+Sluit alle OTalk-vensters voordat u OTalk uitschakelt.
