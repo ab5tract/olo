@@ -256,7 +256,7 @@ fn put_check(changes: &Changes, draft: &Draft, line: &str, how: &str, steps: &st
             search(&format!("layers/{id}.otalk"), &layer.source()[body.clone()], body.start)?;
         }
     }
-    let escaped = how.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{");
+    let escaped = how.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{").replace('\r', "\\r").replace('\n', "\\n");
     let block = otalk_lang::format_source(&format!("check {line} \"{escaped}\" {{\n{}\n}}", steps.trim_matches('\n')));
     let block = block.trim_end();
     let (one, errors) = parse(block);

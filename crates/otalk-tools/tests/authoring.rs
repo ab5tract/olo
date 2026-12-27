@@ -385,6 +385,34 @@ fn a_rejected_notebook_layer_leaves_the_other_edits_readable() -> anyhow::Result
 }
 
 #[test]
+fn a_named_check_can_be_added_and_repaired_with_an_escaped_line_break() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"version":1,"id":"new","op":"create","name":"Tally","publisher":"local"}));
+    let app = &made.result["id"];
+    let name = "Première ligne\r\nDeuxième entrée";
+    let edit = |steps: &str| json!({"edit":"check","rule":"countUp","name":name,"steps":steps});
+    let first = success(
+        &client,
+        json!({"version":1,"id":"add","op":"batch","app":app,"base":made.revision,
+        "edits":[edit("expect screen.number(\"total\") == 0")]}),
+    );
+    assert_eq!(first.result["valid"], true);
+    let steps = "click(\"Add one\")\nclick(\"Add one\")\nexpect screen.number(\"total\") == 2";
+    let repaired = success(
+        &client,
+        json!({"version":1,"id":"fix","op":"repair","app":app,"base":made.revision,
+        "draft":first.result["draft"],"edits":[edit(steps)]}),
+    );
+    assert_eq!(repaired.result["valid"], true);
+    let file = success(&client, json!({"version":1,"id":"read","op":"read","app":app,"draft":repaired.result["draft"],"path":"checks.otalk"}));
+    let text = file.result["text"].as_str().unwrap();
+    assert_eq!(text.matches(r#"Première ligne\r\nDeuxième entrée"#).count(), 1);
+    assert!(text.contains("== 2"));
+    assert!(repaired.result["report"]["evidence"].as_array().unwrap().iter().any(|e| e["name"] == name));
+}
+
+#[test]
 fn a_named_check_preserves_the_line_breaks_and_spaces_in_a_label() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let registry = otalk_package::Registry::new(profile.path());
