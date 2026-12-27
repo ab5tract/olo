@@ -6,6 +6,72 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Review the grouping change in Hours
+
+*16:38* — The Results tab shows the current and proposed setting above the checks. The week stays grouped by project until you choose Apply.
+
+![Review the grouping change in Hours](2026-12-26/163830-review-the-grouping-change-in-hours.png)
+
+### Review a course before adding it to Sam
+
+*16:27* — A local test agent has a draft in Rex. The review lists the new course first and counts repeated O rings on one line. Accept adds Kite Hollow to the running game.
+
+![Review a course before adding it to Sam](2026-12-26/162718-review-a-course-before-adding-it-to-sam.png)
+
+### Recording continues if the settings change
+
+*16:27* — If Restart would use different settings, the recording bar keeps Stop and Pause in place. This test uses a simulated recording on a private desktop.
+
+![Recording continues if the settings change](2026-12-26/162718-recording-continues-if-the-settings-change.png)
+
+### Browse folders with Tracker in otalk
+
+*16:21* — The title follows the open folder. When the window narrows, the parent and current folder share the available width.
+
+![Browse folders with Tracker in otalk](2026-12-26/162159-browse-folders-with-tracker-in-otalk.png)
+
+### A higher jump in Kite Hollow
+
+*16:08* — A layer adds a fourth course, draws two lift kites and changes Sam’s jump beside them. The other three courses keep their original jump.
+
+![A higher jump in Kite Hollow](2026-12-26/160851-a-higher-jump-in-kite-hollow.png)
+
+### Sam and the O Rings
+
+*16:08* — Sam sets off across Biscuit Bay. Use the arrow keys to run and Space to jump. Bounce off a flying toaster to reach the next ring.
+
+![Sam and the O Rings](2026-12-26/160851-sam-and-the-o-rings.png)
+
+### Screenshot in otalk
+
+*16:08* — Olo aligns the name and format fields with the destination menu. Return saves the preview.
+
+![Screenshot in otalk](2026-12-26/160850-screenshot-in-otalk.png)
+
+### DeskCalc with scientific keys
+
+*16:08* — The otalk keypad keeps the keys in columns as the window switches between calculations and scientific functions.
+
+![DeskCalc with scientific keys](2026-12-26/160850-deskcalc-with-scientific-keys.png)
+
+### Activity with sample readings
+
+*16:08* — The otalk version uses Activity’s native chart cards. On this test desktop the example readings include eight processes.
+
+![Activity with sample readings](2026-12-26/160850-activity-with-sample-readings.png)
+
+### Measure folders in the otalk DiskUsage
+
+*16:08* — The ring chart and folder list share a selection. Drag a folder into the Collector to keep its size in view.
+
+![Measure folders in the otalk DiskUsage](2026-12-26/160850-measure-folders-in-the-otalk-diskusage.png)
+
+### Quiz shows the count above the full progress bar
+
+*16:08* — The title and the number of remembered phrases share a line. The track below reaches both margins, even when the count changes.
+
+![Quiz shows the count above the full progress bar](2026-12-26/160849-quiz-shows-the-count-above-the-full-progress-bar.png)
+
 ### Crumpet in Viewer
 
 *14:17* — Viewer and Quick Look use the same colors for Crumpet declarations, capabilities, numbers and function calls as StyledEdit.
@@ -17,6 +83,30 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *14:17* — StyledEdit recognizes Ply files and colors the expression inside a string. Olo uses the same grammar for otalk.
 
 ![Ply source in StyledEdit](2026-12-26/141737-ply-source-in-stylededit.png)
+
+### Search beside a Notebook draft
+
+*14:15* — The search field and results move together. They fit beside the document here and move below it as the window narrows.
+
+![Search beside a Notebook draft](2026-12-26/141509-search-beside-a-notebook-draft.png)
+
+### Sort the Departures timetable
+
+*14:15* — Click a heading to sort the 216 trains. The selected train follows the sort. Enter a station, time or train number to filter the rows.
+
+![Sort the Departures timetable](2026-12-26/141509-sort-the-departures-timetable.png)
+
+### Hours in a short tile
+
+*14:15* — The log folds away. Hours keeps the selected text and makes room for the German button labels.
+
+![Hours in a short tile](2026-12-26/141509-hours-in-a-short-tile.png)
+
+### Hours keeps the selected draft beside the log
+
+*14:15* — The log and the entry form share the window. The three fields use one label column, and the note gets the remaining height.
+
+![Hours keeps the selected draft beside the log](2026-12-26/141509-hours-keeps-the-selected-draft-beside-the-log.png)
 
 ### Start an otalk app from the O menu
 

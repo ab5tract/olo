@@ -1685,7 +1685,42 @@ It covers creating an app, changing a running one and replying to an
 in-app request. A separately running agent uses the pilot's `client`
 command on the computer with the named profile.
 
-**Source > Ask for a Change…** and **File > New App…** share
+The [layout guide](../crates/otalk-lang/src/guide/layout.md) shows how
+to describe a task with panes, fields, actions and results. The VM
+resolves which panes, commands and callbacks are available. The kit
+measures their content, including translated labels. A `Workspace`
+automatically gives a document or the selected record more room.
+`olo_kit::review::drawn_text` returns the painted text bounds. Test
+alignment there as well as on the control rectangles. Use
+`Slider::name` when a shared caption row labels a slider. The control
+keeps its accessible name and undo label without a second painted title.
+
+Tracker, DiskUsage, Activity and Screenshot expose their native views
+as Rust libraries. The otalk host verifies each installed base against
+its bundled source before mounting a view. It keeps the same child while
+a layer changes the app. `olo_kit::keys::use_command_profile` resolves
+the original shortcuts while the pilot keeps its own app ID. File paths,
+process handles and pictures stay with the child. Desktop task requests
+are a separate interface for scripts. A worker receives bounded replies
+and opaque tokens after approval. Isolated checks never open a panel.
+
+DeskCalc uses `Readout`, `Keypad` and `Commands`. A game uses
+`Playfield` and `Sprite` and gets a **Change Game** menu. See
+[the game guide](../crates/otalk-lang/src/guide/games.md) for keyboard
+events, artwork, animation and live changes to Sam’s courses.
+Use `PathBuilder::build_for_frame` for vector art that moves continuously
+across the pixel grid. Ordinary controls keep their cached coverage masks
+through `build()`.
+
+Right-click an otalk window’s title tab or Deskbar button for **Change
+App**. It contains **Ask for a Change…** and the other editing commands.
+The **O** menu ends with **New App…**. Put actions for those
+menus in `olo_kit::menu::offer_context` after `MenuBar::of`. They remain
+available to Command Palette and agents without adding titles to the bar.
+The desktop reads the selected surface’s commands on a worker. It checks
+the window ID, process, surface and app again when the user picks one.
+
+**Ask for a Change…** and **New App…** share
 [`agent::Workspace`](../crates/otalk-kit/src/agent.rs). Each terminal
 connects to the local server with `olo-rex-client` and draws with
 `olo-rex-term`. The picker lists local interactive agents. Start and
@@ -1710,7 +1745,17 @@ terminal receives. Add `--pictures --fractional` for all five scales.
 The optional external picker uses `OLO_OTALK_EXTERNAL_REX=1` and the
 protocol 5 `Do::Otalk` request. Build `olo-rex` alongside the host for
 `/usr/bin/python3 -IB tools/dev/otalk-rex`, which sets that option.
-See [the pilot guide](otalk/PILOT.md#ask-an-agent) for the user steps.
+Build `olo-deskbar` and `olo-palette` beside the host and add
+`--desktop-menus` to `tools/dev/otalk-embedded` to test the desktop entry
+points. This test also works without Rex. Use
+`/usr/bin/python3 -IB tools/dev/otalk-embedded --game` for the embedded
+request that adds a course to Sam. Use
+`/usr/bin/python3 -IB tools/dev/otalk-game --tiles --menus` to play the
+game before and after adding the layer. Run
+`/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes`
+to test each app through live theme and scale switches. Use
+`--language de` for Hours and Billing. See the
+[pilot guide](otalk/PILOT.md#ask-an-agent) for the user steps.
 
 The command-line editor watcher uses `olo_watch::follow_saves` on
 the layer directory. It subscribes before reading. It reads again
@@ -1732,8 +1777,9 @@ Each test prints the directory containing its reports.
 /usr/bin/python3 -IB tools/dev/otalk-faults
 ```
 
-For a Rust change use `jato check -p olo-otalk --all-targets` and
-`jato test -p olo-otalk` with the affected crates. On a machine without
+While editing use `jato dev check -p olo-otalk --all-targets` and
+`jato dev test -p olo-otalk` with the affected crates. Run
+`jato cargo test -p olo-otalk` for a fresh result. On a machine without
 Jato substitute `cargo` for `jato`, or `cargo fmt` for `jato cargo fmt`.
 The [developer guide](otalk/README.md#developer-commands) lists the
 catalog, package, control and layout checks. Run the

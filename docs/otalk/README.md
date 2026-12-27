@@ -8,6 +8,10 @@ In an Olo checkout, see the [checklist](../OTALK-TODO.md),
 The standalone archive includes the pilot guide and origin notes.
 Links to source files and developer tools refer to the checkout.
 
+The [layout guide](../../crates/otalk-lang/src/guide/layout.md) covers
+the native controls. The [interface references](../../vendor/classic-mac/README.md)
+explain the group spacing and label alignment.
+
 ## First acceptance run
 
 Use a disposable profile. Open the week beginning 21 December 2026 in
@@ -96,14 +100,20 @@ leave normal startup, default handlers and the person’s data alone.
 - `/usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --typing --watch` times editor saves on a private release desktop. It checks the typed note in the focused window and the project order, subtotals and calculation in both windows. Add `--profiles 25 --edits 1` to measure first edits across 25 new profiles.
 - `/usr/bin/python3 tools/dev/otalk billing` and `/usr/bin/python3 tools/dev/otalk notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
 - `/usr/bin/python3 tools/dev/ui-lint --dev --tiles --all-themes otalk` checks the pilot windows at the standard tile sizes.
-- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to open all three programs in an empty home. The pre-push hook runs this check on the release binary from the commit it tests.
+- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to check all thirteen packages in an empty home. The pre-push hook runs this check on the release binary from the commit it tests.
+- `/usr/bin/python3 -IB tools/dev/otalk-game --tiles --menus` plays Sam on a private desktop, adds Kite Hollow to the running app and checks art, jump height, focus and the Change Game menu. Build the matching Palette beside app_server for the menu check.
+- `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes` resizes running apps, checks the controls and saves pictures. Add `--language de` for the German Hours and Billing layouts. Use `tools/dev/otalk-embedded --desktop-menus` with the same build of Deskbar and Command Palette to check the title tab, both Deskbar menus and search.
 - `/usr/bin/python3 tools/dev/otalk-pilot --archive /var/tmp/otalk-pilot.tar.gz` tests a release binary and writes a separate archive. Its source comes from the executable. This command neither installs nor publishes anything.
 
-Build the host with `jato build -p olo-otalk` and run
-`jato test -p olo-otalk -p otalk-kit -p otalk-examples` for the examples
-and their controls. Use `jato cargo fmt -p olo-otalk -- --check`,
-`jato check -p olo-otalk --all-targets` and
-`jato clippy -p olo-otalk --all-targets --no-deps -- -D warnings`.
+For the game, run `otalk guide games`. Add `--desktop-dir target/debug` to `tools/dev/otalk-pilot --archive PATH` to bundle the matching `olo-activity` and `olo-screenshot` binaries after building them.
+
+Use `jato dev build -p olo-otalk` and `jato dev test -p otalk-kit`
+while editing. For the headless scripts, use `jato cargo build -p olo-otalk`
+to put the binary in the project's target directory. Run
+`jato cargo test -p olo-otalk -p otalk-kit -p otalk-examples` to check
+the examples and controls afresh. Use `cargo fmt -p olo-otalk -- --check`,
+`jato dev check -p olo-otalk --all-targets` and
+`jato dev clippy -p olo-otalk --all-targets --no-deps -- -D warnings`.
 Add each affected package with `-p`. On a machine without Jato, use
 `cargo build`, `cargo test`, `cargo fmt`, `cargo check` and `cargo clippy`.
 Run `/usr/bin/python3 -IB tools/tests/test_otalk.py` for the Python

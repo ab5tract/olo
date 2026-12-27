@@ -5,9 +5,14 @@ Notebook under the experimental host. Leave all existing Olo apps and
 file associations in place. The results justify another pilot. They do
 not establish that someone would choose a replacement for a daily app.
 
-Use [r5](PILOT.md#change-grouping-while-a-window-stays-open) for the
-next trial. It [reduces work between checks](EVIDENCE.md#fifth-pilot-build)
-and keeps the [private window fix](EVIDENCE.md#fourth-pilot-build).
+Use [r7](PILOT.md#ask-an-agent) to try the embedded terminal, automatic
+layout and [Sam](PILOT.md#play-sam-and-change-the-course). The five
+desktop examples are alternatives for testing the renderer. No one has
+chosen a successor for an installed app.
+
+The [r5 measurements](EVIDENCE.md#fifth-pilot-build) cover the earlier
+release build. The newer pilot keeps [r4’s protection for private
+windows](EVIDENCE.md#fourth-pilot-build).
 It respects [editor undo](EVIDENCE.md#undoing-an-editor-save)
 and prevents a restart from restoring an old draft after
 [protection or revocation](EVIDENCE.md#entering-a-protected-view).

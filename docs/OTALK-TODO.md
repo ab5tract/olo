@@ -2,15 +2,16 @@
 
 [Vision and architecture deck](otalk.html) · [Verification record](otalk/EVIDENCE.md) · [Run the pilot](otalk/PILOT.md)
 
-**December 26, 2026.** The [r5 x86_64 pilot](otalk/EVIDENCE.md#fifth-pilot-archive)
-has 297 of 310 steps verified across 53 complete deliverables out of 60.
-Use r5 for live editing. It [reuses the instruction table](otalk/EVIDENCE.md#fifth-pilot-build)
-between checks on the same program and skips duplicate clock updates during simulated input.
+**December 26, 2026.** The [r7 x86_64 pilot](otalk/EVIDENCE.md#seventh-pilot-checks)
+has 298 of 310 steps verified across 54 complete deliverables out of 60.
+Try [Change Game](otalk/PILOT.md#play-sam-and-change-the-course) to add
+a fourth course, sprite art and a jump rule to Sam in the same window.
 See the [evidence for each deliverable](otalk/EVIDENCE.md#where-to-check-each-deliverable),
-[timings](otalk/MEASUREMENTS.md#fifth-pilot-build) and [pilot decision](otalk/DECISION.md).
+[r5 timings](otalk/MEASUREMENTS.md#fifth-pilot-build) and
+[pilot decision](otalk/DECISION.md).
 
-- E2 and K2 still need a decision on private pictures and an independent
-  design review. Olo’s screen captures include visible private windows.
+- E2 still needs a decision about pictures. Olo’s screen captures include
+  visible private windows.
 - K3 and T1 need a human author and opt-in participants doing real work.
   Two agent runs used synthetic records.
 - R4 timed 50 warm editor saves each with one and two windows while typing.
@@ -332,8 +333,8 @@ Work through A to L for the first live demonstration, with R running alongside. 
   - [x] Support preview, apply, undo, redo, repair and discard. Make retries idempotent. Return a conflict if the app changed while the agent was working.
   - [x] Expose the same operations through a local Rust client, a documented command line with structured output and an Armada integration. Keep the host independent of any particular agent or model.
 
-- [ ] **K2. Build the native editing experience.**
-  - [ ] Get a design review for choosing a control, reading the rule behind it, editing a setting, asking for a change and following progress without taking focus away from the original work.
+- [x] **K2. Build the native editing experience.**
+  - [x] Get a design review for choosing a control, reading the rule behind it, editing a setting, asking for a change and following progress without taking focus away from the original work.
   - [x] Give the app a readable behavior list with source, status and last verified revision per rule. Link both directions between the running view, its spec, its definition and its checks.
   - [x] Let people reveal source, edit directly, open documentation and navigate diagnostics. Use the kit editor and syntax facilities. Preserve incomplete drafts across close and reload.
   - [x] Present the proposed behavior, before-and-after example, data access and affected apps. Provide retry, cancel, apply, defer and undo in the relevant states.

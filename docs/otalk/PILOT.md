@@ -1,7 +1,8 @@
 # Running the otalk pilot
 
 Use the `otalk` binary from a pilot bundle or build it with
-`jato build -p olo-otalk`. Use `cargo build -p olo-otalk` on a computer
+`jato cargo build -p olo-otalk -p olo-screenshot -p olo-activity`. Use
+`cargo build -p olo-otalk -p olo-screenshot -p olo-activity` on a computer
 without Jato. In a source build the executable is `target/debug/otalk`,
 or `$CARGO_TARGET_DIR/debug/otalk` when a separate target directory is set.
 
@@ -107,12 +108,108 @@ watcher with Ctrl+C when you're done. To remove a layer use
 `layer hours remove weekly-totals`. Deleting its working file cannot
 silently remove it from a running program.
 
+## Explore other layouts
+
+From the extracted pilot folder, start each of these examples with a
+fresh profile. Each demo has its own data and starts without access to
+other apps. The five desktop utilities leave the existing apps, default
+handlers and shortcuts in place.
+
+```sh
+for app in mixer departures quiz convert calculator diskusage tracker activity screenshot
+do
+    bin/otalk --profile "$HOME/.local/share/olo/otalk-demo-$app" demo "$app" --no-open
+done
+bin/otalk --profile "$HOME/.local/share/olo/otalk-demo-departures" open departures
+```
+
+Use the same `open` command with the other names to try them. For
+example, `bin/otalk --profile "$HOME/.local/share/olo/otalk-demo-calculator" open calculator`
+reopens the calculator. If you already have a demo profile, skip
+`demo` for that app and use `open` directly.
+
+* **Departures** sorts a timetable. Click a heading twice to reverse the
+  order. Filter by station or time. The selected train follows the sort.
+* **Mixer** lets you change a simulated mix, switch presets and restore
+  saved settings. It leaves system audio alone.
+* **Quiz** reveals an answer, repeats missed cards and tracks progress.
+* **Convert** swaps units and checks the amount as you type.
+* **Calculator** opens DeskCalc with its basic keypad. Right-click the
+  keypad to switch to the scientific layout, hide the keys or change
+  angle units. Use the arrow keys to revisit calculations.
+* **DiskUsage** measures Home, a volume or a folder. Click a ring or
+  open a folder in the sortable list. Click the center or **Up** to
+  go back. Drop items in the Collector to see their combined size.
+* **Tracker** starts at Home. Use **View** to switch between columns,
+  a list, icons and mini icons. Navigator, Quick Look and file operations
+  work on your real files. Use a spare folder for experiments.
+* **Activity** waits for you to start monitoring. Inspect a process,
+  choose a graph or use Alt+Left and Alt+Right to revisit sections.
+  Test desktops show fictional readings and disable process actions.
+* **Screenshot** asks before the first capture. Select the screen or
+  active window, choose the border and pointer options and set a delay.
+  Copy the preview, save it as PNG, JPEG, BMP, TIFF or WebP, or choose
+  **Record…**. Keep the matching `olo-screenshot` and `olo-activity`
+  beside `otalk` for recording and Activity’s full access option.
+
+The native parts of these windows handle the files, process IDs and
+pictures. The script sees changes such as the current view mode or
+monitoring page. A private window, safe start or isolated preview
+doesn’t mount these desktop components.
+
+Run `bin/otalk guide layout` for working examples of the controls these
+apps use. A new version of the pilot leaves the installed source in
+existing profiles alone. Use a fresh profile to see the new layouts.
+
+## Play Sam and change the course
+
+In the extracted pilot folder, choose a fresh profile for Sam.
+
+```sh
+sam="$HOME/.local/share/olo/otalk-demo-sam"
+bin/otalk --profile "$sam" demo sam
+```
+
+Press Left or Right to move. Space or Up jumps, P pauses and R
+restarts. Collect O rings, jump on top of flying toasters and pick up
+toast to recover a heart. Choose a course by name or press its number.
+Use `bin/otalk --profile "$sam" open sam` to return to the game.
+
+Right-click the title tab or Sam’s Deskbar button. Choose **Change
+Game** and then **Ask for a Change…**. Try “Add a fourth beach with a
+kite sprite. Make Sam jump higher there. Keep the first three courses
+as they are and add a check for the new jump.”
+
+The pilot includes a worked version. Keep Sam open and run these
+commands from the pilot folder in a second terminal.
+
+```sh
+sam="$HOME/.local/share/olo/otalk-demo-sam"
+bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
+bin/otalk --profile "$sam" check sam
+```
+
+Press 4 to play Kite Hollow. A live change pauses play. Disable the
+layer with `bin/otalk --profile "$sam" layer sam disable sam-trails`
+and the course picker returns to the first three courses. Change
+`disable` to `enable` to bring it back. Read the game guide with `bin/otalk guide games`.
+
 ## Ask an agent
 
-In Hours choose **Source > Ask for a Change…**. To start from a rule,
-choose **Source > Show Rules…**, select the rule and use the Change
-menu. Write what should change and how you will check it. For example,
-“Group this week’s entries by project. Keep the weekly total.”
+Right-click the Hours title tab or its button in Deskbar. Choose
+**Change App** and then **Ask for a Change…**. You can also choose **Show Rules…**, select a
+rule and use its Change menu. Write what should change and how you will
+check it. For example, “Group this week’s entries by project. Keep the
+weekly total.”
+
+The title tab targets that window. Deskbar uses the most recently active
+public window of that app. Both menus include **Edit Source…**,
+**Manage Layers…** and **Review Access…**. **Rule for Control** lists
+the rules for controls in that window. A private window offers no edits.
+
+These two menus need the matching Olo Palette and Deskbar. On an older
+desktop, focus Hours, open Olo’s **Command Palette**, type “Ask for a
+Change” and choose the command for Hours. You can keep Rex running.
 
 Choose **Ask with Rex** and **Choose Agent…**. This saves your request.
 Starting with r7, the terminal opens inside the source window. You can
@@ -163,8 +260,14 @@ management protocol 5 or later.
 
 ## Build an app in Rex
 
-Choose **File > New App…** from an ordinary otalk window, or run
-`otalk --profile "$profile" new-app`. Give the app a name and describe
+Click the **O** at the top of Deskbar. Choose **New App…** at the bottom
+of the menu.
+With a public otalk app in front, New App uses that app’s profile.
+With no otalk app open, Deskbar looks for the pilot executable and
+uses its default profile. If you extracted the pilot elsewhere or have
+an older Deskbar, run `otalk --profile "$profile" new-app`.
+
+Give the app a name and describe
 its behavior. Choose **Choose Agent…** and review the prompt as above.
 
 The agent edits a standalone starter in a separate folder beside the

@@ -5,9 +5,113 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The latest run used the [r5 archive](#fifth-pilot-archive). The
-[build record](#fifth-pilot-build) identifies the source, executable
-and tests. The earlier results below keep their original build numbers.
+The [r7 checks](#seventh-pilot-checks) cover the desktop menus, embedded
+Rex and automatic layout. The [r5 archive](#fifth-pilot-archive) and
+[build record](#fifth-pilot-build) document the earlier release-profile
+measurements. These results do not replace the opt-in user trials.
+
+## Seventh pilot checks
+
+The fresh test run passed 728 tests across the interface, host, otalk
+kit, language, runtime, tools, sandbox, package, providers and examples.
+The count excludes 16 timing or live integration tests. Olo’s
+kit passed 313 tests. Separate checks covered the native utilities and
+the fallback keys for hosted windows. The
+[native gallery](../../crates/otalk-kit/src/tests/automatic_layout.rs)
+checks all 57 controls, arguments and enum choices against the registry.
+Shared properties count once. Separate tests check how combinations
+behave, including undo while a form changes shape, a menu that outlives
+its view and a table whose records move during an edit.
+
+The [window checks](../../tools/dev/otalk-layouts) ran with
+`--matrix --tiles --small --all-sizes`. All 3,244 English cases and
+392 German cases passed with zero layout findings. Each run used a
+private desktop and changed scale while the window was open.
+
+| Windows | Cases |
+| --- | ---: |
+| Hours and Billing | 392 |
+| Notebook, its search pane, Planner, Availability and the generated starter | 979 |
+| Mixer, Quiz and Convert | 589 |
+| Departures | 196 |
+| Hours and Billing with `--language de` | 392 |
+| Tracker | 196 |
+| DiskUsage, including a subfolder and the volume picker | 226 |
+| Activity, including Processes | 197 |
+| Screenshot, including the unsaved preview | 197 |
+| DeskCalc, including a division error and its correction | 76 |
+| Sam and the O Rings | 196 |
+| **Total** | **3,636** |
+
+In a 330 × 207 tile, Hours could still have the previous window's
+two panes while it waited for the worker. The kit now applies the pane
+rules to the current view as soon as the tile shrinks. The tests check
+that the selection in the draft survives. Departures tests click
+headings, filter the list, clear the search and check the selected train
+after each resize.
+
+Quiz now places the count above the right end of the progress track.
+The check compares their right edges and measures both window insets.
+Mixer checks the same alignment for every reading. Tracker checks both
+folder names at 330 × 207 and drags a disposable file into Music, then
+reads the contents there. DiskUsage checks the sizes on disk, enters a
+folder from its ring and its list, and drags it to the Collector. Activity
+shares the native charts and uses a fixed example on test desktops.
+In DeskCalc, typing `2+3=` and choosing Undo must leave `2+3`.
+Redo restores `5`. Screenshot checks Cancel, the clipboard confirmation, the
+saved PNG after Return and the proposed name of the next picture.
+
+A synthetic recorder status on a private desktop exercised the bar
+without recording anything. Restart refused changed settings. Stop
+remained available, the message tracked Pause and Resume and the bar
+closed when the recording identity changed. All 32 bar pictures passed
+review. These checks do not exercise a real camera or microphone.
+
+The live layout lint checked 21 launches in all three themes at each of
+2560 × 1600 at 2×, 3200 × 2000 at 2×, 5120 × 2880 at 2.5× and
+1920 × 1080 at 1×. All 84 passed. It tried each tiling layout on every
+window that tiles. DeskCalc floats.
+
+The [game test](../../tools/dev/otalk-game) used `--tiles --menus`.
+All 190 pictures passed the primary surface checks. Six secondary menu
+surfaces had the optical centering advisory described below. The same
+Sam window kept its process and surface while Kite Hollow was added,
+disabled and enabled again. The test sampled the kite’s colors, checked
+Sam’s height during both jumps, landed on the far dune and verified
+that changing focus pauses play. The game and a separate Quiz window
+each logged two GPU memory warnings on exit. Moving paths no longer
+retain a new mask for every frame.
+
+The [embedded game test](../../tools/dev/otalk-embedded) with `--game`
+opened Ask for a Change and inserted the prompt into a local Codex
+stand-in. It checked the skill in the request directory, submitted a
+layer through the client and compared the same key press on both
+versions. The installed revision stayed unchanged until Accept. The
+fourth course and its lift sprite then appeared in the original window.
+The test checked the prompt, inserted text, review and accepted game at
+five scales in three themes. The night pictures also include the display
+adjustment, which a normal screenshot leaves out.
+
+The [desktop test](../../tools/dev/otalk-embedded) with `--desktop-menus`
+opened Change App from the title tab with another app in front and from
+Deskbar. It checked Command Palette and launched New App from the end of
+the O menu with and without Hours open. The parent highlight gave an
+optical centering advisory at 1× and 1.75×. The [kit](../../crates/kit/src/menu.rs)
+lifts menu labels by one point. The pictures show the same alignment as
+the other menus.
+
+The same driver with `--stale-review` used five local stand-ins and a
+private Rex server. It exercised the change request, the live app
+preview, an invalid edit, repair and approval. The older desktop client
+also took the tab and returned it with `--rex-client`. These tests
+send no requests to an agent provider. The [archive check](../../tools/dev/otalk-pilot)
+opened all 13 bundled programs in an empty home. The contents of all
+115 files listed in `contents.json` matched their hashes after extraction.
+The development archive is `otalk-pilot-2026-12-26-r7-embedded-x86_64.tar.gz`.
+Its SHA-256 is `57bb1d0c877d845d75b36fb063383696492cf0cd7a6b24767ff23bd917a9ffe5`.
+The archive passed the direct, recent, cold, layered and failed upgrade
+cases. The original desktop apps, Rex installation and login session
+stayed in place.
 
 ## A and B. Scope and independent build
 
@@ -277,8 +381,28 @@ and retired the old preview. The copied safe-start command reopened the
 same revision from a path containing an apostrophe. The review covered
 39 window states and 36 tile placements. The [second author](MEASUREMENTS.md#independent-author-run)
 wrote a new app and an independent grouping change from the archive.
-Both authors were agents. A human trial and a separate design review
-remain open.
+Both authors were agents. The human trial remains open.
+
+The independent design review passed in r7. Choosing the Thursday Ferry
+entry under Rule for Control opened `hours.week`. With the weekly totals
+layer active, Revision → Change grouping → Day produced a checked draft.
+The original grouping stayed in place until Apply. We reviewed the rule,
+draft and regrouped week at five scales in all three themes. The 45 views
+had no kit findings. The menu showed Project checked before the change
+and Day checked after applying it.
+
+A separate request grouped entries by project. The driver moved the
+window to test resizing before submission. The reply left focus in the
+terminal and the unsaved Hours note survived acceptance. The Rules
+tab now distinguishes a previous verification from a missing check
+with the current inputs. It shows the selected menu option. The Results
+tab names both choices before Apply.
+
+A repeat test of the New App preview caught two file notifications from
+one save. The second refresh could replace the error message between
+test observations. The test now checks the diagnostic, retained frame,
+disabled approval and single-line status together. It passed 25 more
+runs in isolation.
 
 ## O. Transfer
 
@@ -672,7 +796,7 @@ For a private [test session](../../tools/dev/tsession), use a short
 absolute `TSESSION_DIR`. Our first path left too little room for
 [local socket names](../../apps/otalk/src/profile.rs). Hours refused
 to start. The complete run used a 36-byte runtime directory and
-the same executable. Independent design review remains open.
+the same executable. The [authoring review](#k-authoring) followed in r7.
 
 The packaged host passed 25 interruption cases, eight session
 replacements and five upgrade checks. A direct update now writes
@@ -814,7 +938,7 @@ additional evidence named in its row.
 | J2 | [Window votes](../../apps/otalk/src/activation.rs), [undo while waiting](#undoing-an-editor-save) and [first frame](../../crates/otalk-package/tests/first_frame.rs) |
 | J3 | [Startup](../../apps/otalk/src/startup.rs) and [interruptions](#recovery-boundaries) |
 | K1 | [Client messages](../../crates/otalk-tools/src/protocol.rs), [installed skill](../../.claude/skills/otalk/SKILL.md) and [requests](../../crates/otalk-tools/tests/replies.rs) |
-| K2 | [Authoring window](../../crates/otalk-kit/src/author.rs) and [rule navigation](#k-authoring). Independent design review remains open. |
+| K2 | [Authoring window](../../crates/otalk-kit/src/author.rs) and [independent design review](#k-authoring). |
 | K3 | [Client replay](../../crates/otalk-tools/tests/authoring.rs) and [two author runs](MEASUREMENTS.md#independent-author-run). A human author still needs to repeat the workflow. |
 | L1 | [Hours source](../../data/otalk/apps/hours) and [correction checks](../../data/otalk/apps/hours/checks.otalk) |
 | L2 | [Grouping change](../../data/otalk/layers/weekly-totals.otalk) and [installed client requests](../../crates/otalk-tools/tests/hours.jsonl) |

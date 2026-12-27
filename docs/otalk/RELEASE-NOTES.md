@@ -6,6 +6,21 @@ Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
 ## Seventh pilot build (r7)
 
+Right-click a window’s title tab or its Deskbar button and choose
+**Change App** to ask for a change or inspect a rule. Choose **New App…**
+at the bottom of the **O** menu to create an app.
+On an older desktop, use Command Palette or the pilot’s `new-app` command.
+
+The pilot lays out fields, actions, lists and editing panes from the
+relationships in the app. Try Departures, Mixer, Quiz and Convert
+in [fresh profiles](PILOT.md#explore-other-layouts). The pilot also
+includes separate versions of DiskUsage, Tracker, Activity, Calculator
+and Screenshot. These leave the installed Olo apps in place.
+
+**Sam and the O Rings** has three courses. Use **Change Game** to ask
+for new levels, sprite art or changes to the rules. Try the supplied
+`sam-trails` layer to add Kite Hollow and a higher jump during play.
+
 Ask for a Change and New App show a local Rex terminal in the window.
 Leave the desktop client open. Choose a running tab or start an agent,
 edit the prompt and press Return in the terminal when ready. Detach
