@@ -72,6 +72,13 @@ pub enum How {
     Fixed(Const),
     /// Extra app-only field stored alongside the user record under the app's namespace.
     Kept(Option<Const>),
+    /// The store binds these two spellings only for the owner’s recorded migration.
+    Migrated {
+        original: Arc<str>,
+        scoped: Arc<str>,
+        usual: Option<Arc<Const>>,
+        direct: bool,
+    },
 }
 
 impl How {
@@ -88,13 +95,14 @@ impl How {
             How::Between { from, to, .. } => vec![from.clone(), to.clone()],
             How::Same(f) | How::Day(f) | How::Minute(f) | How::Not(f) | How::Or(f, _) => vec![f.clone()],
             How::Split { from, .. } | How::Scale { from, .. } | How::Match { from, .. } => vec![from.clone()],
-            How::Fixed(_) | How::Kept(_) => vec![],
+            How::Fixed(_) | How::Kept(_) | How::Migrated { .. } => vec![],
         }
     }
     /// Returns user-side field names written by this mapping.
     pub fn writes(&self) -> Vec<Arc<str>> {
         match self {
             How::Between { from, to, moves_end, .. } => vec![if *moves_end { to.clone() } else { from.clone() }],
+            How::Migrated { original, scoped, .. } => vec![original.clone(), scoped.clone()],
             h => h.reads(),
         }
     }
@@ -107,7 +115,7 @@ pub struct Only {
     pub value: Const,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Lens {
     /// The app's kind.
     pub name: Arc<str>,
@@ -119,6 +127,56 @@ pub struct Lens {
     pub hidden: Vec<Arc<str>>,
     /// When true, repeating records expand into individual occurrences with read-only recurrence.
     pub one_by_one: bool,
+    defaults: std::collections::BTreeMap<Arc<str>, bool>,
+}
+
+// The store includes the lens in access fingerprints. The proof below
+// adds no fields or predicates to that mapping.
+impl std::fmt::Debug for Lens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lens")
+            .field("name", &self.name)
+            .field("from", &self.from)
+            .field("fields", &self.fields)
+            .field("only", &self.only)
+            .field("hidden", &self.hidden)
+            .field("one_by_one", &self.one_by_one)
+            .finish()
+    }
+}
+
+impl Lens {
+    /// For a direct mapping with a declared default on either side,
+    /// say whether both records can omit the field and get the same value.
+    pub fn same_default(&self, name: &str) -> Option<bool> {
+        self.defaults.get(name).copied()
+    }
+
+    pub(crate) fn check_defaults(&mut self, types: &Types, funcs: &[crate::hir::Func]) {
+        use crate::hir::K;
+        let record = |name: &str| &types.records[types.record(name).expect("checked kind") as usize];
+        let (left, right) = (record(&self.name), record(&self.from));
+        let literal = |id: Option<u32>| {
+            let k = &funcs.get(id? as usize)?.body.k;
+            match k {
+                K::Text(_) | K::Bool(_) | K::Int(_) | K::Num(_) | K::Duration(_) | K::Color(_) | K::None => Some(k),
+                K::Case(_, _, fields) | K::List(fields) if fields.is_empty() => Some(k),
+                K::Map(items) if items.is_empty() => Some(k),
+                _ => None,
+            }
+        };
+        for (name, how) in &self.fields {
+            if !matches!(how, How::Same(from) if from == name) {
+                continue;
+            }
+            let Some((a, b)) = left.field(name).zip(right.field(name)) else { continue };
+            let (a, b) = (&left.fields[a as usize], &right.fields[b as usize]);
+            if a.default.is_some() || b.default.is_some() {
+                let same = a.ty == b.ty && literal(a.default).zip(literal(b.default)).is_some_and(|(x, y)| x == y);
+                self.defaults.insert(name.clone(), same);
+            }
+        }
+    }
 }
 
 /// Validates a parsed lens; `adds` is true if the app inserts new records through it.
@@ -138,7 +196,7 @@ pub fn check(l: &ast::Lens, types: &Types, source: &str, adds: bool) -> Result<L
         return Err(vec![Problem::new(l.at, "A kind needs no lens to itself.")]);
     }
     let mut c = Maker { types, source, ours: &ours, problems };
-    let mut out = Lens { name: theirs.name.clone(), from: ours.name.clone(), fields: Vec::new(), only: Vec::new(), hidden: Vec::new(), one_by_one: false };
+    let mut out = Lens { name: theirs.name.clone(), from: ours.name.clone(), fields: Vec::new(), only: Vec::new(), hidden: Vec::new(), one_by_one: false, defaults: Default::default() };
     for s in &l.steps {
         match &s.how {
             LensHow::Hide => {

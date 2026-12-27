@@ -188,12 +188,17 @@ pub fn split_id(id: &str) -> (&str, Option<Date>) {
 /// Materializes a single occurrence `o` by applying its `@moved` overrides and setting
 /// `start`/`end`.
 pub fn as_once(body: &J, o: &Once) -> J {
+    as_once_with(body, o, |_, _| {})
+}
+
+pub(crate) fn as_once_with(body: &J, o: &Once, prepare: impl FnOnce(&mut serde_json::Map<String, J>, &serde_json::Map<String, J>)) -> J {
     let Some(base) = body.as_object() else { return body.clone() };
     let mut row = if let Some(all) = base.get(MOVED) {
         // The full table of overrides can contain years of meetings.
         // Copy the shared fields and the values for this date.
         let mut row = base.iter().filter(|(k, _)| k.as_str() != MOVED).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>();
         if let Some(own) = all.get(o.day.to_string()).and_then(|entry| entry.get(2)?.as_object()) {
+            prepare(&mut row, own);
             row.extend(own.clone());
         }
         row
@@ -219,13 +224,29 @@ pub fn on_day(body: &J, day: Date, zone: &TimeZone) -> Option<Once> {
     days(body, s, s, zone, |_| false).contains(&day).then_some(Once { day, start: s, end: s + end.saturating_sub(start).max(0) })
 }
 
+// Each date stores [start, end] and optionally a record of overrides.
+// Clearing a field on that date must suppress the inherited default.
+pub(crate) fn same_overrides(old: &J, new: &J) -> bool {
+    use crate::data::{same, same_record};
+    let (J::Object(a), J::Object(b)) = (old, new) else { return same(old, new) };
+    a.len() == b.len()
+        && b.iter().all(|(day, entry)| {
+            let Some(before) = a.get(day) else { return false };
+            if let (J::Array(x), J::Array(y)) = (before, entry)
+                && let ([start, end, fields], [s, e, changed]) = (x.as_slice(), y.as_slice())
+            {
+                return same(start, s) && same(end, e) && same_record(fields, changed);
+            }
+            same(before, entry)
+        })
+}
+
 /// Records a single-occurrence time or field override for `day` without altering the recurrence
 /// rule or other occurrences.
 pub fn change_one(body: &mut J, day: Date, start: i64, end: i64, fields: serde_json::Map<String, J>) {
+    // Drop per-day overrides that match a field on the series.
+    let (usual, own): (Vec<_>, Vec<_>) = fields.into_iter().partition(|(f, v)| crate::data::same_field(body, f, v));
     let Some(m) = body.as_object_mut() else { return };
-    // Drop per-day overrides that match the base record's value.
-    let same = |f: &String, v: &J| m.get(f).unwrap_or(&J::Null) == v;
-    let (usual, own): (Vec<_>, Vec<_>) = fields.into_iter().partition(|(f, v)| same(f, v));
     let moved = m.entry(MOVED).or_insert_with(|| json!({}));
     let was = moved.get(day.to_string()).and_then(|a| a.get(2)).and_then(J::as_object).cloned();
     let mut all = was.unwrap_or_default();

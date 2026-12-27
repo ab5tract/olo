@@ -19,6 +19,7 @@ use crate::db::Store;
 
 use crate::lens::Glass;
 
+mod migration;
 pub mod preflight;
 
 /// Versioned contents of an app that a change can modify.
@@ -285,6 +286,21 @@ struct Was {
     fields: Vec<(String, String, String)>,
     version: i64,
     lens: String,
+    // Older releases converted only the base record.
+    #[serde(default)]
+    converted_dates: bool,
+}
+
+impl KindRow {
+    // A reader uses the current format when it fits. Otherwise start
+    // at the first compatible format and apply each later projection.
+    fn projections(&self, fields: &[(String, String, String)]) -> Option<&[Was]> {
+        if differ(fields, &self.fields).is_empty() {
+            return Some(&[]);
+        }
+        let from = self.was.iter().position(|w| differ(fields, &w.fields).is_empty())?;
+        Some(&self.was[from..])
+    }
 }
 
 fn version_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Version, [String; 2])> {
@@ -325,6 +341,115 @@ fn kind_row(c: &Connection, name: &str) -> Result<Option<(KindRow, String)>> {
     found.map(|(f, a)| Ok((serde_json::from_str(&f)?, a))).transpose()
 }
 
+fn stored_names(c: &Connection, version: i64) -> Result<BTreeMap<String, String>> {
+    let mapping: Option<String> = c.prepare_cached("select json_extract(extra,'$.kinds') from versions where id=?")?.query_row([version], |r| r.get(0))?;
+    let mut names = BTreeMap::new();
+    if let Some(mapping) = mapping
+        && let J::Object(fields) = serde_json::from_str(&mapping)?
+    {
+        for (key, value) in fields {
+            if let J::String(name) = value {
+                names.insert(key, name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+// Inspect only bound versions that could contain the declaration.
+// Their saved collection names can differ from today's public names.
+fn active_declarations(c: &Connection, text: &str, except: Option<&str>, mut visit: impl FnMut(&Program, &BTreeMap<String, String>, &str) -> Result<()>) -> Result<()> {
+    let mut versions = c.prepare(
+        "select v.id,coalesce(nullif(a.origin,''),v.name),v.code,v.checks
+         from apps a join versions v on a.version=v.id and v.app=a.id
+         where a.removed is null and instr(v.code,?1)>0",
+    )?;
+    let mut rows = versions.query([text])?;
+    while let Some(row) = rows.next()? {
+        let version: i64 = row.get(0)?;
+        let origin = row.get_ref(1)?.as_str()?;
+        if except == Some(origin) {
+            continue;
+        }
+        let parts = Parts { code: row.get(2)?, checks: row.get(3)?, ..Default::default() };
+        let program = match build(c, &parts, &[]) {
+            Ok(program) => program,
+            // Index repair can wait for an app's missing dependency.
+            // Retiring a field needs an answer from every other app.
+            Err(e) if except.is_none() && matches!(e.downcast_ref::<Stop>(), Some(Stop::Broken { .. })) => continue,
+            Err(e) => return Err(e),
+        };
+        visit(&program, &stored_names(c, version)?, origin)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn active_links(c: &Connection, plan: &mut BTreeMap<String, Vec<crate::schema::Schema>>) -> Result<()> {
+    active_declarations(c, "kept", None, |program, names, origin| {
+        for (kind, columns) in crate::schema::scoped_links(program, names, origin)? {
+            plan.entry(kind.to_string()).or_default().push(columns);
+        }
+        Ok(())
+    })
+}
+
+// An owner can retire an unused type it declared. A visitor can still
+// write its first value after that change, so its field must keep its type.
+pub(crate) fn check_unused_field(c: &Connection, kind: &str, field: &str, origin: &str) -> Result<()> {
+    active_declarations(c, field, Some(origin), |program, names, _| {
+        for &i in &program.brings {
+            let record = &program.types.records[i as usize];
+            if names.get(&*record.name).map_or(&*record.name, String::as_str) == kind && !program.lenses.iter().any(|lens| lens.name == record.name) {
+                anyhow::ensure!(!told(&program.types, i).iter().any(|(name, ..)| name == field), "Another app still uses `{kind}.{field}`. Keep its type or choose a different name for the new type.");
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn historical_links(c: &Connection, name: &str) -> Result<Vec<crate::schema::Schema>> {
+    let Some((row, by)) = kind_row(c, name)? else { return Ok(Vec::new()) };
+    let mut old = Vec::new();
+    for w in row.was {
+        match migration::Earlier::kept(c, name, &by, &w) {
+            Ok(Some(columns)) => old.push(columns),
+            Ok(None) => (),
+            // An earlier app can depend on an interface that has since
+            // changed. Retry on the next app change without guessing its type.
+            Err(e) if matches!(e.downcast_ref::<Stop>(), Some(Stop::Broken { .. })) => (),
+            Err(e) if matches!(e.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::QueryReturnedNoRows)) => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(old)
+}
+
+pub(crate) fn declared_fields(c: &Connection, name: &str, missing: &BTreeSet<&str>) -> Result<BTreeSet<String>> {
+    use otalk_lang::lens::How;
+    let Some((row, by)) = kind_row(c, name)? else { return Ok(BTreeSet::new()) };
+    let mut known = row.fields.into_iter().map(|(name, ..)| name).collect::<BTreeSet<_>>();
+    // The ordinary kind declaration does not list app-specific columns.
+    if missing.iter().any(|field| field.contains('.')) {
+        for w in row.was {
+            let previous = migration::Earlier::load(c, &w)?;
+            let source = previous.previous(c, name, &by, None)?;
+            for (field, how) in source.fields {
+                match how {
+                    How::Migrated { original, scoped, .. } => {
+                        known.insert(original.to_string());
+                        known.insert(scoped.to_string());
+                    }
+                    How::Kept(_) => {
+                        known.insert(format!("{}.{field}", source.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(known)
+}
+
 /// Collects an app's declared fields (or extra fields on a built-in kind) as `(name, shape,
 /// about)`.
 fn told(types: &Types, kind: u16) -> Vec<(String, String, String)> {
@@ -341,7 +466,7 @@ fn differ(a: &[(String, String, String)], b: &[(String, String, String)]) -> Vec
 
 /// Compiles an app version against the interfaces of any other apps it uses, preferring versions
 /// staged in `new`.
-fn build(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)]) -> Result<Program> {
+pub(crate) fn build(c: &Connection, parts: &Parts, new: &[(Arc<str>, &Parts)]) -> Result<Program> {
     build_to(c, parts, new, false)
 }
 
@@ -371,6 +496,21 @@ fn compile_parts(parts: &Parts, others: &[Interface], trying: bool) -> std::resu
 /// Resolves how each shared kind in `p` maps to stored kinds, including migration lenses for older
 /// schemas.
 fn vias(c: &Connection, p: &Program, extra: &Map<String, J>, app: i64) -> Result<HashMap<Arc<str>, Via>> {
+    // An earlier release could reuse a collection after the owning
+    // app changed names. A matching field type cannot establish ownership.
+    let mut names = BTreeMap::new();
+    if let Some(aliases) = extra.get("kinds").and_then(J::as_object) {
+        let mut owned = c.prepare_cached("select 1 from kinds k join fields f on f.kind=k.name where k.name=?1 and k.app=?2 and f.app=?2")?;
+        for (name, local) in aliases {
+            let Some(local) = local.as_str() else { continue };
+            anyhow::ensure!(owned.exists(params![local, app])?, "The saved {name} collection doesn’t match this installation. Review the collection before opening the app.");
+            names.insert(name.clone(), local.to_owned());
+        }
+    }
+    if p.lenses.iter().any(|l| l.fields.iter().any(|(_, how)| matches!(how, otalk_lang::lens::How::Kept(_)))) {
+        let origin: String = c.prepare_cached("select coalesce(nullif(origin,''),name) from apps where id=?")?.query_row([app], |r| r.get(0))?;
+        crate::schema::check_scoped_links(c, p, &names, &origin)?;
+    }
     selected_vias(c, p, extra, app, None, |_| true)
 }
 
@@ -392,27 +532,38 @@ fn selected_vias(c: &Connection, p: &Program, extra: &Map<String, J>, app: i64, 
             if lens.fields.iter().any(|(_, how)| matches!(how, otalk_lang::lens::How::Kept(_))) {
                 let identity = c.query_row("select origin from apps where id=?", [app], |r| r.get::<_, String>(0)).optional()?;
                 let owner = identity.as_deref().filter(|s| !s.is_empty()).or(origin).unwrap_or(&p.name);
+                let target = renamed.and_then(|m| m.get(&*l.from)).and_then(J::as_str).unwrap_or(&l.from);
+                migration::Earlier::direct(c, app, owner, target, &p.types, &mut lens, renamed)?;
                 lens.name = format!("@{owner}.{}", lens.name).into();
             }
             lenses.push(Arc::new(lens));
             kind = l.from.clone();
         }
+        let source = p.types.record(&kind);
+        let direct = r.name == kind;
         if let Some(n) = renamed.and_then(|m| m.get(&*kind)).and_then(J::as_str) {
             kind = n.into();
         }
         // Attach migration lenses when the app expects an older schema of this kind.
-        if let (Some((row, _)), Some(i)) = (kind_row(c, &kind)?, p.types.record(&kind))
-            && !differ(&told(&p.types, i), &row.fields).is_empty()
-        {
+        if let (Some((row, by)), Some(i)) = (kind_row(c, &kind)?, source) {
             let mine = told(&p.types, i);
-            let Some(from) = row.was.iter().position(|w| differ(&mine, &w.fields).is_empty()) else {
+            let Some(earlier) = row.projections(&mine) else {
                 return Err(anyhow!("{} are stored in a format this app doesn't support.", many(&kind)));
             };
-            for w in &row.was[from..] {
-                let (code, checks) = c.prepare_cached("select code,checks from versions where id=?")?.query_row([w.version], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                let theirs = build(c, &Parts { code, checks, ..Parts::default() }, &[])?;
-                let l = theirs.lenses.iter().find(|l| *l.name == *w.lens).context("the lens is gone")?;
-                lenses.push(Arc::new(l.clone()));
+            let check_links = direct && p.brings.contains(&i);
+            let mut original = None;
+            for w in earlier {
+                let prior = migration::Earlier::load(c, w)?;
+                if check_links && original.is_none() {
+                    original = Some(earlier_columns(c, w, &prior)?);
+                }
+                lenses.push(Arc::new(prior.previous(c, &kind, &by, None)?));
+            }
+            if check_links {
+                for (name, target) in crate::schema::references(c, &kind, &p.types, i, original)? {
+                    let active = renamed.and_then(|m| m.get(&name)).and_then(J::as_str).unwrap_or(&name);
+                    anyhow::ensure!(active == target, "The saved {kind} links to {name} use a different collection. Review those links before opening the app.");
+                }
             }
         }
         out.insert(r.name.clone(), Via { kind, lenses, fields: only.map(Into::into) });
@@ -528,9 +679,7 @@ impl Store {
             let program = Arc::new(build(c, parts, others)?);
             let mut parts = parts.clone();
             let names = names_for_kinds(c, &program, app)?;
-            if !names.is_empty() {
-                parts.extra.insert("kinds".into(), json!(names));
-            }
+            set_kind_names(&mut parts, &names);
             let vias = selected_vias(c, &program, &parts.extra, app, origin, |_| true)?;
             let version = Version { id: 0, app, name: program.name.clone(), change: 0, at: 0, parts: Arc::new(parts) };
             Ok(Ready { app, version, program, vias, mapped_at: 0 })
@@ -654,25 +803,163 @@ fn caller_versions(c: &Connection, name: &str) -> Result<Vec<i64>> {
     Ok(callers)
 }
 
+fn set_kind_names(parts: &mut Parts, names: &BTreeMap<String, String>) {
+    if names.is_empty() {
+        parts.extra.remove("kinds");
+    } else {
+        parts.extra.insert("kinds".into(), json!(names));
+    }
+}
+
 /// Namespaces kinds declared by `app` that collide with an incompatible existing kind owned by
 /// another app.
 fn names_for_kinds(c: &Connection, p: &Program, app: i64) -> Result<BTreeMap<String, String>> {
-    let mut out = BTreeMap::new();
-    for i in &p.brings {
-        let r = &p.types.records[*i as usize];
-        if r.own || p.lenses.iter().any(|l| l.name == r.name) {
+    Ok(resolve_names(c, p, app)?.0)
+}
+
+// A version can omit a collection. Find its most recent declaration,
+// stopping there even if it used a public collection with the same name.
+fn owned_names(c: &Connection, p: &Program, app: i64) -> Result<BTreeMap<String, String>> {
+    if app <= 0 || p.brings.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut query = c.prepare_cached("select name from kinds where app=? and instr(name,'.')>0")?;
+    let owned = query.query_map([app], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    let pending = owned.iter().filter_map(|name| name.rsplit_once('.').map(|(_, source)| source)).filter(|name| p.types.record(name).is_some_and(|i| p.brings.contains(&i))).collect::<BTreeSet<_>>();
+    if pending.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut remembered = last_selections(c, p, app, pending)?;
+    remembered.retain(|_, kind| owned.contains(kind));
+    Ok(remembered)
+}
+
+fn last_selections(c: &Connection, p: &Program, app: i64, mut pending: BTreeSet<&str>) -> Result<BTreeMap<String, String>> {
+    let mut selected = BTreeMap::new();
+    let mut versions = c.prepare_cached("select id,code from versions where app=?1 and id<=(select version from apps where id=?1) order by id desc")?;
+    let mut rows = versions.query([app])?;
+    while !pending.is_empty()
+        && let Some(row) = rows.next()?
+    {
+        let code = row.get_ref(1)?.as_str()?;
+        if !pending.iter().any(|name| code.contains(name)) {
             continue;
         }
-        if let Some((row, by)) = kind_row(c, &r.name)?
-            && by != app.to_string()
-            && (!differ(&told(&p.types, *i), &row.fields).is_empty()
-                || r.fields[..r.declared()].iter().any(|f| f.default.is_none() && !matches!(f.ty, Type::Option(_)) && !row.fields.iter().any(|(name, ..)| name == &*f.name)))
-            && row.was.iter().all(|w| !differ(&told(&p.types, *i), &w.fields).is_empty())
-        {
-            out.insert(r.name.to_string(), format!("{}.{}", p.name, r.name));
+        for (name, local) in stored_names(c, row.get(0)?)? {
+            if pending.remove(name.as_str()) {
+                selected.insert(name, local);
+            }
+        }
+        if pending.iter().any(|name| code.contains(name)) {
+            let (file, problems) = otalk_lang::parse::parse(code);
+            anyhow::ensure!(problems.is_empty(), "An earlier version of {} is unreadable. Check its collection names before changing the app.", p.name);
+            for record in file.kinds {
+                if !file.lenses.iter().any(|l| l.name.text == record.name.text) && pending.remove(&*record.name.text) {
+                    selected.insert(record.name.text.to_string(), record.name.text.to_string());
+                }
+            }
         }
     }
-    Ok(out)
+    Ok(selected)
+}
+
+fn earlier_columns(c: &Connection, w: &Was, saved: &migration::Earlier) -> Result<crate::schema::Schema> {
+    let i = saved.types.record(&saved.lens.name).context("The earlier kind is missing.")?;
+    crate::schema::Schema::new(&saved.types, i, &stored_names(c, w.version)?)
+}
+
+// Renaming an app leaves its original collection names in use. Choose
+// the first free name during both package matching and installation.
+fn separate_name(c: &Connection, app: &str, kind: &str) -> Result<String> {
+    let mut taken = c.prepare_cached("select 1 from kinds where name=?1 union all select 1 from fields where kind=?1")?;
+    let mut name = format!("{app}.{kind}");
+    let mut n = 2_u64;
+    while taken.exists([&name])? {
+        // Each part must be a valid permission identifier. The last
+        // part names the original kind even after another rename.
+        name = format!("{app}.Local{n}.{kind}");
+        n += 1;
+    }
+    Ok(name)
+}
+
+fn resolve_names<'a>(c: &Connection, p: &'a Program, app: i64) -> Result<(BTreeMap<String, String>, BTreeSet<&'a str>)> {
+    let mut previous = owned_names(c, p, app)?;
+    let mut separate = BTreeSet::new();
+    let mut out = BTreeMap::new();
+    let mut shared = BTreeMap::new();
+    let mut fixed = BTreeMap::new();
+    for i in &p.brings {
+        let r = &p.types.records[*i as usize];
+        if p.lenses.iter().any(|l| l.name == r.name) {
+            continue;
+        }
+        if let Some(name) = previous.remove(&*r.name) {
+            out.insert(r.name.to_string(), name);
+        }
+        let kind = out.get(&*r.name).map_or(&*r.name, String::as_str);
+        let Some((row, by)) = kind_row(c, kind)? else { continue };
+        let mine = told(&p.types, *i);
+        let changed = !differ(&mine, &row.fields).is_empty();
+        if r.own || by == app.to_string() {
+            // A visitor may have supplied a field before the owner added
+            // it to its own declaration. The existing links still count.
+            if !changed {
+                let links = crate::schema::references(c, kind, &p.types, *i, None)?;
+                if !links.is_empty() {
+                    fixed.insert(&*r.name, links);
+                }
+            }
+            continue;
+        }
+        let missing = r.fields[..r.declared()].iter().any(|f| f.default.is_none() && !matches!(f.ty, Type::Option(_)) && !row.fields.iter().any(|(name, ..)| name == &*f.name));
+        let earlier = row.was.iter().find(|w| differ(&mine, &w.fields).is_empty());
+        if (changed || missing) && earlier.is_none() {
+            separate.insert(&*r.name);
+            out.insert(r.name.to_string(), separate_name(c, &p.name, &r.name)?);
+        } else {
+            let original = earlier.filter(|_| changed).map(|w| earlier_columns(c, w, &migration::Earlier::load(c, w)?)).transpose()?;
+            let links = crate::schema::references(c, &r.name, &p.types, *i, original)?;
+            if !links.is_empty() {
+                shared.insert(&*r.name, links);
+            }
+        }
+    }
+    // Assignments can depend on one another in either declaration order.
+    // A separate Roster can also require a separate Reminder that names it.
+    let mut dependents = BTreeMap::<&str, Vec<&str>>::new();
+    let mut pending = Vec::new();
+    for (&kind, links) in &shared {
+        for (name, target) in links {
+            if out.get(name).unwrap_or(name) != target {
+                pending.push(kind);
+            } else {
+                dependents.entry(name).or_default().push(kind);
+            }
+        }
+    }
+    let mut affected = BTreeSet::new();
+    while let Some(kind) = pending.pop() {
+        if affected.insert(kind) {
+            separate.insert(kind);
+            out.insert(kind.to_string(), separate_name(c, &p.name, kind)?);
+            if let Some(more) = dependents.remove(kind) {
+                pending.extend(more);
+            }
+        }
+    }
+    for (kind, links) in fixed {
+        if let Some((name, _)) = links.iter().find(|(name, target)| out.get(name).unwrap_or(name) != target) {
+            anyhow::bail!("The saved {kind} links to {name} would point to another collection. Review those links before changing the app.");
+        }
+    }
+    if app > 0
+        && !affected.is_empty()
+        && let Some((kind, _)) = last_selections(c, p, app, affected)?.first_key_value()
+    {
+        anyhow::bail!("The saved {kind} links would point to another collection. Review those links before changing the app.");
+    }
+    Ok((out, separate))
 }
 
 /// A migration preview includes schema names and counts, never record values.
@@ -833,12 +1120,13 @@ fn switch_one(
         None => Arc::new(build(t, parts, new)?),
     };
     let mut parts = parts.clone();
-    let names = names_for_kinds(t, &program, app)?;
-    if names.is_empty() {
-        parts.extra.remove("kinds");
-    } else {
-        parts.extra.insert("kinds".into(), json!(names));
+    let (names, separate) = resolve_names(t, &program, app)?;
+    // Package matching only needs declarations. Inspect live links in the
+    // owner's migration preview and during publication.
+    if from.is_some() && !separate.is_empty() {
+        migration::Earlier::check_targets(t, app, &program, &names, &separate)?;
     }
+    set_kind_names(&mut parts, &names);
     t.execute(
         "insert into versions(app, change, at, name, title, spec, code, checks, settings, extra) values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![app, id, change.at, &*program.name, parts.title, parts.spec, parts.code, parts.checks, serde_json::to_string(&parts.settings)?, serde_json::to_string(&parts.extra)?],
@@ -846,8 +1134,7 @@ fn switch_one(
     let v = t.last_insert_rowid();
     t.execute("update apps set version = ?2, name = ?3 where id = ?1", params![app, v, &*program.name]).map_err(|_| Stop::Other(format!("An app called {} already exists.", program.name)))?;
     let who = Who { app: format!("app {app}"), why: change.title.clone(), action: -id, at: change.at };
-    keep_kinds(t, &program, (app, v), &names, &who, zone, touched)?;
-    crate::schema::register(t, &program, &names, app, Space::LIVE)?;
+    keep_kinds(t, &program, (app, v, from.map(|(v, _)| v)), &names, &who, zone, touched)?;
     keep_rules(t, &program, app, &names)?;
     if change.restore {
         restore_kept(t, &program, app, &who)?;
@@ -875,7 +1162,16 @@ fn switch_one(
 
 /// Registers kinds and extra fields introduced by an app, migrating stored records through a lens
 /// if a kind's schema changed.
-fn keep_kinds(t: &Connection, p: &Program, (app, version): (i64, i64), names: &BTreeMap<String, String>, who: &Who, zone: &jiff::tz::TimeZone, touched: &mut BTreeSet<Arc<str>>) -> Result<()> {
+fn keep_kinds(
+    t: &Connection,
+    p: &Program,
+    (app, version, before): (i64, i64, Option<i64>),
+    names: &BTreeMap<String, String>,
+    who: &Who,
+    zone: &jiff::tz::TimeZone,
+    touched: &mut BTreeSet<Arc<str>>,
+) -> Result<()> {
+    let mut restored = BTreeMap::new();
     for i in &p.brings {
         let r = &p.types.records[*i as usize];
         if p.lenses.iter().any(|l| l.name == r.name) {
@@ -883,7 +1179,7 @@ fn keep_kinds(t: &Connection, p: &Program, (app, version): (i64, i64), names: &B
             continue;
         }
         let name: Arc<str> = names.get(&*r.name).map_or(r.name.clone(), |n| n.as_str().into());
-        let mine = told(&p.types, *i);
+        let mut mine = told(&p.types, *i);
         let Some((mut row, by)) = kind_row(t, &name)? else {
             let row = KindRow { fields: mine, was: Vec::new() };
             t.execute("insert into kinds(name, about, fields, app) values(?1, '', ?2, ?3)", params![&*name, serde_json::to_string(&row)?, app.to_string()])?;
@@ -905,56 +1201,78 @@ fn keep_kinds(t: &Connection, p: &Program, (app, version): (i64, i64), names: &B
             return Err(Stop::Other(format!("Another app already defines {} differently, with {}.", crate::words::plain(&what), one(&r.name))).into());
         } else {
             let old = row.fields.clone();
-            let to = |l: &&Lens| *l.from == *r.name && p.types.record(&l.name).is_some_and(|i| differ(&old, &told(&p.types, i)).is_empty());
-            let back = row.was.last().filter(|w| differ(&mine, &w.fields).is_empty()).cloned();
-            type Migration<'a> = Box<dyn Fn(&J) -> Result<J> + 'a>;
-            let turn: Migration<'_> = if let Some(l) = p.lenses.iter().find(to) {
-                anyhow::ensure!(p.lenses.iter().filter(to).count() == 1, "Choose one migration for {name}.");
-                // Migrate existing records from the old schema to the new one by running the lens
-                // in reverse (`save`).
-                row.was.push(Was { fields: old.clone(), version, lens: l.name.to_string() });
-                Box::new(move |b| {
-                    let glass = Glass { lens: l, zone };
-                    let known = |k: &str| l.fields.iter().any(|(n, _)| **n == *k);
-                    let view: Map<String, J> = b.as_object().into_iter().flatten().filter(|(k, _)| known(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-                    glass.save(None, &view).map_err(|e| anyhow!(e))
-                })
-            } else if let Some(w) = back {
-                // Rolling back a schema migration: convert records back to the previous schema
-                // using the recorded lens.
-                row.was.pop();
-                let v = self::version(t, w.version)?;
-                let theirs = build(t, &v.parts, &[])?;
-                let l = theirs.lenses.iter().find(|l| *l.name == *w.lens).context("the lens is gone")?.clone();
-                Box::new(move |b| Glass { lens: &l, zone }.show(b).context("It can't be converted to the old format."))
+            // A view may omit fields. A migration must account for every
+            // declared field, including fields contributed by another app.
+            let mut candidates = p.lenses.iter().filter(|l| l.from == r.name).filter_map(|l| {
+                let prior = &p.types.records[p.types.record(&l.name)? as usize];
+                let fields = &prior.fields[..prior.declared()];
+                let complete = old.iter().all(|(name, shape, _)| fields.iter().any(|f| *f.name == **name && p.types.shape(&f.ty) == *shape));
+                complete.then_some((l, fields))
+            });
+            let previous = row.was.last().cloned();
+            let mut recorded = None;
+            let (lens, inputs) = if let Some((l, fields)) = candidates.next() {
+                anyhow::ensure!(candidates.next().is_none(), "Choose one migration for {name}.");
+                (l.clone(), Some(fields))
+            } else if let Some(w) = previous.as_ref().filter(|w| differ(&mine, &w.fields).is_empty()) {
+                let earlier = recorded.insert(migration::Earlier::load(t, w)?);
+                // Other apps can have extended the previous kind. Its lens
+                // still declares those fields even when the table is empty.
+                let extra = w.fields.iter().filter(|(field, ..)| !mine.iter().any(|(n, ..)| n == field)).cloned().collect::<Vec<_>>();
+                if !extra.is_empty() {
+                    restored.insert(name.clone(), crate::schema::previous_fields(&earlier.types, &earlier.lens.name, names, &extra)?);
+                    mine.extend(extra);
+                }
+                (earlier.previous(t, &name, &by, before)?, None)
             } else {
                 return Err(Stop::Broken {
                     name: p.name.clone(),
                     problems: format!(
-                        "`{0}` changed: {1}. Other apps and the stored data need a lens from the old version. Keep the \
-                         old one as `kind Old{0} {{ … }}` and add `lens Old{0} from {0} {{ … }}`.",
+                        "`{0}` uses a new format for {1}. To convert saved records and keep other apps working, include every \
+                         previous field in `kind Old{0} {{ … }}` and add `lens Old{0} from {0} {{ … }}`.",
                         r.name,
                         clash.join(", ")
                     ),
                 }
                 .into());
             };
-            for r in all_of(t, &name)? {
-                let mut new = turn(&r.body)?;
-                // Preserve extra fields added by other apps.
-                for (k, v) in r.body.as_object().into_iter().flatten() {
-                    if new.get(k).is_none() && !old.iter().any(|(n, ..)| n == k) {
-                        new[k.as_str()] = v.clone();
-                    }
+            if inputs.is_some() && lens.fields.iter().any(|(_, how)| matches!(how, otalk_lang::lens::How::Kept(_))) {
+                let owner: String = t.query_row("select coalesce(nullif(origin,''),name) from apps where id=?", [app], |r| r.get(0))?;
+                if let Some(links) = crate::schema::kept_links(&p.types, &migration::bound(&lens, &owner, false), names)? {
+                    restored.insert(name.clone(), links);
                 }
+            }
+            let rows = all_of(t, &name)?;
+            if inputs.is_some() {
+                crate::schema::check_inputs(t, &name, &p.types, &lens.name, names, &rows)?;
+            }
+            let migration = migration::Conversion::new(Glass { lens: &lens, zone }, inputs, &old);
+            migration::check_defaults(t, before, &name, p, &migration, &row, &rows)?;
+            for r in rows {
+                let mut keep = BTreeSet::new();
+                if let Some(w) = previous.as_ref().filter(|w| !w.converted_dates)
+                    && let Some(dates) = r.body.get(crate::repeat::MOVED).and_then(J::as_object)
+                {
+                    let earlier = match &recorded {
+                        Some(saved) => saved,
+                        None => recorded.insert(migration::Earlier::load(t, w)?),
+                    };
+                    keep = earlier.preserve(t, &name, &r.id, dates, inputs.is_none())?;
+                }
+                let new = migration.row(&r.body, &keep)?;
                 put(t, Space::LIVE, &name, &r.id, Some(&new), who)?;
+            }
+            if inputs.is_some() {
+                row.was.push(Was { fields: old, version, lens: lens.name.to_string(), converted_dates: true });
+            } else {
+                row.was.pop();
             }
             touched.insert(name.clone());
             row.fields = mine;
         }
         t.execute("update kinds set fields = ?2 where name = ?1", params![&*name, serde_json::to_string(&row)?])?;
     }
-    Ok(())
+    crate::schema::register(t, p, names, app, Space::LIVE, restored)
 }
 
 /// Saves validation rules declared on the app's kinds, rejecting the change if existing records
@@ -1088,7 +1406,7 @@ impl Store {
                 let id = (index + 1) as i64;
                 t.execute("insert into apps(id,name,origin,version,added) values(?,?,'',0,0)", params![id, &*p.name])?;
                 let names = names_for_kinds(t, p, id)?;
-                crate::schema::register(t, p, &names, id, Space::EMPTY)?;
+                crate::schema::register(t, p, &names, id, Space::EMPTY, BTreeMap::new())?;
                 keep_rules(t, p, id, &names)?;
             }
             vias(t, &program, &Map::new(), app)

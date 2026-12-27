@@ -328,6 +328,7 @@ pub fn through(how: &How, kind: &str) -> (String, String) {
         How::Not(f) => (format!("The opposite of {}", plain(f)), same),
         How::Or(f, c) => (capital(&plain(f)), format!("Shown as {} where there is none", fixed(c))),
         How::Fixed(c) => (format!("Always {}", fixed(c)), "The app can't change it".into()),
+        How::Migrated { .. } => ("Earlier field".into(), "This view and the previous version share this value.".into()),
         How::Kept(_) => (format!("Not in your {}", many(kind)), format!("otalk stores it with the {one}, for this app only")),
     }
 }

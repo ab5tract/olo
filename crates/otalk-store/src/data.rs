@@ -232,6 +232,19 @@ pub fn same(a: &J, b: &J) -> bool {
     }
 }
 
+// An absent field can supply a default. Writing an explicit null
+// clears that default, even when the two compare equal in a query.
+pub(crate) fn same_field(body: &J, name: &str, value: &J) -> bool {
+    body.get(name).is_some_and(|old| if name == repeat::MOVED { repeat::same_overrides(old, value) } else { same(old, value) })
+}
+
+pub(crate) fn same_record(old: &J, new: &J) -> bool {
+    match (old, new) {
+        (J::Object(a), J::Object(b)) => a.len() == b.len() && b.iter().all(|(name, value)| same_field(old, name, value)),
+        _ => same(old, new),
+    }
+}
+
 pub fn passes(have: &J, is: Is, want: &J) -> bool {
     use std::cmp::Ordering::*;
     let order = match (have, want) {
@@ -711,7 +724,7 @@ pub(crate) fn edit_in(t: &Connection, space: Space, edits: &[Edit], who: &Who, z
         }
         let new = e.apply_on(old.as_ref(), zone, day)?;
         // Skip no-op edits that leave the record unchanged.
-        if matches!((&old, &new), (Some(a), Some(b)) if same(a, b)) {
+        if matches!((&old, &new), (Some(a), Some(b)) if same_record(a, b)) {
             continue;
         }
         if let Some(new) = &new {

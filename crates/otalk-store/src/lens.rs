@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use otalk_lang::ast::BinOp;
 use otalk_lang::lens::{Const, How, Lens, Only, Piece};
 use otalk_lang::rules::Rule;
-use otalk_lang::types::{Type, Types};
+use otalk_lang::types::{Field, Type, Types};
 use serde_json::{Map, Value as J, json};
 
 use crate::data::{Find, Is, passes, same};
@@ -56,6 +56,17 @@ fn holds(o: &Only, body: &J) -> bool {
     }
 }
 
+// A migration can use a fixed kept value or supply null for an
+// optional field. Both the preview and the conversion use this fallback.
+pub(crate) fn missing_value(lens: &Lens, field: &Field) -> Option<J> {
+    if field.default.is_some()
+        && let Some((_, How::Kept(Some(usual)))) = lens.fields.iter().find(|(name, _)| *name == field.name)
+    {
+        return Some(value(usual));
+    }
+    (matches!(field.ty, Type::Option(_)) && lens.same_default(&field.name).is_none()).then_some(J::Null)
+}
+
 /// A lens bound to a `TimeZone` for reading, writing, and translating queries.
 pub struct Glass<'a> {
     pub lens: &'a Lens,
@@ -71,9 +82,35 @@ impl Glass<'_> {
         }
         let mut out = Map::new();
         for (name, how) in &self.lens.fields {
+            // The reader applies a field default only when the key is absent.
+            if self.lens.same_default(name) == Some(true) && ours.get(&**name).is_none() {
+                continue;
+            }
             out.insert(name.to_string(), self.read(name, how, ours)?);
         }
         Some(J::Object(out))
+    }
+
+    pub(crate) fn previous(&self, ours: &J) -> Option<J> {
+        let mut view = self.show(ours)?;
+        for (name, how) in &self.lens.fields {
+            if self.lens.same_default(name) == Some(false) && ours.get(&**name).is_none() {
+                return None;
+            }
+            // The compiler stores division as multiplication by a reciprocal.
+            // Dividing 42,000 ms by 60,000 recovers 0.7 minutes exactly.
+            if let How::Scale { from, times, plus, whole: true, gives_whole: false } = how
+                && *plus == 0.0
+                && times.abs() < 1.0
+                && let Some(value) = ours[&**from].as_i64()
+            {
+                let unit = (1.0 / times).round();
+                if unit.is_finite() && *times == 1.0 / unit {
+                    view[&**name] = json!(value as f64 / unit);
+                }
+            }
+        }
+        Some(view)
     }
 
     /// Returns the maximum split count referenced for `field` across all `How::Split` mappings.
@@ -86,7 +123,7 @@ impl Glass<'_> {
     }
 
     /// Returns the namespaced storage key (`<lens>.<field>`) for an app-only `kept` field.
-    fn kept_as(&self, name: &str) -> String {
+    pub(crate) fn kept_as(&self, name: &str) -> String {
         format!("{}.{name}", self.lens.name)
     }
 
@@ -128,6 +165,10 @@ impl Glass<'_> {
                 v => v.clone(),
             },
             How::Fixed(c) => value(c),
+            How::Migrated { original, scoped, usual, direct } => {
+                let (first, second) = if *direct { (scoped, original) } else { (original, scoped) };
+                ours.get(&**first).or_else(|| ours.get(&**second)).cloned().unwrap_or_else(|| usual.as_deref().map_or(J::Null, value))
+            }
             How::Kept(usual) => match ours.get(self.kept_as(name)) {
                 Some(v) => v.clone(),
                 None => usual.as_ref().map_or(J::Null, value),
@@ -234,6 +275,15 @@ impl Glass<'_> {
             How::Fixed(c) if same(&value(c), v) => {}
             How::Fixed(_) => return cant("It is the same for every item and can't be changed here."),
             How::Kept(_) => new[self.kept_as(name)] = v.clone(),
+            How::Migrated { original, scoped, .. } => match (new.get(&**original), new.get(&**scoped)) {
+                (Some(a), Some(b)) if !same(a, b) => return cant("The previous app and the current one saved different values. Review both before changing this field."),
+                (Some(_), Some(_)) => {
+                    new[&**original] = v.clone();
+                    new[&**scoped] = v.clone();
+                }
+                (None, Some(_)) => new[&**scoped] = v.clone(),
+                _ => new[&**original] = v.clone(),
+            },
         }
         Ok(())
     }
@@ -241,6 +291,16 @@ impl Glass<'_> {
     /// Applies app-side `saved` fields back onto `old` (or creates a new record if `old` is
     /// `None`), modifying only changed fields and verifying round-trip consistency.
     pub fn save(&self, old: Option<&J>, saved: &Map<String, J>) -> Result<J, String> {
+        self.save_fields(old, saved, false)
+    }
+
+    // Display rounding is useful for ordinary edits. A schema conversion
+    // must recover every saved value when it reads the record back.
+    pub(crate) fn convert(&self, saved: &Map<String, J>) -> Result<J, String> {
+        self.save_fields(None, saved, true)
+    }
+
+    fn save_fields(&self, old: Option<&J>, saved: &Map<String, J>, exact: bool) -> Result<J, String> {
         let lens = self.lens;
         let before = match old {
             Some(o) => self.show(o).ok_or("This is no longer shown here.")?,
@@ -288,7 +348,12 @@ impl Glass<'_> {
                 }
             }
             if changed(name) {
-                let Some(v) = want.get(&**name) else { return Err(format!("`{name}` is missing.")) };
+                let Some(v) = want.get(&**name) else {
+                    if lens.same_default(name) == Some(true) {
+                        continue;
+                    }
+                    return Err(format!("`{name}` is missing."));
+                };
                 self.write(name, how, v, &mut new)?;
             } else if let How::Between { from, to, moves_end, .. } = how
                 && let Some(o) = old
@@ -315,12 +380,13 @@ impl Glass<'_> {
             new["end"] = json!(moment(d.tomorrow().unwrap_or(d), t, self.zone));
         }
         // Verify the second lens law: re-reading `new` must match every saved field.
-        let Some(after) = self.show(&new) else {
+        let Some(after) = (if exact { self.previous(&new) } else { self.show(&new) }) else {
             return Err("This app would no longer show it after that change.".into());
         };
         for (name, how) in &lens.fields {
             let (a, b) = (want.get(&**name).unwrap_or(&J::Null), &after[&**name]);
-            if !self.near(how, a, b) {
+            let matches = if exact { same(a, b) } else { self.near(how, a, b) };
+            if !matches {
                 return Err(format!("`{name}` would change on save."));
             }
         }
@@ -402,6 +468,19 @@ fn changed_in(old: Option<&J>, new: &J, field: &str) -> bool {
 }
 
 // ---- trying a lens before it is used ----
+
+// A value stored on this date overrides either spelling on the
+// series. When both are explicit, each view keeps its own value.
+pub(crate) fn prefer_date(lens: &Lens, base: &mut Map<String, J>, fields: &Map<String, J>) {
+    for (_, how) in &lens.fields {
+        if let How::Migrated { original, scoped, .. } = how
+            && (fields.contains_key(&**original) || fields.contains_key(&**scoped))
+        {
+            base.remove(&**original);
+            base.remove(&**scoped);
+        }
+    }
+}
 
 /// Deterministic xorshift PRNG for reproducible lens fuzz testing.
 pub struct Dice(u64);

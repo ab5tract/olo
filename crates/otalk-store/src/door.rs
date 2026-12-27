@@ -16,7 +16,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value as J, json};
 
 use crate::apps::{Ready, Via, keeps};
-use crate::data::{Edit, Find, Is, Row, Space, Touched, Who, one, put, same};
+use crate::data::{Edit, Find, Is, Row, Space, Touched, Who, one, put, same_field};
 use crate::db::Store;
 use crate::gate::{May, Scope};
 use crate::lens::Glass;
@@ -468,7 +468,7 @@ impl Door {
                 && base == &*r.id
             {
                 if let Some(o) = repeat::on_day(&r.body, day, &self.zone) {
-                    add(f.id.as_deref().unwrap_or(&r.id).into(), &Arc::new(repeat::as_once(&r.body, &o)));
+                    add(f.id.as_deref().unwrap_or(&r.id).into(), &Arc::new(occurrence(via, &r.body, &o)));
                 }
             } else if repeat::repeats(&r.body) && f.id.is_none() && (f.between.is_some() || one_by_one) {
                 let (from, to) = f.between.unwrap_or_else(|| stretch(f, &r.body, now));
@@ -485,7 +485,7 @@ impl Door {
                 for o in times {
                     let id = format!("{}@{}", r.id, o.day);
                     if !reserved.contains(&id) {
-                        add(id.into(), &Arc::new(repeat::as_once(&r.body, &o)));
+                        add(id.into(), &Arc::new(occurrence(via, &r.body, &o)));
                     }
                 }
             } else if f.between.is_none_or(|b| touches(&r.body, b)) {
@@ -695,7 +695,7 @@ impl Door {
                     let new = Glass { lens: l, zone: &self.zone }.save(Some(below), &fields)?;
                     fields = changed(below, &new);
                 }
-                let fields = fields.into_iter().filter(|(f, v)| !same(&stages[0][f.as_str()], v)).collect();
+                let fields = fields.into_iter().filter(|(f, v)| !same_field(&stages[0], f, v)).collect();
                 (Edit::Change { kind: via.kind.clone(), id, fields }, base, day, expected)
             }
         };
@@ -755,7 +755,7 @@ impl Door {
             None => Ok(one(c, self.space, &via.kind, base)?.flatten()),
         })?;
         Ok(match (body, day) {
-            (Some(b), Some(d)) => repeat::on_day(&b, d, &self.zone).map(|o| repeat::as_once(&b, &o)),
+            (Some(b), Some(d)) => repeat::on_day(&b, d, &self.zone).map(|o| occurrence(via, &b, &o)),
             (b, _) => b,
         })
     }
@@ -1173,7 +1173,15 @@ impl Door {
 /// Returns a map of fields in `new` whose values differ from `old`.
 fn changed(old: &J, new: &J) -> Map<String, J> {
     let new = new.as_object().into_iter().flatten();
-    new.filter(|(k, v)| !same(old.get(*k).unwrap_or(&J::Null), v)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    new.filter(|(k, v)| !same_field(old, k, v)).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+fn occurrence(via: &Via, body: &J, once: &repeat::Once) -> J {
+    repeat::as_once_with(body, once, |base, fields| {
+        if let Some(lens) = via.lenses.last() {
+            crate::lens::prefer_date(lens, base, fields);
+        }
+    })
 }
 
 /// Computes a default `[from, to)` expansion window (up to one year ahead) for repeating records

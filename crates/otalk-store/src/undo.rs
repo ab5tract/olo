@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value as J, json};
 
 use crate::apps::{Change, Entry, Parts, Step, Stop, Switched, To, keeps};
-use crate::data::{Space, Version, Who, put, same, versions_of};
+use crate::data::{Space, Version, Who, put, same, same_field, versions_of};
 use crate::db::Store;
 use crate::repeat::{self, MOVED};
 
@@ -72,12 +72,15 @@ impl Store {
         let beside: Vec<(Arc<str>, &Parts)> = old.iter().map(|(_, v)| (v.name.clone(), &*v.parts)).collect();
         for (app, v) in &old {
             let title = v.parts.title.clone();
-            let ready = self.ready_to_try(*app, &v.parts, &beside)?;
-            for k in &ready.program.keeps {
-                let g = &ready.program.globals[k.global as usize];
+            // The target can restore a shared schema that is absent today.
+            // Inspect private fields here. The switch checks the mappings
+            // after it has converted the shared records.
+            let program = self.read(|c| crate::apps::build(c, &v.parts, &beside))?;
+            for k in &program.keeps {
+                let g = &program.globals[k.global as usize];
                 let all = self.versions(&keeps(*app), &g.name)?;
                 let Some(now) = all.last().and_then(|v| v.body.as_ref()) else { continue };
-                let shape = ready.program.types.shape(&g.ty);
+                let shape = program.types.shape(&g.ty);
                 if now["shape"] != shape.as_str() {
                     let was = all.iter().rev().find(|v| v.body.as_ref().is_some_and(|b| b["shape"] == shape.as_str()));
                     let what = k.about.trim_end_matches('.');
@@ -146,6 +149,22 @@ fn replay(on: Option<J>, before: &Option<J>, v: &Version) -> Option<J> {
         (_, _, None) => None,
         // Record creation or restoration replaces `on` directly.
         (_, None, Some(b)) => Some(b.clone()),
+        // A record can add or remove an explicit null. Compare fields
+        // before merging nested values. Disjoint dates use replay_days.
+        (Some(J::Object(mut fields)), Some(a @ J::Object(old)), Some(J::Object(new))) => {
+            fields.retain(|k, _| !old.contains_key(k) || new.contains_key(k));
+            for (key, value) in new {
+                if same_field(a, key, value) {
+                    continue;
+                }
+                let next = match (fields.get(key), old.get(key)) {
+                    (Some(cur), Some(was)) if key != MOVED => moved(cur, was, value),
+                    _ => value.clone(),
+                };
+                fields.insert(key.clone(), next);
+            }
+            Some(J::Object(fields))
+        }
         (Some(on), Some(a), Some(b)) => Some(moved(&on, a, b)),
         // If the target created the record and someone else later edited it, removing the creation
         // removes the record.

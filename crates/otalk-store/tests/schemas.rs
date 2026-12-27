@@ -186,9 +186,14 @@ fn a_kind_in_a_new_shape_leaves_other_apps_working() {
     two.commit(2, NOW).expect("committed");
     assert_eq!(w.door(a).things(&all("Recipe"), NOW).expect("asked")[1].body["minutes"], json!(5_400_000));
     // Undoing restores the previous schema cleanly, including newly added records.
-    w.store.undo(done.change, NOW).expect("undone");
+    let rollback = w.store.undo(done.change, NOW).expect("undone");
     let all_of: Vec<J> = w.door(a).things(&all("Recipe"), NOW).expect("asked").iter().map(|s| s.body["minutes"].clone()).collect();
     assert_eq!(all_of, [json!(30), json!(90)]);
+    assert_eq!(two.things(&all("Recipe"), NOW).unwrap()[1].body["minutes"], json!(90));
+    w.store.plan_undo(rollback.change).expect("preview the conversion again");
+    w.store.undo(rollback.change, NOW).expect("restore the durations");
+    let values: Vec<J> = w.door(a).things(&all("Recipe"), NOW).unwrap().iter().map(|s| s.body["minutes"].clone()).collect();
+    assert_eq!(values, [json!(1_800_000), json!(5_400_000)]);
     assert_eq!(two.things(&all("Recipe"), NOW).unwrap()[1].body["minutes"], json!(90));
 }
 
@@ -340,4 +345,851 @@ fn recursive_and_ambiguous_lenses_never_replace_an_existing_schema() {
         assert!(w.store.switch_in(&change).is_err());
         assert_eq!(w.store.app(app).unwrap().unwrap().version, before);
     }
+}
+
+#[test]
+fn a_recipe_can_predate_a_defaulted_field_when_a_lens_keeps_it() {
+    let old = r#"app Kitchen {
+        needs Recipe read because "Show the recipes"
+        view { for r in Recipe.all() { Text(r.name) } }
+    }
+    kind Recipe { name: Text, minutes: Int }"#;
+    for extension in [false, true] {
+        let w = world();
+        let app = w.add("Kitchen", old);
+        let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+        w.store.edit(&[tea], &you()).unwrap();
+        let extended = old.replace("minutes: Int", r#"minutes: Int, instructions: Text = "No instructions""#);
+        if !extension {
+            w.store.switch_in(&w.alter(app, |p| p.code = extended.clone())).unwrap();
+        }
+        let reader = w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+        let code = old.replace("minutes: Int", "minutes: Duration")
+            + r#"
+            kind OldRecipe { name: Text, minutes: Int, instructions: Text = "No instructions" }
+            lens OldRecipe from Recipe {
+                name = name
+                minutes = minutes / 1min
+                instructions = kept("No instructions")
+            }"#;
+        let change = w.alter(app, |p| p.code = code);
+        w.store.preview_change(&change).unwrap();
+        let published = w.store.switch_in(&change).unwrap();
+        let instructions = || w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body["instructions"].clone();
+        assert_eq!(instructions(), "No instructions");
+        let undone = w.store.undo(published.change, NOW).unwrap();
+        assert_eq!(instructions(), "No instructions");
+        w.store.undo(undone.change, NOW).unwrap();
+        assert_eq!(instructions(), "No instructions");
+    }
+}
+
+const TEA: &str = r#"app Kitchen {
+    needs Recipe read because "Show the recipes"
+    view { for r in Recipe.all() { Text(r.name) } }
+}
+kind Recipe { name: Text, minutes: Int }"#;
+
+fn recipe_conversion(prior: &str, current: &str) -> String {
+    let next = TEA.replace("minutes: Int", &format!("minutes: Duration, instructions: {current}"));
+    format!(
+        r#"{next}
+        kind OldRecipe {{ name: Text, minutes: Int, instructions: {prior} }}
+        lens OldRecipe from Recipe {{
+            name = name
+            minutes = minutes / 1min
+            instructions = instructions
+        }}"#
+    )
+}
+
+#[test]
+fn unchanged_recipe_defaults_keep_omissions_and_explicit_values_both_ways() {
+    for (definition, explicit) in [(r#"Text = "No instructions""#, json!("Stir")), (r#"Text? = "No instructions""#, J::Null)] {
+        for extension in [false, true] {
+            let w = world();
+            let app = w.add("Kitchen", TEA);
+            let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+            w.store.edit(&[tea], &you()).unwrap();
+            let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {definition}"));
+            if !extension {
+                w.store.switch_in(&w.alter(app, |p| p.code = extended.clone())).unwrap();
+            }
+            let reader = w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+            let soup = Edit::Add { kind: "Recipe".into(), id: "soup".into(), body: json!({"name":"Soup","minutes":7,"instructions":explicit}) };
+            w.store.edit(&[soup], &you()).unwrap();
+            let check = |unit| {
+                let stored = w.store.get("Recipe", "tea").unwrap().unwrap();
+                assert_eq!(stored["minutes"], 5 * unit);
+                assert_eq!(stored.get("instructions"), None);
+                assert_eq!(w.store.get("Recipe", "soup").unwrap().unwrap().get("instructions"), Some(&explicit));
+                let rows = w.door(reader).things(&all("Recipe"), NOW).unwrap();
+                let tea = &rows.iter().find(|r| &*r.id == "tea").unwrap().body;
+                assert_eq!(tea["minutes"], 5);
+                assert_eq!(tea.get("instructions"), None);
+                assert_eq!(rows.iter().find(|r| &*r.id == "soup").unwrap().body.get("instructions"), Some(&explicit));
+            };
+            let change = w.alter(app, |p| p.code = recipe_conversion(definition, definition));
+            w.store.preview_change(&change).unwrap();
+            check(1);
+            let published = w.store.switch_in(&change).unwrap();
+            check(60_000);
+            let undone = w.store.undo(published.change, NOW).unwrap();
+            check(1);
+            w.store.undo(undone.change, NOW).unwrap();
+            check(60_000);
+        }
+    }
+}
+
+#[test]
+fn a_previous_reader_can_clear_an_omitted_recipe_default() {
+    for migrate in [true, false] {
+        let w = world();
+        let app = w.add("Kitchen", TEA);
+        let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+        w.store.edit(&[tea], &you()).unwrap();
+        let definition = r#"Text? = "No instructions""#;
+        let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {definition}"));
+        w.store.switch_in(&w.alter(app, |p| p.code = extended.clone())).unwrap();
+        let recipes =
+            extended.replace("app Kitchen", "app Recipes").replace("Recipe read", "Recipe read, change").replace("Text(r.name)", r#"Button(r.name, press:()=>{ change r { instructions=none } })"#);
+        let reader = w.add("Recipes", &recipes);
+        let published = migrate.then(|| w.store.switch_in(&w.alter(app, |p| p.code = recipe_conversion(definition, definition))).unwrap());
+        let mut door = w.door(reader);
+        let mut other = w.door(reader);
+        let read = |door: &mut Door| door.things(&all("Recipe"), NOW).unwrap().remove(0);
+        let history = || w.store.versions("Recipe", "tea").unwrap();
+        let before = read(&mut door);
+        let count = history().len();
+        assert_eq!(before.body.get("instructions"), None);
+        assert_eq!(read(&mut other).revision, before.revision);
+        other.begin();
+        other.edit(set("Recipe", "tea", json!({"instructions":"Steep"})), None).unwrap();
+
+        let clear = || set("Recipe", "tea", json!({"instructions":null}));
+        door.begin();
+        door.edit(clear(), None).unwrap();
+        assert_eq!(read(&mut door).body.get("instructions"), Some(&J::Null));
+        assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap().get("instructions"), None);
+        assert_eq!(door.commit(1, NOW).unwrap(), May::Yes);
+        let after = read(&mut door);
+        assert_eq!(after.body.get("instructions"), Some(&J::Null));
+        assert!(after.revision > before.revision);
+        let versions = history();
+        assert_eq!(versions.len(), count + 1);
+        assert_eq!(versions[count].body.as_ref().unwrap().get("instructions"), Some(&J::Null));
+        let conflict = other.commit(2, NOW).unwrap_err();
+        let conflict = conflict.downcast_ref::<Conflict>().unwrap();
+        assert_eq!((conflict.expected, conflict.actual), (before.revision, after.revision));
+
+        door.begin();
+        door.edit(clear(), None).unwrap();
+        assert_eq!(door.commit(3, NOW).unwrap(), May::Yes);
+        assert_eq!(history().len(), versions.len());
+        if let Some(change) = published {
+            let undone = w.store.undo(change.change, NOW).unwrap();
+            assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap().get("instructions"), Some(&J::Null));
+            w.store.undo(undone.change, NOW).unwrap();
+            assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap().get("instructions"), Some(&J::Null));
+        }
+    }
+}
+
+#[test]
+fn an_explicit_null_is_a_record_edit_even_when_the_values_compare_equal() {
+    let w = world();
+    let app = TEA.replace("minutes: Int", r#"minutes: Int, instructions: Text? = "Steep""#);
+    w.add("Kitchen", &app);
+    let old = json!({"name":"Tea","minutes":5});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: old }], &you()).unwrap();
+    let edit = |fields| Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields };
+    w.store.edit(&[edit(Map::from_iter([("name".into(), json!("Tea 2"))]))], &you()).unwrap();
+    let rename = w.store.newest().unwrap();
+    let old = w.store.get("Recipe", "tea").unwrap().unwrap();
+    w.store.edit(&[edit(Map::from_iter([("instructions".into(), J::Null)]))], &you()).unwrap();
+    let saved = w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert!(otalk_store::data::same(&old, &saved));
+    assert_eq!(saved.get("instructions"), Some(&J::Null));
+    let revision = w.store.revision("Recipe", "tea").unwrap();
+    w.store.edit(&[edit(Map::from_iter([("minutes".into(), json!(5.0))]))], &you()).unwrap();
+    assert_eq!(w.store.revision("Recipe", "tea").unwrap(), revision);
+
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    let plan = w.store.plan_inverse(rename).unwrap();
+    assert!(plan.changes[0].conflicts.is_empty());
+    let redo = w.store.apply_inverse(&plan, NOW).unwrap();
+    assert_eq!(tea()["name"], "Tea");
+    assert_eq!(tea().get("instructions"), Some(&J::Null));
+    assert_eq!(plan.changes[0].proposed, Some(tea()));
+    w.store.apply_inverse(&w.store.plan_inverse(redo).unwrap(), NOW + 1).unwrap();
+    assert_eq!(tea()["name"], "Tea 2");
+    assert_eq!(tea().get("instructions"), Some(&J::Null));
+    let restore = w.store.apply_inverse(&w.store.plan_inverse(revision).unwrap(), NOW + 2).unwrap();
+    assert_eq!(tea(), json!({"name":"Tea 2","minutes":5}));
+    w.store.apply_inverse(&w.store.plan_inverse(restore).unwrap(), NOW + 3).unwrap();
+    assert_eq!(tea().get("instructions"), Some(&J::Null));
+}
+
+#[test]
+fn selective_undo_preserves_removal_of_an_added_null() {
+    let w = world();
+    let app = TEA.replace("minutes: Int", r#"minutes: Int, instructions: Text? = "Steep""#);
+    w.add("Kitchen", &app);
+    let old = json!({"name":"Tea","minutes":5});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: old }], &you()).unwrap();
+    let edit = |key: &str, value| Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [(key.into(), value)].into_iter().collect() };
+    w.store.edit(&[edit("instructions", J::Null)], &you()).unwrap();
+    let clear = w.store.newest().unwrap();
+    w.store.edit(&[edit("name", json!("Tea 2"))], &you()).unwrap();
+    let rename = w.store.newest().unwrap();
+    w.store.apply_inverse(&w.store.plan_inverse(clear).unwrap(), NOW).unwrap();
+    let rename_plan = w.store.plan_inverse(rename).unwrap();
+    assert_eq!(rename_plan.changes[0].proposed, Some(json!({"name":"Tea","minutes":5})));
+    w.store.apply_inverse(&rename_plan, NOW + 1).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap().get("instructions"), None);
+}
+
+#[test]
+fn recipe_migration_rejects_missing_required_fields_and_different_defaults() {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let original = json!({"name":"Tea","minutes":5});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: original.clone() }], &you()).unwrap();
+    let old = r#"Text = "No instructions""#;
+    let dynamic = r#"Text = "Time {now().hour}""#;
+    for (prior, current) in [(old, "Text"), ("Text", old), (old, r#"Text = "Steep""#), (old, "Int = 1"), (dynamic, dynamic), (r#"Text? = "No instructions""#, r#"Text? = "Changed""#)] {
+        let change = w.alter(app, |p| p.code = recipe_conversion(prior, current));
+        let version = w.store.newest().unwrap();
+        let preview = w.store.preview_change(&change);
+        let publish = w.store.switch_in(&change);
+        assert!(preview.is_err() && publish.is_err(), "{prior} to {current}");
+        assert_eq!(w.store.newest().unwrap(), version);
+        assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), original);
+    }
+}
+
+#[test]
+fn recipe_rollback_cannot_turn_a_different_default_into_null() {
+    let w = world();
+    let prior = r#"Text? = "No instructions""#;
+    let old = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {prior}"));
+    let app = w.add("Kitchen", &old);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5,"instructions":null}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let change = w.alter(app, |p| p.code = recipe_conversion(prior, r#"Text? = "Steep""#));
+    let published = w.store.switch_in(&change).unwrap();
+    let original = json!({"name":"Mint","minutes":60_000});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "mint".into(), body: original.clone() }], &you()).unwrap();
+    let version = w.store.newest().unwrap();
+    assert!(w.store.undo(published.change, NOW).is_err());
+    assert_eq!(w.store.newest().unwrap(), version);
+    assert_eq!(w.store.get("Recipe", "mint").unwrap().unwrap(), original);
+}
+
+fn require_original_recipe_default(prior: &str, extension: bool, unavailable: bool) {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {prior}"));
+    let source = if extension {
+        w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"))
+    } else {
+        w.store.switch_in(&w.alter(app, |p| p.code = extended)).unwrap();
+        app
+    };
+    let edit = |name: &str, value: &str| Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [(name.to_owned(), json!(value))].into_iter().collect() };
+    w.store.edit(&[edit("name", "Black tea")], &you()).unwrap();
+    let claimed = r#"Text = "Steep""#;
+    let change = w.alter(app, |p| p.code = recipe_conversion(claimed, claimed));
+    if unavailable {
+        let id = w.store.app(source).unwrap().unwrap().version.id;
+        let c = rusqlite::Connection::open(w._dir.path().join("records.sqlite3")).unwrap();
+        c.execute("update versions set code=replace(code,'Text(r.name)','Text(r.unavailable)') where id=?", [id]).unwrap();
+    }
+
+    let before = w.store.newest().unwrap();
+    let preview = w.store.preview_change(&change);
+    let publish = w.store.switch_in(&change);
+    assert!(preview.is_err() && publish.is_err(), "unverified default from app {source}. Preview accepted = {}, publication accepted = {}", preview.is_ok(), publish.is_ok());
+    assert_eq!(w.store.newest().unwrap(), before);
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(tea(), json!({"name":"Black tea","minutes":5}));
+
+    w.store.edit(&[edit("instructions", "Pour hot water")], &you()).unwrap();
+    w.store.preview_change(&change).unwrap();
+    let updated = w.store.switch_in(&change).unwrap();
+    assert_eq!(tea(), json!({"name":"Black tea","minutes":300_000,"instructions":"Pour hot water"}));
+    if !unavailable {
+        let undone = w.store.undo(updated.change, NOW).unwrap();
+        assert_eq!(tea()["instructions"], "Pour hot water");
+        w.store.undo(undone.change, NOW).unwrap();
+        assert_eq!(tea()["instructions"], "Pour hot water");
+    }
+}
+
+#[test]
+fn recipe_defaults_must_match_the_installed_app() {
+    require_original_recipe_default(r#"Text = "No instructions""#, false, false);
+}
+
+#[test]
+fn recipe_defaults_must_match_the_installed_extension() {
+    require_original_recipe_default(r#"Text = "No instructions""#, true, false);
+}
+
+#[derive(Clone, Copy)]
+enum RecipeField {
+    Direct,
+    Rename,
+    Flag,
+}
+
+fn optional_recipe_field(extension: bool, prior: &str, field: RecipeField) {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let before = json!({"name":"Tea","minutes":5});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: before.clone() }], &you()).unwrap();
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {prior}"));
+    if extension {
+        w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+    } else {
+        w.store.switch_in(&w.alter(app, |p| p.code = extended)).unwrap();
+    }
+
+    let defaulted = prior == TEXT_DEFAULT;
+    let expected = if defaulted { json!("No instructions") } else { J::Null };
+    let (name, ty, expression, converted) = match field {
+        RecipeField::Direct => ("instructions", "Text?", "instructions", expected.clone()),
+        RecipeField::Rename => ("steps", "Text?", "steps", expected.clone()),
+        RecipeField::Flag => ("written", "Int", r#"match written { 1 => "No instructions", 0 => none }"#, json!(i32::from(defaulted))),
+    };
+    let change = w.alter(app, |p| {
+        p.code = recipe_conversion("Text?", "Text?").replacen("instructions: Text?", &format!("{name}: {ty}"), 1).replace("instructions = instructions", &format!("instructions = {expression}"))
+    });
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(tea(), before);
+    if defaulted {
+        let version = w.store.newest().unwrap();
+        let preview = w.store.preview_change(&change);
+        let published = w.store.switch_in(&change);
+        assert!(preview.is_err() && published.is_err(), "preview accepted = {}, publication accepted = {}, saved {}", preview.is_ok(), published.is_ok(), tea());
+        assert_eq!(w.store.newest().unwrap(), version);
+        assert_eq!(tea(), before);
+        let edit = Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("instructions".into(), expected.clone())].into_iter().collect() };
+        w.store.edit(&[edit], &you()).unwrap();
+    }
+
+    w.store.preview_change(&change).unwrap();
+    let published = w.store.switch_in(&change).unwrap();
+    assert_eq!(tea()["minutes"], 300_000);
+    assert_eq!(tea()[name], converted);
+    w.store.undo(published.change, NOW).unwrap();
+    assert_eq!(tea()["minutes"], 5);
+    assert_eq!(tea()["instructions"], expected);
+}
+
+const TEXT_DEFAULT: &str = r#"Text? = "No instructions""#;
+
+#[test]
+fn optional_recipe_fields_cannot_drop_an_owner_default() {
+    optional_recipe_field(false, TEXT_DEFAULT, RecipeField::Direct);
+}
+
+#[test]
+fn optional_recipe_fields_cannot_drop_an_extension_default() {
+    optional_recipe_field(true, TEXT_DEFAULT, RecipeField::Direct);
+}
+
+#[test]
+fn optional_recipe_fields_cannot_drop_a_default_when_renamed() {
+    for extension in [false, true] {
+        optional_recipe_field(extension, TEXT_DEFAULT, RecipeField::Rename);
+    }
+}
+
+#[test]
+fn optional_recipe_fields_cannot_drop_a_default_when_converted() {
+    for extension in [false, true] {
+        optional_recipe_field(extension, TEXT_DEFAULT, RecipeField::Flag);
+    }
+}
+
+#[test]
+fn optional_recipe_fields_without_defaults_can_migrate() {
+    for extension in [false, true] {
+        for field in [RecipeField::Direct, RecipeField::Rename, RecipeField::Flag] {
+            for prior in ["Text?", "Text? = none"] {
+                optional_recipe_field(extension, prior, field);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_clock_read_cannot_prove_a_recipe_default() {
+    require_original_recipe_default(r#"Text = "Time {now().hour}""#, false, false);
+}
+
+#[test]
+fn an_unavailable_app_cannot_prove_a_recipe_default() {
+    for extension in [false, true] {
+        require_original_recipe_default(r#"Text = "Steep""#, extension, true);
+    }
+}
+
+#[test]
+fn unrelated_recipes_do_not_supply_defaults() {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let same = r#"Text = "Steep""#;
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {same}"));
+    let other = extended.replace("app Kitchen", "app Baking").replace("minutes: Int", "minutes: Text").replace("Steep", "Bake");
+    let baking = w.add("Baking", &other);
+    assert_eq!(&*w.door(baking).ready.vias["Recipe"].kind, "Baking.Recipe");
+    let reader = extended.replace("app Kitchen", "app Recipes").replace("Text(r.name)", r#"Text("Lunch"); Text(r.name)"#);
+    w.add("Recipes", &reader);
+    let change = w.alter(app, |p| p.code = recipe_conversion(same, same));
+    w.store.preview_change(&change).unwrap();
+    w.store.switch_in(&change).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), json!({"name":"Tea","minutes":300_000}));
+}
+
+#[test]
+fn a_separate_collection_cannot_stand_in_for_a_removed_extension() {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let same = r#"Text = "Steep""#;
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {same}"));
+    let reader = w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+    let baking = w.add("Baking", &extended.replace("app Kitchen", "app Baking").replace("minutes: Int", "minutes: Text"));
+    assert_eq!(&*w.door(baking).ready.vias["Recipe"].kind, "Baking.Recipe");
+    w.store.switch_in(&change(vec![To::Remove { app: reader }])).unwrap();
+    let update = w.alter(app, |p| p.code = recipe_conversion(same, same));
+    assert!(w.store.preview_change(&update).is_err());
+    assert!(w.store.switch_in(&update).is_err());
+    let edit = Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("instructions".into(), json!("Steep"))].into_iter().collect() };
+    w.store.edit(&[edit], &you()).unwrap();
+    w.store.switch_in(&update).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["instructions"], "Steep");
+}
+
+#[test]
+fn recipe_defaults_match_enum_cases_across_reordered_declarations() {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let brewing = "enum Brewing { hot, cold }";
+    let original = "Brewing = .hot";
+    let old = TEA.replace("kind Recipe", &format!("enum Day {{ monday, tuesday }}\n{brewing}\nkind Recipe")).replace("minutes: Int", &format!("minutes: Int, instructions: {original}"));
+    w.store.switch_in(&w.alter(app, |p| p.code = old)).unwrap();
+    let update = |value| w.alter(app, |p| p.code = recipe_conversion(value, value).replace("kind Recipe", &format!("{brewing}\nkind Recipe")));
+    assert!(w.store.preview_change(&update("Brewing = .cold")).is_err());
+    w.store.switch_in(&update(original)).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), json!({"name":"Tea","minutes":300_000}));
+}
+
+#[test]
+fn keeping_a_recipe_field_checks_an_older_readers_own_default() {
+    let w = world();
+    let first = TEA.replace("minutes: Int", r#"minutes: Int, steep: Int, instructions: Text = "Steep""#);
+    let owner = w.add("Kitchen", &first);
+    let reader = w.add("Recipes", &first.replace("app Kitchen", "app Recipes").replace("Steep", "Pour"));
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5,"steep":2}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let next = first.replace("minutes: Int", "minutes: Duration")
+        + r#"
+        kind EarlyRecipe { name: Text, minutes: Int, steep: Int, instructions: Text = "Steep" }
+        lens EarlyRecipe from Recipe {
+            name = name
+            minutes = minutes / 1min
+            steep = steep
+            instructions = instructions
+        }"#;
+    w.store.switch_in(&w.alter(owner, |p| p.code = next)).unwrap();
+    let read = || w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body.as_ref().clone();
+    assert!(read().get("instructions").is_none());
+    let last = TEA.replace("minutes: Int", "minutes: Duration, steep: Duration")
+        + r#"
+        kind LastRecipe { name: Text, minutes: Duration, steep: Int, instructions: Text = "Steep" }
+        lens LastRecipe from Recipe {
+            name = name
+            minutes = minutes
+            steep = steep / 1min
+            instructions = kept("Steep")
+        }"#;
+    let change = w.alter(owner, |p| p.code = last);
+    let before = w.store.newest().unwrap();
+    let version = w.store.app(owner).unwrap().unwrap().version.id;
+    let versions = w.store.versions("Recipe", "tea").unwrap().len();
+    let stored = w.store.get("Recipe", "tea").unwrap().unwrap();
+    let preview = w.store.preview_change(&change);
+    let published = w.store.switch_in(&change);
+    assert!(preview.is_err() && published.is_err(), "preview accepted = {}, publication accepted = {}, old reader sees {}", preview.is_ok(), published.is_ok(), read());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version.id, version);
+    assert_eq!(w.store.versions("Recipe", "tea").unwrap().len(), versions);
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), stored);
+    assert_eq!(read(), json!({"name":"Tea","minutes":5,"steep":2}));
+    let write = Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("instructions".into(), json!("Pour"))].into_iter().collect() };
+    w.store.edit(&[write], &you()).unwrap();
+    w.store.preview_change(&change).unwrap();
+    let published = w.store.switch_in(&change).unwrap();
+    assert_eq!(read(), json!({"name":"Tea","minutes":5,"steep":2,"instructions":"Pour"}));
+    let rolled = w.store.undo(published.change, NOW).unwrap();
+    assert_eq!(read()["instructions"], "Pour");
+    let redone = w.store.undo(rolled.change, NOW).unwrap();
+    assert_eq!(read()["instructions"], "Pour");
+    w.store.undo(redone.change, NOW).unwrap();
+    assert_eq!(read()["instructions"], "Pour");
+}
+
+#[test]
+fn an_earlier_reader_still_supplies_its_recipe_default_on_rollback() {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = json!({"name":"Tea","minutes":5});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: tea.clone() }], &you()).unwrap();
+    let definition = r#"Text = "No instructions""#;
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {definition}"));
+    let reader = w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+    let read = || w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body.as_ref().clone();
+    let update = w.alter(owner, |p| p.code = recipe_conversion(definition, definition));
+    let published = w.store.switch_in(&update).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.code = TEA.replace("minutes: Int", "minutes: Duration"))).unwrap();
+    assert_eq!(read(), tea);
+    w.store.undo(published.change, NOW).unwrap();
+    assert_eq!(read(), tea);
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), tea);
+    let unrelated = w.alter(owner, |p| p.code = TEA.replace("Text(r.name)", r#"Text("Recipe {r.name}")"#));
+    w.store.preview_change(&unrelated).unwrap();
+    w.store.switch_in(&unrelated).unwrap();
+    assert_eq!(read(), tea);
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), tea);
+
+    let reapply = w.alter(owner, |p| p.code = recipe_conversion(definition, definition));
+    w.store.preview_change(&reapply).unwrap();
+    let again = w.store.switch_in(&reapply).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), json!({"name":"Tea","minutes":300_000}));
+    assert_eq!(read(), tea);
+    let rolled = w.store.undo(again.change, NOW).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), tea);
+    assert_eq!(read(), tea);
+    w.store.undo(rolled.change, NOW).unwrap();
+    assert_eq!(read(), tea);
+}
+
+#[test]
+fn a_renamed_recipe_field_preserves_what_an_earlier_reader_saw() {
+    let w = world();
+    let first = TEA.replace("minutes: Int", r#"minutes: Int, steep: Int, instructions: Text? = "Steep""#);
+    let owner = w.add("Kitchen", &first);
+    let reader = w.add("Recipes", &first.replace("app Kitchen", "app Recipes"));
+    let next = first.replace("minutes: Int", "minutes: Duration").replace("instructions:", "steps:")
+        + r#"
+        kind EarlyRecipe { name: Text, minutes: Int, steep: Int, instructions: Text? = "Steep" }
+        lens EarlyRecipe from Recipe {
+            name = name
+            minutes = minutes / 1min
+            steep = steep
+            instructions = steps
+        }"#;
+    w.store.switch_in(&w.alter(owner, |p| p.code = next)).unwrap();
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":300_000,"steep":2}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let read = || w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body.clone();
+    assert_eq!(read().get("instructions"), Some(&J::Null));
+    let last = TEA.replace("minutes: Int", "minutes: Duration, steep: Duration")
+        + r#"
+        kind LastRecipe { name: Text, minutes: Duration, steep: Int, steps: Text? = "Steep" }
+        lens LastRecipe from Recipe {
+            name = name
+            minutes = minutes
+            steep = steep / 1min
+            steps = kept("Steep")
+        }"#;
+    let change = w.alter(owner, |p| p.code = last);
+    let preview = w.store.preview_change(&change);
+    let published = w.store.switch_in(&change);
+    assert!(preview.is_err() && published.is_err(), "old reader now sees {}", read());
+    assert_eq!(read().get("instructions"), Some(&J::Null));
+}
+
+#[test]
+fn a_reader_of_an_older_recipe_schema_cannot_define_a_current_default() {
+    let w = world();
+    let first = TEA.replace("minutes: Int", "minutes: Int, steep: Int");
+    let app = w.add("Kitchen", &first);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5,"steep":2}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let earlier = first.replace("app Kitchen", "app Earlier").replace("steep: Int", r#"steep: Int, instructions: Text = "Earlier""#);
+    w.add("Earlier", &earlier);
+    let second = first.replace("minutes: Int", "minutes: Duration");
+    let next = second.clone()
+        + r#"
+      kind EarlyRecipe { name: Text, minutes: Int, steep: Int, instructions: Text = "Earlier" }
+      lens EarlyRecipe from Recipe {
+        name = name
+        minutes = minutes / 1min
+        steep = steep
+        instructions = kept("Earlier")
+      }"#;
+    w.store.switch_in(&w.alter(app, |p| p.code = next)).unwrap();
+    let current = second.replace("steep: Int", r#"steep: Int, instructions: Text = "Steep""#);
+    let reader = w.add("Current", &current.replace("app Kitchen", "app Current"));
+    assert_eq!(&*w.door(reader).ready.vias["Recipe"].kind, "Recipe");
+    let third = current.replace("steep: Int", "steep: Duration")
+        + r#"
+      kind LastRecipe { name: Text, minutes: Duration, steep: Int, instructions: Text = "Steep" }
+      lens LastRecipe from Recipe {
+        name = name
+        minutes = minutes
+        steep = steep / 1min
+        instructions = instructions
+      }"#;
+    let update = w.alter(app, |p| p.code = third);
+    w.store.preview_change(&update).unwrap();
+    w.store.switch_in(&update).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap().get("instructions"), None);
+}
+
+#[test]
+fn kept_recipe_defaults_must_match_the_installed_value() {
+    let original_text = r#""No instructions""#;
+    for extension in [false, true] {
+        for (ty, prior) in [("Text", original_text), ("Text?", original_text), ("Text", r#""Time {now().hour}""#)] {
+            let w = world();
+            let app = w.add("Kitchen", TEA);
+            let original = json!({"name":"Tea","minutes":5});
+            w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: original.clone() }], &you()).unwrap();
+            let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {ty} = {prior}"));
+            if !extension {
+                w.store.switch_in(&w.alter(app, |p| p.code = extended.clone())).unwrap();
+            }
+            let reader = w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+            let next = |declared, fallback| {
+                w.alter(app, |p| {
+                    p.code = TEA.replace("minutes: Int", "minutes: Duration")
+                        + &format!(
+                            r#"
+                    kind OldRecipe {{ name: Text, minutes: Int, instructions: {ty} = {declared} }}
+                    lens OldRecipe from Recipe {{
+                        name = name
+                        minutes = minutes / 1min
+                        instructions = kept({fallback})
+                    }}"#
+                        );
+                })
+            };
+            let changed = r#""Steep""#;
+            let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+            let before = w.store.newest().unwrap();
+            for declared in [changed, prior] {
+                let change = next(declared, changed);
+                let preview = w.store.preview_change(&change);
+                let published = w.store.switch_in(&change);
+                assert!(preview.is_err() && published.is_err(), "unexpectedly saved {}", tea());
+                assert_eq!(w.store.newest().unwrap(), before);
+                assert_eq!(tea(), original);
+            }
+            if prior == original_text {
+                w.store.preview_change(&next(changed, prior)).unwrap();
+            }
+            let edit = Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("instructions".into(), json!("Pour hot water"))].into_iter().collect() };
+            w.store.edit(&[edit], &you()).unwrap();
+            let published = w.store.switch_in(&next(changed, changed)).unwrap();
+            assert_eq!(tea()["OldRecipe.instructions"], "Pour hot water");
+            assert_eq!(w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body["instructions"], "Pour hot water");
+            w.store.undo(published.change, NOW).unwrap();
+            assert_eq!(tea()["instructions"], "Pour hot water");
+        }
+    }
+}
+
+#[test]
+fn kept_recipe_defaults_use_the_typed_values() {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let fields = "milk: Bool = true, cups: Int = 2, batch: Int = 4000000000, amount: Num = 1.5, serial: Num = 9007199254740992.0, wait: Duration = 1min, mode: Brewing = .hot";
+    let brewing = "\nenum Brewing { hot, cold }";
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, {fields}")) + brewing;
+    w.store.switch_in(&w.alter(app, |p| p.code = extended)).unwrap();
+    let code = TEA.replace("minutes: Int", "minutes: Duration")
+        + brewing
+        + &format!(
+            r#"
+        kind OldRecipe {{ name: Text, minutes: Int, {fields} }}
+        lens OldRecipe from Recipe {{
+            name = name
+            minutes = minutes / 1min
+            milk = kept(true)
+            cups = kept(2)
+            batch = kept(4000000000)
+            amount = kept(1.5)
+            serial = kept(9007199254740992)
+            wait = kept(1min)
+            mode = kept(.hot)
+        }}"#
+        );
+    let update = w.alter(app, |p| p.code = code.clone());
+    w.store.preview_change(&update).unwrap();
+    for (from, to) in [("true", "false"), ("2", "3"), ("4000000000", "4000000001"), ("1.5", "1.6"), ("9007199254740992", "9007199254740993"), ("1min", "2min"), (".hot", ".cold")] {
+        let changed = w.alter(app, |p| p.code = code.replace(&format!("kept({from})"), &format!("kept({to})")));
+        assert!(w.store.preview_change(&changed).is_err(), "{from} to {to}");
+    }
+    let published = w.store.switch_in(&update).unwrap();
+    w.store.undo(published.change, NOW).unwrap();
+    assert_eq!(
+        w.store.get("Recipe", "tea").unwrap().unwrap(),
+        json!({"name":"Tea","minutes":5,"milk":true,"cups":2,"batch":4000000000_i64,"amount":1.5,"serial":9007199254740992_i64,"wait":60000,"mode":"hot"})
+    );
+}
+
+#[test]
+fn recipe_defaults_preserve_the_lens_text_used_for_access() {
+    let source = r#"app Cards {
+        needs Card read because "Show recipe instructions"
+        view { for c in Card.all() { Text(c.instructions) } }
+    }
+    kind Recipe { instructions: Text = "No instructions" }
+    kind Card { instructions: Text = "No instructions" }
+    lens Card from Recipe { instructions = instructions }"#;
+    let w = world();
+    let app = w.add("Cards", source);
+    let ready = w.store.ready(w.store.app(app).unwrap().unwrap().version.id).unwrap();
+    let need = &ready.program.needs[0];
+    let before = r#"[Lens { name: "Card", from: "Recipe", fields: [("instructions", Same("instructions"))], only: [], hidden: [], one_by_one: false }] None"#;
+    let parts = [ready.program.facts.accesses[0].fingerprint.to_string(), before.to_owned()];
+    assert_eq!(ready.code_of(need), format!("{:016x}", otalk_lang::facts::fingerprint(parts)));
+}
+
+#[test]
+fn a_short_recipe_view_cannot_replace_the_old_record_during_migration() {
+    let old = r#"app Kitchen {
+        needs Recipe read because "Show the recipes"
+        view { for r in Recipe.all() { Text(r.name) } }
+    }
+    kind Recipe { name: Text, minutes: Int }"#;
+    let short = r#"
+    kind Card { name: Text, minutes: Int }
+    lens Card from Recipe {
+        name = name
+        minutes = minutes / 1min
+    }"#;
+    for (field, extension) in [("Text", false), ("Text? = none", false), ("Text? = none", true)] {
+        let w = world();
+        let declared = old.replace("minutes: Int", &format!("minutes: Int, instructions: {field}"));
+        let app = w.add("Kitchen", if extension { old } else { &declared });
+        let reader = w.add("Recipes", &declared.replace("app Kitchen", "app Recipes"));
+        let mut visitor = w.door(reader);
+        let original = json!({"name":"Soup","minutes":30,"instructions":"Simmer until thick","extra.photo":"soup.png"});
+        let soup = Edit::Add { kind: "Recipe".into(), id: "soup".into(), body: original.clone() };
+        w.store.edit(&[soup], &you()).unwrap();
+        if field != "Text" {
+            let empty = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+            w.store.edit(&[empty], &you()).unwrap();
+        }
+        let brief = old.replace("minutes: Int", "minutes: Duration") + short;
+        let bad = w.alter(app, |p| p.code = brief.clone());
+        let before = w.store.newest().unwrap();
+        let preview = w.store.preview_change(&bad);
+        let commit = w.store.switch_in(&bad);
+        assert!(preview.is_err() && commit.is_err(), "{field}, extension {extension}");
+        assert_eq!(w.store.newest().unwrap(), before);
+        assert_eq!(w.store.get("Recipe", "soup").unwrap().unwrap(), original);
+        assert_eq!(visitor.things(&all("Recipe"), NOW).unwrap()[0].body["instructions"], "Simmer until thick");
+        let default = if field == "Text" { r#""No instructions""# } else { "none" };
+        let complete = format!(
+            r#"{brief}
+        kind OldRecipe {{ name: Text, minutes: Int, instructions: {field} }}
+        lens OldRecipe from Recipe {{
+            name = name
+            minutes = minutes / 1min
+            instructions = kept({default})
+        }}"#
+        );
+        let good = w.alter(app, |p| p.code = complete);
+        w.store.preview_change(&good).expect("the complete lens");
+        let published = w.store.switch_in(&good).unwrap();
+        let saved = w.store.get("Recipe", "soup").unwrap().unwrap();
+        assert_eq!(saved["minutes"], 1_800_000);
+        assert_eq!(saved["OldRecipe.instructions"], "Simmer until thick");
+        assert_eq!(saved["extra.photo"], "soup.png");
+        if field != "Text" {
+            let tea = w.store.get("Recipe", "tea").unwrap().unwrap();
+            assert_eq!(tea["minutes"], 300_000);
+            assert!(tea["OldRecipe.instructions"].is_null());
+        }
+        let rollback = w.store.undo(published.change, NOW).expect("restore the previous fields");
+        assert_eq!(w.store.get("Recipe", "soup").unwrap().unwrap()["instructions"], "Simmer until thick");
+        assert!(w.store.fields_for("Recipe").unwrap().iter().any(|field| field.name == "instructions"));
+        let republished = w.store.undo(rollback.change, NOW).expect("redo the complete migration");
+        assert_eq!(w.store.get("Recipe", "soup").unwrap().unwrap()["OldRecipe.instructions"], "Simmer until thick");
+        if extension {
+            let remove = ["soup", "tea"].map(|id| Edit::Delete { kind: "Recipe".into(), id: id.into() });
+            w.store.edit(&remove, &you()).unwrap();
+            let empty = w.store.undo(republished.change, NOW).expect("restore the empty kind");
+            assert!(w.store.fields_for("Recipe").unwrap().iter().any(|field| field.name == "instructions"));
+            w.store.undo(empty.change, NOW).expect("migrate the empty kind again");
+        }
+    }
+}
+
+#[test]
+fn undo_of_a_rename_cannot_replace_a_default_with_null() {
+    let w = world();
+    let prior = r#"Text? = "No instructions""#;
+    let old = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {prior}"));
+    let app = w.add("Kitchen", &old);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5,"instructions":null}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let change = w.alter(app, |p| p.code = recipe_conversion(prior, r#"Text? = "Steep""#).replacen("instructions:", "steps:", 1).replace("instructions = instructions", "instructions = steps"));
+    let published = w.store.switch_in(&change).unwrap();
+    let original = json!({"name":"Mint","minutes":60_000});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "mint".into(), body: original.clone() }], &you()).unwrap();
+    let version = w.store.newest().unwrap();
+    let mint = || w.store.get("Recipe", "mint").unwrap().unwrap();
+    assert!(w.store.undo(published.change, NOW).is_err(), "undo saved {}", mint());
+    assert_eq!(w.store.newest().unwrap(), version);
+    assert_eq!(mint(), original);
+    w.store.edit(&[Edit::Change { kind: "Recipe".into(), id: "mint".into(), fields: [("steps".into(), json!("Steep"))].into_iter().collect() }], &you()).unwrap();
+    w.store.undo(published.change, NOW).unwrap();
+    assert_eq!(mint(), json!({"name":"Mint","minutes":1,"instructions":"Steep"}));
+}
+
+#[test]
+fn writing_an_omitted_default_requires_the_owner_and_the_reader_to_agree() {
+    let w = world();
+    let app = w.add("Kitchen", TEA);
+    let original = json!({"name":"Tea","minutes":5});
+    w.store.edit(&[Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: original.clone() }], &you()).unwrap();
+    let owner = TEA.replace("minutes: Int", r#"minutes: Int, instructions: Text = "No instructions""#);
+    w.store.switch_in(&w.alter(app, |p| p.code = owner.clone())).unwrap();
+    let reader = w.add("Recipes", &owner.replace("app Kitchen", "app Recipes").replace("No instructions", "Steep"));
+    let change = w.alter(app, |p| {
+        p.code = TEA.replace("minutes: Int", "minutes: Duration")
+            + r#"
+              kind OldRecipe { name: Text, minutes: Int, instructions: Text = "No instructions" }
+              lens OldRecipe from Recipe {
+                  name = name
+                  minutes = minutes / 1min
+                  instructions = kept("No instructions")
+              }"#
+    });
+    let preview = w.store.preview_change(&change);
+    let publication = w.store.switch_in(&change);
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert!(preview.is_err() && publication.is_err(), "conversion saved {}", tea());
+    assert_eq!(tea(), original);
+    w.store.edit(&[Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("instructions".into(), json!("Rinse"))].into_iter().collect() }], &you()).unwrap();
+    w.store.switch_in(&change).unwrap();
+    assert_eq!(w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body["instructions"], "Rinse");
 }

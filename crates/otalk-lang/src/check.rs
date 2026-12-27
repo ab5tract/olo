@@ -1680,7 +1680,10 @@ impl<'a> Checker<'a> {
         for l in &file.lenses {
             let adds = self.out.needs.iter().any(|n| matches!(&n.access, Access::Add(k) if *k == l.name.text));
             match crate::lens::check(l, &self.out.types, self.source, adds) {
-                Ok(l) => self.out.lenses.push(l),
+                Ok(mut lens) => {
+                    lens.check_defaults(&self.out.types, &self.out.funcs);
+                    self.out.lenses.push(lens);
+                }
                 Err(p) => self.problems.extend(p),
             }
         }
