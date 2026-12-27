@@ -390,10 +390,11 @@ struct Targets {
     /// Its shared-memory frames, drawn here first (only where they
     /// changed) and read back.
     target: Option<ShmTarget>,
-    /// The shared-memory buffer that received the texture's last frame,
-    /// until another session draws into it (`drawn_by_another`).
-    /// Keep its identity alone so a discarded pool can go away.
+    /// The last shared-memory buffer, and what the other two missed
+    /// while a viewer rotated through a pair or a triple. Keep only the
+    /// identities so a discarded pool can go away.
     last_shm: Option<ObjectId>,
+    older: Vec<(ObjectId, Rectangle<i32, BufferCoords>)>,
     /// The dmabuf it was last drawn into, which holds that frame unless the
     /// client damages it: drawn into again, only what changed is.
     drawn_into: Option<(smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer, OutputDamageTracker, Size<i32, Physical>, f64)>,
@@ -975,7 +976,10 @@ where
             }
         };
         let drawn = tracker.render_output(renderer, &mut fb, 1, elements, clear).map_err(|e| other(&e))?;
-        let region = if !new_target && previous.as_ref() == Some(&buffer.id()) { read_region(full, drawn.damage.map_or(&[], Vec::as_slice), damage, frame.damage()) } else { full };
+        let changed = read_region(full, drawn.damage.map_or(&[], Vec::as_slice), damage, Vec::new());
+        let missed = rotate(&mut cast.older, previous.filter(|_| !new_target), &buffer.id(), changed);
+        // Only this buffer needs the viewer's repairs.
+        let region = missed.map_or(full, |area| read_region(full, &[], &[area], frame.damage()));
         // The software renderer can put the BGRA rows straight into
         // a fixed-size pool. On any failure overwrite the same region.
         if renderer.copy_framebuffer_to_shm(&fb, region, &buffer) {
@@ -1014,12 +1018,35 @@ where
     }
 }
 
+/// Add this update to the damage waiting for each other buffer. The
+/// caller records the new front buffer only on success. A failed copy,
+/// a different renderer or a new target starts the next frame afresh.
+fn rotate(older: &mut Vec<(ObjectId, Rectangle<i32, BufferCoords>)>, previous: Option<ObjectId>, next: &ObjectId, changed: Rectangle<i32, BufferCoords>) -> Option<Rectangle<i32, BufferCoords>> {
+    let Some(previous) = previous else {
+        older.clear();
+        return None;
+    };
+    for (_, missed) in older.iter_mut() {
+        *missed = missed.merge(changed);
+    }
+    if previous == *next {
+        return Some(changed);
+    }
+    let repair = older.iter().position(|(id, _)| id == next).map(|i| older.remove(i).1);
+    if older.len() == 2 {
+        older.remove(0);
+    }
+    older.push((previous, changed));
+    repair
+}
+
 /// `buffer` no longer holds the last frame of any of `others`: the next
 /// one they draw into it is drawn or copied whole, or it would leave the
 /// picture of another window around their own change.
 fn drawn_by_another<'a>(buffer: &ObjectId, others: impl Iterator<Item = &'a mut Targets>) {
     for targets in others {
         targets.last_shm.take_if(|last| last == buffer);
+        targets.older.retain(|(id, _)| id != buffer);
         targets.drawn_into.take_if(|(last, ..)| last.id() == *buffer);
     }
 }

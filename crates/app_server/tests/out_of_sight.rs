@@ -643,6 +643,75 @@ fn check_padded_capture(server: &Server, sealed: bool, app_id: &str) {
     share.destroy();
 }
 
+/// Three rotating buffers each need the changes since their own last
+/// frame. A repair the viewer requested for one belongs to that one alone.
+#[test]
+fn returning_an_older_buffer_catches_up_on_the_changes_it_missed() {
+    let server = Server::start();
+    let mut app = App::connect(&server, 6);
+    let id = app.open("olo.test.rotate");
+    let share = app.share_window(&server, "olo.test.rotate");
+    let (w, h) = app.client.size.unwrap();
+    let buffers = (0..4).map(|_| app.buffer(&server, w, h)).collect::<Vec<_>>();
+    let at = |x, y| ((y * w + x) * 4) as u64;
+    let pixel = |i: usize, x, y| {
+        let mut bgr = [0; 3];
+        buffers[i].1.read_exact_at(&mut bgr, at(x, y)).unwrap();
+        bgr
+    };
+    let paint = |app: &App, x| {
+        // Each commit adds a white square to the previous picture.
+        let file = tempfile::tempfile_in(server.dir.path()).unwrap();
+        file.set_len((w * h * 4) as u64).unwrap();
+        for left in (16..=x).step_by(32) {
+            for y in 16..24 {
+                file.write_all_at(&[255; 32], at(left, y)).unwrap();
+            }
+        }
+        let qh = app.queue.handle();
+        let pool = app.client.shm.as_ref().unwrap().create_pool(file.as_fd(), w * h * 4, &qh, ());
+        let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &qh, ());
+        let surface = &app.windows[id].surface;
+        surface.attach(Some(&buf), 0, 0);
+        surface.damage_buffer(x, 16, 8, 8);
+        surface.commit();
+        buf.destroy();
+        pool.destroy();
+    };
+    app.capture_into(&share, &buffers[0].0, None);
+    paint(&app, 16);
+    app.capture_into(&share, &buffers[1].0, None);
+    paint(&app, 48);
+    app.capture_into(&share, &buffers[2].0, None);
+
+    // Sentinels outside the updates reveal a full copy.
+    for (_, file) in &buffers[..2] {
+        file.write_all_at(&[0x55; 4], at(w - 1, h - 1)).unwrap();
+    }
+    paint(&app, 80);
+    app.capture_into(&share, &buffers[0].0, Some((w - 1, h - 1, 1, 1)));
+    assert_eq!(pixel(0, w - 1, h - 1), [0; 3]);
+    paint(&app, 112);
+    app.capture_into(&share, &buffers[1].0, None);
+    for x in [16, 48, 80, 112] {
+        assert_eq!(pixel(1, x, 16), [255; 3]);
+    }
+    assert_eq!(pixel(1, w - 1, h - 1), [0x55; 3]);
+
+    // A fourth buffer evicts the least recently returned one.
+    buffers[2].1.write_all_at(&[0x55; 4], at(w - 1, h - 1)).unwrap();
+    paint(&app, 144);
+    app.capture_into(&share, &buffers[3].0, None);
+    paint(&app, 176);
+    app.capture_into(&share, &buffers[2].0, None);
+    assert_eq!(pixel(2, w - 1, h - 1), [0; 3]);
+    assert_eq!(pixel(2, 176, 16), [255; 3]);
+    share.destroy();
+    for (buffer, _) in buffers {
+        buffer.destroy();
+    }
+}
+
 /// A viewer can use one buffer for two shares, and take back a request
 /// for a frame. Neither share's buffer may end up with the other's
 /// picture, and a frame taken back doesn't use up the change that the
@@ -700,6 +769,16 @@ fn two_shares_of_one_buffer_keep_their_pictures_apart() {
     paint(&app, b, 0, (8, 8));
     app.capture_into(&shares[b], &one, None);
     assert_eq!(corner(), [0; 3], "B's share left A's picture in the buffer");
+
+    // Repeat while B remembers one as an older buffer.
+    paint(&app, b, 0, (8, 8));
+    app.capture_into(&shares[b], &two, None);
+    paint(&app, a, POOL, (8, 8));
+    app.capture_into(&shares[a], &one, all);
+    assert_eq!(corner(), [255; 3]);
+    paint(&app, b, 0, (8, 8));
+    app.capture_into(&shares[b], &one, None);
+    assert_eq!(corner(), [0; 3], "B reused an older buffer after A wrote it");
 }
 
 /// A frame that fails must not use up the change it was for: the viewer
