@@ -2831,7 +2831,7 @@ impl SecuritySettings {
 /// Security keys (a YubiKey): set up in Preferences ▸ Security, a touch
 /// of one standing for the account password (`olo_fido`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(from = "SecurityKeyWire")]
 pub struct SecurityKeySettings {
     /// How many touches in a row type what the key holds, as an Olo from
     /// before `touches` reads it: three, or none ever.
@@ -2840,8 +2840,25 @@ pub struct SecurityKeySettings {
     /// [`MAX_TOUCHES`], or 0 for never. Fewer, with nothing waiting for
     /// the key, type nothing. Only an older peer omits the field:
     /// `three_touches_type` says it then (see [`Self::touches`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub touches: Option<u8>,
+    /// Set to `true` only when incoming JSON omitted `three_touches_type`.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub three_touches_type_omitted: OmittedFlag,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SecurityKeyWire {
+    three_touches_type: Option<bool>,
+    touches: Option<u8>,
+}
+
+impl From<SecurityKeyWire> for SecurityKeySettings {
+    fn from(w: SecurityKeyWire) -> Self {
+        SecurityKeySettings { three_touches_type: w.three_touches_type.unwrap_or(true), touches: w.touches, three_touches_type_omitted: OmittedFlag(w.three_touches_type.is_none()) }
+    }
 }
 
 /// The most touches in a row that can be asked of a security key, and as
@@ -2850,13 +2867,13 @@ pub const MAX_TOUCHES: u8 = 3;
 
 impl Default for SecurityKeySettings {
     fn default() -> Self {
-        SecurityKeySettings { three_touches_type: true, touches: Some(MAX_TOUCHES) }
+        SecurityKeySettings { three_touches_type: true, touches: Some(MAX_TOUCHES), three_touches_type_omitted: OmittedFlag(false) }
     }
 }
 
 impl SecurityKeySettings {
     fn deserialized_omitted() -> Self {
-        Self { touches: None, ..Self::default() }
+        SecurityKeyWire::default().into()
     }
 
     /// How many touches in a row type what the key holds. 0: never.
@@ -2866,14 +2883,24 @@ impl SecurityKeySettings {
 
     pub fn set_touches(&mut self, touches: u8) {
         let touches = touches.min(MAX_TOUCHES);
-        *self = SecurityKeySettings { three_touches_type: touches > 0, touches: Some(touches) };
+        *self = SecurityKeySettings { three_touches_type: touches > 0, touches: Some(touches), ..Self::default() };
     }
 
     /// Settings from a client built before `touches`: the number stays as
     /// chosen, unless the client turned typing on or off.
     pub fn keep_touches(&mut self, current: &Self) {
-        let kept = self.touches.is_none() && self.three_touches_type == (current.touches() > 0);
+        let kept = self.touches.is_none() && (self.three_touches_type_omitted.0 || self.three_touches_type == (current.touches() > 0));
         self.set_touches(if kept { current.touches() } else { self.touches() });
+    }
+
+    /// Settings kept from before `touches` (a backup's, or as they were when
+    /// a window opened), to be put back as they were: three touches or
+    /// never, whichever they say. Where they say neither, `current`'s
+    /// number stays.
+    pub fn put_back_touches(&mut self, current: &Self) {
+        if self.touches.is_none() {
+            self.set_touches(if self.three_touches_type_omitted.0 { current.touches() } else { self.touches() });
+        }
     }
 }
 

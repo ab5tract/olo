@@ -5274,6 +5274,10 @@ impl<B: Backend + 'static> AnvilState<B> {
         if settings.keyboard.profile.hyper != self.settings.keyboard.profile.hyper {
             self.hyper.used();
         }
+        // (As it changes, too: changed back, the count still starts again.)
+        if settings.security.keys.touches() != self.settings.security.keys.touches() {
+            self.security_key_taps.stopped();
+        }
         self.settings = settings;
         let after = self.passwords_policy();
         if before != after {
@@ -6252,11 +6256,10 @@ mod settings_tests {
     #[test]
     fn an_older_client_keeps_the_touches_unless_it_turns_typing_on_or_off() {
         let mut current = Settings::default();
-        current.security.keys.set_touches(1);
         let sent = |current: &Settings, change: fn(&mut serde_json::Value)| {
             let mut old = serde_json::to_value(current).unwrap();
             old["security"]["keys"].as_object_mut().unwrap().remove("touches");
-            change(&mut old["security"]);
+            change(&mut old);
             let mut settings: Settings = serde_json::from_value(old).unwrap();
             keep_omitted_rex_settings(&mut settings, current);
             let keys = settings.security.keys;
@@ -6264,12 +6267,21 @@ mod settings_tests {
             assert_eq!(keys.three_touches_type, keys.touches() > 0, "an older Olo reads it otherwise");
             keys.touches()
         };
-        assert_eq!(sent(&current, |_| {}), 1);
-        assert_eq!(sent(&current, |s| _ = s.as_object_mut().unwrap().remove("keys")), 1);
-        assert_eq!(sent(&current, |s| s["keys"]["three_touches_type"] = false.into()), 0);
-        current.security.keys.set_touches(0);
-        assert_eq!(sent(&current, |_| {}), 0);
-        assert_eq!(sent(&current, |s| s["keys"]["three_touches_type"] = true.into()), 3);
+        // The ones chosen, then what a client that sends `true` or `false`
+        // gets. One that leaves out any part of it changes nothing. (Fault:
+        // with Never chosen, that turned typing on.)
+        for (chosen, on, off) in [(0, 3, 0), (1, 1, 0), (3, 3, 0)] {
+            current.security.keys.set_touches(chosen);
+            let left_out: [fn(&mut serde_json::Value); 4] = [
+                |_| {},
+                |s| _ = s["security"]["keys"].as_object_mut().unwrap().remove("three_touches_type"),
+                |s| _ = s["security"].as_object_mut().unwrap().remove("keys"),
+                |s| _ = s.as_object_mut().unwrap().remove("security"),
+            ];
+            assert_eq!(left_out.map(|change| sent(&current, change)), [chosen; 4]);
+            assert_eq!(sent(&current, |s| s["security"]["keys"]["three_touches_type"] = true.into()), on);
+            assert_eq!(sent(&current, |s| s["security"]["keys"]["three_touches_type"] = false.into()), off);
+        }
         // A settings file from before the touches could be chosen.
         for (file, touches) in
             [("{}", 3), (r#"{"security":{"keys":{"three_touches_type":true}}}"#, 3), (r#"{"security":{"keys":{"three_touches_type":false}}}"#, 0), (r#"{"security":{"keys":{"touches":9}}}"#, 3)]

@@ -164,6 +164,14 @@ pub fn apply(s: &Settings, step: &[Diff], redo: bool) -> Option<Settings> {
             }
         }
     }
+    // A step from before app_server knew the number of a security key's
+    // touches has only whether three of them type: a number chosen since
+    // would win over it. (`keep_server_support` puts the step's own there.)
+    let touches = ["security", "keys", "touches"];
+    let has = |path: &[&str]| step.iter().any(|d| d.path == path);
+    if has(&["security", "keys", "three_touches_type"]) && !has(&touches) {
+        set_at(&mut v, &touches.map(String::from), None);
+    }
     let mut settings: Settings = serde_json::from_value(v).ok()?;
     if let Some(rules) = &mut settings.tiling.app_opacity
         && (!sliders.is_empty() || !replace.is_empty())

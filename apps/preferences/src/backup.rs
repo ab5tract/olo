@@ -2348,8 +2348,9 @@ pub fn settings_here() -> Option<olo_protocol::Settings> {
 
 /// A backup's `settings` for this computer, which has `now`: shortcuts from
 /// before they went by the keyboard's layout stay on their keys, and a
-/// keyboard that goes by its computer's layout goes by this one's. Blocks:
-/// it may compile the layout.
+/// keyboard that goes by its computer's layout goes by this one's. A
+/// security key's touches from before their number could be chosen are three
+/// or never, whatever is chosen here. Blocks: it may compile the layout.
 pub fn for_here(settings: &mut olo_protocol::Settings, now: Option<&olo_protocol::Settings>) {
     // (Older ones have their shortcuts elsewhere.)
     settings.migrate();
@@ -2364,6 +2365,7 @@ pub fn for_here(settings: &mut olo_protocol::Settings, now: Option<&olo_protocol
     {
         (keyboard.layout, keyboard.variant) = (now.layout.clone(), now.variant.clone());
     }
+    settings.security.keys.put_back_touches(&now.map(|n| n.security.keys.clone()).unwrap_or_default());
 }
 
 /// app_server's command shortcuts, and the settings beside them.
@@ -5306,6 +5308,27 @@ mod tests {
         file.set_modified(time).unwrap();
         marker.modified = file.metadata().unwrap().modified().unwrap();
         marker.write(&file).unwrap();
+    }
+
+    /// A backup from before the number of a security key's touches could be
+    /// chosen says three or never, and that is what comes back. One from
+    /// before there was a choice says neither, and the one made here stays.
+    /// (Fault: with one touch chosen here, a backup that said three left it
+    /// at one.)
+    #[test]
+    fn an_older_backups_touches_are_put_back() {
+        let on = serde_json::json!({ "security": { "keys": { "three_touches_type": true } } });
+        let off = serde_json::json!({ "security": { "keys": { "three_touches_type": false } } });
+        let mut here = olo_protocol::Settings::default();
+        for chosen in [0, 1, 3] {
+            here.security.keys.set_touches(chosen);
+            for (backup, back) in [(&on, 3), (&off, 0), (&serde_json::json!({ "security": {} }), chosen), (&serde_json::json!({}), chosen)] {
+                let mut settings: olo_protocol::Settings = serde_json::from_value(backup.clone()).unwrap();
+                for_here(&mut settings, Some(&here));
+                let keys = settings.security.keys;
+                assert_eq!((keys.touches, keys.three_touches_type), (Some(back), back > 0), "{backup} over {chosen}");
+            }
+        }
     }
 
     /// A backup from before shortcuts went by the letter keeps them on the

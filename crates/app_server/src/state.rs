@@ -739,6 +739,7 @@ impl<BackendData: Backend> SeatHandler for AnvilState<BackendData> {
 
     fn focus_changed(&mut self, seat: &Seat<Self>, target: Option<&KeyboardFocusTarget>) {
         self.keyboard_moves += 1;
+        self.security_key_taps.keyboard_moved();
         self.keymap.cancel_forwarded();
         // A tab's tip goes when something else comes forward (`tabtip`).
         self.tab_tip_hide();

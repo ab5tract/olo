@@ -119,30 +119,27 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     pub(crate) fn keyboard_key_to_action<B: InputBackend>(&mut self, evt: B::KeyboardKeyEvent) -> KeyAction {
         let key = evt.key_code().raw().saturating_sub(8);
+        let pressed = evt.state() == KeyState::Pressed;
         // The power button: the computer's own does what Preferences ▸
         // Keyboard says (power_button.rs); another keyboard's power key,
         // nothing.
         if key == crate::power_button::KEY_POWER {
+            self.key_by_hand(pressed);
             if crate::power_button::built_in(evt.device().syspath().as_deref()) {
-                self.power_button(evt.state() == KeyState::Pressed);
+                self.power_button(pressed);
             }
             return KeyAction::None;
         }
         // A security key's typing goes to nobody until enough touches come
         // in a row (security_key.rs).
         if !self.security_key_ids.is_empty() && evt.device().usb_id().is_some_and(|id| self.security_key_ids.contains(&id)) {
-            let (pressed, time) = (evt.state() == KeyState::Pressed, Event::time(&evt));
-            if self.security_key_taps.feed(key, pressed, time, self.settings.security.keys.touches()) {
+            let time = Event::time(&evt);
+            if self.security_key_taps.feed(&evt.device().id(), key, pressed, time, self.settings.security.keys.touches()) {
                 let _ = self.physical_key(key, pressed, time);
             }
             return KeyAction::None;
         }
-        let pressed = evt.state() == KeyState::Pressed;
-        // (Not a program's virtual keyboard: an agent at work may type
-        // through one between the person's touches.)
-        if pressed && !self.virtual_keyboard_typing() {
-            self.security_key_taps.interrupted();
-        }
+        self.key_by_hand(pressed);
         // An ASUS laptop's own keyboard: its display, camera and ASUS keys
         // (asus_keys.rs).
         let swap = &self.settings.keyboard.swap_alt_super;
@@ -314,6 +311,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
         }
         action
+    }
+
+    /// A key of an ordinary keyboard's, or the power button, starts the
+    /// count of a security key's touches again. (Not a program's virtual
+    /// keyboard: an agent at work may type through one between the person's
+    /// touches.)
+    fn key_by_hand(&mut self, pressed: bool) {
+        if pressed && !self.virtual_keyboard_typing() {
+            self.security_key_taps.interrupted();
+        }
     }
 
     /// A key as the keyboard gives it, after the Hyper key: map it (⌘,
@@ -2426,6 +2433,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (A button it held down lifts no more: the device has gone.)
         let gone = device.id();
         self.buttons_gone(Some(&gone));
+        for held in self.security_key_taps.unplugged(&gone) {
+            let _ = self.physical_key(held, false, InputTime::now());
+        }
         for sent in self.asus_rows.remove(|| device.id()) {
             self.keymap.command_used();
             let _ = self.physical_key(sent, false, InputTime::now());

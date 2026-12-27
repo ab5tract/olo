@@ -754,6 +754,57 @@ fn ui_lint_an_older_server_is_offered_the_touches_it_knows() {
     }
 }
 
+/// app_server upgraded while Preferences is open: Revert, Undo and Redo
+/// still put back the touches there were. (Fault: with one touch chosen
+/// after it, Revert left one, and stayed enabled. Undo and Redo of a choice
+/// made before it changed nothing.)
+#[ignore = "live: rendering, headless windows"]
+#[test]
+fn ui_lint_touches_go_back_after_the_server_is_upgraded() {
+    let _lint = Lint::new();
+    let older = |on: bool| {
+        let mut settings = Settings::default();
+        (settings.security.keys.three_touches_type, settings.security.keys.touches) = (on, None);
+        settings
+    };
+    let chosen = || {
+        let keys = crate::prefs().settings.as_ref().unwrap().security.keys.clone();
+        assert_eq!(keys.three_touches_type, keys.touches() > 0);
+        keys.touches
+    };
+    let upgraded = |touches: u8| {
+        let mut settings = Settings::default();
+        settings.security.keys.set_touches(touches);
+        crate::prefs().message(crate::Msg::Settings(settings.into()));
+    };
+    crate::set_for_tests(Prefs { settings: Some(older(true)), ..fresh_prefs() });
+    let panel = Panel::Security;
+    let (w, h) = panel.design();
+    let window = olo_kit::open_window(WindowOptions::new(panel.window_title(), w, h).fits_content(), move |cx| PanelView::new(panel, older(true), cx));
+    click(&window, "Tab", "Sign In");
+    let revert = || click(&window, "Button", "Revert").into_iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr("Revert"))).unwrap().enabled;
+
+    // Never chosen, and then the upgrade.
+    crate::prefs().edit(|s| s.security.keys.set_touches(0));
+    assert_eq!(chosen(), None);
+    upgraded(0);
+    crate::prefs().undo_redo(false);
+    assert_eq!(chosen(), Some(3), "Undo of Never");
+    crate::prefs().undo_redo(true);
+    assert_eq!(chosen(), Some(0), "Redo of it");
+    // Another number chosen elsewhere meanwhile.
+    upgraded(1);
+    crate::prefs().undo_redo(false);
+    assert_eq!(chosen(), Some(3), "Undo of Never over one touch");
+    crate::prefs().edit(|s| s.security.keys.set_touches(1));
+    assert!(revert(), "one touch isn't what it opened with");
+    assert_eq!(chosen(), Some(3), "Revert");
+    assert!(!revert(), "nothing is left to put back");
+    crate::prefs().undo_redo(false);
+    assert_eq!(chosen(), Some(1), "Undo of Revert");
+    window.close();
+}
+
 #[ignore = "live: rendering, headless windows"]
 #[test]
 fn ui_lint_every_panel() {

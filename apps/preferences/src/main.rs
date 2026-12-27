@@ -238,6 +238,10 @@ fn keep_server_support(new: &mut Settings, before: &Settings) {
     }
     if before.security.keys.touches.is_none() {
         new.security.keys.touches = None;
+    } else {
+        // (What Revert and Undo keep may be from before the server was
+        // upgraded.)
+        new.security.keys.put_back_touches(&before.security.keys);
     }
     // (It locks at the next whole minute, `lock_minutes`: that is shown.)
     if before.screen_saver.lock_delay_seconds.is_none() {

@@ -19840,12 +19840,21 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   type no Enter doesn't say when that is, and an Enter typed by hand would
   get ahead of a code still held back. A touch ends as its Enter is let go
   of, or at the key's next press more than 400 ms after its last key, by
-  the events' own times. A key on another keyboard, a click, or a finger or
-  pen put down between touches starts the count again. An agent's keys and
-  clicks don't. Locking or unlocking the screen starts it again too, and
-  drops the rest of a touch that is typing. An Olo from before `touches`
-  reads `three_touches_type`, still written beside it, and with an app_server
-  from before it the menu has three touches and Never alone.
+  the events' own times. A key on another keyboard, the power button, a
+  click, or a finger or pen put down between touches starts the count
+  again. An agent's keys and clicks don't. A touch of another security key
+  starts it again too, also of the same model (each is known by its input
+  device). Locking or unlocking the screen, or a change of `touches`,
+  starts it again and drops the rest of a touch that is typing. The rest is
+  also dropped when the keyboard moves to another window or a menu.
+  Whatever drops it, a key that went through is still let go of. A touch with Never chosen
+  is not counted.
+  An Olo from before `touches` reads `three_touches_type`, still written
+  beside it. A client that sends that alone, or neither, keeps the number
+  chosen unless it turns typing on or off (`keep_touches`). A backup's, and
+  what Revert and Undo kept from before app_server was upgraded, is put back
+  as three or never (`put_back_touches`). With an app_server from before
+  `touches` the menu has three touches and Never alone.
   While a window waits for the key a touch answers that instead (FIDO),
   typing nothing at all.
 * **Testing**: never with the person's key or password. Debug builds take

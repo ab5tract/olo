@@ -83,8 +83,11 @@ impl Rig {
         let stream = UnixStream::connect(olo_protocol::socket_path().unwrap()).unwrap();
         stream.set_nonblocking(true).unwrap();
         let mut listener = BufReader::new(stream);
-        serde_json::to_writer(listener.get_mut(), request).unwrap();
-        listener.get_mut().write_all(b"\n").unwrap();
+        // (In one write: whole settings, a few bytes at a time, fill the
+        // socket before anything reads it.)
+        let mut line = serde_json::to_vec(request).unwrap();
+        line.push(b'\n');
+        listener.get_mut().write_all(&line).unwrap();
         let reply = self.read_reply(&mut listener);
         (reply, listener)
     }
