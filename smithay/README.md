@@ -204,4 +204,11 @@ What Olo changed, so far (see "Every frame on time" in
   the same commits, placement and opacity, at the same size and scale,
   over the same background. An element that reads what is behind it never
   matches. app_server asks before it reads a headless screen share from
-  the display's texture (HACKING, "Capture").
+  the display's texture (HACKING, "Capture"). If `damage_output` finds
+  damage, `shows_picture` answers false until that tracker has drawn
+  again, and it then draws the whole picture.
+- A commit that changes a surface's colours (`SurfaceColor`) damages its
+  whole buffer, also when it attaches none. Before, the display and its
+  shares kept the old colours until the program next drew. The surface's
+  render element takes its colours from `RendererSurfaceState`, which
+  also keeps the damage.

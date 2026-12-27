@@ -19,7 +19,13 @@ use std::{
 use olo_protocol::{Event, EventKind, Frame, ImageFormat, OutputConfig, Reply, Request, SyntheticEvent, WindowId, recording::CONTROLS_NAMESPACE};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
-    protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface},
+};
+use wayland_protocols::wp::color_management::v1::client::{
+    wp_color_management_surface_v1::WpColorManagementSurfaceV1,
+    wp_color_manager_v1::{Primaries, RenderIntent, TransferFunction, WpColorManagerV1},
+    wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1,
+    wp_image_description_v1::WpImageDescriptionV1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols::xdg::toplevel_icon::v1::client::{xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1};
@@ -116,6 +122,8 @@ struct Client {
     icons: Option<XdgToplevelIconManagerV1>,
     layers: Option<ZwlrLayerShellV1>,
     layer_configured: bool,
+    colors: Option<WpColorManagerV1>,
+    subsurfaces: Option<wl_subcompositor::WlSubcompositor>,
     wm: Option<xdg_wm_base::XdgWmBase>,
     /// Each window's states as its last configure said them: whether it
     /// is out of sight.
@@ -143,6 +151,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_seat" => c.seat = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => c.layers = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => c.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_subcompositor" => c.subsurfaces = Some(registry.bind(name, 1, qh, ())),
+                "wp_color_manager_v1" => c.colors = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => {
                     assert!(version >= 6, "app_server offers xdg_wm_base version {version}, without `suspended`");
                     c.wm = Some(registry.bind(name, c.version, qh, ()));
@@ -264,6 +274,12 @@ delegate_noop!(Client: ignore XdgToplevelIconV1);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore wl_buffer::WlBuffer);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
+delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
+delegate_noop!(Client: ignore WpColorManagerV1);
+delegate_noop!(Client: ignore WpColorManagementSurfaceV1);
+delegate_noop!(Client: ignore WpImageDescriptionCreatorParamsV1);
+delegate_noop!(Client: ignore WpImageDescriptionV1);
 
 struct Window {
     surface: wl_surface::WlSurface,
@@ -363,6 +379,12 @@ impl App {
         source.destroy();
         self.pump_until("the share's buffer size", |c| c.size.is_some());
         session
+    }
+
+    fn share_display(&mut self) -> session::ExtImageCopyCaptureSessionV1 {
+        let source = self.client.displays.as_ref().unwrap().create_source(self.client.output.as_ref().unwrap(), &self.queue.handle(), ());
+        self.client.size = None;
+        self.share(source)
     }
 
     fn share_window(&mut self, server: &Server, app_id: &str) -> session::ExtImageCopyCaptureSessionV1 {
@@ -658,8 +680,7 @@ fn a_screen_share_leaves_out_a_recordings_controls_as_they_come_and_go() {
     let mut app = App::connect(&server, 6);
     let window = app.open("olo.test.output");
     server.centre_window(server.id("olo.test.output"));
-    let source = app.client.displays.as_ref().unwrap().create_source(app.client.output.as_ref().unwrap(), &app.queue.handle(), ());
-    let share = app.share(source);
+    let share = app.share_display();
     let (w, h) = app.client.size.unwrap();
     let (buffer, file) = app.buffer(&server, w, h);
     let paint = |app: &mut App, white| {
@@ -685,6 +706,95 @@ fn a_screen_share_leaves_out_a_recordings_controls_as_they_come_and_go() {
             layer.destroy();
             surface.destroy();
         }
+    }
+}
+
+/// What a program says of its colours counts from its next commit, also
+/// one with no new buffer. For a synchronized subsurface that is its
+/// parent's. The display must draw the surface again, a share that waits
+/// for a change must get it, and a new share must not show the old colours.
+#[test]
+fn new_colours_for_the_same_buffer_reach_the_display_and_its_shares() {
+    let server = Server::start_with(&[("OLO_SCREEN", "test")]);
+    let mut app = App::connect(&server, 6);
+    let window = app.open("olo.test.output");
+    server.centre_window(server.id("olo.test.output"));
+    let qh = app.queue.handle();
+    let toplevel = app.windows[window].surface.clone();
+    let child = app.client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    child.set_buffer_scale(app.scale);
+    let (w, h) = (SIZE.0 * app.scale, SIZE.1 * app.scale);
+    let (red, file) = app.buffer(&server, w, h);
+    file.write_all_at(&[60, 60, 200, 255].repeat((w * h) as usize), 0).unwrap();
+    let show = |surface: &wl_surface::WlSurface| {
+        surface.attach(Some(&red), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+    };
+    show(&toplevel);
+    let colors = app.client.colors.clone().unwrap();
+    let [hdr, wide] = [(TransferFunction::St2084Pq, Primaries::Bt2020), (TransferFunction::Gamma22, Primaries::Bt2020)].map(|(transfer, primaries)| {
+        let creator = colors.create_parametric_creator(&qh, ());
+        creator.set_tf_named(transfer);
+        creator.set_primaries_named(primaries);
+        creator.create(&qh, ())
+    });
+
+    let share = app.share_display();
+    let (sw, sh) = app.client.size.unwrap();
+    let (buffer, pixels) = app.buffer(&server, sw, sh);
+    let mut viewer = App::connect(&server, 6);
+    for surface in [&toplevel, &child] {
+        let _subsurface = (surface == &child).then(|| {
+            let sub = app.client.subsurfaces.as_ref().unwrap().get_subsurface(&child, &toplevel, &qh, ());
+            show(&child);
+            toplevel.commit();
+            sub
+        });
+        app.sync();
+        server.display_picture("HEADLESS-1");
+        app.capture_into(&share, &buffer, None);
+        let mut before = centre(&pixels, (sw, sh));
+        assert_eq!(before, [60, 60, 200]);
+        let color = colors.get_surface(surface, &qh, ());
+        for (says, description) in [("HDR", Some(&hdr)), ("a wide gamut", Some(&wide)), ("nothing", None)] {
+            let what = format!("the {} says {says}", if surface == &child { "subsurface" } else { "window" });
+            let waiting = share.create_frame(&qh, ());
+            waiting.attach_buffer(&buffer);
+            (app.client.ready, app.client.failed) = (false, None);
+            waiting.capture();
+            app.sync();
+            assert!(!app.client.ready, "{what}: nothing has changed yet");
+
+            match description {
+                Some(description) => color.set_image_description(description, RenderIntent::Perceptual),
+                None => color.unset_image_description(),
+            }
+            surface.commit();
+            if surface == &child {
+                toplevel.commit();
+            }
+            app.sync();
+            // (A new share of the window alone always draws it.)
+            let alone = viewer.share_window(&server, "olo.test.output");
+            let now = viewer.centre_pixel(&server, &alone);
+            alone.destroy();
+            assert_ne!(now, before, "{what}: its colours");
+
+            app.captured().unwrap();
+            waiting.destroy();
+            assert_eq!(centre(&pixels, (sw, sh)), now, "{what}: the share that waited");
+
+            server.display_picture("HEADLESS-1");
+            let new = viewer.share_display();
+            server.draws();
+            let shown = viewer.centre_pixel(&server, &new);
+            let drawn = server.draws();
+            new.destroy();
+            assert_eq!((shown, drawn), (now, 0), "{what}: a new share, read from the display");
+            before = now;
+        }
+        color.destroy();
     }
 }
 

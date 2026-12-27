@@ -278,13 +278,6 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
         let Some(data_ref) = states.data_map.get::<RendererSurfaceStateUserData>() else {
             return Ok(None);
         };
-        let color = states
-            .cached_state
-            .get::<crate::backend::renderer::color::SurfaceColor>()
-            .current()
-            .0;
-        // (Converted as drawn, so never straight to a plane.)
-        let kind = if color.is_some() { Kind::Unspecified } else { kind };
         Ok(Self::from_state(
             renderer,
             id,
@@ -292,8 +285,7 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
             alpha * alpha_multiplier,
             kind,
             &data_ref.lock().unwrap(),
-        )
-        .map(|e| Self { color, ..e }))
+        ))
     }
 
     fn from_state(
@@ -319,7 +311,12 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
             id,
             location,
             alpha,
-            kind,
+            // (Converted as drawn, so never straight to a plane.)
+            kind: if data.color.is_some() {
+                Kind::Unspecified
+            } else {
+                kind
+            },
             view: data.view()?,
             buffer,
             buffer_scale: data.buffer_scale(),
@@ -331,7 +328,7 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
                 .map(OpaqueRegions::from_slice)
                 .unwrap_or_default(),
             texture,
-            color: None,
+            color: data.color,
         })
     }
 

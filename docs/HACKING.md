@@ -10786,13 +10786,15 @@ Adobe RGB, or any primaries; luminances; mastering metadata taken and
 not used). A surface's description is cached state (Smithay's
 `SurfaceColor`), applied with its next commit, and the renderer converts
 its buffers from it as they're drawn (`Frame::set_texture_color`), never
-straight to a plane; a display's description says how app_server draws
-for it (PQ in BT.2020 with SDR's white as the reference, its own
-primaries and light as the target, in HDR; else its primaries at gamma
-2.2), and programs are told when it changes (`image_description_changed`,
-`preferred_changed`). `cargo run --release -p app_server --example
-color_probe` (in a test session) prints what's offered and shows a window
-tagged PQ: PQ's 100 cd/m² shows as sRGB's 185 where untagged it's 130.
+straight to a plane. A new description redraws the whole surface, also
+when its commit attaches no buffer. A display's description says how
+app_server draws for it (PQ in BT.2020 with SDR's white as the
+reference, its own primaries and light as the target, in HDR; else its
+primaries at gamma 2.2), and programs are told when it changes
+(`image_description_changed`, `preferred_changed`). `cargo run --release
+-p app_server --example color_probe` (in a test session) prints what's
+offered and shows a window tagged PQ: PQ's 100 cd/m² shows as sRGB's 185
+where untagged it's 130.
 
 Pictures carry their colours too: `olo_images::open` converts one from
 the ICC profile its file embeds into sRGB (`to_srgb`, moxcms, perceptual),

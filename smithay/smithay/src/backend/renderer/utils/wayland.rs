@@ -2,8 +2,8 @@
 use crate::wayland::drm_syncobj::{DrmSyncPoint, DrmSyncobjCachedState};
 use crate::{
     backend::renderer::{
-        ContextId, ErasedContextId, ImportAll, Renderer, Texture, buffer_dimensions, buffer_has_alpha,
-        element::RenderElement,
+        ColorSource, ContextId, ErasedContextId, ImportAll, Renderer, SurfaceColor, Texture,
+        buffer_dimensions, buffer_has_alpha, element::RenderElement,
     },
     utils::{Buffer as BufferCoord, Coordinate, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
@@ -49,6 +49,9 @@ pub struct RendererSurfaceState {
     pub(crate) textures: HashMap<ErasedContextId, Box<dyn Any>>,
     pub(crate) surface_view: Option<SurfaceView>,
     pub(crate) opaque_regions: Vec<Rectangle<i32, Logical>>,
+    /// (Olo) The colours the buffer is drawn from, as of the last commit
+    /// that had a buffer to draw (`SurfaceColor`).
+    pub(crate) color: Option<ColorSource>,
 }
 
 /// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
@@ -210,6 +213,13 @@ impl RendererSurfaceState {
                 .intersection(Rectangle::from_size(buffer_dimensions))
             });
             self.damage.add(buffer_damage);
+        }
+
+        // (Olo) Other colours change every pixel drawn from the buffer,
+        // also when the client attaches none with them.
+        let color = states.cached_state.get::<SurfaceColor>().current().0;
+        if std::mem::replace(&mut self.color, color) != color {
+            self.damage.add([Rectangle::from_size(buffer_dimensions)]);
         }
 
         // if the buffer or our view changed rebuild our opaque regions

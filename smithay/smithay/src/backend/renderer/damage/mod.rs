@@ -489,6 +489,9 @@ impl OutputDamageTracker {
         if self.damage.is_empty() {
             Ok((None, states))
         } else {
+            // (Olo) Nothing was drawn, so no buffer shows these elements
+            // (`shows_picture`), and the next one drawn is drawn whole.
+            self.last_state.clear_color = None;
             Ok((Some(&self.damage), states))
         }
     }

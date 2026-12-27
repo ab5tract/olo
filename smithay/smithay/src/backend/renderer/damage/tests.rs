@@ -97,6 +97,16 @@ fn only_the_same_visible_picture_can_use_the_display_buffer() {
     let mut effect = picture(&scene);
     effect.last_state.clear_color = Some(Color32F::BLACK);
     assert!(!effect.shows_picture(&picture(&scene), Color32F::BLACK));
+
+    // Damage taken without drawing leaves the older picture in the buffer.
+    scene[0].effect = false;
+    let mut display = picture(&scene);
+    display.last_state.clear_color = Some(Color32F::BLACK);
+    assert!(display.damage_output(1, &scene).unwrap().0.is_none());
+    assert!(display.shows_picture(&picture(&scene), Color32F::BLACK));
+    scene[0].bounds.loc.x += 1;
+    assert!(display.damage_output(1, &scene).unwrap().0.is_some());
+    assert!(!display.shows_picture(&picture(&scene), Color32F::BLACK));
 }
 
 #[test]
