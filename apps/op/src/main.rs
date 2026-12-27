@@ -159,7 +159,12 @@ impl Args {
                 // A recipe or key type is optional. The next word can be an assignment.
                 a.flags.push((name.to_owned(), value.map(str::to_owned)));
             } else if VALUE_FLAGS.contains(&name) {
-                a.flags.push((name.to_owned(), value.map(str::to_owned).or_else(|| it.next())));
+                let value = value.map(str::to_owned).or_else(|| it.next());
+                // A missing format can swallow --reveal=false and leave --reveal on.
+                if name == "format" && !value.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("human") || v.eq_ignore_ascii_case("json")) {
+                    return Err(Fail::Says("--format needs human or json".into()));
+                }
+                a.flags.push((name.to_owned(), value));
             } else {
                 let option = x.split('=').next().unwrap();
                 return Err(Fail::Says(format!("unknown option {option}")));

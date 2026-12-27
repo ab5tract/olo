@@ -169,7 +169,7 @@ local function file_mode(value)
   return value:sub(i):match("^%+?0*([0-7]?[0-7]?[0-7])$")
 end
 local force, mode = false, "600"
-local invalid_switch
+local option_error
 -- op's standard input (kept by `olo`) and the files its flags read are
 -- this host's: sent with it, as the desktop takes nothing of its own
 -- for a host (`bridge::OpCarry`).
@@ -179,6 +179,9 @@ if cmd == "op" then
   local switches = { f = "force", h = "help", n = "no-newline", v = "version" }
   local names = "reveal otp force no-newline no-masking raw help version debug no-color iso-timestamps cache include-archive all favorite long dry-run archive no-warning strict"
   for name in names:gmatch("%S+") do switches[name] = name end
+  local values = {}
+  local flags = "account format vault current-vault destination-vault categories category fields tags template title url env-file file-mode in-file i out-file o"
+  for name in flags:gmatch("%S+") do values[name] = true end
   local reads = { i = true, ["in-file"] = true, template = true, ["env-file"] = true }
   local paths, i = {}, 1
   while i <= #args and args[i] ~= "--" do
@@ -191,36 +194,45 @@ if cmd == "op" then
         local setting = (value or "true"):lower()
         local archive = switch == "include-archive" and (setting == "0" or setting == "1" or setting == "yes" or setting == "no")
         if setting ~= "true" and setting ~= "false" and not archive then
-          invalid_switch = switch
+          option_error = "--" .. switch .. " needs true or false"
           break
         end
         if switch == "force" then force = setting == "true" end
-      elseif name ~= "generate-password" and name ~= "ssh-generate-key" then
+      elseif values[name] then
         local attached = value ~= nil
         if not value then
           i = i + 1
           value = args[i]
         end
         if value and reads[name] then paths[#paths + 1] = value end
-        if name == "file-mode" then
+        if name == "format" then
+          local format = (value or ""):lower()
+          if format ~= "human" and format ~= "json" then
+            option_error = "--format needs human or json"
+            break
+          end
+        elseif name == "file-mode" then
           mode = file_mode(value)
           -- Even an older desktop must be able to read its copy.
           -- Leave malformed values for op to check when it uses the mode.
           if mode then args[i] = attached and "--file-mode=0600" or "0600" end
         end
+      elseif name ~= "generate-password" and name ~= "ssh-generate-key" then
+        option_error = "unknown option " .. args[i]:match("^[^=]*")
+        break
       end
     end
     i = i + 1
   end
   -- Older copies of olo leave a named input file for Lua to remove,
-  -- even when a bad switch means we won't read it.
+  -- even when a bad option means we won't read it.
   local stdin = os.getenv("OLO_BRIDGE_STDIN")
   if stdin and stdin ~= "" then
     local remove = os.getenv("OLO_BRIDGE_STDIN_KEPT") ~= "1"
-    if not invalid_switch then a.stdin = base64_of(stdin, remove)
+    if not option_error then a.stdin = base64_of(stdin, remove)
     elseif remove then os.remove(stdin) end
   end
-  if not invalid_switch and #paths > 0 then
+  if not option_error and #paths > 0 then
     a.files = {}
     for _, path in ipairs(paths) do a.files[path] = base64_of(path) end
   end
@@ -246,9 +258,9 @@ app = shown or app
 if not app then fail("no Olo desktop is connected to this Rex server now (open this host in Olo's Rex)", 69) end
 
 -- With no desktop, the host's op gets the original pipe. Otherwise
--- reject bad switches here. The shell left stdin alone, and an older
--- desktop could accept the switch and overwrite a file with empty input.
-if invalid_switch then fail("--" .. invalid_switch .. " needs true or false") end
+-- reject bad options here. The shell left stdin alone, and an older
+-- desktop could accept the option and overwrite a file with empty input.
+if option_error then fail(option_error) end
 
 -- (69 says the desktop wasn't asked, and the caller may do it here
 -- instead. Once the desktop has answered at all it has the request: an

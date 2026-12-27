@@ -527,6 +527,53 @@ fn an_unknown_option_cannot_swallow_the_next_switch() {
 }
 
 #[test]
+fn a_bad_format_stops_before_any_command_or_output() {
+    let dir = scratch();
+    let dir = dir.path();
+    let passwords = Passwords::start(dir, &[]);
+    std::fs::create_dir_all(dir.join("config/tabula")).unwrap();
+    for args in [
+        &["item", "get", "db", "--reveal", "--format", "--reveal=false"][..],
+        &["item", "get", "db", "--otp", "--format", "--otp=false"],
+        &["item", "get", "deploy", "--format="],
+        &["item", "edit", "deploy", "--format=fixture", "--format", "json"],
+        &["item", "get", "db", "--format=json", "-format", "fixture"],
+        &["inject", "-o", "copy", "--format", "fixture"],
+        &["run", "--format=fixture", "--", "/usr/bin/printf", "ran"],
+        &["--help", "--format", "--"],
+        &["--version", "--format=fixture"],
+    ] {
+        let output = op(&passwords, dir, &[("OP_FORMAT", "human")], args, "text");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty() && stderr(&output).contains("--format") && !stderr(&output).contains("fixture"), "{args:?}");
+        assert!(passwords.asked().is_empty() && !dir.join("copy").exists());
+    }
+    assert!(!dir.join("config/olo").exists());
+    assert_eq!(stdout(&passwords, dir, &["run", "--", "/usr/bin/printf", "%s", "--format=fixture"]), "--format=fixture");
+}
+
+#[test]
+fn a_missing_format_cannot_fall_back_to_json_from_the_environment() {
+    let dir = scratch();
+    let passwords = Passwords::start(dir.path(), &[]);
+    let missing = op(&passwords, dir.path(), &[("OP_FORMAT", "json")], &["item", "get", "db", "--format"], "");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty() && stderr(&missing).contains("--format") && passwords.asked().is_empty());
+
+    let get = |format: &str, args: &[&str]| {
+        let args = [&["item", "get", "db", "--fields=username"][..], args].concat();
+        let output = op(&passwords, dir.path(), &[("OP_FORMAT", format)], &args, "");
+        assert!(output.status.success(), "{}", stderr(&output));
+        output.stdout
+    };
+    let json = get("json", &[]);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&json).unwrap()["value"], "dana");
+    assert_eq!(get("human", &["--format=human", "--format", "JsOn"]), json);
+    assert_eq!(get("json", &["--format=json", "-format=HuMaN"]), b"dana\n");
+    assert_eq!(get("human", &["--account", "--format=fixture"]), b"dana\n");
+}
+
+#[test]
 fn help_and_version_leave_the_configuration_alone() {
     let dir = scratch();
     let dir = dir.path();

@@ -1828,11 +1828,20 @@ mod commands_tests {
             (&["item", "edit", "ID", "--template", "file"], ""),
             (&["item", "edit", "-", "--template=file"], ""),
             (&["--vault", "--template", "item", "edit", "ID"], "{}"),
+            // A bad option must leave the pipe untouched, even if the writer keeps it open.
+            (&["inject", "--format", "--force=false"], ""),
+            (&["inject", "--format"], ""),
+            (&["item", "edit", "ID", "--format=invalid"], ""),
+            (&["inject", "--typo", "--force=false"], ""),
+            (&["inject", "--format", "JsOn"], "{}"),
+            (&["inject", "--format=HUMAN"], "{}"),
+            (&["inject", "--account", "--format=invalid"], "{}"),
+            (&["inject", "--", "--typo"], "{}"),
         ] {
             std::fs::write(&log, "").unwrap();
-            let mut edit = stand_in(args).spawn().unwrap();
-            edit.stdin.take().unwrap().write_all(b"{}").unwrap();
-            assert!(edit.wait().unwrap().success());
+            let mut child = stand_in(args).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(b"{}").unwrap();
+            assert!(child.wait().unwrap().success());
             assert_eq!(logged(), format!("sent: {expected}\n"), "{args:?}");
         }
         // More than the desktop is sent (1 MiB): the host's own op, given all of it; the desktop isn't asked.

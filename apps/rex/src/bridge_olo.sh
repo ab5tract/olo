@@ -140,14 +140,9 @@ drwx------*) ;;
 	exit 1
 	;;
 esac
-# Whether this `op` reads its standard input (`takes`), told as `op`
-# itself reads its arguments (apps/op/src/main.rs, `Args::parse`: an
-# option that is no switch takes the next argument as its value): a `-`
-# among its words (`op item create -`), `inject` with no `--in-file`, or
-# `item edit`. By each argument, never by the line joined: a title with
-# " - " in it ("Production - DB") is not a `-`, and an option before the
-# command (`op --account work inject`) doesn't hide it. (Kept the same
-# in `olo` and in the stand-in for `op`.)
+# Follow op's Args::parse before reading stdin. Only known value flags
+# take a separate argument. A title such as "Production - DB" contains
+# no standalone `-`. Keep this function the same in both wrappers.
 op_takes_input() {
 	takes=no
 	op_words=0
@@ -156,14 +151,11 @@ op_takes_input() {
 	op_template=no
 	op_dash=no
 	op_in=no
-	op_skip=no
 	op_help=no
 	op_strict=no
-	for op_a in "$@"; do
-		if [ "$op_skip" = yes ]; then
-			op_skip=no
-			continue
-		fi
+	while [ "$#" -gt 0 ]; do
+		op_a=$1
+		shift
 		case $op_a in
 		--) break ;;
 		-?*)
@@ -186,13 +178,25 @@ op_takes_input() {
 				strict) op_strict=$op_enabled ;;
 				esac
 				;;
-			*)
+			account | format | vault | current-vault | destination-vault | categories | category | fields | tags | template | title | url | env-file | file-mode | in-file | i | out-file | o)
+				if [ "$op_name" = "$op_flag" ]; then
+					op_value=${1-}
+					[ "$#" -eq 0 ] || shift
+				else
+					op_value=${op_flag#*=}
+				fi
 				case $op_name in
 				i | in-file) op_in=yes ;;
 				template) op_template=yes ;;
+				format)
+					case $op_value in
+					[Hh][Uu][Mm][Aa][Nn] | [Jj][Ss][Oo][Nn]) ;;
+					*) return 0 ;;
+					esac
+					;;
 				esac
-				[ "$op_name" = "$op_flag" ] && op_skip=yes
 				;;
+			*) return 0 ;;
 			esac
 			;;
 		*)
