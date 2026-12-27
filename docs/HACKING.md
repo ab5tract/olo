@@ -19645,10 +19645,14 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   waiting types the key's one-time code through its own USB keyboard.
   app_server knows that keyboard by the device as it's added
   (`olo_protocol::keyboards::security_key`, by its USB id from then on)
-  and passes its keys to nobody; three touches in a row (each within
-  three seconds of the last) type the third's code into the focused
-  window as the key would have (`SecurityKeySettings::three_touches_type`,
-  on by default: Preferences ▸ Security ▸ Sign In ▸ Three touches type a code).
+  and passes its keys to nobody until enough touches come in a row (each
+  within three seconds of the last): the last of them then types into the
+  focused window or the lock screen as the key would have
+  (`SecurityKeySettings::touches`, one, two, three or never, three by
+  default: Preferences ▸ Security ▸ Sign In ▸ Type the key's code after).
+  A touch ends at Enter, or 400 ms after its last character for a key set
+  to type none: a timer sees to that, as no other key may come. An Olo from
+  before `touches` reads `three_touches_type`, still written beside it.
   While a window waits for the key a touch answers that instead (FIDO),
   typing nothing at all.
 * **Testing**: never with the person's key or password. Debug builds take

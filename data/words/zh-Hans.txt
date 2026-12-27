@@ -19849,8 +19849,8 @@ Three fingers
 Three months
 三个月
 
-Three touches type a code
-触摸三次输入验证码
+Three touches in a row
+连续触摸三次后
 
 Throttled
 已限速
@@ -33904,8 +33904,17 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 同步、剪贴板和 op 命令
 
-Three touches type the key’s one-time code into the active app.
-触摸三次即可在当前应用中输入密钥的一次性验证码。
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+验证码会输入到当前应用或锁屏。请勿将完整密码存放在密钥上：捡到密钥的人可能会输入它。
+
+One touch
+触摸一次后
+
+Two touches in a row
+连续触摸两次后
+
+Type the key’s code after:
+输入密钥的验证码：
 
 Use for
 用途

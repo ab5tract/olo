@@ -6614,7 +6614,7 @@ Those terminals can then use your keys until Passwords locks, or until 10 minute
 Threads
 Three fingers
 Three months
-Three touches type a code
+Three touches in a row
 Throttled
 Through
 Thumb clicks
@@ -11300,7 +11300,10 @@ Replay and video history
 Requires an infrared camera.
 Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
-Three touches type the key’s one-time code into the active app.
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+One touch
+Two touches in a row
+Type the key’s code after:
 Use for
 Use the infrared camera for sign-in, screen lock and password prompts.
 Weather shares every layer of the forecast for the selected place, hour by hour.

@@ -19949,8 +19949,8 @@ Trois doigts
 Three months
 Trois mois
 
-Three touches type a code
-Trois touchers tapent un code
+Three touches in a row
+Trois contacts de suite
 
 Throttled
 Bridé
@@ -34225,8 +34225,17 @@ Connexion, verrouillage et mots de passe
 Sync, clipboard and the op command
 Synchronisation, presse-papiers et commande op
 
-Three touches type the key’s one-time code into the active app.
-Trois contacts saisissent le code à usage unique de la clé dans l’app active.
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+Le code va à l’app active ou à l’écran de verrouillage. Ne gardez pas un mot de passe entier sur la clé : toute personne qui trouve la clé pourrait le saisir.
+
+One touch
+Un contact
+
+Two touches in a row
+Deux contacts de suite
+
+Type the key’s code after:
+Saisir le code de la clé après :
 
 Use for
 Utilisation

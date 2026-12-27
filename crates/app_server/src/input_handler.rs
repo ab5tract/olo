@@ -128,17 +128,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             return KeyAction::None;
         }
-        // A security key's typing goes to nobody, but three touches in a
-        // row (security_key.rs).
+        // A security key's typing goes to nobody until enough touches come
+        // in a row (security_key.rs).
         if !self.security_key_ids.is_empty() && evt.device().usb_id().is_some_and(|id| self.security_key_ids.contains(&id)) {
-            let pressed = evt.state() == KeyState::Pressed;
-            let typing = self.settings.security.keys.three_touches_type;
-            if let Some(keys) = self.security_key_taps.feed(key, pressed, std::time::Instant::now(), typing) {
-                let time = Event::time(&evt);
-                for (k, p) in keys {
-                    let _ = self.physical_key(k, p, time);
-                }
-            }
+            self.security_key_typed(key, evt.state() == KeyState::Pressed);
             return KeyAction::None;
         }
         // An ASUS laptop's own keyboard: its display, camera and ASUS keys
@@ -295,7 +288,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// A key from a device (or a test, or `PressKeys`): through the Hyper
     /// key first (`hyper`), whose keys then go where a keyboard's go
     /// (`typed_key`).
-    fn physical_key(&mut self, key: u32, pressed: bool, time: InputTime) -> KeyAction {
+    pub(crate) fn physical_key(&mut self, key: u32, pressed: bool, time: InputTime) -> KeyAction {
         let setting = self.settings.keyboard.profile.hyper;
         if pressed && !self.hyper.held() && setting.key.code() == Some(key) {
             // The keymap hears nothing of the Hyper key alone: Super or

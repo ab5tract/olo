@@ -1132,6 +1132,55 @@ fn the_locker_gets_the_display_size_after_a_resize_and_after_rescue() {
     });
 }
 
+/// A security key set to type no Enter typed nothing until it was touched
+/// again: only another key ended the touch before it.
+#[test]
+fn a_security_keys_touch_types_by_itself_and_on_the_lock_screen() {
+    isolated("input_handler::touch_input_tests::a_security_keys_touch_types_by_itself_and_on_the_lock_screen", || {
+        let mut rig = Rig::start();
+        let mut window = Window::framed(&mut rig, 0);
+        let id = rig.state.space.elements().next().unwrap().id();
+        rig.request_ok(Request::Activate { id });
+        window.take_keys(&mut rig);
+        let touch = |rig: &mut Rig| {
+            for key in [31, 106] {
+                for pressed in [true, false] {
+                    rig.state.security_key_typed(key, pressed);
+                }
+            }
+            assert!(rig.state.security_key_taps.ends().is_some());
+            rig.until("the touch never ended", |rig| rig.state.security_key_taps.ends().is_none());
+        };
+        rig.state.settings.security.keys.set_touches(0);
+        touch(&mut rig);
+        assert!(window.take_keys(&mut rig).is_empty(), "typed with typing off");
+        rig.state.settings.security.keys.set_touches(1);
+        for _ in 0..2 {
+            touch(&mut rig);
+            assert_eq!(window.take_keys(&mut rig), [31, 31, 106, 106]);
+        }
+
+        let connection = Connection::from_socket(rig.locker()).unwrap();
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client { frame: true, ..Client::default() };
+        let _registry = connection.display().get_registry(&qh, ());
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        let lock = client.locker.as_ref().unwrap().lock(&qh, ());
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let output = &client.outputs.values().find(|o| o.name == rig.panels[0].name()).unwrap().wl;
+        let _role = lock.get_lock_surface(&surface, output, &qh, ());
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        assert!(rig.state.lock.locked());
+        client.keys.clear();
+        touch(&mut rig);
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        assert_eq!(client.keys, [31, 31, 106, 106], "the lock screen didn't get the touch");
+        assert!(window.take_keys(&mut rig).is_empty(), "a window behind the lock screen got the touch");
+    });
+}
+
 // Bind the private lock protocol on a socket pair. Exercise the keyboard
 // before the locker draws its first buffer, then unlock through the protocol.
 pub(super) fn lock_cycle(rig: &mut Rig, start: impl FnOnce(&mut Rig), locked: impl FnOnce(&mut Rig)) {

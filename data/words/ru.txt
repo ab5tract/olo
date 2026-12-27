@@ -20149,8 +20149,8 @@ Three fingers
 Three months
 Три месяца
 
-Three touches type a code
-Три касания вводят код
+Three touches in a row
+Трёх касаний подряд
 
 Throttled
 Скорость ограничена
@@ -34858,8 +34858,17 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 Синхронизация, буфер обмена и команда op
 
-Three touches type the key’s one-time code into the active app.
-Три касания вводят одноразовый код ключа в активное приложение.
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+Код вводится в активное приложение или на экране блокировки. Не храните на ключе пароль целиком: тот, кто найдёт ключ, сможет его ввести.
+
+One touch
+Одного касания
+
+Two touches in a row
+Двух касаний подряд
+
+Type the key’s code after:
+Вводить код ключа после:
 
 Use for
 Назначение

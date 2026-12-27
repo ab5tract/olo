@@ -1,6 +1,6 @@
 //! Security ▸ Security Keys: a key (a YubiKey) set up so a touch of it
-//! does what typing the account password does (`olo_fido`), and whether
-//! a key's touches type its code (`SecurityKeySettings`).
+//! does what typing the account password does (`olo_fido`), and how many
+//! touches of a key type its code (`SecurityKeySettings`).
 //!
 //! The keys plugged in are looked at on a worker (each asked what it is,
 //! and whether it's one set up, without a touch), again whenever udev
@@ -56,6 +56,9 @@ struct Doing {
 
 /// Where to touch a key, said once in the steps and again as it waits.
 const WHERE: &str = "its gold contact (on a YubiKey Nano, the gold edge at its end)";
+
+/// How many touches in a row type a key's code (0: none ever do).
+const TOUCHES: [(u8, &str); 4] = [(1, "One touch"), (2, "Two touches in a row"), (3, "Three touches in a row"), (0, "Never")];
 
 /// What setting up says as the key waits for touch `a`.
 fn asking(a: olo_fido::Asked) -> String {
@@ -408,10 +411,10 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
             ui.note(n);
         }
         ui.note("Keys work for apps and administrator prompts after sign-in. They can’t sign you in or unlock the screen.");
-        ui.check("Three touches type a code", k.three_touches_type, |s, v| s.security.keys.three_touches_type = v);
-        ui.note("Three touches type the key’s one-time code into the active app.");
-        if k != olo_protocol::SecurityKeySettings::default() {
-            ui.section_reset("Security Keys", |s| s.security.keys.three_touches_type = olo_protocol::SecurityKeySettings::default().three_touches_type);
+        ui.choose("key-touches", &TOUCHES, &k.touches(), |f| f.label("Type the key’s code after:"), |s, touches| s.security.keys.set_touches(touches));
+        ui.note("The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.");
+        if k.touches() != olo_protocol::SecurityKeySettings::default().touches() {
+            ui.section_reset("Security Keys", |s| s.security.keys = olo_protocol::SecurityKeySettings::default());
         }
     });
 }
