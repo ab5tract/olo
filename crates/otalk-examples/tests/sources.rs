@@ -104,7 +104,7 @@ fn raising_a_dune_lifts_sam_and_his_checkpoint_in_the_restored_window() -> Resul
     game.advance(320)?;
 
     let layer = Layer::parse(
-        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,8]}
+        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,9]}
 // @extend dune
 fn dune(x: Num, top: Num, width: Num) -> Ledge {
     base(x, if x == -20 { 240 } else { top }, width)
@@ -145,7 +145,7 @@ fn moving_the_flag_keeps_sam_at_the_pole_without_replaying_the_tune() -> Result<
     let sam = demo("sam")?;
     let beach = |finish: i32| -> Result<Arc<Program>> {
         let layer = Layer::parse(&format!(
-            r#"// @layer {{"id":"beach","name":"High Beach","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,8]}}
+            r#"// @layer {{"id":"beach","name":"High Beach","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,9]}}
 // @extend levels
 fn levels() -> List<Stage> {{
     base().with(Stage(title:"High Beach", finish:{finish}, land:[dune(-20,298,1090)], rings:[at(128,273)], water:[at(1000,298)]))
@@ -211,6 +211,159 @@ fn a_spent_life_stops_sam_paddling_at_the_checkpoint() -> Result<()> {
 }
 
 #[test]
+fn an_older_game_can_follow_its_course_when_a_layer_moves_it() -> Result<()> {
+    let sam = demo("sam")?;
+    let base = Arc::new(sam.effective(&[])?.compile(&[])?);
+    let mut game = otalk_runtime::Runtime::new(base.clone())?;
+    game.open()?;
+    game.key("3", true)?;
+    game.key("3", false)?;
+    game.key("Right", true)?;
+    game.advance(320)?;
+    game.key("Right", false)?;
+    let mut state = game.window_state();
+    assert_eq!(state["rings"], serde_json::json!([0]));
+
+    // Until version 9, the game saved only the indices. Restore it
+    // once on its original course before changing the running game.
+    state.as_object_mut().unwrap().remove("collected");
+    state["$otalk"]["slots"].as_object_mut().unwrap().remove("collected");
+    let mut upgraded = otalk_runtime::Runtime::new(base)?;
+    upgraded.restore_window(&state)?;
+    upgraded.render(840., 560.)?;
+
+    let layer = Layer::parse(
+        r#"// @layer {"id":"sunset","name":"Sunset first","app":"sam","origin":"local","version":1,"host":[1,1],"base":[8,9]}
+// @extend levels
+fn levels() -> List<Stage> for line sam.levels {
+    let old = base()
+    var sunset = old[2]
+    sunset.rings.insert(at(86, 272), at: 0)
+    [sunset, old[0], old[1]]
+}
+"#,
+    )?;
+    let mut edited = otalk_runtime::Runtime::new(Arc::new(sam.effective(&[layer])?.compile(&[])?))?;
+    edited.restore_window(&upgraded.window_state())?;
+    let paused = edited.render(840., 560.)?;
+    let moved = edited.window_state();
+    assert_eq!(moved["level"], 0);
+    assert_eq!(moved["rings"], serde_json::json!([1]));
+    assert!(paused.walk().any(|n| n.key == "ring-0"));
+    assert!(!paused.walk().any(|n| n.key == "ring-1"));
+    edited.key("1", true)?;
+    let restarted = edited.render(840., 560.)?;
+    assert!(restarted.walk().any(|n| n.key == "ring-1"));
+    assert!(restarted.walk().any(|n| n.key == "rings" && n.text() == "0"));
+    Ok(())
+}
+
+#[test]
+fn an_older_game_can_restart_while_a_collected_ring_is_hidden() -> Result<()> {
+    let sam = demo("sam")?;
+    let base = Arc::new(sam.effective(&[])?.compile(&[])?);
+    let mut game = otalk_runtime::Runtime::new(base.clone())?;
+    game.open()?;
+    game.key("Right", true)?;
+    game.advance(320)?;
+    game.key("Right", false)?;
+    assert_eq!(game.window_state()["rings"], serde_json::json!([0]));
+
+    let layer = Layer::parse(
+        r#"// @layer {"id":"move","name":"Move a ring","app":"sam","origin":"local","version":1,"host":[1,1],"base":[8,9]}
+// @extend biscuit-bay
+fn biscuitBay() -> Stage for line sam.levels {
+    var bay = base()
+    bay.rings[0] = at(129, 273)
+    bay
+}
+"#,
+    )?;
+    let edited = Arc::new(sam.effective(&[layer])?.compile(&[])?);
+    let mut paused = otalk_runtime::Runtime::new(edited.clone())?;
+    paused.restore_window(&game.window_state())?;
+    paused.render(840., 560.)?;
+    let hidden = paused.window_state();
+    assert_eq!(hidden["rings"], serde_json::json!([]));
+    for key in [None, Some("1"), Some("r")] {
+        let mut older = otalk_runtime::Runtime::new(edited.clone())?;
+        older.restore_window(&hidden)?;
+        older.render(840., 560.)?;
+        if let Some(key) = key {
+            older.key(key, true)?;
+            older.key(key, false)?;
+            older.advance(16)?;
+        }
+        // A version without this declaration leaves its old value
+        // untouched in the snapshot, even after starting a fresh run.
+        let mut state = older.window_state();
+        state["collected"] = hidden["collected"].clone();
+        let mut current = otalk_runtime::Runtime::new(edited.clone())?;
+        current.restore_window(&state)?;
+        current.render(840., 560.)?;
+        let mut undone = otalk_runtime::Runtime::new(base.clone())?;
+        undone.restore_window(&current.window_state())?;
+        let view = undone.render(840., 560.)?;
+        assert_eq!(view.walk().any(|n| n.key == "ring-0"), key.is_some(), "{key:?}");
+        assert_eq!(undone.window_state()["rings"], if key.is_some() { serde_json::json!([]) } else { serde_json::json!([0]) });
+    }
+    Ok(())
+}
+
+#[test]
+fn inserting_pickups_and_undoing_the_edit_keeps_the_same_ring_and_toast_collected() -> Result<()> {
+    struct Silent;
+    impl otalk_runtime::Host for Silent {}
+
+    let sam = demo("sam")?;
+    let base = Arc::new(sam.effective(&[])?.compile(&[])?);
+    let mut game = otalk_runtime::Runtime::new(base.clone())?;
+    game.open()?;
+    game.key("2", true)?;
+    game.key("2", false)?;
+    for millis in [560, 1040] {
+        game.key("Space", true)?;
+        game.key("Space", false)?;
+        game.key("Right", true)?;
+        game.advance(millis)?;
+        game.key("Right", false)?;
+    }
+    let view = game.render(840., 560.)?;
+    assert!(view.walk().any(|n| n.key == "sam" && n.text() == "454, 244"));
+    assert!(view.walk().any(|n| n.key == "rings" && n.text() == "3"));
+
+    let layer = Layer::parse(
+        r#"// @layer {"id":"bonus","name":"Bonus trail","app":"sam","origin":"local","version":1,"host":[1,1],"base":[8,9]}
+// @extend windmill-pass
+fn windmillPass() -> Stage for line sam.levels {
+    var wind = base()
+    wind.rings.insert(at(408, 215), at: 0)
+    wind.toast.insert(at(578, 209), at: 0)
+    wind
+}
+"#,
+    )?;
+    let edited = Arc::new(sam.effective(&[layer])?.compile(&[])?);
+    for (program, ring, toast) in [(edited, "ring-4", "toast-1"), (base, "ring-3", "toast-0")] {
+        let mut restored = otalk_runtime::Runtime::with_host(program, Box::new(Silent))?;
+        restored.restore_window(&game.window_state())?;
+        let paused = restored.render(840., 560.)?;
+        assert!(paused.walk().any(|n| n.key == "resume"));
+        assert!(!paused.walk().any(|n| n.key == ring || n.key == toast));
+        if ring == "ring-4" {
+            assert!(paused.walk().any(|n| n.key == "ring-0"));
+            assert!(paused.walk().any(|n| n.key == "toast-0"));
+        }
+        restored.key("Enter", true)?;
+        restored.advance(16)?;
+        assert!(restored.take_tones().is_empty());
+        assert!(restored.render(840., 560.)?.walk().any(|n| n.key == "rings" && n.text() == "3"));
+        game = restored;
+    }
+    Ok(())
+}
+
+#[test]
 fn course_hints_wait_until_sam_can_run_again() -> Result<()> {
     let mut game = otalk_runtime::Runtime::new(Arc::new(demo("sam")?.effective(&[])?.compile(&[])?))?;
     game.open()?;
@@ -237,7 +390,7 @@ fn a_custom_course_uses_the_ground_under_the_crab_and_names_only_things_on_the_c
         (450, ", patrols:[flyer(460,170,12)], toast:[at(310,215)]", "Bounce on toasters. Toast heals Sam.", true),
     ] {
         let layer = Layer::parse(&format!(
-            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,8]}}
+            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,9]}}
 // @extend levels
 fn levels() -> List<Stage> {{
     base().with(Stage(title:"Cove", finish:850, scene:1, water:[at(310,240)],
@@ -299,7 +452,7 @@ fn each_sam_layer_target_contains_one_whole_declaration() -> Result<()> {
         }
     }
     let extension = Layer::parse(
-        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,8]}
+        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,9]}
 // @extend opponent
 fn opponent(c: Critter, clock: Int) -> Animal { base(c, clock) }
 "#,

@@ -1,6 +1,7 @@
 // @id stop-moving
 action stopMoving() {
     generation += 1
+    collected.stopped = generation
     queuedBark = 0
     switchedAway = false
     left = false
@@ -65,6 +66,7 @@ action reset(index: Int) for line sam.levels {
     tick = 0
     rings.clear()
     toast.clear()
+    collected = Collected(slot: index, course: courses[index].title, stopped: generation)
     glint = 0
     if index == 0 { setHealth(3); total = 0; oneUp = false }
 }
@@ -95,6 +97,8 @@ action play() for lines sam.levels, sam.pause {
     if mode == .lost || mode == .won { reset(0) }
     if mode == .cleared { total += rings.count; reset(level + 1) }
     generation += 1
+    // Pausing a running game on update advances generation once more.
+    collected.stopped = generation + 1
     switchedAway = false
     mode = .running
     start run(generation)
@@ -311,6 +315,50 @@ action hurt(fall: Bool, fromX: Num) for line sam.hearts {
 
 // @end
 
+// Keep the positions Sam reached, even if a layer hides them. Undo
+// can bring a ring or toast back without letting Sam collect it twice.
+record Collected {
+    slot: Int = -1
+    course: Text = ""
+    stopped: Int = -1
+    ringIndices: List<Int> = []
+    toastIndices: List<Int> = []
+    rings: List<Spot> = []
+    toast: List<Spot> = []
+}
+
+// @id pickup-indices
+fn pickupIndices(points: List<Spot>, picked: List<Spot>) -> List<Int> for line sam.pickups {
+    var remaining = picked
+    var indices: List<Int> = []
+    for i, point in points {
+        if let hit = remaining.index_of(point) {
+            remaining.remove(at: hit)
+            indices.add(i)
+        }
+    }
+    indices
+}
+// @end
+
+// @id restore-pickups
+action restorePickups(course: Stage) for line sam.pickups {
+    // Older games only saved indices. They can change during a rollback.
+    if collected.slot != level || collected.ringIndices != rings || collected.toastIndices != toast {
+        collected.rings = rings.filter(i => i >= 0 && i < course.rings.count).map(i => course.rings[i])
+        collected.toast = toast.filter(i => i >= 0 && i < course.toast.count).map(i => course.toast[i])
+    } else if collected.course != course.title {
+        collected = Collected(stopped: generation)
+    }
+    collected.slot = level
+    collected.course = course.title
+    rings = pickupIndices(course.rings, collected.rings)
+    toast = pickupIndices(course.toast, collected.toast)
+    collected.ringIndices = rings
+    collected.toastIndices = toast
+}
+// @end
+
 // @id reach
 fn reaches(pup: Dog, point: Spot) -> Bool for line sam.pickups {
     abs(pup.x - point.x) < 30 && abs(pup.y - 21 - point.y) < 31
@@ -329,6 +377,8 @@ action gather(course: Stage) for line sam.pickups {
     for i, point in course.rings {
         if abs(dog.x - point.x) < 96 && !rings.contains(i) && reaches(dog, point) {
             rings.add(i)
+            collected.rings.add(point)
+            collected.ringIndices = rings
             if soundOn { chime() }
             sparkle(point)
         }
@@ -336,6 +386,8 @@ action gather(course: Stage) for line sam.pickups {
     for i, point in course.toast {
         if abs(dog.x - point.x) < 96 && !toast.contains(i) && reaches(dog, point) {
             toast.add(i)
+            collected.toast.add(point)
+            collected.toastIndices = toast
             if soundOn { restored() }
             setHealth(health() + 1)
             sparkle(point)

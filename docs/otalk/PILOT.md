@@ -229,7 +229,7 @@ note. Leave it unapproved if you want to keep the narrower scope.
 In the extracted pilot folder, choose a fresh profile for Sam.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-sam-8"
+sam="$HOME/.local/share/olo/otalk-sam-9"
 bin/otalk --profile "$sam" demo sam
 ```
 
@@ -259,7 +259,7 @@ The pilot includes a worked version. Keep Sam open and run these
 commands from the pilot folder in a second terminal.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-sam-8"
+sam="$HOME/.local/share/olo/otalk-sam-9"
 bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
 bin/otalk --profile "$sam" check sam
 ```
@@ -274,7 +274,7 @@ and the course picker returns to the first three courses. Change
 Close the old game and set `sam` to its profile. Use the new pilot’s
 `bin/otalk` for these commands. If you installed the original,
 unmodified Kite Hollow, add its new version first. The new layer
-accepts Sam versions 1 through 8. Skip this step if you never added it.
+accepts Sam versions 1 through 9. Skip this step if you never added it.
 Keep any custom layer edits and review their base versions first.
 
 ```sh
@@ -289,6 +289,12 @@ keep version 7’s early returns after `encounter` and `contact`. Otherwise
 a toaster can launch Sam as soon as a 1UP returns him to the checkpoint.
 If you changed `hurt`, keep version 8’s reset of `nearBowl` and `splashing`
 so Sam stops paddling when he leaves the bowl.
+If you edited pickups, keep version 9’s `collected` updates in
+`motion.otalk` and the call to `restorePickups` in `app.otalk`.
+Older games saved each ring and slice of toast by its place in the
+list. Open the updated game once before changing that order so Sam
+can remember the positions. If you go back and play in an older
+version, Sam uses that version’s pickup list when you return.
 
 The comparison compiles the game. The `update` command runs the saved
 checks and leaves the previous revision active if a check fails.

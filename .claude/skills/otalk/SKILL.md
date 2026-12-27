@@ -141,7 +141,10 @@ When the current screen has no visible `Playfield`, choose
   `// @extend levels`, `// @extend leap` and `// @after scenery`.
   Check existing layers before appending a course. An earlier check
   may assume that a specific level is the last one.
-* In Sam versions 2 through 8, `binding` maps keys, `prowl` and `scamper`
+  In Sam 9, keep each course title unique and stable. Sam remembers
+  rings and toast by position, so you can insert a new pickup without
+  putting a collected one back under his paws.
+* In Sam versions 2 through 9, `binding` maps keys, `prowl` and `scamper`
   move enemies and `labColors` sets Sam’s coat and collar. The game guide
   includes a checked layer that adds an echo and changes the collar and keys.
   If an edit needs a window’s private state, edit its owning module

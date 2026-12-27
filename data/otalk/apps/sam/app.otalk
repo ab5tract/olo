@@ -24,6 +24,7 @@ app Sam {
     state total = 0
     state rings: List<Int> = []
     state toast: List<Int> = []
+    state collected = Collected()
     state tick = 0
     state generation = 0
     state left = false
@@ -51,6 +52,7 @@ app Sam {
 
     on open for lines sam.water, sam.levels {
         settle(courses[level])
+        collected = Collected(slot: level, course: courses[level].title, stopped: generation)
         if bowls.is_empty { fillBowls(courses[level]) }
     }
 
@@ -121,11 +123,22 @@ app Sam {
     }
 
     on updated for lines sam.pause, sam.levels {
+        let expected = collected.stopped
         if mode == .running { pause() }
         wasRunning = false
+        // Older versions can start a new run without touching collected.
+        // If they did, trust their current indices and course number.
+        if expected != generation { collected = Collected(stopped: generation) }
+        if collected.slot == level && (level >= courses.count || courses[level].title != collected.course) {
+            if let index = courses.position(c => c.title == collected.course) {
+                level = index
+                collected.slot = index
+            }
+        }
         if level >= courses.count { reset(0); mode = .ready }
         let course = courses[level]
         settle(course)
+        restorePickups(course)
         let sites = bowlSites(course)
         if bowls.is_empty || bowls.any(point => !sites.contains(point)) { fillBowls(course) }
         if goal.time > 0 && goal.ground != (course.land.find(p => !p.floating && course.finish >= p.x && course.finish <= p.x + p.width)?.top ?? goal.ground) {

@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Sam remembers the rings he fetched
+
+*09:01*
+
+A new ring sits behind Sam in Windmill Pass. The score stays at three when the course changes, and the toast he already ate stays gone.
+
+![Sam remembers the rings he fetched](2026-12-27/090154-sam-remembers-the-rings-he-fetched.png)
+
 ### Assign shifts in an OTalk grid
 
 *07:47*
