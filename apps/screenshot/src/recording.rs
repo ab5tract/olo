@@ -660,7 +660,7 @@ fn make_gif(src: &Path, dst: &Path, replace: bool, opts: &olo_video::gif::Option
 /// `--record`: record until told to stop; what it made printed. Exit 0
 /// on a finished file (or a region picked: none, cancelled).
 pub fn run(args: &[String]) -> i32 {
-    match record(args) {
+    match record(args, false) {
         Ok(Some(made)) => {
             println!("{}", serde_json::to_string_pretty(&made).unwrap_or_default());
             0
@@ -737,8 +737,64 @@ fn crop_within(crop: Option<[u32; 4]>, w: u32, h: u32) -> [u32; 4] {
 /// How much a recording that follows clicks zooms in.
 const ZOOM: f64 = 2.0;
 
+// A sibling without the menu protocol reads this as a status request.
+// The editor waits for the version reply before sending any choices.
+pub(super) const MENU: [&str; 2] = ["--recording", "--menu-v1"];
+pub(super) const MENU_READY: &[u8; 22] = b"Olo Screenshot menu 1\n";
+pub(super) const CHANGED: &str = "Recording settings changed. Open Record again.";
+pub(super) const SETTINGS_CHANGED: i32 = 3;
+
+pub(super) fn from_menu(args: &[String]) -> bool {
+    args.iter().take(MENU.len()).map(String::as_str).eq(MENU)
+}
+
+/// Restart keeps this prefix along with the chosen display or rectangle.
+pub(super) fn menu_args(options: &olo_protocol::ScreenRecordingSettings) -> Result<Vec<String>, &'static str> {
+    if !matches!(options.encoder.as_str(), "auto" | "cpu" | "vaapi" | "nvidia") || !matches!(options.codec.as_str(), "h264" | "av1" | "hevc") {
+        return Err("Choose an encoder and video format.");
+    }
+    let settings = serde_json::to_string(options).map_err(|_| CHANGED)?;
+    let mut args = MENU.map(String::from).to_vec();
+    args.extend([settings, "--encoder".into(), options.encoder.clone(), "--codec".into(), options.codec.clone(), "--countdown".into(), options.countdown.to_string()]);
+    Ok(args)
+}
+
+fn checked_menu(args: &[String], current: Option<&olo_protocol::ScreenRecordingSettings>) -> Result<(), &'static str> {
+    if !from_menu(args) {
+        return Ok(());
+    }
+    let prefix = menu_args(current.ok_or(CHANGED)?).map_err(|_| CHANGED)?;
+    let Some(flags) = args.strip_prefix(prefix.as_slice()) else { return Err(CHANGED) };
+    let flags = if flags.first().is_some_and(|a| a == "--no-pointer") { &flags[1..] } else { flags };
+    match flags {
+        [] => Ok(()),
+        [flag] if flag == "--region" => Ok(()),
+        [flag, id] if flag == "--window" && id.parse::<u64>().is_ok() => Ok(()),
+        [flag, area] if flag == "--region" && rect(area).is_some() => Ok(()),
+        [flag, area, display, name] if flag == "--region" && rect(area).is_some() && display == "--display" && !name.starts_with("--") => Ok(()),
+        _ => Err(CHANGED),
+    }
+}
+
+pub(super) fn menu_start(args: &[String]) -> i32 {
+    use std::io::{Read as _, Write as _};
+    // Restart already has the full arguments from the first recording.
+    if args.len() > MENU.len() {
+        return start(args);
+    }
+    let mut out = std::io::stdout();
+    if out.write_all(MENU_READY).and_then(|_| out.flush()).is_err() {
+        return 1;
+    }
+    let Ok(request) = serde_json::from_reader::<_, Vec<String>>(std::io::stdin().take(65536)) else { return 1 };
+    if !from_menu(&request) || request.len() <= MENU.len() {
+        return 1;
+    }
+    start(&request)
+}
+
 /// A recording, or None: a region was to be picked, and none was.
-fn record(args: &[String]) -> Result<Option<Made>, String> {
+fn record(args: &[String], controls: bool) -> Result<Option<Made>, String> {
     // (The notification of the picture or the recording before goes from
     // the screen first: saved.rs. Before the look at whether one is
     // going, not between that and the start.)
@@ -788,6 +844,9 @@ fn record(args: &[String]) -> Result<Option<Made>, String> {
         _ => None,
     });
     let settings = all.as_ref().map(|s| s.screen_recording.clone());
+    // A region picker can outlive the choices in the menu. Check the same
+    // snapshot we use below, before opening a capture, camera or microphone.
+    checked_menu(args, settings.as_ref())?;
     // As asked, else as the Record menu has it, else the most
     // powerful there is.
     let chosen = option(args, "--encoder").map(str::to_owned).or_else(|| settings.as_ref().map(|s| s.encoder.clone()));
@@ -891,6 +950,18 @@ fn record(args: &[String]) -> Result<Option<Made>, String> {
     // The status says it goes until what it makes is whole (a GIF made
     // from it too, or it deleted when discarded), however this ends.
     let _status = Status;
+    // Choosing a region can take as long as needed. Start the bar only
+    // after the settings check and give it this recording’s identity.
+    if controls {
+        let mut bar = std::env::current_exe()
+            .and_then(|exe| {
+                std::process::Command::new(exe).arg("--controls").arg(g.pid.to_string()).arg(g.started.to_string()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn()
+            })
+            .map_err(|e| format!("Couldn’t start the recording controls ({e})."))?;
+        std::thread::spawn(move || {
+            let _ = bar.wait();
+        });
+    }
     // Clicks and keys shown while it records, the pointer as asked, and
     // as before after.
     let zoom = if zoom_follow && matches!(source, Source::Output(_)) && crop.is_none() { ZOOM } else { 0.0 };
@@ -956,9 +1027,11 @@ fn record(args: &[String]) -> Result<Option<Made>, String> {
     made.display = g.output.clone();
     // Discarded (`--discard`: the controls' Discard or Restart): nothing kept.
     let discard = olo_protocol::recording::discard_path_for(&olo_protocol::recording::this_display());
-    if discard.exists() {
+    let own = bar_discard(&g);
+    if discard.exists() || own.exists() {
         let _ = std::fs::remove_file(&made.path);
         let _ = std::fs::remove_file(&discard);
+        let _ = std::fs::remove_file(&own);
         return Ok(None);
     }
     if as_gif {
@@ -1619,22 +1692,22 @@ pub fn toggle(args: &[String]) -> i32 {
     if going().is_some() {
         return stop();
     }
+    start(args)
+}
+
+/// Start a recording only. A second request must leave an existing recording running.
+pub(super) fn start(args: &[String]) -> i32 {
+    if going().is_some() {
+        eprintln!("olo-screenshot: a recording is already in progress");
+        return 1;
+    }
     // A person's start: counted down, as the settings say (unless given).
     let mut args = args.to_vec();
     if option(&args, "--countdown").is_none() {
         let n = olo_kit::settings::current().map_or(3, |s| s.screen_recording.countdown);
         args.extend(["--countdown".to_owned(), n.to_string()]);
     }
-    // The controls on the screen (never in the recording), for as long
-    // as it goes (`controls.rs`).
-    // (Waited for when they go, so they aren't left a zombie while the
-    // saved notification waits.)
-    if let Ok(mut controls) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--controls").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn()) {
-        std::thread::spawn(move || {
-            let _ = controls.wait();
-        });
-    }
-    match record(&args) {
+    match record(&args, true) {
         Ok(Some(made)) => {
             println!("{}", serde_json::to_string_pretty(&made).unwrap_or_default());
             // What it made, in a notification (saved.rs): its picture, a
@@ -1654,7 +1727,7 @@ pub fn toggle(args: &[String]) -> i32 {
         Ok(None) => 0,
         Err(e) => {
             eprintln!("olo-screenshot: the recording failed: {e}");
-            1
+            if e == CHANGED { SETTINGS_CHANGED } else { 1 }
         }
     }
 }
@@ -1688,6 +1761,10 @@ pub fn discard() -> i32 {
         eprintln!("olo-screenshot: nothing is being recorded on this display");
         return 1;
     };
+    discard_current(&g)
+}
+
+fn discard_current(g: &Going) -> i32 {
     let flag = olo_protocol::recording::discard_path_for(&olo_protocol::recording::this_display());
     if let Err(e) = std::fs::write(&flag, b"") {
         eprintln!("olo-screenshot: {e}");
@@ -1696,7 +1773,7 @@ pub fn discard() -> i32 {
     // (Its end waited for, as `--stop` does; it deletes what it made.)
     // SAFETY: a signal to the recorder's process.
     unsafe { libc::kill(g.pid as i32, libc::SIGTERM) };
-    wait_finished(&g);
+    wait_finished(g);
     let _ = std::fs::remove_file(&g.path);
     let _ = std::fs::remove_file(&flag);
     println!("{}", serde_json::json!({ "discarded": g.path }));
@@ -1729,9 +1806,103 @@ pub fn restart() -> i32 {
         eprintln!("olo-screenshot: nothing is being recorded on this display");
         return 1;
     };
-    if discard() != 0 {
+    if !can_restart(&g) {
+        return SETTINGS_CHANGED;
+    }
+    if !matches_recording(&g, going().as_ref()) || discard_current(&g) != 0 {
         return 1;
     }
+    restart_after(&g)
+}
+
+fn matches_recording(expected: &Going, actual: Option<&Going>) -> bool {
+    actual.is_some_and(|g| (g.pid, g.started, &g.path) == (expected.pid, expected.started, &expected.path))
+}
+
+fn can_restart(g: &Going) -> bool {
+    // Leave the first recording running if the menu choices have changed.
+    // The new recorder also checks immediately before capture.
+    if from_menu(&g.args) {
+        let current = olo_kit::settings::current();
+        if checked_menu(&g.args, current.as_ref().map(|s| &s.screen_recording)).is_err() {
+            eprintln!("olo-screenshot: {CHANGED}");
+            return false;
+        }
+    }
+    true
+}
+
+// Discard from a bar must never leave a flag for the next recording.
+// Only this recorder removes its own output, before giving up its lock.
+fn bar_discard(g: &Going) -> PathBuf {
+    going_path().with_extension(format!("{}-{}.discard", g.pid, g.started))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum BarAction {
+    Pause(bool),
+    Mark,
+    Stop,
+    Discard,
+    Restart,
+}
+
+impl BarAction {
+    pub fn apply(self, expected: &Going) -> i32 {
+        if self == Self::Restart && !can_restart(expected) {
+            return SETTINGS_CHANGED;
+        }
+        // Reading settings can outlast the original recording. Check the
+        // identity after that wait and send only to the held process.
+        let Ok(pid) = i32::try_from(expected.pid) else { return 1 };
+        let Ok(Some(process)) = olo_system::process::Id::now(pid).hold() else { return 1 };
+        if !matches_recording(expected, going().as_ref()) {
+            return 1;
+        }
+        let signal = match self {
+            Self::Mark => {
+                if std::fs::OpenOptions::new().create(true).append(true).open(marks_path()).and_then(|mut f| std::io::Write::write_all(&mut f, b"\n")).is_err() {
+                    return 1;
+                }
+                mark_signal()
+            }
+            Self::Pause(true) => libc::SIGUSR1,
+            Self::Pause(false) => libc::SIGUSR2,
+            Self::Stop | Self::Discard | Self::Restart => libc::SIGTERM,
+        };
+        let discard = matches!(self, Self::Discard | Self::Restart);
+        let flag = bar_discard(expected);
+        if discard && std::fs::write(&flag, b"").is_err() {
+            return 1;
+        }
+        if !matches_recording(expected, going().as_ref()) || !process.signal(signal).unwrap_or(false) {
+            if discard {
+                let _ = std::fs::remove_file(&flag);
+            }
+            return 1;
+        }
+        if discard {
+            wait_finished(expected);
+            // The recorder removes this flag after consuming the request.
+            // Never restart a recording whose discard wasn't acknowledged.
+            if flag.exists() || matches_recording(expected, going().as_ref()) {
+                return 1;
+            }
+            if self == Self::Restart {
+                return restart_after(expected);
+            }
+        }
+        0
+    }
+}
+
+// Another recording can start after the first one ends. A restart
+// must never toggle that new recording off.
+fn restart_args(args: &[String]) -> impl Iterator<Item = &str> {
+    args.iter().map(|arg| if arg == "--toggle-record" { "--start-record" } else { arg.as_str() })
+}
+
+fn restart_after(g: &Going) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(exe) => PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)")),
         Err(e) => {
@@ -1739,7 +1910,7 @@ pub fn restart() -> i32 {
             return 1;
         }
     };
-    match std::process::Command::new(exe).args(&g.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn() {
+    match std::process::Command::new(exe).args(restart_args(&g.args)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn() {
         Ok(child) => {
             println!("{}", serde_json::json!({ "restarted": g.path, "pid": child.id() }));
             0
@@ -1927,6 +2098,48 @@ mod tests {
         left.sort();
         assert_eq!(left, ["recording-test.json", "recording-test.lock"], "nothing of its writing left beside it");
         assert!(write_going_at(&dir.join("gone").join("recording-test.json"), &g).is_err());
+    }
+
+    #[test]
+    fn a_bar_cannot_discard_another_recording_after_a_settings_change() {
+        let shown = Going { pid: 72, started: 801, path: "dunes.mp4".into(), what: "window".into(), paused: false, recording: true, recorded_ms: 0, as_of: 0, args: vec![], output: None };
+        let later = Going { started: 802, ..shown.clone() };
+        let other = Going { pid: 73, ..shown.clone() };
+        assert_eq!(restart_args(&strings(&["--toggle-record", "--region"])).collect::<Vec<_>>(), ["--start-record", "--region"]);
+        assert!(matches_recording(&shown, Some(&shown)));
+        assert!(!matches_recording(&shown, None));
+        for next in [later, other] {
+            assert!(!matches_recording(&shown, Some(&next)));
+            assert_ne!(bar_discard(&shown), bar_discard(&next));
+        }
+    }
+
+    #[test]
+    fn menu_region_and_restart_refuse_changed_capture_choices() {
+        let shown = olo_protocol::ScreenRecordingSettings { sound: "none".into(), countdown: 5, ..Default::default() };
+        let mut args = menu_args(&shown).unwrap();
+        args.extend(strings(&["--no-pointer", "--region"]));
+        let restart = again(&args, Some(Some("eDP-1".into())), Some([5, 12, 400, 216]), 1.0);
+        assert_eq!(option(&restart, "--region"), Some("5,12,400,216"));
+        for request in [&args, &restart] {
+            assert!(from_menu(request));
+            assert_eq!(option(request, "--countdown"), Some("5"));
+            assert_eq!(checked_menu(request, Some(&shown)), Ok(()));
+            assert_eq!(checked_menu(request, None), Err(CHANGED));
+            for changed in [
+                olo_protocol::ScreenRecordingSettings { sound: "microphone".into(), ..shown.clone() },
+                olo_protocol::ScreenRecordingSettings { camera: "auto".into(), ..shown.clone() },
+                olo_protocol::ScreenRecordingSettings { countdown: 0, ..shown.clone() },
+                olo_protocol::ScreenRecordingSettings { show_keys: true, ..shown.clone() },
+                olo_protocol::ScreenRecordingSettings { gif: true, ..shown.clone() },
+            ] {
+                assert_eq!(checked_menu(request, Some(&changed)), Err(CHANGED));
+            }
+        }
+        args.push("--camera".into());
+        assert_eq!(checked_menu(&args, Some(&shown)), Err(CHANGED));
+        assert_eq!(checked_menu(&strings(&["--toggle-record", "--region"]), None), Ok(()));
+        assert!(!from_menu(&strings(&["--recording"])));
     }
 
     /// Restart records the region that was dragged out, in points, on its

@@ -42,6 +42,10 @@ use crate::{
     watch,
 };
 
+mod embedded;
+use embedded::Hosted;
+pub use embedded::NewFolderWindow;
+
 /// How long after a click on a selected item's name editing starts (a
 /// double-click within it opens the item instead), as on BeOS.
 const EDIT_DELAY: Duration = Duration::from_millis(600);
@@ -420,6 +424,7 @@ const PANE_NEVER: &[&str] = &[
 
 pub struct FolderWin {
     pub path: PathBuf,
+    hosted: Option<Hosted>,
     /// Held in a pane of another app's window, not a window of its own.
     pub pane: Option<InPane>,
     /// The folders it showed, the one it was opened from first, and which
@@ -644,6 +649,7 @@ impl FolderWin {
             path_resolver,
             told: None,
             pane: None,
+            hosted: None,
         };
         w.reload(hidden);
         w
@@ -970,7 +976,7 @@ impl FolderWin {
         let same_remote_host = fs::rex_path(&self.path).zip(fs::rex_path(&path)).is_some_and(|(a, b)| a.host.eq_ignore_ascii_case(&b.host));
         if !fs::is_remote(&path) {
             let places = path.clone();
-            std::thread::spawn(move || olo_kit_base::places::visited(&places));
+            std::thread::spawn(move || crate::visited(&places));
             self.free_bytes = None;
             self.remote_state = None;
         } else {
@@ -1234,7 +1240,7 @@ impl FolderWin {
         }
         if !fs::is_remote(&dir) {
             let places = dir.clone();
-            std::thread::spawn(move || olo_kit_base::places::visited(&places));
+            std::thread::spawn(move || crate::visited(&places));
         }
         self.sort = crate::sorts::of(&dir);
         if v.sorted_order != self.sort {
@@ -1319,7 +1325,7 @@ impl FolderWin {
             if one && selected.first().and_then(fs::running_app).is_some() {
                 menu = menu.item("New Window", "new-window");
             }
-            if one {
+            if one && !crate::holder().hosted() {
                 menu = fs::grouping_item(menu, selected.first());
             }
             if let Some(open_with) = open_with_menu(&selected) {
@@ -1543,7 +1549,7 @@ impl FolderWin {
                     .checked(sort(SortKey::Kind)),
             )
             .item("Show Navigator", "navigator")
-            .checked(crate::show_navigator())
+            .checked(self.navigator_visible())
             .item("Show Hidden Files", "hidden")
             .checked(self.hidden)
             .separator()
@@ -3216,6 +3222,7 @@ impl FolderWin {
             }
             return;
         }
+        let previous_view = self.view;
         match cmd {
             "quick-look" => ask(FolderAsk::QuickLook(self.id)),
             // (One folder: there, in this window. Several: a window each, as
@@ -3267,6 +3274,7 @@ impl FolderWin {
                 self.end_path_edit(cx);
                 self.reload(self.hidden);
             }
+            "navigator" if self.hosted.is_some() => self.toggle_navigator(cx),
             "navigator" => ask(FolderAsk::ToggleNavigator),
             "terminal" => {
                 if !fs::is_remote(&dir) {
@@ -3278,13 +3286,14 @@ impl FolderWin {
             "forward" => self.go(1, cx),
             // File ▸ New Window (⌘N): another window on this folder, as
             // it shows it, beside this one (always a new one).
+            "new" if self.hosted.is_some() => self.new_window(dir, cx),
             "new" => ask(FolderAsk::NewWindow(dir, Some(self.view))),
             "new-window" => {
                 if let Some(app) = entries.first().and_then(fs::running_app) {
                     fs::new_window(app);
                 }
             }
-            "group-windows" => fs::toggle_grouping(entries.first()),
+            "group-windows" if !crate::holder().hosted() => fs::toggle_grouping(entries.first()),
             "terminal-selected" => {
                 for e in entries.iter().filter(|e| e.is_dir && !fs::is_remote(&e.path)) {
                     fs::open_in_terminal(&e.path);
@@ -3446,13 +3455,13 @@ impl FolderWin {
             "favorite-on" | "favorite-off" => {
                 let on = cmd == "favorite-on";
                 std::thread::spawn(move || {
-                    olo_kit_base::places::set_favorite(&dir, on);
+                    crate::set_favorite(&dir, on);
                     crate::places_changed();
                 });
                 return;
             }
             "edit-location" => {
-                if crate::show_navigator() {
+                if self.navigator_visible() {
                     self.begin_path_edit(cx);
                 } else {
                     ask(FolderAsk::GoTo(self.location()));
@@ -3483,6 +3492,9 @@ impl FolderWin {
             "close" => cx.close_window(),
             "quit" => ask(FolderAsk::Quit),
             _ => {}
+        }
+        if self.hosted.is_some() && self.view != previous_view {
+            cx.emit(embedded::mode_name(self.view).to_owned());
         }
         cx.invalidate();
     }
@@ -3537,6 +3549,19 @@ impl FolderWin {
             }
             Err(e) => self.error(olo_kit::tr!("Couldn't paste: {}", e), cx),
         }
+    }
+
+    fn state_for_restore(&self) -> SavedFolder {
+        // A second upgrade can arrive before the first listing. Keep any
+        // pending selection for this folder, without ancestor column markers.
+        let mut selected = self.selected_paths();
+        if selected.is_empty() {
+            let dir = self.current_dir();
+            if let Some((_, paths)) = self.pending_select.iter().rev().find(|(d, _)| *d == dir) {
+                selected.clone_from(paths);
+            }
+        }
+        self.saved_folder(selected)
     }
 
     /// Snapshot of this window's saved upgrade state, carrying the deepest open
@@ -3809,6 +3834,9 @@ impl View for FolderWin {
     }
 
     fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        if !crate::holder().accepts_file_command(olo_kit::agent::invoking()) {
+            return false;
+        }
         self.run(command, cx);
         true
     }
@@ -3822,7 +3850,9 @@ impl View for FolderWin {
 
     fn window_closing(&mut self, _: &mut Cx<Self>) {
         self.path_resolver.shutdown();
-        ask(FolderAsk::Closed(self.id));
+        if self.hosted.take().is_none() {
+            ask(FolderAsk::Closed(self.id));
+        }
     }
 
     fn save_state(&mut self, _: &mut Cx<Self>) -> Option<String> {
@@ -3832,17 +3862,7 @@ impl View for FolderWin {
         // windows had drawn, to start again for an app_server that went
         // (an upgrade does both, a moment apart), Tracker came back
         // without its folder windows one upgrade in three.
-        let selected = match self.selected_paths() {
-            // (Not listed yet: only pending selection targeting the active directory,
-            // never an ancestor column's restore marker.)
-            none if none.is_empty() => {
-                let cur = self.current_dir();
-                self.pending_select.iter().rev().find(|(d, _)| *d == cur).map(|(_, paths)| paths.clone()).unwrap_or_default()
-            }
-            selected => selected,
-        };
-        let folder = self.saved_folder(selected);
-        crate::holder().saved(folder)
+        crate::holder().saved(self.state_for_restore())
     }
 
     fn takes_drops(&self) -> bool {
@@ -3895,12 +3915,15 @@ impl View for FolderWin {
             self.path_said = true;
             self.shown_loc = loc.clone();
             // (In a pane the window's title and path are its window's.)
-            if self.pane.is_none() {
+            if self.hosted.is_some() {
+                cx.set_window_title(format!("Tracker (otalk): {}", fs::display_name(&loc)));
+                cx.emit("navigated".to_owned());
+            } else if self.pane.is_none() {
                 olo_kit::agent::set_path(cx, Some(loc.clone()));
                 cx.set_window_title(fs::display_name(&loc));
             }
         }
-        if !crate::show_navigator() && self.path_edit.is_some() {
+        if !self.navigator_visible() && self.path_edit.is_some() {
             self.end_path_edit(cx);
         }
         // The keyboard: an edited name's or address bar's field has it
@@ -3923,8 +3946,8 @@ impl View for FolderWin {
         }
         self.poll_while_loading(cx);
         self.tell_app();
-        let bar = self.pane.is_none().then(|| MenuBar::of(self, cx, |v, cx| v.menus(cx, crate::can_paste(), &crate::places(), &crate::undo_names())));
-        let nav = crate::show_navigator().then(|| self.navigator_bar(cx));
+        let bar = (self.pane.is_none() && self.hosted.is_none()).then(|| MenuBar::of(self, cx, |v, cx| v.menus(cx, crate::can_paste(), &crate::places(), &crate::undo_names())));
+        let nav = self.navigator_visible().then(|| self.navigator_bar(cx));
         let body: Element = match (&self.error, self.view) {
             (Some(err), _) => self.error_view(err, cx),
             (None, ViewMode::List) => self.list_view(cx),

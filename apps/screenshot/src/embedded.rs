@@ -1,0 +1,723 @@
+//! A Screenshot window can put the preview, folder menu and buttons in
+//! separate parts of its form. All three belong to one capture session.
+//! Only the native controls and the protected question start operations.
+
+mod work;
+
+use super::*;
+use olo_kit::{
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, ViewRef, WindowCx,
+    widgets::alert::{Alert, open_protected_alert},
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use work::{Destination, Folder, Picture, Recorder};
+
+const PERMISSION: &str = "Take a screenshot?";
+const COUNTDOWN: &str = "Screenshot countdown";
+
+/// The host owns all the views and subscribes to `session` before the
+/// initial folder lookup finishes.
+pub struct CaptureParts {
+    pub session: Child<CaptureSession>,
+    folder: Child<DestinationMenu>,
+    actions: Child<Buttons>,
+}
+
+impl CaptureParts {
+    pub fn new(cx: &mut WindowCx) -> Self {
+        let session = cx.new_view(CaptureSession::embedded);
+        let owner = session.downgrade();
+        let folder = cx.new_view(|_| DestinationMenu { owner, menu: None, enabled: false });
+        let actions = cx.new_view(|_| Buttons { owner, allowed: Allowed::default() });
+        session.update(cx, |s, _| s.parts = Some((folder.downgrade(), actions.downgrade())));
+        Self { session, folder, actions }
+    }
+
+    pub fn preview(&self) -> Element {
+        self.session.element()
+    }
+
+    // A child lays out its own root. Keep the form's width and the gap
+    // above the button row on elements the parent lays out.
+    pub fn folder(&self) -> Element {
+        div().flex().flex_col().min_w_0().child(self.folder.element())
+    }
+
+    pub fn actions(&self) -> Element {
+        div().flex().flex_col().flex_shrink_0().child(self.actions.element())
+    }
+}
+
+/// JSON describing the current preview. Pixels, file paths, permission
+/// decisions and recorder identities stay in the native session.
+pub struct CaptureChanged(pub String);
+
+/// Only this module constructs or dispatches a capture message.
+pub struct CaptureMessage(Event);
+
+type Outcome<T> = Result<T, &'static str>;
+
+enum Event {
+    Initial(Outcome<Folder>, save_folder::Usual),
+    Chosen(Picked),
+    Selected(Option<PathBuf>),
+    Folder(Outcome<Folder>),
+    Named(PathBuf, String),
+    Button(&'static str, Bounds<Pixels>),
+    Answer(u64, bool),
+    Tick(u64, u32),
+    Taken(Outcome<Arc<Picture>>),
+    Preview(Wanted, Option<Arc<RenderImage>>),
+    Destination(Outcome<Destination>),
+    Saved(Outcome<bool>),
+    Copied(Image),
+    Menu(Bounds<Pixels>, Option<RecordOptions>, Option<Recorder>),
+    Record(String),
+    Recording(Outcome<bool>),
+    Control(Outcome<()>),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Allowed {
+    idle: bool,
+    capture: bool,
+    save: bool,
+    copy: bool,
+}
+
+impl Allowed {
+    fn allows(self, cmd: &str) -> bool {
+        match cmd {
+            "capture-new" => self.capture,
+            "capture-save" => self.save,
+            "capture-copy" => self.copy,
+            "record" => self.idle,
+            _ => false,
+        }
+    }
+}
+
+struct Buttons {
+    owner: ViewRef<CaptureSession>,
+    allowed: Allowed,
+}
+
+fn direct(cx: &WindowCx) -> bool {
+    cx.is_window_active() && !olo_kit::agent::invoking()
+}
+
+impl View for Buttons {
+    type Message = ();
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let button = |label: &'static str, id: &'static str| {
+            Button::new(label).id(id).enabled(self.allowed.allows(id)).on_click(cx.listener(move |s: &mut Buttons, _: &ClickEvent, cx| {
+                if direct(cx) && s.allowed.allows(id) {
+                    let at = cx.listener_bounds();
+                    s.owner.send(cx, CaptureMessage(Event::Button(id, at)));
+                }
+            }))
+        };
+        let pair = || div().flex().flex_wrap().min_w_0().gap(px(m::SPACING));
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .justify_end()
+            .items_center()
+            .gap(px(m::SPACING))
+            .child(pair().child(button("Copy to Clipboard", "capture-copy")).child(button("Record…", "record")))
+            .child(div().flex_1())
+            .child(pair().justify_end().child(button("New Screenshot", "capture-new")).child(button("Save", "capture-save").default(true)))
+    }
+}
+
+struct DestinationMenu {
+    owner: ViewRef<CaptureSession>,
+    menu: Option<FolderMenu>,
+    enabled: bool,
+}
+
+impl View for DestinationMenu {
+    type Message = ();
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let Some(menu) = self.menu.clone() else { return div().h(px(m::CONTROL_HEIGHT)) };
+        menu.field("capture-folder")
+            .name("Save in")
+            .enabled(self.enabled)
+            .on_change(cx.listener(move |s: &mut DestinationMenu, i: &usize, cx| {
+                if !olo_kit::agent::invoking() && s.enabled && s.menu.as_ref() == Some(&menu) {
+                    s.owner.send(cx, CaptureMessage(Event::Chosen(menu.picked(*i))));
+                }
+            }))
+            .into_element()
+            .w_full()
+    }
+}
+
+enum Pending {
+    First(Settings),
+    Countdown(Settings),
+    Replace(Destination),
+}
+
+/// A retained native preview and the operations available to its owner.
+/// A host can update the form without requesting any desktop operation.
+pub struct CaptureSession {
+    parts: Option<(ViewRef<DestinationMenu>, ViewRef<Buttons>)>,
+    closed: Arc<AtomicBool>,
+    settings: Settings,
+    pending_form: bool,
+    valid_delay: bool,
+    valid_format: bool,
+    name: String,
+    proposal: String,
+    folder: Option<Folder>,
+    usual: save_folder::Usual,
+    busy: bool,
+    status: String,
+    saved: bool,
+    recorded: bool,
+    approved: bool,
+    serial: u64,
+    pending: Option<Pending>,
+    question: Option<WindowHandle<Alert>>,
+    panel: Option<WindowHandle<file_panel::PanelView>>,
+    record_menu: Option<(RecordOptions, Option<Recorder>)>,
+    picture: Option<Arc<Picture>>,
+    taken: u64,
+    previews: Previews,
+    preview: Option<(Wanted, Arc<RenderImage>)>,
+    room: (f32, f32),
+}
+
+impl Drop for CaptureSession {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        if let Some(window) = self.question.take() {
+            window.close();
+        }
+        if let Some(panel) = self.panel.take() {
+            panel.close();
+        }
+    }
+}
+
+impl CaptureSession {
+    pub fn embedded(cx: &mut Cx<Self>) -> Self {
+        cx.work(Folder::initial, |(folder, usual)| CaptureMessage(Event::Initial(folder, usual)));
+        Self::empty()
+    }
+
+    fn empty() -> Self {
+        Self {
+            parts: None,
+            closed: Arc::new(AtomicBool::new(false)),
+            settings: Settings::default(),
+            pending_form: false,
+            valid_delay: false,
+            valid_format: false,
+            name: String::new(),
+            proposal: String::new(),
+            folder: None,
+            usual: Default::default(),
+            busy: true,
+            status: String::new(),
+            saved: false,
+            recorded: false,
+            approved: false,
+            serial: 0,
+            pending: None,
+            question: None,
+            panel: None,
+            record_menu: None,
+            picture: None,
+            taken: 0,
+            previews: Default::default(),
+            preview: None,
+            room: (0., 0.),
+        }
+    }
+
+    /// Update form values. Only a direct request can use the new settings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure(&mut self, window: bool, border: bool, pointer: bool, delay: i64, name: &str, format: i64, cx: &mut Cx<Self>) {
+        let was = self.allowed();
+        self.settings.window = window;
+        self.settings.border = border;
+        self.settings.pointer = pointer;
+        self.valid_delay = (0..=60).contains(&delay);
+        self.settings.delay = delay.clamp(0, 60) as u32;
+        let format = usize::try_from(format).ok().and_then(|i| Format::ALL.get(i)).copied();
+        self.valid_format = format.is_some();
+        self.settings.format = format.unwrap_or(Format::Png);
+        self.name.clear();
+        if name.len() <= 255 {
+            self.name.push_str(name);
+        }
+        if was != self.allowed() {
+            self.controls(cx);
+        }
+    }
+
+    /// A field can already show an edit that the host hasn't applied.
+    /// Wait for its reply before taking a picture or saving the preview.
+    pub fn pending_form(&mut self, pending: bool, cx: &mut Cx<Self>) {
+        if self.pending_form != pending {
+            self.pending_form = pending;
+            if pending {
+                self.record_menu = None;
+            }
+            self.controls(cx);
+        }
+    }
+
+    fn allowed(&self) -> Allowed {
+        let idle = !self.busy && !self.pending_form;
+        let copy = idle && self.picture.is_some();
+        let save = copy && self.folder.is_some() && self.valid_format && work::leaf(&self.name, self.settings.format).is_some();
+        Allowed { idle, copy, save, capture: idle && self.valid_delay }
+    }
+
+    /// Menus for the owning window. The recorder's menu is local to its button.
+    pub fn otalk_menus(&self) -> Vec<Menu> {
+        let allow = self.allowed();
+        vec![
+            Menu::new("Screenshot")
+                .item("New Screenshot", "capture-new")
+                .enabled(allow.capture)
+                .item("Copy to Clipboard", "capture-copy")
+                .enabled(allow.copy)
+                .item("Save", "capture-save")
+                .enabled(allow.save),
+        ]
+    }
+
+    /// Called synchronously by the trusted window's menu handler.
+    pub fn otalk_command(&mut self, cmd: &str, cx: &mut Cx<Self>) -> bool {
+        if !direct(cx) || !self.allowed().allows(cmd) {
+            return false;
+        }
+        match cmd {
+            "capture-new" => self.request(cx),
+            "capture-copy" => {
+                let Some(picture) = self.picture.clone() else { return false };
+                self.begin("Copying…");
+                cx.work(move || Image::from_bytes(ImageFormat::Png, picture.png.clone()), |image| CaptureMessage(Event::Copied(image)));
+            }
+            "capture-save" => {
+                let Some(folder) = self.folder.clone() else { return false };
+                self.begin("Saving…");
+                let (name, format) = (self.name.clone(), self.settings.format);
+                cx.work(move || Destination::open(folder, &name, format), |r| CaptureMessage(Event::Destination(r)));
+            }
+            _ => return false,
+        }
+        self.changed(cx);
+        true
+    }
+
+    fn controls(&self, cx: &mut Cx<Self>) {
+        let Some((folder, actions)) = self.parts else { return };
+        let allowed = self.allowed();
+        let menu = self.folder.as_ref().map(|f| FolderMenu::new(Some(&f.path), &f.path, &self.usual, save_folder::PICTURE_FOLDERS));
+        folder.update(cx, move |f, cx| {
+            if f.menu != menu || f.enabled != allowed.idle {
+                f.menu = menu;
+                f.enabled = allowed.idle;
+                cx.invalidate();
+            }
+        });
+        actions.update(cx, move |a, cx| {
+            if a.allowed != allowed {
+                a.allowed = allowed;
+                cx.invalidate();
+            }
+        });
+    }
+
+    fn changed(&self, cx: &mut Cx<Self>) {
+        self.controls(cx);
+        let (width, height) = self.picture.as_ref().map(|p| p.image.dimensions()).unwrap_or_default();
+        let state = serde_json::json!({
+            "filename": self.proposal, "busy": self.busy, "status": self.status, "loaded": self.picture.is_some(),
+            "width": width, "height": height, "saved": self.saved, "recorded": self.recorded
+        });
+        cx.emit(CaptureChanged(state.to_string()));
+        cx.invalidate();
+    }
+
+    fn begin(&mut self, status: &str) {
+        self.busy = true;
+        self.status = status.into();
+        self.saved = false;
+        self.recorded = false;
+    }
+
+    fn finish(&mut self, status: &str) {
+        self.busy = false;
+        self.status = status.into();
+    }
+
+    fn suggest(&self, cx: &mut Cx<Self>) {
+        let Some(path) = self.folder.as_ref().map(|f| f.path.clone()) else { return };
+        cx.work(
+            move || {
+                let name = capture::next_name(&path);
+                (path, name)
+            },
+            |(path, name)| CaptureMessage(Event::Named(path, name)),
+        );
+    }
+
+    fn choose(&mut self, at: Picked, cx: &mut Cx<Self>) {
+        if !self.allowed().idle {
+            return;
+        }
+        self.begin("");
+        match at {
+            Picked::Folder(path) => self.select(path, cx),
+            Picked::Choose => {
+                let to = cx.messenger();
+                let start = self.folder.as_ref().map(|f| f.path.clone()).unwrap_or_default();
+                self.panel = Some(file_panel::show("Choose a Folder", FilePanel::folder(start), move |answer| {
+                    let path = match answer.result {
+                        PanelResult::Chosen(path) => Some(path),
+                        _ => None,
+                    };
+                    to.send(CaptureMessage(Event::Selected(path)));
+                }));
+            }
+        }
+    }
+
+    fn select(&mut self, path: PathBuf, cx: &mut Cx<Self>) {
+        cx.work(move || Folder::open(path), |r| CaptureMessage(Event::Folder(r)));
+    }
+
+    fn ask(&mut self, pending: Pending, title: &str, message: &str, yes: &str, cx: &mut Cx<Self>) {
+        self.serial += 1;
+        let serial = self.serial;
+        let to = cx.messenger();
+        self.pending = Some(pending);
+        self.question = Some(open_protected_alert(title, "screenshot", message, &[yes, "Cancel"], move |choice| {
+            to.send(CaptureMessage(Event::Answer(serial, choice == Some(0))));
+        }));
+    }
+
+    fn request(&mut self, cx: &mut Cx<Self>) {
+        self.begin("Taking a screenshot…");
+        let settings = self.settings.clone();
+        if self.approved {
+            self.delay(settings, cx);
+        } else {
+            let what = if settings.window { "the active window" } else { "the screen under the pointer" };
+            let when = match settings.delay {
+                0 => String::new(),
+                1 => " after 1 second".into(),
+                n => format!(" after {n} seconds"),
+            };
+            let message = format!("Show a picture of {what}{when} in this otalk window? You can review it before copying or saving it.");
+            self.ask(Pending::First(settings), PERMISSION, &message, "Take Screenshot", cx);
+        }
+    }
+
+    fn delay(&mut self, settings: Settings, cx: &mut Cx<Self>) {
+        let seconds = settings.delay;
+        if seconds == 0 {
+            self.take(settings, cx);
+        } else {
+            self.ask(Pending::Countdown(settings), COUNTDOWN, &countdown(seconds), "Take Now", cx);
+            self.tick(seconds, cx);
+        }
+    }
+
+    fn tick(&self, seconds: u32, cx: &mut Cx<Self>) {
+        cx.after(Duration::from_secs(1), CaptureMessage(Event::Tick(self.serial, seconds - 1)));
+    }
+
+    fn take(&mut self, settings: Settings, cx: &mut Cx<Self>) {
+        let surface = cx.surface_id().unwrap_or_default();
+        let closed = self.closed.clone();
+        cx.work(move || work::take(surface, settings, &closed), |r| CaptureMessage(Event::Taken(r)));
+    }
+
+    fn answer(&mut self, serial: u64, yes: bool, cx: &mut Cx<Self>) {
+        if serial != self.serial {
+            return;
+        }
+        let Some(pending) = self.pending.take() else { return };
+        if let Some(q) = self.question.take() {
+            q.close();
+        }
+        if !yes {
+            self.finish("Cancelled");
+            return;
+        }
+        match pending {
+            Pending::First(settings) => {
+                self.approved = true;
+                self.delay(settings, cx);
+            }
+            Pending::Countdown(settings) => self.take(settings, cx),
+            Pending::Replace(target) => self.save(target, cx),
+        }
+    }
+
+    fn save(&mut self, target: Destination, cx: &mut Cx<Self>) {
+        let Some(picture) = self.picture.clone() else {
+            self.finish("Take a screenshot first.");
+            return;
+        };
+        let closed = self.closed.clone();
+        cx.work(move || target.save(&picture, &closed), |r| CaptureMessage(Event::Saved(r)));
+    }
+
+    fn open_record(&mut self, at: Bounds<Pixels>, cx: &mut Cx<Self>) {
+        if !self.allowed().idle || !direct(cx) {
+            return;
+        }
+        self.begin("Reading recording settings…");
+        self.record_menu = None;
+        cx.work(
+            || match Recorder::current() {
+                Ok(Some(going)) => (Some(RecordOptions::default()), Some(going)),
+                Ok(None) => (olo_kit::settings::current().map(|s| RecordOptions { recordings: s.screen_recording, encoders: Encoders::read() }), None),
+                Err(()) => (None, None),
+            },
+            move |(options, going)| CaptureMessage(Event::Menu(at, options, going)),
+        );
+    }
+
+    fn record(&mut self, cmd: String, cx: &mut Cx<Self>) {
+        let Some((mut options, going)) = self.record_menu.take() else { return };
+        if !self.allowed().idle || olo_kit::agent::invoking() || !options.record_menu(going.as_ref().map(|g| &g.shown)).find_action(&cmd).is_some_and(|a| a.enabled) {
+            return;
+        }
+        let what = match cmd.as_str() {
+            "screen" => Record::Screen,
+            "window" => Record::Window,
+            "region" => Record::Region,
+            "library" | "pause" | "resume" | "stop" => {
+                self.begin("");
+                let closed = self.closed.clone();
+                cx.work(move || work::control(&cmd, going, &closed), |r| CaptureMessage(Event::Control(r)));
+                return;
+            }
+            _ => {
+                if options.toggle(&cmd) {
+                    self.begin("");
+                    cx.work(move || work::recorder_settings(options.recordings), |r| CaptureMessage(Event::Control(r)));
+                }
+                return;
+            }
+        };
+        let surface = cx.surface_id().unwrap_or_default();
+        let pointer = self.settings.pointer;
+        let closed = self.closed.clone();
+        self.begin("Recording…");
+        // Waiting for Stop can take hours. Leave the worker pool free.
+        let to = cx.messenger();
+        if std::thread::Builder::new()
+            .name("screenshot-recorder".into())
+            .spawn(move || {
+                let result = work::record(surface, what, pointer, options.recordings, &closed);
+                to.send(CaptureMessage(Event::Recording(result)));
+            })
+            .is_err()
+        {
+            self.finish("Couldn’t start the recorder.");
+        }
+    }
+}
+
+fn countdown(left: u32) -> String {
+    if left == 1 { "Taking the screenshot in 1 second.".to_owned() } else { format!("Taking the screenshot in {left} seconds.") }
+}
+
+fn fitted(room: (f32, f32), scale: f32, image: (u32, u32)) -> Option<(u32, u32)> {
+    let edge = 4. * style::line_pixels(scale);
+    let width = (room.0 * scale).floor() - edge;
+    let height = (room.1 * scale).floor() - edge;
+    if width < 1. || height < 1. || image.0 == 0 || image.1 == 0 {
+        return None;
+    }
+    let factor = (width / image.0 as f32).min(height / image.1 as f32).min(1.);
+    let fit = |n| (n as f32 * factor).round().max(1.) as u32;
+    Some((fit(image.0), fit(image.1)))
+}
+
+impl CaptureSession {
+    fn image(&mut self, cx: &mut Cx<Self>) -> Option<(Wanted, Arc<RenderImage>)> {
+        let picture = self.picture.as_ref()?;
+        let size = fitted(self.room, cx.scale_factor(), picture.image.dimensions())?;
+        let wanted = (self.taken, size);
+        let have = self.preview.as_ref().map(|p| p.0);
+        if self.previews.want(wanted, have).is_some() {
+            let picture = picture.clone();
+            cx.work(move || preview_of(&picture.image, size.0, size.1), move |image| CaptureMessage(Event::Preview(wanted, image)));
+        }
+        self.preview.as_ref().filter(|p| p.0 == wanted).cloned()
+    }
+}
+
+impl View for CaptureSession {
+    type Message = CaptureMessage;
+
+    fn message(&mut self, CaptureMessage(event): CaptureMessage, cx: &mut Cx<Self>) {
+        match event {
+            Event::Initial(folder, usual) => {
+                self.usual = usual;
+                self.folder = folder.ok();
+                self.suggest(cx);
+                self.finish("");
+                if self.allowed().capture {
+                    self.request(cx);
+                }
+            }
+            Event::Chosen(at) => self.choose(at, cx),
+            Event::Selected(path) => {
+                self.panel = None;
+                if let Some(path) = path {
+                    self.select(path, cx);
+                } else {
+                    self.finish("");
+                }
+            }
+            Event::Folder(Ok(folder)) => {
+                olo_kit::store::save(work::folder_file(), &folder.path);
+                self.folder = Some(folder);
+                self.suggest(cx);
+                self.finish("");
+            }
+            Event::Named(path, name) => {
+                if self.folder.as_ref().is_none_or(|folder| path != folder.path) || self.proposal == name {
+                    return;
+                }
+                self.proposal = name;
+            }
+            Event::Button("record", at) => self.open_record(at, cx),
+            Event::Button(cmd, _) => {
+                self.otalk_command(cmd, cx);
+                return;
+            }
+            Event::Answer(serial, yes) => self.answer(serial, yes, cx),
+            Event::Tick(serial, left) => {
+                if self.serial != serial || !matches!(self.pending, Some(Pending::Countdown(_))) {
+                    return;
+                }
+                if left == 0 {
+                    self.answer(serial, true, cx);
+                } else if let Some(q) = &self.question {
+                    q.update(move |a, cx| a.set_message(countdown(left), cx));
+                    self.tick(left, cx);
+                    return;
+                }
+            }
+            Event::Taken(Ok(picture)) => {
+                self.picture = Some(picture);
+                self.taken += 1;
+                self.preview = None;
+                self.finish("");
+                self.suggest(cx);
+            }
+            Event::Preview(wanted, image) => {
+                if self.previews.made(wanted, image.is_some())
+                    && let Some(image) = image
+                {
+                    self.preview = Some((wanted, image));
+                }
+                cx.invalidate();
+                return;
+            }
+            Event::Destination(Ok(target)) => {
+                if let Some(message) = target.question() {
+                    self.ask(Pending::Replace(target), "Replace file?", &message, "Replace", cx);
+                } else {
+                    self.save(target, cx);
+                }
+            }
+            Event::Saved(Ok(copied)) => {
+                self.saved = true;
+                self.finish(if copied { "Saved and copied to the clipboard" } else { "Saved. Couldn’t copy to the clipboard." });
+            }
+            Event::Copied(image) => {
+                clipboard::write(ClipboardItem::from_entries(vec![ClipboardEntry::Image(image)]));
+                self.finish("Copied to the clipboard");
+            }
+            Event::Menu(at, options, going) => {
+                self.finish("");
+                if let Some(options) = options {
+                    if direct(cx) {
+                        let menu = options.record_menu(going.as_ref().map(|g| &g.shown));
+                        self.record_menu = Some((options, going));
+                        let chosen = cx.msg_with(|command: &str| CaptureMessage(Event::Record(command.to_owned())));
+                        menu::popup(cx, menu, at, Corner::BottomLeft, chosen);
+                    }
+                } else {
+                    self.finish("Couldn’t read recording settings.");
+                }
+            }
+            Event::Record(cmd) => self.record(cmd, cx),
+            Event::Recording(Ok(made)) => {
+                self.recorded = made;
+                self.finish(if made { "Recording finished" } else { "Cancelled" });
+            }
+            Event::Control(Ok(())) => self.finish(""),
+            Event::Folder(Err(e)) | Event::Taken(Err(e)) | Event::Destination(Err(e)) | Event::Saved(Err(e)) | Event::Recording(Err(e)) | Event::Control(Err(e)) => {
+                self.finish(e);
+                open_alert(cx, "Screenshot", "warning", e, &["OK"], |_, _| {});
+            }
+        }
+        self.changed(cx);
+    }
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let preview = self.image(cx);
+        let look = style::key(preview.as_ref().map(|(key, _)| *key));
+        let height =
+            self.picture.as_ref().and_then(|p| fitted(self.room, cx.scale_factor(), p.image.dimensions())).map(|(_, h)| (h as f32 + 4. * style::line_pixels(cx.scale_factor())) / cx.scale_factor());
+        let picture = canvas(move |g, area| {
+            let frame = if let Some(((_, (width, height)), image)) = &preview {
+                let scale = g.scale_factor();
+                let edge = 4. * style::line_pixels(scale);
+                let frame = style::snap_centred(g, area.center(), (*width as f32 + edge) / scale, (*height as f32 + edge) / scale);
+                let _ = g.paint_image(style::inset(g, frame, 2.), Corners::default(), image.clone(), 0, false);
+                frame
+            } else {
+                area
+            };
+            style::sunken(g, frame, &theme::palette(), false);
+        })
+        .paint_key(look)
+        .size_full();
+        let caption = match &self.picture {
+            Some(p) if self.status.is_empty() => format!("{} × {} pixels", p.image.width(), p.image.height()),
+            None if self.status.is_empty() => "No screenshot yet".to_owned(),
+            _ => self.status.clone(),
+        };
+        // Measure the full space, including the part below a short image.
+        // Changing the image must not change its own measurement.
+        // The caption follows the picture's aspect ratio. Its baseline
+        // is independent of the controls in the adjacent, scrolling form.
+        let area = div().relative().flex().flex_col().gap(px(m::TIGHT)).min_w_0().min_h_0().size_full().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0());
+        let slot = div().min_h_0().overflow_hidden();
+        let slot = if let Some(height) = height { slot.h(px(height)) } else { slot.flex_1() };
+        area.on_bounds_changed(cx.listener(|s: &mut Self, bounds: &Bounds<Pixels>, cx| {
+            let room = (f32::from(bounds.size.width), (f32::from(bounds.size.height) - m::LABEL_ROW - m::TIGHT).max(0.));
+            if s.room != room {
+                s.room = room;
+                cx.invalidate();
+            }
+        }))
+        .child(slot.child(picture))
+        .child(StringView::new(caption).height(m::LABEL_ROW).centred(true).cut(true).dim(true))
+    }
+}
+
+#[cfg(test)]
+mod tests;

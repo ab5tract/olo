@@ -18,11 +18,11 @@ use std::time::Duration;
 use olo_kit::{
     Bounds, BoxShadow, ClickEvent, Corners, Cx, Element, FontWeight, LayerKeyboard, LayerShellLayer, ParentElement as _, Styled as _, View, WindowOptions, canvas, div, hsla, metrics as m, point, px,
     size, style, theme,
-    widgets::{Button, SMALL_BUTTON_HEIGHT, StringView, button_width},
+    widgets::{Button, DEFAULT_RING, SMALL_BUTTON_HEIGHT, StringView, button_width},
 };
 use olo_protocol::recording::{CONTROLS_NAMESPACE, Going, going};
 
-use crate::recording;
+use crate::recording::{self, BarAction};
 
 const APP_ID: &str = "olo.screenshot-controls";
 /// From the top of the screen to the bar.
@@ -37,7 +37,7 @@ enum Msg {
     /// The status file changed.
     Changed,
     /// An action finished (the recorder told): the status says the rest.
-    Done,
+    Done(Option<Busy>, i32),
     /// The clock's tick (the one numbered so: an older one is dropped).
     Tick(u64),
 }
@@ -53,6 +53,7 @@ enum Busy {
 struct Controls {
     going: Going,
     busy: Option<Busy>,
+    settings_changed: bool,
     /// The bar's size as last laid out (points), to fit the window to it.
     size: (f32, f32),
     /// The clock's tick that counts (one asked for since isn't waited
@@ -80,6 +81,13 @@ fn widest(ms: u64) -> &'static str {
 }
 
 impl Controls {
+    fn finished(&mut self, action: Busy, status: i32) {
+        if self.busy == Some(action) && status != 0 {
+            self.busy = None;
+            self.settings_changed = action == Busy::Restarting && status == recording::SETTINGS_CHANGED;
+        }
+    }
+
     /// The clock's next tick (on the second, as it counts), while it
     /// records; none while paused or counting down.
     fn schedule(&mut self, cx: &mut Cx<Self>) {
@@ -92,13 +100,17 @@ impl Controls {
     }
 
     /// Run `act` (it waits for the recorder) off the window's looper.
-    fn act(&mut self, busy: Option<Busy>, act: fn(), cx: &mut Cx<Self>) {
+    fn act(&mut self, busy: Option<Busy>, act: BarAction, cx: &mut Cx<Self>) {
         if self.busy.is_some() {
             return;
         }
         self.busy = busy;
+        if busy.is_some() {
+            self.settings_changed = false;
+        }
         cx.invalidate();
-        cx.work(act, |()| Msg::Done);
+        let expected = self.going.clone();
+        cx.work(move || act.apply(&expected), move |status| Msg::Done(busy, status));
     }
 }
 
@@ -107,8 +119,11 @@ impl View for Controls {
 
     fn message(&mut self, m: Msg, cx: &mut Cx<Self>) {
         match m {
-            Msg::Changed | Msg::Done => match going() {
+            Msg::Changed | Msg::Done(..) => match current((self.going.pid, self.going.started)) {
                 Some(g) => {
+                    if let Msg::Done(Some(action), status) = m {
+                        self.finished(action, status);
+                    }
                     self.going = g;
                     self.schedule(cx);
                     cx.invalidate();
@@ -147,23 +162,16 @@ impl View for Controls {
         let pause_w = button_width("Pause", true).max(button_width("Resume", true));
         let rest = ["Mark", "Restart", "Discard", "Stop"];
         let buttons: f32 = pause_w + rest.iter().map(|l| button_width(l, true)).sum::<f32>();
-        let bar_w = m::TIGHT + LIGHT + m::TIGHT + time_w + m::TIGHT + buttons + m::TIGHT * rest.len() as f32 + m::TIGHT;
-        let bar_h = SMALL_BUTTON_HEIGHT + 2.0 * m::TIGHT;
+        let bar_w = m::TIGHT + LIGHT + m::TIGHT + time_w + m::TIGHT + buttons + 2.0 * DEFAULT_RING + m::TIGHT * rest.len() as f32 + m::TIGHT;
+        let row_h = SMALL_BUTTON_HEIGHT + 2.0 * m::TIGHT;
+        let bar_h = row_h + if self.settings_changed { SMALL_BUTTON_HEIGHT + m::TIGHT } else { 0. };
         let (w, h) = (bar_w + 2.0 * SHADOW, bar_h + 2.0 * SHADOW);
         if (w, h) != self.size {
             self.size = (w, h);
             cx.resize_window(size(px(w), px(h)));
         }
-        let on = |busy: Option<Busy>, act: fn()| cx.listener(move |c: &mut Controls, _: &ClickEvent, cx| c.act(busy, act, cx));
-        let toggle_pause: fn() = if paused {
-            || {
-                let _ = recording::pause(false);
-            }
-        } else {
-            || {
-                let _ = recording::pause(true);
-            }
-        };
+        let on = |busy: Option<Busy>, act: BarAction| cx.listener(move |c: &mut Controls, _: &ClickEvent, cx| c.act(busy, act, cx));
+        let toggle_pause = BarAction::Pause(!paused);
         let back = canvas(move |g, b| {
             let p = theme::palette();
             let bar = Bounds::new(b.origin + point(px(SHADOW), px(SHADOW * 0.6)), size(px(bar_w), px(bar_h)));
@@ -171,7 +179,7 @@ impl View for Controls {
             style::fill_rect(g, bar, style::c(p.panel_background));
             style::raised(g, bar, &p);
             style::frame_rect(g, bar, style::tint(p.panel_background, 1.6));
-            let light = Bounds::new(point(bar.left() + px(m::TIGHT), bar.top() + (bar.size.height - px(LIGHT)) / 2.0), size(px(LIGHT), px(LIGHT)));
+            let light = Bounds::new(point(bar.left() + px(m::TIGHT), bar.top() + (px(row_h) - px(LIGHT)) / 2.0), size(px(LIGHT), px(LIGHT)));
             style::recording_light(g, light, &p, paused);
             olo_kit::agent::record(
                 g,
@@ -183,38 +191,57 @@ impl View for Controls {
         .left(px(0.0))
         .top(px(0.0))
         .size_full();
-        let mut row = div().absolute().left(px(SHADOW)).top(px(SHADOW * 0.6)).w(px(bar_w)).h(px(bar_h)).flex().items_center().pl(px(m::TIGHT + LIGHT + m::TIGHT)).gap(px(m::TIGHT));
+        let mut row = div().absolute().left(px(SHADOW)).top(px(SHADOW * 0.6)).w(px(bar_w)).h(px(row_h)).flex().items_center().pl(px(m::TIGHT + LIGHT + m::TIGHT)).gap(px(m::TIGHT));
         if saying {
             row = row.child(StringView::new(time_text));
         } else {
             row = row
                 .child(div().w(px(time_w)).child(StringView::new(time_text)))
-                .child(Button::new(pause).id("pause").small().min_width(pause_w).on_click(on(None, toggle_pause)))
-                .child(Button::new("Mark").small().on_click(on(None, || {
-                    let _ = recording::mark(&["--mark".to_owned(), String::new()]);
-                })))
-                .child(Button::new("Restart").small().on_click(on(Some(Busy::Restarting), restart)))
-                .child(Button::new("Discard").small().on_click(on(Some(Busy::Discarding), || {
-                    let _ = recording::discard();
-                })))
-                .child(Button::new("Stop").small().default(true).on_click(on(Some(Busy::Stopping), || {
-                    let _ = recording::stop();
-                })));
+                .child(Button::new(pause).id("pause").small().beside(style::PLAIN_SIZE).min_width(pause_w).on_click(on(None, toggle_pause)))
+                .child(Button::new("Mark").small().beside(style::PLAIN_SIZE).on_click(on(None, BarAction::Mark)))
+                .child(Button::new("Restart").small().beside(style::PLAIN_SIZE).on_click(on(Some(Busy::Restarting), BarAction::Restart)))
+                .child(Button::new("Discard").small().beside(style::PLAIN_SIZE).on_click(on(Some(Busy::Discarding), BarAction::Discard)))
+                .child(Button::new("Stop").small().beside(style::PLAIN_SIZE).default(true).on_click(on(Some(Busy::Stopping), BarAction::Stop)));
         }
-        div().size_full().relative().child(back).child(row)
+        // The bar hangs from the top of the display. Extend it below
+        // the buttons so Stop stays under the pointer.
+        let mut bar = div().size_full().relative().child(back).child(row);
+        if self.settings_changed {
+            let notice = if paused { "Settings changed. Recording is still paused." } else { "Settings changed. Recording continues." };
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .left(px(SHADOW + m::TIGHT))
+                    .right(px(SHADOW + m::TIGHT + DEFAULT_RING))
+                    .top(px(SHADOW * 0.6 + row_h))
+                    .h(px(SMALL_BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(StringView::new(notice))
+                    .child(Button::new("×").small().beside(style::PLAIN_SIZE).tip("Dismiss").on_click(cx.listener(|c: &mut Self, _, cx| {
+                        c.settings_changed = false;
+                        cx.invalidate();
+                    }))),
+            );
+        }
+        bar
     }
 }
 
-/// Restart (`recording::restart`), its answer left unsaid.
-fn restart() {
-    let _ = recording::restart();
+fn current((pid, started): (u32, u64)) -> Option<Going> {
+    going().filter(|g| (g.pid, g.started) == (pid, started))
 }
 
 /// `--controls`: shown while the recording on this display goes.
-pub fn run() -> std::process::ExitCode {
+pub fn run(args: &[String]) -> std::process::ExitCode {
     // The recorder counts down first: its status comes when it's ready.
     let path = olo_protocol::recording::path_for(&olo_protocol::recording::this_display());
-    let first = {
+    let first = if let [_, pid, started] = args {
+        let (Ok(pid), Ok(started)) = (pid.parse(), started.parse()) else { return std::process::ExitCode::from(2) };
+        current((pid, started))
+    } else {
+        // Older recorders launched the bar before publishing status.
         let (tx, rx) = std::sync::mpsc::channel();
         let _watch = olo_kit::watch::watch([path.clone()], move |_| {
             let _ = tx.send(());
@@ -249,7 +276,8 @@ pub fn run() -> std::process::ExitCode {
             let watch = olo_kit::watch::watch([path], move |_| {
                 to.send(Msg::Changed);
             });
-            let mut c = Controls { going: first, busy: None, size: (0.0, 0.0), tick: 0, _watch: watch };
+            cx.messenger().send(Msg::Changed);
+            let mut c = Controls { going: first, busy: None, settings_changed: false, size: (0.0, 0.0), tick: 0, _watch: watch };
             c.schedule(cx);
             c
         });
@@ -260,6 +288,17 @@ pub fn run() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_restart_leaves_stop_and_pause_available() {
+        let going = Going { pid: 42, path: "example.mp4".into(), started: 100, what: "display".into(), paused: false, recording: true, recorded_ms: 920, as_of: 0, args: vec![], output: None };
+        let mut bar = Controls { going, busy: Some(Busy::Restarting), settings_changed: false, size: (0., 0.), tick: 0, _watch: None };
+        bar.finished(Busy::Restarting, recording::SETTINGS_CHANGED);
+        assert!(bar.busy.is_none() && bar.settings_changed && bar.going.recording);
+        bar.busy = Some(Busy::Stopping);
+        bar.finished(Busy::Stopping, 1);
+        assert!(bar.busy.is_none() && !bar.settings_changed);
+    }
 
     #[test]
     fn the_clock_reads_as_a_stopwatch() {

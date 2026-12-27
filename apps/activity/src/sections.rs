@@ -1099,11 +1099,8 @@ fn gpu(app: &Activity, me: &Me, area: f32, inner: f32, cx: &Cx<Activity>) -> Vec
 /// legend of each line's latest under it.
 fn history_graph(app: &Activity, id: &str, lines: &[(&str, &'static str, olo_theme::Hue)], unit: fn(f64) -> String, max: Option<f64>, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
     let p = theme::palette();
-    let series: Vec<Series> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (key, name, hue))| Some(Series::new(SharedString::from(tr(name)), c(p.hue(*hue)), app.frame_history.get(*key)?.clone()).fill(i == 0)))
-        .collect();
+    let series: Vec<Series> =
+        lines.iter().enumerate().filter_map(|(i, (key, name, hue))| Some(Series::new(SharedString::from(tr(name)), c(p.hue(*hue)), app.frame_history.get(*key)?.clone()).fill(i == 0))).collect();
     let items: Vec<LegendItem> = lines
         .iter()
         .map(|(key, name, hue)| {
@@ -1187,7 +1184,7 @@ fn displays(app: &Activity, me: &Me, inner: f32, cx: &Cx<Activity>) -> Vec<Eleme
         Card::new("displays-capture", "When a Frame Drops")
             .caption("For finding out why")
             .child(
-                CheckBox::new(label, app.frames_capture).id(capture)
+                CheckBox::new(label, app.frames_capture).id(capture).enabled(!app.example_data())
                     .on_toggle(move |on, cx| {
                         let on = *on;
                         toggle.update(cx, move |a, cx| a.set_frames_capture(on, cx))
@@ -1220,8 +1217,8 @@ fn us_text(us: u32) -> String {
 }
 
 /// Preferences ▸ Terminal, its checkbox lit.
-fn terminal_preferences() -> Button {
-    Button::new("Terminal Preferences…").on_click(|_, _| {
+fn terminal_preferences(app: &Activity) -> Button {
+    Button::new("Terminal Preferences…").enabled(!app.example_data()).on_click(|_, _| {
         let args = ["olo-preferences", "terminal", "--show", olo_complete::protocol::OPTION].map(std::ffi::OsString::from);
         let _ = olo_xdg::open::spawn_app(&args, "olo.preferences");
     })
@@ -1252,7 +1249,7 @@ fn ai(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
             .caption_within(caption, inner)
             .child(para(about, ink.dim))
             .child(div().h(px(m::SPACING)))
-            .child(buttons(vec![terminal_preferences()]));
+            .child(buttons(vec![terminal_preferences(app)]));
         return vec![card.into_any_element()];
     };
     let share = |n: u64| if s.offered > 0 { format!(" ({})", percent(n as f64 / s.offered as f64)) } else { String::new() };
@@ -1269,7 +1266,7 @@ fn ai(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
             .caption_within("brush’s grey hints, from a tiny model of your own commands", inner)
             .child(facts(rows, inner))
             .child(div().h(px(m::SPACING)))
-            .child(buttons(vec![terminal_preferences()]))
+            .child(buttons(vec![terminal_preferences(app)]))
             .into_any_element(),
     ];
     // How quickly: olo-complete's own time for each (brush waits 8 ms at
@@ -1305,14 +1302,20 @@ fn ai(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
     )];
     let mut figure = "—".to_owned();
     if let Some(t) = &s.last_tune {
-        let when = jiff::Timestamp::from_second(s.last_tune_at).ok().map(|w| {
-            let t = w.to_zoned(jiff::tz::TimeZone::system());
-            let day = olo_kit::clock::written_date(t.year() as i32, t.month() as u8, t.day() as u8, false, false);
-            let at = olo_kit::clock::time(t.hour() as u32, t.minute() as u32, None, olo_kit::clock::twenty_four_hour());
-            olo_kit::tr!("{} at {}", day, at)
-        }).unwrap_or_default();
+        let when = jiff::Timestamp::from_second(s.last_tune_at)
+            .ok()
+            .map(|w| {
+                let t = w.to_zoned(jiff::tz::TimeZone::system());
+                let day = olo_kit::clock::written_date(t.year() as i32, t.month() as u8, t.day() as u8, false, false);
+                let at = olo_kit::clock::time(t.hour() as u32, t.minute() as u32, None, olo_kit::clock::twenty_four_hour());
+                olo_kit::tr!("{} at {}", day, at)
+            })
+            .unwrap_or_default();
         let ms = t.micros as f64 / 1000.0;
-        rows.push((tr("Last").into(), olo_kit::tr!("{}: {} examples, {} steps, {} ms on the {}", when, style::thousands(t.examples), style::thousands(t.steps), style::decimal(ms), backend(&t.backend))));
+        rows.push((
+            tr("Last").into(),
+            olo_kit::tr!("{}: {} examples, {} steps, {} ms on the {}", when, style::thousands(t.examples), style::thousands(t.steps), style::decimal(ms), backend(&t.backend)),
+        ));
         // (What's in use: the new weights if kept, else those before.)
         let in_use = if t.kept { t.after.top1 } else { t.before.top1 } as f64;
         rows.push((olo_kit::words::tr("Right first").into(), olo_kit::tr!("{} of your newest commands, kept back to test it ({} hand-written)", percent(in_use), percent(t.baseline.top1 as f64))));
@@ -1322,7 +1325,10 @@ fn ai(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
         ));
         figure = olo_kit::tr!("{} right first", percent(in_use));
     }
-    rows.push((tr("Waiting").into(), if s.pending > 0 { olo_kit::tr!("{} new examples, learned within a second", style::thousands(s.pending)) } else { olo_kit::words::tr("Nothing new to learn").into() }));
+    rows.push((
+        tr("Waiting").into(),
+        if s.pending > 0 { olo_kit::tr!("{} new examples, learned within a second", style::thousands(s.pending)) } else { olo_kit::words::tr("Nothing new to learn").into() },
+    ));
     out.push(Card::new("ai-learning", "Learning").figure(figure).caption_within("Fine-tuned on your newest commands a minute after you type them", inner).child(facts(rows, inner)).into_any_element());
     out
 }
@@ -1374,10 +1380,13 @@ fn inputs(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
         let palms = if t.model && t.trained == 0 {
             olo_kit::tr!("Olo's own palm model, made from {} touches of real hands (Preferences ▸ Touchpad & Mouse ▸ Touch trains one of yours)", style::integer(t.contacts))
         } else if t.model {
-            let when = jiff::Timestamp::from_second(t.trained as i64).ok().map(|w| {
-                let t = w.to_zoned(jiff::tz::TimeZone::system());
-                olo_kit::clock::written_date(t.year() as i32, t.month() as u8, t.day() as u8, false, true)
-            }).unwrap_or_default();
+            let when = jiff::Timestamp::from_second(t.trained as i64)
+                .ok()
+                .map(|w| {
+                    let t = w.to_zoned(jiff::tz::TimeZone::system());
+                    olo_kit::clock::written_date(t.year() as i32, t.month() as u8, t.day() as u8, false, true)
+                })
+                .unwrap_or_default();
             olo_kit::tr!("Your palm model, trained {} on {} touches", when, style::integer(t.contacts))
         } else if t.filter {
             olo_kit::words::tr("By their size alone: the palm model is off (Preferences ▸ Touchpad & Mouse ▸ Touch)").into()
@@ -1410,7 +1419,11 @@ fn inputs(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
         if t.model {
             rows.push((
                 tr("Tested").into(),
-                olo_kit::tr!("{}% of palms caught, {}% of fingers taken for palms, on touches kept back", style::fixed(f64::from(t.palms_caught * 100.0), 0), style::decimal(f64::from(t.fingers_lost * 100.0))),
+                olo_kit::tr!(
+                    "{}% of palms caught, {}% of fingers taken for palms, on touches kept back",
+                    style::fixed(f64::from(t.palms_caught * 100.0), 0),
+                    style::decimal(f64::from(t.fingers_lost * 100.0))
+                ),
             ));
         }
         // What the model makes of the touches now (judged here as the
@@ -1427,7 +1440,10 @@ fn inputs(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
                 rows.push((olo_kit::words::tr("The model").into(), olo_kit::tr!("{} µs a report typically, the longest {} µs", style::integer(s.us_p50), style::integer(s.us_max))));
             }
         }
-        rows.push((olo_kit::words::tr("Runs on").into(), olo_kit::tr!("app_server's main thread: nice {}{}, {}", t.nice, if t.realtime { format!(", {}", tr("realtime")) } else { String::new() }, core)));
+        rows.push((
+            olo_kit::words::tr("Runs on").into(),
+            olo_kit::tr!("app_server's main thread: nice {}{}, {}", t.nice, if t.realtime { format!(", {}", tr("realtime")) } else { String::new() }, core),
+        ));
         // (Half a frame at 120 Hz: a touch waiting that long shows.)
         let slow = t.reports_minute > 0 && t.latency_p99_us > 4_000;
         let figure = if t.reports_minute > 0 { us(t.latency_p50_us) } else { tr("still").to_owned() };
@@ -1730,12 +1746,16 @@ fn system(app: &Activity, me: &Me, inner: f32, cx: &Cx<Activity>) -> Vec<Element
         (tr("Memory").into(), format_size(mem)),
         (
             olo_kit::words::tr("Open files").into(),
-            if sys.open_files.1 >= 1 << 62 { olo_kit::tr!("{}, no limit", style::integer(sys.open_files.0)) } else { olo_kit::tr!("{} of {}", style::integer(sys.open_files.0), style::integer(sys.open_files.1)) },
+            if sys.open_files.1 >= 1 << 62 {
+                olo_kit::tr!("{}, no limit", style::integer(sys.open_files.0))
+            } else {
+                olo_kit::tr!("{} of {}", style::integer(sys.open_files.0), style::integer(sys.open_files.1))
+            },
         ),
         (tr("Access").into(), access.to_owned()),
     ];
     let mut card = Card::new("this-computer", "This Computer").child(facts_two(rows, inner));
-    if app.access == Access::Mine && crate::helper::way() != crate::helper::Way::Off {
+    if app.access == Access::Mine && app.settings.can_ask() {
         let me = *me;
         card = card.child(div().h(px(m::SPACING))).child(div().flex().child(Button::new("Get Full Access…").min_width(140.0).on_click(move |_, cx| me.update(cx, move |a, cx| a.get_full_access(cx)))));
     }
@@ -2030,8 +2050,8 @@ fn supervisor(app: &Activity, me: &Me, inner: f32, _: &Cx<Activity>) -> Vec<Elem
     }
     let on = st.running;
     card = card.child(buttons(vec![
-        Button::new(if st.running { "Turn Off" } else { "Turn On" }).on_click(move |_, _| supervise(Supervise::On(!on))),
-        Button::new("Performance Preferences…").on_click(|_, _| supervise(Supervise::Preferences)),
+        Button::new(if st.running { "Turn Off" } else { "Turn On" }).enabled(!app.example_data()).on_click(move |_, _| supervise(Supervise::On(!on))),
+        Button::new("Performance Preferences…").enabled(!app.example_data()).on_click(|_, _| supervise(Supervise::Preferences)),
     ]));
     out.push(card.into_any_element());
 
@@ -2054,8 +2074,11 @@ fn supervisor(app: &Activity, me: &Me, inner: f32, _: &Cx<Activity>) -> Vec<Elem
         let (inspect, stop) = (*me, *me);
         card = card.child(div().h(px(m::SPACING))).child(buttons(vec![
             Button::new("Inspect").id(format!("finding-inspect-{pid}")).on_click(move |_, cx| inspect.update(cx, move |a, cx| a.inspect_at(process, crate::inspector::SUPERVISOR_TAB, cx))),
-            Button::new("Stop Process").id(format!("finding-stop-{pid}")).on_click(move |_, cx| stop.update(cx, move |a, cx| a.act(Action::Signal { process, signal: libc::SIGTERM }, cx))),
-            Button::new("Ignore This Process").id(format!("finding-ignore-{pid}")).on_click(move |_, _| supervise(Supervise::Ignore(name.clone()))),
+            Button::new("Stop Process")
+                .id(format!("finding-stop-{pid}"))
+                .enabled(!app.example_data())
+                .on_click(move |_, cx| stop.update(cx, move |a, cx| a.act(Action::Signal { process, signal: libc::SIGTERM }, cx))),
+            Button::new("Ignore This Process").id(format!("finding-ignore-{pid}")).enabled(!app.example_data()).on_click(move |_, _| supervise(Supervise::Ignore(name.clone()))),
         ]));
         out.push(card.into_any_element());
     }
@@ -2155,7 +2178,7 @@ mod tests {
 
     fn shared(section: Section) -> crate::Shared {
         let settings = crate::Settings { section, ..Default::default() };
-        crate::Shared { settings, access: Access::Mine, sections: crate::sections_for(false, false), supervisor: Default::default(), background: Default::default(), clock: std::time::Instant::now() }
+        crate::Shared::new(settings, crate::Route::Standalone)
     }
 
     fn page(section: Section, cx: &mut Cx<Activity>) -> Activity {
@@ -2382,11 +2405,13 @@ mod tests {
             assert!(rows[0].contains("1002") && rows[0].contains("2,5") && rows[0].contains("1.206") && rows[1].contains("10,5"), "{rows:?}");
             let nodes = lint.tree_after(
                 &WindowOptions::new("Activity Monitor", 1000.0, 620.0),
-                |cx| Page(cx.new_view(|cx| {
-                    let mut app = page(Section::Network, cx);
-                    app.system.interfaces.push(crate::sample::Interface { name: "eth0".into(), mtu: 1500, ..Default::default() });
-                    app
-                })),
+                |cx| {
+                    Page(cx.new_view(|cx| {
+                        let mut app = page(Section::Network, cx);
+                        app.system.interfaces.push(crate::sample::Interface { name: "eth0".into(), mtu: 1500, ..Default::default() });
+                        app
+                    }))
+                },
                 |_, _| {},
             );
             assert!(nodes.iter().any(|n| n.name.as_deref().is_some_and(|s| s.contains("MTU 1500"))));
@@ -2403,12 +2428,14 @@ mod tests {
             let mut lint = Lint::new();
             let nodes = lint.tree_after(
                 &WindowOptions::new("Activity Monitor", 900.0, 620.0),
-                |cx| Page(cx.new_view(|cx| {
-                    let mut app = page(Section::Sensors, cx);
-                    app.sources.push(crate::Source { key: "battery".into(), name: "Battery".into(), unit: Unit::Percent, color: olo_theme::Hue::Green, max: Some(100.0), group: Group::Sensors });
-                    app.system.battery = Some(crate::sample::Battery { status: "Charging".into(), cycles: 13, watts: 5.0, ..Default::default() });
-                    app
-                })),
+                |cx| {
+                    Page(cx.new_view(|cx| {
+                        let mut app = page(Section::Sensors, cx);
+                        app.sources.push(crate::Source { key: "battery".into(), name: "Battery".into(), unit: Unit::Percent, color: olo_theme::Hue::Green, max: Some(100.0), group: Group::Sensors });
+                        app.system.battery = Some(crate::sample::Battery { status: "Charging".into(), cycles: 13, watts: 5.0, ..Default::default() });
+                        app
+                    }))
+                },
                 |_, _| {},
             );
             for name in ["Jetzt", "Zyklen", "Leistung", "Spannung"] {
@@ -2427,10 +2454,12 @@ mod tests {
             let nodes = lint.tree_after(
                 &WindowOptions::new("Example", 950.0, 620.0),
                 |cx| Page(cx.new_view(|cx| Inspector::new(Id::new(42, 8812), "Example".into(), 0, shared(Section::Processes), None, cx))),
-                |view, cx| view.0.update(cx, |v, cx| {
-                    let details = crate::Details { command: vec!["Parent".into()], ..Default::default() };
-                    v.message(Msg::Details(Ok(Box::new(details))), cx);
-                }),
+                |view, cx| {
+                    view.0.update(cx, |v, cx| {
+                        let details = crate::Details { command: vec!["Parent".into()], ..Default::default() };
+                        v.message(Msg::Details(Ok(Box::new(details))), cx);
+                    })
+                },
             );
             for name in ["Offene Dateien", "Ressourcen", "Kontextwechsel"] {
                 assert!(nodes.iter().any(|n| n.name.as_deref() == Some(name)), "{name}");
@@ -2450,10 +2479,12 @@ mod tests {
             let nodes = lint.tree_after(
                 &WindowOptions::new("Example", 460.0, 720.0),
                 |cx| Page(cx.new_view(|cx| Inspector::new(Id::new(42, 8812), "Example".into(), 4, shared(Section::Processes), None, cx))),
-                |view, cx| view.0.update(cx, |v, cx| {
-                    let details = crate::Details { environment: Some(vec![("LANG".into(), "C".into())]), ..Default::default() };
-                    v.message(Msg::Details(Ok(Box::new(details))), cx);
-                }),
+                |view, cx| {
+                    view.0.update(cx, |v, cx| {
+                        let details = crate::Details { environment: Some(vec![("LANG".into(), "C".into())]), ..Default::default() };
+                        v.message(Msg::Details(Ok(Box::new(details))), cx);
+                    })
+                },
             );
             let menu = nodes.iter().find(|n| n.role == "ComboBox" && n.value.as_deref() == Some("Umgebung")).unwrap();
             let row = nodes.iter().find(|n| n.role == "Row" && n.name.as_deref().is_some_and(|name| name.contains("LANG"))).unwrap();

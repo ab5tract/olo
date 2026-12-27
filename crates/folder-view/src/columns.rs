@@ -87,6 +87,15 @@ fn dragged_width(from: f32, by: f32) -> u16 {
 fn width_of(dir: &std::path::Path) -> f32 {
     crate::widths::of(dir).map_or_else(column_width, f32::from)
 }
+
+// A hosted browser can share space with other controls. Keep room
+// for both names, unless even two minimum columns would need scrolling.
+fn paired_width(visible: f32, scale: f32) -> Option<f32> {
+    // Keep the last resize handle clear of the window frame.
+    let half = ((visible - m::WINDOW_INSET) * scale / 2.).floor() / scale;
+    (half >= f32::from(TrackerSettings::COLUMN_WIDTH_LEAST)).then_some(half)
+}
+
 /// The preview's image (or icon) box.
 const PREVIEW_IMAGE: f32 = 200.0;
 const PREVIEW_ICON: f32 = 96.0;
@@ -101,6 +110,7 @@ const DRAG_SLOP: f32 = 3.0;
 pub struct Cols {
     /// Across the columns.
     scroll: ScrollHandle,
+    visible_width: Pixels,
     /// Down each column, by its folder.
     lists: HashMap<PathBuf, ScrollHandle>,
     press: Option<ColPress>,
@@ -143,9 +153,10 @@ impl FolderWin {
     fn fit_columns(&mut self, cx: &mut Cx<Self>) {
         let (shows, scale) = (f32::from(cx.viewport_size().width), cx.scale_factor());
         let n = 1 + self.panes.len();
+        let paired = if n >= 2 && crate::holder().hosted() { paired_width(f32::from(self.cols.visible_width), scale) } else { None };
         self.cols.widths = (0..n)
             .map(|k| {
-                let w = width_of(self.column(k).0);
+                let w = crate::widths::of(self.column(k).0).map_or_else(|| paired.map_or_else(column_width, |limit| column_width().min(limit)), f32::from);
                 let w = if shows > 0.0 { w.min((shows - BESIDE).max(f32::from(TrackerSettings::COLUMN_WIDTH_LEAST))) } else { w };
                 (w * scale).round() / scale
             })
@@ -773,7 +784,10 @@ impl FolderWin {
                 self.col_focus = Some(focus);
                 let mut x = -f32::from(self.cols.scroll.offset().x);
                 let right = self.col_left((self.active + 2).min(n)).max(if self.active + 1 >= n { total } else { 0.0 });
-                let left = self.col_left(self.active);
+                // In a narrow host keep the opened folder in view. The
+                // parent can slide partway off the left edge.
+                let first = if crate::holder().hosted() { (self.active + 1).min(n - 1) } else { self.active };
+                let left = self.col_left(first);
                 if right - x > width {
                     x = right - width;
                 }
@@ -828,13 +842,17 @@ impl FolderWin {
                 .child(olo_kit::canvas(move |g, b| draw_preview(g, &e, b)).paint_key(key).size_full())
         });
         let rest = div().flex_1().h_full().relative().children(preview_el).child(past);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().relative().bg(style::c(p.document_background)).overflow_x_scroll().track_scroll(&self.cols.scroll).child(row.child(rest).children(lines)))
-            .child(div().w_full().h(px(SCROLL_BAR)).relative().child(ScrollBar::horizontal(&self.cols.scroll)))
-            .into_any_element()
+        let mut columns = div().flex_1().min_h_0().relative().bg(style::c(p.document_background)).overflow_x_scroll().track_scroll(&self.cols.scroll).child(row.child(rest).children(lines));
+        if crate::holder().hosted() {
+            columns = columns.on_bounds_changed(cx.listener(|w: &mut Self, b: &Bounds<Pixels>, cx| {
+                if w.cols.visible_width != b.size.width {
+                    w.cols.visible_width = b.size.width;
+                    w.col_focus = None;
+                    cx.invalidate();
+                }
+            }));
+        }
+        div().size_full().flex().flex_col().child(columns).child(div().w_full().h(px(SCROLL_BAR)).relative().child(ScrollBar::horizontal(&self.cols.scroll))).into_any_element()
     }
 
     fn column_element(&mut self, k: usize, cx: &mut Cx<Self>) -> Element {
@@ -990,6 +1008,16 @@ fn draw_preview(g: &mut Painter, e: &Entry, rect: Bounds<Pixels>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_can_show_two_default_columns_without_clipping_their_labels() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let column = paired_width(331., scale).unwrap();
+            assert!(column * 2. <= 331. - m::WINDOW_INSET && column * 2. > 329. - m::WINDOW_INSET);
+            assert_eq!((column * scale).round(), column * scale);
+            assert_eq!(paired_width(279., scale), None);
+        }
+    }
 
     /// A line dragged sizes the column it comes after, alone: point for
     /// point, so the line stays under the pointer. Whole points, and never

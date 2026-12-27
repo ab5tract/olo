@@ -629,6 +629,9 @@ impl View for QuickLook {
     /// Its menu's commands (it has no bar: their keys, the command
     /// palette and agents choose them).
     fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        if !olo_folder_view::holder().accepts_file_command(olo_kit::agent::invoking()) {
+            return false;
+        }
         match command {
             // What's selected of a text; with nothing selected (and for
             // a picture, a film, anything else), the file itself, as

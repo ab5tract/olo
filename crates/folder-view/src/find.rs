@@ -408,6 +408,9 @@ impl View for FindWin {
     }
 
     fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        if !crate::holder().accepts_file_command(olo_kit::agent::invoking()) {
+            return false;
+        }
         self.run(command, cx);
         true
     }

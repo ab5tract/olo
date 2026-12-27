@@ -157,7 +157,7 @@ fn request(client: &mut Client, req: &Request) -> Result<Reply, String> {
     }
 }
 
-fn windows(client: &mut Client) -> Result<Vec<WindowInfo>, String> {
+pub(super) fn windows(client: &mut Client) -> Result<Vec<WindowInfo>, String> {
     match request(client, &Request::ListWindows)? {
         Reply::Windows { windows } => Ok(windows),
         _ => Err("unexpected reply".into()),
@@ -196,10 +196,7 @@ pub fn take(settings: &Settings, hide: bool) -> Result<Shot, String> {
             None
         };
         let png = scratch_path();
-        request(
-            &mut client,
-            &Request::Screenshot { path: png.display().to_string(), output: None, window, border: settings.border, pointer: settings.pointer, format: Default::default(), as_shown: false },
-        )?;
+        request_image(&mut client, settings, window, &png)?;
         let image = image::open(&png).map_err(|e| e.to_string())?.into_rgba8();
         Ok(Shot { png, image: Arc::new(image) })
     })();
@@ -207,6 +204,11 @@ pub fn take(settings: &Settings, hide: bool) -> Result<Shot, String> {
         let _ = request(&mut client, &Request::Activate { id });
     }
     result
+}
+
+pub(super) fn request_image(client: &mut Client, settings: &Settings, window: Option<u64>, png: &Path) -> Result<(), String> {
+    request(client, &Request::Screenshot { path: png.display().to_string(), output: None, window, border: settings.border, pointer: settings.pointer, format: Default::default(), as_shown: false })?;
+    Ok(())
 }
 
 /// A recording started from Screenshot's window: our windows minimized
@@ -268,6 +270,31 @@ pub fn file_name(name: &str, format: Format) -> String {
     format!("{stem}.{}", format.extension())
 }
 
+pub(super) fn encode<R: std::io::Read>(image: &image::RgbaImage, png: impl FnOnce() -> std::io::Result<R>, format: Format, file: &std::fs::File) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut w = std::io::BufWriter::new(file);
+    match format {
+        // Already encoded.
+        Format::Png => {
+            let mut png = png().map_err(|e| e.to_string())?;
+            std::io::copy(&mut png, &mut w).map_err(|e| e.to_string())?;
+        }
+        // No alpha: flatten onto white.
+        Format::Jpeg => {
+            let mut rgb = image::RgbImage::new(image.width(), image.height());
+            for (d, s) in rgb.pixels_mut().zip(image.pixels()) {
+                let a = s.0[3] as u32;
+                *d = image::Rgb(std::array::from_fn(|k| ((s.0[k] as u32 * a + 255 * (255 - a)) / 255) as u8));
+            }
+            rgb.write_to(&mut w, format.image_format()).map_err(|e| e.to_string())?;
+        }
+        _ => image.write_to(&mut w, format.image_format()).map_err(|e| e.to_string())?,
+    }
+    w.flush().map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
 /// `shot` written as `format` into a file of this save's own in `folder`
 /// (made new, never one that's there: two shortcuts at once each write
 /// their own), whole and synced; that file, and what it is as written,
@@ -276,7 +303,6 @@ pub fn file_name(name: &str, format: Format) -> String {
 /// the file it is to replace: private while it is written, then with that
 /// file's permissions (as `olo_xdg::replace_file`).
 fn write_part(shot: &Shot, folder: &Path, format: Format, over: Option<&Path>) -> Result<(PathBuf, FileId), String> {
-    use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     // None: nothing there, or no regular file.
     let mode_of = || {
@@ -297,26 +323,7 @@ fn write_part(shot: &Shot, folder: &Path, format: Format, over: Option<&Path>) -
             Err(e) => return Err(format!("{}: {e}", folder.display())),
         };
         let written = (|| -> Result<FileId, String> {
-            let mut w = std::io::BufWriter::new(&file);
-            match format {
-                // Already encoded.
-                Format::Png => {
-                    let mut png = std::fs::File::open(&shot.png).map_err(|e| e.to_string())?;
-                    std::io::copy(&mut png, &mut w).map_err(|e| e.to_string())?;
-                }
-                // No alpha: flatten onto white.
-                Format::Jpeg => {
-                    let mut rgb = image::RgbImage::new(shot.image.width(), shot.image.height());
-                    for (d, s) in rgb.pixels_mut().zip(shot.image.pixels()) {
-                        let a = s.0[3] as u32;
-                        *d = image::Rgb(std::array::from_fn(|k| ((s.0[k] as u32 * a + 255 * (255 - a)) / 255) as u8));
-                    }
-                    rgb.write_to(&mut w, format.image_format()).map_err(|e| e.to_string())?;
-                }
-                _ => shot.image.write_to(&mut w, format.image_format()).map_err(|e| e.to_string())?,
-            }
-            w.flush().map_err(|e| e.to_string())?;
-            drop(w);
+            encode(&shot.image, || std::fs::File::open(&shot.png), format, &file)?;
             // (Asked again: a file made private meanwhile stays so.)
             if let Some(mode) = mode_of()?.or(mode) {
                 file.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;

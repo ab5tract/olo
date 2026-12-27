@@ -264,6 +264,9 @@ fn walk(root: &Path, tree: &RwLock<Tree>, p: &Progress, tick: &dyn Fn()) {
         };
         let mut found = Vec::new();
         for e in entries.flatten() {
+            if p.cancel.load(Ordering::Relaxed) {
+                return;
+            }
             // DirEntry::metadata doesn't follow symlinks: a link is its own
             // few bytes, never what it points to.
             let Ok(meta) = e.metadata() else { continue };

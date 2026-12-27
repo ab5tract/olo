@@ -20,7 +20,7 @@
 use olo_sync::Mutex;
 use std::{
     io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::Arc,
 };
 
@@ -40,7 +40,10 @@ pub enum ToHelper {
         #[serde(flatten)]
         process: Id,
     },
-    Act { id: u64, action: Action },
+    Act {
+        id: u64,
+        action: Action,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,7 +56,10 @@ pub enum FromHelper {
         process: Id,
         details: Result<Box<Details>, String>,
     },
-    Done { id: u64, result: Result<(), Refusal> },
+    Done {
+        id: u64,
+        result: Result<(), Refusal>,
+    },
 }
 
 /// How the helper is reached.
@@ -125,32 +131,52 @@ impl Helper {
     /// schedule, while this returns at once); `heard` gets what it says,
     /// then None once it has gone (refused, or quit).
     pub fn start(way: Way, heard: impl Fn(Option<FromHelper>) + Send + 'static) -> std::io::Result<Helper> {
+        let (child, stdout) = Self::open(way, None)?;
+        std::thread::Builder::new().name("activity-helper".into()).spawn(move || Self::read(stdout, heard))?;
+        Ok(child)
+    }
+
+    pub(super) fn open(way: Way, stop: Option<&std::sync::atomic::AtomicBool>) -> std::io::Result<(Helper, ChildStdout)> {
+        let hosted = stop.is_some();
         let exe = std::env::current_exe()?;
         // An upgrade replaced the program under us: its new self is at
         // the same path.
-        let exe = std::path::PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)"));
+        let exe = if hosted {
+            if way != Way::Pkexec || !olo_system::env::at_the_computer() {
+                return Err(std::io::Error::other("Full access needs a desktop session."));
+            }
+            let sibling = exe.with_file_name("olo-activity");
+            validate_sibling(&exe, &sibling)?;
+            sibling
+        } else {
+            std::path::PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)"))
+        };
         let mut cmd = match way {
             Way::Pkexec => {
-                let mut c = Command::new("pkexec");
+                let mut c = Command::new(if hosted { "/usr/bin/pkexec" } else { "pkexec" });
                 c.arg("--disable-internal-agent").arg(&exe);
                 c
             }
             Way::Direct => Command::new(&exe),
             Way::Off => return Err(std::io::Error::other("full access is turned off")),
         };
+        if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(std::io::Error::other("Activity closed."));
+        }
         let mut child = cmd.arg("--helper").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let stdout = child.stdout.take().expect("piped");
         let input = Arc::new(Mutex::new(child.stdin.take().expect("piped")));
-        std::thread::Builder::new().name("activity-helper".into()).spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(m) = serde_json::from_str::<FromHelper>(&line) {
-                    heard(Some(m));
-                }
+        Ok((Helper { child: Some(child), input }, stdout))
+    }
+
+    pub(super) fn read(stdout: ChildStdout, heard: impl Fn(Option<FromHelper>)) {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(m) = serde_json::from_str::<FromHelper>(&line) {
+                heard(Some(m));
             }
-            heard(None);
-        })?;
-        Ok(Helper { child: Some(child), input })
+        }
+        heard(None);
     }
 
     pub fn send(&self, m: &ToHelper) {
@@ -162,6 +188,43 @@ impl Helper {
             let mut i = input.lock().unwrap();
             let _ = i.write_all(line.as_bytes()).and_then(|_| i.flush());
         });
+    }
+}
+
+/// Only the Activity helper installed beside the host can receive these
+/// requests. A package has no say in the executable or its arguments.
+fn validate_sibling(host: &std::path::Path, sibling: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let owner = std::fs::metadata(host)?.uid();
+    let dir = std::fs::metadata(host.parent().ok_or_else(|| std::io::Error::other("Activity has no installation folder."))?)?;
+    let m = std::fs::symlink_metadata(sibling)?;
+    if sibling != host.with_file_name("olo-activity") || (dir.uid() != owner && dir.uid() != 0) || !m.is_file() || m.uid() != owner || (dir.mode() | m.mode()) & 0o022 != 0 || m.mode() & 0o111 == 0 {
+        return Err(std::io::Error::other("Reinstall Activity to use its full access helper."));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod hosted {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt as _, symlink},
+    };
+
+    #[test]
+    fn the_sibling_must_be_a_protected_regular_executable() {
+        let temp = crate::test_dir::new("activity-sibling-");
+        let host = temp.path().join("otalk");
+        let sibling = temp.path().join("olo-activity");
+        fs::write(&host, []).unwrap();
+        fs::write(&sibling, []).unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(super::validate_sibling(&host, &sibling).is_ok());
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(super::validate_sibling(&host, &sibling).is_err());
+        fs::remove_file(&sibling).unwrap();
+        symlink(&host, &sibling).unwrap();
+        assert!(super::validate_sibling(&host, &sibling).is_err());
     }
 }
 

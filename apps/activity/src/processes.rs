@@ -418,6 +418,9 @@ fn row_menu(app: &Activity, ids: &[Id]) -> Menu {
     if app.access != Access::Full && ids.iter().any(|&id| app.proc(id).is_some_and(|p| p.uid != app.uid)) {
         menu = menu.separator().item("Get Full Access…", "full-access").enabled(app.access == Access::Mine);
     }
+    if app.example_data() {
+        menu.dim(&|cmd| !app.route.allows(cmd));
+    }
     menu
 }
 
@@ -685,8 +688,14 @@ pub fn view(app: &mut Activity, width: f32, cx: &mut Cx<Activity>) -> Element {
     let rows = rows_now(app);
     // The totals and the buttons under the list.
     let threads: u64 = app.processes.iter().map(|p| p.threads as u64).sum();
-    let summary: SharedString =
-        olo_kit::tr!("{} of {} processes, {} threads · {} CPU", style::thousands(rows.refs.len()), style::thousands(app.processes.len()), style::integer(threads), app.latest("cpu").map(|v| style::percent(v, 0)).unwrap_or_default()).into();
+    let summary: SharedString = olo_kit::tr!(
+        "{} of {} processes, {} threads · {} CPU",
+        style::thousands(rows.refs.len()),
+        style::thousands(app.processes.len()),
+        style::integer(threads),
+        app.latest("cpu").map(|v| style::percent(v, 0)).unwrap_or_default()
+    )
+    .into();
     // The buttons act on every process chosen (Inspect on the first).
     let bw = 96.0;
     let actions = [("Inspect", "inspect"), ("Quit", "quit"), ("Force Quit…", "force-quit")];
@@ -701,7 +710,7 @@ pub fn view(app: &mut Activity, width: f32, cx: &mut Cx<Activity>) -> Element {
         let ids = ids_text(&sel);
         let buttons = actions.map(|(label, cmd)| {
             let command = format!("{cmd}:{ids}");
-            Button::new(label).min_width(bw).enabled(!sel.is_empty()).on_click(cx.listener(move |a: &mut Activity, _: &ClickEvent, cx| a.run(&command, cx)))
+            Button::new(label).min_width(bw).enabled(!sel.is_empty() && app.route.allows(&command)).on_click(cx.listener(move |a: &mut Activity, _: &ClickEvent, cx| a.run(&command, cx)))
         });
         foot = foot.child(div().flex().flex_row().flex_wrap().justify_end().gap(px(m::SPACING)).children(buttons));
     }

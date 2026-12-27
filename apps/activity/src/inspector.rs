@@ -38,7 +38,6 @@ use crate::{
     processes::{Background, BackgroundChange, PRIORITIES, Said, ids_text, signal_menu, state_name},
     sample::{Proc, System},
     sections::{self, duration},
-    tell,
 };
 
 pub const TABS: [&str; 7] = ["General", "Threads", "Open Files", "Memory", "Environment", "Resources", "Supervisor"];
@@ -116,7 +115,7 @@ impl Inspector {
     pub fn new(process: Id, name: String, tab: usize, shared: Shared, seen: Option<Seen>, _: &mut Cx<Self>) -> Self {
         let lists = std::array::from_fn(|_| ListModel::new(false));
         // SAFETY: sysconf has no preconditions.
-        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+        let hz = if shared.route == crate::Route::Example { 100. } else { unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64 };
         Inspector {
             process,
             name,
@@ -146,6 +145,10 @@ impl Inspector {
             if let Some((at, was)) = &self.before {
                 let secs = now.duration_since(*at).as_secs_f64().max(0.001);
                 self.thread_cpu = ticks.iter().map(|(tid, t)| (*tid, was.get(tid).map_or(0.0, |w| t.saturating_sub(*w) as f64 / self.hz / secs * 100.0))).collect();
+            } else if self.shared.route == crate::Route::Example
+                && let Some(proc) = &self.seen.proc
+            {
+                self.thread_cpu.insert(proc.pid, proc.cpu);
             }
             self.before = Some((now, ticks));
         }
@@ -211,16 +214,30 @@ impl Inspector {
         command.to_owned()
     }
 
+    fn current_menus(&self) -> Vec<Menu> {
+        if self.shared.route == crate::Route::Example {
+            return vec![Menu::new("File").item("Close", "close").key("w")];
+        }
+        let nices: Vec<i32> = self.seen.proc.iter().map(|p| p.nice).collect();
+        let procs: Vec<&Proc> = self.seen.proc.iter().collect();
+        let background = Background::of(&procs, crate::uid(), &self.shared.background, &self.shared.supervisor);
+        let ids = if self.gone() { vec![] } else { vec![self.process] };
+        crate::menus(&self.shared.settings, &self.shared.sections, self.shared.access, &ids, &nices, background, true)
+    }
+
     /// `command` from its menus and buttons: the Process menu's acting
     /// on this one; what isn't about it is the app's.
     fn run_command(&mut self, command: &str, cx: &mut Cx<Self>) {
+        if self.shared.route == crate::Route::Example && command != "close" || !self.shared.route.allows(command) {
+            return;
+        }
         let (process, access) = (self.process, self.shared.access);
         if self.gone() && self.acts(command) {
             return crate::alert(tr("The process has quit."), cx);
         }
         let listed = |pid| self.seen.proc.as_ref().filter(|p| p.pid == pid);
         if let Some(actions) = crate::process_actions(command, |id| self.meant(id)) {
-            return crate::act_all(access, actions, cx);
+            return crate::act_all(self.shared.route, access, actions, cx);
         }
         if let Some(change) = BackgroundChange::of_command(command, crate::uid(), listed, &self.shared.background) {
             let me = cx.messenger();
@@ -239,15 +256,15 @@ impl Inspector {
             return sections::supervise(sections::Supervise::Ignore(name.to_owned()));
         }
         if let Some(id) = command.strip_prefix("inspect:").and_then(|id| id.parse::<Id>().ok()) {
-            return tell(crate::Msg::Inspect(self.meant(id), 0, None));
+            return self.shared.route.send(crate::Msg::Inspect(self.meant(id), 0, None));
         }
         match command {
             "close" => cx.close_window(),
-            "quit-process" => crate::quit_processes(access, vec![process], self.name.clone(), false, cx),
-            "force-quit-process" => crate::quit_processes(access, vec![process], self.name.clone(), true, cx),
-            "full-access" => tell(crate::Msg::GetAccess(Vec::new())),
+            "quit-process" => crate::quit_processes(self.shared.route, access, vec![process], self.name.clone(), false, cx),
+            "force-quit-process" => crate::quit_processes(self.shared.route, access, vec![process], self.name.clone(), true, cx),
+            "full-access" => self.shared.route.send(crate::Msg::GetAccess(Vec::new())),
             "supervisor-preferences" => sections::supervise(sections::Supervise::Preferences),
-            _ => tell(crate::Msg::Command(self.for_app(command))),
+            _ => self.shared.route.send(crate::Msg::Command(self.for_app(command))),
         }
     }
 
@@ -262,7 +279,7 @@ impl Inspector {
     }
 
     fn act(&self, action: Action, cx: &mut WindowCx) {
-        crate::act_all(self.shared.access, vec![action], cx);
+        crate::act_all(self.shared.route, self.shared.access, vec![action], cx);
     }
 
     fn general(&self, me: &Me, d: &Details, proc: Option<&Proc>, width: f32) -> Element {
@@ -315,10 +332,15 @@ impl Inspector {
         let nice_me = *me;
         // Its choice on the values' line.
         let divider = label_w - m::TEXT_INSET;
-        let field = MenuField::new(SharedString::from(format!("inspect-nice-{}", process.pid)), options, chosen).label("Priority").quiet_label().divider(divider).on_change(move |i, cx| {
-            let nice = PRIORITIES[*i].0;
-            Inspector::act_on(&nice_me, Action::Nice { process, nice }, cx);
-        });
+        let field = MenuField::new(SharedString::from(format!("inspect-nice-{}", process.pid)), options, chosen)
+            .enabled(self.shared.route != crate::Route::Example)
+            .label("Priority")
+            .quiet_label()
+            .divider(divider)
+            .on_change(move |i, cx| {
+                let nice = PRIORITIES[*i].0;
+                Inspector::act_on(&nice_me, Action::Nice { process, nice }, cx);
+            });
         let mut row = div().flex().items_center().gap(px(m::SPACING)).mt(px(m::TIGHT)).flex_shrink_0();
         if parent > 1 {
             let up = *me;
@@ -482,14 +504,16 @@ impl Inspector {
         let mut boxes = div().flex().flex_row().flex_wrap().w_full().flex_shrink_0();
         for (i, number) in numbers.into_iter().enumerate() {
             let (to, all) = (*me, cores.clone());
-            boxes = boxes.child(div().w(px(cell)).h(px(m::MARK_ROW)).child(CheckBox::new(number, cores[i]).id(format!("inspect-core-{i}")).on_toggle(move |on, cx| {
-                let mut next = all.clone();
-                next[i] = *on;
-                to.update(cx, move |v, cx| {
-                    v.cores = Some(next);
-                    cx.invalidate();
-                });
-            })));
+            boxes = boxes.child(div().w(px(cell)).h(px(m::MARK_ROW)).child(
+                CheckBox::new(number, cores[i]).enabled(self.shared.route != crate::Route::Example).id(format!("inspect-core-{i}")).on_toggle(move |on, cx| {
+                    let mut next = all.clone();
+                    next[i] = *on;
+                    to.update(cx, move |v, cx| {
+                        v.cores = Some(next);
+                        cx.invalidate();
+                    });
+                }),
+            ));
         }
         let changed = cores != allowed;
         let process = self.process;
@@ -524,9 +548,13 @@ impl Inspector {
         let adj = d.oom_adjust.unwrap_or(0);
         let chosen = OOM.iter().position(|(v, _)| *v <= adj).unwrap_or(OOM.len() - 1);
         let oom_me = *me;
-        let field = MenuField::new(SharedString::from(format!("inspect-oom-{}", process.pid)), options, chosen).label("Out of memory:").divider(divider).on_change(move |i, cx| {
-            Inspector::act_on(&oom_me, Action::OomAdjust { process, value: OOM[*i].0 }, cx);
-        });
+        let field = MenuField::new(SharedString::from(format!("inspect-oom-{}", process.pid)), options, chosen)
+            .enabled(self.shared.route != crate::Route::Example)
+            .label("Out of memory:")
+            .divider(divider)
+            .on_change(move |i, cx| {
+                Inspector::act_on(&oom_me, Action::OomAdjust { process, value: OOM[*i].0 }, cx);
+            });
         let score: SharedString = d.oom_score.map(|s| olo_kit::tr!("Score {} of {}", style::integer(s), style::integer(2000u32))).unwrap_or_default().into();
         let dim = style::disabled_text(&p);
         let score_width = f32::from(style::text_width(score.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))).ceil();
@@ -752,12 +780,15 @@ impl View for Inspector {
     }
 
     fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        if self.shared.route != crate::Route::Standalone && !self.shared.route.inspector_command(command, &self.current_menus()) {
+            return false;
+        }
         self.run_command(command, cx);
         true
     }
 
     fn window_closing(&mut self, _: &mut Cx<Self>) {
-        tell(crate::Msg::InspectorClosed(self.process));
+        self.shared.route.send(crate::Msg::InspectorClosed(self.process));
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
@@ -766,13 +797,7 @@ impl View for Inspector {
         let process = self.process;
         let pid = process.pid;
         let proc = self.seen.proc.clone();
-        let bar = MenuBar::of(self, cx, |v, _| {
-            let nices: Vec<i32> = v.seen.proc.iter().map(|p| p.nice).collect();
-            let procs: Vec<&Proc> = v.seen.proc.iter().collect();
-            let background = Background::of(&procs, crate::uid(), &v.shared.background, &v.shared.supervisor);
-            let ids = if v.gone() { vec![] } else { vec![v.process] };
-            crate::menus(&v.shared.settings, &v.shared.sections, v.shared.access, &ids, &nices, background, true)
-        });
+        let bar = MenuBar::of(self, cx, |v, _| v.current_menus());
         let height = f32::from(cx.viewport_size().height);
         let show_head = height >= 480.0;
         let gone = self.gone();
@@ -862,7 +887,7 @@ impl View for Inspector {
         };
 
         // What can be done to it.
-        let alive = proc.is_some();
+        let alive = proc.is_some() && self.shared.route != crate::Route::Example;
         let bw = 96.0;
         let (signal_me, quit_me, force_me) = (me, me, me);
         // The Process menu keeps these actions when the buttons do not fit.
