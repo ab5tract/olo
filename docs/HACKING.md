@@ -10983,7 +10983,8 @@ platform lays out and says "it was laid out, not drawn"), a GPU that
 refused it or was lost, a frame not read back in time. What such a late
 frame is drawn with is kept until the GPU is done with it, though its
 window or the program's last window is gone (`once_drawn`: a thread
-waits, never the display thread). What it costs:
+waits, never the display thread). If the GPU can't be waited for, it is
+kept until the program ends. What it costs:
 one frame's drawing on the display thread, between the windows' own,
 and the copy and encoding on its thread; nothing at rest.
 

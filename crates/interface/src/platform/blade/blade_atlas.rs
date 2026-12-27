@@ -95,7 +95,7 @@ impl BladeAtlas {
         let BladeAtlasState { gpu, unused, recording, .. } = &mut *lock;
         *recording = true;
         unused.retain_mut(|(texture, last)| {
-            let done = last.as_ref().is_some_and(|last| gpu.wait_for(last, 0));
+            let done = last.as_ref().is_some_and(|last| gpu.wait(last, 0).is_over());
             if done {
                 texture.destroy(gpu);
             }
@@ -177,7 +177,7 @@ impl PlatformAtlas for BladeAtlas {
                 // next, and the GPU may still be drawing that frame. A
                 // looper may let one go that a frame being recorded copies.)
                 let last = lock.last_frame.clone().filter(|_| !lock.recording);
-                if lock.recording || last.as_ref().is_some_and(|last| !lock.gpu.wait_for(last, 0)) {
+                if lock.recording || last.as_ref().is_some_and(|last| !lock.gpu.wait(last, 0).is_over()) {
                     lock.unused.push((texture, last));
                 } else {
                     texture.destroy(&lock.gpu);
@@ -641,6 +641,49 @@ mod tests {
             assert_eq!(destroyed(), 2, "an atlas the GPU may be drawing from");
             gpu.release_queue(late);
             only_one(gpu);
+            assert_eq!(destroyed(), made(), "all it made");
+            gpu.destroy_command_encoder(&mut encoder);
+        });
+    }
+
+    /// A program about to start anew (one window's trouble with the GPU is
+    /// enough) doesn't take a late frame for a finished one. It destroys
+    /// nothing that frame draws, and doesn't write over what it copies from.
+    /// Needs a GPU (says so without one).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_to_start_anew_keeps_what_a_late_frame_draws() {
+        alone("platform::blade::blade_atlas::tests::a_program_to_start_anew_keeps_what_a_late_frame_draws", |gpu| {
+            count();
+            let atlas = BladeAtlas::new(gpu);
+            let mut encoder = gpu.create_command_encoder(gpu::CommandEncoderDesc { name: "test", buffer_count: 2 });
+            let mut frame = || {
+                encoder.start();
+                atlas.before_frame(&mut encoder);
+                let frame = gpu.submit(&mut encoder);
+                atlas.after_frame(&frame);
+                frame
+            };
+            put(&atlas, picture(1), 2048);
+            let late = gpu.hold_queue();
+            let first = frame();
+            gpu::lose_device();
+            let done = gpu.wait_for(&first, 0);
+            let had = made();
+            put(&atlas, picture(2), 2048);
+            let new = made() - had;
+            atlas.remove(&picture(1));
+            frame();
+            let let_go = destroyed();
+            drop(atlas);
+            assert_eq!(
+                (done, new, let_go, destroyed()),
+                (false, 2, 0, 0),
+                "the late frame done; made for a second picture (its texture, and a buffer to copy it from); destroyed with the first picture, and with the atlas"
+            );
+            gpu.release_queue(late);
+            only_one(gpu);
+            assert!(gpu.wait_for(&first, 0), "done once the GPU goes on");
             assert_eq!(destroyed(), made(), "all it made");
             gpu.destroy_command_encoder(&mut encoder);
         });

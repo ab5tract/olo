@@ -672,7 +672,7 @@ impl crate::traits::CommandDevice for Context {
         SyncPoint { progress }
     }
 
-    fn wait_for(&self, sp: &SyncPoint, timeout_ms: u32) -> bool {
+    fn wait(&self, sp: &SyncPoint, timeout_ms: u32) -> crate::WaitStatus {
         //Note: technically we could get away without locking the queue,
         // but also this isn't time-sensitive, so it's fine.
         let timeline_semaphore = self.queue.lock().unwrap().timeline_semaphore;
@@ -682,20 +682,26 @@ impl crate::traits::CommandDevice for Context {
             .semaphores(&semaphores)
             .values(&semaphore_values);
         let timeout_ns = map_timeout(timeout_ms);
-        // Olo: a lost device has nothing more to wait for (waiting on, it
-        // answered "not yet" for ever, and GPUI's wait spun).
         match unsafe {
             self.device
                 .timeline_semaphore
                 .wait_semaphores(&wait_info, timeout_ns)
         } {
-            Ok(()) => true,
+            Ok(()) => crate::WaitStatus::Done,
+            Err(vk::Result::TIMEOUT) => crate::WaitStatus::Pending,
             Err(vk::Result::ERROR_DEVICE_LOST) => {
                 crate::lose_device();
-                true
+                crate::WaitStatus::Lost
             }
-            Err(_) => crate::device_lost(),
+            Err(e) => {
+                log::error!("Can't wait for the GPU: {e:?}");
+                crate::WaitStatus::Failed
+            }
         }
+    }
+
+    fn wait_for(&self, sp: &SyncPoint, timeout_ms: u32) -> bool {
+        self.wait(sp, timeout_ms) == crate::WaitStatus::Done
     }
 }
 

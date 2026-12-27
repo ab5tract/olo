@@ -463,9 +463,14 @@ and carries its licence:
   allocator's or the queue's lock is let go (`allocate_memory`,
   `submit`). The renderer catches such a panic and draws on, so a
   poisoned lock would fail every later frame and panic again as the
-  program ends. `hold_queue`, `release_queue` and `refuse_memory` are
-  for tests: they make the GPU late or have it refuse memory. Check with
-  `jato dev test -p olo-interface --lib offscreen_frame -- --ignored`.
+  program ends. `Context::wait` tells work that is done from work that is
+  late, lost or can't be waited for (`WaitStatus`), and `wait_for` is
+  true only for work that is done. `device_lost` says that the program is
+  to start anew. A window's failed idle wait sets it as well, so it never
+  proves that the GPU is past anything. `hold_queue`, `release_queue` and
+  `refuse_memory` are for tests: they make the GPU late or have it refuse
+  memory. Check with `jato dev test -p olo-interface --lib
+  offscreen_frame -- --ignored`.
 - **blade-util 0.3.0** (MIT, same authors): its buffer belt (per-frame
   GPU buffers): chunks are made a power of two in size, so a frame that
   grows reuses them rather than making a new one every frame (none is
