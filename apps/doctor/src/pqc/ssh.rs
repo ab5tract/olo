@@ -94,10 +94,10 @@ fn query(program: &Path, args: &[&str], input: &str, guard: Duration) -> io::Res
 const LISTS: [(&str, &str); 3] = [("KexAlgorithms", "kex"), ("Ciphers", "cipher"), ("MACs", "mac")];
 
 /// Preserve Doctor's order. Never put a name supplied by the process into a file.
-fn fitted(root: &Path) -> Option<String> {
+fn fitted(root: &Path, guard: Duration) -> Option<String> {
     let mut body = String::new();
     for (key, category) in LISTS {
-        let answer = query(&root.join(CLIENT), &["-Q", category], "", SSH_CHECK_GUARD).ok()?;
+        let answer = query(&root.join(CLIENT), &["-Q", category], "", guard).ok()?;
         let names = answer.strip_suffix('\n')?.split('\n').collect::<Vec<_>>();
         if names.iter().any(|name| name.is_empty() || name.len() > 128 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))) {
             return None;
@@ -170,10 +170,10 @@ fn read(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
-fn accepts(root: &Path, candidate: &str) -> bool {
+fn accepts(root: &Path, candidate: &str, guard: Duration) -> bool {
     // Parse only this candidate. Host keys and the system configuration
     // are checked by the privileged helper when the person applies it.
-    query(&root.join(SERVER), &["-G", "-f", "/dev/stdin"], candidate, SSH_CHECK_GUARD).is_ok()
+    query(&root.join(SERVER), &["-G", "-f", "/dev/stdin"], candidate, guard).is_ok()
 }
 
 // The client and server share these limits, including repeated reads and
@@ -382,10 +382,10 @@ const REJECTED: &str = "OpenSSH rejected the settings. Doctor restored the previ
 const RESTORE_FAILED: &str = "Doctor couldn’t restore the OpenSSH settings. Check the file before restarting SSH.";
 
 pub(super) fn check(roots: &Roots, out: &mut PqcAudit) {
-    check_with_config(roots, out, &mut ConfigScan::default());
+    check_with_config(roots, out, &mut ConfigScan::default(), SSH_CHECK_GUARD);
 }
 
-fn check_with_config(roots: &Roots, out: &mut PqcAudit, scan: &mut ConfigScan) {
+fn check_with_config(roots: &Roots, out: &mut PqcAudit, scan: &mut ConfigScan, guard: Duration) {
     let root = &roots.fs;
     if cfg!(test) && root == Path::new("/") {
         return;
@@ -409,7 +409,7 @@ fn check_with_config(roots: &Roots, out: &mut PqcAudit, scan: &mut ConfigScan) {
                 continue;
             }
         };
-        let Some(body) = supported.get_or_init(|| fitted(root)) else {
+        let Some(body) = supported.get_or_init(|| fitted(root, guard)) else {
             manual(UNKNOWN);
             continue;
         };
@@ -418,7 +418,7 @@ fn check_with_config(roots: &Roots, out: &mut PqcAudit, scan: &mut ConfigScan) {
             manual(EDITED);
             continue;
         }
-        if server && !accepts(root, &candidate) {
+        if server && !accepts(root, &candidate, guard) {
             manual(UNKNOWN);
             continue;
         }
@@ -494,8 +494,8 @@ pub(crate) fn apply(server: bool, before: Option<&str>, after: Option<&str>) -> 
 fn change(root: &Path, server: bool, before: Option<&str>, after: Option<&str>, mut service: impl FnMut(&'static str, Service) -> bool) -> Result<(), String> {
     let path = location(root, server);
     let dir = path.parent().unwrap();
-    let candidate = format!("{}{}", header(server), fitted(root).ok_or(CHECK)?);
-    if before == after || before.is_some_and(|s| s != candidate && !original(server, s)) || after.is_some_and(|s| s != candidate) || (server && !accepts(root, &candidate)) {
+    let candidate = format!("{}{}", header(server), fitted(root, SSH_CHECK_GUARD).ok_or(CHECK)?);
+    if before == after || before.is_some_and(|s| s != candidate && !original(server, s)) || after.is_some_and(|s| s != candidate) || (server && !accepts(root, &candidate, SSH_CHECK_GUARD)) {
         return Err(CHECK.into());
     }
     // Only one Doctor change in this folder can be in flight. Check the
@@ -700,11 +700,11 @@ esac"#,
     fn incomplete_or_unusable_answers_never_offer_or_claim_mlkem() {
         let dir = fixture();
         let root = dir.path();
-        let check_none = || {
-            let report = scan(root, true);
+        let none = |report: PqcAudit| {
             assert!(report.os_upgrades.is_empty() && report.os_protected.is_empty());
             assert_eq!(report.ssh_manual.len(), 2);
         };
+        let check_none = || none(scan(root, true));
         for answer in ["", "mlkem768x25519-sha256\nbad name\n", "sntrup761x25519-sha512\necdh-sha2-nistp256\n", "aes128-ctr\n"] {
             fs::write(root.join("kex"), answer).unwrap();
             check_none();
@@ -719,9 +719,13 @@ esac"#,
             program(&root.join(CLIENT), script);
             check_none();
         }
-        // This one never answers, however long it is given.
-        program(&root.join(CLIENT), "kill -STOP $$");
-        assert_eq!(query(&root.join(CLIENT), &["-Q", "kex"], "", Duration::ZERO).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // This one gives every name and never ends, so the time it is given
+        // changes only how long the test takes.
+        stand_ins(root);
+        program(&root.join(CLIENT), "while read -r name; do echo \"$name\"; done < \"${0%/*}/../../$2\"\nkill -STOP $$");
+        let mut report = PqcAudit::default();
+        check_with_config(&test_roots(root, true, false), &mut report, &mut ConfigScan::default(), Duration::from_secs(1));
+        none(report);
     }
 
     #[test]
