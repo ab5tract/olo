@@ -188,15 +188,21 @@ pub fn split_id(id: &str) -> (&str, Option<Date>) {
 /// Materializes a single occurrence `o` by applying its `@moved` overrides and setting
 /// `start`/`end`.
 pub fn as_once(body: &J, o: &Once) -> J {
-    let mut b = body.clone();
-    if let Some(m) = b.as_object_mut() {
-        // Extract per-occurrence field overrides stored at index 2 of the `@moved` tuple.
-        let own = m.remove(MOVED).and_then(|all| all.get(o.day.to_string())?.get(2)?.as_object().cloned());
-        m.extend(own.into_iter().flatten());
-        m.insert("start".into(), json!(o.start));
-        m.insert("end".into(), json!(o.end));
-    }
-    b
+    let Some(base) = body.as_object() else { return body.clone() };
+    let mut row = if let Some(all) = base.get(MOVED) {
+        // The full table of overrides can contain years of meetings.
+        // Copy the shared fields and the values for this date.
+        let mut row = base.iter().filter(|(k, _)| k.as_str() != MOVED).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>();
+        if let Some(own) = all.get(o.day.to_string()).and_then(|entry| entry.get(2)?.as_object()) {
+            row.extend(own.clone());
+        }
+        row
+    } else {
+        base.clone()
+    };
+    row.insert("start".into(), json!(o.start));
+    row.insert("end".into(), json!(o.end));
+    J::Object(row)
 }
 
 /// Only a repeating record has dated occurrences. A moved occurrence keeps its original day.
@@ -303,6 +309,15 @@ mod tests {
         });
         assert_eq!(rows.len(), 1000);
         assert_eq!(parses, 1000);
+        body[MOVED][day(1970, 0)] = json!([0, 1, {"title":"First"}]);
+        body[MOVED][day(1970, 1)] = json!([86_400_000, 86_400_001, {"title":"Second"}]);
+        for (index, title) in ["First", "Second"].into_iter().enumerate() {
+            let event = as_once(&body, &rows[index]);
+            assert_eq!(event["title"], title);
+            assert_eq!(event["start"], rows[index].start);
+            assert!(event.get(MOVED).is_none());
+        }
+        assert_eq!(body[MOVED].as_object().unwrap().len(), 1000);
         body["repeat"]["except"][0] = json!("1970-01-01");
         let shown = times(&body, 0, 1000 * 86_400_000, &TimeZone::UTC);
         assert_eq!(shown, rows[1..]);
