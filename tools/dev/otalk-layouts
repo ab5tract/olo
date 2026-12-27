@@ -1103,15 +1103,6 @@ def check_controls(app, nodes, content, text, *, opening=False):
 
 
 class Layouts(otalk["Session"]):
-    def appearance(self, mode):
-        facts = super().appearance(mode)
-        if mode == "night" and getattr(self, "last_mode", None) != mode:
-            # app_server fades the white point over 1.5 seconds. Wait once
-            # before recording the first window with the display adjustment.
-            time.sleep(1.6)
-        self.last_mode = mode
-        return facts
-
     def text(self, caption):
         return self.words.get(caption, caption)
 

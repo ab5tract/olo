@@ -134,6 +134,7 @@ class Session:
 
     def appearance(self, mode):
         settings = self.ipc("get_settings")["settings"]
+        was_night = settings["appearance"].get("night_light_active", False)
         theme = "light" if mode == "light" else "dark"
         night = mode == "night"
         settings["appearance"]["theme"] = theme
@@ -142,6 +143,11 @@ class Session:
         actual = self.ipc("get_settings")["settings"]["appearance"]
         if actual["effective_theme"] != theme or actual["night_light_active"] != night:
             raise RuntimeError(f"The test desktop did not switch to {mode}.")
+        # app_server fades the white point for 1.5 seconds in both directions.
+        # The settings reply can arrive before the first adjusted frame.
+        if was_night != night:
+            time.sleep(1.6)
+        self.last_mode = mode
         return {"theme": actual["effective_theme"], "night_light_active": actual["night_light_active"]}
 
     def menu(self, **request):
