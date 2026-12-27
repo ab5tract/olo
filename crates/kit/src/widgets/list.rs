@@ -2494,6 +2494,11 @@ mod live_tests {
                 })
                 .unwrap()
             });
+            if clicks > 1 {
+                for down in [true, false] {
+                    drawn(&window, move |cx| cx.headless_clicks(at, MouseButton::Left, down, Default::default(), 1)).recv_timeout(DRAWN_GUARD).unwrap();
+                }
+            }
             let button = |down| drawn(&window, move |cx| cx.headless_clicks(at, MouseButton::Left, down, Default::default(), clicks)).recv_timeout(DRAWN_GUARD).unwrap();
             button(true);
             window.update(move |v, cx| {
