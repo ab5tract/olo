@@ -34,7 +34,7 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{Display, protocol::wl_surface},
     },
-    utils::{Buffer, Size, Transform},
+    utils::{Buffer, Monotonic, Size, Time, Transform},
     wayland::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         presentation::Refresh,
@@ -66,6 +66,7 @@ struct Screen {
     mirror: Option<(WeakOutput, crate::render::Fit)>,
     /// When its next frame is due.
     due: std::time::Instant,
+    presentation: PresentationClock,
     /// When the GPU has finished its last frame. A display takes a frame
     /// only once it has shown the last; drawing on before the GPU is done
     /// piles frames up, and each new one then needs memory of its own
@@ -135,6 +136,26 @@ fn frame_time(output: &Output) -> Duration {
 fn frame_time_at(mode_mhz: i32, unattended: bool) -> Duration {
     let mhz = if unattended { mode_mhz.min(UNATTENDED_MHZ) } else { mode_mhz }.max(1_000);
     Duration::from_nanos(1_000_000_000_000 / mhz as u64)
+}
+
+#[derive(Default)]
+struct PresentationClock {
+    last: Option<Time<Monotonic>>,
+}
+
+impl PresentationClock {
+    fn target(&mut self, now: Time<Monotonic>, frame: Duration) -> Time<Monotonic> {
+        // After a late frame, a shorter interval can end before the
+        // previous target. Advance one nanosecond until the clock catches up.
+        let mut target = now + frame;
+        if let Some(last) = self.last
+            && target <= last
+        {
+            target = last + Duration::from_nanos(1);
+        }
+        self.last = Some(target);
+        target
+    }
 }
 
 pub struct HeadlessData {
@@ -303,10 +324,8 @@ impl Backend for HeadlessData {
         let target = bound_target(&mut self.renderer, Fourcc::Abgr8888, (mode.size.w, mode.size.h).into());
         free_textures(&mut self.renderer);
         let target = target.map_err(|e| e.to_string())?;
-        let damage_tracker = OutputDamageTracker::from_output(output);
         // (Resting, and woken below: its first frame now.)
-        let now = std::time::Instant::now();
-        self.screens.push(Screen { output: output.clone(), target, damage_tracker, mirror: None, due: now, drawn: None, idle_frames: 0, asleep: true, looked: None, vrr: false, hdr: None });
+        self.screens.push(Screen::new(output.clone(), target, true));
         info!(output = output.name(), ?mode, "a screen for a remote device");
         self.wake(Some(std::slice::from_ref(output)));
         Ok(())
@@ -355,6 +374,24 @@ impl Backend for HeadlessData {
 }
 
 impl Screen {
+    fn new(output: Output, target: GlesTexture, asleep: bool) -> Self {
+        let damage_tracker = OutputDamageTracker::from_output(&output);
+        Self {
+            output,
+            target,
+            damage_tracker,
+            mirror: None,
+            due: std::time::Instant::now(),
+            presentation: PresentationClock::default(),
+            drawn: None,
+            idle_frames: 0,
+            asleep,
+            looked: None,
+            vrr: false,
+            hdr: None,
+        }
+    }
+
     /// Smithay measures surfaces, damage and opacity at the scene's scale.
     /// The buffer size and transform still belong to the display drawing it.
     fn follow_scene(&mut self, mirror: Option<(&Output, crate::render::Fit)>, hdr: bool) {
@@ -580,8 +617,7 @@ pub fn run_headless(size_arg: Option<&str>, running: std::sync::Arc<std::sync::a
         }
         let buffer_size: Size<i32, Buffer> = size.into();
         let target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, buffer_size).expect("offscreen buffer");
-        let damage_tracker = OutputDamageTracker::from_output(&output);
-        screens.push(Screen { output, target, damage_tracker, mirror: None, due: std::time::Instant::now(), drawn: None, idle_frames: 0, asleep: false, looked: None, vrr: false, hdr: None });
+        screens.push(Screen::new(output, target, false));
     }
 
     // Feedback naming the render node: Mesa's EGL finds the GPU through it
@@ -960,7 +996,7 @@ fn frames_due(state: &mut AnvilState<HeadlessData>) -> std::time::Instant {
         let awake = state.keeps_awake();
         let t = std::time::Instant::now();
         RESTING_LOOK.set(was_asleep);
-        let rendered = render_frame(state, i);
+        let rendered = render_frame(state, i, frame);
         state.timings.phase("look (whole)", t);
         for (name, took) in crate::render::take_parts() {
             state.timings.add(name, took);
@@ -1057,7 +1093,7 @@ fn note_resting_damage(damage: Option<&Vec<smithay::utils::Rectangle<i32, smitha
 }
 
 /// Whether the frame changed. None means there is no frame to read.
-fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize) -> Option<bool> {
+fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize, frame: Duration) -> Option<bool> {
     let screen = state.backend_data.screens[index].output.clone();
     // Only the source of a mirror has a place in the desktop.
     let source = crate::render::mirror_source(&screen);
@@ -1065,10 +1101,8 @@ fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize) -> Option<bo
     state.space.output_geometry(output)?;
     let mirror = source.as_ref().map(|s| (s, crate::render::fit_outputs(&screen, s, &state.space)));
     let (start, name) = (std::time::Instant::now(), screen.name());
-    let now = state.clock.now();
-    let frame = frame_time(output);
-    let frame_target = now + frame;
-    if mirror.is_none() {
+    let frame_target = mirror.is_none().then(|| state.backend_data.screens[index].presentation.target(state.clock.now(), frame));
+    if let Some(frame_target) = frame_target {
         let t = std::time::Instant::now();
         state.pre_repaint(output, frame_target);
         // pre_repaint queued the clients' frame callbacks. Let them
@@ -1180,14 +1214,14 @@ fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize) -> Option<bo
             }
         }
     };
-    let new = match result {
+    let new = match (result, frame_target) {
         // Only the source can present its clients' frames and release
         // their FIFO barriers. The mirror waits on its own GPU work.
-        Ok((damaged, sync, _)) if mirror.is_some() => {
+        (Ok((damaged, sync, _)), None) => {
             screen.drawn = Some(sync);
             Some(damaged)
         }
-        Ok((damaged, sync, states)) => {
+        (Ok((damaged, sync, states)), Some(frame_target)) => {
             // Something new to see, not just the keep-warm pixel.
             let seen = damaged && watched && crate::render::content_changed();
             screen.drawn = Some(sync);
@@ -1214,7 +1248,7 @@ fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize) -> Option<bo
             }
             Some(damaged)
         }
-        Err(e) => {
+        (Err(e), _) => {
             warn!("headless render: {e:?}");
             None
         }
@@ -1384,6 +1418,19 @@ mod gpu_priority_tests {
 #[cfg(test)]
 mod frame_time_tests {
     use super::*;
+
+    #[test]
+    fn a_faster_refresh_after_a_late_frame_keeps_presentation_times_in_order() {
+        let mut clock = PresentationClock::default();
+        // The 60 Hz frame started only 2 ms before the next deadline.
+        let late = Time::from(Duration::from_millis(100));
+        let first = clock.target(late, frame_time_at(60_000, false));
+        let fast = frame_time_at(240_000, false);
+        let next = clock.target(late + Duration::from_millis(2), fast);
+        assert!(next > first, "presentation went from {first:?} to {next:?}");
+        let later = late + Duration::from_millis(20);
+        assert_eq!(clock.target(later, fast), later + fast);
+    }
 
     /// A screen nobody sits at is drawn thirty times a second at the
     /// most. The person's screen draws at its mode's rate.

@@ -90,7 +90,8 @@ fn only_the_current_viewer_size_joins_the_headless_modes() {
     let fixed = Server::with_screens(screens, &[]);
     assert!(matches!(fixed.ipc().request(&change(first.clone())), Err(ClientError::Server(_))));
     let fast = Mode { width: 1600, height: 900, refresh: 240_000 };
-    assert!(matches!(fixed.ipc().request(&change(fast.clone())), Err(ClientError::Server(_))));
+    let Err(ClientError::Server(reason)) = fixed.ipc().request(&change(fast.clone())) else { panic!("expected a refresh rate error") };
+    assert!(reason.contains("240 Hz"), "{reason}");
     drop(fixed);
 
     let server = Server::with_screens(screens, &[("OLO_HEADLESS_RESIZE", "1")]);
@@ -185,8 +186,9 @@ fn a_size_there_is_no_memory_for_leaves_the_screen_as_it_was() {
     let said = || (screen(&server), settings(&server).display);
     let (before, shown) = (said(), picture(&server));
 
-    // The new picture takes 64 MiB.
-    let answer = server.with_memory_limit(32, || server.ipc().request(&resize(4096, 4096, 60_000)));
+    // The new picture takes 64 MiB. Asking for 128 MiB inside the
+    // tighter limit must leave only 32 MiB available.
+    let answer = server.with_memory_limit(32, || server.with_memory_limit(128, || server.ipc().request(&resize(4096, 4096, 60_000))));
 
     assert!(matches!(answer, Err(olo_protocol::ClientError::Server(_))), "answered {answer:?}");
     assert_eq!(said(), before);

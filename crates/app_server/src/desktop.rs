@@ -1587,6 +1587,8 @@ fn normalize_loaded_settings(settings: &mut Settings) {
     // said, for the same reason.
     settings.tiling.edge_snap = Some(settings.tiling.edge_snap());
     settings.keyboard.command_keys.clear();
+    settings.keyboard.profile_omitted.0 = false;
+    settings.keyboard.profiles_omitted.0 = false;
 }
 
 /// A theme or wallpaper that has gone, named in `settings`, as what's
@@ -1866,6 +1868,13 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     // Accents, from a client built before them: kept as chosen.
     if settings.keyboard.accents.is_none() {
         settings.keyboard.accents = current.keyboard.accents;
+    }
+    if std::mem::take(&mut settings.keyboard.profile_omitted.0) {
+        settings.keyboard.profile.clone_from(&current.keyboard.profile);
+    }
+    // Migration needs to know whether the client saw the saved names.
+    if settings.keyboard.profiles_omitted.0 {
+        settings.keyboard.profiles.clone_from(&current.keyboard.profiles);
     }
     settings.keyboard.keep_omitted_hyper(&current.keyboard);
     // The pointer's theme, from a client built before it could be chosen.
@@ -4877,7 +4886,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         if let Some(mode) = want
             && !self.backend_data.supports_mode(&output, mode)
         {
-            return Err(format!("{name} doesn't offer {}×{}", mode.size.w, mode.size.h));
+            return Err(format!("{name} doesn't offer {}×{} at {} Hz", mode.size.w, mode.size.h, f64::from(mode.refresh) / 1000.0));
         }
         let was = (output.current_mode(), self.backend_data.vrr(&output));
         let was_on = self.backend_data.output_on(&output);
@@ -4933,10 +4942,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
 
         // Only an accepted choice can replace the mode to restore after Saver.
-        if let Some(mode) = want
-            && crate::power::is_internal(name)
-        {
-            self.panel_mode_chosen(mode);
+        if want.is_some() && crate::power::is_internal(name) {
+            self.panel_mode_chosen(name);
         }
         if config.sdr_nits.is_some() {
             self.sdr_white_set(&output);
@@ -5131,13 +5138,12 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// A client's settings (Preferences'): applied and saved; in Olo
     /// Rescue, the person's own changed and saved, applied as it ends.
     pub fn set_settings(&mut self, mut settings: Settings) {
-        // A backup restored from before keyboard profiles, or the themes.
-        settings.migrate();
         keep_looks_current(&mut settings);
-        // Windowing modes and Main and Stack's places are kept as they are
-        // chosen, not from a client's copy (which may be older).
         let own = self.rescue.as_ref().map_or(&self.settings, |r| &r.real);
         keep_omitted_rex_settings(&mut settings, own);
+        // Migrate older shortcuts into the profile the client kept or chose.
+        settings.migrate();
+        settings.keyboard.profiles_omitted.0 = false;
         self.put_choice(settings);
     }
 
@@ -5177,7 +5183,13 @@ impl<B: Backend + 'static> AnvilState<B> {
 
     /// `settings` live (all but their brightness, which is kept as it's
     /// set), from what's live now: only what changed is done again.
-    pub fn apply_settings(&mut self, mut settings: Settings) {
+    pub fn apply_settings(&mut self, settings: Settings) {
+        self.apply_settings_with_modes(settings, false);
+    }
+
+    /// On leaving Rescue, apply Battery Saver to the restored display
+    /// modes even if the power settings stayed the same.
+    pub(crate) fn apply_settings_with_modes(&mut self, mut settings: Settings, modes_restored: bool) {
         keep_brightness(&mut settings, &self.settings);
         // (Said by `rebind_keys`, never by who sent these.)
         settings.keyboard.command_keys = self.settings.keyboard.command_keys.clone();
@@ -5256,9 +5268,6 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             self.passwords_changed();
         }
-        if mode_choices_changed {
-            self.apply_mode_choices();
-        }
         if !regrouped.is_empty() {
             self.regroup_apps(&regrouped);
         }
@@ -5286,7 +5295,19 @@ impl<B: Backend + 'static> AnvilState<B> {
             } else {
                 self.rehome_windows();
             }
-            self.apply_mirroring();
+        }
+        // Capping the refresh rate can send OutputsChanged. Finish placing
+        // the displays first, then announce any change to mirroring.
+        let remapped = scale_changed && self.remap_mirrors(None);
+        if modes_restored {
+            self.apply_restored_mode_choices();
+        } else if mode_choices_changed {
+            self.apply_mode_choices();
+        }
+        if scale_changed {
+            if remapped {
+                self.finish_mirroring();
+            }
             // (A slide on a display set another way ends, though it may be
             // set back before the fingers lift.)
             self.swipe_displays_changed();
@@ -5779,6 +5800,104 @@ mod settings_tests {
         let mut off = serde_json::to_value(&current).unwrap();
         off["keyboard"]["drag_windows"] = serde_json::json!("off");
         assert_eq!(set(off), olo_protocol::DragKey::Off);
+    }
+
+    #[cfg(feature = "udev")]
+    fn set_keyboard(rig: &mut crate::test_panels::Rig, settings: serde_json::Value) -> KeyboardSettings {
+        use olo_protocol::{Reply, Request};
+        let (conn, _peer) = crate::ipc::Conn::test_pair();
+        let request: Request = serde_json::from_value(serde_json::json!({"type": "set_settings", "settings": settings})).unwrap();
+        assert_eq!(rig.state.handle_ipc(request, &conn), Some(Reply::Ok));
+        let k = rig.state.told_settings().keyboard;
+        let disk = load_settings().keyboard;
+        assert_eq!((&disk.profile, &disk.profiles), (&k.profile, &k.profiles));
+        k
+    }
+
+    #[cfg(feature = "udev")]
+    #[test]
+    fn older_settings_keep_the_active_and_saved_keyboard_profiles() {
+        use crate::test_panels::{Rig, isolated};
+        use olo_protocol::shortcuts::{HyperKey, KeyboardProfile, Platform};
+        use serde_json::json;
+
+        isolated("desktop::settings_tests::older_settings_keep_the_active_and_saved_keyboard_profiles", || {
+            let mut rig = Rig::start();
+            let mut original = rig.state.told_settings();
+            let k = &mut original.keyboard;
+            k.profile.hyper.key = HyperKey::CapsLock;
+            k.save_profile_as("Mine");
+            k.profile.hyper.key = HyperKey::Menu;
+            k.save_profile_as("Work");
+            let (active, saved) = (k.profile.clone(), k.profiles.clone());
+            rig.state.set_settings(original);
+            let mut set = |settings| set_keyboard(&mut rig, settings);
+            let old = set(json!({"keyboard": {"repeat_delay_ms": 250}}));
+            assert_eq!(old.repeat_delay_ms, 250);
+            assert_eq!((&old.profile, &old.profiles), (&active, &saved));
+            let absent = set(json!({}));
+            assert_eq!((&absent.profile, &absent.profiles), (&active, &saved));
+
+            // A shortcut from before profiles belongs to the active one.
+            let edited = set(json!({"shortcuts": {"lock": ["Ctrl+Cmd+L"]}}));
+            assert_eq!(edited.profile.shortcuts["lock"], ["Ctrl+Cmd+L"]);
+            assert_eq!((&edited.profile.name, edited.profile.hyper), (&active.name, active.hyper));
+            assert_eq!(edited.profiles, [saved[0].clone(), edited.profile.clone()]);
+
+            // Clients can select a platform and clear the list independently.
+            let windows = KeyboardProfile::builtin(Platform::Windows);
+            let picked = set(json!({"keyboard": {"profile": windows}}));
+            assert_eq!((&picked.profile, picked.profiles), (&windows, edited.profiles));
+            let back = set(json!({"keyboard": {"profile": edited.profile}}));
+            assert_eq!(back.profile, edited.profile);
+            let cleared = set(json!({"keyboard": {"profiles": []}, "shortcuts": {}}));
+            assert_eq!(cleared.profile, edited.profile);
+            assert!(cleared.profiles.is_empty());
+            let repeated = set(json!({"keyboard": {"profiles": [], "command_key": true}, "shortcuts": {}}));
+            assert_eq!(repeated.profile, edited.profile);
+            assert!(repeated.profiles.is_empty());
+            let same = set(json!({"keyboard": {"profiles": [], "caps_lock_control": true, "find_on_command_tap": false}, "shortcuts": {"lock": ["Ctrl+Cmd+L"]}}));
+            assert_eq!(same.profile, edited.profile);
+            assert!(same.profiles.is_empty());
+        });
+    }
+
+    #[cfg(feature = "udev")]
+    #[test]
+    fn a_legacy_shortcut_keeps_an_inactive_customized_profile() {
+        use crate::test_panels::{Rig, isolated};
+        use olo_protocol::shortcuts::{HyperKey, KeyboardProfile, Platform};
+        use serde_json::json;
+
+        isolated("desktop::settings_tests::a_legacy_shortcut_keeps_an_inactive_customized_profile", || {
+            let mut rig = Rig::start();
+            let mut original = rig.state.told_settings();
+            let k = &mut original.keyboard;
+            k.profile.hyper.key = HyperKey::Menu;
+            k.profile.shortcuts.insert("screenshot".into(), vec!["Cmd+F8".into()]);
+            k.profile_changed();
+            assert_eq!(k.profile.name, "Mac (Customized)");
+            let saved = k.profile.clone();
+            rig.state.set_settings(original);
+            let mac = KeyboardProfile::builtin(Platform::Mac);
+            let stock = set_keyboard(&mut rig, json!({"keyboard": {"profile": mac}}));
+            assert_eq!(stock.profile, mac);
+            assert_eq!(stock.profiles, std::slice::from_ref(&saved));
+
+            let edited = set_keyboard(&mut rig, json!({"shortcuts": {"lock": ["Ctrl+Cmd+L"]}}));
+            assert_eq!(edited.profile.shortcuts["lock"], ["Ctrl+Cmd+L"]);
+            assert_ne!(edited.profile.name, saved.name);
+            assert_eq!(edited.profiles, [saved, edited.profile.clone()]);
+            let back = set_keyboard(&mut rig, json!({"keyboard": {"profile": mac}}));
+            assert_eq!(back.profile, mac);
+            assert_eq!(back.profiles, edited.profiles);
+
+            // Another edit from stock must also keep the first numbered copy.
+            let again = set_keyboard(&mut rig, json!({"shortcuts": {"lock": ["Ctrl+Cmd+K"]}}));
+            assert_eq!(again.profiles.len(), 3);
+            assert!(again.profiles.starts_with(&back.profiles));
+            assert_eq!(again.profiles[2], again.profile);
+        });
     }
 
     /// A program still running from an older release (Deskbar, as it folds)

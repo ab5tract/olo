@@ -1132,6 +1132,54 @@ fn the_locker_gets_the_display_size_after_a_resize_and_after_rescue() {
     });
 }
 
+#[test]
+fn leaving_saver_after_a_failed_rescue_restore_keeps_the_live_mode() {
+    use olo_protocol::power_mode::{Mode, Modes, State};
+
+    isolated("input_handler::touch_input_tests::leaving_saver_after_a_failed_rescue_restore_keeps_the_live_mode", || {
+        let mut rig = Rig::start();
+        rig.state.backend_data.allow_resolution_change = true;
+        let panel = &rig.panels[0];
+        let preferred = panel.preferred_mode().unwrap();
+        let fast = smithay::output::Mode { size: (1744, 972).into(), refresh: 120_000 };
+        let capped = smithay::output::Mode { refresh: 60_000, ..fast };
+        panel.add_mode(fast);
+        panel.add_mode(capped);
+        let mode = olo_protocol::Mode { width: 1744, height: 972, refresh: fast.refresh };
+        rig.state.configure_output("DSI-1", olo_protocol::OutputConfig { mode: Some(mode), scale: Some(1.0), ..Default::default() }).unwrap();
+        assert_eq!(panel.current_mode(), Some(fast));
+        let modes = Modes { active: Mode::PowerSaver, available: Mode::ALL.to_vec(), degraded: None, drivers: vec![] };
+        rig.state.apply_power_policy(State { modes: Some(modes), ..Default::default() });
+
+        let connection = Connection::from_socket(rig.locker()).unwrap();
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = connection.display().get_registry(&qh, ());
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        let lock = client.locker.as_ref().unwrap().lock(&qh, ());
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let output = &client.outputs.values().find(|o| o.name == "DSI-1").unwrap().wl;
+        let _role = lock.get_lock_surface(&surface, output, &qh, ());
+        let mut layout = |rig: &mut Rig| {
+            Window::roundtrip(rig, &connection, &mut queue, &mut client);
+            let next = rig.state.space.output_geometry(&rig.panels[1]).unwrap().loc;
+            (rig.panels[0].current_mode().unwrap(), (next.x, next.y), client.lock_size.unwrap())
+        };
+        assert_eq!(layout(&mut rig), (capped, (1744, 0), (1744, 972)));
+        rig.state.enter_rescue();
+        let safe = (preferred, (640, 0), (640, 480));
+        assert_eq!(layout(&mut rig), safe);
+        rig.state.backend_data.refused_refresh = Some(fast.refresh);
+        rig.state.leave_rescue();
+        assert_eq!(layout(&mut rig), safe);
+        rig.state.backend_data.refused_refresh = None;
+        rig.state.apply_power_policy(State::default());
+        assert_eq!(layout(&mut rig), safe);
+    });
+}
+
 // Bind the private lock protocol on a socket pair. Exercise the keyboard
 // before the locker draws its first buffer, then unlock through the protocol.
 pub(super) fn lock_cycle(rig: &mut Rig, start: impl FnOnce(&mut Rig), locked: impl FnOnce(&mut Rig)) {

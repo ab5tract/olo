@@ -367,7 +367,7 @@ impl<B: Backend + 'static> AnvilState<B> {
     }
 
     pub fn leave_rescue(&mut self) {
-        let Some(r) = self.rescue.take() else { return };
+        let Some(mut r) = self.rescue.take() else { return };
         self.keyboard_capture_soon();
         ACTIVE.store(false, Ordering::Relaxed);
         stop_rescue_app();
@@ -383,33 +383,34 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             self.switch_workspace_on(o, back);
         }
-        self.apply_settings(r.real);
+        // apply_settings lays out windows and configures lock surfaces.
+        // Restore every mode first so both get the final size.
+        // A panel hidden by the lid keeps its saved rate. For a visible
+        // panel, apply Saver to the live mode even if the restore fails.
+        let mut reselect_panel = self.power.capped_panel().is_none();
         for o in &outputs {
             let (key, name) = (display_key(o), o.name());
-            let saved = self.settings.display.config(&key, &name).and_then(|c| c.mode);
+            let saved = r.real.display.config(&key, &name).and_then(|c| c.mode);
             let previous = r.modes.get(&key).or_else(|| r.modes.get(&name));
             if !self.set_rescue_mode(o, saved.as_ref()) && saved.as_ref() != previous {
                 // A new choice gets its first real test here. Keep the old
                 // preference even if memory is too tight to apply it now.
                 self.set_rescue_mode(o, previous);
-                self.settings.display.config_mut(&key, &name).mode = previous.cloned();
+                r.real.display.config_mut(&key, &name).mode = previous.cloned();
             }
+            reselect_panel |= self.power.capped_panel() == Some(name.as_str());
+        }
+        self.apply_settings_with_modes(r.real, reselect_panel);
+        for o in &outputs {
             if let Err(e) = self.apply_color(o) {
                 warn!(output = o.name(), "colours: {e}");
             }
-            if self.settings.display.config(&key, &name).and_then(|c| c.vrr) == Some(true)
+            if self.settings.display.config(&display_key(o), &o.name()).and_then(|c| c.vrr) == Some(true)
                 && let Err(e) = self.backend_data.set_vrr(o, true)
             {
                 warn!(output = o.name(), "VRR: {e}");
             }
         }
-        if let Some(mode) = outputs.iter().find(|o| crate::power::is_internal(&o.name())).and_then(Output::current_mode) {
-            self.panel_mode_chosen(mode);
-        }
-        let pointer = self.pointer.current_location();
-        crate::shell::fixup_positions(&mut self.space, &self.settings.display, pointer);
-        self.rehome_windows();
-        self.lock_outputs_changed();
         // (With the brightness Rescue left.)
         crate::desktop::save_settings(&self.settings);
         self.tell_workspaces();
@@ -660,6 +661,59 @@ mod tests {
     }
 
     #[cfg(feature = "udev")]
+    #[test]
+    fn leaving_rescue_while_locked_announces_the_restored_mode_first() {
+        first_mode_after_rescue("rescue::tests::leaving_rescue_while_locked_announces_the_restored_mode_first", false);
+    }
+
+    #[cfg(feature = "udev")]
+    #[test]
+    fn leaving_rescue_with_saver_announces_the_final_scale_and_capped_rate() {
+        first_mode_after_rescue("rescue::tests::leaving_rescue_with_saver_announces_the_final_scale_and_capped_rate", true);
+    }
+
+    #[cfg(feature = "udev")]
+    fn first_mode_after_rescue(case: &str, limit_refresh: bool) {
+        use crate::test_panels::{Rig, isolated};
+        use olo_protocol::{
+            Event, EventKind, Mode, OutputConfig, Reply, Request,
+            power_mode::{Mode as PowerMode, Modes, State},
+        };
+        use std::io::{BufRead, BufReader};
+
+        isolated(case, || {
+            let mut rig = Rig::start();
+            let modes = Modes { active: PowerMode::PowerSaver, available: PowerMode::ALL.to_vec(), degraded: None, drivers: vec![] };
+            rig.state.apply_power_policy(State { modes: Some(modes), ..Default::default() });
+            let _locker = rig.locker();
+            rig.state.lock_screen();
+            rig.state.rescue_chord();
+            rig.state.backend_data.allow_resolution_change = true;
+            let fast = smithay::output::Mode { size: (1744, 972).into(), refresh: 120_000 };
+            rig.panels[0].add_mode(fast);
+            rig.panels[0].add_mode(smithay::output::Mode { refresh: 60_000, ..fast });
+            let mode = Mode { width: 1744, height: 972, refresh: 120_000 };
+            let config = OutputConfig { mode: Some(mode.clone()), scale: Some(1.5), rotation: Some(90), ..Default::default() };
+            rig.state.configure_output("DSI-1", config).unwrap();
+
+            let (watcher, peer) = crate::ipc::Conn::test_pair();
+            let mut settings = rig.state.told_settings();
+            settings.power.choose(PowerMode::PowerSaver, |c| c.limit_refresh = Some(limit_refresh));
+            assert_eq!(rig.state.handle_ipc(Request::SetSettings { settings }, &watcher), Some(Reply::Ok));
+            rig.state.ipc.subscribe(&watcher, Some(vec![EventKind::Outputs]));
+            rig.state.leave_rescue();
+            peer.set_nonblocking(true).unwrap();
+            let first = BufReader::new(peer).lines().next().unwrap().unwrap();
+            let Reply::Event { event: Event::OutputsChanged { outputs } } = serde_json::from_str(&first).unwrap() else { panic!("expected the displays") };
+            let panel = outputs.iter().find(|o| o.name == "DSI-1").unwrap();
+            let expected = if limit_refresh { Mode { refresh: 60_000, ..mode } } else { mode };
+            assert_eq!((panel.current_mode.as_ref(), panel.scale, panel.rotation), (Some(&expected), 1.5, 90));
+            rig.state.apply_power_policy(State::default());
+            assert_eq!(rig.panels[0].current_mode(), Some(fast));
+        });
+    }
+
+    #[cfg(feature = "udev")]
     mod watcher {
         use super::*;
         use crate::test_panels::{HANG_GUARD, Rig, isolated, ready};
@@ -746,7 +800,16 @@ mod tests {
 
         #[test]
         fn rescue_survives_a_failed_worker() {
-            isolated("rescue::tests::watcher::rescue_survives_a_failed_worker", || {
+            failed_worker("rescue::tests::watcher::rescue_survives_a_failed_worker", |pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()));
+        }
+
+        #[test]
+        fn rescue_survives_a_failed_worker_without_pidfds() {
+            failed_worker("rescue::tests::watcher::rescue_survives_a_failed_worker_without_pidfds", |_| Err(rustix::io::Errno::PERM));
+        }
+
+        fn failed_worker(case: &str, observe: impl FnOnce(Pid) -> rustix::io::Result<OwnedFd>) {
+            isolated(case, || {
                 let mut rig = Rig::start();
                 let _cleanup = Cleanup;
                 FAIL.set(Some(Failure::Worker));
@@ -756,8 +819,31 @@ mod tests {
                 rig.state.rescue_chord();
                 let current = CHILD.lock().unwrap().as_ref().map(Pid::from_child);
                 assert_eq!(current, Some(pid));
+                // Observe the exit without reaping. Only the next chord can
+                // notice it when both the pidfd and the worker failed.
+                let exit = observe(pid);
                 rig.state.leave_rescue();
-                rig.until("lost the child on worker failure", |_| !rescue_app_is_there());
+                if let Ok(exit) = exit {
+                    assert!(ready(exit.as_raw_fd(), HANG_GUARD.as_millis() as i32), "Rescue did not exit");
+                } else {
+                    let child = pid.as_raw_nonzero().get();
+                    rig.until("Rescue did not exit", |_| {
+                        // SAFETY: waitid fills our siginfo for this child.
+                        // WNOHANG leaves it zero until exit. WNOWAIT leaves
+                        // the next chord to reap it.
+                        unsafe {
+                            let mut info = std::mem::zeroed::<libc::siginfo_t>();
+                            if libc::waitid(libc::P_PID, child as _, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 {
+                                return info.si_pid() == child;
+                            }
+                        }
+                        let error = std::io::Error::last_os_error();
+                        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "waitid: {error}");
+                        false
+                    });
+                }
+                rig.state.rescue_chord();
+                assert_ne!(responsive(), pid);
                 reaped(pid);
             });
         }

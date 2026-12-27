@@ -14958,11 +14958,13 @@ A platform's profile changed by hand becomes "Mac (Customized)"
 and is kept among the saved ones (`KeyboardSettings::profiles`,
 `profile_changed`), so picking another loses nothing; Save As… keeps one
 under a name of its own, Delete forgets one (`choices`, `pick_profile`).
-It is all stored in app_server's settings, so Backup takes it along. Settings
-from before profiles (`command_key`, `caps_lock_control`,
-`find_on_command_tap` and `Settings::shortcuts`) are read once into a
-Mac profile (`Settings::migrate`, on load and on every `set_settings`, a
-restored backup included).
+Backup includes the profiles in app_server's settings. When app_server
+loads a file from before profiles, `Settings::migrate` puts `command_key`,
+`caps_lock_control`, `find_on_command_tap` and `Settings::shortcuts` into
+the Mac profile. A live `SetSettings` applies those edits to the profile
+the client selects, or to the active profile if the client omits it.
+If the client omits the saved list, an edit to stock Mac keeps an existing
+"Mac (Customized)" and saves the new profile under an unused name.
 
 app_server (`keymap.rs`) takes the profile's command key (`Options`,
 `command_key`): Super on a Mac, the left Alt on BeOS, which reach apps as

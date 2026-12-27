@@ -2566,6 +2566,7 @@ pub struct Settings {
     pub wallpaper: Option<String>,
     pub focus_follows_mouse: bool,
     pub touchpad: TouchpadSettings,
+    #[serde(default = "KeyboardSettings::deserialized_omitted", deserialize_with = "KeyboardSettings::read_with_profiles")]
     pub keyboard: KeyboardSettings,
     pub mouse_speed: f64,
     /// How far a mouse wheel's notch scrolls, 1.0 as Olo's apps scroll a
@@ -4795,6 +4796,12 @@ pub struct KeyboardSettings {
     /// Profiles saved under their own names, and a platform's once changed
     /// ("Mac (Customized)"), to pick again.
     pub profiles: Vec<KeyboardProfile>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub profile_omitted: OmittedFlag,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub profiles_omitted: OmittedFlag,
     /// The keyboards (by name, as `Request::Keyboards` lists them) whose
     /// Alt and Super (Windows) keys change places, left and right: on a
     /// PC keyboard Alt is where a Mac's ⌘ is, so with the Mac profile the
@@ -5209,6 +5216,35 @@ impl ComputerLayout {
 }
 
 impl KeyboardSettings {
+    fn deserialized_omitted() -> Self {
+        Self { profile_omitted: OmittedFlag(true), profiles_omitted: OmittedFlag(true), ..Self::default() }
+    }
+
+    // Older clients can omit either field. An explicit default profile
+    // or empty list resets it. Reject null as before.
+    fn read_with_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+            T::deserialize(d).map(Some)
+        }
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            profile: Option<KeyboardProfile>,
+            #[serde(default, deserialize_with = "present")]
+            profiles: Option<Vec<KeyboardProfile>>,
+            #[serde(flatten)]
+            keyboard: KeyboardSettings,
+        }
+        let Wire { profile, profiles, keyboard } = Wire::deserialize(d)?;
+        Ok(Self {
+            profile_omitted: OmittedFlag(profile.is_none()),
+            profiles_omitted: OmittedFlag(profiles.is_none()),
+            profile: profile.unwrap_or(keyboard.profile),
+            profiles: profiles.unwrap_or(keyboard.profiles),
+            ..keyboard
+        })
+    }
+
     /// Whether the layout is the computer's own, not chosen in Olo.
     pub fn layout_from_computer(&self) -> bool {
         self.layout_from_computer.unwrap_or(false)
@@ -5367,6 +5403,8 @@ impl Default for KeyboardSettings {
             repeat_rate_hz: 35,
             profile: KeyboardProfile::default(),
             profiles: Vec::new(),
+            profile_omitted: OmittedFlag(false),
+            profiles_omitted: OmittedFlag(false),
             swap_alt_super: Vec::new(),
             fkeys_first: Vec::new(),
             asus_display_key: None,
@@ -5395,22 +5433,22 @@ impl Settings {
         self.workspace_colors.get(index as usize).or_else(|| self.workspace_colors.first()).copied().unwrap_or([51, 102, 152])
     }
 
-    /// Settings saved before keyboard profiles: their command key, Caps
-    /// Lock, tap and shortcuts become the profile's, a Mac's (named
-    /// "Mac (Customized)" if they aren't as a Mac's come). Done on load
-    /// and on every change given (a backup restored from then). And
-    /// settings from the dots' first day: their five seconds become the
-    /// one the dots come with now, once.
+    /// Move the old command key, Caps Lock, tap and shortcuts into the
+    /// selected profile. A file from before profiles starts with Mac.
+    /// For a live `SetSettings`, app_server keeps the active profile if
+    /// the client omitted it. Also update the original five-second fade
+    /// for unread dots once.
     pub fn migrate(&mut self) {
         if !std::mem::replace(&mut self.unread_dot_fade_read, true) && self.unread_dot_fade_seconds == UNREAD_DOT_FADE_SECONDS_AT_FIRST {
             self.unread_dot_fade_seconds = UNREAD_DOT_FADE_SECONDS;
         }
         let k = &mut self.keyboard;
-        let old = self.shortcuts.take();
+        let old = self.shortcuts.take().filter(|keys| !keys.is_empty());
         if k.command_key.is_none() && k.caps_lock_control.is_none() && k.find_on_command_tap.is_none() && old.is_none() {
             return;
         }
         let p = &mut k.profile;
+        let before = (p.command_key, p.caps_lock_control, p.palette_on_tap);
         if let Some(on) = k.command_key.take() {
             p.command_key = if on { CommandKey::Command } else { CommandKey::Control };
         }
@@ -5419,6 +5457,11 @@ impl Settings {
         }
         if let Some(on) = k.find_on_command_tap.take() {
             p.palette_on_tap = on;
+        }
+        // Saving an unchanged profile would undo an explicit list clear.
+        let same_shortcuts = old.as_ref().is_none_or(|keys| keys.iter().all(|(id, bindings)| p.shortcuts.get(id) == Some(bindings)));
+        if same_shortcuts && before == (p.command_key, p.caps_lock_control, p.palette_on_tap) {
+            return;
         }
         p.shortcuts.extend(old.unwrap_or_default());
         k.profile_changed();
@@ -5440,6 +5483,17 @@ impl KeyboardSettings {
     pub fn profile_changed(&mut self) {
         let was = self.profile.name.clone();
         self.profile.changed();
+        // An older client editing stock Mac could overwrite a saved
+        // "Mac (Customized)" it never saw, including that profile's Hyper key.
+        if self.profiles_omitted.0 && self.profile.name != was && self.profile.name == KeyboardProfile::customized_name(self.profile.platform) {
+            let taken: std::collections::HashSet<_> = self.profiles.iter().map(|p| p.name.as_str()).collect();
+            let base = self.profile.name.clone();
+            let mut n = 2;
+            while taken.contains(self.profile.name.as_str()) {
+                self.profile.name = format!("{base} {n}");
+                n += 1;
+            }
+        }
         self.copied(&was);
         if !Platform::ALL.iter().any(|b| b.name() == self.profile.name) {
             self.save_profile();
