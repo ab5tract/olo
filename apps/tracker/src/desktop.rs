@@ -929,20 +929,25 @@ impl Desktop {
             return Vec::new();
         }
         let layout = snap.then(|| self.placement());
-        let (mut moved, stayed) = self.places.put(self.screen, icons, by, layout.as_ref().map(|(grid, shown)| (grid, shown.as_slice())));
+        let (mut moved, mut stayed) = self.places.put(self.screen, icons, by, layout.as_ref().map(|(grid, shown)| (grid, shown.as_slice())));
         if moved.is_empty() {
             return moved;
         }
-        // Moving one member can leave a gap earlier in the grid. Keep
-        // a blocked member automatic unless filling that gap would move it.
-        if !stayed.is_empty()
-            && let Some((grid, shown)) = layout
-        {
-            for ((key, assigned), packed) in shown.into_iter().zip(self.cells(grid.bar)) {
-                if assigned != packed && stayed.contains(&key) {
-                    let to = Places::offset(self.screen, assigned.origin);
-                    let before = self.places.icons.insert(key.clone(), to);
-                    moved.push((key, before, Some(to)));
+        // Keeping one icon in its assigned cell can free a slot earlier
+        // in the grid and move another. Each pass pins at least one more
+        // member or leaves the remaining icons where they belong.
+        if let Some((grid, shown)) = layout {
+            while !stayed.is_empty() {
+                let pending = stayed.len();
+                for ((key, assigned), packed) in shown.iter().zip(self.cells(grid.bar)) {
+                    if *assigned != packed && stayed.remove(key) {
+                        let to = Places::offset(self.screen, assigned.origin);
+                        let before = self.places.icons.insert(key.clone(), to);
+                        moved.push((key.clone(), before, Some(to)));
+                    }
+                }
+                if stayed.len() == pending {
+                    break;
                 }
             }
         }
@@ -2280,6 +2285,51 @@ mod tests {
                 assert_eq!(pair(d), [start[0], cell_at(2, 0)]);
                 assert_eq!(moved, [("F".into(), None, Some(kept(cell_at(2, 0))))]);
                 assert!(!d.places.icons.contains_key("A"));
+            });
+        });
+    }
+
+    #[test]
+    fn a_group_drop_rechecks_the_grid_after_pinning_a_displaced_icon() {
+        desktop_test("a_group_drop_rechecks_the_grid_after_pinning_a_displaced_icon", &[], |window, _| {
+            let files = ["A", "B", "C"].map(|name| desktop_dir().join(name));
+            std::fs::create_dir_all(desktop_dir()).unwrap();
+            for file in &files {
+                std::fs::write(file, "").unwrap();
+            }
+            on_desktop(window, move |d, cx| {
+                set_deskbar(Spot::Top, false);
+                d.reload();
+                d.items.retain(|it| it.entry.path == Path::new("/") || it.entry.path == fs::home() || files.contains(&it.entry.path));
+                d.places.icons = BTreeMap::from([("A".into(), [108., 12.]), ("C".into(), [108., 112.])]);
+                let before = d.places.icons.clone();
+                let origins = |d: &Desktop| {
+                    let cells = d.cells(deskbar());
+                    files.each_ref().map(|path| cells[d.index(path).unwrap()].origin)
+                };
+                // Deskbar covers A. Snapping C frees the top cell for A.
+                // Keeping A in its assigned cell then opens the top cell for the grid.
+                let start = [point(px(1076.), px(42.)), point(px(1172.), px(442.)), point(px(1172.), px(112.))];
+                let finish = [start[0], start[1], point(px(1172.), px(142.))];
+                assert_eq!(origins(d), start);
+                d.select_paths(&files);
+                let at = start[1] + point(px(48.), px(30.));
+                let to = at - point(px(10.), px(0.));
+                d.press(&MouseDownEvent { position: at, button: MouseButton::Left, ..Default::default() }, cx);
+                d.moved(&MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), ..Default::default() }, cx);
+                let moved = d.place_dragged(to, true);
+                assert_eq!(origins(d), finish);
+                assert_eq!(moved.len(), 3);
+                let after = BTreeMap::from([("A".into(), kept(finish[0])), ("B".into(), kept(finish[1])), ("C".into(), kept(finish[2]))]);
+                assert_eq!(d.places.icons, after);
+
+                d.put_places(&moved);
+                assert_eq!(d.places.icons, before);
+                assert_eq!(origins(d), start);
+                let undo::Change::Placed(redo) = undo::Change::swapped(&moved) else { unreachable!() };
+                d.put_places(&redo);
+                assert_eq!(d.places.icons, after);
+                assert_eq!(origins(d), finish);
             });
         });
     }
