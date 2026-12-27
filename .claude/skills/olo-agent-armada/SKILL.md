@@ -503,8 +503,8 @@ turn. If `oa job wait` exits 143, check `oa job show JOB_ID`. If it still
 runs, wait again or follow its log. Starting a second job repeats the work.
 
 ```bash
-oa slot exec build -- jato test -p billing                 # in turn with every other agent's builds; exits with its code
-oa slot exec build --places 2 -- jato build --release     # two places, had all at once
+oa slot exec build -- jato cargo test -p billing           # in turn with every other agent's builds; exits with its code
+oa slot exec build --places 2 -- jato cargo build --release   # two places, had all at once
 oa lock exec olo-main-landing -- tools/land-batch 4       # nobody else lands meanwhile
 oa job run <TREE_ID> suite --slot build --lock olo-main-landing -- tools/dev/test-budget
 #   job 01J… [suite] started; its log: oa job log 01J…

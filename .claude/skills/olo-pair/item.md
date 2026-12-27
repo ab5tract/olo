@@ -36,8 +36,8 @@ finding (its file), the `docs/TODO.md` entry, the HACKING.md section.>
 
 ## Done when
 
-- `jato clippy -p <PKG> --all-targets` and `jato test -p <PKG>` pass;
-  each new test failed before the fix.
+- `jato cargo clippy -p <PKG> --all-targets` and `jato cargo test -p
+  <PKG>` pass; each new test failed before the fix.
 - <The pictures, at which scales and themes; `tsession review`; the
   lint.>
 - <Only where performance is the item's point: the numbers, on release

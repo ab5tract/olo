@@ -28,10 +28,14 @@ it there. Beside that list:
 
 - **Rust**: `rustup` (the tree's `rust-toolchain.toml` pins a nightly
   by date, with the musl targets; rustup fetches it on first build).
-- **Jato** (every build and test goes through it, CLAUDE.md): its
-  source is `~/src/jato`; `cargo install --locked --path .` there, or
-  a copy of its binary in `~/.local/bin`. It is Olo's to fix where it
-  gets in the way.
+- **Jato** 0.23.0 or later (every build and test goes through it,
+  CLAUDE.md): its source is `~/src/jato`; `just install` or
+  `./scripts/install-bin` there, or a copy of its binary in
+  `~/.local/bin`. Then `jato install-agent-kit`, once after each
+  install or upgrade, puts its skill in place for the coding agents.
+  The clone, `~/.cache` and the build folder have to be on file systems
+  that clone files (btrfs, XFS): elsewhere Jato warns and runs plain
+  Cargo. It is Olo's to fix where it gets in the way.
 - **Graphics in software**: Mesa's Vulkan (`mesa-vulkan-drivers`:
   lavapipe) and GL (llvmpipe). `tsession` sets the rest
   (`OLO_HEADLESS_RENDERER=software`, `LIBGL_ALWAYS_SOFTWARE`,
@@ -59,13 +63,14 @@ Scratch goes in `/var/tmp` (a directory of your own), never `/tmp`:
 
 ## Builds and tests
 
-As anywhere (CLAUDE.md): `jato build -p PKG`, `jato test -p PKG` for
-what you change, in dev; `jato build --release -p PKG` only to
-measure; the workspace's release build is the pre-push hook's. The
-hook builds and lints the pushed commit in a checkout of its own
-(`/var/tmp/olo-prepush/tree`), so work goes on in the tree meanwhile;
-its release build there is a ready "before" for measuring the next
-change (`target/release` in it).
+As anywhere (CLAUDE.md): `jato dev check -p PKG` and `jato dev test -p
+PKG` while you edit; `jato cargo build -p PKG` and `jato cargo test -p
+PKG` for the programs and the results that count; `jato cargo build
+--release -p PKG` only to measure; the workspace's release build is the
+pre-push hook's. The hook builds and lints the pushed commit in a
+checkout of its own (`/var/tmp/olo-prepush/tree`), so work goes on in
+the tree meanwhile; its release build there is a ready "before" for
+measuring the next change (`target/release` in it).
 
 **Counting instructions**: where `kernel.perf_event_paranoid` is above
 2 (Ubuntu's 4), `perf stat` counts only under sudo: `sudo -n perf stat

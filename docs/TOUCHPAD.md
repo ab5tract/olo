@@ -535,7 +535,7 @@ from the device as Preferences' trainer would, 102 contacts):
   contacts, were all classified correctly. It also kept all 200
   simulated still fingertips in a separate check. `an_m1_pads_palms_are_left_out`
   replays the recording through the Lua filter.
-- Regenerate the weights with `jato test --release -p olo-palm
+- Regenerate the weights with `jato cargo test --release -p olo-palm
   make_macbook_spi_model -- --ignored --nocapture`, then format
   `crates/palm/src/kind/macbook_spi_model.rs` with rustfmt. Contacts
   that start together are sorted by tracking ID before the split.

@@ -178,12 +178,12 @@ window, the worker and the package tool. From the Olo checkout, use
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/target"
-jato build -p olo-browser -p olo-browser-engine
-jato test -p olo-browser -p olo-browser-engine
+jato cargo build -p olo-browser -p olo-browser-engine
+jato cargo test -p olo-browser -p olo-browser-engine
 ```
 
-Use Cargo in place of Jato on a system without Jato. Set `TMPDIR` to
-your own directory on disk before building Ladybird or running the
+Use `cargo` in place of `jato cargo` on a system without Jato. Set
+`TMPDIR` to your own directory on disk before building Ladybird or running the
 desktop checks. On Armada use the directory it gives you. Run builds
 one at a time in the project's build slot.
 
@@ -201,7 +201,7 @@ Check the call paths in the Ladybird checkout with the same
 `CARGO_TARGET_DIR`.
 
 ```sh
-jato test --locked --offline -p webrtc --lib -- \
+jato cargo test --locked --offline -p webrtc --lib -- \
     olo_incoming video_packet_timestamps_follow_the_capture_clock
 ```
 
@@ -253,7 +253,7 @@ private session bus. They start the copy of `olo-browser` in the staged
 set. Build the desktop programs used by the selected checks in the same
 profile. Run the Python programs with the system interpreter.
 
-Run `jato test -p olo-browser --lib profiles_on_one_site -- --ignored`
+Run `jato cargo test -p olo-browser --lib profiles_on_one_site -- --ignored`
 to check two profiles at one origin, including private windows, site
 data, bookmarks and erasure. It also holds a download open in each
 profile and reads the counts Browser tells Deskbar to show on its
@@ -261,7 +261,7 @@ badge. They are one download, then two, then one when either
 finishes, then none. It then finishes 100 more downloads in one
 profile and chooses Show in Tracker on the other profile's notice.
 That step runs Olo's own Notifications on the test desktop's bus, so
-build it first with `jato build -p olo-notifications`.
+build it first with `jato cargo build -p olo-notifications`.
 Next it turns on Show Downloads when a transfer starts, starts a
 download and waits for Downloads to open in that window. It closes
 that profile's last window with the download under way and opens a
@@ -1227,7 +1227,7 @@ file before a resume and interrupts another transfer.
 The check also covers a finished download's notice. It runs Olo's
 own Notifications on the test desktop's bus, with a recorder named
 `olo-tracker` beside it, so build Notifications first with
-`jato build -p olo-notifications`. The check downloads a file, opens a
+`jato cargo build -p olo-notifications`. The check downloads a file, opens a
 private window and closes the ordinary one. It then chooses Show in
 Tracker on the notice as an agent does and expects Notifications to
 ask Tracker for the file. It chooses the action again after Browser

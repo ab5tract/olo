@@ -319,8 +319,9 @@ the Get Info pictures').
   2.6 MB on a 2× screen (at 1440 × 900 the band is drawn 1,700 points
   wide), 0.7 MB at 1×, 0.3 MB on a phone.
 - **The icon sets**: `SVGICON=…` or `target/debug/examples/svgicon`
-  (`jato build -p olo-xdg --example svgicon`) draws each icon as Olo
-  does, in each set's colours, one strip a set at 64 points, 1× and 2×.
+  (`jato cargo build -p olo-xdg --example svgicon`) draws each icon as
+  Olo does, in each set's colours, one strip a set at 64 points, 1× and
+  2×.
 - **Each app's Get Info picture**: `OLO_SHOTS_OUT=DIR tools/dev/readme-shots
   website-apps` (`OLO_SHOTS_APPS=rex,todo` for some) pictures each app
   alone, on its demo data, its window below its tab, light and dark; then

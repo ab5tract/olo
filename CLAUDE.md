@@ -361,44 +361,68 @@ are universal and non-negotiable:
   Please put it back now … Tell us in this file whenever the service
   here is about to be replaced, before it is." AGENT-NOTES has what
   met and what closed it.)
-- **Build with Jato when available (2026-12-14).** When `jato` is
-  installed and available on the machine (such as on the Armada host),
-  every build, check, test, clippy, bench, run, and Cargo subcommand
-  goes through `jato` (`jato build`, `jato check`, `jato test`, `jato
-  clippy`, `jato bench`, `jato run`, `jato dev`, `jato cargo fmt -p
-  PKG`, `jato rust-analyzer`): it restores whole builds, caches build
-  scripts/C/asm and hermetic tests, queues concurrent builds, and shares
-  a cache-backed `rust-analyzer` across sessions and worktrees (Ben,
-  2026-11-24 & 2026-11-28: "for builds moving forward please use jato";
-  "double check that everything is using jato for everything jato
-  supports"). On machines without `jato` (such as external contributors'
-  machines), fall back to normal `cargo` (`cargo build`, `cargo check`,
-  `cargo test`, `cargo clippy`, `cargo bench`, `cargo run`, `cargo fmt`)
-  and note that in your verification report (Ben, 2026-12-14: "our
-  instructions should say to use that stuff when it's available and
-  active otherwise fall back to the normal rust stuff like cargo and so
-  on"). Between small edits, when the installed `jato` supports
-  semantic queries (`jato diag --help`), prefer the instant CLI semantic
-  queries backed by that warm `jato rust-analyzer` daemon (`jato diag
-  <FILE>` instead of repeated `jato check`/`cargo check`, and `jato def
-  <FILE:LINE:COL>`, `jato refs <FILE:LINE:COL>`, `jato hover
-  <FILE:LINE:COL>`, `jato symbols <FILE>` for fast semantic navigation;
-  otherwise fall back to `jato check -p PKG`, or `cargo check -p PKG`
-  where `jato` is not installed). For full `rustc` borrowck/macro checks
-  of the package you are editing (or whenever an open editor buffer may
-  differ from disk), use `jato check -p PKG` (or `cargo check -p PKG`
-  without `jato`; add `--tests` when editing tests or `--all-targets`
-  for every package target); `jato diag --check` runs a full workspace
-  compiler check (`jato check --workspace --all-targets
-  --message-format=json`), so keep `jato check -p PKG`, `jato test -p
-  PKG`, and `jato clippy -p PKG` (or their `cargo` equivalents) for
-  per-crate verification gates. After upgrading the `jato` binary while
-  an older daemon is still running, the developer/lead runs a one-time
-  `jato rust-analyzer stop` (builders must never stop the shared daemon
-  or modify shims). On hosts where Jato is installed, Jato is
-  experimental and ours: where it gets in the way, fix it in `~/src/jato`
-  and build it again ("nobody else is working on it so it's yours to own
-  too"), never work around it.
+- **Build with Jato when available (2026-12-14; Jato 0.23.0's two modes
+  since 2026-12-26).** When `jato` is installed on the machine (such as
+  on the Armada host), every build, check, test, clippy, bench and run
+  goes through `jato dev` or `jato cargo`, and plain `cargo` does the
+  rest (Ben, 2026-11-24 & 2026-11-28: "for builds moving forward please
+  use jato"; "double check that everything is using jato for everything
+  jato supports").
+  - **`jato dev` while you edit**, in the main checkout and in every
+    worktree: `jato dev check -p PKG` (add `--tests` when editing tests,
+    `--all-targets` for every target of the package), `jato dev clippy
+    -p PKG`, and `jato dev test -p PKG --lib FILTER` for a focused test.
+    It compiles without optimization, so that the build is quick, in a
+    private folder beside Jato's cache. It puts nothing in `target`, and
+    each command replaces what the one before it built. `jato dev test`
+    skips a test program that passed before with the same inputs
+    (`jato: skipped NAME (previously passed)`). Report it as skipped,
+    not as passed.
+  - **Where Jato can't clone files, `jato dev` writes `target` too.** If
+    the checkout, the cache or the target is on a file system where Jato
+    can't verify cloning, `jato dev` and `jato cargo` both warn and run
+    plain Cargo, with Cargo's own profile and every test live. The
+    command has already run when you read the warning, so check its exit
+    status before you run it again.
+  - **`jato cargo` for a result or a program that counts.** It uses
+    Olo's own profiles and `target`, and `jato cargo test` runs every
+    test you select live. Use it for the checks before `READY`, a new
+    test's failing run, live tests, benchmarks and releases, except as
+    the next point says. `tsession`, `tools/dev/ui-lint` and the live
+    tests run the programs in `target/debug` or `target/release`: build
+    those with `jato cargo build -p PKG` or `jato cargo build --release
+    -p PKG`.
+  - **A test or benchmark that Jato's observer disturbs** is built with
+    Jato and run without it: `jato cargo test -p PKG --no-run`, then the
+    same `cargo test -p PKG` (or `bench` for both). Jato watches every
+    program it runs. That slows the program's file calls, and sets
+    `NoNewPrivs`, so that setuid programs and file capabilities give no
+    privileges. It disturbs a test that is timed, needs setuid, rootless
+    podman or a seccomp filter of its own, or checks the `NoNewPrivs` a
+    program inherits, which is always 1 there (olo-armada-pty has one).
+    `tools/dev/test-budget` and `tools/dev/test-changed` run their tests
+    this way.
+  - **Plain `cargo` for every other command**: `cargo fmt -p PKG`,
+    `cargo metadata`, `cargo tree`, `cargo doc`, `cargo clean`, `cargo
+    install`.
+  - **An unexpected build**: run the command again with
+    `JATO_LOG=debug`, which says for each crate and for the whole build
+    whether the cache had it, and why not.
+  - **After Jato is upgraded**, `jato install-agent-kit` puts the skill
+    that comes with it in place for each coding agent. The commands of
+    Jato before 0.23 (without `dev` or `cargo`, its code queries, its
+    language server) are gone and exit with 2. To find a definition or
+    its uses, search the tree or use your harness's own code navigation.
+
+  On machines without `jato` (such as external contributors' machines),
+  fall back to normal `cargo` (`cargo build`, `cargo check`, `cargo
+  test`, `cargo clippy`, `cargo bench`, `cargo run`) and note that in
+  your verification report (Ben, 2026-12-14: "our instructions should
+  say to use that stuff when it's available and active otherwise fall
+  back to the normal rust stuff like cargo and so on"). On hosts where
+  Jato is installed, Jato is experimental and ours: where it gets in the
+  way, fix it in `~/src/jato` and build it again ("nobody else is
+  working on it so it's yours to own too"), never work around it.
 - **Nightly release goal (~6:00 PM Seattle time), published in the
   background.** Ben, 2026-12-20: "lets have a standing goal to do a
   release every night, so at like 6pm seattle time each day we should
@@ -443,19 +467,19 @@ are universal and non-negotiable:
   and upgrade checks have passed. Until then releases stay x86_64,
   and no release is held for it.
 - **Build what you change, in dev, while you work.** While editing,
-  build and test only the packages you change, in the dev profile
-  (optimized too): `jato build -p`, `jato test -p`, pictures from dev
-  builds (`tsession`'s default), the live lint with `--dev` (with
-  `jato build -p app_server -p olo-preview -p olo-fakesound` beside
-  what it lints). The
-  release build of the workspace is for work that's ready: build it
-  once, when you finish, so the person's session offers the upgrade
-  (the pre-push hook builds it too). Measure on release builds of the
-  packages measured (`jato build --release -p`). Release builds were
-  49.1 of the 52 compiler-hours kache spent on misses (measured,
-  2026-11-19): a change to olo-kit-base rebuilds every app. (A word in
-  a catalog no longer does: the catalogs are data, `data/words`,
-  2026-11-20.)
+  build and test only the packages you change: `jato dev check -p` and
+  `jato dev test -p` between edits, then `jato cargo build -p` and `jato
+  cargo test -p` in Olo's dev profile (optimized too), pictures from
+  those dev builds (`tsession`'s default), the live lint with `--dev`
+  (with `jato cargo build -p app_server -p olo-preview -p olo-fakesound`
+  beside what it lints). The release build of the workspace is for work
+  that's ready: build it once, when you finish, so the person's session
+  offers the upgrade (the pre-push hook builds it too). Measure on
+  release builds of the packages measured (`jato cargo build --release
+  -p`). Release builds were 49.1 of the 52 compiler-hours kache spent on
+  misses (measured, 2026-11-19): a change to olo-kit-base rebuilds every
+  app. (A word in a catalog no longer does: the catalogs are data,
+  `data/words`, 2026-11-20.)
 - **Wayland only, no X11.** Olo runs Wayland programs and nothing
   else: no Xwayland, no X11 window management, no `DISPLAY`, no code or
   dependencies for X11-only programs. Programs that support both
@@ -583,12 +607,12 @@ are universal and non-negotiable:
   land ahead of the rest. This overrides "one item, one commit" and
   stage-splitting guidance wherever that is said below, for designers,
   builders, and the lead alike.
-  - **While coding a bundle, nothing is built.** Check edits with the
-    instant queries only (`jato diag --errors-only FILE…`, `jato def`,
-    `jato refs`): no `jato build`, `check`, `clippy` or `test` per item.
-    A build here waits behind every other build on this computer, so
-    one a fix cost more than the fixes did.
-  - **When the whole bundle is coded, once for all of it:** `jato
+  - **While coding a bundle, nothing is built or tested item by item.**
+    Where edits need the compiler's word, one `jato dev check -p A -p B`
+    for every package edited so far checks their types and links
+    nothing. A build here waits behind every other build on this
+    computer, so one a fix cost more than the fixes did.
+  - **When the whole bundle is coded, once for all of it:** `jato cargo
     clippy` and the tests of every package it changed (still focused:
     `tools/dev/test-changed`, the changed packages' fast tests and the
     live tests of the areas changed, never the whole workspace's suite),
@@ -961,7 +985,9 @@ are universal and non-negotiable:
     one build folder, its worktree's `target`, filled from the
     account's shared Jato cache; it keeps no private cache of its own
     (a test, a measurement or a release that needs an isolated cache
-    says so and removes it after). An agent that only reads has no
+    says so and removes it after). `jato dev` keeps the worktree's last
+    dev build in a folder of its own beside that cache, which `cargo
+    clean` doesn't touch. An agent that only reads has no
     build folder. The folder goes when the agent's item is accepted or
     the agent is idle; an agent that goes straight on in the same
     worktree keeps it. Every READY says what the agent holds on disk.
@@ -976,42 +1002,40 @@ are universal and non-negotiable:
     command took 12 seconds. The page the three leads agreed that day
     holds for every agent of the project:
     - *The first command* is the check needed next. For types in a
-      cold folder, `jato check -p PKG`. For behaviour, the focused
-      test itself (`jato test -p PKG --test TARGET FILTER`, or `--lib
-      FILTER`). No warm-up build and no workspace check before it,
+      cold folder, `jato dev check -p PKG`. For behaviour, the focused
+      test itself (`jato dev test -p PKG --test TARGET FILTER`, or
+      `--lib FILTER`; `jato cargo test` where the test runs a program
+      in `target`). No warm-up build and no workspace check before it,
       and no separate `test --no-run` before a single focused test (a
       harness that pins the exact binaries and environment may build
-      once for several shards).
-    - *Between edits*, one `jato diag --no-fallback --errors-only
-      FILE…` (for a lint edit `jato diag --clippy --no-deps FILE…`),
-      or the language's own quick check. Exit 2 means the check is
-      incomplete: follow it with one normal `jato diag FILE…` or the
-      narrow check the change needs.
+      once for several shards, and a test that Jato's observer disturbs
+      is built so first: "Build with Jato", above).
+    - *Between edits*, one `jato dev check -p PKG` (for a lint edit
+      `jato dev clippy -p PKG`), or the language's own quick check.
     - *Before READY*, the required checks for what changed, once for
-      each revision, one after another, each scope with the same
-      command every time; after a fix, the affected ones again. The
-      full `jato clippy -p PKG --all-targets` runs here, once, never
-      after each edit, and never at the same time as a full test
+      each revision, one after another, each scope with the same command
+      every time; after a fix, the affected ones again. They run with
+      `jato cargo`, so that no test is skipped, or are built with it and
+      run with plain `cargo test` where Jato's observer disturbs them.
+      The full `jato cargo clippy -p PKG --all-targets` runs here, once,
+      never after each edit, and never at the same time as a full test
       build in the same folder. A required check is never narrowed to
       save time.
     - *One folder, one command.* The same working directory,
       toolchain, profile, features and flags on every repeat, and one
       build command at a time in a folder.
-    - *The build slot.* One place for each heavy job (a Cargo build,
-      heavy tests, a guest build, a diagnostic that can start a
-      build), no request nested in another and no hidden parallel
-      builds inside one place. A long wait on grading or the network
-      is a job of its own and holds no build place. The host's slot
-      has 16 places since 2026-12-12 (Ben: "your recommendation
-      sounds good so please do it for me and notify the other
-      leads"); it is shared with the other projects, so its size
-      changes only with their leads told.
-    - *Jato's switches* (`JATO_RECORD_EDITS`, `JATO_ACCELERATE`,
-      `JATO_LOAD_AWARE`) stay at their defaults.
-    - *A slow command is measured, not guessed at.* Right after it,
-      save `jato why --target-dir DIR`, and report the wait for a
-      place apart from the time inside the job (target lock, restore,
-      Cargo, after Cargo), with the reason for any second Cargo pass.
+    - *The build slot.* One place for each heavy job (a Cargo build or
+      check, `jato dev` included, heavy tests, a guest build), no
+      request nested in another and no hidden parallel builds inside one
+      place. A long wait on grading or the network is a job of its own
+      and holds no build place. The host's slot has 16 places since
+      2026-12-12 (Ben: "your recommendation sounds good so please do it
+      for me and notify the other leads"); it is shared with the other
+      projects, so its size changes only with their leads told.
+    - *A slow command is measured, not guessed at.* Run it with
+      `JATO_LOG=debug`, save what it says, and report the wait for a
+      place apart from the time inside the job, with the reason the
+      log gives for each crate that Cargo built again.
   - *Use the whole machine.* Ben, 2026-12-09: "the whole machine is
     just for you right now so make use of it". Independent checks run
     in parallel lanes, each with its own machine folder, home, state
@@ -1199,25 +1223,26 @@ are universal and non-negotiable:
        agent what landed (`tools/dev/pair qa land "WHAT LANDED"`, in the
        background), and, once every request in hand is done and pushed,
        one release published in the background (above).
-  - **What the builder checks before `READY`:** `jato check` and `jato
-    clippy` for each package it changed, and its tests **focused on what
-    it changed** (Ben, 2026-11-30: "we shouldn't be doing a full suite of
-    live tests each time, we should only run live tests for the changed
-    area -- always focused"): the fast tests of the changed packages, and
-    live tests (real servers, processes, rendering, codecs: marked as
-    such) only for the area changed (`tools/dev/test-changed`, from
-    DEVLOOP-1); never the whole workspace's suite for an item (that runs
-    before a release: `tools/dev/test-budget`), every new test
-    failing before the fix (its output kept); pictures of every window
-    and state it touched, light and dark, at 1×, 1.5× and 2× (1.25× and
-    1.75× where drawing depends on the scale), judged closely by itself
-    first, with `tsession review`, the layout lint (`--tiles` for a
-    window that tiles) and a journal entry for a visible change; no
-    timing runs unless performance is the item's point (above, "Fast and
-    light"); race tests only when the item touches what they guard (they
-    run only on request: `docs/HACKING.md`, Testing); `docs/HACKING.md`, `docs/OLO-BOOK.md` and
-    `docs/AGENT-NOTES.md` current; words a person reads in every
-    catalog of `data/words`.
+  - **What the builder checks before `READY`:** `jato cargo check` and
+    `jato cargo clippy` for each package it changed, and its tests
+    **focused on what it changed** (Ben, 2026-11-30: "we shouldn't be
+    doing a full suite of live tests each time, we should only run live
+    tests for the changed area -- always focused"): the fast tests of
+    the changed packages, and live tests (real servers, processes,
+    rendering, codecs: marked as such) only for the area changed
+    (`tools/dev/test-changed`, from DEVLOOP-1); never the whole
+    workspace's suite for an item (that runs before a release:
+    `tools/dev/test-budget`), every new test failing before the fix (its
+    output kept); pictures of every window and state it touched, light
+    and dark, at 1×, 1.5× and 2× (1.25× and 1.75× where drawing depends
+    on the scale), judged closely by itself first, with `tsession
+    review`, the layout lint (`--tiles` for a window that tiles) and a
+    journal entry for a visible change; no timing runs unless
+    performance is the item's point (above, "Fast and light"); race
+    tests only when the item touches what they guard (they run only on
+    request: `docs/HACKING.md`, Testing); `docs/HACKING.md`,
+    `docs/OLO-BOOK.md` and `docs/AGENT-NOTES.md` current; words a person
+    reads in every catalog of `data/words`.
   - **The builder's leash.** Ben: "a loose leash -- no sandbox or
     locked down perms. you trust this worker". It reads, builds, runs
     and changes whatever its item needs on this host, with no sandbox

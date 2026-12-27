@@ -230,7 +230,7 @@ worth is what you put into it:
    - *Legacy `tools/dev/pair` flow (outside Armada):* Run
      `tools/dev/pair qa land "WHAT LANDED, IN A LINE OR TWO: WHAT TO
      TRY"` in the background to update `/var/tmp/olo-pair/qa-tree`,
-     build with `jato build --workspace` (dev profile; log
+     build with `jato cargo build --workspace` (dev profile; log
      `/var/tmp/olo-pair/qa-build.log`), and tell the single QA agent
      `LANDED: HASH — …`. More than two lines to say: write a file and
      `tools/dev/pair tell qa FILE` after. QA ends its pass with `QA

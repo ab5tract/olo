@@ -143,7 +143,7 @@ Ben set this workflow on 2026-12-18 at 07:05 UTC (expanded at 07:53 to
 - **What you test:** Your clean checkout of `origin/main` (or the
   release candidate commit the lead names). Check out the exact commit
   the lead names, build only what changed (under `oa job run ... --slot
-  build -- jato build -p PKG` when sharing the host), or use the
+  build -- jato cargo build -p PKG` when sharing the host), or use the
   pre-built release tree for pre-release QA. Read the code; never edit,
   commit, or push.
 - **Your scratch folder:** `$TMPDIR/qa/` (your own agent folder under

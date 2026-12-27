@@ -21,10 +21,10 @@ checked in so that a build needs neither tree-sitter's CLI nor Node):
 - `gherkin`: `.feature` (Cucumber, SpecFlow, Reqnroll), English keywords.
 - `udev`: udev's rules.
 
-After changing a `grammar.js`: `tools/dev/grammars` (it runs
-`tree-sitter generate` in each, with the CLI of the `tree-sitter` crate's
-version, and keeps only what a build needs), then the crate's tests
-(`jato test -p olo-syntax`), which parse a sample of each with no error.
+After changing a `grammar.js`: `tools/dev/grammars` (it runs `tree-sitter
+generate` in each, with the CLI of the `tree-sitter` crate's version, and
+keeps only what a build needs), then the crate's tests (`jato cargo test
+-p olo-syntax`), which parse a sample of each with no error.
 `tools/dev/grammars parse NAME FILE` prints a file's tree.
 
 **Another's, as it publishes it:**
