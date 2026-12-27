@@ -361,9 +361,12 @@ pub fn recorder_of(g: &Going) -> Id {
 /// its number only if that has this display's lock open, as a recorder has
 /// all along. Such a status may have a path from the recorder's own folder:
 /// here it is whole.
-fn current() -> Result<Option<(Going, Held)>, String> {
+pub(super) fn current(of: Option<Id>) -> Result<Option<(Going, Held)>, String> {
     let Some(mut g) = going() else { return Ok(None) };
     let id = recorder_of(&g);
+    if of.is_some_and(|of| of != id) {
+        return Ok(None);
+    }
     if id.is_known() {
         return Ok(id.hold().map_err(cant_reach)?.map(|recorder| (g, recorder)));
     }
@@ -386,15 +389,14 @@ fn current() -> Result<Option<(Going, Held)>, String> {
 
 /// Whether a recording is going on this display.
 pub fn is_going() -> Result<bool, String> {
-    current().map(|one| one.is_some())
+    current(None).map(|one| one.is_some())
 }
 
 /// [`current`], for what needs one. With `of`, only if it is that
 /// recorder's: the controls act on their own recording, and by the time
 /// they do, it may have ended and another begun.
 fn one_going(of: Option<Id>) -> Result<(Going, Held), String> {
-    let one = current()?.filter(|(g, _)| of.is_none_or(|of| recorder_of(g) == of));
-    one.ok_or_else(|| if of.is_some() { "the recording that these controls are of has ended".into() } else { NOTHING.into() })
+    current(of)?.ok_or_else(|| if of.is_some() { "the recording that these controls are of has ended".into() } else { NOTHING.into() })
 }
 
 fn cant_reach(e: std::io::Error) -> String {
@@ -1263,22 +1265,24 @@ fn crop_within(crop: Option<[u32; 4]>, w: u32, h: u32) -> Option<[u32; 4]> {
     (x < w && y < h).then(|| [x, y, cw.min(w - x), ch.min(h - y)])
 }
 
-/// The display that `args` name for a recording, else the one the pointer is
-/// on.
-fn display_for(args: &[String]) -> Source {
-    Source::Output(args::value(args, "--display").map(str::to_owned).or_else(pointer_display))
+/// Restart keeps the display the recorder captured. A new recording uses
+/// the named display or the one under the pointer.
+fn display_for(args: &[String], recorded: Option<&str>) -> Source {
+    Source::Output(recorded.or_else(|| args::value(args, "--display")).map(str::to_owned).or_else(pointer_display))
 }
 
 /// Region `r` (points) of the display that `capture` is of, in its pixels.
-/// An error where nothing of it is on that display.
+/// Restart checks the size here before it discards the current recording.
 fn on_display(r: [f64; 4], capture: &Capture) -> Result<[u32; 4], String> {
     let scale = scale_of(capture.name());
     let crop = in_pixels(r, scale);
-    if let Some((w, h)) = capture.size()
-        && crop_within(Some(crop), w, h).is_none()
-    {
+    let (w, h) = capture.size().ok_or("app_server gave no size")?;
+    let Some([_, _, cw, ch]) = crop_within(Some(crop), w, h) else {
         let points = |v: u32| (f64::from(v) / scale).round();
         return Err(format!("the region isn't on {}, which is {} by {} points", capture.name(), points(w), points(h)));
+    };
+    if matches!(olo_video::even(cw, ch), (0, _) | (_, 0)) {
+        return Err(format!("the part of the region on {} is too small to record ({cw} by {ch} pixels)", capture.name()));
     }
     Ok(crop)
 }
@@ -1369,15 +1373,16 @@ fn split(path: &Path) -> Result<(&Path, &OsStr), String> {
 /// `controls`.
 fn record(args: &[String], asked: Asked, controls: bool) -> Result<Option<Made>, String> {
     let has = |name| args::has(args, name);
-    // (The notification of the picture or the recording before goes from
-    // the screen first: saved.rs. Before the look at whether one is
-    // going, not between that and the start.)
-    crate::saved::put_away();
+    // The picker puts the banner away itself, after the kit has changed
+    // the environment. For a direct start do it before taking the lock.
+    if asked.region != Some(None) {
+        crate::saved::put_away();
+    }
     // (Locked from this look to the status gone, `_lock` going last: two
     // started at once can't both find none and record, one's status in
     // place of the other's, and either's end taking the other's away.)
     let _lock = recorder_lock()?;
-    if let Some((g, _)) = current()? {
+    if let Some((g, _)) = current(None)? {
         return Err(format!("this display is being recorded already (into {}; olo-screenshot --stop)", g.path.display()));
     }
     let mut source = match asked.window {
@@ -1389,7 +1394,7 @@ fn record(args: &[String], asked: Asked, controls: bool) -> Result<Option<Made>,
         // "it showed the recording bar on my main screen where i
         // launched it from but then it recorded my laptop's built in
         // display instead".)
-        None => display_for(args),
+        None => display_for(args, None),
     };
     // Part of a display: given (points), else dragged out now (pixels of
     // the display it was dragged on).
@@ -2315,7 +2320,7 @@ pub fn toggle(args: &[String]) -> i32 {
         }
     };
     if !args::has(args, ONLY_START) {
-        match current() {
+        match current(None) {
             Ok(None) => {}
             Ok(Some((g, recorder))) => return say(finish(&g, recorder)),
             Err(e) => return say(Err(e.into())),
@@ -2442,6 +2447,15 @@ fn with_to(mut args: Vec<String>, to: &Path) -> Vec<String> {
     args
 }
 
+/// A drag can choose a different display from the one on the command line.
+fn set_display(args: &mut Vec<String>, output: &str) {
+    if let Some(at) = args::find(args, "--display").map(|given| given.at) {
+        args[at + 1] = output.to_owned();
+    } else {
+        args.extend(["--display".to_owned(), output.to_owned()]);
+    }
+}
+
 /// What Restart runs again: `args`, a region that was dragged out (on
 /// `display`, `crop` in its pixels at `scale`) given as the one to
 /// record, so it isn't asked for again.
@@ -2454,8 +2468,8 @@ fn again(args: &[String], picked: Option<Option<String>>, crop: Option<[u32; 4]>
         if p.fract() == 0.0 { format!("{p}") } else { format!("{p:.2}") }
     };
     out.insert(i + 1, [x, y, w, h].map(points).join(","));
-    if let Some(d) = display.filter(|_| !args::has(args, "--display")) {
-        out.extend(["--display".to_owned(), d]);
+    if let Some(d) = display {
+        set_display(&mut out, &d);
     }
     out
 }
@@ -2469,16 +2483,25 @@ pub fn restart(of: Option<Id>) -> Did {
     // (Looked at first: what can't be started again isn't discarded. A
     // status from long ago may not say what it was started with, and the
     // display may have been turned since, with the region on it no more.)
-    let could = Asked::read(&g.args).and_then(|asked| match asked.region {
-        Some(Some(r)) => on_display(r, &Capture::new(&display_for(&g.args), false)?).map(|_| ()),
-        _ => Ok(()),
+    let mut args = g.args.clone();
+    let could = Asked::read(&args).and_then(|asked| {
+        // The pointer can move between this check and the new recorder.
+        // Give it the very display we checked, even for an older status
+        // that says which region to record but omits the display.
+        if asked.window.is_none() && (g.output.is_some() || asked.region.flatten().is_some()) {
+            let capture = Capture::new(&display_for(&args, g.output.as_deref()), false)?;
+            if let Some(Some(r)) = asked.region {
+                on_display(r, &capture)?;
+            }
+            set_display(&mut args, capture.name());
+        }
+        Ok(())
     });
     could.map_err(|e| format!("the recording can't be started again as it was, so it goes on: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)"));
     let discarded = keep_nothing(&g, recorder)?;
     say(Ok(discarded));
-    let mut args = g.args.clone();
     if !args::has(&args, ONLY_START) {
         args.insert(0, ONLY_START.to_owned());
     }

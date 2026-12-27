@@ -1238,7 +1238,9 @@ fn main() -> std::process::ExitCode {
     if instance::forward(APP_ID, &args) {
         return std::process::ExitCode::SUCCESS;
     }
-    std::thread::spawn(capture::sweep);
+    olo_kit::before_connecting(|| {
+        std::thread::spawn(capture::sweep);
+    });
     olo_kit::run(APP_ID, |app| {
         let proxy = olo_kit::proxy();
         instance::listen(APP_ID, proxy.clone());

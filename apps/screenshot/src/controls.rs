@@ -9,7 +9,7 @@
 //! `olo-screenshot --pause`, `--mark`, `--discard`, `--stop`.
 //!
 //! It follows the recorder's status file (`olo_protocol::recording`,
-//! watched, and polled only where the kernel refuses a watch): paused or
+//! watched, and polled only if a watch fails): paused or
 //! going, and its clock (`recorded_ms` as of `as_of`), which ticks here once
 //! a second while it records and not at all while paused. It goes when the
 //! recording does.
@@ -42,6 +42,10 @@ const LIGHT: f32 = 14.0;
 enum Msg {
     /// The status file changed.
     Changed,
+    /// The recorder exited, possibly without removing its status file.
+    Ended,
+    /// The thread waiting on the recorder's pidfd couldn't start or wait.
+    CheckExit,
     /// The action that the bar was busy with, if it was, finished: the
     /// status says the rest. Or it failed, and the recording goes on.
     Done { busy: Option<Busy>, goes_on: bool },
@@ -64,6 +68,8 @@ struct Controls {
     /// The recording they are of, as it was last read. They are never
     /// another's, which has its own.
     going: Going,
+    ended: bool,
+    check_exit: bool,
     busy: Option<Busy>,
     /// The bar's size as last laid out (points), to fit the window to it.
     size: (f32, f32),
@@ -111,24 +117,26 @@ impl Controls {
     /// a change to it.
     fn look_again(&mut self, cx: &mut Cx<Self>) {
         self.look += 1;
-        if let Some(within) = look_within(self.watch.as_ref(), &self.path) {
+        let watch = if self.check_exit { None } else { self.watch.as_ref() };
+        if let Some(within) = look_within(watch, &self.path) {
             cx.after(within, Msg::Look(self.look));
         }
     }
 
     /// The recording as its status has it now.
     fn follow(&mut self, cx: &mut Cx<Self>) {
-        self.look_again(cx);
-        match going().filter(|now| recorder_of(now) == recorder_of(&self.going)) {
-            Some(g) => {
+        if !self.ended {
+            self.look_again(cx);
+            if let Some(g) = going().filter(|now| recorder_of(now) == recorder_of(&self.going)) {
                 self.going = g;
                 self.schedule(cx);
                 cx.invalidate();
+                return;
             }
-            // Restart is still to start the next one, in this process.
-            None if self.busy == Some(Busy::Restarting) => {}
-            // The recording ended (stopped, discarded): so do we.
-            None => olo_kit::quit(),
+        }
+        // Restart runs in this process. Let it start the next recorder.
+        if self.busy != Some(Busy::Restarting) {
+            olo_kit::quit();
         }
     }
 
@@ -158,6 +166,18 @@ impl View for Controls {
     fn message(&mut self, m: Msg, cx: &mut Cx<Self>) {
         match m {
             Msg::Changed => self.follow(cx),
+            Msg::CheckExit => {
+                self.check_exit = true;
+                self.look_again(cx);
+            }
+            Msg::Ended => {
+                self.ended = true;
+                self.follow(cx);
+            }
+            Msg::Look(n) if n == self.look && self.check_exit && exited(self.going.pid) => {
+                self.ended = true;
+                self.follow(cx);
+            }
             // (Drawn again only for a change.)
             Msg::Look(n) if n == self.look && going().as_ref() == Some(&self.going) => self.look_again(cx),
             Msg::Look(n) if n == self.look => self.follow(cx),
@@ -247,6 +267,14 @@ impl View for Controls {
     }
 }
 
+/// Without the pidfd watch, `going` catches a missing or reused PID but
+/// can still find an unreaped recorder. Its state follows the last ')' in
+/// /proc/PID/stat, since the process name can contain parentheses.
+fn exited(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else { return false };
+    matches!(stat.rsplit(|&b| b == b')').next().and_then(|tail| tail.get(1)), Some(b'Z' | b'X' | b'x'))
+}
+
 /// `--controls [PID@START]`: shown while the recording on this display
 /// goes, or that recorder's and no other: it starts them once its status is
 /// there, and may have ended before they look.
@@ -256,7 +284,14 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
         return std::process::ExitCode::from(2);
     };
     let path = olo_protocol::recording::path_for(&olo_protocol::recording::this_display());
-    let Some(first) = going().filter(|g| of.is_none_or(|of| recorder_of(g) == of)) else { return std::process::ExitCode::SUCCESS };
+    let (first, recorder) = match recording::current(of) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("olo-screenshot: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     olo_kit::run(APP_ID, move |_| {
         // On the display being recorded (a window's: the one it's on),
         // not wherever a surface that names none is put (the main one).
@@ -275,7 +310,16 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
             let watch = olo_kit::watch::watch([path.clone()], move |_| {
                 to.send(Msg::Changed);
             });
-            let mut c = Controls { going: first, busy: None, size: (0.0, 0.0), tick: 0, path, watch, look: 0 };
+            // A killed recorder leaves its status file and can still appear
+            // in /proc until its parent reaps it. Its pidfd reports the exit.
+            let to = cx.messenger();
+            let watcher = std::thread::Builder::new().name("recording-exit".into()).spawn(move || {
+                to.send(match recorder.ended_within(Duration::MAX) {
+                    Ok(true) => Msg::Ended,
+                    _ => Msg::CheckExit,
+                });
+            });
+            let mut c = Controls { going: first, ended: false, check_exit: watcher.is_err(), busy: None, size: (0.0, 0.0), tick: 0, path, watch, look: 0 };
             // (Read again: it may have changed before it was watched.)
             c.follow(cx);
             c

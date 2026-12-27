@@ -605,6 +605,10 @@ struct Desktop {
 
 impl Desktop {
     fn new() -> Desktop {
+        Self::with_outputs("640x400")
+    }
+
+    fn with_outputs(outputs: &str) -> Desktop {
         let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
         for name in ["olo-app-server", "olo-bus"] {
             assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato cargo build -p app_server -p olo-bus");
@@ -614,7 +618,7 @@ impl Desktop {
             std::fs::create_dir(desktop.at(folder)).unwrap();
         }
         let (home, pid) = (desktop.at("home"), std::process::id().to_string());
-        desktop.session(&["start", "s", "640x400", "--scale", "1", "--owner", &pid, "--home", home.to_str().unwrap()]);
+        desktop.session(&["start", "s", outputs, "--scale", "1", "--owner", &pid, "--home", home.to_str().unwrap()]);
         let env: Value = serde_json::from_slice(&std::fs::read(desktop.at("desks/s/env.json")).unwrap()).unwrap();
         desktop.env = env.as_object().unwrap().iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
         desktop
@@ -681,6 +685,10 @@ impl Desktop {
         let mut command = self.command(folder, args);
         std::thread::spawn(move || tx.send(command.output().unwrap()));
         rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("{args:?} didn't end, or left its output to another"))
+    }
+
+    fn rotate(&self, by: u16) {
+        self.session(&["ipc", "s", &json!({ "type": "configure_output", "name": "HEADLESS-1", "config": { "rotation": by } }).to_string()]);
     }
 
     /// What is being recorded.
@@ -1153,6 +1161,23 @@ fn the_controls_always_have_a_way_to_stop() {
     desk.find("end of the controls", || desk.bars().is_empty().then_some(()));
 }
 
+/// A killed recorder leaves its status file behind. Even before its parent
+/// reaps it, the paused controls should close without another file change.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn paused_controls_close_when_the_recorder_is_killed() {
+    let desk = Desktop::new();
+    let mut recorder = desk.toggle(&[]);
+    desk.find("Pause", || desk.button("Pause"));
+    assert!(desk.run("b", &["--pause"]).status.success());
+    desk.find("Resume", || desk.button("Resume"));
+    let bar = olo_system::process::Id::now(desk.bars()[0] as i32).hold().unwrap().unwrap();
+    recorder.kill().unwrap();
+    let closed = bar.ended_within(desk.deadline.saturating_duration_since(Instant::now())).unwrap();
+    assert_eq!(test_child::wait(&mut recorder, desk.deadline).signal(), Some(libc::SIGKILL));
+    assert!(closed, "the paused controls outlived the recorder");
+}
+
 /// The controls are of a recording that goes. While a region is dragged out
 /// there is none yet, however long that takes, and a second press of the
 /// shortcut then starts none and brings no controls of its own.
@@ -1216,6 +1241,47 @@ fn the_controls_end_no_other_recording() {
             std::fs::remove_file(desk.at(made)).unwrap();
         }
     }
+}
+
+/// Move the pointer after Restart has checked the region but before it
+/// starts the next recorder. Only one column fits on the second display.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn restart_keeps_the_display_when_the_pointer_moves() {
+    let desk = Desktop::with_outputs("640x400,400x640");
+    desk.session(&["move", "s", "200", "200"]);
+    let first = desk.record("a", &["--to", "clip.mp4", "--region", "399,100,300,60"]);
+    assert_eq!(desk.going()["output"], "HEADLESS-1");
+    let mut restart = desk.held(&first, "--restart");
+    desk.ended(first);
+    desk.session(&["move", "s", "700", "200"]);
+    assert_eq!(said(&desk.tsession(&["ipc", "s", r#"{"type":"pointer_display"}"#]))["name"], "HEADLESS-2");
+    send(&restart, libc::SIGCONT);
+    let status = test_child::wait(&mut restart, desk.deadline);
+    let ran = Output { status, ..restart.wait_with_output().unwrap() };
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(desk.going()["output"], "HEADLESS-1", "{ran:?}");
+    desk.until_written("a", || {});
+    assert!(desk.run("b", &["--stop"]).status.success());
+}
+
+/// A drag chooses the display, even if the command named a different one.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn restart_keeps_the_display_chosen_by_dragging() {
+    let desk = Desktop::with_outputs("640x400,400x640");
+    let first = desk.toggle(&["--display", "HEADLESS-1", "--region"]);
+    desk.find("both displays to drag on", || (desk.trees(first.id())?.as_array()?.len() == 2).then_some(()));
+    desk.session(&["drag", "s", "700", "150", "900", "350"]);
+    desk.until_written("a", || {});
+    assert_eq!(desk.going()["output"], "HEADLESS-2");
+    desk.session(&["move", "s", "200", "200"]);
+    let ran = desk.run("b", &["--restart"]);
+    desk.ended(first);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(desk.going()["output"], "HEADLESS-2", "{ran:?}");
+    desk.until_written("a", || {});
+    assert!(desk.run("b", &["--stop"]).status.success());
 }
 
 /// Another recording may begin once a `--restart` has ended the last one.
@@ -1282,11 +1348,10 @@ fn a_region_that_isnt_on_the_display_shows_nothing_else() {
         assert!(ran.status.code() == Some(1) && String::from_utf8_lossy(&ran.stderr).contains("640 by 400"), "{region}: {ran:?}");
         assert_eq!((names(&desk.at("a")), desk.going()), (vec![], Value::Null), "{region}");
     }
-    let turn = |by: u16| desk.session(&["ipc", "s", &json!({ "type": "configure_output", "name": "HEADLESS-1", "config": { "rotation": by } }).to_string()]);
     // (Again, should it be stopped before it has had a picture since.)
     desk.find("black once the display is turned", || {
         let recorder = desk.record("a", &["--to", "clip.mp4", "--region", "500,300,100,60"]);
-        turn(90);
+        desk.rotate(90);
         for caption in ["one", "two", "three"] {
             desk.run("home", &["--caption", caption]);
         }
@@ -1296,7 +1361,7 @@ fn a_region_that_isnt_on_the_display_shows_nothing_else() {
         assert_eq!(desk.going()["pid"], json!(recorder.id()), "--restart ended what it couldn't start again");
         assert!(desk.run("a", &["--stop"]).status.success());
         desk.ended(recorder);
-        turn(0);
+        desk.rotate(0);
         let (mut first, mut last) = (Vec::new(), Vec::new());
         let video = olo_video::read::Video::open(&desk.at("a/clip.mp4")).unwrap();
         let mut each = |_: f64, _: f64, rgb: &[u8]| {
@@ -1311,6 +1376,26 @@ fn a_region_that_isnt_on_the_display_shows_nothing_else() {
         assert!(!black(&first), "the desktop was there to be seen");
         black(&last).then_some(())
     });
+}
+
+/// A partial region can still be recorded until rotation leaves only a
+/// single column or row. Restart must leave the original video to Stop.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn restart_keeps_the_recording_when_only_one_column_or_row_remains() {
+    let desk = Desktop::new();
+    for (region, rotation) in [("399,100,300,60", 90), ("100,399,60,300", 0)] {
+        let recorder = desk.record("a", &["--to", "clip.mp4", "--region", region]);
+        desk.rotate(rotation);
+        let ran = desk.run("b", &["--restart"]);
+        assert_eq!(desk.going()["pid"], json!(recorder.id()), "Restart discarded {region} after rotation to {rotation} degrees. {ran:?}");
+        assert_eq!(ran.status.code(), Some(1));
+        assert!(ran.stdout.is_empty(), "{ran:?}");
+        assert!(desk.run("b", &["--stop"]).status.success());
+        desk.ended(recorder);
+        let video = olo_video::read::Video::open(&desk.at("a/clip.mp4")).unwrap();
+        assert_eq!((video.width, video.height), if rotation == 90 { (240, 60) } else { (60, 240) });
+    }
 }
 
 /// Record… in Screenshot's window records what it says or nothing. With no
