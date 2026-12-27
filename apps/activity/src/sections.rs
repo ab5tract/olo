@@ -1874,16 +1874,23 @@ fn system(app: &Activity, me: &Me, inner: f32, cx: &Cx<Activity>) -> Vec<Element
 
 // ---- Graphs ----------------------------------------------------------
 
-// Reserve the first use of each resource color before assigning another
-// to a second disk or interface. A later CPU line keeps its own blue.
-fn separate_lines(p: &Palette, selected: &mut [(usize, olo_theme::Rgba)]) {
+// Assign a shared color to the same source even when the user changes
+// the order of the lines. Keep the legend and plot in the chosen order.
+fn separate_lines(p: &Palette, sources: &[Source], selected: &mut [(usize, olo_theme::Rgba)]) {
     use olo_theme::Hue;
 
     let mut used = std::collections::HashSet::new();
-    let repeats: Vec<_> = selected.iter_mut().filter_map(|(_, color)| (!used.insert(*color)).then_some(color)).collect();
-    if repeats.is_empty() {
+    if selected.iter().all(|(_, color)| used.insert(*color)) {
         return;
     }
+    // Give the overall reading priority over individual devices.
+    let mut repeats: Vec<_> = selected.iter_mut().collect();
+    repeats.sort_unstable_by_key(|(i, _)| {
+        let source = &sources[*i];
+        (source.group != Group::Main, source.key.as_str())
+    });
+    used.clear();
+    repeats.retain(|(_, color)| !used.insert(*color));
     let paper = style::card_paper(p).1;
     used.extend([p.warning, p.failure, olo_kit::widgets::WARNING_AMBER]);
     // Try the other resource hues, then stronger shades of them. Repeat
@@ -1897,7 +1904,7 @@ fn separate_lines(p: &Palette, selected: &mut [(usize, olo_theme::Rgba)]) {
             }
         }
     }
-    for (target, &ink) in repeats.into_iter().zip(spare.iter().cycle()) {
+    for ((_, target), &ink) in repeats.into_iter().zip(spare.iter().cycle()) {
         *target = ink;
     }
 }
@@ -1905,7 +1912,7 @@ fn separate_lines(p: &Palette, selected: &mut [(usize, olo_theme::Rgba)]) {
 fn graph_lines(app: &Activity, p: &Palette, keys: &[String], since: f64) -> (Vec<LegendItem>, Vec<Series>) {
     let mut selected: Vec<_> = keys.iter().filter_map(|key| app.source(key)).map(|i| (i, source_color(app.route, p, &app.sources[i]))).collect();
     if app.browser.is_some() {
-        separate_lines(p, &mut selected);
+        separate_lines(p, &app.sources, &mut selected);
     }
     // Each source scaled to its own range (its fixed top, or what it
     // shows), so CPU and memory share a graph.
@@ -2238,16 +2245,21 @@ mod tests {
                         let (items, lines) = graph_lines(app, &p, &keys.map(str::to_owned), 0.);
                         let colors: Vec<_> = lines.iter().map(|s| s.color).collect();
                         let legend: Vec<_> = items.iter().map(|item| item.color).collect();
-                        tx.send((preferred, legend, colors, [p.warning, p.failure, olo_kit::widgets::WARNING_AMBER].map(c))).unwrap();
+                        let reversed: Vec<_> = keys.iter().rev().map(|key| (*key).to_owned()).collect();
+                        let (items, lines) = graph_lines(app, &p, &reversed, 0.);
+                        let reordered: Vec<_> = items.iter().zip(&lines).rev().map(|(item, line)| (item.color, line.color)).collect();
+                        tx.send((preferred, legend, colors, reordered, [p.warning, p.failure, olo_kit::widgets::WARNING_AMBER].map(c))).unwrap();
                     }
                 });
             },
         );
         for _ in 0..2 {
-            let (preferred, legend, colors, warnings) = rx.recv_timeout(olo_kit::lint::HANG_GUARD).unwrap();
+            let (preferred, legend, colors, reordered, warnings) = rx.recv_timeout(olo_kit::lint::HANG_GUARD).unwrap();
             assert_eq!(colors.len(), keys.len());
             assert_eq!(legend, colors);
+            assert_eq!(reordered.len(), keys.len());
             for (i, &color) in colors.iter().enumerate() {
+                assert_eq!(reordered[i], (color, color), "changed color for {}", keys[i]);
                 assert!(!colors[..i].contains(&color), "duplicate color for {}", keys[i]);
                 if !preferred[..i].contains(&preferred[i]) {
                     assert_eq!(color, preferred[i], "a fallback took the color for {}", keys[i]);

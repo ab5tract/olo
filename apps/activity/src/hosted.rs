@@ -420,6 +420,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unavailable_page_stays_in_the_browser_only_while_selected() {
+        let (tx, rx) = mpsc::channel();
+        Lint::new().tree_after(
+            &WindowOptions::new("Activity (otalk)", 900., 620.),
+            |cx| Parent(cx.new_view(Activity::embedded)),
+            move |parent, cx| {
+                parent.0.update(cx, |app, cx| {
+                    let order = ["Memory".into(), "GPU".into(), "CPU".into()];
+                    app.configure("GPU", &order, cx);
+                    let restored = app.sections();
+                    app.configure("Memory", &order, cx);
+                    tx.send((restored, app.sections(), app.waiting_for_start())).unwrap();
+                });
+            },
+        );
+        let (restored, after_back, waiting) = rx.recv_timeout(lint::HANG_GUARD).unwrap();
+        assert_eq!(&restored[..3], &[Section::Memory, Section::Gpu, Section::Cpu]);
+        assert!(!after_back.contains(&Section::Gpu));
+        assert!(waiting);
+    }
+
+    #[test]
     fn the_example_has_all_pages_and_reports_only_user_navigation() {
         let (tx, rx) = mpsc::channel();
         let (seen, events) = mpsc::channel();

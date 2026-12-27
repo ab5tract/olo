@@ -1332,12 +1332,22 @@ impl Activity {
     }
 
     fn sections(&self) -> Vec<Section> {
+        self.section_list().0
+    }
+
+    fn section_list(&self) -> (Vec<Section>, bool) {
         let (gpu, sensors) = has_gpu_and_sensors(&self.sources);
         let mut sections = if self.example_data() { Section::ALL.to_vec() } else { sections_for(gpu, sensors || self.system.cooling.level == olo_system::fans::STUCK) };
+        let available = sections.contains(&self.settings.section);
         if let Some(browser) = &self.browser {
+            // A saved page can outlive its device. Sending Overview here
+            // would put the missing page back on the app’s Back stack.
+            if !available {
+                sections.push(self.settings.section);
+            }
             browser.order(&mut sections);
         }
-        sections
+        (sections, available)
     }
 
     /// The main window's menu bar.
@@ -1519,18 +1529,16 @@ impl View for Activity {
         if let Some(start) = self.start_panel(cx) {
             return start;
         }
-        let sections = self.sections();
-        if !sections.contains(&self.settings.section) {
-            if self.browser.is_some() {
-                self.set_section(Section::Overview, cx);
-            } else {
-                self.settings.section = Section::Overview;
-            }
+        let (sections, available) = self.section_list();
+        if !available && self.browser.is_none() {
+            self.settings.section = Section::Overview;
         }
         let bar = self.browser.is_none().then(|| MenuBar::of(self, cx, |v, _| v.menus()));
         let (shows_sidebar, width) = section_layout(f32::from(cx.viewport_size().width));
         let content = if self.sources.is_empty() {
             div().into_any_element()
+        } else if !available && self.browser.is_some() {
+            olo_kit::widgets::EmptyState::new("Page unavailable").into_element()
         } else if self.settings.section == Section::Processes {
             processes::view(self, width, cx)
         } else {
