@@ -37891,3 +37891,39 @@ Een deel van de niet-opgeslagen tekst is verloren gegaan
 
 OTalk couldn’t keep every draft while the app was changing.
 OTalk kon tijdens het wijzigen van de app niet alle concepten bewaren.
+
+unverified
+ongeverifieerd
+
+changed
+gewijzigd
+
+{} unverified
+{} te checken
+
+{} changed
+{} gewijzigd
+
+{} to review
+{} na te zien
+
+Remove from Collector
+Uit het verzamelvak verwijderen
+
+Show {}
+{} tonen
+
+Collector: {}, {}
+Verzamelvak: {}, {}
+
+Add again or remove from Collector.
+Voeg opnieuw toe of haal uit het verzamelvak.
+
+Some items changed. Add them again or remove them (×).
+Sommige items zijn gewijzigd. Voeg ze opnieuw toe of haal ze weg (×).
+
+From an older save. Add them again or remove them (×).
+Deze items komen uit een oudere versie. Voeg ze opnieuw toe of haal ze weg (×).
+
+it changed since the scan
+het item is sinds de scan gewijzigd

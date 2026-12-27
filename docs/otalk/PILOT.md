@@ -159,6 +159,14 @@ reopens the calculator. If you already have a demo profile, skip
   meter turns amber at 85% used and red at 95%. Click a ring or
   open a folder in the sortable list. Click the center or **Up** to
   go back. Drop items in the Collector to see their combined size.
+  If an entry says **unverified** or **changed**, click it to see
+  what occupies that path now. Use **Add to Collector** to confirm
+  the current item or **Remove from Collector** to leave it out.
+  Click the count or **+N** to see every item, including those
+  that don’t fit. From the keyboard, Tab to the count and press
+  Space. **Show** selects an item or opens the nearest remaining
+  folder if it’s gone. **Remove from Collector** leaves the file
+  on disk.
 * **Tracker** starts at Home. Its folder icon gives way to a long path
   when you narrow the window. Use **View** to switch between columns,
   a list, icons and mini icons. Navigator, Quick Look and file operations

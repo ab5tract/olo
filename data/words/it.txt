@@ -37896,3 +37896,39 @@ Parte del testo non salvato è andata persa
 
 OTalk couldn’t keep every draft while the app was changing.
 OTalk non ha potuto conservare tutte le bozze durante la modifica dell’app.
+
+unverified
+da verificare
+
+changed
+modificato
+
+{} unverified
+{} da verificare
+
+{} changed
+{} con modifiche
+
+{} to review
+{} da controllare
+
+Remove from Collector
+Rimuovi dal raccoglitore
+
+Show {}
+Mostra {}
+
+Collector: {}, {}
+Raccoglitore: {}, {}
+
+Add again or remove from Collector.
+Aggiungi di nuovo o togli dal raccoglitore.
+
+Some items changed. Add them again or remove them (×).
+Alcuni elementi sono cambiati. Aggiungili di nuovo o rimuovili (×).
+
+From an older save. Add them again or remove them (×).
+Gli elementi provengono da un salvataggio precedente. Aggiungili di nuovo o rimuovili (×).
+
+it changed since the scan
+l’elemento è cambiato dopo la scansione

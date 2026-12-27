@@ -37892,3 +37892,39 @@ Some unsaved text was lost
 
 OTalk couldn’t keep every draft while the app was changing.
 ऐप में बदलाव के दौरान OTalk सभी ड्राफ़्ट नहीं रख सका।
+
+unverified
+अपुष्ट
+
+changed
+बदला हुआ
+
+{} unverified
+{} अपुष्ट
+
+{} changed
+{} बदले हुए
+
+{} to review
+{} की जाँच करें
+
+Remove from Collector
+संग्रह-पटल से हटाएँ
+
+Show {}
+{} दिखाएँ
+
+Collector: {}, {}
+संग्रह-पटल: {}, {}
+
+Add again or remove from Collector.
+फिर से जोड़ें या संग्रह-पटल से हटाएँ।
+
+Some items changed. Add them again or remove them (×).
+कुछ आइटम बदल गए हैं। उन्हें फिर से जोड़ें या हटाएँ (×)।
+
+From an older save. Add them again or remove them (×).
+ये आइटम पुराने सहेजे गए सत्र के हैं। इन्हें फिर से जोड़ें या हटाएँ (×)।
+
+it changed since the scan
+स्कैन के बाद आइटम बदल गया है

@@ -162,8 +162,6 @@ impl UsagePane {
         if !self.accepts_menu_command(command, olo_kit::agent::invoking()) {
             return false;
         }
-        // A dismissed popup may have been over a different item.
-        self.context = None;
         self.do_command(command, cx);
         true
     }
@@ -197,10 +195,18 @@ impl UsagePane {
     pub(super) fn saved(&self) -> Saved {
         let Some(scan) = &self.scan else { return Saved::default() };
         let tree = scan.tree.read().unwrap();
-        if let Some(saved) = &self.restore {
-            return Saved { root: Some(tree.root.clone()), folder: saved.folder.clone(), collected: saved.collected.clone() };
+        let mut saved = match &self.restore {
+            Some(pending) => pending.clone(),
+            None => Saved { review: self.review.clone(), ..Default::default() },
+        };
+        saved.folder.get_or_insert_with(|| tree.path(self.folder));
+        saved.root = Some(tree.root.clone());
+        saved.separate_unverified();
+        for &id in &self.collected {
+            saved.collected.push(tree.path(id));
+            saved.identities.push(tree.nodes[id as usize].identity());
         }
-        Saved { root: Some(tree.root.clone()), folder: Some(tree.path(self.folder)), collected: self.collected.iter().map(|&c| tree.path(c)).collect() }
+        saved
     }
 
     /// Keep this in the host's private reload state. It contains local paths.
@@ -252,7 +258,7 @@ mod tests {
     use olo_sync::RwLock;
 
     use super::*;
-    use crate::scan::{Node, Progress, Scan, Tree};
+    use crate::scan::{Progress, Scan, Tree};
 
     #[test]
     fn only_writable_volumes_warn_and_their_words_stay_readable() {
@@ -293,14 +299,27 @@ mod tests {
 
     fn measured() -> UsagePane {
         let mut view = pane();
-        let mut tree = Tree::new(Path::new("/sample"));
-        for (name, parent, folder) in [("Island", ROOT, true), ("Ferry", 1, false)] {
-            let id = tree.nodes.len() as u32;
-            tree.nodes[parent as usize].children.push(id);
-            tree.nodes.push(Node { name: name.into(), size: 4096, parent, dir: folder, files: 1, children: Vec::new(), unreadable: false, gone: false });
-        }
+        let tree = Tree::sample(Path::new("/sample"), [("Island".into(), 4096, true, ROOT), ("Ferry".into(), 4096, false, 1)]);
         view.scan = Some(Scan { tree: Arc::new(RwLock::new(tree)), progress: Arc::new(Progress::default()) });
         view
+    }
+
+    #[test]
+    fn a_new_selection_supersedes_only_the_folder_part_of_a_pending_reload() {
+        let mut view = measured();
+        view.restore = Some(
+            serde_json::from_value(serde_json::json!({
+                "root":"/sample", "folder":"/sample/Island", "collected":["/sample/Island/Ferry"]
+            }))
+            .unwrap(),
+        );
+        view.select_item(Some(1));
+        assert_eq!(view.otalk_save()["folder"], "/sample");
+        view.scan.as_ref().unwrap().progress.done.store(true, Ordering::Relaxed);
+        view.restore();
+        assert_eq!((view.folder, view.selected), (ROOT, Some(1)));
+        assert_eq!(view.review.len(), 1);
+        assert!(view.collected.is_empty());
     }
 
     #[test]
@@ -358,19 +377,257 @@ mod tests {
         assert!(progress.cancel.load(Ordering::Relaxed));
     }
 
+    fn read(root: &Path) -> Scan {
+        let (tick, next) = std::sync::mpsc::channel();
+        let scan = crate::scan::start(root.to_owned(), move || {
+            let _ = tick.send(());
+        });
+        while scan.running() {
+            next.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+        scan
+    }
+
     #[test]
-    fn a_file_cannot_replace_the_folder_being_restored() {
-        fn read(root: &Path) -> Scan {
-            let (tick, next) = std::sync::mpsc::channel();
-            let scan = crate::scan::start(root.to_owned(), move || {
-                let _ = tick.send(());
-            });
-            while scan.running() {
-                next.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    fn choices_made_during_a_rescan_survive_another_reload() {
+        let old = serde_json::json!({"root":"/sample","folder":"/sample","collected":["/sample/Island/Ferry","/sample/Missing"]});
+        let mut view = measured();
+        view.restore = Some(serde_json::from_value(old).unwrap());
+        view.collect(2);
+        let saved = view.otalk_save();
+        assert_eq!(saved["collected"], serde_json::json!(["/sample/Island/Ferry"]));
+        assert_eq!(saved["review"].as_array().unwrap().len(), 1);
+        assert!(!view.collector_ready());
+        for mut current in [view, {
+            let mut reloaded = measured();
+            reloaded.restore = Some(serde_json::from_value(saved).unwrap());
+            reloaded
+        }] {
+            current.scan.as_ref().unwrap().progress.done.store(true, Ordering::Relaxed);
+            current.restore();
+            assert_eq!(current.collected, [2]);
+            assert_eq!(current.review.len(), 1);
+            assert_eq!(current.review[0].name(), "Missing");
+        }
+    }
+
+    #[test]
+    fn only_an_idle_window_can_replace_the_tree_that_a_worker_is_using() {
+        for hosted in [false, true] {
+            let mut view = measured();
+            view.scan.as_ref().unwrap().progress.done.store(true, Ordering::Relaxed);
+            if !hosted {
+                view.host = None;
             }
-            scan
+            view.collect(2);
+            for busy in [false, true, false] {
+                view.busy = busy.then(|| ("Moving".to_string(), Arc::new(AtomicBool::new(false))));
+                let menus = view.menus();
+                for command in ["rescan", "volumes", "scan-home", "scan-folder"] {
+                    let item = menus.iter().find_map(|m| m.find_action(command)).unwrap();
+                    assert_eq!(item.enabled, !busy, "{command}, hosted={hosted}, busy={busy}");
+                }
+                assert_eq!(view.collector_ready(), !busy);
+            }
+        }
+    }
+
+    #[test]
+    fn a_scan_distinguishes_linux_names_with_the_same_display_text() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let scratch = crate::test_dir::new("disk-usage-paths-");
+        let root = scratch.path();
+        let text = root.join("folder-\u{fffd}");
+        let raw = root.join(OsStr::from_bytes(b"folder-\xff"));
+        std::fs::create_dir(&text).unwrap();
+        std::fs::create_dir(&raw).unwrap();
+        let in_text = text.join("regular");
+        let in_raw = raw.join("entry-\u{fffd}");
+        let other = raw.join(OsStr::from_bytes(b"entry-\xfe"));
+        for path in [&in_text, &in_raw, &other] {
+            std::fs::write(path, b"data").unwrap();
         }
 
+        let scan = read(root);
+        let tree = scan.tree.read().unwrap();
+        assert_ne!(tree.find(&text), tree.find(&raw));
+        assert_eq!(crate::path_for_clipboard(&text), text.to_str().unwrap());
+        assert_eq!(olo_kit_base::files::uri_list_paths(&crate::path_for_clipboard(&raw)), [raw.clone()]);
+        assert_ne!(tree.find(&in_raw), tree.find(&other));
+        assert_eq!(tree.nodes[ROOT as usize].files, 3);
+        for path in [&text, &raw, &in_text, &in_raw, &other] {
+            let id = tree.find(path).unwrap();
+            assert_eq!(tree.path(id), *path);
+            tree.nodes[id as usize].identity().verify(path).unwrap();
+        }
+        assert!(tree.find(&raw.join("regular")).is_none());
+        assert!(tree.find(&root.join(OsStr::from_bytes(b"folder-\xfe"))).is_none());
+    }
+
+    #[test]
+    fn a_reload_preserves_linux_paths_without_aliasing_older_collector_entries() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        #[derive(serde::Deserialize)]
+        struct Older {
+            root: Option<std::path::PathBuf>,
+            folder: Option<std::path::PathBuf>,
+            collected: Vec<std::path::PathBuf>,
+            #[serde(default)]
+            identities: Vec<crate::scan::Identity>,
+        }
+        let scratch = crate::test_dir::new("disk-usage-state-");
+        let root = scratch.path();
+        let raw = root.join(OsStr::from_bytes(b"folder-\xff"));
+        let regular = root.join("folder-\u{fffd}");
+        std::fs::create_dir(&raw).unwrap();
+        std::fs::create_dir(&regular).unwrap();
+        let child = raw.join("receipt");
+        let separate = regular.join("receipt");
+        std::fs::write(&child, b"raw").unwrap();
+        std::fs::write(&separate, b"text").unwrap();
+
+        for folder in [root, raw.as_path()] {
+            let mut original = pane();
+            let scan = read(folder);
+            let mut expected = vec![child.clone()];
+            if folder == root {
+                expected.push(separate.clone());
+            }
+            let ids: Vec<_> = {
+                let tree = scan.tree.read().unwrap();
+                original.folder = tree.find(&raw).unwrap();
+                expected.iter().map(|path| tree.find(path).unwrap()).collect()
+            };
+            original.scan = Some(scan);
+            for id in ids {
+                original.collect(id);
+            }
+            original.review.push(crate::ReviewItem { path: raw.join("missing"), changed: true, directory: false });
+            let saved = original.otalk_save();
+            let older: Older = serde_json::from_value(saved.clone()).unwrap();
+            assert!(older.folder.is_none());
+            if folder == root {
+                assert_eq!(older.root.as_deref(), Some(root));
+                assert_eq!(older.collected, std::slice::from_ref(&separate));
+                assert_eq!(older.identities.len(), 1);
+                older.identities[0].verify(&separate).unwrap();
+            } else {
+                assert!(older.root.is_none() && older.collected.is_empty() && older.identities.is_empty());
+            }
+
+            let native = serde_json::to_string(&original.saved()).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&native).unwrap(), saved);
+            let mut restored = pane();
+            restored.scan = Some(read(folder));
+            restored.restore = Some(serde_json::from_str(&native).unwrap());
+            restored.restore();
+            let tree = restored.scan.as_ref().unwrap().tree.read().unwrap();
+            assert_eq!(tree.path(restored.folder), raw);
+            assert_eq!(restored.collected.iter().map(|&id| tree.path(id)).collect::<Vec<_>>(), expected);
+            assert_eq!(restored.review[0].path, raw.join("missing"));
+            drop(tree);
+            assert_eq!(restored.otalk_save(), saved);
+        }
+    }
+
+    #[test]
+    fn the_collector_keeps_only_the_original_scanned_entries_as_targets() {
+        let scratch = crate::test_dir::new("disk-usage-collector-");
+        let root = scratch.path();
+        let document = root.join("Document");
+        let copy = root.join("Another name");
+        let folder = root.join("Folder");
+        let link = root.join("Link");
+        std::fs::write(&document, "old").unwrap();
+        std::fs::hard_link(&document, &copy).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&copy, &link).unwrap();
+
+        let mut original = pane();
+        let scan = read(root);
+        let find = |p: &Path| scan.tree.read().unwrap().find(p).unwrap();
+        let ids = [find(&document), find(&copy), find(&folder), find(&link)];
+        original.scan = Some(scan);
+        for id in ids {
+            original.collect(id);
+        }
+        // Saving after the move must still use the identity from the first scan.
+        std::fs::rename(&document, root.join("Moved")).unwrap();
+        std::fs::write(&document, "new").unwrap();
+        let saved = original.otalk_save();
+        std::fs::rename(&folder, root.join("Archive")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::rename(&link, root.join("Old link")).unwrap();
+        std::os::unix::fs::symlink(&copy, &link).unwrap();
+
+        let mut restored = pane();
+        restored.scan = Some(read(root));
+        restored.restore = Some(serde_json::from_value(saved).unwrap());
+        restored.restore();
+        let stable = restored.scan.as_ref().unwrap().tree.read().unwrap().find(&copy).unwrap();
+        assert_eq!(restored.collected, [stable]);
+        assert_eq!(restored.review.iter().map(|item| &item.path).collect::<Vec<_>>(), [&document, &folder, &link]);
+        assert!(restored.review.iter().all(|item| item.changed));
+        assert!(!restored.collector_ready());
+        assert_eq!(restored.otalk_save()["collected"], serde_json::json!([copy]));
+
+        // The last check runs on the worker. A later swap must fail there too.
+        let identity = restored.scan.as_ref().unwrap().tree.read().unwrap().nodes[stable as usize].identity();
+        identity.verify(&copy).unwrap();
+        std::fs::rename(&copy, root.join("Original")).unwrap();
+        std::fs::write(&copy, "new").unwrap();
+        assert_eq!(identity.verify(&copy).unwrap_err().raw_os_error(), Some(libc::ESTALE));
+    }
+
+    #[test]
+    fn an_older_save_needs_an_explicit_choice_even_after_another_reload() {
+        #[derive(serde::Deserialize)]
+        struct Earlier {
+            root: Option<std::path::PathBuf>,
+            folder: Option<std::path::PathBuf>,
+            collected: Vec<std::path::PathBuf>,
+        }
+        let old = serde_json::json!({"root":"/sample","folder":"/sample/Island","collected":["/sample/Island/Ferry","/sample/Missing"]});
+        let mut first = measured();
+        first.restore = Some(serde_json::from_value(old).unwrap());
+        first.restore();
+        assert!(first.collected.is_empty());
+        let saved = first.otalk_save();
+        let earlier: Earlier = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(earlier.root.as_deref(), Some(Path::new("/sample")));
+        assert_eq!(earlier.folder.as_deref(), Some(Path::new("/sample/Island")));
+        assert!(earlier.collected.is_empty());
+
+        let mut second = measured();
+        second.restore = Some(serde_json::from_value(saved).unwrap());
+        second.scan.as_ref().unwrap().progress.done.store(true, Ordering::Relaxed);
+        second.restore();
+        assert_eq!(second.folder, 1);
+        assert!(second.collected.is_empty());
+        assert_eq!(second.review.len(), 2);
+        assert!(second.review.iter().all(|item| !item.changed));
+        second.collect(2);
+        assert_eq!(second.collected, [2]);
+        assert_eq!(second.review.len(), 1);
+        assert!(!second.collector_ready());
+
+        let mut third = measured();
+        third.restore = Some(second.saved());
+        third.scan.as_ref().unwrap().progress.done.store(true, Ordering::Relaxed);
+        third.restore();
+        assert_eq!(third.collected, [2]);
+        assert_eq!(third.review[0].path, Path::new("/sample/Missing"));
+        assert!(!third.collector_ready());
+        third.clear_collector();
+        assert!(!third.has_collection());
+        third.collect(2);
+        assert!(third.collector_ready());
+    }
+
+    #[test]
+    fn a_file_cannot_replace_the_folder_being_restored() {
         let scratch = crate::test_dir::new("disk-usage-restore-");
         let root = scratch.path();
         let reports = root.join("Reports");
@@ -396,6 +653,190 @@ mod tests {
         let tree = restored.scan.as_ref().unwrap().tree.read().unwrap();
         assert!(tree.children(restored.folder, 0).contains(&tree.find(&reports).unwrap()));
         assert_eq!(restored.collected, vec![tree.find(&notes).unwrap()]);
+    }
+
+    fn for_review() -> UsagePane {
+        let mut view = measured();
+        let old = serde_json::json!({"root":"/sample","folder":"/sample","collected":["/sample/Island/Ferry","/sample/Island/Old/Missing"]});
+        view.restore = Some(serde_json::from_value(old).unwrap());
+        view.scan.as_ref().unwrap().progress.done.store(true, Ordering::Relaxed);
+        view.restore();
+        view
+    }
+
+    #[test]
+    fn an_active_collector_entry_is_reachable_by_keyboard_until_removed() {
+        let mut view = for_review();
+        view.collect(2);
+        assert_eq!(view.review.len(), 1);
+        let show = format!("collector-view:{}:2", view.epoch);
+        let remove = format!("collector-drop:{}:2", view.epoch);
+        for command in [&show, &remove] {
+            assert!(view.accepts_menu_command(command, false), "{command}");
+            assert!(!view.accepts_menu_command(command, true));
+            assert_eq!(view.navigation(command), None);
+        }
+        assert!(!view.collector_ready());
+        view.review.clear();
+        assert!(view.collector_ready());
+        assert!(view.accepts_menu_command(&remove, false));
+        view.busy = Some(("Moving".to_owned(), Arc::new(AtomicBool::new(false))));
+        assert!(!view.accepts_menu_command(&remove, false));
+        view.busy = None;
+        view.epoch += 1;
+        assert!(!view.accepts_menu_command(&remove, false));
+        let fresh = format!("collector-drop:{}:2", view.epoch);
+        view.collect(1);
+        assert_eq!(view.collected, [1]);
+        assert!(!view.accepts_menu_command(&fresh, false));
+    }
+
+    #[test]
+    fn a_large_collector_groups_all_entries_and_distinguishes_repeated_names() {
+        use olo_kit::menu::MenuItem;
+        let mut view = pane();
+        let folders = [("East".into(), 4096, true, ROOT), ("West".into(), 4096, true, ROOT)];
+        let files = (0..23).map(|i| (format!("Song {}", i / 2), 1024, false, 1 + i % 2));
+        let tree = Tree::sample(Path::new("/sample"), folders.into_iter().chain(files));
+        view.scan = Some(Scan { tree: Arc::new(RwLock::new(tree)), progress: Arc::new(Progress::default()) });
+        for id in 3..=25 {
+            view.collect(id);
+        }
+        let menus = view.otalk_menus();
+        let collector = menus.last().unwrap();
+        let [MenuItem::Submenu(first), MenuItem::Submenu(last), MenuItem::Separator, ..] = &collector.items[..] else {
+            panic!("Expected two groups before the bulk actions");
+        };
+        assert_eq!((first.title.as_ref(), last.title.as_ref()), ("1…20", "21…23"));
+        assert_eq!((first.items.len(), last.items.len()), (20, 3));
+        for (i, entry) in first.items.iter().chain(&last.items).enumerate() {
+            let MenuItem::Submenu(item) = entry else { panic!() };
+            if i < 22 {
+                assert!(item.title.contains(if i % 2 == 0 { "East" } else { "West" }));
+            }
+            for action in ["view", "drop"] {
+                assert!(item.find_action(&format!("collector-{action}:{}:{}", view.epoch, i + 3)).unwrap().enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn removing_a_folder_clears_the_selection_and_chips_for_its_contents() {
+        let mut view = measured();
+        view.folder = 1;
+        view.collect(2);
+        view.select_item(Some(2));
+        view.list.select_row(0);
+        view.drag = Some(2);
+        view.removed(&[1], true);
+        assert_eq!(view.folder, ROOT);
+        assert_eq!(view.selected, None);
+        assert!(view.collected.is_empty());
+        assert!(view.list.state().single().is_none());
+        assert_eq!(view.drag, None);
+        assert!(!view.accepts_menu_command("trash", false));
+        assert!(!view.accepts_menu_command("collector-trash", false));
+    }
+
+    #[test]
+    fn completed_folder_changes_keep_only_reachable_history_entries() {
+        use crate::{Purpose, Step};
+
+        let mut view = pane();
+        let tree = Tree::sample(Path::new("/sample"), [("A".into(), 8, true, ROOT), ("report".into(), 8, false, 1), ("B".into(), 4, false, ROOT), ("C".into(), 4, false, ROOT)]);
+        view.scan = Some(Scan { tree: Arc::new(RwLock::new(tree)), progress: Arc::new(Progress::default()) });
+        view.record(Purpose::Undo, Step::PutBack(vec![4, 2, 3]));
+        view.removed(&[1], false);
+        view.restored(Purpose::Undo, vec![(1, "/sample/A".into())]);
+        let Step::PutBack(parent) = view.history.take_redo().unwrap().change else { panic!() };
+        assert_eq!(parent, [1]);
+        let Step::PutBack(batch) = &view.history.next_redo().unwrap().change else { panic!() };
+        assert_eq!(batch, &[4, 2, 3]);
+
+        view.removed(&[1], false);
+        view.restored(Purpose::Undo, vec![(1, "/sample/A 2".into())]);
+        let Step::PutBack(parent) = view.history.take_redo().unwrap().change else { panic!() };
+        assert_eq!(parent, [1]);
+        let Step::PutBack(batch) = view.history.take_redo().unwrap().change else { panic!() };
+        assert_eq!(batch, [4, 3]);
+
+        view.record(Purpose::Undo, Step::PutBack(vec![1, 2]));
+        view.removed(&[], true);
+        assert!(view.history.can_redo());
+        view.removed(&[1], true);
+        assert!(!view.history.can_redo());
+    }
+
+    #[test]
+    fn showing_a_review_item_never_confirms_it() {
+        let mut view = for_review();
+        let show = view.review_id("show", 0);
+        let remove = view.review_id("remove", 0);
+        assert_eq!(view.review_choice(&show), Some(crate::ReviewChoice::Show(0)));
+        assert_eq!(view.review_choice(&remove), Some(crate::ReviewChoice::Remove(0)));
+        assert!(!show.contains("Ferry"));
+        assert_eq!(view.review[0].name(), "Ferry");
+        view.show_review(0);
+        assert_eq!((view.folder, view.selected), (1, Some(2)));
+        assert!(view.collected.is_empty());
+        assert!(!view.item_ready(2));
+        assert!(view.item_ready(1));
+        view.select_item(Some(2));
+        assert!(view.item_ready(2));
+        assert!(!view.collector_ready());
+        view.show_review(1);
+        assert_eq!((view.folder, view.selected), (1, None));
+        view.show_review(0);
+        view.collect(2);
+        assert!(view.item_ready(2));
+        assert_eq!(view.collected, [2]);
+        assert!(!view.collector_ready());
+        assert_eq!(view.review_choice(&remove), None);
+        let fresh = view.review_id("remove", 0);
+        view.epoch += 1;
+        assert_eq!(view.review_choice(&fresh), None);
+    }
+
+    #[test]
+    fn the_collector_explains_older_and_changed_items_until_review_finishes() {
+        let mut view = for_review();
+        assert_eq!(view.review_summary(&crate::count(view.review.len() as u64)), "2 unverified");
+        assert_eq!(view.review[0].status(), "unverified");
+        assert_eq!(view.review_tip(true), Some("Add again or remove from Collector."));
+        assert!(view.review_tip(false).unwrap().contains("older save"));
+        view.review[1].changed = true;
+        assert_eq!(view.review_summary(&crate::count(view.review.len() as u64)), "2 to review");
+        assert!(view.review_tip(false).unwrap().contains("changed"));
+        view.collect(2);
+        assert_eq!(view.review_summary(&crate::count(view.review.len() as u64)), "1 changed");
+        assert_eq!(view.review[0].status(), "changed");
+        view.review.remove(0);
+        assert!(view.collector_ready());
+        assert_eq!(view.review_tip(true), None);
+        assert_eq!(view.review_tip(false), None);
+    }
+
+    #[test]
+    fn the_keyboard_menu_can_review_an_entry_without_inheriting_any_file_action() {
+        let mut view = for_review();
+        for command in [view.review_id("show", 0), view.review_id("remove", 1)] {
+            assert!(view.accepts_menu_command(&command, false));
+            assert!(!view.accepts_menu_command(&command, true));
+            assert_eq!(view.navigation(&command), None);
+        }
+        view.show_review(0);
+        for command in ["trash", "delete", "collector-trash", "collector-delete"] {
+            assert!(!view.accepts_menu_command(command, false));
+        }
+        assert!(view.accepts_menu_command("collect", false));
+        view.select_item(Some(2));
+        assert!(view.accepts_menu_command("trash", false));
+        assert!(view.accepts_menu_command("delete", false));
+        assert!(!view.accepts_menu_command("collector-trash", false));
+        view.collect(2);
+        view.review.remove(0);
+        assert!(view.accepts_menu_command("collector-trash", false));
+        assert!(view.accepts_menu_command("collector-delete", false));
     }
 
     #[test]

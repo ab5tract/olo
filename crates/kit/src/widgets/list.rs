@@ -251,6 +251,8 @@ struct Model {
     /// How many rows it had and how tall each was, as last shown.
     rows: usize,
     row_height: f32,
+    // Most recent viewport tall enough to show a complete row.
+    viewport: Option<(Pixels, Pixels)>,
     /// The cells something is over (`ColumnListView::over_cell`), in the
     /// content: a press on one is that thing's.
     over: Vec<Bounds<Pixels>>,
@@ -330,6 +332,7 @@ impl ListModel {
             rows_revision: 0,
             rows: 0,
             row_height: m::LIST_ROW,
+            viewport: None,
             over: Vec::new(),
             painter: None,
             sorted: None,
@@ -1427,8 +1430,35 @@ impl<V: View> IntoElement for ColumnListView<V> {
         // list still fits without a horizontal bar.
         let placed_at = (!over.is_empty()).then_some(view.width);
         let (near_scroll, near_columns, near_model) = (scroll.clone(), columns.clone(), model.clone());
-        list = list.on_scroll(move |_, cx| {
+        list = list.on_scroll(move |offset, cx| {
             let view = near_scroll.bounds().size;
+            // A toolbar or footer may grow on the second layout pass. Keep
+            // the selected row visible if it was fully in view before the
+            // list shrank. Leave a deliberate scroll in either pass alone.
+            if view.height >= px(row_h) {
+                let mut m = near_model.0.borrow_mut();
+                let before = m.viewport.replace((view.height, offset.y));
+                let state = &m.state;
+                if let Some((height, y)) = before
+                    && view.height < height
+                    // The extent rounds to hundredths of a point and
+                    // the display snaps its origin to a device pixel.
+                    && (y - offset.y).abs() <= px(0.5 / s + 0.01)
+                    && state.selected.len() == 1
+                    && !state.roving
+                    && m.drag.is_none()
+                    && m.header_cursor.is_none()
+                    && let Some(i) = state.single().filter(|&i| i < rows)
+                {
+                    let top = y + px(i as f32 * row_h);
+                    let bottom = top + px(row_h);
+                    let slack = px(0.5 / s + 0.01);
+                    if top >= -slack && bottom <= height + slack && bottom > view.height + slack {
+                        drop(m);
+                        near_model.scroll_to(cx, i);
+                    }
+                }
+            }
             let total: f32 = widths(&near_model.0.borrow(), &near_columns).iter().sum();
             let scrolled = bare && near_scroll.offset().y < px(-0.5);
             if placed_at.is_some_and(|width| width != view.width) || (view.width > px(0.0) && total > f32::from(view.width) + 0.5) != sideways || (bare && tall(view) != barred) || scrolled != lined {
@@ -2360,5 +2390,86 @@ mod tests {
         }
         let b = model.cell_bounds(&columns, 0, 0);
         assert_eq!((b.left(), b.top(), b.size.width), (px(100.0), px(0.0), px(220.0)));
+    }
+
+    #[cfg(feature = "lint")]
+    #[test]
+    fn ui_lint_a_shorter_list_keeps_a_visible_selection_without_undoing_a_scroll() {
+        use crate::{WindowHandle, WindowOptions, lint};
+
+        fn ask<R: Send + 'static>(w: &WindowHandle<Tracks>, f: impl FnOnce(&mut Tracks, &mut Cx<Tracks>) -> R + Send + 'static) -> R {
+            lint::drawn(w, move |cx| cx.update_main_view(f).unwrap())
+        }
+
+        struct Tracks {
+            list: ListModel,
+            height: f32,
+        }
+
+        impl View for Tracks {
+            type Message = ();
+
+            fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+                let list = ColumnListView::new(cx, "tracks", &self.list, vec![Column::new("Name", 140.)], 26, |_: &Tracks, cell, g| cell.text(g, format!("Track {}", cell.row + 1)));
+                div().size_full().child(div().w_full().h(px(self.height)).child(list))
+            }
+        }
+
+        let _lint = lint::Lint::new();
+        let w = crate::open_window(WindowOptions::new("Tracks", 320., 480.), |_| Tracks { list: ListModel::new(false), height: 440. });
+        let resize = |height| {
+            ask(&w, move |v, cx| {
+                v.height = height;
+                cx.invalidate();
+            });
+            lint::settle(&w);
+        };
+        let visible = || {
+            ask(&w, |v, _| {
+                let view = v.list.rows_bounds();
+                let row = v.list.row_bounds(23);
+                row.top() >= view.top() - px(0.5) && row.bottom() <= view.bottom() + px(0.5)
+            })
+        };
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            ask(&w, move |_, cx| cx.set_headless_scale(scale));
+            resize(440.);
+            ask(&w, |v, cx| {
+                v.list.select_row(23);
+                v.list.reveal(cx, 23);
+                cx.invalidate();
+            });
+            assert!(visible(), "reveal at {scale}");
+            resize(238.);
+            assert!(visible(), "shorter list at {scale}");
+            // A hosted panel can shrink before its footer folds. The list
+            // has less than one row of space on that intermediate pass.
+            resize(26.);
+            resize(68.);
+            assert!(visible(), "after folding the footer at {scale}");
+            // A new layout clamps the offset to a fractional bottom.
+            // The next pass draws on the nearest whole device pixel.
+            resize(387.);
+            ask(&w, |v, cx| {
+                v.height = 302.;
+                let handle = v.list.scroll();
+                let at = handle.offset();
+                handle.set_offset(cx, point(at.x, at.y + px(0.003)));
+                cx.invalidate();
+            });
+            lint::settle(&w);
+            assert!(visible(), "after opening the footer at {scale}");
+            resize(26.);
+            resize(63.);
+            assert!(visible(), "after returning to the short layout at {scale}");
+            ask(&w, |v, cx| v.list.reveal(cx, 0));
+            assert!(!visible(), "browsing other rows at {scale}");
+            resize(146.);
+            resize(26.);
+            resize(68.);
+            assert!(!visible(), "preserve the user's scroll at {scale}");
+            assert_eq!(ask(&w, |v, _| v.list.selected_row()), Some(23));
+        }
+        w.close();
     }
 }

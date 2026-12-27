@@ -223,7 +223,7 @@ pub fn to_pos(g: &Geometry, ring: usize, a: f32) -> Point<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{Node, ROOT};
+    use crate::scan::ROOT;
     use olo_kit::{point, px};
 
     fn pos2(x: f32, y: f32) -> Point<Pixels> {
@@ -231,14 +231,7 @@ mod tests {
     }
 
     fn tree(sizes: &[(u64, bool, u32)]) -> Tree {
-        let mut t = Tree::new(std::path::Path::new("/x"));
-        for (i, &(size, dir, parent)) in sizes.iter().enumerate() {
-            let id = (i + 1) as NodeId;
-            t.nodes.push(Node { name: format!("n{id}").into(), size, parent, dir, files: 1, children: Vec::new(), unreadable: false, gone: false });
-            t.nodes[parent as usize].children.push(id);
-        }
-        t.nodes[ROOT as usize].size = t.nodes[ROOT as usize].children.iter().map(|&c| t.nodes[c as usize].size).sum();
-        t
+        Tree::sample(std::path::Path::new("/x"), sizes.iter().enumerate().map(|(i, &(size, dir, parent))| (format!("n{}", i + 1), size, dir, parent)))
     }
 
     #[test]

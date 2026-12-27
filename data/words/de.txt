@@ -37891,3 +37891,39 @@ Ungesicherter Text ging teilweise verloren
 
 OTalk couldn’t keep every draft while the app was changing.
 OTalk konnte beim Ändern der App nicht alle Entwürfe behalten.
+
+unverified
+ungeprüft
+
+changed
+geändert
+
+{} unverified
+{} ungeprüft
+
+{} changed
+{} geändert
+
+{} to review
+{} zu prüfen
+
+Remove from Collector
+Aus dem Sammler entfernen
+
+Show {}
+{} zeigen
+
+Collector: {}, {}
+Sammler: {}, {}
+
+Add again or remove from Collector.
+Neu hinzufügen oder aus dem Sammler nehmen.
+
+Some items changed. Add them again or remove them (×).
+Einige Einträge haben sich geändert. Fügen Sie sie erneut hinzu oder entfernen Sie sie (×).
+
+From an older save. Add them again or remove them (×).
+Diese Einträge stammen aus einem älteren Speicherstand. Fügen Sie sie erneut hinzu oder entfernen Sie sie (×).
+
+it changed since the scan
+das Objekt hat sich seit dem Scan geändert

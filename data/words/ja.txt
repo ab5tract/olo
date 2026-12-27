@@ -37527,3 +37527,39 @@ Some unsaved text was lost
 
 OTalk couldn’t keep every draft while the app was changing.
 アプリの変更中に、OTalk が一部の下書きを保持できませんでした。
+
+unverified
+未確認
+
+changed
+変更あり
+
+{} unverified
+未確認 {} 件
+
+{} changed
+変更あり {} 件
+
+{} to review
+要確認 {} 件
+
+Remove from Collector
+コレクターから外す
+
+Show {}
+{}を表示
+
+Collector: {}, {}
+コレクター：{}、{}
+
+Add again or remove from Collector.
+もう一度追加するか、コレクターから外してください。
+
+Some items changed. Add them again or remove them (×).
+一部の項目が変更されました。もう一度追加するか、外してください（×）。
+
+From an older save. Add them again or remove them (×).
+以前の保存データの項目です。もう一度追加するか、外してください（×）。
+
+it changed since the scan
+スキャン後に項目が変更されました

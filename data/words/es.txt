@@ -37896,3 +37896,39 @@ Se perdió parte del texto sin guardar
 
 OTalk couldn’t keep every draft while the app was changing.
 OTalk no pudo conservar todos los borradores mientras cambiaba la aplicación.
+
+unverified
+sin verificar
+
+changed
+con cambios
+
+{} unverified
+{} sin verificar
+
+{} changed
+{} con cambios
+
+{} to review
+{} por revisar
+
+Remove from Collector
+Quitar del Colector
+
+Show {}
+Mostrar {}
+
+Collector: {}, {}
+Colector: {}, {}
+
+Add again or remove from Collector.
+Vuelva a añadir o quite del Colector.
+
+Some items changed. Add them again or remove them (×).
+Algunos elementos han cambiado. Vuelva a añadirlos o quítelos (×).
+
+From an older save. Add them again or remove them (×).
+Estos elementos se guardaron con una versión anterior. Vuelva a añadirlos o quítelos (×).
+
+it changed since the scan
+el elemento ha cambiado desde el análisis

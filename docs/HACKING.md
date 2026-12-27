@@ -1704,6 +1704,10 @@ Tab stop. A button press leaves the keyboard in the field. Include the
 two limits in the width calculation so that a change in the number of
 digits leaves the buttons in place. The kit uses `StringView::beside`
 to align captions and readings of different sizes in a toolbar.
+When painting text beside a button, pass the button’s vertical center
+and size flag to `widgets::buttons::button_baseline`. Draw the text with
+`style::label_on_baseline_fit`. The Collector in DiskUsage uses this
+to line up its count with both normal and small buttons.
 
 Tracker, DiskUsage, Activity and Screenshot expose their native views
 as Rust libraries. The otalk host verifies each installed base against
@@ -1764,8 +1768,15 @@ request that adds a course to Sam. Use
 game before and after adding the layer. Run
 `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes`
 to test each app through live theme and scale switches. Use
-`--language de` for Hours and Billing. See the
-[pilot guide](otalk/PILOT.md#ask-an-agent) for the user steps.
+`--language de` for Hours, Billing, Pantry and Fieldbook. For a restored
+DiskUsage window, run
+`/usr/bin/python3 -IB tools/dev/otalk-collector --language de --matrix --tiles`.
+It scans a temporary folder, checks that the list shows a whole row
+and exercises the Collector menus without moving or deleting files.
+Run `/usr/bin/python3 -IB tools/dev/otalk-collector --case context` to check
+that both standalone DiskUsage and OTalk collect Photos after you dismiss
+the Music menu and select Photos.
+See the [pilot guide](otalk/PILOT.md#ask-an-agent) for the user steps.
 
 The command-line editor watcher uses `olo_watch::follow_saves` on
 the layer directory. It subscribes before reading. It reads again
@@ -5638,6 +5649,10 @@ it.
   (Rex's Hosts and Ports, 2026-11-23). And its header ends where its
   scroll bar begins: the dark line after the last title is the bar's
   own left line carried up (it was a point left of it, in every list).
+- `widgets::ColumnListView` keeps a single selected row in sight when
+  the list gets shorter. If you scrolled away from that row, the list
+  leaves your scroll position alone. This also applies when a footer
+  expands on a second layout pass.
 - `widgets::ColumnListView::new(id, &model, columns, rows, cell)`:
   BColumnListView, its state in a `ListModel` entity the app keeps
   (its selection, and a sidebar's, is strongest where it has the
@@ -6775,7 +6790,9 @@ it.
   the last off (`take_undo`), the app takes it back and records what that
   did with `Purpose::Undo` for Redo, and the other way round, so both
   lists hold what was done and a step goes back and forth; something new
-  forgets Redo's. `edit_items(menu)` adds Edit ▸ Undo *name* and Redo
+  forgets Redo's. Use `retain_mut` to trim a batch on both stacks.
+  Return false when the batch has no items left.
+  `edit_items(menu)` adds Edit ▸ Undo *name* and Redo
   *name* (commands `undo`, `redo`, the profile's keys). A window with no
   menu bar says its menus all the same (`menu::set_menus(cx, menus)`,
   as its view says what it shows): their keys work when nothing in the
@@ -30230,9 +30247,25 @@ followed, and it stays on one file system: `volumes::Mounts` crosses a
 mount point only for another part of the same file system (a btrfs
 `/home` under `/`), never `/proc`, `/tmp`, other disks or a bind mount
 of what it already covers. Moving to the Trash (`olo_xdg::trash`) and
-deleting run on a thread too; the tree drops what went
-(`Tree::remove`). `on_upgrade` keeps the scanned folder, the folder
-shown and the Collector; after a re-exec it scans again and goes back.
+deleting run on a thread too. The tree drops those entries in
+`Tree::remove`. The window keeps its scan until the worker returns.
+DiskUsage drops a deleted folder and its contents from Undo and Redo.
+If Undo returns a folder under a different name, older steps for its
+contents still point to the former name. DiskUsage drops those entries
+and keeps the other items in each step.
+
+Both the standalone window and the otalk view restore the scanned
+folder, the current folder and the Collector. After a rescan, the
+Collector compares each path’s device, inode and directory flag with
+the original scan. The worker checks again before each file operation.
+This check and the filesystem operation are separate. The filesystem
+can also reuse an inode. A match says nothing about edits to the contents.
+Older saves have only paths, so the window asks for a new choice.
+Entries that need review stay out of the list older versions can act on.
+On Linux, `scan::Tree` keeps the original bytes of names that cannot be
+displayed as UTF-8. `saved_paths` records those paths separately. An
+older version can read the other entries but loses the extra paths
+when it saves the window again.
 Test against a fixture home (`fallocate` files under /var/tmp) with
 `tsession run NAME HOME=… target/debug/olo-disk-usage DIR`.
 

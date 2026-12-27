@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import tempfile
@@ -155,6 +156,27 @@ def disk_size(allocated):
     return f"{kb:.1f} KB" if kb < 100 else f"{kb:.0f} KB"
 
 
+def disk_file_rows(nodes, content, text=str):
+    """Yield whole DiskUsage rows with a filename and size on the same line."""
+    # ColumnListView publishes the texts of each row together. A clipped
+    # row keeps just its visible height, or its full bounds plus offscreen.
+    headers = {n.get("name"): n for n in nodes if n["role"] == "ColumnHeader" and visible(n, content)}
+    name, size = headers.get(text("Name")), headers.get(text("Size"))
+    if not name or not size or abs(name["y"] - size["y"]) > 1 or name["x"] + name["width"] > size["x"] + 1:
+        return
+    for row in nodes:
+        # The kit rounds the scroll limit to hundredths of a point.
+        if row["role"] != "Row" or not visible(row, content) or row["height"] + .01 < 20:
+            continue
+        if (row["x"] > name["x"] + 1 or row["x"] + row["width"] < size["x"] + size["width"] - 1
+                or row["y"] < max(h["y"] + h["height"] for h in (name, size)) - .01):
+            continue
+        parts = (row.get("name") or "").split("  ")
+        if (len(parts) >= 2 and parts[0].strip() and len(row["name"].splitlines()) == 1
+                and re.fullmatch(r"\d+(?:[.,]\d+)?\s+(?:[KMGTPE]?B|[Bb]ytes?)", parts[1])):
+            yield row
+
+
 def disk_errors(nodes, content, *, picker=False, inside=False):
     def button(name):
         return visible(control(nodes, "Button", name), content)
@@ -174,12 +196,12 @@ def disk_errors(nodes, content, *, picker=False, inside=False):
         yield f"DiskUsage lost the path {path}."
     name = "Concert notes.txt" if inside else "Music"
     row = disk_row(nodes, name)
-    if not visible(row, content) or row["height"] < 19 or (not inside and not pressed(row)):
+    if row not in disk_file_rows(nodes, content) or (not inside and not pressed(row)):
         yield f"The file list should show {name} and select Music after Up."
     if not pressed(control(nodes, "Button", "Collector")):
         yield "The Collector should stay open."
-    summary = next((n for n in nodes if n["role"] == "Label" and
-                    (n.get("name") or "").startswith("Collector: 1 item ")), None)
+    summary = next((n for n in nodes if n["role"] == "Button" and n["enabled"] and n.get("clickable")
+                    and (n.get("name") or "").startswith("Collector: 1 item ")), None)
     if not visible(summary, content):
         yield "The Collector should still contain one item."
     elif row and not inside:
@@ -1249,8 +1271,7 @@ class Layouts(otalk["Session"]):
 
         def collected(w, tree):
             return (island_ready(w, tree) and control(tree, "Button", "Remove Music from the Collector")
-                    and any((n.get("name") or "").startswith("Collector: 1 item ")
-                            and n["name"].endswith(" " + size) for n in tree))
+                    and control(tree, "Button", f"Collector: 1 item — {size}"))
 
         current, tree = self.wait_for("Music in the Collector", collected)
         click(control(tree, "Button", "Collector"), current)

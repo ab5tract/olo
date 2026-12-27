@@ -14,12 +14,15 @@
 mod test_dir;
 
 mod chart;
+mod collector;
 mod embedded;
+mod saved_paths;
 mod scan;
+mod trash_undo;
 mod volumes;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -38,6 +41,7 @@ use olo_kit::{
     undo::{History, Purpose},
     widgets::{Button, Column, ColumnListView, HEADER_HEIGHT, ListModel, SCROLL_BAR, ScrollView, StringView, dashboard, level_bar, open_alert, paragraph_height},
 };
+use olo_kit_base::{numbers::integer as count, words::grouped_count as plural};
 use olo_theme::mix;
 use scan::{NodeId, ROOT, Scan};
 use serde::{Deserialize, Serialize};
@@ -53,11 +57,14 @@ const MIN_HEIGHT: f32 = 220.0;
 const CHART_LEAST: f32 = 200.0;
 /// Below this viewport height the hint and the Collector's chips give way.
 const SHORT: f32 = 360.0;
-/// The Collector's well: as tall as its two buttons beside it, its edges
-/// level with theirs (2 points past them, top and bottom, it looked
-/// misplaced: Opus's review, 2026-11-28).
-const COLLECTOR_HEIGHT: f32 = 2.0 * m::CONTROL_HEIGHT + m::TIGHT;
 const CHIP_HEIGHT: f32 = 20.0;
+// Each line of the expanded well shares its center with a button.
+const COLLECTOR_ROW: f32 = CHIP_HEIGHT + 2.0 * m::TIGHT;
+const COLLECTOR_HEIGHT: f32 = 2.0 * COLLECTOR_ROW + m::TIGHT;
+
+fn collector_row(folded: bool) -> f32 {
+    if folded { m::CONTROL_HEIGHT } else { COLLECTOR_ROW }
+}
 /// The list's name column at its least, and the room of the columns
 /// after it (size, its bar and files, with their gaps).
 const NAME_LEAST: f32 = 120.0;
@@ -108,15 +115,15 @@ pub enum Msg {
     /// where it is there), and what couldn't (name, why).
     Removed {
         gone: Vec<NodeId>,
-        trashed: Vec<(NodeId, PathBuf)>,
+        trashed: Vec<trash_undo::Entry>,
+        retry: Vec<NodeId>,
         failed: Vec<(String, String)>,
     },
     /// Put back from the Trash (Undo): each item and where it went, and
     /// what couldn't be.
     PutBack {
         purpose: Purpose,
-        back: Vec<(NodeId, PathBuf)>,
-        failed: Vec<(String, String)>,
+        restored: trash_undo::Restored,
     },
     /// Scan this folder (a launch's, a button's, the panel's).
     Scan(PathBuf),
@@ -124,6 +131,7 @@ pub enum Msg {
     Delete(u64, Vec<NodeId>),
     Picked(Option<PathBuf>),
     Command(String),
+    ItemCommand(u64, NodeId, String),
     /// The list's selection changed.
     Selected,
     Open(usize),
@@ -137,16 +145,103 @@ pub enum Msg {
 /// for good says it can't be undone, and isn't.
 #[derive(Debug, Clone)]
 enum Step {
-    Trashed(Vec<(NodeId, PathBuf)>),
+    Trashed(Vec<trash_undo::Entry>),
     PutBack(Vec<NodeId>),
 }
 
+impl Step {
+    // Receipts name the old parent. Restoring into a new folder there
+    // would put a child outside its scanned folder.
+    fn forget(history: &mut History<Self>, tree: &scan::Tree, roots: HashSet<NodeId>, descendants_only: bool) {
+        let keep = |mut id: NodeId| {
+            if descendants_only {
+                id = tree.nodes[id as usize].parent;
+            }
+            while id != ROOT {
+                if roots.contains(&id) {
+                    return false;
+                }
+                id = tree.nodes[id as usize].parent;
+            }
+            true
+        };
+        history.retain_mut(|step| match step {
+            Step::Trashed(entries) => {
+                entries.retain(|entry| keep(entry.id));
+                !entries.is_empty()
+            }
+            Step::PutBack(ids) => {
+                ids.retain(|&id| keep(id));
+                !ids.is_empty()
+            }
+        });
+    }
+}
+
 /// What comes back after an upgrade or reload.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(from = "saved_paths::Stored", into = "saved_paths::Stored")]
 struct Saved {
     root: Option<PathBuf>,
     folder: Option<PathBuf>,
+    // Older readers expect paths here. Keep items for review out of this list.
     collected: Vec<PathBuf>,
+    identities: Vec<scan::Identity>,
+    review: Vec<ReviewItem>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ReviewItem {
+    path: PathBuf,
+    changed: bool,
+    #[serde(skip)]
+    directory: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewChoice {
+    Show(usize),
+    Remove(usize),
+    View(NodeId),
+    Drop(NodeId),
+}
+
+impl ReviewItem {
+    fn name(&self) -> String {
+        style::one_line(&self.path.file_name().unwrap_or_default().to_string_lossy()).into_owned()
+    }
+
+    fn status(&self) -> &'static str {
+        if self.changed { olo_kit::words::tr("changed") } else { olo_kit::words::tr("unverified") }
+    }
+
+    fn location(&self, tree: &scan::Tree) -> (NodeId, Option<NodeId>) {
+        if let Some(id) = tree.find(&self.path) {
+            return (tree.nodes[id as usize].parent, Some(id));
+        }
+        // The entry or one of its enclosing folders may have disappeared.
+        let folder = self.path.ancestors().skip(1).find_map(|p| tree.find(p).filter(|&id| tree.nodes[id as usize].dir));
+        (folder.unwrap_or(ROOT), None)
+    }
+}
+
+impl Saved {
+    fn separate_unverified(&mut self) {
+        if self.identities.len() != self.collected.len() {
+            self.review.extend(self.collected.drain(..).map(|path| ReviewItem { path, changed: false, directory: false }));
+            self.identities.clear();
+        }
+    }
+
+    // A new choice during a rescan supersedes that path in the pending save.
+    fn forget(&mut self, path: &Path) {
+        self.separate_unverified();
+        self.review.retain(|item| item.path != path);
+        if let Some(index) = self.collected.iter().position(|p| p == path) {
+            self.collected.remove(index);
+            self.identities.remove(index);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +279,8 @@ pub struct UsagePane {
     /// The folder shown.
     folder: NodeId,
     selected: Option<NodeId>,
+    // Show highlights a replacement. Only a new choice can target it for removal.
+    reviewing: Option<NodeId>,
     list: ListModel,
     /// The list's rows: (folder, tree generation, sort) they were made for.
     rows: (NodeId, u64, Option<(usize, bool)>, Vec<NodeId>),
@@ -193,16 +290,16 @@ pub struct UsagePane {
     shown: Vec<Shown>,
     total: u64,
     collected: Vec<NodeId>,
+    review: Vec<ReviewItem>,
     /// Being dragged towards the Collector, and where the pointer is.
     drag: Option<NodeId>,
     drag_at: Point<Pixels>,
     /// Where the Collector's well was drawn last (a drop's target), and
     /// where the pointer is in it.
     collector: Option<Bounds<Pixels>>,
+    collector_focus: olo_kit::FocusHandle,
     well_at: Option<Point<Pixels>>,
     pointer: Pointer,
-    /// A slice right-clicked, for its menu.
-    context: Option<NodeId>,
     /// Moving to the Trash or deleting: what's said meanwhile, and the
     /// flag that stops it.
     busy: Option<(String, Arc<AtomicBool>)>,
@@ -308,28 +405,44 @@ fn display_path(p: &Path) -> String {
     }
 }
 
-/// 199,111.
-fn count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(d);
-    }
-    out
+fn path_for_clipboard(path: &Path) -> String {
+    path.to_str().map_or_else(|| olo_kit_base::files::file_uri(path), str::to_owned)
 }
 
-/// A count said in the person's language, its number grouped as Olo
-/// groups it ("12,345 files").
-fn plural(n: u64, one: &'static str, other: &'static str) -> String {
-    olo_kit::words::count(n, one, other).replacen(&n.to_string(), &count(n), 1)
+// The summary and its menu arrow share the row with both buttons in a short tile.
+const REVIEW_ARROW: f32 = 14.0;
+
+fn folded_space(room: f32, trash: f32, delete: f32) -> f32 {
+    room - trash - delete - m::TIGHT - m::SPACING - 2.0 * m::TEXT_INSET - REVIEW_ARROW
+}
+
+struct CollectorCaption {
+    heading: String,
+    brief: String,
+    short: String,
+}
+
+fn review_caption<'a>(heading: &'a str, summary: &'a str, count: &'a str, folded: bool, space: f32, width: impl Fn(&str, f32) -> f32) -> (&'a str, f32) {
+    if !folded && width(heading, style::PLAIN_SIZE) <= space {
+        (heading, style::PLAIN_SIZE)
+    } else if width(summary, style::PLAIN_SIZE) <= space {
+        (summary, style::PLAIN_SIZE)
+    } else if width(summary, style::DETAIL_SIZE) <= space {
+        (summary, style::DETAIL_SIZE)
+    } else {
+        (count, style::DETAIL_SIZE)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChipId {
+    Active(NodeId),
+    Review(usize),
 }
 
 /// A chip in the Collector's well: what it is (None: "+N more"), where,
 /// its words, whether a folder, and its "×".
-type Chip = (Option<NodeId>, Bounds<Pixels>, String, bool, Option<Bounds<Pixels>>);
+type Chip = (Option<ChipId>, Bounds<Pixels>, String, bool, Option<Bounds<Pixels>>);
 
 impl DiskUsage {
     fn empty() -> Self {
@@ -342,18 +455,20 @@ impl DiskUsage {
             scan: None,
             folder: ROOT,
             selected: None,
+            reviewing: None,
             list: ListModel::new(false),
             rows: (ROOT, u64::MAX, None, Vec::new()),
             slices: Arc::default(),
             shown: Vec::new(),
             total: 1,
             collected: Vec::new(),
+            review: Vec::new(),
             drag: None,
             drag_at: Point::default(),
             collector: None,
+            collector_focus: Default::default(),
             well_at: None,
             pointer: Pointer::default(),
-            context: None,
             busy: None,
             restore: None,
             history: History::default(),
@@ -376,7 +491,8 @@ impl DiskUsage {
     }
 
     fn start_scan(&mut self, root: PathBuf, cx: &mut Cx<Self>) {
-        if self.host.is_some() && self.busy.is_some() {
+        // The worker will return node IDs from the current tree.
+        if self.busy.is_some() {
             return;
         }
         if let Some(old) = self.scan.take() {
@@ -400,12 +516,11 @@ impl DiskUsage {
         self.epoch = self.epoch.wrapping_add(1);
         self.restore = None;
         self.folder = ROOT;
-        self.selected = None;
-        self.context = None;
+        self.select_item(None);
         self.drag = None;
         self.pointer = Pointer::default();
         self.geometry.set(None);
-        self.collected.clear();
+        self.clear_collector();
         self.slices = Arc::default();
         self.shown.clear();
         // Undo steps refer to the previous scan's nodes.
@@ -415,19 +530,14 @@ impl DiskUsage {
     }
 
     fn show_volumes(&mut self, cx: &mut Cx<Self>) {
-        if self.host.is_some() && self.busy.is_some() {
+        if self.busy.is_some() {
             return;
         }
         if let Some(old) = self.scan.take() {
             old.cancel();
         }
-        if self.host.is_some() {
-            self.reset_scan();
-            cx.set_window_title("DiskUsage (otalk)");
-        } else {
-            self.collected.clear();
-            cx.set_window_title("DiskUsage");
-        }
+        self.reset_scan();
+        cx.set_window_title(if self.host.is_some() { "DiskUsage (otalk)" } else { "DiskUsage" });
         self.read_volumes(cx);
         self.tell_host(cx);
         cx.invalidate();
@@ -446,7 +556,8 @@ impl DiskUsage {
         if t.nodes[id as usize].dir && !t.nodes[id as usize].gone {
             drop(t);
             self.folder = id;
-            self.selected = None;
+            self.keep_current_folder();
+            self.select_item(None);
             self.list.state_mut().selected.clear();
         }
     }
@@ -458,7 +569,7 @@ impl DiskUsage {
         }
         let from = self.folder;
         self.folder = scan.tree.read().unwrap().nodes[from as usize].parent;
-        self.selected = Some(from);
+        self.select_item(Some(from));
         self.list.state_mut().selected.clear();
     }
 
@@ -486,12 +597,43 @@ impl DiskUsage {
     fn collect(&mut self, id: NodeId) {
         let Some(scan) = &self.scan else { return };
         let t = scan.tree.read().unwrap();
-        if id == ROOT || t.nodes[id as usize].gone || self.collected.iter().any(|&c| t.is_inside(id, c)) {
+        if id == ROOT || !t.present(id) {
+            return;
+        }
+        if self.reviewing == Some(id) {
+            self.reviewing = None;
+        }
+        if self.restore.is_some() || !self.review.is_empty() {
+            let path = t.path(id);
+            if let Some(pending) = &mut self.restore {
+                pending.forget(&path);
+            }
+            self.review.retain(|item| item.path != path);
+        }
+        if self.collected.iter().any(|&c| t.is_inside(id, c)) {
             return;
         }
         // Collecting a folder takes in what was collected from inside it.
         self.collected.retain(|&c| !t.is_inside(c, id));
         self.collected.push(id);
+    }
+
+    fn has_collection(&self) -> bool {
+        !self.collected.is_empty() || !self.review.is_empty()
+    }
+
+    fn collector_ready(&self) -> bool {
+        !self.collected.is_empty() && self.review.is_empty() && self.restore.is_none() && self.busy.is_none()
+    }
+
+    fn clear_collector(&mut self) {
+        self.collected.clear();
+        self.review.clear();
+        if let Some(saved) = &mut self.restore {
+            saved.collected.clear();
+            saved.identities.clear();
+            saved.review.clear();
+        }
     }
 
     fn collected_size(&self) -> u64 {
@@ -506,36 +648,63 @@ impl DiskUsage {
         if items.is_empty() || self.busy.is_some() {
             return;
         }
-        let paths: Vec<(NodeId, PathBuf, String)> = {
+        let paths: Vec<(NodeId, PathBuf, String, scan::Identity)> = {
             let t = scan.tree.read().unwrap();
-            items.iter().map(|&i| (i, t.path(i), t.nodes[i as usize].name.to_string())).collect()
+            items
+                .iter()
+                .filter(|&&i| i != ROOT && t.present(i))
+                .map(|&i| {
+                    let node = &t.nodes[i as usize];
+                    (i, t.path(i), node.name.to_string(), node.identity())
+                })
+                .collect()
         };
+        if paths.is_empty() {
+            return;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let what = if paths.len() == 1 { format!("“{}”", paths[0].2) } else { format!("{} items", paths.len()) };
         let doing = if trash { olo_kit::tr!("Moving {} to the Trash…", what) } else { format!("Deleting {what}…") };
         self.busy = Some((doing, stop.clone()));
         let to = cx.messenger();
+        let replay = self.removing_as.is_some();
         std::thread::spawn(move || {
-            let (mut gone, mut trashed, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-            for (id, path, name) in paths {
+            let (mut gone, mut trashed, mut failed, mut retry) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for (id, path, name, identity) in paths {
                 if stop.load(Ordering::Relaxed) {
+                    if replay {
+                        retry.push(id);
+                        continue;
+                    }
                     break;
                 }
-                let result = if trash {
-                    olo_xdg::trash::move_to_trash(&path).map(|at| trashed.push((id, at)))
-                } else if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                // The entry may have changed while a confirmation was open.
+                let result = if let Err(e) = identity.verify(&path) {
+                    Err(e)
+                } else if trash {
+                    trash_undo::Entry::record(id, &path, identity, &stop).map(|item| trashed.push(item))
+                } else if identity.directory {
                     std::fs::remove_dir_all(&path)
                 } else {
                     std::fs::remove_file(&path)
                 };
+                if let Err(e) = &result {
+                    if replay && e.raw_os_error() != Some(libc::ESTALE) && e.kind() != std::io::ErrorKind::NotFound {
+                        retry.push(id);
+                    }
+                    if e.kind() == std::io::ErrorKind::Interrupted && stop.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                }
                 match result {
                     Ok(()) => gone.push(id),
+                    Err(e) if e.raw_os_error() == Some(libc::ESTALE) => failed.push((name, olo_kit::words::tr("it changed since the scan").into())),
                     Err(e) if e.raw_os_error() == Some(libc::EXDEV) => failed.push((name, olo_kit::words::tr("it is on a different volume from the Trash, so it can only be deleted").into())),
                     Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => failed.push((name, olo_kit::words::tr("you don’t have permission").into())),
                     Err(e) => failed.push((name, e.to_string())),
                 }
             }
-            to.send(Msg::Removed { gone, trashed, failed });
+            to.send(Msg::Removed { gone, trashed, failed, retry });
         });
         cx.invalidate();
     }
@@ -551,21 +720,12 @@ impl DiskUsage {
         match step.change {
             Step::Trashed(items) => {
                 let stop = Arc::new(AtomicBool::new(false));
-                let what = if items.len() == 1 { "“".to_owned() + &items[0].1.file_name().unwrap_or_default().to_string_lossy() + "”" } else { format!("{} items", items.len()) };
+                let what = if items.len() == 1 { format!("“{}”", items[0].name()) } else { format!("{} items", items.len()) };
                 self.busy = Some((olo_kit::tr!("Putting {} back…", what), stop.clone()));
                 let to = cx.messenger();
                 std::thread::spawn(move || {
-                    let (mut back, mut failed) = (Vec::new(), Vec::new());
-                    for (id, at) in items {
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match olo_xdg::trash::put_back(&at) {
-                            Ok(to) => back.push((id, to)),
-                            Err(e) => failed.push((at.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.to_string())),
-                        }
-                    }
-                    to.send(Msg::PutBack { purpose, back, failed });
+                    let restored = trash_undo::run(items, &stop, trash_undo::Entry::restore);
+                    to.send(Msg::PutBack { purpose, restored });
                 });
             }
             Step::PutBack(ids) => {
@@ -577,6 +737,64 @@ impl DiskUsage {
             }
         }
         cx.invalidate();
+    }
+
+    fn removed(&mut self, gone: &[NodeId], permanent: bool) {
+        let Some(scan) = &self.scan else { return };
+        if gone.is_empty() {
+            return;
+        }
+        let mut tree = scan.tree.write().unwrap();
+        for &id in gone {
+            tree.remove(id);
+        }
+        if permanent && (self.history.can_undo() || self.history.can_redo()) {
+            Step::forget(&mut self.history, &tree, gone.iter().copied().collect(), false);
+        }
+        // Removing a folder hides every descendant, including a row the
+        // user selected or dragged while the worker was still running.
+        let folder_gone = !tree.present(self.folder) || !tree.nodes[self.folder as usize].dir;
+        let selection_gone = folder_gone || self.selected.is_some_and(|id| !tree.present(id));
+        self.collected.retain(|&id| tree.present(id));
+        self.drag = self.drag.filter(|&id| tree.present(id));
+        drop(tree);
+        if folder_gone {
+            self.folder = ROOT;
+        }
+        if selection_gone {
+            self.select_item(None);
+            self.list.state_mut().selected.clear();
+        }
+        self.pointer = Pointer::default();
+    }
+
+    fn restored(&mut self, purpose: Purpose, back: Vec<(NodeId, PathBuf)>) {
+        let mut ids = Vec::new();
+        if let Some(scan) = &self.scan {
+            let mut t = scan.tree.write().unwrap();
+            let mut renamed = HashSet::new();
+            for (id, to) in &back {
+                // Back in its folder (under a new number if
+                // something new had its name): shown there again.
+                let previous = t.path(*id);
+                if to.parent() == previous.parent() {
+                    if t.nodes[*id as usize].dir && *to != previous {
+                        renamed.insert(*id);
+                    }
+                    if let Some(name) = to.file_name() {
+                        t.set_name(*id, name);
+                    }
+                    t.put_back(*id);
+                    ids.push(*id);
+                }
+            }
+            if !renamed.is_empty() {
+                Step::forget(&mut self.history, &t, renamed, true);
+            }
+        }
+        if !ids.is_empty() {
+            self.record(purpose, Step::PutBack(ids));
+        }
     }
 
     fn record(&mut self, purpose: Purpose, step: Step) {
@@ -611,22 +829,103 @@ impl DiskUsage {
         });
     }
 
+    fn select_item(&mut self, item: Option<NodeId>) {
+        if item.is_some() {
+            self.keep_current_folder();
+        }
+        self.selected = item;
+        self.reviewing = None;
+    }
+
+    // A choice made while the scan runs takes precedence over its saved
+    // folder. The Collector still needs the rest of that save.
+    fn keep_current_folder(&mut self) {
+        if let Some(saved) = &mut self.restore {
+            saved.folder = None;
+        }
+    }
+
+    fn item_ready(&self, id: NodeId) -> bool {
+        id != ROOT && self.reviewing != Some(id) && self.busy.is_none()
+    }
+
+    fn show_review(&mut self, index: usize) {
+        let Some(scan) = &self.scan else { return };
+        (self.folder, self.selected) = self.review[index].location(&scan.tree.read().unwrap());
+        self.reviewing = self.selected;
+    }
+
+    fn review_summary(&self, total: &str) -> String {
+        let changed = self.review.iter().filter(|item| item.changed).count();
+        if changed == 0 {
+            olo_kit::tr!("{} unverified", total)
+        } else if changed == self.review.len() {
+            olo_kit::tr!("{} changed", total)
+        } else {
+            olo_kit::tr!("{} to review", total)
+        }
+    }
+
+    fn review_tip(&self, short: bool) -> Option<&'static str> {
+        if self.review.is_empty() || self.busy.is_some() {
+            None
+        } else if short {
+            Some(olo_kit::words::tr("Add again or remove from Collector."))
+        } else if self.review.iter().any(|item| item.changed) {
+            Some(olo_kit::words::tr("Some items changed. Add them again or remove them (×)."))
+        } else {
+            Some(olo_kit::words::tr("From an older save. Add them again or remove them (×)."))
+        }
+    }
+
+    fn review_item(&mut self, action: ReviewChoice, cx: &mut Cx<Self>) {
+        match action {
+            ReviewChoice::Show(_) | ReviewChoice::View(_) => {
+                if let ReviewChoice::View(id) = action {
+                    let Some(scan) = &self.scan else { return };
+                    self.folder = scan.tree.read().unwrap().nodes[id as usize].parent;
+                    self.select_item(Some(id));
+                } else if let ReviewChoice::Show(index) = action {
+                    self.show_review(index);
+                }
+                self.pointer = Pointer::default();
+                self.list.state_mut().selected.clear();
+                let rows = self.rows();
+                if let Some(row) = self.selected.and_then(|id| rows.iter().position(|&i| i == id)) {
+                    self.list.select_row(row);
+                    self.list.reveal(cx, row);
+                } else if !rows.is_empty() {
+                    self.list.reveal(cx, 0);
+                }
+                self.list.focus(cx);
+                self.tell_host(cx);
+            }
+            ReviewChoice::Remove(index) => {
+                self.review.remove(index);
+                self.after_drop(cx);
+            }
+            ReviewChoice::Drop(id) => {
+                self.collected.retain(|&c| c != id);
+                self.after_drop(cx);
+            }
+        }
+        cx.invalidate();
+    }
+
     fn do_command(&mut self, command: &str, cx: &mut Cx<Self>) {
+        if let Some(action) = self.review_choice(command) {
+            return self.review_item(action, cx);
+        }
         if let Some(path) = command.strip_prefix("scan:") {
             return self.start_scan(PathBuf::from(path), cx);
         }
-        if let Some(id) = command.strip_prefix("uncollect:").and_then(|i| i.parse::<NodeId>().ok()) {
-            self.collected.retain(|&c| c != id);
-            return cx.invalidate();
-        }
-        // Item commands act on the slice right-clicked, else the selection.
-        let target = self.context.take().or(self.selected);
+        let target = self.selected;
         match command {
             "scan-home" => self.start_scan(home(), cx),
             "undo" => self.undo_redo(false, cx),
             "redo" => self.undo_redo(true, cx),
             "scan-folder" => {
-                if self.host.as_ref().is_some_and(|h| h.panel.is_some() || self.busy.is_some()) {
+                if self.busy.is_some() || self.host.as_ref().is_some_and(|h| h.panel.is_some()) {
                     return;
                 }
                 // (The panel answers on its own looper: it tells this
@@ -639,11 +938,11 @@ impl DiskUsage {
                     host.panel = Some(panel);
                 }
             }
-            "rescan" => {
-                if let Some(root) = self.scan.as_ref().map(|s| s.tree.read().unwrap().root.clone()) {
-                    let folder = self.item(self.folder).map(|(p, ..)| p);
+            "rescan" if self.busy.is_none() => {
+                let saved = self.saved();
+                if let Some(root) = saved.root.clone() {
                     self.start_scan(root, cx);
-                    self.restore = Some(Saved { root: None, folder, collected: Vec::new() });
+                    self.restore = Some(saved);
                 }
             }
             "stop" => {
@@ -672,23 +971,23 @@ impl DiskUsage {
                 }
             }
             "trash" => {
-                if let Some(id) = target.filter(|&i| i != ROOT) {
+                if let Some(id) = target.filter(|&i| self.item_ready(i)) {
                     self.remove(vec![id], true, cx);
                 }
             }
             "delete" => {
-                if let Some(id) = target.filter(|&i| i != ROOT) {
+                if let Some(id) = target.filter(|&i| self.item_ready(i)) {
                     self.confirm_delete(vec![id], cx);
                 }
             }
             "copy-path" => {
                 if let Some((path, ..)) = target.and_then(|id| self.item(id)) {
-                    clipboard::write(ClipboardItem::new_string(path.display().to_string()));
+                    clipboard::write(ClipboardItem::new_string(path_for_clipboard(&path)));
                 }
             }
-            "collector-trash" => self.remove(self.collected.clone(), true, cx),
-            "collector-delete" => self.confirm_delete(self.collected.clone(), cx),
-            "collector-clear" => self.collected.clear(),
+            "collector-trash" if self.collector_ready() => self.remove(self.collected.clone(), true, cx),
+            "collector-delete" if self.collector_ready() => self.confirm_delete(self.collected.clone(), cx),
+            "collector-clear" => self.clear_collector(),
             "stop-removing" => {
                 if let Some((_, stop)) = &self.busy {
                     stop.store(true, Ordering::Relaxed);
@@ -699,6 +998,13 @@ impl DiskUsage {
         }
         self.tell_host(cx);
         cx.invalidate();
+    }
+
+    fn open_item_menu(&mut self, id: NodeId, at: Point<Pixels>, cx: &mut Cx<Self>) {
+        self.select_item(Some(id));
+        let epoch = self.epoch;
+        let chose = cx.msg_with(move |command: &str| Msg::ItemCommand(epoch, id, command.to_owned()));
+        menu::context_menu(cx, self.item_menu(id), at, chose);
     }
 
     fn item_menu(&self, id: NodeId) -> Menu {
@@ -714,22 +1020,25 @@ impl DiskUsage {
             .item("Add to Collector", "collect")
             .enabled(!collected && id != ROOT)
             .item("Move to Trash", "trash")
-            .enabled(id != ROOT && self.busy.is_none())
+            .enabled(self.item_ready(id))
             .item("Delete…", "delete")
-            .enabled(id != ROOT && self.busy.is_none())
+            .enabled(self.item_ready(id))
     }
 
     fn menus(&self) -> Vec<Menu> {
         let scanning = self.scan.as_ref().is_some_and(Scan::running);
         let scanned = self.scan.is_some();
-        let busy = self.busy.is_some();
-        let available = self.host.as_ref().is_none_or(|h| !busy && h.panel.is_none());
+        let available = self.busy.is_none() && self.host.as_ref().is_none_or(|h| h.panel.is_none());
         let mut volumes = Menu::new("Scan Volume");
         for v in self.volumes.iter().flatten() {
             volumes = volumes.item(v.name.clone(), format!("scan:{}", v.mount.display())).enabled(available);
         }
         let item = self.selected.is_some_and(|s| s != ROOT);
-        let any = !self.collected.is_empty();
+        let ready = self.collector_ready();
+        let mut collector = Menu::new("Collector");
+        if self.has_collection() {
+            collector = self.collector_menu(collector).separator();
+        }
         let file = Menu::new("File")
             .app_items(None)
             .item("Scan Home", "scan-home")
@@ -763,17 +1072,17 @@ impl DiskUsage {
                 .enabled(item)
                 .item("Move to Trash", "trash")
                 .key("backspace")
-                .enabled(item && !busy)
+                .enabled(self.selected.is_some_and(|id| self.item_ready(id)))
                 .item("Delete…", "delete")
-                .enabled(item && !busy),
-            Menu::new("Collector")
+                .enabled(self.selected.is_some_and(|id| self.item_ready(id))),
+            collector
                 .item("Move All to Trash", "collector-trash")
-                .enabled(any && !busy)
+                .enabled(ready)
                 .item("Delete All…", "collector-delete")
-                .enabled(any && !busy)
+                .enabled(ready)
                 .separator()
                 .item("Empty the Collector", "collector-clear")
-                .enabled(any),
+                .enabled(self.has_collection()),
         ]
     }
 
@@ -809,11 +1118,23 @@ impl DiskUsage {
         if scan.running() {
             return;
         }
-        let Some(saved) = self.restore.take() else { return };
+        let Some(mut saved) = self.restore.take() else { return };
+        saved.separate_unverified();
         let t = scan.tree.read().unwrap();
         // A file may have replaced this folder since the last scan.
         let folder = saved.folder.as_deref().and_then(|f| t.find(f)).filter(|&id| t.nodes[id as usize].dir);
-        let collected: Vec<NodeId> = saved.collected.iter().filter_map(|c| t.find(c)).collect();
+        let mut collected = Vec::new();
+        for (path, identity) in saved.collected.into_iter().zip(saved.identities) {
+            if let Some(id) = t.find(&path).filter(|&i| t.nodes[i as usize].identity() == identity) {
+                collected.push(id);
+            } else {
+                saved.review.push(ReviewItem { path, changed: true, directory: false });
+            }
+        }
+        saved.review.retain(|item| item.path != t.root && item.path.starts_with(&t.root));
+        for item in &mut saved.review {
+            item.directory = t.find(&item.path).is_some_and(|id| t.nodes[id as usize].dir);
+        }
         drop(t);
         if let Some(f) = folder {
             self.folder = f;
@@ -821,6 +1142,7 @@ impl DiskUsage {
         for c in collected {
             self.collect(c);
         }
+        self.review = saved.review;
     }
 
     /// What couldn't be removed or put back, said in an alert.
@@ -1002,17 +1324,21 @@ impl DiskUsage {
         // Rescan or Stop.
         let folder_path = tree.read().unwrap().path(self.folder);
         let where_text = display_path(&folder_path);
-        let look = style::key(&where_text);
+        let (width, height) = self.room(cx);
+        let short = height < SHORT;
+        let inset = if self.host.is_some() { 0. } else { 4. };
+        let path_height = if self.host.is_some() && short { m::LIST_ROW } else { m::CONTROL_HEIGHT };
+        let look = style::key((&where_text, self.host.is_some()));
         let path = olo_kit::canvas(move |g, b| {
             let p = theme::palette();
-            let (font, room) = (style::ui_font(FontWeight::BOLD), b.size.width - px(4.0));
+            let (font, room) = (style::ui_font(FontWeight::BOLD), b.size.width - px(inset));
             let shown = path_fit(&where_text, f32::from(room), |t| f32::from(style::text_width(t.to_owned(), style::PLAIN_SIZE, font.clone())));
             // (Its folder's name cut too where even that's too
             // wide; then drawn, and its whole noted once: cut by
             // `label_fit` as well, it was two labels to agents;
             // Neon's review, 2026-11-28.)
             let shown = style::fit(g, shown.into(), style::PLAIN_SIZE, &font, room);
-            let at = style::label(g, b.left() + px(4.0), b.center().y, style::Align::Left, shown.clone(), style::PLAIN_SIZE, font, style::c(p.panel_text));
+            let at = style::label(g, b.left() + px(inset), b.center().y, style::Align::Left, shown.clone(), style::PLAIN_SIZE, font, style::c(p.panel_text));
             // (Whole in a tip where it's cut, and to agents.)
             if shown.as_ref() != where_text {
                 g.note_cut(where_text.clone().into(), at);
@@ -1023,27 +1349,38 @@ impl DiskUsage {
         .paint_key(look)
         .flex_1()
         .h_full();
-        let top = div().flex().items_center().gap(px(m::SPACING)).flex_shrink_0();
+        let top = div().flex().items_center().h(px(path_height)).flex_shrink_0();
         let top = if self.host.is_some() {
-            top.h(px(m::CONTROL_HEIGHT)).child(path)
+            top.child(path)
         } else {
-            top.h(px(m::CONTROL_HEIGHT))
-                .child(Button::new("Volumes").on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("volumes".into()))))
-                .child(Button::new("Up").enabled(self.folder != ROOT).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("up".into()))))
+            let mut buttons = [Button::new("Volumes"), Button::new("Up"), Button::new(if running { "Stop" } else { "Rescan" })];
+            let button_width = |buttons: &[Button]| buttons.iter().map(Button::natural_width).sum::<f32>();
+            let path_room = m::BUTTON_MIN_WIDTH;
+            let tight = button_width(&buttons) + path_room + 3. * m::SPACING > width;
+            let space = if tight { m::TIGHT } else { m::SPACING };
+            if tight {
+                buttons = buttons.map(|button| button.min_width(2. * m::CONTROL_HEIGHT));
+                if button_width(&buttons) + path_room + 3. * space > width {
+                    buttons = buttons.map(|button| button.small().height(m::CONTROL_HEIGHT).beside(style::PLAIN_SIZE));
+                }
+            }
+            let [volumes, up, scan] = buttons;
+            top.gap(px(space))
+                .child(volumes.enabled(self.busy.is_none()).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("volumes".into()))))
+                .child(up.enabled(self.folder != ROOT).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("up".into()))))
                 .child(path)
-                .child(Button::new(if running { "Stop" } else { "Rescan" }).on_click(cx.msg_with(move |_: &ClickEvent| Msg::Command(if running { "stop" } else { "rescan" }.into()))))
+                .child(scan.enabled(running || self.busy.is_none()).on_click(cx.msg_with(move |_: &ClickEvent| Msg::Command(if running { "stop" } else { "rescan" }.into()))))
         };
 
-        let (width, height) = self.room(cx);
-        let short = height < SHORT;
         let collector_h = if self.host.as_ref().is_some_and(|h| !h.collector) {
             None
         } else if short {
-            (!self.collected.is_empty() || (self.host.is_some() && self.drag.is_some())).then_some(m::CONTROL_HEIGHT)
+            (self.has_collection() || (self.host.is_some() && self.drag.is_some())).then_some(m::CONTROL_HEIGHT)
         } else {
             Some(COLLECTOR_HEIGHT)
         };
-        let hint = olo_kit::words::tr("Click a ring to go into a folder, the middle to go back up; drag anything you don’t need into the Collector.");
+        let explanation = collector_h.and_then(|_| self.review_tip(short));
+        let hint = explanation.unwrap_or_else(|| olo_kit::words::tr("Click a ring to go into a folder, the middle to go back up; drag anything you don’t need into the Collector."));
         let stop_in_status = self.host.is_none() && self.busy.is_some() && collector_h.is_none();
         // Keep the status still as the pointer moves from a ring to its neighbour.
         let status_h = if stop_in_status {
@@ -1056,7 +1393,7 @@ impl DiskUsage {
         // Leave the first row fully visible under its headings even
         // when the hosted toolbar and a full Collector share a short tile.
         let gap = if self.host.is_some() && short { m::TIGHT } else { m::SPACING };
-        let room = if self.host.is_some() { height - m::CONTROL_HEIGHT - 2.0 * gap - status_h - collector_h.map_or(0.0, |h| gap + h) } else { body_height(height, status_h, collector_h) };
+        let room = if self.host.is_some() { height - path_height - 2.0 * gap - status_h - collector_h.map_or(0.0, |h| gap + h) } else { body_height(height, status_h, collector_h) };
         let layout = layout(width, room, cx.scale_factor());
         let rings = if layout == Layout::ListOnly {
             self.pointer = Pointer::default();
@@ -1132,6 +1469,22 @@ impl DiskUsage {
         // (Sorted as it is drawn, from the list's sort: nothing to be told.)
         .on_sort(|_, _| {});
 
+        // Pressing a row that Show already highlighted does not emit a
+        // selection change. That press is a fresh choice of the current item.
+        let list = if self.reviewing.is_some() {
+            list.on_press(cx.asks(|d: &mut Self, &(row, _): &(usize, Point<Pixels>), cx| {
+                if let Some(id) = d.reviewing
+                    && d.rows.3.get(row) == Some(&id)
+                {
+                    d.select_item(Some(id));
+                    cx.invalidate();
+                }
+                false
+            }))
+        } else {
+            list
+        };
+
         // What the pointer is over, or how the scan is going.
         let hovered = self.pointer.at.and_then(|pos| self.hit(pos)).map(|i| self.slices[i].node);
         let (line1, line2) = if let Some((what, _)) = &self.busy {
@@ -1142,7 +1495,12 @@ impl DiskUsage {
             let share = n.size as f64 / total as f64 * 100.0;
             let kind = if n.dir { format!(" — {}", plural(n.files, "1 file", "{n} files")) } else { String::new() };
             let floor = if n.unreadable { format!(" ({})", olo_kit::words::tr("some of it couldn’t be read")) } else { String::new() };
-            (olo_kit::tr!("{} — {} ({}% of this folder){}{}", n.name, format_size(n.size), format!("{:.1}", share), kind, floor), display_path(&t.path(id)))
+            let size = format_size(n.size);
+            let mut details = olo_kit::tr!("{} — {} ({}% of this folder){}{}", n.name, size, olo_kit_base::numbers::fixed(share, 1), kind, floor);
+            if short && style::text_width(details.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL)) > px(width) {
+                details = format!("{} · {size} · {}{floor}", n.name, olo_kit_base::numbers::percent(share, 1));
+            }
+            (details, display_path(&t.path(id)))
         } else if running {
             let files = progress.files.load(Ordering::Relaxed);
             let bytes = progress.bytes.load(Ordering::Relaxed);
@@ -1155,16 +1513,28 @@ impl DiskUsage {
             let note = if unreadable > 0 { format!(" — {}", olo_kit::words::count(unreadable, "1 folder couldn’t be read", "{n} folders couldn’t be read")) } else { String::new() };
             (format!("{}{note}", olo_kit::tr!("{} in {}", format_size(n.size), plural(n.files, "1 file", "{n} files"))), String::new())
         };
-        let mut status = div().flex().h(px(status_h)).flex_shrink_0();
+        // Keep the scan result in place when the last review ends.
+        // Split the space above the Collector around its explanation.
+        let note_gap = if !short && explanation.is_some() { gap / 2. } else { 0. };
+        let mut status = div().flex().h(px(status_h + note_gap)).flex_shrink_0();
         if short || collector_h.is_none() {
-            let text = if line2.is_empty() { line1 } else { format!("{line1} — {line2}") };
+            let text = if let Some(message) = explanation {
+                message.to_owned()
+            } else if line2.is_empty() {
+                line1
+            } else {
+                let joined = format!("{line1} · {line2}");
+                if style::text_width(joined.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL)) <= px(width) { joined } else { line1 }
+            };
             status = status.items_center().gap(px(m::SPACING)).child(div().flex_1().min_w_0().child(StringView::new(text).cut(true).height(m::LABEL_ROW)));
             if stop_in_status {
                 status = status.child(Button::new("Stop").on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("stop-removing".into()))));
             }
         } else {
             status = status.flex_col().child(StringView::new(line1).cut(true).height(m::LABEL_ROW));
-            if !line2.is_empty() {
+            if let Some(message) = explanation {
+                status = status.gap(px(note_gap)).child(StringView::new(message).wrap(true));
+            } else if !line2.is_empty() {
                 status = status.child(StringView::new(line2).dim(true).cut(true).height(m::LABEL_ROW));
             } else if !running && self.busy.is_none() && layout != Layout::ListOnly {
                 status = status.child(StringView::new(hint).dim(true).wrap(true));
@@ -1176,9 +1546,9 @@ impl DiskUsage {
             Layout::Stacked(side) => body.flex_col().child(div().w_full().h(px(side)).flex_shrink_0().child(self.chart_view(cx))).child(div().flex_1().min_h_0().child(list)),
             Layout::ListOnly => body.child(div().size_full().child(list)),
         };
-        let mut out = div().size_full().flex().flex_col().gap(px(gap)).child(top).child(body).child(status);
+        let mut out = div().size_full().flex().flex_col().child(top.mb(px(gap))).child(body.mb(px(gap))).child(status);
         if let Some(h) = collector_h {
-            out = out.child(self.collector_view(short, h, cx));
+            out = out.child(self.collector_view(short, h, cx).mt(px(gap - note_gap)));
         } else {
             self.collector = None;
             self.well_at = None;
@@ -1296,10 +1666,7 @@ impl DiskUsage {
             MouseButton::Left => self.pointer.pressed = hit.map(|target| (e.position, target)),
             MouseButton::Right => {
                 let Some(ChartTarget::Item(id)) = hit else { return };
-                self.context = Some(id);
-                self.selected = Some(id);
-                let chose = cx.msg_with(|command: &str| Msg::Command(command.to_owned()));
-                menu::context_menu(cx, self.item_menu(id), e.position, chose);
+                self.open_item_menu(id, e.position, cx);
                 cx.invalidate();
             }
             _ => {}
@@ -1315,7 +1682,7 @@ impl DiskUsage {
     fn chart_released(&mut self, e: &MouseUpEvent, cx: &mut Cx<Self>) {
         match self.chart_click(e.position) {
             Some(ChartTarget::Item(id)) => {
-                self.selected = Some(id);
+                self.select_item(Some(id));
                 self.enter(id, cx);
             }
             Some(ChartTarget::Hub) => self.up(cx),
@@ -1327,54 +1694,63 @@ impl DiskUsage {
 
     /// The Collector's chips in its well at `b`.
     fn chips(&self, b: Bounds<Pixels>) -> Vec<Chip> {
-        let items: Vec<(NodeId, String, u64, bool)> = match &self.scan {
-            Some(scan) => {
-                let t = scan.tree.read().unwrap();
-                self.collected.iter().map(|&i| (i, t.nodes[i as usize].name.to_string(), t.nodes[i as usize].size, t.nodes[i as usize].dir)).collect()
+        let mut items = Vec::new();
+        let total = self.review.len() + self.collected.len();
+        // Each chip has at least 44 points of fixed space beside its text.
+        let limit = (f32::from(b.size.width) / 44.0).ceil() as usize + 1;
+        for (index, item) in self.review.iter().take(limit).enumerate() {
+            items.push((ChipId::Review(index), item.name(), item.status().to_owned(), item.directory));
+        }
+        if let Some(scan) = &self.scan {
+            let t = scan.tree.read().unwrap();
+            for &id in self.collected.iter().take(limit - items.len()) {
+                let node = &t.nodes[id as usize];
+                items.push((ChipId::Active(id), node.name.to_string(), format_size(node.size), node.dir));
             }
-            None => Vec::new(),
-        };
+        }
         let font = style::ui_font(FontWeight::NORMAL);
         let inner = Bounds::from_corners(point(b.left() + px(6.0), b.top() + px(6.0)), point(b.right() - px(6.0), b.bottom() - px(6.0)));
         let mut x = inner.left();
-        // Center a hosted chip on the adjoining button. Pointer targets
-        // and close marks use the same rectangle.
-        let y = if self.host.is_some() { b.bottom() - px((m::CONTROL_HEIGHT + CHIP_HEIGHT) / 2.) } else { inner.bottom() - px(CHIP_HEIGHT) };
+        let y = inner.bottom() - px(CHIP_HEIGHT);
         let mut chips = Vec::new();
-        for (k, (id, name, size, dir)) in items.iter().enumerate() {
-            let text = format!("{name}  {}", format_size(*size));
-            let w = (f32::from(style::text_width(text.clone(), style::DETAIL_SIZE, font.clone())) + 16.0 + 6.0 + 14.0 + 8.0).min(220.0);
-            let left = items.len() - k;
-            if x + px(w) > inner.right() - px(if left > 1 { 60.0 } else { 0.0 }) {
-                chips.push((None, Bounds { origin: point(x, y), size: size_of(0.0, CHIP_HEIGHT) }, format!("+{left} more"), false, None));
+        for (k, (id, name, detail, dir)) in items.iter().enumerate() {
+            let text = format!("{name}  {detail}");
+            let natural = (f32::from(style::text_width(text.clone(), style::DETAIL_SIZE, font.clone())) + 44.0).min(220.0);
+            let left = total - k;
+            let available = f32::from(inner.right() - x);
+            // Leave room for a menu button even when only one chip fits.
+            let more = |n: usize| format!("+{}", count(n as u64));
+            let label_width = |label| f32::from(style::text_width(label, style::DETAIL_SIZE, font.clone())).ceil() + m::TIGHT;
+            let reserve = if left > 1 { m::TIGHT + label_width(more(left - 1)) } else { 0. };
+            let room = available - reserve;
+            let w = if k == 0 && room >= 44.0 { natural.min(room) } else { natural };
+            if w > room {
+                let label = more(left);
+                chips.push((None, Bounds { origin: point(x, y), size: size_of(label_width(label.clone()), CHIP_HEIGHT) }, label, false, None));
                 break;
             }
             let chip = Bounds { origin: point(x, y), size: size_of(w, CHIP_HEIGHT) };
             let close = Bounds { origin: point(chip.right() - px(15.0), chip.center().y - px(6.0)), size: size_of(12.0, 12.0) };
             chips.push((Some(*id), chip, text, *dir, Some(close)));
-            x += px(w + 6.0);
+            x += px(w + m::TIGHT);
         }
         chips
     }
 
-    fn paint_well(&self, g: &mut Painter, b: Bounds<Pixels>, folded: bool) {
+    fn paint_well(&self, g: &mut Painter, b: Bounds<Pixels>, folded: bool, caption: Option<&CollectorCaption>, focused: bool, small: bool) {
         let b = style::snap(g, b);
-        let summary = (!self.collected.is_empty()).then(|| (plural(self.collected.len() as u64, "1 item", "{n} items"), format_size(self.collected_size())));
-        let heading = match &summary {
-            Some((items, size)) => olo_kit::tr!("Collector: {} — {}", items, size),
-            None => olo_kit::words::tr("Collector: drag files and folders here").to_owned(),
-        };
+        let heading = caption.map_or_else(|| olo_kit::words::tr("Collector: drag files and folders here").to_owned(), |c| c.heading.clone());
         let p = theme::palette();
         let target = self.drag.is_some() && b.contains(&self.drag_at);
         let fill = if target { mix(p.document_background, p.list_selected_background, 0.25) } else { p.document_background };
         style::fill_rect(g, style::inset(g, b, 2.0), style::c(fill));
-        style::sunken(g, b, &p, target);
+        style::sunken(g, b, &p, target || focused);
         // Level with Move to Trash beside it; centred vertically when
         // folded.
-        let y = if folded { b.center().y } else { b.top() + px(m::CONTROL_HEIGHT / 2.0) };
+        let y = b.top() + px(collector_row(folded) / 2.0);
         let inset = px(if folded { m::TEXT_INSET } else { 9.0 });
         let width = b.size.width - inset * 2.0;
-        if summary.is_none() && !folded {
+        if !self.has_collection() && !folded {
             // Nothing in it: what it's for, as a hint is, wrapped to the
             // well (bold and cut, "…drag files and fol…", it read as
             // something collected: Opus's and Neon's reviews, 2026-11-28).
@@ -1394,32 +1770,48 @@ impl DiskUsage {
             }
             return;
         }
-        let bold = style::ui_font(FontWeight::BOLD);
-        let mut shown = heading.clone();
-        let mut font_size = style::PLAIN_SIZE;
-        if folded && style::text_width(shown.clone(), font_size, bold.clone()) > width {
-            font_size = style::DETAIL_SIZE;
-            if style::text_width(shown.clone(), font_size, bold.clone()) > width
-                && let Some((items, size)) = summary
-            {
-                shown = format!("{items} — {size}");
-            }
+        if let Some(caption) = caption {
+            let bold = style::ui_font(FontWeight::BOLD);
+            let space = width - px(REVIEW_ARROW);
+            let (shown, size) = review_caption(&heading, &caption.brief, &caption.short, folded, f32::from(space), |text, size| f32::from(style::text_width(text.to_owned(), size, bold.clone())));
+            let ink = style::c(p.document_text);
+            let baseline = olo_kit::widgets::buttons::button_baseline(g, y, small);
+            style::label_on_baseline_fit(g, b.left() + inset, baseline, style::Align::Left, shown.to_owned(), size, bold, ink, space);
+            let right = b.right() - inset;
+            let center = point(right - px(4.0), y + px(2.0));
+            g.paint_segment(point(right - px(8.0), y - px(2.0)), center, px(1.5), true, ink);
+            g.paint_segment(center, point(right, y - px(2.0)), px(1.5), true, ink);
+            let bounds = Bounds { origin: b.origin, size: size_of(f32::from(b.size.width), collector_row(folded)) };
+            let mut menu = olo_kit::agent::Node::button(caption.heading.clone(), bounds);
+            menu.value = Some(shown.to_owned().into());
+            menu.focused = focused;
+            menu.enabled = self.busy.is_none();
+            menu.clickable = menu.enabled;
+            olo_kit::agent::record(g, menu);
+        } else {
+            let at = style::label_fit(g, b.left() + inset, y, style::Align::Left, heading.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), style::c(p.document_text), width);
+            olo_kit::agent::record(g, olo_kit::agent::Node::label(heading, at));
         }
-        let at = style::label_fit(g, b.left() + inset, y, style::Align::Left, shown, font_size, bold, style::c(p.document_text), width);
-        olo_kit::agent::record(g, olo_kit::agent::Node::label(heading, at));
         if folded {
             return;
         }
         let font = style::ui_font(FontWeight::NORMAL);
         for (id, chip, text, dir, close) in &self.chips(b) {
             if id.is_none() {
-                style::label(g, chip.left() + px(2.0), chip.center().y, style::Align::Left, text.clone(), style::DETAIL_SIZE, font.clone(), style::c(p.document_text));
+                style::label(g, chip.center().x, chip.center().y, style::Align::Center, text.clone(), style::DETAIL_SIZE, font.clone(), style::c(p.document_text));
+                let mut more = olo_kit::agent::Node::button(text.clone(), *chip);
+                more.value = Some(text.clone().into());
+                more.enabled = self.busy.is_none();
+                more.clickable = more.enabled;
+                olo_kit::agent::record(g, more);
                 continue;
             }
             let chip_r = style::snap(g, *chip);
             g.paint_quad(olo_kit::fill(chip_r, style::c(mix(p.panel_background, p.document_background, 0.4))).corner_radii(px(3.0)));
-            g.paint_quad(olo_kit::outline(chip_r, style::c(mix(p.panel_text, p.panel_background, 0.6)), BorderStyle::Solid).corner_radii(px(3.0)));
-            let name = text.split("  ").next().unwrap_or_default();
+            let review = matches!(id, Some(ChipId::Review(_)));
+            let border = if review { BorderStyle::Dashed } else { BorderStyle::Solid };
+            g.paint_quad(olo_kit::outline(chip_r, style::c(mix(p.panel_text, p.panel_background, 0.6)), border).corner_radii(px(3.0)));
+            let name = text.rsplit_once("  ").map_or(text.as_str(), |(name, _)| name);
             let icon_r = style::snap(g, Bounds { origin: point(chip.left() + px(3.0), chip.center().y - px(8.0)), size: size_of(16.0, 16.0) });
             icons::paint(g, icon_r, icon_for(name, *dir));
             if let Some(close) = close {
@@ -1428,17 +1820,21 @@ impl DiskUsage {
                 if id.is_some() {
                     g.note_pointer_edge(*close);
                 }
-                style::label_fit(
-                    g,
-                    chip.left() + px(22.0),
-                    chip.center().y,
-                    style::Align::Left,
-                    text.clone(),
-                    style::DETAIL_SIZE,
-                    font.clone(),
-                    style::c(p.document_text),
-                    close.left() - chip.left() - px(24.0),
-                );
+                let x = chip.left() + px(22.0);
+                let space = close.left() - x - px(2.0);
+                let ink = style::c(p.document_text);
+                if review {
+                    style::label_fit_last_word(g, x, chip.center().y, style::Align::Left, text.clone(), style::DETAIL_SIZE, font.clone(), ink, space);
+                } else {
+                    style::label_fit(g, x, chip.center().y, style::Align::Left, text.clone(), style::DETAIL_SIZE, font.clone(), ink, space);
+                }
+                if review {
+                    let bounds = Bounds::from_corners(chip.origin, point(close.left(), chip.bottom()));
+                    let mut show = olo_kit::agent::Node::button(olo_kit::tr!("Show {}", name), bounds);
+                    show.enabled = self.busy.is_none();
+                    show.clickable = show.enabled;
+                    olo_kit::agent::record(g, show);
+                }
                 let over = self.well_at.is_some_and(|at| close.contains(&at));
                 let xc = if over { p.panel_text } else { mix(p.panel_text, p.panel_background, 0.4) };
                 let (a, z) = (point(close.left() + px(3.0), close.top() + px(3.0)), point(close.right() - px(3.0), close.bottom() - px(3.0)));
@@ -1450,8 +1846,8 @@ impl DiskUsage {
                         role: "Button",
                         name: Some(olo_kit::tr!("Remove {} from the Collector", name).into()),
                         bounds: *close,
-                        enabled: true,
-                        clickable: true,
+                        enabled: self.busy.is_none(),
+                        clickable: self.busy.is_none(),
                         ..Default::default()
                     },
                 );
@@ -1460,17 +1856,107 @@ impl DiskUsage {
     }
 
     /// The chip's "×" at `at` in the well, if one is there.
-    fn close_at(&self, at: Point<Pixels>) -> Option<NodeId> {
+    fn close_at(&self, at: Point<Pixels>) -> Option<ChipId> {
         self.chips(self.collector?).into_iter().find_map(|(id, _, _, _, close)| id.filter(|_| close.is_some_and(|c| c.contains(&at))))
     }
 
     fn collector_view(&self, folded: bool, height: f32, cx: &mut Cx<Self>) -> Element {
+        let caption = self.collector_caption();
+        let minimum = if folded { caption.as_ref().map_or(0., |c| f32::from(style::text_width(c.brief.clone(), style::DETAIL_SIZE, style::ui_font(FontWeight::BOLD))).ceil()) } else { 0. };
+        let busy = self.busy.is_some();
+        let ready = self.collector_ready();
+        // Side by side, each button takes its label and padding.
+        // One over the other, both as wide as the wider translated label.
+        let mut buttons = div().flex_shrink_0().flex().gap(px(m::TIGHT));
+        let mut compact_trash = false;
+        let mut small = false;
+        let bw = if folded {
+            0.0
+        } else {
+            let width = |label| olo_kit::widgets::button_width(label, false);
+            let mut w = width("Move to Trash").max(width("Delete…")).max(width("Stop")).max(112.);
+            if self.review.len() + self.collected.len() > 1 && self.room(cx).0 - w - m::SPACING < 220. {
+                let short = width("Trash").max(width("Delete…")).max(width("Stop")).max(112.);
+                compact_trash = short < w;
+                w = short;
+            }
+            buttons = buttons.w(px(w)).flex_col();
+            w
+        };
+        let action = |label: &'static str| Button::new(label).min_width(bw).height(collector_row(folded));
+        if busy {
+            buttons = buttons.child(action("Stop").on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("stop-removing".into()))));
+        } else {
+            let mut trash = action("Move to Trash");
+            let mut delete = action("Delete…");
+            let room = self.room(cx).0;
+            let space = |trash: &Button, delete: &Button| folded_space(room, trash.natural_width(), delete.natural_width());
+            if compact_trash || folded && space(&trash, &delete) < minimum {
+                trash = action("Trash").tip("Move to Trash").agent_value(olo_kit::words::tr("Move to Trash"));
+                if folded && space(&trash, &delete) < minimum {
+                    small = true;
+                    trash = trash.small();
+                    delete = delete.small();
+                }
+            }
+            buttons = buttons
+                .child(trash.enabled(ready).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("collector-trash".into()))))
+                .child(delete.enabled(ready).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("collector-delete".into()))));
+        }
+        let interactive = caption.is_some() && self.busy.is_none();
+        let focused = interactive && self.collector_focus.is_focused(cx);
         let mut well = cx
-            .canvas(move |d: &DiskUsage, g, b| d.paint_well(g, b, folded))
+            .canvas(move |d: &DiskUsage, g, b| d.paint_well(g, b, folded, caption.as_ref(), focused, small))
             .id("disk-usage-collector")
             .flex_1()
             .h_full()
-            .on_bounds_changed(cx.listener(|d: &mut Self, b: &Bounds<Pixels>, _| d.collector = Some(*b)));
+            .on_bounds_changed(cx.listener(|d: &mut Self, b: &Bounds<Pixels>, _| d.collector = Some(*b)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |d: &mut Self, e: &MouseDownEvent, cx| {
+                    let Some(bounds) = d.collector else { return };
+                    if !d.has_collection() || d.busy.is_some() {
+                        return;
+                    }
+                    if folded || e.position.y < bounds.top() + px(collector_row(folded)) {
+                        d.open_collector(bounds, folded, cx);
+                        return;
+                    }
+                    for (id, chip, _, _, close) in d.chips(bounds) {
+                        let remove = close.is_some_and(|c| c.contains(&e.position));
+                        match id {
+                            Some(ChipId::Active(node)) if remove => {
+                                d.review_item(ReviewChoice::Drop(node), cx);
+                                return;
+                            }
+                            None if chip.contains(&e.position) => {
+                                d.open_collector(bounds, folded, cx);
+                                return;
+                            }
+                            Some(ChipId::Review(index)) if chip.contains(&e.position) => {
+                                d.review_item(if remove { ReviewChoice::Remove(index) } else { ReviewChoice::Show(index) }, cx);
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                }),
+            );
+        if interactive {
+            well = well.tab_stop().track_focus(&self.collector_focus).on_focus_changed(|_, cx| cx.invalidate_owner()).on_key_down(cx.listener(move |d: &mut Self, e: &KeyDownEvent, cx| {
+                let k = &e.keystroke;
+                if !k.composing
+                    && !k.modifiers.modified()
+                    && matches!(k.key.as_str(), "enter" | "space" | "down")
+                    && let Some(bounds) = d.collector
+                {
+                    cx.stop_propagation();
+                    if !e.is_held {
+                        d.open_collector(bounds, folded, cx);
+                    }
+                }
+            }));
+        }
         if !folded {
             well = well
                 .moves_matter_at_edges()
@@ -1485,36 +1971,7 @@ impl DiskUsage {
                     if !over && d.well_at.take().is_some() {
                         cx.invalidate();
                     }
-                }))
-                // A chip's "×": out of the Collector.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|d: &mut Self, e: &MouseDownEvent, cx| {
-                        if let Some(id) = d.close_at(e.position) {
-                            d.collected.retain(|&c| c != id);
-                            cx.invalidate();
-                        }
-                    }),
-                );
-        }
-        let busy = self.busy.is_some();
-        let any = !self.collected.is_empty();
-        // Side by side, each button takes just its label and padding.
-        // One over the other, both as wide as the wider translated label.
-        let mut buttons = div().flex_shrink_0().flex().gap(px(m::TIGHT));
-        let bw = if folded {
-            0.0
-        } else {
-            let w = ["Move to Trash", "Delete…", "Stop"].iter().map(|l| olo_kit::widgets::button_width(l, false)).fold(112.0, f32::max);
-            buttons = buttons.w(px(w)).flex_col();
-            w
-        };
-        if busy {
-            buttons = buttons.child(Button::new("Stop").min_width(bw).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("stop-removing".into()))));
-        } else {
-            buttons = buttons
-                .child(Button::new("Move to Trash").min_width(bw).enabled(any).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("collector-trash".into()))))
-                .child(Button::new("Delete…").min_width(bw).enabled(any).on_click(cx.msg_with(|_: &ClickEvent| Msg::Command("collector-delete".into()))));
+                }));
         }
         div().flex().gap(px(m::SPACING)).h(px(height)).flex_shrink_0().child(well).child(buttons)
     }
@@ -1551,50 +2008,26 @@ impl View for DiskUsage {
         match message {
             Msg::Tick => self.restore(),
             Msg::Volumes(v) => self.volumes = Some(v),
-            Msg::Removed { gone, trashed, failed } => {
+            Msg::Removed { gone, trashed, failed, retry } => {
                 self.busy = None;
                 let purpose = self.removing_as.take().unwrap_or(Purpose::Do);
+                if !retry.is_empty() {
+                    self.history.put_back(purpose, "Move to Trash", Step::PutBack(retry));
+                }
+                let permanent = trashed.is_empty();
                 if !trashed.is_empty() {
                     self.record(purpose, Step::Trashed(trashed));
                 }
-                if let Some(scan) = &self.scan {
-                    let mut t = scan.tree.write().unwrap();
-                    for &id in &gone {
-                        t.remove(id);
-                    }
-                    let folder_gone = !t.nodes[self.folder as usize].dir || t.ancestry(self.folder).iter().any(|&a| t.nodes[a as usize].gone);
-                    drop(t);
-                    if folder_gone {
-                        self.folder = ROOT;
-                    }
-                }
-                self.collected.retain(|c| !gone.contains(c));
-                if self.selected.is_some_and(|s| gone.contains(&s)) {
-                    self.selected = None;
-                }
+                self.removed(&gone, permanent);
                 self.say_failed("removed", &failed, cx);
                 self.read_volumes(cx);
             }
-            Msg::PutBack { purpose, back, failed } => {
+            Msg::PutBack { purpose, restored: trash_undo::Restored { back, failed, retry } } => {
                 self.busy = None;
-                let mut ids = Vec::new();
-                if let Some(scan) = &self.scan {
-                    let mut t = scan.tree.write().unwrap();
-                    for (id, to) in &back {
-                        // Back in its folder (under a new number if
-                        // something new had its name): shown there again.
-                        if to.parent() == t.path(*id).parent() {
-                            if let Some(name) = to.file_name() {
-                                t.nodes[*id as usize].name = name.to_string_lossy().into();
-                            }
-                            t.put_back(*id);
-                            ids.push(*id);
-                        }
-                    }
+                if !retry.is_empty() {
+                    self.history.put_back(purpose, "Move to Trash", Step::Trashed(retry));
                 }
-                if !ids.is_empty() {
-                    self.record(purpose, Step::PutBack(ids));
-                }
+                self.restored(purpose, back);
                 self.say_failed("put back", &failed, cx);
                 self.read_volumes(cx);
             }
@@ -1613,9 +2046,14 @@ impl View for DiskUsage {
                 }
             }
             Msg::Command(command) => return self.do_command(&command, cx),
+            Msg::ItemCommand(epoch, id, command) => {
+                if self.epoch == epoch && self.selected == Some(id) && self.item_menu(id).find_action(&command).is_some_and(|item| item.enabled) {
+                    return self.do_command(&command, cx);
+                }
+            }
             Msg::Selected => {
                 let row = self.list.state().single();
-                self.selected = row.and_then(|r| self.rows.3.get(r).copied());
+                self.select_item(row.and_then(|r| self.rows.3.get(r).copied()));
             }
             Msg::Open(row) => {
                 if let Some(&id) = self.rows.3.get(row) {
@@ -1624,10 +2062,7 @@ impl View for DiskUsage {
             }
             Msg::Context(row, at) => {
                 let Some(&id) = self.rows.3.get(row) else { return };
-                self.selected = Some(id);
-                self.context = Some(id);
-                let chose = cx.msg_with(|command: &str| Msg::Command(command.to_owned()));
-                menu::context_menu(cx, self.item_menu(id), at, chose);
+                self.open_item_menu(id, at, cx);
             }
             Msg::Drag(row) => {
                 if let Some(&id) = self.rows.3.get(row) {
@@ -1727,6 +2162,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_short_collector_keeps_a_two_digit_count_and_its_menu_arrow() {
+        // At 12 points the widest pair is Dutch. The full Trash button
+        // needs 184 points, the shorter button 86 and Delete 102.
+        let row = MIN_WIDTH - 2.0 * m::WINDOW_INSET;
+        let full = folded_space(row, 184.0, 102.0);
+        let short = folded_space(row, 86.0, 102.0);
+        let summary = "12 te checken";
+        let width = |text: &str, font: f32| match text {
+            "12" => 14.,
+            "12 te checken" if font == style::PLAIN_SIZE => 83.,
+            "12 te checken" => 76.,
+            _ => 202.,
+        };
+        assert!(full < width(summary, style::DETAIL_SIZE));
+        assert!(short >= width(summary, style::DETAIL_SIZE));
+        assert_eq!(review_caption("Collector", summary, "12", true, short, width), (summary, style::DETAIL_SIZE));
+        assert_eq!(review_caption("Collector", "12 ongeverifieerd", "12", true, short, width), ("12", style::DETAIL_SIZE));
+        assert!(folded_space(600., 184., 102.) >= width(summary, style::PLAIN_SIZE));
+        assert_eq!(review_caption("Collector", summary, "12", false, 240., width), ("Collector", style::PLAIN_SIZE));
+    }
+
+    #[test]
     fn a_scan_that_grows_the_hub_cannot_turn_a_slice_click_into_up() {
         let mut view = DiskUsage::empty();
         let center = point(px(150.), px(150.));
@@ -1778,9 +2235,9 @@ mod tests {
         assert_eq!(display_path(Path::new("/usr")), "/usr");
         assert_eq!(plural(1, "1 file", "{n} files"), "1 file");
         assert_eq!(plural(12_345, "1 file", "{n} files"), "12,345 files");
-        assert_eq!(count(199_111), "199,111");
-        assert_eq!(count(1_000_000), "1,000,000");
-        assert_eq!(count(999), "999");
+        assert_eq!(count(199_111_u64), "199,111");
+        assert_eq!(count(1_000_000_u64), "1,000,000");
+        assert_eq!(count(999_u64), "999");
     }
 
     /// The files' column gives way where the name would have less than

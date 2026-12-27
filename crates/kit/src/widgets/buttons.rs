@@ -333,6 +333,12 @@ pub fn button_width_of(words: impl Into<SharedString>, small: bool) -> f32 {
     button_width_shown(crate::words::ellipsis(words.into()), small)
 }
 
+/// The baseline of a button's caption, including the small button's
+/// lift. Use this for text painted beside a button centered at `middle`.
+pub fn button_baseline(g: &Painter, middle: Pixels, small: bool) -> Pixels {
+    if small { style::baseline_at(g, middle, style::DETAIL_SIZE) - small_lift(g, middle, style::DETAIL_SIZE) } else { style::baseline_at(g, middle, style::PLAIN_SIZE) }
+}
+
 fn button_width_shown(label: SharedString, small: bool) -> f32 {
     measured_width(label, small, if small { 48.0 } else { m::BUTTON_MIN_WIDTH }, false)
 }
@@ -369,14 +375,14 @@ impl IntoElement for Button {
         let (label, face, working, menu, beside, keep_last_word) = (self.label.clone(), self.face, self.working, self.menu, self.beside, self.keep_last_word);
         let mark = self.mark.clone();
         let count = self.count.clone();
+        let small = self.small;
         let mut c = control(self.id.clone(), w, h, move |g, r, s| {
             // (The box moved by the difference between two baselines on the pixels: whole
             // device pixels, so it is still on them, its label lifted as much there.)
             let r = match beside {
                 Some(size) => {
                     let middle = r.center().y;
-                    let lift = if font_size < style::PLAIN_SIZE { small_lift(g, middle, font_size) } else { px(0.0) };
-                    let dy = style::baseline_at(g, middle, size) - (style::baseline_at(g, middle, font_size) - lift);
+                    let dy = style::baseline_at(g, middle, size) - button_baseline(g, middle, small);
                     Bounds { origin: point(r.origin.x, r.origin.y + dy), size: r.size }
                 }
                 None => r,

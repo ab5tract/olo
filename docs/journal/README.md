@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Review saved items in DiskUsage
+
+*04:15*
+
+The Collector marks entries from an older save as unverified. Select a name to see what occupies the path now, then add the item again or remove it from the Collector.
+
+![Review saved items in DiskUsage](2026-12-27/041537-review-saved-items-in-diskusage.png)
+
 ### Keep toolbar commands within reach
 
 *04:00*

@@ -37527,3 +37527,39 @@ Some unsaved text was lost
 
 OTalk couldn’t keep every draft while the app was changing.
 更改应用时，OTalk 未能保留所有草稿。
+
+unverified
+未验证
+
+changed
+已更改
+
+{} unverified
+{} 项未验证
+
+{} changed
+{} 项已更改
+
+{} to review
+{} 项待检查
+
+Remove from Collector
+从收集器中移除
+
+Show {}
+显示{}
+
+Collector: {}, {}
+收集器：{}，{}
+
+Add again or remove from Collector.
+请重新添加或从收集器中移除。
+
+Some items changed. Add them again or remove them (×).
+部分项目已更改。请重新添加或移除（×）。
+
+From an older save. Add them again or remove them (×).
+这些项目来自以前的存档。请重新添加或移除（×）。
+
+it changed since the scan
+扫描后该项目已更改

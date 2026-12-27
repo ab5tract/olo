@@ -37527,3 +37527,39 @@ Some unsaved text was lost
 
 OTalk couldn’t keep every draft while the app was changing.
 앱을 변경하는 동안 OTalk이 일부 초안을 보관하지 못했습니다.
+
+unverified
+미확인
+
+changed
+변경됨
+
+{} unverified
+미확인 {}개
+
+{} changed
+변경됨 {}개
+
+{} to review
+검토 필요 {}개
+
+Remove from Collector
+수집기에서 제거
+
+Show {}
+{} 표시
+
+Collector: {}, {}
+수집기: {}, {}
+
+Add again or remove from Collector.
+다시 추가하거나 수집기에서 제거하세요.
+
+Some items changed. Add them again or remove them (×).
+일부 항목이 변경되었습니다. 다시 추가하거나 제거하세요(×).
+
+From an older save. Add them again or remove them (×).
+이전 저장본의 항목입니다. 다시 추가하거나 제거하세요(×).
+
+it changed since the scan
+검사 후 항목이 변경되었습니다

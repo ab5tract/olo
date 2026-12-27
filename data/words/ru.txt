@@ -38622,3 +38622,39 @@ Some unsaved text was lost
 
 OTalk couldn’t keep every draft while the app was changing.
 При изменении приложения OTalk не удалось сохранить все черновики.
+
+unverified
+не проверено
+
+changed
+изменено
+
+{} unverified
+Не проверено {}
+
+{} changed
+Изменено {}
+
+{} to review
+К проверке {}
+
+Remove from Collector
+Убрать из подборки
+
+Show {}
+Показать {}
+
+Collector: {}, {}
+Подборка: {}, {}
+
+Add again or remove from Collector.
+Добавьте снова или уберите из подборки.
+
+Some items changed. Add them again or remove them (×).
+Некоторые объекты изменились. Добавьте их снова или уберите (×).
+
+From an older save. Add them again or remove them (×).
+Объекты из старого сохранения. Добавьте их снова или уберите (×).
+
+it changed since the scan
+объект изменился после сканирования

@@ -12508,3 +12508,15 @@ Decrease {}
 Increase {}
 Some unsaved text was lost
 OTalk couldn’t keep every draft while the app was changing.
+unverified
+changed
+{} unverified
+{} changed
+{} to review
+Remove from Collector
+Show {}
+Collector: {}, {}
+Add again or remove from Collector.
+Some items changed. Add them again or remove them (×).
+From an older save. Add them again or remove them (×).
+it changed since the scan

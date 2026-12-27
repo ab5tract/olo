@@ -37895,3 +37895,39 @@ Une partie du texte non enregistré a été perdue
 
 OTalk couldn’t keep every draft while the app was changing.
 OTalk n’a pas pu conserver tous les brouillons pendant la modification de l’application.
+
+unverified
+non vérifié
+
+changed
+modifié
+
+{} unverified
+{} à vérifier
+
+{} changed
+Changements : {}
+
+{} to review
+{} à revoir
+
+Remove from Collector
+Retirer du Collecteur
+
+Show {}
+Afficher {}
+
+Collector: {}, {}
+Collecteur : {}, {}
+
+Add again or remove from Collector.
+Ajoutez à nouveau ou retirez du Collecteur.
+
+Some items changed. Add them again or remove them (×).
+Certains éléments ont changé. Ajoutez-les à nouveau ou retirez-les (×).
+
+From an older save. Add them again or remove them (×).
+Ces éléments viennent d’une ancienne sauvegarde. Ajoutez-les à nouveau ou retirez-les (×).
+
+it changed since the scan
+l’élément a changé depuis l’analyse
