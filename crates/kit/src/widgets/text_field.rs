@@ -138,6 +138,7 @@ pub struct TextField {
     pass_empty_up_down: bool,
     /// The window handles Paste for this field.
     window_handles_paste: bool,
+    trim_pasted_line_endings: bool,
     /// A multi-line field's paragraphs as drawn, the line height, and how
     /// far its text is scrolled up (it keeps the caret in view).
     paragraphs: RefCell<Vec<WrappedLine>>,
@@ -252,6 +253,7 @@ impl TextField {
             keeps_enter: false,
             pass_empty_up_down: false,
             window_handles_paste: false,
+            trim_pasted_line_endings: false,
             paragraphs: RefCell::new(Vec::new()),
             line_height: Cell::new(px(style::PLAIN_SIZE * style::LINE_HEIGHT)),
             scroll: Cell::new(px(0.0)),
@@ -312,6 +314,13 @@ impl TextField {
     /// menu. The window chooses how to handle text and attachments.
     pub fn window_handles_paste(mut self) -> Self {
         self.window_handles_paste = true;
+        self
+    }
+
+    /// Drop trailing CR and LF when pasting into a single-line field.
+    /// A copied path can end in a newline. Spaces before it belong to the name.
+    pub fn trim_pasted_line_endings(mut self) -> Self {
+        self.trim_pasted_line_endings = true;
         self
     }
 
@@ -897,13 +906,15 @@ impl TextField {
         });
     }
 
-    /// Pastes `text` as if from the clipboard (the app's Paste command):
-    /// in one line, a line break becomes a space (`one_line`).
+    /// Paste `text` over the selection. In a single-line field each
+    /// remaining line break becomes one space.
     pub fn insert(&mut self, text: &str, cx: &mut Cx<Self>) {
-        // (Pasted or from an input method into a field of one line: each
-        // line break one space, before a field that keeps no control
-        // characters drops what is left of them.)
-        let text = if self.multiline { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { crate::style::one_line(text) };
+        let text = if self.multiline {
+            text.replace("\r\n", "\n").replace('\r', "\n").into()
+        } else {
+            let text = if self.trim_pasted_line_endings { text.trim_end_matches(['\r', '\n']) } else { text };
+            crate::style::one_line(text)
+        };
         self.replace(self.selected.clone(), &text, cx);
     }
 
@@ -2063,14 +2074,14 @@ mod input_method_tests {
             on(&window, deadline, |form, cx| form.field.focus(cx));
             for line_end in ["\n", "\r", "\r\n"] {
                 for pasted in [true, false] {
-                    let text = format!("North{line_end}West");
+                    let text = format!("North{line_end}West{line_end}");
                     on(&window, deadline, |form, cx| form.field.update(cx, |f, cx| f.set_text(String::new(), cx)));
                     on(&window, deadline, move |form, cx| match pasted {
                         true => form.field.update(cx, |f, cx| f.insert(&text, cx)),
                         false => cx.headless_text_input(TextInputEvent::Insert(text)),
                     });
                     let got = on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned());
-                    assert_eq!(got, "North West", "{line_end:?}, pasted: {pasted}, without control characters: {clean}");
+                    assert_eq!(got, "North West ", "{line_end:?}, pasted: {pasted}, without control characters: {clean}");
                 }
             }
             window.close();

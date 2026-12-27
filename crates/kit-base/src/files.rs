@@ -525,10 +525,30 @@ mod tests {
     }
 
     #[test]
+    fn file_uri_lists_and_pasted_uris_keep_the_whole_name() {
+        use std::path::PathBuf;
+
+        let entries = [("FILE:///a", "/a"), ("file:/b", "/b"), ("FiLe://localhost/c%20 ", "/c  "), ("file:///d \t", "/d \t")];
+        let list = entries.map(|(uri, _)| uri).join("\r\n");
+        assert_eq!(super::uri_list_paths(&list), entries.map(|(_, path)| PathBuf::from(path)));
+        for (uri, path) in entries {
+            assert_eq!(super::written_path(&format!("{uri}\r\n")), Some((path.to_owned(), PathBuf::from(path))));
+        }
+    }
+
+    #[test]
+    fn copying_a_file_keeps_trailing_spaces_in_its_name() {
+        let (paths, cut) = crate::clipboard::copied_files("x-special/gnome-copied-files", b"cut\nfile:///Draft \r\n").unwrap();
+        assert!(cut);
+        assert_eq!(paths, [std::path::PathBuf::from("/Draft ")]);
+    }
+
+    #[test]
     fn remote_file_uri_lists_require_escaped_names() {
         for root in ["rex://local", "armada://kim/~"] {
             let list = format!("{root}/%\n{root}/%+1\n{root}/%x0\n{root}/a%00\n{root}/a#b\n{root}/a?b\n{root}/a%3Fb%23c%25");
             assert_eq!(super::uri_list_paths(&list), [std::path::PathBuf::from(format!("{root}/a%3Fb%23c%25"))]);
+            assert_eq!(super::uri_list_paths(&format!("{root}/draft \r\n")), [std::path::PathBuf::from(format!("{root}/draft%20"))]);
         }
     }
 
@@ -585,21 +605,32 @@ pub fn file_uri(path: &std::path::Path) -> String {
     out
 }
 
-/// Paths in a `text/uri-list`, one URI per line. Skip comments and
-/// malformed entries. A `file://` URI must name a file on this computer.
-pub fn uri_list_paths(list: &str) -> Vec<std::path::PathBuf> {
-    use olo_xdg::open::Target;
+/// RexPath trims typed input. Escape any trailing whitespace that
+/// belongs to the name before handing it the URI.
+fn remote_uri(uri: &str) -> std::borrow::Cow<'_, str> {
+    use std::{borrow::Cow, fmt::Write as _};
+    let head = uri.trim_end();
+    if head.len() == uri.len() {
+        return Cow::Borrowed(uri);
+    }
+    let mut escaped = head.to_owned();
+    for b in uri[head.len()..].bytes() {
+        write!(escaped, "%{b:02X}").unwrap();
+    }
+    Cow::Owned(escaped)
+}
 
+/// Paths in a `text/uri-list`, one URI per line. Skip comments and
+/// malformed entries. A `file:` URI must name a file on this computer.
+pub fn uri_list_paths(list: &str) -> Vec<std::path::PathBuf> {
     list.lines()
-        .map(str::trim)
+        .map(str::trim_start)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|l| {
-            // Open strips queries and fragments. A file list must name
-            // the whole path, so require %3F and %23 for those bytes.
-            if l.contains(['?', '#', '\0']) {
-                return None;
-            }
             if l.starts_with(crate::tracker::REX_SCHEME) || l.starts_with(crate::tracker::ARMADA_SCHEME) {
+                if l.contains(['?', '#', '\0', '\r']) {
+                    return None;
+                }
                 // RexPath also accepts typed paths with literal percent signs.
                 // Check the bytes first so lossy decoding cannot change a name.
                 let mut decoded = Vec::new();
@@ -612,37 +643,30 @@ pub fn uri_list_paths(list: &str) -> Vec<std::path::PathBuf> {
                     decoded.extend_from_slice(rest);
                 }
                 std::str::from_utf8(&decoded).ok()?;
-                return crate::tracker::RexPath::parse_remote(l).map(|r| r.to_path_buf());
+                return crate::tracker::RexPath::parse_remote(&remote_uri(l)).map(|r| r.to_path_buf());
             }
-            if !l.starts_with("file://") {
-                return None;
-            }
-            match Target::parse(l) {
-                Target::Path(p) => Some(p),
-                Target::Url(_) => None,
-            }
+            olo_xdg::open::file_uri_path(l)
         })
         .collect()
 }
 
 /// The path `text` names written whole, as it's copied or typed:
-/// absolute, from home (`~`, `~/…`) or a `file://` URI; quoted, or with
+/// absolute, from home (`~`, `~/…`) or a `file:` URI, quoted or with
 /// a trailing newline, as copied. With how it's to be shown: as written
 /// (`~/…` kept), a URI's as its path. None for anything else (a word that
 /// could be a name anywhere, more than a line).
 pub fn written_path(text: &str) -> Option<(String, std::path::PathBuf)> {
-    let t = text.trim();
-    if t.is_empty() || t.contains('\n') {
+    let t = text.trim_start().trim_end_matches(['\n', '\r']);
+    if t.is_empty() || t.contains(['\n', '\r']) {
         return None;
     }
-    let t = ['"', '\''].iter().find_map(|q| t.strip_prefix(*q).and_then(|t| t.strip_suffix(*q))).unwrap_or(t);
+    let t = ['"', '\''].iter().find_map(|q| t.strip_prefix(*q).and_then(|t| t.trim_end().strip_suffix(*q))).unwrap_or(t);
     let home = || std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| "/".into());
-    if t.starts_with("file://") {
-        let p = uri_list_paths(t).into_iter().next()?;
+    if let Some(p) = olo_xdg::open::file_uri_path(t) {
         return Some((p.to_string_lossy().into_owned(), p));
     }
     if t.starts_with(crate::tracker::REX_SCHEME) {
-        if let Some(rp) = crate::tracker::RexPath::parse(t) {
+        if let Some(rp) = crate::tracker::RexPath::parse(&remote_uri(t)) {
             return Some((t.to_owned(), rp.to_path_buf()));
         }
         return Some((t.to_owned(), std::path::PathBuf::from(t)));

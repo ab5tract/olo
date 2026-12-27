@@ -4640,6 +4640,8 @@ it.
   undo step of its own. In a one-line field each line break pasted or
   committed (CR LF, CR or LF) becomes one space, before `no_controls`
   drops other control characters.
+  Go To, Save As and Palette use `trim_pasted_line_endings()` to drop
+  trailing CR and LF first, keeping any spaces in the filename.
   `TextFieldEvent::Changed` and `Typed`. No frame: callers draw the
   well (`TextControl` does). `set_colors` colours parts of its text from
   the text (a search's filters), `selection`/`set_selection`,

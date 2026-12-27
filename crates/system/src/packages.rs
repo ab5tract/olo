@@ -149,19 +149,22 @@ fn transaction_result(method: &str, signals: impl IntoIterator<Item = Result<zbu
         "RemovePackages" => Some(INFO_REMOVING),
         _ => None,
     };
-    let mut reply = Reply::default();
+    let mut packages = Vec::new();
+    let mut changes = HashSet::new();
+    // An empty Packages batch confirms that nothing changed. Only a
+    // backend that sends neither signal leaves Undo to use the plan.
+    let mut reported = false;
     let mut package = |(flags, id, summary): (u32, String, String), progress: &mut dyn FnMut(Progress)| {
         // PackageKit puts the update severity in the upper 16 bits.
         let info = flags & 0xffff;
         let p = Package { id, installed: info == INFO_INSTALLED, summary };
         progress(Progress::Package(p.name().to_owned()));
         if let Some(action) = action {
-            let changed = reply.changes.get_or_insert_with(HashSet::new);
             if info == action {
-                changed.insert(build_id(&p.id).to_owned());
+                changes.insert(build_id(&p.id).to_owned());
             }
         } else {
-            reply.packages.push(p);
+            packages.push(p);
         }
     };
     let mut error = None;
@@ -170,8 +173,12 @@ fn transaction_result(method: &str, signals: impl IntoIterator<Item = Result<zbu
         let header = m.header();
         let Some(member) = header.member() else { continue };
         match member.as_str() {
-            "Package" => package(m.body().deserialize()?, progress),
+            "Package" => {
+                reported = true;
+                package(m.body().deserialize()?, progress);
+            }
             "Packages" => {
+                reported = true;
                 for p in m.body().deserialize::<Vec<(u32, String, String)>>()? {
                     package(p, progress);
                 }
@@ -194,7 +201,7 @@ fn transaction_result(method: &str, signals: impl IntoIterator<Item = Result<zbu
                 let (exit, _) = m.body().deserialize::<(u32, u32)>()?;
                 return match error {
                     Some(e) => Err(zbus::Error::Failure(e)),
-                    None if exit == EXIT_SUCCESS => Ok(reply),
+                    None if exit == EXIT_SUCCESS => Ok(Reply { packages, changes: (reported && action.is_some()).then_some(changes) }),
                     None => Err(zbus::Error::Failure(format!("PackageKit stopped with exit code {exit}"))),
                 };
             }
@@ -698,6 +705,16 @@ mod tests {
         let mut pk = changes(false, 12);
         pk.signals = vec![signal("Finished", &(1u32, 0u32))];
         assert_eq!(install_with(&mut pk, &["one", "two"], &mut |_| {}).unwrap(), ["one", "two"]);
+    }
+
+    #[test]
+    fn packagekit_undo_leaves_out_an_explicitly_empty_batch() {
+        for remove in [false, true] {
+            let mut pk = changes(remove, if remove { 13 } else { 12 });
+            pk.signals = vec![signal("Packages", &(Vec::<(u32, String, String)>::new(),)), signal("Finished", &(1u32, 0u32))];
+            let change = if remove { remove_with::<FakePk> } else { install_with };
+            assert_eq!(change(&mut pk, &["one", "two"], &mut |_| {}).unwrap(), Vec::<String>::new());
+        }
     }
 
     #[test]

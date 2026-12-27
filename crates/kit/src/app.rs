@@ -1407,11 +1407,11 @@ pub fn run(app_id: &str, build: impl FnOnce(&mut AppCx)) {
     // GPUs.
     // SAFETY: the app's first act, before any thread is started.
     unsafe { std::env::remove_var("ZED_DEVICE_ID") };
-    // The state an upgrade handed over, its file gone whether or not the
-    // app asks for it.
-    olo_kit_base::restore::claim();
     olo_kit_base::moving::claim();
     crate::upgrade::claim();
+    // Claim the saved state last. This can start the reaper thread, so
+    // the other claims must finish changing the environment first.
+    olo_kit_base::restore::claim();
     // Olo's own crates keep their info (what is rare and worth knowing
     // after), dependencies only their warnings.
     // (Ready for a crash first: its report, and stderr to the journal

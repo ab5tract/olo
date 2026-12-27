@@ -82,6 +82,9 @@ const ANSWER: Duration = Duration::from_secs(2);
 /// more answers well within it.
 const ANSWER_AGAIN: Duration = Duration::from_millis(100);
 
+/// How many players get the shorter timeout on the next key.
+const MAX_SILENT: usize = 64;
+
 /// The most keys that wait while a player takes its time. The thread
 /// takes a key in a few milliseconds, so only a player that hangs lets
 /// them gather, and a key past these does nothing.
@@ -290,12 +293,17 @@ impl Link {
     /// the two. A player that announces a change without its value, or that
     /// has just come, is asked as well. This returns the players that
     /// answered, with their status now.
-    fn hear(&mut self, first: Vec<Said>, mut ask: Vec<String>) -> HashMap<String, Status> {
+    fn hear(&mut self, first: Vec<Said>, ask: Vec<String>) -> HashMap<String, Status> {
+        self.hear_with(first, ask, Self::ask)
+    }
+
+    fn hear_with(&mut self, first: Vec<Said>, mut ask: Vec<String>, mut query: impl FnMut(&Self, &[String]) -> Vec<(String, Answer)>) -> HashMap<String, Status> {
         let mut said = first;
         let mut answered = HashMap::new();
+        let mut timed_out = HashSet::new();
         for _ in 0..ROUNDS {
             let mut silent = Vec::new();
-            for (player, answer) in self.ask(&ask) {
+            for (player, answer) in query(self, &ask) {
                 match answer {
                     Answer::Is(at, status) => said.push(Said { at, what: What::Answer(player, status) }),
                     Answer::Silent => {
@@ -310,25 +318,26 @@ impl Link {
                 said.extend(told(&msg));
             }
             said.sort_by_key(|s| s.at);
-            let mut announced: Vec<String> = Vec::new();
+            let mut refresh = HashMap::new();
             for Said { what, .. } in said.drain(..) {
                 match what {
                     What::Name { name, left, came } => {
+                        let joining = !came.is_empty() && !self.has_a_name(&came);
                         if self.named(name, &left, &came) {
                             answered.remove(&left);
-                            announced.retain(|p| *p != left);
+                            refresh.remove(&left);
                         }
                         // It may play already and say nothing more. (Firefox
                         // says "Playing" before it is on the bus, so nobody
                         // hears it.)
-                        if !came.is_empty() && !announced.contains(&came) {
-                            announced.push(came);
+                        if joining {
+                            refresh.insert(came, Refresh::NewPlayer);
                         }
                     }
                     What::Answer(player, _) | What::Signal(player, _) if !self.has_a_name(&player) => {}
                     What::Answer(player, status) => {
                         self.silent.remove(&player);
-                        announced.retain(|p| *p != player);
+                        refresh.remove(&player);
                         if let Some(status) = status {
                             self.says(&player, status);
                             answered.insert(player, status);
@@ -341,28 +350,40 @@ impl Link {
                     What::Signal(player, Some(status)) => {
                         self.silent.remove(&player);
                         self.says(&player, status);
-                        // (One that has just come is asked all the same. A
-                        // key is for a player that answers.)
                         if let Some(now) = answered.get_mut(&player) {
                             *now = status;
-                            announced.retain(|p| *p != player);
+                        }
+                        if matches!(refresh.get(&player), Some(Refresh::Invalidated)) {
+                            refresh.remove(&player);
                         }
                     }
                     What::Signal(player, None) => {
-                        self.silent.remove(&player);
-                        if !announced.contains(&player) {
-                            announced.push(player);
-                        }
+                        self.now.remove(&player);
+                        refresh.entry(player).or_insert(Refresh::Invalidated);
                     }
                 }
             }
-            silent.retain(|p| self.has_a_name(p));
-            announced.retain(|p| !silent.contains(p));
-            self.silent.extend(silent);
-            if announced.is_empty() {
+            // A later round may bring a fresh value for the headphones,
+            // but the player has missed this key.
+            for player in silent {
+                self.now.remove(&player);
+                if self.silent.len() < MAX_SILENT && self.has_a_name(&player) {
+                    self.silent.insert(player.clone());
+                }
+                timed_out.insert(player);
+            }
+            // A player that timed out gets no more questions this time,
+            // even if it invalidates its status while another answers.
+            ask.clear();
+            ask.extend(refresh.into_keys().filter(|p| !timed_out.contains(p)));
+            if ask.is_empty() {
                 break;
             }
-            ask = announced;
+        }
+        // At the round limit the last answers are already out of date.
+        for player in ask {
+            answered.remove(&player);
+            self.now.remove(&player);
         }
         answered
     }
@@ -439,7 +460,7 @@ impl Link {
     /// Playing if any plays. A player that hangs gets no command, so what
     /// it said last doesn't count.
     fn playback(&self) -> Status {
-        let players: Vec<(String, Status)> = self.now.iter().filter(|(p, _)| !self.silent.contains(*p)).map(|(p, status)| (p.clone(), *status)).collect();
+        let players: Vec<(String, Status)> = self.now.iter().map(|(p, status)| (p.clone(), *status)).collect();
         self.played.choose(&players).map_or(Status::Stopped, |(_, status)| status)
     }
 
@@ -510,6 +531,13 @@ enum Answer {
 struct Said {
     at: Sequence,
     what: What,
+}
+
+/// A new player must answer a Get before it can take a key. For an
+/// established player a later value also settles an invalidation.
+enum Refresh {
+    NewPlayer,
+    Invalidated,
 }
 
 enum What {
@@ -587,9 +615,12 @@ impl Played {
         self.put(player, self.count, playing);
     }
 
-    /// `player` took a key: the next one goes to it too, unless another
-    /// starts playing first.
+    /// Give the player that took a key priority unless it refused to play.
     fn chose(&mut self, player: &str) {
+        // Accepting Stop says nothing about a player's ability to play.
+        if matches!(self.players.get(player), Some((-1, _))) {
+            return;
+        }
         self.count += 1;
         self.put(player, self.count, self.players.get(player).is_some_and(|&(_, playing)| playing));
     }
@@ -752,6 +783,10 @@ mod tests {
             Remote::start(move || zbus::blocking::connection::Builder::address(address.as_str())?.method_timeout(answer).build()).unwrap()
         }
 
+        fn link(&self) -> Link {
+            Link::open(&|| zbus::blocking::connection::Builder::address(self.address.as_str())?.method_timeout(HANG_GUARD).build()).unwrap()
+        }
+
         /// The next `n` players that have answered with their status.
         fn answered(&self, n: usize) -> Vec<&'static str> {
             let mut names: Vec<_> = (0..n).map(|_| self.reads.recv().unwrap()).collect();
@@ -905,6 +940,106 @@ mod tests {
             a.plays("Paused");
             assert_eq!(stage.press(&remote, Command::PlayPause), ("a", "PlayPause"), "the one that played last, which refuses");
             assert_eq!(stage.press(&remote, Command::PlayPause), ("b", "PlayPause"), "the next key");
+        });
+    }
+
+    #[test]
+    fn accepting_stop_does_not_undo_a_refusal_to_play() {
+        on_a_bus(|stage| {
+            let a = stage.player("a", "Paused");
+            let mut link = stage.link();
+            a.does(Does::Refuses);
+            link.send(Command::Play).unwrap();
+            a.does(Does::Plays);
+            link.send(Command::Stop).unwrap();
+            let _b = stage.player("b", "Paused");
+            link.send(Command::Play).unwrap();
+            a.plays("Playing");
+            a.plays("Paused");
+            link.send(Command::Play).unwrap();
+            assert_eq!(stage.heard.try_iter().collect::<Vec<_>>(), [("a", "Play"), ("a", "Stop"), ("b", "Play"), ("a", "Play")]);
+        });
+    }
+
+    // The player has waited for the bus to forward its signal. Wait
+    // for this connection to receive everything the bus sent before us.
+    fn drain_bus(link: &Link) {
+        let _: String = bus::call(&link.conn, DBUS, DBUS_PATH, DBUS, "GetId", &()).unwrap();
+    }
+
+    #[test]
+    fn a_status_signal_settles_an_invalidation_but_a_new_player_must_answer() {
+        on_a_bus(|stage| {
+            let a = stage.player("a", "Paused");
+            let mut link = stage.link();
+            assert_eq!(stage.answered(1), ["a"]);
+            a.announces("Playing");
+            a.plays("Playing");
+            let b = stage.player("b", "Paused");
+            b.plays("Paused");
+            drain_bus(&link);
+            link.hear(Vec::new(), Vec::new());
+            assert_eq!(stage.questions.try_iter().collect::<Vec<_>>(), ["a", "b"]);
+            assert_eq!(link.playback(), Status::Playing);
+        });
+    }
+
+    #[test]
+    fn a_timeout_lasts_through_later_refreshes_for_the_same_key() {
+        on_a_bus(|stage| {
+            let a = stage.player("a", "Playing");
+            let b = stage.player("b", "Paused");
+            let mut link = stage.link();
+            let owner = a.conn.unique_name().unwrap().to_string();
+            let mut round = 0;
+            let answers = link.hear_with(Vec::new(), link.owners.values().cloned().collect(), |link, players| {
+                round += 1;
+                let mut replies = link.ask(players);
+                if round == 1 {
+                    replies.iter_mut().find(|(p, _)| p == &owner).unwrap().1 = Answer::Silent;
+                    b.announces("Paused");
+                } else if round == 2 {
+                    a.announces("Playing");
+                }
+                drain_bus(link);
+                replies
+            });
+            assert_eq!(round, 2, "only b needed a second Get");
+            assert!(!answers.contains_key(&owner));
+            assert_eq!(link.playback(), Status::Paused);
+        });
+    }
+
+    #[test]
+    fn an_invalidated_answer_at_the_retry_limit_cannot_take_a_key() {
+        on_a_bus(|stage| {
+            let a = stage.player("a", "Playing");
+            let b = stage.player("b", "Paused");
+            let mut link = stage.link();
+            let answers = link.hear_with(Vec::new(), link.owners.values().cloned().collect(), |link, players| {
+                let replies = link.ask(players);
+                a.announces("Playing");
+                drain_bus(link);
+                replies
+            });
+            assert_eq!(answers, HashMap::from([(b.conn.unique_name().unwrap().to_string(), Status::Paused)]));
+            assert_eq!(link.playback(), Status::Paused);
+        });
+    }
+
+    #[test]
+    fn simultaneous_timeouts_bound_the_retry_list_and_pause_playback() {
+        on_a_bus(|stage| {
+            let mut link = stage.link();
+            for i in 0..65 {
+                let owner = format!(":1.{i}");
+                link.says(&owner, Status::Playing);
+                link.owners.insert(format!("{PREFIX}player{i}"), owner);
+            }
+            let answers = link.hear_with(Vec::new(), link.owners.values().cloned().collect(), |_, players| players.iter().cloned().map(|p| (p, Answer::Silent)).collect());
+            assert!(answers.is_empty());
+            assert_eq!(link.silent.len(), 64);
+            assert_eq!(link.playback(), Status::Stopped);
         });
     }
 

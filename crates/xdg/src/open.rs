@@ -93,6 +93,16 @@ fn local_hostname() -> Option<String> {
     }
 }
 
+/// One local file URI from a file list or a FileManager1 argument. The
+/// whole URI names the file, so the sender must escape line breaks,
+/// question marks and number signs in its name.
+pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    if uri.contains(['\r', '\n', '?', '#']) {
+        return None;
+    }
+    parse_local_file_url(uri)
+}
+
 /// Parse a local RFC 8089 `file:` URI (`file:///path`, `file://localhost/path`,
 /// `file://localhost./path`, `file://<this-hostname>/path`, or minimal
 /// `file:/path`), stripping `?query`/`#fragment` before strict percent-decoding
@@ -2751,6 +2761,31 @@ mod tests {
             let extra = dotfiles.join("extra.list");
             symlink(&mirror, &extra).unwrap();
             assert_eq!(files_apart(&[&extra, &kept], &[]).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        });
+    }
+
+    #[test]
+    fn a_dangling_chain_of_forty_links_prevents_a_first_save() {
+        crate::in_private_config(&["dangling desktop list"], |_, root| {
+            let config = root.join("config");
+            let choices = choices_file();
+            fs::create_dir_all(choices.parent().unwrap()).unwrap();
+            let mut target = choices.clone();
+            for n in 1..40 {
+                let link = root.join(format!("link-{n}"));
+                symlink(target, &link).unwrap();
+                target = link;
+            }
+            let theirs = config.join("mimeapps.list");
+            symlink(&target, &theirs).unwrap();
+            // At the limit, stat can report ELOOP or ENOENT. Either way,
+            // creating the target would give another desktop our choices.
+            let err = set_default("x-test/a", Some(&Handler::Ours("olo-viewer"))).unwrap_err();
+            assert!(err.kind() == io::ErrorKind::InvalidInput || err.raw_os_error() == Some(libc::ELOOP), "{err}");
+            assert_eq!(fs::read_link(theirs).unwrap(), target);
+            for path in [choices, mirror_file()] {
+                assert_eq!(fs::symlink_metadata(path).unwrap_err().kind(), io::ErrorKind::NotFound);
+            }
         });
     }
 

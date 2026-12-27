@@ -940,7 +940,7 @@ impl PanelView {
             list.state_mut().sort = Some((column, up));
         }
         let name = (panel.mode == Mode::Save).then(|| {
-            let field = text_field(cx, |f| f.name("Save as").with_text(panel.name.clone()));
+            let field = text_field(cx, |f| f.name("Save as").trim_pasted_line_endings().with_text(panel.name.clone()));
             // The name without its extension selected, to type over: a
             // new name keeps the extension that says how it is written.
             let stem = extension_at(&panel.name).unwrap_or(panel.name.len());
@@ -3799,6 +3799,27 @@ mod tests {
             vec![]
         });
         assert_eq!(answer.unwrap().result, PanelResult::Chosen(raw));
+    }
+
+    #[test]
+    fn pasting_a_save_name_keeps_the_space_before_a_line_ending() {
+        let mut lint = crate::lint::Lint::new();
+        let dir = crate::test_dir::new("panel-paste-name-");
+        for name in ["Draft", "Draft "] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        for (pasted, name) in [("Draft\r\n", "Draft"), ("Draft \n", "Draft "), ("Draft ", "Draft ")] {
+            let (_, answer) = driven(&mut lint, FilePanel::save(dir.path(), "initial"), move |v, cx| {
+                v.name.as_ref().unwrap().update(cx, |f, cx| {
+                    f.select_all_text(cx);
+                    f.insert(pasted, cx);
+                });
+                v.message(PanelMsg::Save, cx);
+                v.message(PanelMsg::Replace(true), cx);
+                vec![]
+            });
+            assert_eq!(answer.unwrap().result, PanelResult::Chosen(dir.path().join(name)), "{pasted:?}");
+        }
     }
 
     #[test]

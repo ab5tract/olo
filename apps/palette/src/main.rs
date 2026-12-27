@@ -473,7 +473,7 @@ fn snapped_centred(scale: f32, center: Point<Pixels>, w: f32, h: f32) -> Bounds<
 
 impl Palette {
     fn new(shared: Shared, front: Option<Arc<WindowInfo>>, context: Vec<Item>, cx: &mut Cx<Self>) -> Palette {
-        let query = text_field(cx, |f| f.name("Search").font_size(QUERY_SIZE).hint(Scope::Olo.hint()));
+        let query = text_field(cx, |f| f.name("Search").trim_pasted_line_endings().font_size(QUERY_SIZE).hint(Scope::Olo.hint()));
         query.focus(cx);
         cx.subscribe(&query, |p: &mut Palette, e: &TextFieldEvent, cx| match e {
             TextFieldEvent::Entered => {
