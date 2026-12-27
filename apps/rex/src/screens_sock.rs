@@ -389,6 +389,25 @@ fn c_name(name: &str) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL byte in filename"))
 }
 
+/// In a user namespace that leaves root unmapped, only these system
+/// folders can stand in for root-owned ancestors. Match Rex Link's list.
+fn root_unmapped_owner(path: &Path, owner: u32) -> bool {
+    const SYSTEM_FOLDERS: [&str; 7] = ["/run", "/run/user", "/var", "/var/tmp", "/tmp", "/home", "/var/home"];
+    if !SYSTEM_FOLDERS.iter().any(|f| path == Path::new(f)) {
+        return false;
+    }
+    static UNMAPPED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let unmapped = UNMAPPED.get_or_init(|| {
+        // Each row starts with the first UID mapped inside the namespace.
+        let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
+        if map.lines().any(|l| l.split_whitespace().next() == Some("0")) {
+            return None;
+        }
+        Some(std::fs::read_to_string("/proc/sys/kernel/overflowuid").ok().and_then(|n| n.trim().parse().ok()).unwrap_or(65534))
+    });
+    *unmapped == Some(owner)
+}
+
 /// Verify that every existing ancestor directory of `dir` is either root-owned
 /// without world/group write (unless sticky) or owned by our UID without world
 /// write. Prevents trusting a symlinked or other-user-writable directory tree.
@@ -401,7 +420,7 @@ fn verify_safe_ancestors(dir: &Path, uid: u32) -> io::Result<()> {
         if let Ok(m) = std::fs::metadata(p) {
             let mode = m.mode();
             let auid = m.uid();
-            let safe_root = auid == 0 && ((mode & 0o022) == 0 || (mode & libc::S_ISVTX) != 0);
+            let safe_root = (auid == 0 || root_unmapped_owner(p, auid)) && ((mode & 0o022) == 0 || (mode & libc::S_ISVTX) != 0);
             let safe_self = auid == uid && (mode & 0o002) == 0;
             if !safe_root && !safe_self {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("unsafe ancestor directory {}", p.display())));
@@ -5538,6 +5557,17 @@ mod tests {
     use super::*;
     use olo_screen_pane::ScreenSource;
     use std::{collections::VecDeque, sync::atomic::AtomicUsize};
+
+    #[test]
+    fn only_system_ancestors_can_stand_in_for_unmapped_root() {
+        // In a namespace with only our UID mapped, /home belongs to the
+        // overflow user. Other people's directories have that same owner.
+        let home = Path::new("/home");
+        let owner = std::fs::metadata(home).unwrap().uid();
+        verify_safe_ancestors(&home.join("screen-test"), my_euid()).unwrap();
+        assert!(!root_unmapped_owner(&home.join("someone"), owner));
+        assert!(!root_unmapped_owner(home, owner.wrapping_add(1)));
+    }
 
     fn scratch_dir() -> tempfile::TempDir {
         crate::test_dir::with_limit("screen-", 107 - "/created-by-server/rex-test.sock".len())
