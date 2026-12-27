@@ -94,9 +94,12 @@ impl Store {
         Ok(plan)
     }
 
-    /// Executes a rollback `Plan` via `switch_in`, recording a new History entry that can itself be
-    /// undone.
+    /// Apply a rollback plan and record it in History so it can be undone.
     pub fn go_back(&self, plan: &Plan, sort: &str, title: String, now: i64) -> std::result::Result<Switched, Stop> {
+        self.restore_plan(plan, sort, title, now, None)
+    }
+
+    fn restore_plan(&self, plan: &Plan, sort: &str, title: String, now: i64, undo: Option<&Entry>) -> std::result::Result<Switched, Stop> {
         let other = |e: anyhow::Error| Stop::Other(e.to_string());
         let mut apps = Vec::new();
         for (app, v) in &plan.to {
@@ -120,8 +123,8 @@ impl Store {
             return Err(Stop::Other("Everything is already as it was then.".into()));
         }
         let taken: Vec<i64> = plan.with.iter().map(|e| e.id).collect();
-        let done = self.switch_in(&Change { who: "you".into(), sort: sort.into(), title, body: json!({ "undoes": taken, "lost": plan.lose }), apps, at: now, restore: true })?;
-        Ok(done)
+        let change = Change { who: "you".into(), sort: sort.into(), title, body: json!({ "undoes": taken, "lost": plan.lose }), apps, at: now, restore: true };
+        self.restore_history(&change, undo)
     }
 
     /// Undo a change, and the later ones to the same apps.
@@ -129,7 +132,7 @@ impl Store {
         let other = |e: anyhow::Error| Stop::Other(e.to_string());
         let e = self.entry(change).map_err(other)?;
         let plan = self.plan_undo(change).map_err(other)?;
-        let done = self.go_back(&plan, "undo", format!("Undid: {}", e.title), now)?;
+        let done = self.restore_plan(&plan, "undo", format!("Undid: {}", e.title), now, Some(&e))?;
         for e in plan.with.iter().map(|e| e.id).chain([change]) {
             self.mark_undone(e, done.change).map_err(other)?;
         }

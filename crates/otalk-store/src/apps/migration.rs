@@ -293,6 +293,174 @@ pub(super) fn bound(source: &Lens, origin: &str, direct: bool) -> Lens {
     lens
 }
 
+pub(super) struct History<'a> {
+    pub app: i64,
+    pub entry: &'a super::Entry,
+    pub installed: Option<i64>,
+}
+
+impl History<'_> {
+    // The same type can represent different units. Check the owner
+    // before accepting even a field list that matches exactly.
+    pub(super) fn check_owner(&self, t: &Connection, name: &str, row: &super::KindRow) -> Result<()> {
+        let Some(step) = self.entry.apps.iter().find(|step| step.app == self.app) else { return Ok(()) };
+        let (Some(_), Some(start)) = (step.from, step.to) else { return Ok(()) };
+        // A newer owner can add a conversion or reverse an older one.
+        // In the second case there is no new entry left in row.was.
+        if self.installed != Some(start) && (self.entry.sort == "undo" || t.prepare_cached("select 1 from changes where undone=?")?.exists([self.entry.id])?) {
+            return Err(anyhow!("The app that owns {name} changed after Undo. Review its changes before restoring this version."));
+        }
+        if row.was.iter().rev().filter(|w| w.version >= start).nth(1).is_some() {
+            return Err(anyhow!("Undo the later conversions for {name} one at a time."));
+        }
+        Ok(())
+    }
+}
+
+pub(super) enum Direction {
+    Ordinary,
+    Declared,
+    Backward,
+    Replay(i64, Box<Program>),
+}
+
+pub(super) fn inputs<'a>(program: &'a Program, lens: &Lens, row: &super::KindRow) -> Option<&'a [Field]> {
+    let prior = &program.types.records[program.types.record(&lens.name)? as usize];
+    let fields = &prior.fields[..prior.declared()];
+    let complete = row.fields.iter().all(|(name, shape, _)| fields.iter().any(|f| *f.name == **name && program.types.shape(&f.ty) == *shape));
+    complete.then_some(fields)
+}
+
+// A field type can recur with different units. Undo links identify the
+// conversion. Its version must be last in the history to reverse it.
+pub(super) fn direction(
+    t: &Connection,
+    history: &History<'_>,
+    kind: &str,
+    row: &super::KindRow,
+    fields: &[(String, String, String)],
+    names: &BTreeMap<String, String>,
+    declared: Option<&Lens>,
+) -> Result<Direction> {
+    let app = history.app;
+    let undo = history.entry;
+    let Some(step) = undo.apps.iter().find(|step| step.app == app) else { return Ok(Direction::Ordinary) };
+    let (Some(mut target), Some(installed)) = (step.from, step.to) else { return Ok(Direction::Ordinary) };
+    if row.was.last().is_some_and(|w| w.version == installed) {
+        return Ok(Direction::Backward);
+    }
+    let mismatch = || anyhow!("The recorded conversion for {kind} no longer matches this version. Include a migration for the saved fields.");
+    let mut owner = t.prepare_cached("select 1 from versions where id=? and app=? and change=?")?;
+    let mut bound = |id, change| -> Result<bool> { Ok(owner.exists([id, app, change])? && super::stored_names(t, id)? == *names) };
+    let mut steps = t.prepare_cached(
+        "select c.id, json_extract(step.value, '$.from'), json_extract(step.value, '$.to')
+         from changes c, json_each(c.apps) step
+         where c.undone=?1 and c.id<?1 and json_extract(step.value, '$.app')=?2
+         order by c.id limit ?3",
+    )?;
+    let mut same_code = t.prepare_cached(
+        "select 1 from versions v join versions source on source.id in (?2,?3)
+         where v.id=?1 and v.code=source.code and v.checks=source.checks",
+    )?;
+    let mut cursor = undo.id;
+    let mut reverse = false;
+    let (change, before, id) = loop {
+        let limit = if declared.is_some() { -1 } else { 3 };
+        let rows = steps.query_map(params![cursor, app, limit], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            if cursor == undo.id && undo.sort == "undo" {
+                return Err(mismatch());
+            }
+            // Undo also rolls back later changes to this app. A title
+            // edit can precede the conversion we now need to reverse.
+            if cursor == undo.id
+                && let Some(last) = row.was.last().filter(|w| w.version > installed)
+            {
+                if history.installed.is_none_or(|current| current < last.version)
+                    || !bound(installed, undo.id)?
+                    || !t.prepare_cached("select 1 from versions where id=? and app=?")?.exists([last.version, app])?
+                    || super::stored_names(t, last.version)? != *names
+                    || !super::differ(fields, &last.fields).is_empty()
+                {
+                    return Err(mismatch());
+                }
+                return Ok(Direction::Backward);
+            }
+            return Ok(Direction::Declared);
+        }
+        if cursor == undo.id && (history.installed != Some(installed) || !bound(installed, undo.id)?) {
+            return Err(mismatch());
+        }
+        match rows.as_slice() {
+            [(change, Some(from), Some(to))] if *to == target && bound(*to, *change)? => {
+                reverse = !reverse;
+                cursor = *change;
+                target = *from;
+            }
+            [(change, Some(before), Some(id)), later @ ..] if !later.is_empty() && (later.len() == 1 || declared.is_some()) => {
+                let mut previous = *id;
+                for &(update, from, to) in later {
+                    let Some(to) = to else { return Err(mismatch()) };
+                    if from != Some(previous) || previous >= to || !bound(to, update)? {
+                        return Err(mismatch());
+                    }
+                    if to != target && !same_code.exists([to, *id, target])? {
+                        return Err(mismatch());
+                    }
+                    previous = to;
+                }
+                if previous != target {
+                    return Err(mismatch());
+                }
+                break (*change, *before, *id);
+            }
+            _ => return Err(mismatch()),
+        }
+    };
+    for version in [before, id] {
+        if super::stored_names(t, version)? != *names {
+            return Err(mismatch());
+        }
+    }
+    let version = super::version(t, id)?;
+    let earlier = super::version(t, before)?;
+    if version.change != change || version.app != app || earlier.app != app || earlier.id >= id || id >= target {
+        return Err(mismatch());
+    }
+
+    if reverse {
+        return if row.was.last().is_some_and(|w| w.version == id) { Ok(Direction::Backward) } else { Err(mismatch()) };
+    }
+    let old = super::build(t, &earlier.parts, &[])?;
+    let Some(i) = old.types.record(kind) else { return Err(mismatch()) };
+    if !old.brings.contains(&i) || old.lenses.iter().any(|l| &*l.name == kind) || super::differ(&super::told(&old.types, i), fields).is_empty() {
+        return Err(mismatch());
+    }
+
+    let program = super::build(t, &version.parts, &[])?;
+    let [lens] = program.lenses.as_slice() else { return Err(mismatch()) };
+    let Some(index) = program.types.record(&lens.from) else { return Err(mismatch()) };
+    if &*lens.from != kind || !program.brings.contains(&index) || program.brings.iter().any(|&i| i != index && program.types.records[i as usize].name != lens.name) {
+        return Err(mismatch());
+    }
+    if row.was.iter().any(|w| w.version == id) || inputs(&program, lens, row).is_none() {
+        return Err(mismatch());
+    }
+    let original = super::told(&program.types, index);
+    // A later declaration can add fields, but its units must still
+    // match the lens that originally converted the rows.
+    if let Some(current) = declared {
+        if current != lens || !super::differ(&original, fields).is_empty() {
+            return Err(mismatch());
+        }
+        return Ok(Direction::Declared);
+    }
+    if !fields.iter().all(|(name, shape, _)| original.iter().any(|(n, s, _)| n == name && s == shape)) {
+        return Err(mismatch());
+    }
+    Ok(Direction::Replay(id, Box::new(program)))
+}
+
 pub(super) struct Earlier {
     pub lens: Lens,
     pub types: Types,

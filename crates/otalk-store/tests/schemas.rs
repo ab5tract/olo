@@ -885,6 +885,520 @@ fn an_earlier_reader_still_supplies_its_recipe_default_on_rollback() {
     assert_eq!(read(), tea);
 }
 
+fn rolled_recipe() -> (World, i64, i64, i64, i64, Parts) {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let definition = r#"Text = "No instructions""#;
+    let extended = TEA.replace("minutes: Int", &format!("minutes: Int, instructions: {definition}"));
+    let reader = w.add("Recipes", &extended.replace("app Kitchen", "app Recipes"));
+    let published = w.store.switch_in(&w.alter(owner, |p| p.code = recipe_conversion(definition, definition))).unwrap();
+    let conversion = w.store.app(owner).unwrap().unwrap().version.id;
+    let trim = w.alter(owner, |p| {
+        p.code = TEA.replace("minutes: Int", "minutes: Duration");
+        p.title = "Preparation time".into();
+    });
+    w.store.switch_in(&trim).unwrap();
+    let target = (*w.store.app(owner).unwrap().unwrap().version.parts).clone();
+    let rolled = w.store.undo(published.change, NOW).unwrap();
+    (w, owner, reader, conversion, rolled.change, target)
+}
+
+#[test]
+fn redo_uses_the_recorded_conversion_after_the_owner_removed_its_lens() {
+    let (World { _dir, store }, owner, reader, _, mut rollback, target) = rolled_recipe();
+    drop(store);
+    let store = Store::open(_dir.path()).unwrap();
+    let w = World { _dir, store };
+    let edit = Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("minutes".into(), json!(7))].into_iter().collect() };
+    w.store.edit(&[edit], &you()).unwrap();
+    let old = json!({"name":"Tea","minutes":7});
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    let read = || w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body.as_ref().clone();
+    let mut plain = w.alter(owner, |p| *p = target.clone());
+    for restore in [false, true] {
+        plain.restore = restore;
+        plain.sort = "undo".into();
+        assert!(w.store.preview_change(&plain).is_err());
+        assert!(w.store.switch_in(&plain).is_err());
+        assert_eq!(tea(), old);
+    }
+    for _ in 0..2 {
+        let redo = w.store.undo(rollback, NOW).unwrap();
+        assert_eq!(*w.store.app(owner).unwrap().unwrap().version.parts, target);
+        assert_eq!(tea(), json!({"name":"Tea","minutes":420_000}));
+        assert_eq!(read(), old);
+        rollback = w.store.undo(redo.change, NOW).unwrap().change;
+        assert_eq!(tea(), old);
+        assert_eq!(read(), old);
+    }
+}
+
+#[test]
+fn redo_requires_the_recorded_conversion_and_its_original_binding() {
+    for invalid in [false, true] {
+        let (w, owner, _, conversion, rollback, _) = rolled_recipe();
+        let sql = if invalid {
+            "update versions set code=replace(code,'Text(r.name)','Text(r.invalid)') where id=?"
+        } else {
+            "update versions set extra=json_set(extra,'$.kinds.Recipe','Other.Recipe') where id=?"
+        };
+        let c = rusqlite::Connection::open(w._dir.path().join("records.sqlite3")).unwrap();
+        c.execute(sql, [conversion]).unwrap();
+        drop(c);
+        let version = w.store.app(owner).unwrap().unwrap().version;
+        let before = w.store.newest().unwrap();
+        assert!(w.store.undo(rollback, NOW).is_err());
+        assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+        assert_eq!(w.store.newest().unwrap(), before);
+        assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap(), json!({"name":"Tea","minutes":5}));
+    }
+}
+
+fn minutes_in(unit: &str) -> String {
+    TEA.replace("minutes: Int", "minutes: Duration")
+        + &format!(
+            r#"
+        kind OldRecipe {{ name: Text, minutes: Int }}
+        lens OldRecipe from Recipe {{
+           name = name
+           minutes = minutes / {unit}
+        }}"#
+        )
+}
+
+#[test]
+fn redo_never_picks_a_different_conversion_with_the_same_target_type() {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let convert = |unit: &str| w.alter(owner, |p| p.code = minutes_in(unit));
+    let first = w.store.switch_in(&convert("1min")).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.code = TEA.into())).unwrap();
+    w.store.switch_in(&convert("1s")).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.code = TEA.replace("minutes: Int", "minutes: Duration"))).unwrap();
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(tea()["minutes"], 5000);
+    let rolled = w.store.undo(first.change, NOW).unwrap();
+    assert_eq!(tea()["minutes"], 5);
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(rolled.change, NOW).is_err(), "unexpectedly saved {}", tea());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(tea()["minutes"], 5);
+}
+
+#[test]
+fn redo_cannot_borrow_a_lens_that_did_not_convert_the_records() {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":60}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let install = |code| w.store.switch_in(&w.alter(owner, |p| p.code = code)).unwrap();
+    install(minutes_in("1s"));
+    let unused = install(minutes_in("1min"));
+    install(TEA.replace("minutes: Int", "minutes: Duration"));
+    let rolled = w.store.undo(unused.change, NOW).unwrap();
+    install(TEA.into());
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(tea()["minutes"], 60);
+    assert!(w.store.undo(rolled.change, NOW).is_err(), "unexpectedly saved {}", tea());
+    assert_eq!(tea()["minutes"], 60);
+}
+
+#[test]
+fn redo_checks_edits_made_after_the_rollback() {
+    let (w, owner, _, _, rollback, _) = rolled_recipe();
+    let long = Edit::Add { kind: "Recipe".into(), id: "soup".into(), body: json!({"name":"Soup","minutes":i64::MAX}) };
+    w.store.edit(&[long], &you()).unwrap();
+    let before = w.store.newest().unwrap();
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    assert!(w.store.undo(rollback, NOW).is_err());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"], 5);
+    assert_eq!(w.store.get("Recipe", "soup").unwrap().unwrap()["minutes"], i64::MAX);
+}
+
+#[test]
+fn redo_cannot_reuse_a_conversion_after_more_owner_versions() {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let install = |code| w.store.switch_in(&w.alter(owner, |p| p.code = code)).unwrap();
+    let first = install(minutes_in("1min"));
+    install(TEA.replace("minutes: Int", "minutes: Duration"));
+    let rolled = w.store.undo(first.change, NOW).unwrap();
+    let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(tea()["minutes"], 5);
+    install(
+        TEA.replace("minutes: Int", "minutes: Num")
+            + r#"
+        kind OldInt { name: Text, minutes: Int }
+        lens OldInt from Recipe {
+            name = name
+            minutes = minutes / 10
+        }"#,
+    );
+    install(
+        TEA.to_owned()
+            + r#"
+        kind OldNum { name: Text, minutes: Num }
+        lens OldNum from Recipe {
+            name = name
+            minutes = minutes * 1
+        }"#,
+    );
+    assert_eq!(tea()["minutes"], 50);
+    let current = w.store.app(owner).unwrap().unwrap().version;
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(rolled.change, NOW).is_err(), "unexpectedly saved {}", tea());
+    assert_eq!(tea()["minutes"], 50);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, current);
+    assert_eq!(w.store.newest().unwrap(), before);
+}
+
+#[test]
+fn redo_checks_each_version_after_prior_undo_cycles() {
+    enum Changed {
+        Target,
+        Earlier,
+        Installed,
+        Owner,
+    }
+    for changed in [Changed::Target, Changed::Earlier, Changed::Installed, Changed::Owner] {
+        let (w, owner, reader, _, rollback, _) = rolled_recipe();
+        let earlier = w.store.app(owner).unwrap().unwrap().version.id;
+        let redone = w.store.undo(rollback, NOW).unwrap();
+        let target = w.store.app(owner).unwrap().unwrap().version.id;
+        let rolled = w.store.undo(redone.change, NOW).unwrap();
+        let current = w.store.app(owner).unwrap().unwrap().version.id;
+        let before = w.store.newest().unwrap();
+        let c = rusqlite::Connection::open(w._dir.path().join("records.sqlite3")).unwrap();
+        let alias = "update versions set extra=json_set(extra,'$.kinds.Recipe','Other.Recipe') where id=?";
+        match changed {
+            Changed::Target => c.execute(alias, [target]),
+            Changed::Earlier => c.execute(alias, [earlier]),
+            Changed::Installed => c.execute(alias, [current]),
+            Changed::Owner => c.execute("update versions set app=? where id=?", [reader, earlier]),
+        }
+        .unwrap();
+        drop(c);
+        let tea = || w.store.get("Recipe", "tea").unwrap().unwrap();
+        assert!(w.store.undo(rolled.change, NOW).is_err(), "unexpectedly saved {}", tea());
+        assert_eq!(tea()["minutes"], 5);
+        assert_eq!(w.store.app(owner).unwrap().unwrap().version.id, current);
+        assert_eq!(w.store.newest().unwrap(), before);
+    }
+}
+
+#[test]
+fn redo_allows_later_record_edits_and_other_app_versions() {
+    let (w, owner, reader, _, rollback, target) = rolled_recipe();
+    let update = w.alter(reader, |p| p.title = "Tea recipes".into());
+    w.store.switch_in(&update).unwrap();
+    let other = w.store.app(reader).unwrap().unwrap().version;
+    let edit = Edit::Change { kind: "Recipe".into(), id: "tea".into(), fields: [("minutes".into(), json!(9))].into_iter().collect() };
+    w.store.edit(&[edit], &you()).unwrap();
+    w.store.undo(rollback, NOW).unwrap();
+    assert_eq!(*w.store.app(owner).unwrap().unwrap().version.parts, target);
+    assert_eq!(w.store.app(reader).unwrap().unwrap().version, other);
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"], 540_000);
+    assert_eq!(w.door(reader).things(&all("Recipe"), NOW).unwrap()[0].body["minutes"], 9);
+}
+
+fn recipe_as_num(scale: i64) -> String {
+    TEA.replace("minutes: Int", "minutes: Num")
+        + &format!(
+            r#"
+        kind OldInt {{ name: Text, minutes: Int }}
+        lens OldInt from Recipe {{
+            name = name
+            minutes = minutes / {scale}
+        }}"#
+        )
+}
+
+fn recipe_as_int() -> String {
+    TEA.to_owned()
+        + r#"
+        kind OldNum { name: Text, minutes: Num }
+        lens OldNum from Recipe {
+            name = name
+            minutes = minutes * 1
+        }"#
+}
+
+fn older_numeric_recipe() -> (World, i64, i64, i64) {
+    let w = world();
+    let num = TEA.replace("minutes: Int", "minutes: Num");
+    let owner = w.add("Kitchen", &num);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let install = |code| w.store.switch_in(&w.alter(owner, |p| p.code = code)).unwrap();
+    let older = install(recipe_as_int());
+    install(TEA.into());
+    let converted = install(recipe_as_num(10));
+    install(num);
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"], 50.0);
+    let rolled = w.store.undo(converted.change, NOW).unwrap();
+    (w, owner, older.change, rolled.change)
+}
+
+#[test]
+fn redo_direction_prefers_the_recorded_conversion_over_an_older_type_match() {
+    let (w, _, older, mut rolled) = older_numeric_recipe();
+    let value = || w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"].as_f64().unwrap();
+    assert_eq!(value(), 5.0);
+    for _ in 0..2 {
+        let redone = w.store.undo(rolled, NOW).unwrap();
+        assert_eq!(value(), 50.0);
+        rolled = w.store.undo(redone.change, NOW).unwrap().change;
+        assert_eq!(value(), 5.0);
+    }
+    w.store.undo(older, NOW).unwrap();
+    assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"], 5.0);
+}
+
+#[test]
+fn undoing_a_title_change_reverses_the_later_conversion_only_once() {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.code = recipe_as_num(10))).unwrap();
+    let source = w.store.app(owner).unwrap().unwrap().version.parts;
+    let title = w.store.switch_in(&w.alter(owner, |p| p.title = "Brew time".into())).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.code = recipe_as_int())).unwrap();
+    let read = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(read()["minutes"], 50);
+    w.store.undo(title.change, NOW).unwrap();
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version.parts, source);
+    assert_eq!(read()["minutes"], 50.0);
+}
+
+fn refuse_partial_undo(steps: &[String], expected: J) {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let title = w.store.switch_in(&w.alter(owner, |p| p.title = "Brew time".into())).unwrap();
+    for code in steps {
+        w.store.switch_in(&w.alter(owner, |p| p.code = code.clone())).unwrap();
+    }
+    let read = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(read()["minutes"], expected);
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(title.change, NOW).is_err(), "partial rollback left {}", read());
+    assert_eq!(read()["minutes"], expected);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+    assert_eq!(w.store.newest().unwrap(), before);
+}
+
+#[test]
+fn undoing_a_title_cannot_skip_a_chain_of_numeric_conversions() {
+    refuse_partial_undo(&[recipe_as_num(10), recipe_as_int(), recipe_as_num(2)], json!(100.0));
+}
+
+#[test]
+fn undoing_a_title_cannot_treat_changed_units_as_the_original_integer() {
+    refuse_partial_undo(&[recipe_as_num(10), recipe_as_int()], json!(50));
+}
+
+#[test]
+fn redo_direction_cannot_consume_an_unrelated_later_conversion() {
+    for same_shape in [true, false] {
+        let w = world();
+        let num = TEA.replace("minutes: Int", "minutes: Num");
+        let owner = w.add("Kitchen", TEA);
+        let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+        w.store.edit(&[tea], &you()).unwrap();
+        let install = |code| w.store.switch_in(&w.alter(owner, |p| p.code = code)).unwrap();
+        let converted = install(recipe_as_num(60));
+        install(num);
+        let rolled = w.store.undo(converted.change, NOW).unwrap();
+        assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"], 5);
+        install(recipe_as_num(10));
+        if !same_shape {
+            install(recipe_as_int());
+        }
+        let before = w.store.newest().unwrap();
+        let version = w.store.app(owner).unwrap().unwrap().version;
+        let result = w.store.undo(rolled.change, NOW);
+        assert!(result.is_err(), "redo accepted a different migration");
+        assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+        assert_eq!(w.store.newest().unwrap(), before);
+        assert_eq!(w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"], if same_shape { json!(50.0) } else { json!(50) });
+    }
+}
+
+#[test]
+fn redo_cannot_treat_an_earlier_numeric_schema_as_the_one_it_installed() {
+    let (w, owner, _, rolled) = older_numeric_recipe();
+    let num = TEA.replace("minutes: Int", "minutes: Num");
+    w.store.switch_in(&w.alter(owner, |p| p.code = num)).unwrap();
+    let read = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(read()["minutes"], 5.0);
+    let before = w.store.newest().unwrap();
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    assert!(w.store.undo(rolled, NOW).is_err());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+    assert_eq!(read()["minutes"], 5.0);
+}
+
+#[test]
+fn redo_direction_does_not_fall_back_to_an_older_lens_after_a_binding_change() {
+    let (w, owner, _, rolled) = older_numeric_recipe();
+    let target = w.store.entry(rolled).unwrap().apps[0].from.unwrap();
+    let c = rusqlite::Connection::open(w._dir.path().join("records.sqlite3")).unwrap();
+    c.execute("update versions set extra=json_set(extra,'$.kinds.Recipe','Other.Recipe') where id=?", [target]).unwrap();
+    drop(c);
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(rolled, NOW).is_err());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+}
+
+#[test]
+fn redo_direction_requires_every_current_input_of_the_recorded_lens() {
+    let (w, owner, _, rolled) = older_numeric_recipe();
+    let code = TEA.replace("app Kitchen", "app Recipes").replace("minutes: Int", "minutes: Int, note: Text? = none");
+    let visitor = w.add("Recipes", &code);
+    assert_eq!(&*w.door(visitor).ready.vias["Recipe"].kind, "Recipe");
+    let before = w.store.newest().unwrap();
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    assert!(w.store.undo(rolled, NOW).is_err());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+}
+
+#[test]
+fn redo_direction_preserves_an_explicit_lens_and_an_ordinary_go_back() {
+    let w = world();
+    let num = TEA.replace("minutes: Int", "minutes: Num");
+    let owner = w.add("Kitchen", &num);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let install = |code| w.store.switch_in(&w.alter(owner, |p| p.code = code)).unwrap();
+    let old = install(recipe_as_int());
+    let converted = install(recipe_as_num(10));
+    let value = || w.store.get("Recipe", "tea").unwrap().unwrap()["minutes"].as_f64().unwrap();
+    assert_eq!(value(), 50.0);
+    let rolled = w.store.undo(converted.change, NOW).unwrap();
+    assert_eq!(value(), 5.0);
+    let redo = w.store.undo(rolled.change, NOW).unwrap();
+    assert_eq!(value(), 50.0);
+    w.store.undo(redo.change, NOW).unwrap();
+    assert_eq!(value(), 5.0);
+    let plan = w.store.plan_undo(old.change).unwrap();
+    w.store.go_back(&plan, "back", "Restore the original recipe".into(), NOW).unwrap();
+    assert_eq!(value(), 5.0);
+}
+
+#[test]
+fn redo_direction_rejects_missing_history_with_an_older_matching_type() {
+    let (w, owner, _, rolled) = older_numeric_recipe();
+    let c = rusqlite::Connection::open(w._dir.path().join("records.sqlite3")).unwrap();
+    c.execute("update changes set undone=null where undone=?", [rolled]).unwrap();
+    drop(c);
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(rolled, NOW).is_err());
+    assert_eq!(w.store.newest().unwrap(), before);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+}
+
+fn explicit_recipe_case(note: bool) {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let first = w.store.switch_in(&w.alter(owner, |p| p.code = minutes_in("1min"))).unwrap();
+    if note {
+        let update = w.alter(owner, |p| p.code = p.code.replacen("minutes: Duration", "minutes: Duration, note: Text? = none", 1));
+        w.store.switch_in(&update).unwrap();
+    } else {
+        for title in ["Preparation time", "Brew time"] {
+            w.store.switch_in(&w.alter(owner, |p| p.title = title.into())).unwrap();
+        }
+    }
+    let latest = w.store.app(owner).unwrap().unwrap().version.parts;
+    let read = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(read()["minutes"], 300_000);
+    let rolled = w.store.undo(first.change, NOW).unwrap();
+    assert_eq!(read()["minutes"], 5);
+    let redo = w.store.undo(rolled.change, NOW).unwrap();
+    assert_eq!(read()["minutes"], 300_000);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version.parts, latest);
+    w.store.undo(redo.change, NOW).unwrap();
+    assert_eq!(read()["minutes"], 5);
+}
+
+#[test]
+fn title_updates_keep_a_complete_explicit_lens_usable_on_redo() {
+    explicit_recipe_case(false);
+}
+
+#[test]
+fn an_added_optional_field_keeps_a_complete_explicit_lens_usable_on_redo() {
+    explicit_recipe_case(true);
+}
+
+fn changed_recipe_lens(extra: bool) {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let tea = Edit::Add { kind: "Recipe".into(), id: "tea".into(), body: json!({"name":"Tea","minutes":5}) };
+    w.store.edit(&[tea], &you()).unwrap();
+    let first = w.store.switch_in(&w.alter(owner, |p| p.code = minutes_in("1min"))).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.code = minutes_in("1s"))).unwrap();
+    if extra {
+        w.store.switch_in(&w.alter(owner, |p| p.title = "Preparation time".into())).unwrap();
+    }
+    let read = || w.store.get("Recipe", "tea").unwrap().unwrap();
+    assert_eq!(read()["minutes"], 300_000);
+    let rollback = w.store.undo(first.change, NOW).unwrap();
+    assert_eq!(read()["minutes"], 5);
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(rollback.change, NOW).is_err(), "redo saved {}", read());
+    assert_eq!(read()["minutes"], 5);
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+    assert_eq!(w.store.newest().unwrap(), before);
+}
+
+#[test]
+fn redo_cannot_substitute_seconds_for_the_original_minutes() {
+    changed_recipe_lens(false);
+}
+
+#[test]
+fn redo_checks_the_original_units_after_another_title_change() {
+    changed_recipe_lens(true);
+}
+
+#[test]
+fn redo_checks_the_binding_of_an_explicit_lens_after_title_changes() {
+    let w = world();
+    let owner = w.add("Kitchen", TEA);
+    let first = w.store.switch_in(&w.alter(owner, |p| p.code = minutes_in("1min"))).unwrap();
+    let update = w.store.switch_in(&w.alter(owner, |p| p.title = "Brew time".into())).unwrap();
+    w.store.switch_in(&w.alter(owner, |p| p.title = "Tea time".into())).unwrap();
+    let rolled = w.store.undo(first.change, NOW).unwrap();
+    let c = rusqlite::Connection::open(w._dir.path().join("records.sqlite3")).unwrap();
+    c.execute("update versions set extra=json_set(extra,'$.kinds.Recipe','Other.Recipe') where id=?", [update.apps[0].to.unwrap()]).unwrap();
+    drop(c);
+    let version = w.store.app(owner).unwrap().unwrap().version;
+    let before = w.store.newest().unwrap();
+    assert!(w.store.undo(rolled.change, NOW).is_err());
+    assert_eq!(w.store.app(owner).unwrap().unwrap().version, version);
+    assert_eq!(w.store.newest().unwrap(), before);
+}
+
 #[test]
 fn a_renamed_recipe_field_preserves_what_an_earlier_reader_saw() {
     let w = world();

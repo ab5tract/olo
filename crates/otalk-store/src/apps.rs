@@ -720,7 +720,7 @@ impl Store {
         let records = crate::data::shared_revision_in(&tx)?;
         let sequence = crate::batch::cursor(&tx)?;
         let old = schema_shapes(&tx)?;
-        stage(&tx, change, &self.zone(), None, None)?;
+        stage(&tx, change, &self.zone(), None, None, None)?;
         let new = schema_shapes(&tx)?;
         let names = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
         let mut fields = vec![];
@@ -747,9 +747,17 @@ impl Store {
     }
 
     fn switch(&self, change: &Change, local: Option<Arc<Program>>) -> std::result::Result<Switched, Stop> {
+        self.switch_with_history(change, local, None)
+    }
+
+    pub(crate) fn restore_history(&self, change: &Change, undo: Option<&Entry>) -> std::result::Result<Switched, Stop> {
+        self.switch_with_history(change, None, undo)
+    }
+
+    fn switch_with_history(&self, change: &Change, local: Option<Arc<Program>>, undo: Option<&Entry>) -> std::result::Result<Switched, Stop> {
         let zone = self.zone();
         let previous = self.0.caller.lock().unwrap().clone();
-        let done = self.step(|t| stage(t, change, &zone, local, previous));
+        let done = self.step(|t| stage(t, change, &zone, local, previous, undo));
         match done {
             Ok(Staged { switched, touched, binding, caller }) => {
                 *self.0.caller.lock().unwrap() = caller;
@@ -1016,7 +1024,7 @@ impl CheckedCaller {
     }
 }
 
-fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: Option<Arc<Program>>, previous: Option<Arc<CheckedCaller>>) -> Result<Staged> {
+fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: Option<Arc<Program>>, previous: Option<Arc<CheckedCaller>>, undo: Option<&Entry>) -> Result<Staged> {
     let local_edit = local.is_some();
     if let Some(program) = &local {
         let [To::New { parts, .. } | To::Parts { parts, .. }] = change.apps.as_slice() else { return Err(anyhow!("Bind one app at a time.")) };
@@ -1038,7 +1046,7 @@ fn stage(t: &Connection, change: &Change, zone: &jiff::tz::TimeZone, mut local: 
         .collect();
     let mut binding = None;
     for to in &change.apps {
-        let (step, ready) = switch_one(t, change, id, (to, local.take()), &new, zone, &mut touched)?;
+        let (step, ready) = switch_one(t, change, id, (to, local.take(), undo), &new, zone, &mut touched)?;
         // Another step can still migrate these kinds. A rename can also
         // change which source an imported app name resolves to.
         if change.apps.len() == 1 && !change.restore {
@@ -1077,7 +1085,7 @@ fn switch_one(
     t: &Connection,
     change: &Change,
     id: i64,
-    (to, local): (&To, Option<Arc<Program>>),
+    (to, local, undo): (&To, Option<Arc<Program>>, Option<&Entry>),
     new: &[(Arc<str>, &Parts)],
     zone: &jiff::tz::TimeZone,
     touched: &mut BTreeSet<Arc<str>>,
@@ -1134,7 +1142,8 @@ fn switch_one(
     let v = t.last_insert_rowid();
     t.execute("update apps set version = ?2, name = ?3 where id = ?1", params![app, v, &*program.name]).map_err(|_| Stop::Other(format!("An app called {} already exists.", program.name)))?;
     let who = Who { app: format!("app {app}"), why: change.title.clone(), action: -id, at: change.at };
-    keep_kinds(t, &program, (app, v, from.map(|(v, _)| v)), &names, &who, zone, touched)?;
+    let undo = undo.map(|entry| migration::History { app, entry, installed: from.and_then(|(id, active)| active.then_some(id)) });
+    keep_kinds(t, &program, (app, v, from.map(|(v, _)| v), undo), &names, &who, zone, touched)?;
     keep_rules(t, &program, app, &names)?;
     if change.restore {
         restore_kept(t, &program, app, &who)?;
@@ -1165,7 +1174,7 @@ fn switch_one(
 fn keep_kinds(
     t: &Connection,
     p: &Program,
-    (app, version, before): (i64, i64, Option<i64>),
+    (app, version, before, undo): (i64, i64, Option<i64>, Option<migration::History<'_>>),
     names: &BTreeMap<String, String>,
     who: &Who,
     zone: &jiff::tz::TimeZone,
@@ -1185,6 +1194,11 @@ fn keep_kinds(
             t.execute("insert into kinds(name, about, fields, app) values(?1, '', ?2, ?3)", params![&*name, serde_json::to_string(&row)?, app.to_string()])?;
             continue;
         };
+        if let Some(history) = &undo
+            && by == app.to_string()
+        {
+            history.check_owner(t, &name, &row)?;
+        }
         let clash = differ(&mine, &row.fields);
         if clash.is_empty() {
             for f in mine {
@@ -1200,21 +1214,31 @@ fn keep_kinds(
             let what = clash.join(", ");
             return Err(Stop::Other(format!("Another app already defines {} differently, with {}.", crate::words::plain(&what), one(&r.name))).into());
         } else {
+            use migration::Direction;
+            let mut candidates = p.lenses.iter().filter(|l| l.from == r.name).filter_map(|l| migration::inputs(p, l, &row).map(|fields| (l, fields))).peekable();
+            let reverse = row.was.last().filter(|w| differ(&mine, &w.fields).is_empty());
+            let direction = match &undo {
+                Some(history) => {
+                    let declared = candidates.peek().filter(|_| reverse.is_none()).map(|(lens, _)| *lens);
+                    migration::direction(t, history, &r.name, &row, &mine, names, declared)?
+                }
+                None => Direction::Ordinary,
+            };
+            if let Direction::Replay(prior, conversion) = direction {
+                keep_kinds(t, &conversion, (app, prior, before, None), names, who, zone, touched)?;
+                continue;
+            }
             let old = row.fields.clone();
-            // A view may omit fields. A migration must account for every
-            // declared field, including fields contributed by another app.
-            let mut candidates = p.lenses.iter().filter(|l| l.from == r.name).filter_map(|l| {
-                let prior = &p.types.records[p.types.record(&l.name)? as usize];
-                let fields = &prior.fields[..prior.declared()];
-                let complete = old.iter().all(|(name, shape, _)| fields.iter().any(|f| *f.name == **name && p.types.shape(&f.ty) == *shape));
-                complete.then_some((l, fields))
-            });
             let previous = row.was.last().cloned();
             let mut recorded = None;
-            let (lens, inputs) = if let Some((l, fields)) = candidates.next() {
+            let (lens, inputs) = if !matches!(direction, Direction::Backward)
+                && let Some((l, fields)) = candidates.next()
+            {
                 anyhow::ensure!(candidates.next().is_none(), "Choose one migration for {name}.");
                 (l.clone(), Some(fields))
-            } else if let Some(w) = previous.as_ref().filter(|w| differ(&mine, &w.fields).is_empty()) {
+            } else if !matches!(direction, Direction::Declared)
+                && let Some(w) = reverse
+            {
                 let earlier = recorded.insert(migration::Earlier::load(t, w)?);
                 // Other apps can have extended the previous kind. Its lens
                 // still declares those fields even when the table is empty.
