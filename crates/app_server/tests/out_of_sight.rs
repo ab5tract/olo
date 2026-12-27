@@ -556,6 +556,12 @@ fn sharing_a_minimized_window_keeps_its_picture_live() {
 /// and a repair requested elsewhere must both land in the right row.
 #[test]
 fn a_shared_window_repairs_the_viewers_buffer_alongside_its_own_changes() {
+    for sealed in [false, true] {
+        check_padded_capture(sealed);
+    }
+}
+
+fn check_padded_capture(sealed: bool) {
     let server = Server::start();
     let mut app = App::connect(&server, 6);
     let a = app.open("olo.test.share");
@@ -568,7 +574,15 @@ fn a_shared_window_repairs_the_viewers_buffer_alongside_its_own_changes() {
     assert_eq!((w, h), (SIZE.0 * app.scale, SIZE.1 * app.scale));
     let stride = w * 4 + 16;
     let len = 32 + h * stride;
-    let file = tempfile::tempfile_in(server.dir.path()).unwrap();
+    let file = if sealed {
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+        let file = File::from(memfd_create(c"capture", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap());
+        file.set_len(len as u64).unwrap();
+        fcntl_add_seals(&file, SealFlags::SHRINK).unwrap();
+        file
+    } else {
+        tempfile::tempfile_in(server.dir.path()).unwrap()
+    };
     file.write_all_at(&vec![0xaa; len as usize], 0).unwrap();
     let pool = app.client.shm.as_ref().unwrap().create_pool(file.as_fd(), len, &qh, ());
     let buffer = pool.create_buffer(32, w, h, stride, wl_shm::Format::Xrgb8888, &qh, ());
@@ -584,11 +598,13 @@ fn a_shared_window_repairs_the_viewers_buffer_alongside_its_own_changes() {
     // (Written over without a word to app_server, to see what it copies.)
     file.write_all_at(&[0x55; 4], at(w - 1, h - 1)).unwrap();
 
-    // Two otherwise black frames differ in a small square.
+    // Different red and blue values catch a swap on either read path.
     let mut next = vec![0; POOL];
     for y in 16..32 {
         let start = ((y * w + 20) * 4) as usize;
-        next[start..start + 16 * 4].fill(255);
+        for pixel in next[start..start + 16 * 4].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0x21, 0x54, 0xb7, 0xff]);
+        }
     }
     app.file.write_all_at(&next, POOL as u64).unwrap();
     let paint = |app: &App, offset| {
@@ -601,10 +617,13 @@ fn a_shared_window_repairs_the_viewers_buffer_alongside_its_own_changes() {
     };
     paint(&app, POOL as i32);
     app.capture_into(&share, &buffer, Some((63, 45, 1, 1)));
-    assert_eq!(pixel(24, 18), [255; 3]);
+    assert_eq!(pixel(24, 18), [0x21, 0x54, 0xb7]);
     assert_eq!(pixel(63, 45), [0; 3]);
     assert_eq!(pixel(24, h - 19), [0; 3]);
     assert_eq!(pixel(w, 18), [0xaa; 3], "row padding");
+    let mut prefix = [0; 32];
+    file.read_exact_at(&mut prefix, 0).unwrap();
+    assert_eq!(prefix, [0xaa; 32], "pool offset");
     assert_eq!(pixel(w - 1, h - 1), [0x55; 3], "only the bounds of the damage are copied");
     paint(&app, 0);
     app.capture_into(&share, &buffer, None);
@@ -616,7 +635,7 @@ fn a_shared_window_repairs_the_viewers_buffer_alongside_its_own_changes() {
     let fresh = pool.create_buffer(32, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
     file.write_all_at(&vec![0xaa; len as usize], 0).unwrap();
     app.capture_into(&share, &fresh, None);
-    assert_eq!(pixel(24, 18), [255; 3]);
+    assert_eq!(pixel(24, 18), [0x21, 0x54, 0xb7]);
     assert_eq!(pixel(w - 1, h - 1), [0; 3]);
     fresh.destroy();
     buffer.destroy();

@@ -762,7 +762,7 @@ impl Capture {
         let len = (stride * h) as usize;
         // SAFETY: a fresh memfd, owned from here on.
         let fd = unsafe {
-            let raw = libc::memfd_create(c"olo-portal-frame".as_ptr(), libc::MFD_CLOEXEC);
+            let raw = libc::memfd_create(c"olo-portal-frame".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
             if raw < 0 {
                 return Err(std::io::Error::last_os_error().to_string());
             }
@@ -770,6 +770,13 @@ impl Capture {
         };
         let file = std::fs::File::from(fd);
         file.set_len(len as u64).map_err(|e| e.to_string())?;
+        // A fixed-size pool lets app_server read straight into the frame.
+        // If sealing is unavailable it can still copy the rows as before.
+        // SAFETY: the file is a fresh, writable memfd.
+        unsafe {
+            use std::os::fd::AsRawFd;
+            libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL);
+        }
         // SAFETY: the file is ours and stays this size.
         let map = unsafe { memmap2::MmapMut::map_mut(&file) }.map_err(|e| e.to_string())?;
         let qh = self.queue.handle();

@@ -180,6 +180,19 @@ impl Pool {
         self.inner.as_ref().unwrap().resize(newsize)
     }
 
+    // A graphics driver can use worker threads outside our thread-local
+    // SIGBUS guard. Check the length *after* observing the irreversible seal.
+    #[cfg(all(target_os = "linux", feature = "renderer_gl"))]
+    pub(crate) fn sealed_len(&self) -> Option<usize> {
+        use rustix::fs::{SealFlags, fcntl_get_seals, fstat};
+
+        let fd = &self.inner.as_ref()?.fd;
+        if !fcntl_get_seals(fd).ok()?.contains(SealFlags::SHRINK) {
+            return None;
+        }
+        fstat(fd).ok()?.st_size.try_into().ok()
+    }
+
     pub fn size(&self) -> usize {
         self.inner.as_ref().unwrap().size()
     }
