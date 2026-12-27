@@ -32,22 +32,24 @@ const DESKBAR_WIDTH: f32 = 172.0;
 /// Room left for the Deskbar as a row along the top or bottom (its height).
 const DESKBAR_ROW: f32 = olo_kit::metrics::DESKBAR_ROW_HEIGHT;
 
-/// Where Deskbar is (app_server's settings, updated through [`set_deskbar_spot`]):
-/// the icons keep out of its room.
-static DESKBAR: std::sync::Mutex<Spot> = std::sync::Mutex::new(Spot::TopRight);
+/// Where Deskbar is, and whether it is folded away (app_server's
+/// settings, updated through [`set_deskbar`]): the icons keep out of its
+/// room, and folded it has none.
+static DESKBAR: std::sync::Mutex<(Spot, bool)> = std::sync::Mutex::new((Spot::TopRight, false));
 
-/// Records where Deskbar is now; returns `true` when it moved so the open
-/// desktop window can redraw.
-pub fn set_deskbar_spot(spot: Spot) -> bool {
+/// Records where Deskbar is now and whether it is folded
+/// (`DeskbarSettings::is_folded`); returns `true` when either changed, so
+/// the open desktop window can lay its icons out again.
+pub fn set_deskbar(spot: Spot, folded: bool) -> bool {
     let mut at = DESKBAR.lock().unwrap_or_else(|e| e.into_inner());
-    if *at == spot {
+    if *at == (spot, folded) {
         return false;
     }
-    *at = spot;
+    *at = (spot, folded);
     true
 }
 
-fn deskbar_spot() -> Spot {
+fn deskbar() -> (Spot, bool) {
     *DESKBAR.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -82,8 +84,14 @@ fn trash_cell(free: Bounds<Pixels>, spot: Spot) -> Bounds<Pixels> {
 }
 
 /// Keep the grid beside Deskbar's column, even when a panel moves
-/// the column away from the screen edge.
-fn room(free: Bounds<Pixels>, spot: Spot) -> Bounds<Pixels> {
+/// the column away from the screen edge. Folded away (only at the top
+/// right), Deskbar is a button of 22 × 20 points in the corner and keeps
+/// no column: the grid has it, as the windows have its room. The first
+/// cell's icon starts 32 points in from the edge, clear of the button.
+fn room(free: Bounds<Pixels>, spot: Spot, folded: bool) -> Bounds<Pixels> {
+    if folded {
+        return free;
+    }
     let w = px(DESKBAR_WIDTH).min((free.size.width - px(ICON_CELL.0 + 2.0 * EDGE)).max(px(0.0)));
     let mut r = free;
     match spot {
@@ -158,9 +166,9 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot) -> Grid {
+    fn new(screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot, folded: bool) -> Grid {
         let free = free_part(screen, free, spot);
-        let room = room(free, spot);
+        let room = room(free, spot, folded);
         let (rows, cols) = grid_size(room);
         Grid { cells: (0..rows * cols).map(|k| grid_slot(k, room)).collect(), corner: trash_cell(free, spot) }
     }
@@ -338,9 +346,9 @@ fn places_path() -> PathBuf {
 impl Places {
     /// One cell per desktop item, with Trash last. Use the saved positions
     /// whenever the display has room for them.
-    fn cells<'a>(&self, screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot, paths: impl Iterator<Item = &'a Path>) -> Vec<Bounds<Pixels>> {
+    fn cells<'a>(&self, screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot, folded: bool, paths: impl Iterator<Item = &'a Path>) -> Vec<Bounds<Pixels>> {
         let free = free_part(screen, free, spot);
-        let room = room(free, spot);
+        let room = room(free, spot, folded);
         let cell = size(px(ICON_CELL.0), px(ICON_CELL.1));
         let placed = |path: &Path| {
             if self.icons.is_empty() {
@@ -793,7 +801,8 @@ impl Desktop {
 
     /// The grid as last laid out.
     fn grid(&self) -> Grid {
-        Grid::new(self.screen, self.free, deskbar_spot())
+        let (spot, folded) = deskbar();
+        Grid::new(self.screen, self.free, spot, folded)
     }
 
     /// Each icon shown, by its key, with its cell as last laid out.
@@ -1351,7 +1360,8 @@ impl View for Desktop {
         let free = cx.display_bounds().and_then(olo_kit::theme::free_area_in);
         self.free = free;
         let paths = self.items.iter().chain([&self.trash]).map(|item| item.entry.path.as_path());
-        let cells = self.places.cells(screen, free, deskbar_spot(), paths);
+        let (spot, folded) = deskbar();
+        let cells = self.places.cells(screen, free, spot, folded, paths);
         self.cells.clone_from(&cells);
         let n = self.items.len() + 1;
         let bits = |r: Bounds<Pixels>| [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|v| f32::from(v).to_bits());
@@ -1487,7 +1497,7 @@ mod tests {
     #[test]
     fn the_icon_drawn_over_another_is_the_one_hit() {
         let at = |x: f32, y: f32| Bounds { origin: point(px(x), px(y)), size: size(px(96.0), px(100.0)) };
-        let screen = room(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(720.0), px(450.0)) }, Spot::TopRight);
+        let screen = room(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(720.0), px(450.0)) }, Spot::TopRight, false);
         // Slots 20 and 32 go round onto the same place: the later, drawn
         // over the earlier, is the one a click there opens.
         let hits = [at(0.0, 0.0), grid_slot(20, screen), at(400.0, 0.0), grid_slot(32, screen)];
@@ -1501,7 +1511,7 @@ mod tests {
     fn desktop_slots_stay_on_the_screen() {
         let whole = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(720.0), px(450.0)) };
         // (Where Deskbar is in the top right: the grid in the room left of it.)
-        let screen = room(whole, Spot::TopRight);
+        let screen = room(whole, Spot::TopRight, false);
         let on_screen = |b: Bounds<Pixels>| b.left() >= whole.left() && b.top() >= whole.top() && b.right() <= whole.right() - px(DESKBAR_WIDTH) && b.bottom() <= whole.bottom();
         // Four rows: the fourth slot is the first column's last.
         assert_eq!(grid_slot(3, screen).left(), grid_slot(0, screen).left());
@@ -1518,7 +1528,7 @@ mod tests {
         assert_eq!(again.left(), first.left() - px(ICON_CELL.0 / 2.0));
         assert_eq!(again.top(), first.top() + px(ICON_CELL.1 / 2.0));
         // A screen with room for one row and one column.
-        let tiny = room(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(300.0), px(130.0)) }, Spot::TopRight);
+        let tiny = room(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(300.0), px(130.0)) }, Spot::TopRight, false);
         assert_eq!(grid_slot(7, tiny), grid_slot(0, tiny));
     }
 
@@ -1542,7 +1552,7 @@ mod tests {
         let b = trash(Spot::Bottom);
         assert_eq!(b.right(), px(1280.0 - EDGE));
         assert_eq!(b.bottom(), px(800.0 - DESKBAR_ROW - EDGE));
-        let above = room(free_part(screen, None, Spot::Bottom), Spot::Bottom);
+        let above = room(free_part(screen, None, Spot::Bottom), Spot::Bottom, false);
         assert_eq!(trash_cell(free_part(screen, Some(above), Spot::Bottom), Spot::Bottom), b);
     }
 
@@ -1555,7 +1565,7 @@ mod tests {
         let trash = fs::trash_files();
         places.icons.insert("Amber".into(), [104.0, 280.0]);
         places.icons.insert("Blue".into(), [206.0, 280.0]);
-        let layout = |free| places.cells(screen, Some(free), Spot::TopRight, [&amber, &blue, &trash].into_iter().map(PathBuf::as_path));
+        let layout = |free| places.cells(screen, Some(free), Spot::TopRight, false, [&amber, &blue, &trash].into_iter().map(PathBuf::as_path));
         let before = layout(screen);
         assert_eq!((before[0].left(), before[1].left()), (px(1176.0), px(1074.0)));
 
@@ -1581,11 +1591,12 @@ mod tests {
         Places::offset(Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0))), p)
     }
 
-    /// The icons as the desktop shows them: each key with its cell.
-    fn shown(places: &Places, screen: Bounds<Pixels>, names: &[&str]) -> Vec<Shown> {
+    /// The icons as the desktop shows them, Deskbar at the top right and
+    /// `folded` or not: each key with its cell.
+    fn shown(places: &Places, screen: Bounds<Pixels>, folded: bool, names: &[&str]) -> Vec<Shown> {
         let mut paths: Vec<PathBuf> = names.iter().map(|n| desktop_dir().join(n)).collect();
         paths.push(fs::trash_files());
-        let cells = places.cells(screen, Some(screen), Spot::TopRight, paths.iter().map(PathBuf::as_path));
+        let cells = places.cells(screen, Some(screen), Spot::TopRight, folded, paths.iter().map(PathBuf::as_path));
         paths.iter().map(|p| place_key(p)).zip(cells).collect()
     }
 
@@ -1597,7 +1608,7 @@ mod tests {
     #[test]
     fn clean_up_keeps_icons_where_they_were_put() {
         let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
-        let grid = Grid::new(screen, Some(screen), Spot::TopRight);
+        let grid = Grid::new(screen, Some(screen), Spot::TopRight, false);
         let mut places = Places::default();
         let off = |p: Point<Pixels>, x: f32, y: f32| kept(point(p.x + px(x), p.y + px(y)));
         // Two near the same cell on the far left, one beside them, and
@@ -1610,7 +1621,7 @@ mod tests {
         let corner = trash_cell(screen, Spot::TopRight);
         places.icons.insert(TRASH_KEY.into(), off(corner.origin, -6.0, -2.0));
         let names = ["Amber", "Blue", "Coral", "Dot", "Never Moved"];
-        let before = shown(&places, screen, &names);
+        let before = shown(&places, screen, false, &names);
         let moved = places.tidied(screen, &grid, &before);
         let to = |key: &str| moved.iter().find(|(k, ..)| k == key).and_then(|(_, _, to)| *to);
         assert_eq!(to("Amber"), Some(kept(cell_at(10, 1))));
@@ -1625,7 +1636,7 @@ mod tests {
         for (key, _, at) in &moved {
             places.icons.insert(key.clone(), at.unwrap());
         }
-        let after = shown(&places, screen, &names);
+        let after = shown(&places, screen, false, &names);
         assert_eq!(after.iter().find(|(k, _)| k == "Never Moved").map(|(_, c)| c.origin), Some(cell_at(0, 0)));
         assert!(places.tidied(screen, &grid, &after).is_empty());
     }
@@ -1638,14 +1649,14 @@ mod tests {
     #[test]
     fn a_snapped_drop_keeps_the_icons_arrangement() {
         let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
-        let grid = Grid::new(screen, Some(screen), Spot::TopRight);
+        let grid = Grid::new(screen, Some(screen), Spot::TopRight, false);
         let mut places = Places::default();
         places.icons.insert("Left".into(), kept(cell_at(3, 2)));
         places.icons.insert("Right".into(), kept(cell_at(2, 2)));
         places.icons.insert("Rock".into(), kept(cell_at(4, 4)));
         let names = ["Left", "Right", "Rock"];
         let drag = |places: &mut Places, by: (f32, f32)| {
-            let shown = shown(places, screen, &names);
+            let shown = shown(places, screen, false, &names);
             let wanted = ["Left", "Right"].map(|k| (k.to_owned(), shown.iter().find(|(n, _)| n == k).unwrap().1.origin)).map(|(k, p)| (k, point(p.x + px(by.0), p.y + px(by.1)))).to_vec();
             places.put(screen, wanted, Some((&grid, shown.as_slice())))
         };
@@ -1722,12 +1733,46 @@ mod tests {
         assert_eq!(order(&items), ["Zebra", "Home", "Apple", "Calculator", "Notes 2.txt", "notes 10.txt"]);
     }
 
+    /// Deskbar moving, folding or unfolding lays the desktop out again,
+    /// and nothing else does.
     #[test]
-    fn set_deskbar_spot_reports_only_moves() {
-        let _ = set_deskbar_spot(Spot::TopRight);
-        assert!(!set_deskbar_spot(Spot::TopRight));
-        assert!(set_deskbar_spot(Spot::Bottom));
-        assert!(!set_deskbar_spot(Spot::Bottom));
-        assert!(set_deskbar_spot(Spot::TopRight));
+    fn set_deskbar_reports_only_changes() {
+        let _ = set_deskbar(Spot::TopRight, false);
+        assert!(!set_deskbar(Spot::TopRight, false));
+        assert!(set_deskbar(Spot::Bottom, false));
+        assert!(!set_deskbar(Spot::Bottom, false));
+        assert!(set_deskbar(Spot::TopRight, false));
+        assert!(set_deskbar(Spot::TopRight, true));
+        assert!(!set_deskbar(Spot::TopRight, true));
+        assert!(set_deskbar(Spot::TopRight, false));
+    }
+
+    /// Folded away, Deskbar keeps no column: the icons never moved start
+    /// at the screen's right edge, and Snap to Grid puts an icon dropped
+    /// there in that column. Unfolded, the icons never moved go back
+    /// beside Deskbar's column, the icon placed in it stays where it was
+    /// put, and Clean Up moves it out to the nearest free cell.
+    #[test]
+    fn a_folded_deskbar_gives_the_grid_its_column() {
+        let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
+        let edge = |row: usize| point(px(1280.0 - EDGE - ICON_CELL.0), px(EDGE + row as f32 * ICON_CELL.1));
+        let mut places = Places::default();
+        let names = ["Dropped", "Never Moved"];
+        let at = |shown: &[Shown], key: &str| shown.iter().find(|(k, _)| k == key).map(|(_, c)| c.origin);
+        let folded = shown(&places, screen, true, &names);
+        assert_eq!(at(&folded, "Dropped"), Some(edge(0)));
+        assert_eq!(at(&folded, "Never Moved"), Some(edge(1)));
+        // Dragged on its own, a little off the third row of that column.
+        let grid = Grid::new(screen, Some(screen), Spot::TopRight, true);
+        let only = folded.iter().filter(|(k, _)| k != "Dropped").cloned().collect::<Vec<_>>();
+        let let_go = point(edge(2).x - px(20.0), edge(2).y + px(15.0));
+        places.put(screen, vec![("Dropped".into(), let_go)], Some((&grid, only.as_slice())));
+        assert_eq!(places.icons["Dropped"], kept(edge(2)));
+        let unfolded = shown(&places, screen, false, &names);
+        assert_eq!(at(&unfolded, "Never Moved"), Some(cell_at(0, 0)));
+        assert_eq!(at(&unfolded, "Dropped"), Some(edge(2)));
+        let grid = Grid::new(screen, Some(screen), Spot::TopRight, false);
+        let moved = places.tidied(screen, &grid, &unfolded);
+        assert_eq!(moved, vec![("Dropped".to_owned(), Some(kept(edge(2))), Some(kept(cell_at(0, 2))))]);
     }
 }

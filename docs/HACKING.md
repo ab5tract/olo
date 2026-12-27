@@ -34991,6 +34991,22 @@ deferred so the Tracker can update the window back):
   - Places are kept as offsets from the screen's top right. When
     Deskbar moves to another corner and the grid moves with it, a
     snapped icon stays where it is until the next Clean Up.
+  - Deskbar's column is kept free down the whole screen, because an
+    unfolded Deskbar grows down it as it lists running applications;
+    only the Trash goes in it. While Deskbar is folded away
+    (`DeskbarSettings::is_folded`), it keeps no column (`room`): the
+    icons never moved start at the screen's edge, and Snap to Grid and
+    Clean Up use that column too, as windows get Deskbar's room when it
+    folds. The 22 × 20 point button that unfolds it sits in the corner,
+    10 points clear of the first cell's icon. Unfolding moves the icons
+    never moved back beside the column. An icon placed in the column
+    stays there, under Deskbar if it reaches that far, until Clean Up
+    moves it to the nearest free cell. The two grids are 20 points
+    apart, because Deskbar's 172-point column isn't a whole number of
+    cells, so an icon snapped with Deskbar folded lines up with the
+    unfolded grid only after a Clean Up, and the other way round.
+    Tracker hears of a fold through the settings it watches
+    (`set_deskbar`), as it hears Deskbar move.
 - Drops come through the kit's (`View::takes_drops`, `drop_over`,
   `dropped`): each part says whether it takes what's dragged
   over it (`items::take_drop`, BeOS's rules: move within a
