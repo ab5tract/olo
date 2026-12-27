@@ -147,6 +147,9 @@ fn perform(app: &mut Runtime, fixture: &Fixture, view: &View, mut action: InputA
     if let Some((key, rows)) = &action.rows {
         app.set_visible(key, rows.clone(), 0..1);
     }
+    if let Some(event) = action.history {
+        app.event(event, &[])?;
+    }
     if let Some((event, value)) = &action.event {
         app.event(event, std::slice::from_ref(value))?;
     }

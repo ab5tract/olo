@@ -104,6 +104,7 @@ pub struct Runtime {
     pub(crate) startup: crate::WindowStart,
     imported: bool,
     updated: bool,
+    guarded_history: [bool; 2],
     removed: BTreeMap<String, (J, J)>,
     part_names: HashMap<usize, parts::Local>,
     retained: Vec<usize>,
@@ -525,6 +526,7 @@ impl Runtime {
         WindowContext::check_size((width, height))?;
         let revision = self.revision;
         let updated = self.updated;
+        let [guarded_undo, guarded_redo] = self.guarded_history;
         self.vm.parts.reset(&self.vm.globals, updated.then_some(&self.part_names));
         let build = |vm: &mut Vm, weight: &mut Weight| {
             vm.size = (width, height);
@@ -546,7 +548,9 @@ impl Runtime {
             }
             let mut builder = vm.build.take().expect("active view");
             let mut tables = std::mem::take(&mut builder.tables);
-            let (view, callbacks) = builder.finish(vm, revision)?;
+            let (mut view, callbacks) = builder.finish(vm, revision)?;
+            view.undo_disabled = guarded_undo && !active_history_guard(vm, "undo")?;
+            view.redo_disabled = guarded_redo && !active_history_guard(vm, "redo")?;
             tables.capture(&view);
             weight.bytes = tables.bytes;
             Ok((view, callbacks, tables))
@@ -927,6 +931,11 @@ impl Runtime {
     fn new_without_init(program: Arc<Program>) -> Self {
         Self {
             part_names: parts::names(&program),
+            // With an unconditional handler the command is always available.
+            guarded_history: ["undo", "redo"].map(|event| {
+                let mut handlers = program.ons.iter().filter(|on| &*on.event == event).peekable();
+                handlers.peek().is_some() && handlers.all(|on| on.when.is_some())
+            }),
             retained: vec![0; program.globals.len()],
             vm: Vm::new(program, Box::new(Isolated)),
             revision: revision(),
@@ -1190,6 +1199,18 @@ fn arguments(vm: &mut Vm, f: u32, args: &[J], files: bool) -> Res<Vec<Value>> {
             }
         })
         .collect()
+}
+
+// Dispatch checks the conditions again because another input can
+// precede this command in the worker queue.
+fn active_history_guard(vm: &mut Vm, event: &str) -> Res<bool> {
+    let program = vm.program.clone();
+    for guard in program.ons.iter().filter(|on| &*on.event == event).filter_map(|on| on.when) {
+        if vm.call_func(&mut Machine::default(), guard, [])?.as_bool() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn dispatch(vm: &mut Vm, event: &str, kind: Option<&str>, args: &[J]) -> Res<()> {

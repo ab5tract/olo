@@ -1172,3 +1172,231 @@ fn return_in_a_row_control_reaches_the_default_button() {
         }
     }
 }
+
+fn click(key: &str) -> Step {
+    Step::Click { key: key.into() }
+}
+
+fn replace_text(key: &str, text: &str) -> Step {
+    Step::Fill { key: key.into(), text: text.into() }
+}
+
+fn notes(fields: &str, handlers: &str) -> String {
+    format!(
+        r#"app Notes {{
+        state text = "Rain"
+        state other = "Sun"
+        state edits = 0
+        state actions = 0
+        state switched = false
+        {handlers}
+        view {{ Column {{
+            {fields}
+            Button("Switch", id:"switch", press:()=> switched = !switched)
+            Text("{{edits}}/{{actions}}", id:"counts")
+        }} }}
+    }}"#
+    )
+}
+
+const LINE: &str = r#"Field(text, name:"Note", id:"note", change:t=>{ text=t; edits+=1 })"#;
+
+#[test]
+fn commands_keep_an_ordinary_editors_history_separate_from_a_readout() {
+    let app = r#"app Ledger {
+        state total = "12"
+        state note = "Rain"
+        state count = 0
+        on undo { count += 1 }
+        on redo { count += 1 }
+        on key(k) { if k.ctrl { count += 1 } }
+        on key_up(k) { if k.ctrl { count += 1 } }
+        view {
+            Commands("Display") { Button("Save", press:()=>{}) }
+            Readout(selected:false) { Field(total, name:"Total", id:"total", change:t=>total=t) }
+            Editor(note, name:"Note", id:"note", change:t=>note=t)
+            Text("{count}", id:"actions")
+        }
+    }"#;
+    for selected in [false, true] {
+        replay(
+            &app.replace("selected:false", &format!("selected:{selected}")),
+            &[
+                replace_text("note", "Snow"),
+                replace_text("total", "34"),
+                press("Ctrl+Z"),
+                expect("total", "34"),
+                click("note"),
+                press("Ctrl+Z"),
+                expect("note", "Rain"),
+                press("Ctrl+Y"),
+                expect("note", "Snow"),
+                expect("actions", "0"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn hidden_focus_cannot_expose_or_change_the_field_in_a_preview() {
+    let app = notes(&LINE.replace("id:", "hidden:true, focus:true, id:"), "on undo { actions+=1 }");
+    let program = Arc::new(compile(Inputs { app: &app, ..Default::default() }).unwrap());
+    let fixture = Fixture::default();
+    let result = preview(program.clone(), &fixture, &[press("Ctrl+Z"), expect("counts", "0/0"), press("Tab"), press("Ctrl+Z"), expect("counts", "0/1")]).unwrap();
+    assert!(result.view.walk().all(|n| n.key != "note" && n.text() != "Rain"));
+    for step in [expect("note", "Rain"), click("note"), replace_text("note", "Snow")] {
+        assert!(preview(program.clone(), &fixture, &[step]).is_err());
+    }
+}
+
+#[test]
+fn each_undo_calls_the_editor_once_and_a_new_edit_ends_redo() {
+    for kind in ["Field", "Editor", "many_lines"] {
+        let field = match kind {
+            "Editor" => LINE.replace("Field", "Editor"),
+            "many_lines" => LINE.replace("id:", "many_lines:true, id:"),
+            _ => LINE.to_string(),
+        };
+        for handlers in ["", "on undo when true { actions+=1 }\non redo when true { actions+=1 }", "on undo when false { actions+=1 }\non redo when false { actions+=1 }"] {
+            replay(
+                &notes(&field, handlers),
+                &[
+                    click("note"),
+                    press("Ctrl+Z"),
+                    expect("note", "Rain"),
+                    replace_text("note", "Snow"),
+                    expect("note", "Snow"),
+                    press("Ctrl+Z"),
+                    expect("note", "Rain"),
+                    press("Ctrl+Shift+Z"),
+                    expect("note", "Snow"),
+                    press("Ctrl+Z"),
+                    replace_text("note", "Fog"),
+                    press("Ctrl+Y"),
+                    expect("note", "Fog"),
+                    expect("counts", "5/0"),
+                    replace_text("note", ""),
+                    press("Ctrl+Z"),
+                    expect("note", "Fog"),
+                    press("Ctrl+Y"),
+                    expect("note", ""),
+                    expect("counts", "8/0"),
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn replacement_and_unavailable_fields_cannot_replay_an_old_value() {
+    for option in ["many_lines:switched", "secret:switched", "hidden:switched", "away:switched", "disabled:switched"] {
+        let field = LINE.replace("id:", &format!("{option}, id:"));
+        replay(&notes(&field, ""), &[replace_text("note", "Snow"), click("switch"), click("switch"), click("note"), press("Ctrl+Z"), expect("note", "Snow"), expect("counts", "1/0")]);
+    }
+    for next in [LINE.replace("Field", "Editor"), LINE.replace("note", "next")] {
+        let key = if next.contains("next") { "next" } else { "note" };
+        let fields = format!("if switched {{ {next} }} else {{ {LINE} }}");
+        replay(&notes(&fields, ""), &[replace_text("note", "Snow"), click("switch"), click(key), press("Ctrl+Z"), expect(key, "Snow"), expect("counts", "1/0")]);
+    }
+}
+
+#[test]
+fn a_rewritten_value_breaks_the_edit_chain() {
+    let field = LINE.replace("text=t", "text=t.upper");
+    replay(&notes(&field, ""), &[replace_text("note", "SNOW"), replace_text("note", "Fog"), press("Ctrl+Z"), expect("note", "FOG"), expect("counts", "2/0")]);
+}
+
+#[test]
+fn private_text_and_custom_readings_do_not_create_undo_steps() {
+    for option in ["secret:true", "value:text.upper"] {
+        let field = LINE.replace("id:", &format!("{option}, id:"));
+        replay(&notes(&field, "on undo { actions+=1 }"), &[replace_text("note", "SNOW"), press("Ctrl+Z"), expect("counts", "1/0")]);
+    }
+}
+
+#[test]
+fn the_last_complete_edit_must_fit_in_the_shared_utf8_budget() {
+    let fits = "水".repeat((64 * 1024 - "Rain".len()) / 3);
+    let oversized = format!("{fits}a");
+    replay(
+        &notes(LINE, ""),
+        &[
+            replace_text("note", &fits),
+            press("Ctrl+Z"),
+            expect("note", "Rain"),
+            press("Ctrl+Y"),
+            expect("note", &fits),
+            press("Ctrl+Z"),
+            replace_text("note", &oversized),
+            press("Ctrl+Z"),
+            press("Ctrl+Y"),
+            expect("note", &oversized),
+            expect("counts", "5/0"),
+            replace_text("note", ""),
+            press("Ctrl+Z"),
+            expect("note", &oversized),
+            expect("counts", "7/0"),
+        ],
+    );
+    let large = "風".repeat(12_000);
+    let fields = format!(
+        r#"{LINE}
+        Editor(other, name:"Other", id:"other", change:t=>other=t)"#
+    );
+    replay(
+        &notes(&fields, ""),
+        &[replace_text("note", &large), replace_text("other", &large), press("Ctrl+Z"), expect("other", "Sun"), click("note"), press("Ctrl+Z"), expect("note", &large), expect("counts", "1/0")],
+    );
+}
+
+#[test]
+fn clicking_a_read_only_page_moves_history_away_from_the_window() {
+    for page in [r#"Editor(text, id:"note", name:"Note")"#, r#"Field(text, id:"note", name:"Note", many_lines:true)"#] {
+        let app = notes(page, "on undo { actions+=1 }");
+        replay(&app, &[click("note"), press("Ctrl+Z"), expect("counts", "0/0"), press("Tab"), press("Ctrl+Z"), expect("counts", "0/1")]);
+        let program = Arc::new(compile(Inputs { app: &app, ..Default::default() }).unwrap());
+        assert!(preview(program, &Fixture::default(), &[click("note"), replace_text("note", "Snow")]).is_err());
+    }
+}
+
+#[test]
+fn changing_the_input_role_releases_focus_but_wrapping_the_same_field_keeps_it() {
+    let first = LINE.replace("edits+=1", "edits+=1; switched=true");
+    for (next, expected) in [
+        (LINE.replace("Field", "Editor"), "1/1"),
+        (format!("Readout(selected:false) {{ {LINE} }}"), "1/1"),
+        (LINE.replace("id:", "secret:true, id:"), "1/1"),
+        (LINE.replace("id:", "many_lines:true, id:"), "1/0"),
+        (LINE.to_owned(), "2/0"),
+    ] {
+        let fields = format!("if switched {{ {next} }} else {{ {first} }}");
+        replay(&notes(&fields, "on undo { actions+=1 }"), &[replace_text("note", "Snow"), press("Ctrl+Z"), expect("counts", expected)]);
+    }
+}
+
+#[test]
+fn undo_remembers_sixteen_steps_and_drops_the_oldest_of_five_fields() {
+    let mut steps: Vec<_> = (1..=17).map(|n| replace_text("note", &format!("Entry {n}"))).collect();
+    steps.extend((0..17).map(|_| press("Ctrl+Z")));
+    steps.push(expect("note", "Entry 1"));
+    steps.push(expect("counts", "33/0"));
+    steps.push(press("Ctrl+Shift+Z"));
+    steps.push(expect("note", "Entry 2"));
+    replay(&notes(LINE, "on undo { actions+=1 }"), &steps);
+
+    let mut declarations = String::new();
+    let mut fields = String::new();
+    let mut steps = Vec::new();
+    for n in 1..=5 {
+        declarations.push_str(&format!("state entry{n} = \"Start {n}\"\n"));
+        fields.push_str(&format!("Field(entry{n}, name:\"Note {n}\", id:\"note{n}\", change:t=>entry{n}=t)\n"));
+        steps.push(replace_text(&format!("note{n}"), "Edited"));
+    }
+    for n in 1..=5 {
+        let id = format!("note{n}");
+        steps.push(click(&id));
+        steps.push(press("Ctrl+Z"));
+        steps.push(expect(&id, &if n == 1 { "Edited".into() } else { format!("Start {n}") }));
+    }
+    replay(&notes(&fields, &declarations), &steps);
+}

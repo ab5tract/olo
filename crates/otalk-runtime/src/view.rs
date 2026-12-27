@@ -26,11 +26,25 @@ use crate::vm::{Machine, Res, Vm, stop, too_much};
 pub struct View {
     pub nodes: Vec<Node>,
     pub revision: u64,
+    // Older workers send only the controls and revision. The host still
+    // checks that the app handles a command before it offers one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo_disabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redo_disabled: bool,
 }
 
 impl View {
     /// Count controls from the root through the deepest leaf.
     pub const MAX_DEPTH: usize = 64;
+
+    pub fn history_disabled(&self, event: &str) -> bool {
+        match event {
+            "undo" => self.undo_disabled,
+            "redo" => self.redo_disabled,
+            _ => false,
+        }
+    }
 
     pub fn walk(&self) -> impl Iterator<Item = &Node> {
         let mut stack: Vec<_> = self.nodes.iter().rev().collect();
@@ -197,7 +211,7 @@ impl Builder {
         {
             crate::native::wake_at_midnight(vm, day);
         }
-        let view = View { nodes: self.nodes, revision };
+        let view = View { nodes: self.nodes, revision, ..Default::default() };
         if self.has_matrix {
             toggle_matrix::check_ids(vm, &view, &self.keys)?;
         }

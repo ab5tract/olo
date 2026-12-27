@@ -2,8 +2,9 @@
 //! callback table and event handlers that the window worker uses.
 
 mod date_picker;
+mod text_history;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -81,15 +82,25 @@ fn visible(vm: &Vm) -> impl Iterator<Item = &Node> {
     vm.screen.visible_nodes()
 }
 
-fn visible_with<'a, C: Copy>(view: &'a View, initial: C, mut descend: impl FnMut(C, &'a Node) -> C) -> impl Iterator<Item = (&'a Node, C)> {
+fn visible_with<'a, C: Copy>(view: &'a View, initial: C, descend: impl FnMut(C, &'a Node) -> C) -> impl Iterator<Item = (&'a Node, C)> {
+    walk_with(view, initial, false, descend)
+}
+
+fn walk_with<'a, C: Copy>(view: &'a View, initial: C, focus_requests: bool, mut descend: impl FnMut(C, &'a Node) -> C) -> impl Iterator<Item = (&'a Node, C)> {
     let mut stack: Vec<_> = view.nodes.iter().rev().map(|n| (n, initial)).collect();
     std::iter::from_fn(move || {
         while let Some((n, parent)) = stack.pop() {
-            if n.props.get("hidden") == Some(&J::Bool(true)) || n.props.get("away") == Some(&J::Bool(true)) {
+            let hidden = n.props.get("hidden") == Some(&J::Bool(true));
+            if (hidden && !focus_requests) || n.props.get("away") == Some(&J::Bool(true)) {
                 continue;
             }
             let context = descend(parent, n);
             stack.extend(n.children.iter().rev().map(|child| (child, context)));
+            // Hidden native fields can own shortcuts. Only the focus update
+            // sees their requests. Lookups and Tab still skip the whole subtree.
+            if hidden && !n.is_input() {
+                continue;
+            }
             return Some((n, context));
         }
         None
@@ -102,6 +113,7 @@ enum Hit<'a> {
     Cell { pick: u64, row: i64, column: i64 },
     Item(&'a Node),
     Stepper(&'a Node),
+    Readout,
     Menu(&'a Node),
     Toggle { row: usize, column: usize },
 }
@@ -112,6 +124,9 @@ fn hit<'a>(parent: Option<Hit<'a>>, n: &'a Node) -> Option<Hit<'a>> {
     }
     if n.kind == "Stepper" {
         return Some(Hit::Stepper(n));
+    }
+    if n.readout_entry().is_some() {
+        return Some(Hit::Readout);
     }
     if matches!(n.kind.as_str(), "Commands" | "CommandMenu" | "TabBar") {
         return Some(Hit::Menu(n));
@@ -268,6 +283,7 @@ impl Runtime {
         self.focus.lists.clear();
         self.focus.matrices.clear();
         self.focus.dates.clear();
+        self.focus.edits = text_history::History::default();
         self.checking = false;
         self.cancel_tasks();
         outcome.map_err(|mut e| {
@@ -375,8 +391,8 @@ impl Runtime {
             }
             Step::Type => {
                 let Some((field, result)) = self.vm.screen.focused_input(&self.focus) else { return stop("The check needs a focused field.") };
-                let prefix = if result && first.starts_with(Node::starts_readout_number) { "" } else { self.focus.entry_text(field) };
-                let action = field.input(format!("{prefix}{first}"), &mut self.focus)?;
+                let prefix = if result == Some(true) && first.starts_with(Node::starts_readout_number) { "" } else { self.focus.entry_text(field) };
+                let action = field.input(format!("{prefix}{first}"), result, &mut self.focus)?;
                 self.perform(action)?;
             }
             Step::Press => {
@@ -389,7 +405,7 @@ impl Runtime {
                 let repeated_tab = count > 1 && first.rsplit('+').next() == Some("Tab") && self.vm.program.ons.iter().any(|on| matches!(&*on.event, "key" | "key_up"));
                 let mut original = None;
                 for index in 0..count {
-                    let (mut action, target) = self.vm.screen.resolve_key(&self.vm.program, first, true, &mut self.focus);
+                    let (mut action, target) = self.vm.screen.resolve_key(&self.vm.program, first, true, &mut self.focus, original.as_ref());
                     if count > 1
                         && let Some(node) = target
                     {
@@ -400,7 +416,7 @@ impl Runtime {
                             action.callback = None;
                         }
                     }
-                    let refresh = index + 1 < count && (action.callback.is_some() || action.rows.is_some() || repeated_tab);
+                    let refresh = index + 1 < count && (action.callback.is_some() || action.rows.is_some() || action.history.is_some() || repeated_tab);
                     if self.perform(action)?.event.is_some() {
                         self.key(first, false)?;
                     }
@@ -468,6 +484,9 @@ impl Runtime {
         if let Some((key, rows)) = &action.rows {
             self.set_visible(key, rows.clone(), 0..1);
         }
+        if let Some(event) = action.history {
+            self.event(event, &[])?;
+        }
         if let Some((event, value)) = &action.event {
             self.event(event, std::slice::from_ref(value))?;
         }
@@ -504,12 +523,13 @@ pub struct InputFocus {
     target: Option<FocusTarget>,
     focused_item: Option<Arc<ListTarget>>,
     menu: Option<Box<ChoiceMenu>>,
-    requests: BTreeSet<FieldKey>,
+    requests: BTreeMap<FieldKey, InputRole>,
     counts: BTreeMap<FieldKey, CountDraft>,
     steps: BTreeMap<String, DraftStep>,
     lists: BTreeMap<String, ListCursor>,
     matrices: BTreeMap<String, toggle_matrix::Cursor>,
     dates: BTreeMap<FieldKey, date_picker::DateEntry>,
+    edits: text_history::History,
 }
 
 // A generated position can belong to different fields in conditional branches.
@@ -536,8 +556,19 @@ struct ChoiceMenu {
     highlight: usize,
 }
 
+// The native host transfers focus when a Field changes its line count.
+// Switching to a different input, even at the same ID, needs a new request.
+#[derive(Clone, Copy, PartialEq)]
+enum InputRole {
+    Field,
+    Password,
+    Editor,
+    Readout,
+    Stepper,
+}
+
 enum FocusTarget {
-    Field(FieldKey),
+    Field(FieldKey, InputRole),
     Clear(FieldKey),
     Date { key: FieldKey, month: bool },
     Control { key: String, kind: String },
@@ -547,7 +578,7 @@ enum FocusTarget {
 impl FocusTarget {
     fn key(&self) -> &str {
         match self {
-            Self::Field((key, _)) | Self::Date { key: (key, _), .. } | Self::Clear((key, _)) | Self::Control { key, .. } | Self::List(key) => key,
+            Self::Field((key, _), _) | Self::Date { key: (key, _), .. } | Self::Clear((key, _)) | Self::Control { key, .. } | Self::List(key) => key,
         }
     }
 }
@@ -752,7 +783,7 @@ impl InputFocus {
         let step = self.steps.remove(button)?;
         self.menu = None;
         self.counts.remove(&step.field);
-        self.target = Some(FocusTarget::Field(step.field));
+        self.target = Some(FocusTarget::Field(step.field, InputRole::Stepper));
         Some(InputAction::invoke(step.change, vec![step.next.into()]))
     }
 
@@ -788,7 +819,7 @@ impl InputFocus {
         if self.counts.is_empty() && self.dates.values().all(|d| d.invalid().is_none()) {
             return;
         }
-        self.counts.retain(|key, draft| draft.invalid || matches!(&self.target, Some(FocusTarget::Field(target)) if key == target));
+        self.counts.retain(|key, draft| draft.invalid || matches!(&self.target, Some(FocusTarget::Field(target, InputRole::Stepper)) if key == target));
         let mut stack: Vec<_> = view.nodes.iter_mut().collect();
         while let Some(node) = stack.pop() {
             if node.kind == "DatePicker"
@@ -835,11 +866,11 @@ impl InputFocus {
         // Button callbacks belong to one frame, even if the last step
         // cleared the final draft and the new frame needs no overlay.
         self.steps.clear();
-        let mut requests = BTreeSet::new();
+        let mut requests = BTreeMap::new();
         let mut next = None;
         let mut found = false;
         let active = self.active_list().map(str::to_owned);
-        for node in view.focus_candidates(active.as_deref()) {
+        for (node, readout) in view.focus_candidates(active.as_deref(), true) {
             if node.kind == "ToggleMatrix" {
                 if let Some(cursor) = self.matrices.get_mut(&node.key) {
                     cursor.sync(node);
@@ -856,14 +887,15 @@ impl InputFocus {
                 self.sync_date(node);
                 found |= matches!(&self.target, Some(FocusTarget::Date { key, .. }) if node.matches_field(key));
             } else if node.is_input() {
-                if node.props.get("focus") == Some(&J::Bool(true)) {
+                let role = node.input_role(readout);
+                if node.requests_focus() {
                     let key = node.field_key();
-                    if !self.requests.contains(&key) {
-                        next = Some(FocusTarget::Field(key.clone()));
+                    if self.requests.get(&key) != Some(&role) {
+                        next = Some(FocusTarget::Field(key.clone(), role));
                     }
-                    requests.insert(key);
+                    requests.insert(key, role);
                 }
-                found |= matches!(&self.target, Some(FocusTarget::Field(key)) if node.matches_field(key))
+                found |= matches!(&self.target, Some(FocusTarget::Field(key, old)) if role == *old && node.matches_field(key))
                     || matches!(&self.target, Some(FocusTarget::Clear(key)) if node.matches_field(key) && node.can_clear());
             } else if matches!(node.kind.as_str(), "ItemList" | "Rows") && (node.callbacks.is_empty() || active.as_deref() == Some(&node.key)) {
                 let cursor = self.lists.entry(node.key.clone()).or_default();
@@ -924,6 +956,7 @@ impl InputFocus {
         self.lists.retain(|_, cursor| std::mem::take(&mut cursor.present));
         self.matrices.retain(|_, cursor| std::mem::take(&mut cursor.present));
         self.retain_dates();
+        self.edits.update(view);
         self.requests = requests;
         if !found || next.is_some() {
             self.target = next;
@@ -936,6 +969,8 @@ impl InputFocus {
 pub struct InputAction {
     /// Window listeners see an unclaimed key before the default button does.
     pub event: Option<(&'static str, J)>,
+    /// Undo and Redo belong to the window and take no key argument.
+    pub history: Option<&'static str>,
     pub callback: Option<(u64, Vec<J>)>,
     /// A navigation key can request another slice of an on-demand list.
     pub rows: Option<(String, Range<usize>)>,
@@ -1040,7 +1075,7 @@ impl InputAction {
         // Hiding a field from screen readers takes it out of the Tab
         // order. Save still includes edits made while it was visible.
         for field in before.walk() {
-            if !field.live_count() || (matches!(self.commit, Commit::FocusedCount) && !matches!(&focus.target, Some(FocusTarget::Field(key)) if field.matches_field(key))) {
+            if !field.live_count() || (matches!(self.commit, Commit::FocusedCount) && !matches!(&focus.target, Some(FocusTarget::Field(key, InputRole::Stepper)) if field.matches_field(key))) {
                 continue;
             }
             let key = field.field_key();
@@ -1088,6 +1123,11 @@ impl InputAction {
 }
 
 impl View {
+    /// A valid top-level Commands menu takes the place of the standard Edit menu.
+    pub fn command_menu(&self) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.kind == "Commands" && !n.unavailable() && otalk_lang::library::valid_context_label(n.menu_caption()))
+    }
+
     /// Controls that a check or an agent can read and address.
     pub fn visible_nodes(&self) -> impl Iterator<Item = &Node> {
         visible_with(self, (), |_, _| ()).map(|(node, _)| node)
@@ -1120,7 +1160,7 @@ impl View {
                 let clickable = match n.kind.as_str() {
                     "ActivityBrowser" => false,
                     "DataTable" | "Breakdown" | "Choices" | "ToggleMatrix" => n.callbacks.contains_key(press),
-                    _ if n.is_input() => n.callbacks.contains_key("change"),
+                    _ if n.is_input() => n.callbacks.contains_key("change") || n.multiline() && !n.unavailable(),
                     "Text" if matches!(hit, Some(Hit::Cell { .. })) => true,
                     "ListItem" if matches!(hit, Some(Hit::Item(list)) if list.kind == "Breakdown") => true,
                     _ => !n.callbacks.is_empty() || steps.contains_key(&n.key),
@@ -1180,10 +1220,10 @@ impl View {
             return Ok(InputAction::toggle(n, row, column));
         }
         if let Some(Hit::Stepper(parent)) = hit {
-            focus.target = Some(FocusTarget::Field(parent.field_key()));
+            focus.target = Some(FocusTarget::Field(parent.field_key(), InputRole::Stepper));
         }
         if n.is_input() {
-            focus.target = Some(n.input_target());
+            focus.target = Some(n.input_target(matches!(hit, Some(Hit::Readout))));
             return Ok(InputAction::default());
         }
         let (event, args) = if let Some(index) = choice {
@@ -1209,70 +1249,74 @@ impl View {
 
     fn fill(&self, lookup: Lookup, name: &str, text: &str, focus: &mut InputFocus) -> Res<InputAction> {
         let node = lookup.select(0, |by| self.inputs().filter(move |(n, _)| by.matches(n, name)));
-        let Some((n, _)) = node else { return stop("The check could not find the field.") };
-        let action = n.input(text.to_owned(), focus)?;
+        let Some((n, display)) = node else { return stop("The check could not find the field.") };
+        let action = n.input(text.to_owned(), display, focus)?;
         focus.menu = None;
-        focus.target = Some(n.input_target());
+        focus.target = Some(n.input_target(display.is_some()));
         Ok(action)
     }
 
-    fn inputs(&self) -> impl Iterator<Item = (&Node, bool)> {
-        visible_with(self, false, |result, n| result || n.readout_entry().is_some_and(|(_, selected)| selected)).filter(|(n, _)| n.is_input())
+    // A calculator owns its entry even when its result isn't selected.
+    fn inputs(&self) -> impl Iterator<Item = (&Node, Option<bool>)> {
+        visible_with(self, None, |display, n| display.or_else(|| n.readout_entry().map(|(_, selected)| selected))).filter(|(n, _)| n.is_input())
     }
 
-    fn focused_input(&self, focus: &InputFocus) -> Option<(&Node, bool)> {
-        let (FocusTarget::Field(key) | FocusTarget::Date { key, month: false }) = focus.target.as_ref()? else { return None };
+    fn focused_input(&self, focus: &InputFocus) -> Option<(&Node, Option<bool>)> {
+        let (FocusTarget::Field(key, _) | FocusTarget::Date { key, month: false }) = focus.target.as_ref()? else { return None };
         self.inputs().find(|(n, _)| n.matches_field(key) && n.callbacks.contains_key("change"))
     }
 
     fn tab_stops(&self) -> impl Iterator<Item = &Node> {
-        self.tab_stops_from(None)
+        self.tab_stops_from(None).map(|(n, _)| n)
     }
 
-    fn tab_stops_from(&self, active: Option<&str>) -> impl Iterator<Item = &Node> {
-        self.focus_candidates(active).filter(|n| n.kind != "ToggleMatrix" || n.tab_stop())
+    fn tab_stops_from(&self, active: Option<&str>) -> impl Iterator<Item = (&Node, bool)> {
+        self.focus_candidates(active, false).filter(|(n, _)| n.kind != "ToggleMatrix" || n.tab_stop())
     }
 
-    fn focus_candidates(&self, active: Option<&str>) -> impl Iterator<Item = &Node> {
+    fn focus_candidates(&self, active: Option<&str>, focus_requests: bool) -> impl Iterator<Item = (&Node, bool)> {
         // A count owns its step buttons. A menu and a simple list each
         // have one stop. Keep an empty list in the order until Tab leaves it.
-        visible_with(self, None, |owner, node| {
-            owner.or_else(|| {
+        walk_with(self, (None, false), focus_requests, |(owner, readout), node| {
+            let owner = owner.or_else(|| {
                 let list = node.keyboard_list();
                 let disabled = node.props.get("disabled") == Some(&J::Bool(true));
                 (disabled || list || matches!(node.kind.as_str(), "Stepper" | "Commands" | "CommandMenu" | "Breakdown")).then_some((node, list))
-            })
+            });
+            // Readout owns the single Field inside it.
+            (owner, readout || node.readout_entry().is_some())
         })
-        .filter_map(move |(n, owner)| {
+        .filter_map(move |(n, (owner, readout))| {
+            // A read-only Page can take focus even inside a disabled group.
             // Remember each matrix cursor while the grid is disabled or empty.
-            if n.kind == "ToggleMatrix" {
-                return Some(n);
+            if n.multiline() || n.kind == "ToggleMatrix" {
+                return Some((n, readout));
             }
             // Keep the list's place if its own action disabled the group.
             // Tab can still leave it for the next enabled control.
             if matches!(n.kind.as_str(), "ItemList" | "Rows") && active == Some(&n.key) {
-                return Some(n);
+                return Some((n, readout));
             }
             if let Some((parent, list)) = owner {
                 if parent.key != n.key {
                     return None;
                 }
                 if list {
-                    return Some(n);
+                    return Some((n, readout));
                 }
             }
-            n.tab_stop().then_some(n)
+            n.tab_stop().then_some((n, readout))
         })
     }
 
     fn tab(&self, focus: &mut InputFocus, back: bool) -> Option<(String, Range<usize>)> {
         // Clear belongs to the field but has its own place in the Tab order.
-        let stops: Vec<_> = self.tab_stops_from(focus.active_list()).flat_map(|n| std::iter::once((n, false)).chain(n.can_clear().then_some((n, true)))).collect();
+        let stops: Vec<_> = self.tab_stops_from(focus.active_list()).flat_map(|stop| std::iter::once((stop, false)).chain(stop.0.can_clear().then_some((stop, true)))).collect();
         if stops.is_empty() {
             return None;
         }
-        let current = focus.target.as_ref().and_then(|target| stops.iter().position(|(n, clear)| n.key == target.key() && *clear == matches!(target, FocusTarget::Clear(_))));
-        let (next, clear) = stops[match (current, back) {
+        let current = focus.target.as_ref().and_then(|target| stops.iter().position(|((n, _), clear)| n.key == target.key() && *clear == matches!(target, FocusTarget::Clear(_))));
+        let ((next, readout), clear) = stops[match (current, back) {
             (Some(i), false) => (i + 1) % stops.len(),
             (Some(i), true) => (i + stops.len() - 1) % stops.len(),
             (None, false) => 0,
@@ -1284,7 +1328,7 @@ impl View {
         focus.finish_count();
         focus.target = Some(match next.kind.as_str() {
             "Field" if clear => FocusTarget::Clear(next.field_key()),
-            _ if next.is_input() => next.input_target(),
+            _ if next.is_input() => next.input_target(readout),
             "Breakdown" => FocusTarget::List(next.key.clone()),
             "ItemList" | "Rows" if next.keyboard_list() => FocusTarget::List(next.key.clone()),
             _ => FocusTarget::Control { key: next.key.clone(), kind: next.kind.clone() },
@@ -1328,9 +1372,9 @@ impl View {
             && key == "Space"
             && let FocusTarget::Clear(id) = target
         {
-            let n = self.tab_stops().find(|n| n.matches_field(id) && n.can_clear())?;
-            focus.target = Some(FocusTarget::Field(n.field_key()));
-            return Some((InputAction::invoke(n.callbacks["change"], vec!["".into()]), n));
+            let (n, display) = self.inputs().find(|(n, _)| n.matches_field(id) && n.can_clear())?;
+            focus.target = Some(n.input_target(display.is_some()));
+            return Some((n.input(String::new(), display, focus).ok()?, n));
         }
         let FocusTarget::Control { key: id, kind } = target else { return None };
         if !matches!(kind.as_str(), "Slider" | "Choices" | "ToggleMatrix") {
@@ -1416,12 +1460,22 @@ impl View {
         Some((InputAction::default(), list))
     }
 
-    /// Resolve the field's shortcut before handing the key to the window.
-    pub fn key_action(&self, program: &Program, combination: &str, down: bool, focus: &mut InputFocus) -> InputAction {
-        self.resolve_key(program, combination, down, focus).0
+    fn history_key(modifiers: &[&str], key: &str) -> Option<&'static str> {
+        let has = |name: &str| modifiers.iter().any(|m| m.eq_ignore_ascii_case(name));
+        match (key, modifiers.len()) {
+            ("z", 1) if has("ctrl") => Some("undo"),
+            ("y", 1) if has("ctrl") => Some("redo"),
+            ("z", 2) if has("ctrl") && has("shift") => Some("redo"),
+            _ => None,
+        }
     }
 
-    fn resolve_key(&self, program: &Program, combination: &str, down: bool, focus: &mut InputFocus) -> (InputAction, Option<&Node>) {
+    /// Resolve the field's shortcut before handing the key to the window.
+    pub fn key_action(&self, program: &Program, combination: &str, down: bool, focus: &mut InputFocus) -> InputAction {
+        self.resolve_key(program, combination, down, focus, None).0
+    }
+
+    fn resolve_key(&self, program: &Program, combination: &str, down: bool, focus: &mut InputFocus, original: Option<&(u32, String)>) -> (InputAction, Option<&Node>) {
         let mut parts = combination.split('+').collect::<Vec<_>>();
         let key = parts.pop().unwrap_or_default();
         let name = if key.len() == 1 { key.to_ascii_lowercase() } else { key.into() };
@@ -1431,6 +1485,25 @@ impl View {
         if down && let Some(result) = self.menu_key(focus, key) {
             return result;
         }
+        let editing = matches!(focus.target, Some(FocusTarget::Field(..) | FocusTarget::Date { .. }));
+        // A repeated press on a different field loses its callback. Guard
+        // the local history too, before moving its cursor or recording text.
+        let changed = |n: &Node| original.is_some_and(|(start, id)| n.start != *start || n.key != *id);
+        if let Some(event) = Self::history_key(&parts, &name) {
+            // Neither half of a reserved shortcut reaches the raw key handlers.
+            if !down {
+                return (InputAction::default(), None);
+            }
+            if let Some((field, None)) = self.focused_input(focus) {
+                if changed(field) {
+                    return (InputAction::default(), Some(field));
+                }
+                return (focus.edits.shortcut(field, event).unwrap_or_default(), Some(field));
+            }
+            let enabled = !editing && !self.history_disabled(event) && program.ons.iter().any(|on| &*on.event == event) && self.command_menu().is_none();
+            let history = enabled.then_some(event);
+            return (InputAction { history, ..Default::default() }, None);
+        }
         let mut target = None;
         let mods = |name: &str| parts.iter().any(|p| p.eq_ignore_ascii_case(name));
         let listens = || program.ons.iter().any(|on| &*on.event == "key") || program.calls("keys.down");
@@ -1439,7 +1512,6 @@ impl View {
             focus.finish_count();
         }
         // A game captures these keys before any control except a text input.
-        let editing = matches!(focus.target, Some(FocusTarget::Field(_) | FocusTarget::Date { .. }));
         let captured = down
             && parts.is_empty()
             && matches!(key, "Space" | "Enter" | "Up" | "Down" | "Left" | "Right")
@@ -1479,23 +1551,31 @@ impl View {
                 return (action, Some(node));
             }
             let input = self.focused_input(focus);
+            if let Some((field, None)) = input
+                && matches!(field.kind.as_str(), "Field" | "Editor")
+                && (key == "Space" || key == "Enter" && field.multiline())
+                && changed(field)
+            {
+                return (InputAction::default(), Some(field));
+            }
             if key == "Space"
-                && let Some((field, _)) = input
+                && let Some((field, display)) = input
             {
                 // A preview has already removed the contents of secret fields.
                 if field.props.get("secret") == Some(&J::Bool(true)) {
                     return (InputAction::default(), Some(field));
                 }
-                if let Ok(action) = field.input(format!("{} ", focus.entry_text(field)), focus) {
+                if let Ok(action) = field.input(format!("{} ", focus.entry_text(field)), display, focus) {
                     return (action, Some(field));
                 }
             }
             if key == "Enter"
-                && let Some((field, _)) = input
+                && let Some((field, display)) = input
                 && field.multiline()
             {
                 let previous = field.props.get("text").and_then(J::as_str).unwrap_or_default();
-                return (InputAction::invoke(field.callbacks["change"], vec![format!("{previous}\n").into()]), Some(field));
+                let action = field.input(format!("{previous}\n"), display, focus).unwrap_or_default();
+                return (action, Some(field));
             }
             if parts.is_empty()
                 && let Some((field, _)) = input
@@ -1597,7 +1677,7 @@ impl Node {
         Some(next.map_or_else(InputAction::default, |value| InputAction::invoke(self.callbacks["change"], vec![value])))
     }
 
-    fn menu_caption(&self) -> &str {
+    pub fn menu_caption(&self) -> &str {
         self.props.get("label").and_then(J::as_str).filter(|s| !s.is_empty()).unwrap_or_else(|| self.label())
     }
 
@@ -1766,6 +1846,10 @@ impl Node {
         hash.finish()
     }
 
+    fn requests_focus(&self) -> bool {
+        self.props.get("focus") == Some(&J::Bool(true)) && self.callbacks.contains_key("change")
+    }
+
     fn tab_stop(&self) -> bool {
         let handles = |event: &str| self.callbacks.contains_key(event);
         match self.kind.as_str() {
@@ -1818,8 +1902,18 @@ impl Node {
         (!named).then_some((self.start, self.end))
     }
 
-    fn input_target(&self) -> FocusTarget {
-        if self.kind == "DatePicker" { FocusTarget::Date { key: self.field_key(), month: false } } else { FocusTarget::Field(self.field_key()) }
+    fn input_role(&self, readout: bool) -> InputRole {
+        match self.kind.as_str() {
+            "Stepper" => InputRole::Stepper,
+            "Editor" => InputRole::Editor,
+            _ if readout => InputRole::Readout,
+            _ if self.props.get("secret") == Some(&J::Bool(true)) => InputRole::Password,
+            _ => InputRole::Field,
+        }
+    }
+
+    fn input_target(&self, readout: bool) -> FocusTarget {
+        if self.kind == "DatePicker" { FocusTarget::Date { key: self.field_key(), month: false } } else { FocusTarget::Field(self.field_key(), self.input_role(readout)) }
     }
 
     fn field_key(&self) -> FieldKey {
@@ -1836,7 +1930,7 @@ impl Node {
         (integer("from")?..=integer("to")?).contains(&value).then_some(value)
     }
 
-    fn input(&self, text: String, focus: &mut InputFocus) -> Res<InputAction> {
+    fn input(&self, text: String, display: Option<bool>, focus: &mut InputFocus) -> Res<InputAction> {
         let Some(&id) = self.callbacks.get("change") else { return stop("That field is read-only.") };
         if self.kind == "DatePicker" {
             return focus.edit_date(self, text);
@@ -1861,6 +1955,9 @@ impl Node {
                 return Ok(InputAction::default());
             }
             return Ok(InputAction::invoke(id, vec![count.map_or(J::Null, J::from)]));
+        }
+        if display.is_none() {
+            focus.edits.record(self, &text);
         }
         Ok(InputAction::invoke(id, vec![J::String(text)]))
     }

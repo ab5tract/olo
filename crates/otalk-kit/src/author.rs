@@ -1163,7 +1163,7 @@ mod tests {
     fn a_review_counts_matching_sprites_without_collapsing_other_labels() {
         use otalk_runtime::{Node, View};
         let item = |kind: &str| Node { kind: kind.into(), props: [("name".into(), Value::from("Ring"))].into(), ..Default::default() };
-        let view = View { nodes: vec![item("Sprite"), item("Sprite"), item("Text"), item("Text"), item("Sprite")], revision: 1 };
+        let view = View { nodes: vec![item("Sprite"), item("Sprite"), item("Text"), item("Text"), item("Sprite")], revision: 1, ..Default::default() };
         assert_eq!(preview_controls(&view).count(), 5);
         let [before, after] = preview_lines(&serde_json::json!({"before":{"view":view}}));
         assert_eq!(before.unwrap(), ["Ring × 2", "Ring", "Ring", "Ring"]);

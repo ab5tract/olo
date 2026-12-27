@@ -169,3 +169,92 @@ fn a_replacement_field_in_the_same_generated_position_does_not_inherit_focus() {
         "#,
     );
 }
+
+#[test]
+fn a_replacement_field_does_not_inherit_edits_at_the_same_generated_position() {
+    run(
+        r#"app Notes {
+            state second = false
+            state text = "Rain"
+            view { Column {
+                if second { Field(text, name:"Other", change:t=>text=t) }
+                else { Field(text, name:"Draft", change:t=>text=t) }
+                Button("Switch", press:()=>second=true)
+            } }
+        }"#,
+        r#"
+            click("Draft")
+            type("bow")
+            press("Ctrl+Z")
+            expect screen.text("Draft") == "Rain"
+            press("Ctrl+Y")
+            click("Switch")
+            click("Other")
+            press("Ctrl+Z")
+            expect screen.text("Other") == "Rainbow"
+        "#,
+    );
+}
+
+#[test]
+fn undo_follows_type_space_return_and_the_clear_button() {
+    run(
+        r#"app Notes {
+            state line = "Rain"
+            state page = ""
+            view { Column {
+                Field(line, name:"Search", search:true, focus:true, change:s=>line=s)
+                Editor(page, name:"Notes", change:s=>page=s)
+            } }
+        }"#,
+        r#"
+            type("bow")
+            press("Tab")
+            press("Space")
+            expect screen.text("Search") == ""
+            press("Ctrl+Z")
+            expect screen.text("Search") == "Rainbow"
+            click("Notes")
+            type("Snow")
+            press("Space")
+            press("Enter")
+            expect screen.text("Notes") == "Snow \n"
+            press("Ctrl+Z", times:2)
+            expect screen.text("Notes") == "Snow"
+            press("Ctrl+Y")
+            expect screen.text("Notes") == "Snow "
+            click("Search")
+            press("Ctrl+Z")
+            expect screen.text("Search") == "Rain"
+        "#,
+    );
+}
+
+#[test]
+fn a_repeat_after_a_focus_change_preserves_the_second_editors_undo() {
+    let app = r#"app Notes {
+        state first = "初"
+        state second = "虹"
+        state jump = false
+        view { Column {
+            Editor(first, name:"First", change:t=>{ first=t; jump=t!="é" })
+            Editor(second, name:"Second", focus:jump, change:t=>second=t)
+        } }
+    }"#;
+    for (key, expected) in [("Ctrl+Z", "初"), ("Space", "é "), ("Enter", "é\n")] {
+        run(
+            app,
+            &format!(
+                r#"
+                fill("Second", with:"Café")
+                fill("First", with:"é")
+                press("{key}", times:2)
+                expect screen.text("First") == {expected:?}
+                expect screen.text("Second") == "Café"
+                press("Ctrl+Z")
+                expect screen.text("Second") == "虹"
+            "#
+            ),
+        );
+    }
+}
