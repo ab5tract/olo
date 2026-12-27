@@ -70,8 +70,7 @@ pub struct Find {
     /// Conservative field predicates used to prune SQL results; callers re-check returned rows, and
     /// records missing a filtered field are kept.
     pub filters: Vec<(Arc<str>, Is, J)>,
-    /// When true, repeating records expand per occurrence, so `start`/`end` filters do not prune
-    /// `far` rows in SQL.
+    /// A lens can request individual occurrences even without a time range.
     pub each: bool,
     /// When true, queries only `far = 1` records (repeating or longer than one day).
     pub long: bool,
@@ -201,7 +200,7 @@ pub fn passes(have: &J, is: Is, want: &J) -> bool {
 ///
 /// `near` filters single-day non-repeating rows (`far = 0`), and `far` filters repeating or
 /// multi-day rows (`far = 1`).
-fn as_sql(find: &Find, near: &mut String, far: &mut String, args: &mut Vec<Sql>) {
+fn as_sql(find: &Find, occurrences: bool, near: &mut String, far: &mut String, args: &mut Vec<Sql>) {
     for (field, is, want) in &find.filters {
         let v = match want {
             J::Number(n) if n.is_i64() => Sql::Integer(n.as_i64().unwrap_or_default()),
@@ -220,26 +219,30 @@ fn as_sql(find: &Find, near: &mut String, far: &mut String, args: &mut Vec<Sql>)
         };
         args.push(v);
         let n = args.len();
-        match &**field {
+        // Every occurrence has its own ID and times. Other fields can differ
+        // from the series when someone edits a single occurrence.
+        let (test, overrides) = match &**field {
             "start" | "end" => {
                 let t = if &**field == "start" { "t0" } else { "t1" };
-                near.push_str(&format!(" and {t} {op} ?{n}"));
-                if !find.each {
-                    far.push_str(&format!(" and {t} {op} ?{n}"));
-                }
+                (format!("{t} {op} ?{n}"), "repeat")
             }
-            "id" => {
-                near.push_str(&format!(" and id {op} ?{n}"));
-                far.push_str(&format!(" and id {op} ?{n}"));
-            }
+            "id" => (format!("id {op} ?{n}"), "repeat"),
             f if f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
                 let x = format!("json_extract(body, '$.{f}')");
-                near.push_str(&format!(" and ({x} {op} ?{n} or {x} is null)"));
-                far.push_str(&format!(" and ({x} {op} ?{n} or {x} is null)"));
+                (format!("({x} {op} ?{n} or {x} is null)"), repeat::MOVED)
             }
             _ => {
                 args.pop();
+                continue;
             }
+        };
+        near.push_str(" and ");
+        near.push_str(&test);
+        far.push_str(" and ");
+        if occurrences {
+            far.push_str(&format!(r#"({test} or json_type(body, '$."{overrides}"') = 'object')"#));
+        } else {
+            far.push_str(&test);
         }
     }
 }
@@ -259,25 +262,26 @@ fn collect(c: &Connection, sql: &str, args: &[Sql], out: &mut Vec<Row>) -> Resul
 pub(crate) fn select(c: &Connection, space: Space, find: &Find) -> Result<Vec<Row>> {
     let mut args = vec![Sql::Text(find.kind.to_string())];
     let (mut near, mut far) = (" and far = 0".to_string(), " and far = 1".to_string());
-    if let Some(id) = &find.id {
-        args.push(Sql::Text(repeat::split_id(id).0.to_string()));
+    let occurrences = if let Some(id) = &find.id {
+        let (base, day) = repeat::split_id(id);
+        args.push(Sql::Text(base.to_string()));
         for t in [&mut near, &mut far] {
             t.push_str(&format!(" and id = ?{}", args.len()));
         }
-    }
-    as_sql(find, &mut near, &mut far, &mut args);
-    // Short events use the `t0` index; long and repeating records (`far = 1`) only require `t0 <
-    // to`.
+        day.is_some()
+    } else {
+        find.each || find.between.is_some()
+    };
+    as_sql(find, occurrences, &mut near, &mut far, &mut args);
+    // A moved occurrence can land before the series starts.
     if let Some((from, to)) = find.between {
         args.push(Sql::Integer(from));
         args.push(Sql::Integer(to));
         let (f, t) = (args.len() - 1, args.len());
         near.push_str(&format!(" and t0 >= ?{f} - {DAY} and t0 < ?{t} and (t1 > ?{f} or t0 >= ?{f})"));
-        far.push_str(&format!(" and t0 < ?{t}"));
+        far.push_str(&format!(r#" and (t0 < ?{t} or json_type(body, '$."{}"') = 'object')"#, repeat::MOVED));
     }
-    // Reference the final parameter index so SQLite accepts the full `args` slice even when `far`
-    // omits `t0`/`t1` filters.
-    let ways = [near, far].map(|w| format!("{w} and coalesce(?{}, 0) is not null", args.len()));
+    let ways = [near, far];
     let ways = if find.long { &ways[1..] } else { &ways[..] };
     let mut out: Vec<Row> = Vec::new();
     let mut hidden = Vec::new();

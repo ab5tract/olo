@@ -376,18 +376,19 @@ impl Door {
             (Some(s), Some(e)) => s < to && (e > from || (s == e && s >= from)),
             _ => false,
         };
+        let day = f.id.as_deref().and_then(|i| split_id(i).1);
+        // A named occurrence bypasses range expansion. A lens can also
+        // postpone the range check until it computes the displayed times.
+        let check_range = if day.is_some() || f.between.is_none() { asked.between } else { None };
         let mut out = Vec::new();
         for (r, waiting) in rows {
             let mut add = |id: Arc<str>, body: &Arc<J>| {
                 let Some(body) = self.through(&asked.kind, via, body) else { return };
-                // Re-check the time range after lens projection when the lens transforms `start` or
-                // `end`.
-                if f.between.is_none() && asked.between.is_some_and(|b| !touches(&body, b)) {
+                if check_range.is_some_and(|b| !touches(&body, b)) {
                     return;
                 }
                 out.push(Seen { revision: r.revision, id, waiting: *waiting, body });
             };
-            let day = f.id.as_deref().and_then(|i| split_id(i).1);
             if let Some(day) = day {
                 if let Some(o) = repeat::on_day(&r.body, day, &self.zone) {
                     add(f.id.as_deref().unwrap_or(&r.id).into(), &Arc::new(repeat::as_once(&r.body, &o)));
@@ -1036,6 +1037,9 @@ fn stretch(f: &Find, body: &J, now: i64) -> (i64, i64) {
     const YEAR: i64 = 366 * 86_400_000;
     let start = body["start"].as_i64().unwrap_or(now);
     let (mut from, mut to) = (start, now.max(start).saturating_add(YEAR));
+    if let Some(moved) = body[repeat::MOVED].as_object() {
+        from = moved.values().filter_map(|entry| entry[0].as_i64()).fold(from, i64::min);
+    }
     for (name, is, v) in &f.filters {
         let (true, Some(v)) = (&**name == "start", v.as_f64()) else { continue };
         let v = v as i64;
