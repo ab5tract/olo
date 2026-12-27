@@ -104,7 +104,7 @@ fn raising_a_dune_lifts_sam_and_his_checkpoint_in_the_restored_window() -> Resul
     game.advance(320)?;
 
     let layer = Layer::parse(
-        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,4]}
+        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,5]}
 // @extend dune
 fn dune(x: Num, top: Num, width: Num) -> Ledge {
     base(x, if x == -20 { 240 } else { top }, width)
@@ -138,6 +138,69 @@ fn dune(x: Num, top: Num, width: Num) -> Ledge {
 }
 
 #[test]
+fn moving_the_flag_keeps_sam_at_the_pole_without_replaying_the_tune() -> Result<()> {
+    struct Silent;
+    impl otalk_runtime::Host for Silent {}
+
+    let sam = demo("sam")?;
+    let beach = |finish: i32| -> Result<Arc<Program>> {
+        let layer = Layer::parse(&format!(
+            r#"// @layer {{"id":"beach","name":"High Beach","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,5]}}
+// @extend levels
+fn levels() -> List<Stage> {{
+    base().with(Stage(title:"High Beach", finish:{finish}, land:[dune(-20,298,1090)], rings:[at(128,273)], water:[at(1000,298)]))
+}}
+"#
+        ))?;
+        Ok(Arc::new(sam.effective(&[layer])?.compile(&[])?))
+    };
+    let mut game = otalk_runtime::Runtime::new(beach(820)?)?;
+    game.open()?;
+    game.key("4", true)?;
+    game.key("Right", true)?;
+    let moved = beach(920)?;
+    // Move the flag during the leap, the slide, the trot and the final score.
+    for (advance, paws, voices) in [(3040, "876, 238", 8), (160, "900, 236", 7), (528, "924, 298", 0), (800, "948, 298", 0)] {
+        game.advance(advance)?;
+        let mut restored = otalk_runtime::Runtime::with_host(moved.clone(), Box::new(Silent))?;
+        restored.restore_window(&game.window_state())?;
+        let view = restored.render(840., 560.)?;
+        assert!(view.walk().any(|n| n.key == "sam" && n.text() == paws), "{paws}");
+        assert!(!view.walk().any(|n| n.key == "hint-flag"));
+        if let Some(glint) = view.walk().find(|n| n.key == "glint") {
+            assert_eq!(glint.props["x"].as_f64(), Some(875.));
+        }
+        if view.walk().any(|n| n.key == "resume") {
+            restored.key("Enter", true)?;
+        }
+        restored.advance(1500)?;
+        assert_eq!(restored.take_tones().len(), voices);
+        let end = restored.render(840., 560.)?;
+        assert!(!end.walk().any(|n| n.key == "hint-flag"));
+        assert!(end.walk().any(|n| n.key == "sam" && n.text() == "948, 298"));
+        assert!(end.walk().any(|n| n.key == "total" && n.text() == "1"));
+    }
+    Ok(())
+}
+
+#[test]
+fn course_hints_wait_until_sam_can_run_again() -> Result<()> {
+    let mut game = otalk_runtime::Runtime::new(Arc::new(demo("sam")?.effective(&[])?.compile(&[])?))?;
+    game.open()?;
+    let hint = |view: &otalk_runtime::View| view.walk().any(|n| n.key == "hint" || n.key.starts_with("hint-"));
+    assert!(hint(&game.render(840., 560.)?));
+    for _ in 0..3 {
+        game.call("hurt", &[true.into(), 0.into()])?;
+    }
+    let lost = game.render(840., 560.)?;
+    assert!(lost.walk().any(|n| n.key == "lost"));
+    assert!(!hint(&lost));
+    game.key("Enter", true)?;
+    assert!(hint(&game.render(840., 560.)?));
+    Ok(())
+}
+
+#[test]
 fn a_custom_course_uses_the_ground_under_the_crab_and_names_only_things_on_the_course() -> Result<()> {
     let sam = demo("sam")?;
     for (width, extras, hint, crab) in [
@@ -147,7 +210,7 @@ fn a_custom_course_uses_the_ground_under_the_crab_and_names_only_things_on_the_c
         (450, ", patrols:[flyer(460,170,12)], toast:[at(310,215)]", "Bounce on toasters. Toast heals Sam.", true),
     ] {
         let layer = Layer::parse(&format!(
-            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,4]}}
+            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,5]}}
 // @extend levels
 fn levels() -> List<Stage> {{
     base().with(Stage(title:"Cove", finish:850, scene:1, water:[at(310,240)],
@@ -209,7 +272,7 @@ fn each_sam_layer_target_contains_one_whole_declaration() -> Result<()> {
         }
     }
     let extension = Layer::parse(
-        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,4]}
+        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,5]}
 // @extend opponent
 fn opponent(c: Critter, clock: Int) -> Animal { base(c, clock) }
 "#,

@@ -134,6 +134,8 @@ app Sam {
         if goal.time > 0 && goal.ground != (course.land.find(p => !p.floating && course.finish >= p.x && course.finish <= p.x + p.width)?.top ?? goal.ground) {
             reset(level)
             mode = .ready
+        } else if goal.time > 1 {
+            placeAtPole(course.finish - 20)
         }
         if mode == .won && level + 1 < courses.count { mode = .cleared }
         if mode == .cleared && level + 1 >= courses.count { mode = .won }

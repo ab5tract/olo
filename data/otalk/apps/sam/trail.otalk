@@ -15,7 +15,8 @@ view score(course: Stage) for lines sam.levels, sam.pickups, sam.hearts, sam.cho
             Button("Sound Off", id: "sound-off", tip: "Sound (M)", press: () => toggleSound())
         }
         if window.wide {
-            if reward > 0 && bonus == .saved { Text("Pizza! 1UP saved.", id: "banked", align: .center) }
+            if goal.time > 0 || mode == .lost || mode == .won || mode == .cleared { Space() }
+            else if reward > 0 && bonus == .saved { Text("Pizza! 1UP saved.", id: "banked", align: .center) }
             else if reward > 0 && bonus == .full { Text("Pizza! Hearts full.", id: "healed", align: .center) }
             else if reward > 0 && bonus == .used { Text("1UP used. Back to checkpoint.", id: "saved", align: .center) }
             else if reward > 0 && bonus == .water { Text("Splash! Half a heart.", id: "splash", align: .center) }

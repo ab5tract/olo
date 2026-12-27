@@ -29,15 +29,27 @@ action catchPole(course: Stage) for line sam.finish {
 }
 // @end
 
+// @id place-at-pole
+action placeAtPole(pole: Num) for line sam.finish {
+    if goal.time <= 8 {
+        let t = 1.0 - (8 - goal.time) * (8 - goal.time) / 64.0
+        dog.x = goal.approach.x + (pole - goal.approach.x) * t
+        dog.y = goal.approach.y + (goal.ground - goal.height - goal.approach.y) * t
+    } else {
+        let since = goal.time - goal.landing
+        dog.x = pole + 4 * clamp(since - 6, 0, 12)
+        if since >= 0 && glint > 0 { star.x = pole - 14 }
+    }
+}
+// @end
+
 // @id finish
 action parade(course: Stage) for lines sam.finish, sam.levels {
     goal.time += 1
     let pole = course.finish - 20
     let since = goal.time - goal.landing
     if goal.time <= 8 {
-        let t = 1.0 - (8 - goal.time) * (8 - goal.time) / 64.0
-        dog.x = goal.approach.x + (pole - goal.approach.x) * t
-        dog.y = goal.approach.y + (goal.ground - goal.height - goal.approach.y) * t
+        placeAtPole(pole)
         if goal.time == 8 && soundOn { slideSound() }
     } else if since <= 0 {
         let up = max(0.0, goal.height - (goal.time - 8) * 3)
@@ -50,7 +62,7 @@ action parade(course: Stage) for lines sam.finish, sam.levels {
             if soundOn { fanfare() }
         }
     } else if since > 6 && since <= 18 {
-        dog.x += 4
+        placeAtPole(pole)
         distance += 4
     } else if since >= 42 {
         stopMoving()
