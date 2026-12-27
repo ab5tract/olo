@@ -69,6 +69,28 @@ fn excepted(body: &J, day: Date) -> bool {
     body["repeat"]["except"].as_array().is_some_and(|l| l.iter().any(|d| read_day(d) == Some(day)))
 }
 
+/// Return each active override with the original date that owns its fields.
+pub(crate) fn overrides(body: &J) -> impl Iterator<Item = (&str, &J)> {
+    overrides_with(body, |key| key.parse().ok())
+}
+
+fn overrides_with<'a>(body: &'a J, mut parse: impl FnMut(&str) -> Option<Date> + 'a) -> impl Iterator<Item = (&'a str, &'a J)> + 'a {
+    let moved = body.get(MOVED).filter(|_| repeats(body)).and_then(J::as_object);
+    let mut skipped = None;
+    moved.into_iter().flatten().filter_map(move |(key, entry)| {
+        let fields = entry.get(2).filter(|v| v.as_object().is_some_and(|fields| !fields.is_empty()))?;
+        if !entry[0].is_i64() || !entry[1].is_i64() {
+            return None;
+        }
+        let day = parse(key)?;
+        if *key != day.to_string() {
+            return None;
+        }
+        let skipped = skipped.get_or_insert_with(|| body["repeat"]["except"].as_array().into_iter().flatten().filter_map(|d| parse(d.as_str()?)).collect::<std::collections::BTreeSet<_>>());
+        (!skipped.contains(&day)).then_some((key.as_str(), fields))
+    })
+}
+
 /// Computes unmoved occurrence dates from the recurrence rule that could overlap `[from, to)`.
 fn days(body: &J, from: i64, to: i64, zone: &TimeZone) -> Vec<Date> {
     let r = &body["repeat"];
@@ -220,6 +242,31 @@ mod tests {
 
     fn list(body: &J, from: &str, to: &str) -> Vec<String> {
         times(body, at(from, 0), at(to, 0), &oslo()).iter().map(|o| o.day.to_string()).collect()
+    }
+
+    #[test]
+    fn indexing_overrides_parses_skipped_dates_once_and_only_for_field_changes() {
+        let day = |year, offset| Date::constant(year, 1, 1).checked_add(Span::new().days(offset)).unwrap().to_string();
+        let mut moved = serde_json::Map::new();
+        let mut except = Vec::new();
+        for n in 0..1000 {
+            moved.insert(day(2026, n), json!([0, 1]));
+            except.push(day(2020, n));
+        }
+        let mut body = json!({"repeat":{"every":"day","except":except},"@moved":moved});
+        let count = |body: &J| {
+            let mut parses = 0;
+            let fields = overrides_with(body, |key| {
+                parses += 1;
+                key.parse().ok()
+            })
+            .count();
+            (fields, parses)
+        };
+        assert_eq!(count(&body), (0, 0));
+        body[MOVED][day(2020, 0)] = json!([0, 1, {"project":"skipped"}]);
+        body[MOVED][day(2026, 0)] = json!([0, 1, {"project":"active"}]);
+        assert_eq!(count(&body), (1, 1002));
     }
 
     #[test]

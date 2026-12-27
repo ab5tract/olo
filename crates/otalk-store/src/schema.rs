@@ -129,6 +129,98 @@ impl Schema {
         Ok(builder.schema)
     }
 
+    fn occurrence_links(&self, body: &Value) -> BTreeSet<(String, String)> {
+        let mut links = BTreeSet::new();
+        for (_, fields) in crate::repeat::overrides(body) {
+            self.links_in(&self.fields, fields, &mut links);
+        }
+        links
+    }
+
+    // A different day or field can already contain the same missing ID.
+    // Only the original field on its own date can retain that link.
+    fn changed_occurrence_links(&self, before: &Value, after: &Value) -> BTreeSet<(String, String)> {
+        let previous: BTreeMap<_, _> = crate::repeat::overrides(before).collect();
+        let mut links = BTreeSet::new();
+        for (day, fields) in crate::repeat::overrides(after) {
+            let prior = previous.get(day);
+            for field in &self.fields {
+                if let Some(value) = fields.get(&field.name)
+                    && prior.and_then(|old| old.get(&field.name)) != Some(value)
+                {
+                    self.links(&field.shape, value, &mut links);
+                }
+            }
+        }
+        links
+    }
+
+    // Older stores can contain malformed overrides. Collect each declared
+    // ID, even if another field or list item needs repair.
+    fn links_in(&self, fields: &[Field], body: &Value, out: &mut BTreeSet<(String, String)>) {
+        for field in fields {
+            if let Some(v) = body.get(&field.name) {
+                self.links(&field.shape, v, out)
+            }
+        }
+    }
+
+    fn links(&self, shape: &Shape, v: &Value, out: &mut BTreeSet<(String, String)>) {
+        match shape {
+            Shape::Id(kind) => {
+                if let Some(id) = v.as_str() {
+                    out.insert((kind.clone(), id.to_string()));
+                }
+            }
+            Shape::Option(inner) if !v.is_null() => self.links(inner, v, out),
+            Shape::List(inner) => {
+                for item in v.as_array().into_iter().flatten() {
+                    self.links(inner, item, out);
+                }
+            }
+            Shape::Map(key, value) if matches!(&**key, Shape::Text | Shape::Id(_)) => {
+                for (k, item) in v.as_object().into_iter().flatten() {
+                    if let Shape::Id(kind) = &**key {
+                        out.insert((kind.clone(), k.clone()));
+                    }
+                    self.links(value, item, out);
+                }
+            }
+            Shape::Map(key, value) => {
+                for pair in v.as_array().into_iter().flatten() {
+                    self.links(key, &pair[0], out);
+                    self.links(value, &pair[1], out);
+                }
+            }
+            Shape::Record(name) => {
+                if let Some(fields) = self.records.get(name) {
+                    self.links_in(fields, v, out);
+                }
+            }
+            Shape::Enum(name) => {
+                if let Some(fields) = v["case"].as_str().and_then(|case| self.enums.get(name)?.get(case)) {
+                    self.links_in(fields, v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn can_reference(&self, target: &str) -> bool {
+        fn points_to(shape: &Shape, target: &str) -> bool {
+            match shape {
+                Shape::Id(kind) => kind == target,
+                Shape::Option(shape) | Shape::List(shape) => points_to(shape, target),
+                Shape::Map(key, value) => points_to(key, target) || points_to(value, target),
+                _ => false,
+            }
+        }
+        // The schema lists nested records and enum cases once, even for recursive types.
+        let nested = self.records.values().flatten();
+        let cases = self.enums.values().flat_map(|cases| cases.values().flatten());
+        self.fields.iter().chain(nested).chain(cases).any(|field| points_to(&field.shape, target))
+    }
+
     fn check(&self, fields: &[Field], body: &Value, refs: &mut BTreeSet<(String, String)>) -> Result<()> {
         ensure!(body.is_object(), "Expected a record.");
         for f in fields {
@@ -215,6 +307,49 @@ fn load(c: &Connection, kind: &str) -> Result<Option<Schema>> {
     Ok(None)
 }
 
+// An older writer can replace an edited series and rebuild only its base
+// references. Revisit rows written since the last open. An app change can
+// replace a schema without writing a record, so it needs a full pass.
+pub(crate) fn refresh_occurrence_index(c: &mut Connection) -> Result<()> {
+    const KEY: &str = "otalk.occurrence_refs.v1";
+    let tx = c.transaction()?;
+    let saved: Option<String> = tx.query_row("select value from meta where name=?", [KEY], |r| r.get(0)).optional()?;
+    let last = saved.and_then(|v| serde_json::from_str::<(i64, i64)>(&v).ok());
+    let apps: i64 = tx.query_row("select coalesce((select seq from sqlite_sequence where name='changes'),0)", [], |r| r.get(0))?;
+    let current = (crate::batch::cursor(&tx)?, apps);
+    if last == Some(current) {
+        tx.commit()?;
+        return Ok(());
+    }
+    let from = last.filter(|&(seq, at)| at == apps && (0..=current.0).contains(&seq)).map_or(0, |(seq, _)| seq);
+    {
+        // The partial index excludes old versions on the first pass. Later
+        // passes start at the saved sequence in the primary key.
+        let table = if from == 0 { "things indexed by things_far" } else { "things" };
+        let sql = format!(r#"select kind,id,body from {table} where next is null and far=1 and seq>? and kind not like 'keep %' and json_type(body,'$."@moved"')='object'"#);
+        let mut rows = tx.prepare(&sql)?;
+        let mut add = tx.prepare("insert or ignore into refs values(?,?,?,?)")?;
+        let mut schemas = BTreeMap::new();
+        let mut rows = rows.query([from])?;
+        while let Some(row) = rows.next()? {
+            let kind = row.get_ref(0)?.as_str()?;
+            if !schemas.contains_key(kind) {
+                schemas.insert(kind.to_string(), load(&tx, kind)?);
+            }
+            if let Some(schema) = &schemas[kind] {
+                let id = row.get_ref(1)?.as_str()?;
+                let body = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+                for (target, item) in schema.occurrence_links(&body) {
+                    add.execute(params![kind, id, target, item])?;
+                }
+            }
+        }
+    }
+    tx.execute("insert or replace into meta values(?,?)", params![KEY, serde_json::to_string(&current)?])?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub(crate) fn local_fingerprint(c: &Connection, kind: &str) -> Result<Option<String>> {
     load(c, kind)?.as_ref().map(crate::batch::digest).transpose()
 }
@@ -284,36 +419,67 @@ fn validate_write(c: &Connection, space: Space, kind: &str, id: &str, body: Opti
             schema.check(&schema.fields, body, &mut refs)?;
             // Older stores can contain invalid overrides. Check only the submitted
             // fields so the owner can repair one field without fixing every meeting.
+            let mut submitted = BTreeSet::new();
             if let Some(overrides) = overrides {
                 for field in &schema.fields {
                     if let Some(value) = overrides.get(&field.name) {
-                        ensure!(schema.accepts(&field.shape, value, &mut BTreeSet::new())?, "Check the type of `{}`.", field.name);
+                        ensure!(schema.accepts(&field.shape, value, &mut submitted)?, "Check the type of `{}`.", field.name);
                     }
                 }
             }
-        }
-        for (k, item) in &refs {
-            ensure!(
-                (k == kind && item == id) || pending.is_some_and(|ids| ids.contains(&(k.as_str().into(), item.as_str().into()))) || one(c, space, k, item)?.flatten().is_some(),
-                "The referenced {k} record does not exist."
-            );
+            let days = schema.occurrence_links(body);
+            let mut changed = None;
+            for link @ (k, item) in refs.union(&days) {
+                if (k == kind && item == id) || pending.is_some_and(|ids| ids.contains(&(k.as_str().into(), item.as_str().into()))) || one(c, space, k, item)?.flatten().is_some() {
+                    continue;
+                }
+                // A missing link from an earlier release must not prevent
+                // unrelated edits. Reject any new link to a missing record.
+                if !refs.contains(link) && !submitted.contains(link) {
+                    if changed.is_none() {
+                        let before = one(c, space, kind, id)?.flatten().unwrap_or(Value::Null);
+                        changed = Some(schema.changed_occurrence_links(&before, body));
+                    }
+                    if changed.as_ref().is_some_and(|added| !added.contains(link)) {
+                        continue;
+                    }
+                }
+                bail!("The referenced {k} record does not exist.");
+            }
+            refs.extend(days);
         }
     } else if space.is_live() {
         let referenced = c.prepare_cached("select 1 from refs where target=?1 and item=?2 and (kind!=?1 or id!=?2)")?.exists(params![kind, id])?;
         ensure!(!referenced, "Another record refers to this one.");
     } else {
-        let mut kinds = c.prepare_cached("select kind,schema from fields")?;
-        let rows = kinds.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (k, schema) = row?;
-            let schema: Schema = serde_json::from_str(&schema)?;
-            for row in select(c, space, &Find { kind: k.as_str().into(), ..Default::default() })? {
+        let check = |k: &str, schema: Schema| -> Result<()> {
+            if !schema.can_reference(kind) {
+                return Ok(());
+            }
+            for row in select(c, space, &Find { kind: k.into(), ..Default::default() })? {
                 if kind == k && id == &*row.id {
                     continue;
                 }
                 let mut links = BTreeSet::new();
                 schema.check(&schema.fields, &row.body, &mut links)?;
+                links.extend(schema.occurrence_links(&row.body));
                 ensure!(!links.contains(&(kind.to_string(), id.to_string())), "Another record refers to this one.");
+            }
+            Ok(())
+        };
+        let mut kinds = c.prepare_cached("select kind,schema from fields")?;
+        let rows = kinds.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut registered = BTreeSet::new();
+        for row in rows {
+            let (name, schema) = row?;
+            check(&name, serde_json::from_str(&schema)?)?;
+            registered.insert(name);
+        }
+        // A built-in kind has no stored schema until an app extends it.
+        let types = &otalk_lang::library::library().types;
+        for (index, record) in types.records.iter().enumerate() {
+            if record.shared && !registered.contains(&*record.name) {
+                check(&record.name, Schema::new(types, index as u16, &BTreeMap::new())?)?;
             }
         }
     }

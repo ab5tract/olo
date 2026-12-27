@@ -223,7 +223,7 @@ impl Store {
             t.pragma_update(None, "user_version", i as i64 + 1)?;
             t.commit()?;
         }
-        Ok(())
+        crate::schema::refresh_occurrence_index(c)
     }
 
     fn around(path: PathBuf, space: Space, c: Connection, gate: crate::gate::Gate) -> Store {
@@ -678,6 +678,85 @@ mod tests {
             assert_eq!(db.get("Event", event)?.unwrap()["title"], "Kickoff");
             assert_eq!(db.get("Event", event)?.unwrap()["place"], "Office");
             assert_eq!(db.get("Event", "weekly")?.unwrap()["title"], "Review");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repairing_old_occurrence_links_can_resume_and_follow_an_older_writer() -> Result<()> {
+        use crate::data::put;
+        // Earlier writers rebuilt links from the series fields alone.
+        let older_save = |c: &Connection, project: &str, field: &str| -> Result<i64> {
+            let body = json!({
+                "title":"Original", "project":"first", "start":0, "end":3_600_000, "repeat":{"every":"week"},
+                "@moved":{
+                    "1970-01-01":[0,3_600_000,{"project":project,"team":[false,"third"]}],
+                    "1970-01-08":[604_800_000,608_400_000,{(field):project}]
+                }
+            });
+            c.execute("delete from refs where kind='Appointment' and id='weekly'", [])?;
+            c.execute("insert into refs values('Appointment','weekly','Project','first')", [])?;
+            put(c, Space::LIVE, "Appointment", "weekly", Some(&body), &Who::default())
+        };
+        let remove = |db: &Store, id: &str| db.edit(&[Edit::Delete { kind: "Project".into(), id: id.into() }], &Who::default());
+        for step in 1..=SCHEMA_VERSION {
+            let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+            let file = dir.path().join("records.sqlite3");
+            let old = Connection::open(&file)?;
+            for schema in &STEPS[..step] {
+                old.execute_batch(schema)?;
+            }
+            old.pragma_update(None, "user_version", step as i64)?;
+            let schema = json!({"records":{},"enums":{},"fields":[
+                {"name":"project","shape":{"Id":"Project"},"defaulted":false,"about":""},
+                {"name":"backup","shape":{"Id":"Project"},"defaulted":true,"about":""},
+                {"name":"team","shape":{"List":{"Id":"Project"}},"defaulted":true,"about":""}
+            ]});
+            old.execute("insert into fields values('Appointment',?,1)", [schema.to_string()])?;
+            for id in ["first", "second", "third"] {
+                put(&old, Space::LIVE, "Project", id, Some(&json!({"name":id})), &Who::default())?;
+            }
+            let original = older_save(&old, "second", "project")?;
+            old.execute_batch("create trigger interrupt before insert on refs when new.item='third' begin select raise(abort,'interrupted'); end;")?;
+            drop(old);
+            assert!(Store::open(dir.path()).is_err());
+            let old = Connection::open(&file)?;
+            assert_eq!(old.query_row("select count(*) from refs", [], |r| r.get::<_, i64>(0))?, 1);
+            old.execute_batch("drop trigger interrupt")?;
+            drop(old);
+            let db = Store::open(dir.path())?;
+            assert_eq!(db.newest()?, original);
+            assert!(remove(&db, "second").is_err());
+            assert!(remove(&db, "third").is_err());
+            drop(db);
+
+            let old = Connection::open(&file)?;
+            let other_field = older_save(&old, "missing", "backup")?;
+            let later = older_save(&old, "missing", "project")?;
+            drop(old);
+            let db = Store::open(dir.path())?;
+            assert_eq!(db.newest()?, later);
+            assert_eq!(db.versions("Appointment", "weekly")?.len(), 3);
+            assert!(remove(&db, "third").is_err());
+            remove(&db, "second")?;
+            let change = |field: &str, value: &str| {
+                let fields = [(field.into(), json!(value))].into_iter().collect();
+                db.edit(&[Edit::Change { kind: "Appointment".into(), id: "weekly@1970-01-01".into(), fields }], &Who::default())
+            };
+            // Moving a broken link to another field must fail, even on
+            // the same date. Restoring only the original title is safe.
+            assert!(db.restore("Appointment", "weekly", other_field, 1).is_err());
+            change("title", "Corrected")?;
+            db.restore("Appointment", "weekly", later, 2)?;
+            assert_eq!(db.get("Appointment", "weekly@1970-01-01")?.unwrap()["title"], "Original");
+            change("project", "first")?;
+            let repaired = db.newest()?;
+            assert!(change("project", "missing").is_err());
+            assert!(db.apply_inverse(&db.plan_inverse(repaired)?, 3).is_err());
+            assert!(db.restore("Appointment", "weekly", later, 5).is_err());
+            assert_eq!(db.newest()?, repaired);
+            assert_eq!(db.get("Appointment", "weekly@1970-01-01")?.unwrap()["project"], "first");
+            assert_eq!(db.get("Appointment", "weekly@1970-01-08")?.unwrap()["project"], "missing");
         }
         Ok(())
     }
