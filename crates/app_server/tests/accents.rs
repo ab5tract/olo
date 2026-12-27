@@ -185,8 +185,9 @@ struct Client {
     deleted: Option<(u32, u32)>,
     committed: Option<String>,
     done: usize,
-    /// As an input method: how many times a field was turned on for it.
+    /// How often the input method heard a field turn on or off.
     activated: usize,
+    deactivated: usize,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -263,8 +264,10 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for Client {
 
 impl Dispatch<zwp_input_method_v2::ZwpInputMethodV2, ()> for Client {
     fn event(c: &mut Self, _: &zwp_input_method_v2::ZwpInputMethodV2, event: zwp_input_method_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let zwp_input_method_v2::Event::Activate = event {
-            c.activated += 1;
+        match event {
+            zwp_input_method_v2::Event::Activate => c.activated += 1,
+            zwp_input_method_v2::Event::Deactivate => c.deactivated += 1,
+            _ => {}
         }
     }
 }
@@ -636,12 +639,33 @@ fn an_input_method_of_the_persons_own_takes_the_fields_over_and_hands_them_back(
     app.sync();
     assert_eq!((app.client.entered, app.client.leaves), (true, leaves + 1), "the field kept through a change of settings");
 
+    // A single window can have several text inputs. Closing a spare
+    // leaves the field active. Destroying the owner releases it even
+    // when the client never disabled it or moved the keyboard.
+    let inputs = app.client.text_inputs.as_ref().unwrap();
+    let seat = app.client.seat.as_ref().unwrap();
+    let spare = inputs.get_text_input(seat, &app.queue.handle(), ());
+    let next = inputs.get_text_input(seat, &app.queue.handle(), ());
+    spare.destroy();
+    app.sync();
+    let counts = (im.activated, im.deactivated);
+    let _removed = im_conn.display().sync(&im_qh, ());
+    pump_until(server.deadline, &mut im_queue, &mut im, "the spare input gone", |c| c.synced == 3);
+    assert_eq!((im.activated, im.deactivated), counts);
+    app.field.destroy();
+    app.field = next;
+    app.field(ContentPurpose::Normal, "a");
+    let _replaced = im_conn.display().sync(&im_qh, ());
+    pump_until(server.deadline, &mut im_queue, &mut im, "the replacement input active", |c| c.synced == 4);
+    assert_eq!((im.activated, im.deactivated), (counts.0 + 1, counts.1 + 1));
+    let enters = app.client.enters;
+
     // It goes: the field is handed back to app_server, and a held letter
     // shows its accents again.
     method.destroy();
     let _gone = im_conn.display().sync(&im_qh, ());
-    pump_until(server.deadline, &mut im_queue, &mut im, "the input method gone", |c| c.synced == 3);
-    app.until("the field handed back", |c| c.leaves == leaves + 2 && c.enters == enters + 2);
+    pump_until(server.deadline, &mut im_queue, &mut im, "the input method gone", |c| c.synced == 5);
+    app.until("the field handed back", |c| c.leaves == leaves + 2 && c.enters == enters + 1);
     app.field(ContentPurpose::Normal, "e");
     let mut changes = server.accents_changes();
     assert_eq!(held(&server, &mut changes, KEY_E).letter, "e");

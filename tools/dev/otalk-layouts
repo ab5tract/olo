@@ -2128,8 +2128,17 @@ class Layouts(otalk["Session"]):
             self.settled("840x560", modes[-1], scales[-1])
             self.ipc("insert_text", text=REPLACEMENT)
             field = self.text(EDITORS[app])
-            self.wait_for(f"the original selection in {field} to be replaced",
-                          lambda w, n: (control(n, "TextInput", field) or {}).get("value") == REPLACEMENT)
+            window, _ = self.wait_for(f"the original selection in {field} to be replaced",
+                                      lambda w, n: (control(n, "TextInput", field) or {}).get("value") == REPLACEMENT)
+            # Run Hours and Notebook in sequence. If the first window keeps
+            # the active text input after closing, the second gets separate
+            # keystrokes and one Undo leaves part of the replacement behind.
+            for command, expected in (("undo", DRAFT), ("redo", REPLACEMENT)):
+                reply = self.menu(invoke_window={"surface": window["surface"], "command": command})
+                if not reply["ok"]:
+                    raise RuntimeError(f"{field} refused {command}. {reply}")
+                self.wait_for(f"{command} of one edit in {field}",
+                              lambda w, n: (control(n, "TextInput", field) or {}).get("value") == expected)
         if app == "notebook":
             self.kit("key", 29, 33)  # Ctrl+F
             self.wait_for("Find", lambda w, n: (control(n, "TextInput", "Find") or {}).get("focused"))

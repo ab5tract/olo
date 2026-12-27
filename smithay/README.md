@@ -133,6 +133,13 @@ What Olo changed, so far (see "Every frame on time" in
   afresh for the one that serves it now. A text-input made after its
   client has the keyboard is entered at once if served
   (`add_instance`).
+- When a client destroys its active text input, the seat releases it
+  even if the keyboard never sent `leave`. A second input in the same
+  window can take over. Closing a spare input leaves the active one
+  alone. Without this, opening Notebook after Hours could turn one
+  `insert_text` into separate keystrokes. One Undo then removed only
+  the last word. The `accents` test covers two inputs in one window.
+  `tools/dev/otalk-layouts hours notebook` checks successive clients.
 - A toplevel says whether its client has an xdg-decoration object for
   it now (`ToplevelSurface::has_decoration`). A null buffer resets the
   decoration mode settled with that object, but the object stays.
