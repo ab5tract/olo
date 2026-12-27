@@ -154,6 +154,21 @@ fn of_a_shape(across: u64, down: u64) -> bool {
     across.abs_diff(down) * 100 <= across.max(down)
 }
 
+/// Why a live screen ended. A stop at the receiver is a normal exit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Stopped(String),
+    Failed(String),
+}
+
+impl End {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::Stopped(why) | Self::Failed(why) => why,
+        }
+    }
+}
+
 /// A receiver showing a screen live, whichever way it's spoken to.
 /// Dropped, it stops.
 pub trait Shows: Send + Sync {
@@ -190,7 +205,12 @@ pub trait Shows: Send + Sync {
     /// interleaved, at the rate [`sounds`](Self::sounds) says.
     fn sound(&self, samples: &[i16], captured: Instant);
     /// Why it ended, once it has.
-    fn ended(&self) -> Option<String>;
+    fn end_reason(&self) -> Option<End>;
+
+    /// The message for someone watching the screen.
+    fn ended(&self) -> Option<String> {
+        self.end_reason().map(End::message)
+    }
 }
 
 impl Shows for Mirror {
@@ -218,8 +238,8 @@ impl Shows for Mirror {
         self.sound(samples, captured);
     }
 
-    fn ended(&self) -> Option<String> {
-        self.ended()
+    fn end_reason(&self) -> Option<End> {
+        self.shared.ended.lock().unwrap().clone()
     }
 }
 
@@ -273,7 +293,7 @@ fn volume_body(level: f32) -> Vec<u8> {
 }
 
 struct Shared {
-    ended: Mutex<Option<String>>,
+    ended: Mutex<Option<End>>,
     changed: Condvar,
     stop: AtomicBool,
     /// A volume to tell the receiver ([`Mirror::set_volume`]), told by
@@ -292,15 +312,15 @@ impl Shared {
     }
 
     /// It's over, for this reason (the first said is kept).
-    fn end(&self, why: &str) {
+    fn end(&self, why: End) {
         let mut ended = self.ended.lock().unwrap();
         if ended.is_some() || self.stop.load(Relaxed) {
             return;
         }
-        *ended = Some(why.to_owned());
+        *ended = Some(why.clone());
         self.changed.notify_all();
         drop(ended);
-        self.say(|| format!("ended: {why}"));
+        self.say(|| format!("ended: {}", why.message()));
         if let Some(f) = &self.on_end {
             f();
         }
@@ -614,7 +634,7 @@ impl Mirror {
             let hearer = shared.clone();
             let heard = move |e: Event| {
                 if let Event::Closed = e {
-                    hearer.end("the receiver stopped showing it");
+                    hearer.end(End::Stopped("the receiver stopped showing it".into()));
                 }
             };
             Events::connect(SocketAddr::new(peer.ip(), port), keys, options.wait, heard).map(Some).map_err(|e| Error::Receiver(pairing::Error::Io(format!("its event channel: {e}"))))
@@ -727,7 +747,7 @@ impl Mirror {
                     let _ = reading.set_read_timeout(None);
                     let mut buf = [0u8; 256];
                     while let Ok(1..) = reading.read(&mut buf) {}
-                    shared.end("the receiver stopped showing it");
+                    shared.end(End::Stopped("the receiver stopped showing it".into()));
                 })
                 .map_err(io)?
         };
@@ -841,7 +861,7 @@ impl Mirror {
         out.extend(pictures.sealer.seal(&p.units, p.key, stamp, timeline));
         if let Err(e) = pictures.stream.write_all(&out) {
             drop(pictures);
-            self.shared.end(&format!("the receiver can't be reached: {e}"));
+            self.shared.end(End::Failed(format!("the receiver can't be reached: {e}")));
             return Err(e.to_string());
         }
         pictures.shown = true;
@@ -867,14 +887,14 @@ impl Mirror {
     /// Why it ended, once it has: the receiver stopped showing it, or
     /// went.
     pub fn ended(&self) -> Option<String> {
-        self.shared.ended.lock().unwrap().clone()
+        self.end_reason().map(End::message)
     }
 
     /// Wait for it to end, `wait` at most: why, if it has.
     pub fn wait_ended(&self, wait: Duration) -> Option<String> {
         let ended = self.shared.ended.lock().unwrap();
         let (ended, _) = self.shared.changed.wait_timeout_while(ended, wait, |e| e.is_none()).unwrap();
-        ended.clone()
+        ended.clone().map(End::message)
     }
 }
 
@@ -888,7 +908,7 @@ fn keep(shared: &Shared, control: &Mutex<Rtsp>, uri: &str, pictures: &Mutex<Pict
                 true
             }
             Err(e) => {
-                shared.end(&format!("the receiver can't be reached: {e}"));
+                shared.end(End::Failed(format!("the receiver can't be reached: {e}")));
                 false
             }
         }
@@ -914,7 +934,7 @@ fn keep(shared: &Shared, control: &Mutex<Rtsp>, uri: &str, pictures: &Mutex<Pict
             match answer {
                 Ok(answer) => shared.say(|| format!("SET_PARAMETER volume {:.1} dB: {}", decibels(level), answer.status)),
                 Err(e) => {
-                    shared.end(&format!("the receiver can't be reached: {e}"));
+                    shared.end(End::Failed(format!("the receiver can't be reached: {e}")));
                     return;
                 }
             }
@@ -930,7 +950,7 @@ fn keep(shared: &Shared, control: &Mutex<Rtsp>, uri: &str, pictures: &Mutex<Pict
                 && let Err(e) = p.stream.write_all(&video::heartbeat())
             {
                 drop(p);
-                shared.end(&format!("the receiver can't be reached: {e}"));
+                shared.end(End::Failed(format!("the receiver can't be reached: {e}")));
                 return;
             }
         }

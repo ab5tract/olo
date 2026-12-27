@@ -30,12 +30,12 @@ const NEAR: f64 = 2.0;
 /// Ask the receiver at `at` to play what is at `address`; again if it
 /// answers that something went wrong in it (it sometimes does, and then
 /// takes it).
-pub(super) fn ask_to_play(link: &mut Link, address: &str) -> Result<(), Error> {
+pub(super) fn ask_to_play(link: &mut Link, address: &str, retry: impl Fn(Duration) -> bool) -> Result<(), Error> {
     let session = link.session.clone();
     let body = pl::write(&pl::dict([("Content-Location", Value::from(address)), ("Start-Position", Value::from(0.0)), ("X-Apple-Session-ID", Value::from(session))]));
     for last in [false, false, true] {
         match link.ask("POST", "/play", BPLIST, &body)?.status {
-            500 if !last => std::thread::sleep(Duration::from_secs(1)),
+            500 if !last && retry(Duration::from_secs(1)) => {}
             status if status >= 300 => return Err(Error::Refused("to play it", status)),
             _ => break,
         }
@@ -101,7 +101,10 @@ pub fn play(at: SocketAddr, credentials: &Credentials, what: &What, options: &Op
         (None, What::Address(a)) => (a.clone(), None),
         (None, What::File(_)) => unreachable!("a file has its kind"),
     };
-    ask_to_play(&mut link, &address)?;
+    ask_to_play(&mut link, &address, |delay| {
+        std::thread::sleep(delay);
+        true
+    })?;
     shared.say(|| "POST /play: taken".to_owned());
     let closer = link.closer();
     let link = Arc::new(Mutex::new(link));

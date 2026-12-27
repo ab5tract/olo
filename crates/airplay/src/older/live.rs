@@ -32,7 +32,7 @@ use super::{
     ts::{self, TICKS},
 };
 use crate::{
-    mirror::{Options, Screen, Shows, decibels, video},
+    mirror::{End, Options, Screen, Shows, decibels, video},
     pairing::Closer,
     play::{
         Error, Trace,
@@ -91,15 +91,30 @@ struct Listed {
     /// Nothing more comes, and the receiver has been told so.
     ended: bool,
     told: bool,
-    /// When it last came for the list.
+    /// The worker has sent /play and is waiting for its answer.
+    requesting: bool,
+    /// When the receiver last fetched the list with GET.
     came: Option<Instant>,
     /// Why the showing is over, once it is.
-    over: Option<String>,
+    over: Option<End>,
     /// This side is stopping it.
     stopping: bool,
 }
 
 impl Listed {
+    // The first GET starts playback. Silence before that is a failure,
+    // while silence after it means the receiver stopped watching.
+    fn wait_for_get(&self, begun: Instant, now: Instant, gone: Duration) -> Result<Duration, End> {
+        let until = self.came.map_or(begun + BEGINS, |last| last + gone);
+        if now < until {
+            Ok(until - now)
+        } else if self.came.is_none() {
+            Err(End::Failed(NEVER_CAME.into()))
+        } else {
+            Err(End::Stopped("it was stopped at the receiver".into()))
+        }
+    }
+
     fn add_at(&mut self, seconds: f64, bytes: Vec<u8>, now: Instant) -> Result<(), String> {
         // Count buffers held by a reader even after their deadline.
         self.segments.retain(|s| s.expires.is_none_or(|end| now < end) || Arc::strong_count(&s.bytes) > 1);
@@ -164,15 +179,15 @@ impl Shared {
     }
 
     /// It's over, for this reason (the first said is kept).
-    fn end(&self, why: String) {
+    fn end(&self, why: End) {
         let mut listed = self.listed.lock().unwrap();
         if listed.over.is_some() || listed.stopping {
             return;
         }
-        self.say(|| format!("ended: {why}"));
-        listed.over = Some(why);
+        listed.over = Some(why.clone());
         drop(listed);
         self.changed.notify_all();
+        self.say(|| format!("ended: {}", why.message()));
         if let Some(f) = &self.on_end {
             f();
         }
@@ -184,15 +199,9 @@ impl Gives for Shared {
         if asked.method != "GET" && asked.method != "HEAD" {
             return plain(stream, "405 Method Not Allowed", "Allow: GET, HEAD\r\n");
         }
-        let mut listed = self.listed.lock().unwrap();
-        let mut ends = false;
+        let listed = self.listed.lock().unwrap();
+        let ends = listed.ended;
         let (kind, bytes) = if asked.name == LIST {
-            // (The watch is on its coming at all till now, then on its
-            // coming again.)
-            if listed.came.replace(Instant::now()).is_none() {
-                self.changed.notify_all();
-            }
-            ends = listed.ended && asked.method == "GET";
             ("application/vnd.apple.mpegurl", Arc::new(listed.text().into_bytes()))
         } else {
             let number = asked.name.strip_suffix(".ts").and_then(|n| n.parse::<u64>().ok());
@@ -208,9 +217,13 @@ impl Gives for Shared {
             return Ok(0);
         }
         stream.write_all(&bytes)?;
-        if ends {
-            self.listed.lock().unwrap().told = true;
-            self.changed.notify_all();
+        if asked.name == LIST {
+            let mut listed = self.listed.lock().unwrap();
+            let first = listed.came.replace(Instant::now()).is_none();
+            listed.told |= ends;
+            if first || ends {
+                self.changed.notify_all();
+            }
         }
         Ok(bytes.len() as u64)
     }
@@ -400,9 +413,9 @@ pub struct Live {
     shared: Arc<Shared>,
     making: Mutex<Making>,
     volume: AtomicU32,
-    link: Arc<Mutex<Link>>,
-    closer: Option<Closer>,
-    begins: Option<JoinHandle<()>>,
+    closer: Closer,
+    /// Only an accepted /play hands its connection back for /stop.
+    begins: Option<JoinHandle<Option<Link>>>,
     /// Why there's no sound, where it was wanted.
     silent: Option<String>,
     // (After what uses it: the list is served to the last.)
@@ -417,7 +430,7 @@ impl Live {
     }
 
     fn begin_with(at: SocketAddr, credentials: &Credentials, options: &Options, gone: Duration, audio: impl FnOnce() -> Result<Aac, String>) -> Result<Live, Error> {
-        let link = Link::proved(at, credentials, options.wait)?;
+        let link = Link::controlled(at, credentials, options.wait)?;
         let here = link.local().ok_or(Error::Unexpected("a connection without its ends"))?;
         let shared = Arc::new(Shared { listed: Mutex::default(), changed: Condvar::new(), trace: options.trace.clone(), on_end: options.ended.clone(), gone });
         shared.say(|| credentials.connected());
@@ -429,11 +442,10 @@ impl Live {
         };
         let voice = encoder.map(|encoder| Voice { encoder, next: None, rest: Vec::new() });
         let making = Making { out: ts::Stream::new(voice.is_some()), start: None, from: 0, last: 0, sets: Default::default(), voice };
-        let closer = link.closer();
-        let link = Arc::new(Mutex::new(link));
-        let (theirs, with, url) = (shared.clone(), link.clone(), served.url.clone());
-        let begins = std::thread::Builder::new().name("airplay-live".into()).spawn(move || watch(&theirs, &with, &url)).map_err(|e| Error::Receiver(crate::pairing::Error::Io(e.to_string())))?;
-        Ok(Live { shared, making: Mutex::new(making), volume: AtomicU32::new(options.volume.to_bits()), link, closer, begins: Some(begins), silent, _served: served })
+        let closer = link.closer().ok_or(Error::Unexpected("the playback connection cannot be interrupted"))?;
+        let (theirs, url) = (shared.clone(), served.url.clone());
+        let begins = std::thread::Builder::new().name("airplay-live".into()).spawn(move || watch(&theirs, link, &url)).map_err(|e| Error::Receiver(crate::pairing::Error::Io(e.to_string())))?;
+        Ok(Live { shared, making: Mutex::new(making), volume: AtomicU32::new(options.volume.to_bits()), closer, begins: Some(begins), silent, _served: served })
     }
 
     /// Why no sound goes, though it was asked for.
@@ -442,34 +454,40 @@ impl Live {
     }
 }
 
-/// The receiver asked to play once there's enough to, and looked after
-/// till it stops coming for more.
-fn watch(shared: &Shared, link: &Mutex<Link>, url: &str) {
+/// Ask for playback once three segments are ready. Hand the connection
+/// back to the owner only if the receiver accepted the request.
+fn watch(shared: &Shared, mut link: Link, url: &str) -> Option<Link> {
     let over = |l: &Listed| l.stopping || l.over.is_some();
-    let listed = shared.changed.wait_while(shared.listed.lock().unwrap(), |l| !over(l) && l.segments.len() < FIRST).unwrap();
+    let mut listed = shared.changed.wait_while(shared.listed.lock().unwrap(), |l| !over(l) && l.segments.len() < FIRST).unwrap();
     if over(&listed) {
-        return;
+        return None;
     }
+    listed.requesting = true;
     drop(listed);
-    let asked = ask_to_play(&mut link.lock().unwrap(), url);
-    match asked {
-        Ok(()) => shared.say(|| "POST /play: taken".to_owned()),
-        Err(e) => return shared.end(e.to_string()),
+    let asked = ask_to_play(&mut link, url, |delay| {
+        let (listed, _) = shared.changed.wait_timeout_while(shared.listed.lock().unwrap(), delay, |l| !over(l)).unwrap();
+        !over(&listed)
+    });
+    shared.listed.lock().unwrap().requesting = false;
+    shared.changed.notify_all();
+    if let Err(e) = asked {
+        shared.end(End::Failed(e.to_string()));
+        return None;
     }
+    shared.say(|| "POST /play: taken".to_owned());
     let begun = Instant::now();
     let mut listed = shared.listed.lock().unwrap();
     while !over(&listed) {
-        let left = match listed.came {
-            Some(came) => (came + shared.gone).saturating_duration_since(Instant::now()),
-            None => (begun + BEGINS).saturating_duration_since(Instant::now()),
-        };
-        if left.is_zero() {
-            let came = listed.came.is_some();
-            drop(listed);
-            return shared.end(if came { "it was stopped at the receiver" } else { NEVER_CAME }.to_owned());
+        match listed.wait_for_get(begun, Instant::now(), shared.gone) {
+            Ok(left) => listed = shared.changed.wait_timeout(listed, left).unwrap().0,
+            Err(why) => {
+                drop(listed);
+                shared.end(why);
+                break;
+            }
         }
-        listed = shared.changed.wait_timeout(listed, left).unwrap().0;
     }
+    Some(link)
 }
 
 impl Shows for Live {
@@ -531,41 +549,42 @@ impl Shows for Live {
         if let Err(why) = put {
             *voice = None;
             drop(making);
-            self.shared.end(format!("sound encoding stopped: {why}"));
+            self.shared.end(End::Failed(format!("sound encoding stopped: {why}")));
         }
     }
 
-    fn ended(&self) -> Option<String> {
+    fn end_reason(&self) -> Option<End> {
         self.shared.listed.lock().unwrap().over.clone()
     }
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        // The list ended, and the receiver given time to see it: only
-        // then does it stop when it's told to.
+        // Publish ENDLIST before waiting for the answer to /play. The
+        // first playlist request can arrive on either side of that answer.
         let mut listed = self.shared.listed.lock().unwrap();
         (listed.stopping, listed.ended) = (true, true);
         self.shared.changed.notify_all();
-        if listed.came.is_some() && listed.over.is_none() {
-            listed = self.shared.changed.wait_timeout_while(listed, LEARNS, |l| !l.told).unwrap().0;
+        let (listed, _) = self.shared.changed.wait_timeout_while(listed, LEARNS, |l| l.requesting).unwrap();
+        if listed.requesting {
+            self.closer.close();
         }
-        let (came, told) = (listed.came.is_some(), listed.told);
         drop(listed);
-        // (Its asking to play, if it's still being waited on, ends with
-        // the connection.)
-        if came && let Ok(mut link) = self.link.try_lock() {
-            link.wait(Duration::from_secs(2));
-            let said = link.ask("POST", "/stop", "", &[]);
-            self.shared
-                .say(|| format!("the list ended ({}), POST /stop: {}", if told { "and it knows" } else { "it didn't come to see" }, said.map_or_else(|e| e.to_string(), |a| a.status.to_string())));
+        let Some(mut link) = self.begins.take().and_then(|worker| worker.join().ok().flatten()) else { return };
+
+        // A local failure still leaves a player at the receiver. Keep the
+        // server alive for one last fetch, even if it hasn't fetched yet.
+        let listed = self.shared.listed.lock().unwrap();
+        if matches!(listed.over, Some(End::Stopped(_))) {
+            // The receiver already left. It may be playing something else.
+            return;
         }
-        if let Some(closer) = &self.closer {
-            closer.close();
-        }
-        if let Some(begins) = self.begins.take() {
-            let _ = begins.join();
-        }
+        let (listed, _) = self.shared.changed.wait_timeout_while(listed, LEARNS, |l| !l.told).unwrap();
+        let told = listed.told;
+        drop(listed);
+        link.wait(Duration::from_secs(2));
+        let said = link.ask("POST", "/stop", "", &[]);
+        self.shared.say(|| format!("the list ended ({}), POST /stop: {}", if told { "and it knows" } else { "it didn't come to see" }, said.map_or_else(|e| e.to_string(), |a| a.status.to_string())));
     }
 }
 
@@ -672,6 +691,68 @@ mod tests {
                 (last, n) = (at, n + 1);
             }
         }
+    }
+
+    // Hold the receiver's next playlist request until the sender is
+    // shutting down. The receiver ignores /stop for a live screen.
+    fn finish_between_requests(first: bool) {
+        let (tv, at, credentials) = fake::paired("1234");
+        tv.lock().unwrap().fetches = false;
+        let (taken, heard) = std::sync::mpsc::channel();
+        let trace = Some(Arc::new(move |s: &str| {
+            if s == "POST /play: taken" {
+                taken.send(()).unwrap();
+            }
+        }) as Trace);
+        let live = Live::begin(at, &credentials, &Options { trace, ..options(false) }).unwrap();
+        shown(&live, 3, false);
+        heard.recv_timeout(HANG).unwrap();
+        let url = live._served.url.clone();
+        let shared = live.shared.clone();
+        if !first {
+            let list = String::from_utf8(fake::get(&url).unwrap()).unwrap();
+            assert!(!list.contains("#EXT-X-ENDLIST"));
+            live.shared.end(End::Failed("sound encoding stopped: AAC error".into()));
+        }
+        let stopping = std::thread::spawn(move || drop(live));
+        let (listed, _) = shared.changed.wait_timeout_while(shared.listed.lock().unwrap(), HANG, |l| !l.ended).unwrap();
+        assert!(listed.ended);
+        drop(listed);
+        fake::play(&tv, &url);
+        stopping.join().unwrap();
+        let tv = tv.lock().unwrap();
+        assert!(!tv.playing && tv.list.ends_with("#EXT-X-ENDLIST\n"), "{:?}", tv.asked);
+        assert_eq!(tv.asked.last().map(String::as_str), Some("POST /stop"));
+    }
+
+    #[test]
+    fn stop_before_the_first_playlist_request_still_ends_the_list() {
+        finish_between_requests(true);
+    }
+
+    #[test]
+    fn a_sound_error_between_requests_still_ends_the_list() {
+        finish_between_requests(false);
+    }
+
+    #[test]
+    fn a_head_request_does_not_start_playback() {
+        use std::io::Read as _;
+        let (tv, at, credentials) = fake::paired("1234");
+        tv.lock().unwrap().fetches = false;
+        let live = Live::begin(at, &credentials, &options(false)).unwrap();
+        let (host, path) = live._served.url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut stream = TcpStream::connect(host).unwrap();
+        stream.set_read_timeout(Some(HANG)).unwrap();
+        write!(stream, "HEAD /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut head = String::new();
+        stream.read_to_string(&mut head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"));
+        let listed = live.shared.listed.lock().unwrap();
+        assert!(listed.came.is_none());
+        let start = Instant::now();
+        assert_eq!(listed.wait_for_get(start, start + BEGINS, GONE), Err(End::Failed(NEVER_CAME.into())));
     }
 
     #[test]
@@ -886,5 +967,7 @@ mod tests {
         heard.recv_timeout(HANG).unwrap();
         assert_eq!(live.ended().as_deref(), Some("it was stopped at the receiver"));
         assert!(live.show(&picture(0, true), true, (1280, 720), Instant::now()).is_err());
+        drop(live);
+        assert!(tv.lock().unwrap().asked.iter().all(|a| a != "POST /stop"));
     }
 }

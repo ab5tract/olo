@@ -47,7 +47,7 @@ use std::{
 use olo_airplay::{
     Speaks, cast,
     kept::{self, Proof},
-    mirror::{Mirror, Options, Screen, Shows},
+    mirror::{End, Mirror, Options, Screen, Shows},
     older, our_name,
 };
 use olo_capture::{Capture, Source};
@@ -316,6 +316,10 @@ pub fn show(args: &[String], tell: impl FnOnce(&str, &str, &str)) -> Result<(), 
         Ok((target, name)) => (shown(args, &name, &target), target.on),
         Err(why) => (Err(why), None),
     };
+    report(args, on, result, tell)
+}
+
+fn report(args: &[String], on: Option<&str>, result: Result<(), String>, tell: impl FnOnce(&str, &str, &str)) -> Result<(), String> {
     if flag(args, "--notify")
         && let Err(why) = &result
     {
@@ -460,10 +464,7 @@ fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), Str
         };
         let _ = p.write();
     };
-    // (Written down before it's said, as a play is: whoever acts on the
-    // line finds it, to stop it.)
-    publish(false);
-    say("showing", None);
+    let mut conn = capture.fd()?;
 
     // The encoder's worker, on the GPU that draws the frames if it can
     // (they're lent to it then, never copied).
@@ -475,15 +476,24 @@ fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), Str
         std::thread::Builder::new()
             .name("airplay encoder".into())
             .spawn(move || {
-                let why = encode(&slot, &*mirror, screen, (choice, drawn_on), fps_asked, &fps, &prime, &poke, trace);
-                if let Err(why) = &why {
-                    eprintln!("olo-airplay: {why}");
+                // Wake capture even if the encoder unwinds. The caller
+                // collects its result after it stops feeding the worker.
+                struct Done<'a>(&'a dyn Fn());
+                impl Drop for Done<'_> {
+                    fn drop(&mut self) {
+                        STOP.store(true, SeqCst);
+                        (self.0)();
+                    }
                 }
-                STOP.store(true, SeqCst);
-                poke();
+                let _done = Done(&poke);
+                encode(&slot, &*mirror, screen, (choice, drawn_on), fps_asked, &fps, &prime, &poke, trace)
             })
             .map_err(|e| e.to_string())?
     };
+
+    // Anyone acting on the first line must be able to stop this showing.
+    publish(false);
+    say("showing", None);
 
     // The sound, as it comes: on the TV only, else the computer's as it
     // plays (silence while paused).
@@ -517,7 +527,6 @@ fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), Str
     };
 
     // Frames, as they come.
-    let mut conn = capture.fd()?;
     let mut asked_at: Option<Instant> = None;
     // Whether it's paused, by how often it was told.
     let (mut paused, mut times) = (false, 0);
@@ -532,11 +541,8 @@ fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), Str
         loop {
             wake.drain();
             let now = told();
-            if STOP.load(SeqCst) {
+            if STOP.load(SeqCst) || mirror.end_reason().is_some() {
                 return Ok(None);
-            }
-            if let Some(why) = mirror.ended() {
-                return Ok(Some(why));
             }
             let afresh = AFRESH.swap(false, SeqCst);
             if lost || afresh {
@@ -547,7 +553,7 @@ fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), Str
                 let again = match reconnect(&capture, what.display.as_deref(), screen, &wake) {
                     Ok(again) => again,
                     Err(_) if STOP.load(SeqCst) => return Ok(None),
-                    Err(why) => return Ok(Some(format!("app_server didn't come back ({why})"))),
+                    Err(why) => return Err(format!("app_server didn't come back ({why})")),
                 };
                 capture = again;
                 conn = capture.fd()?;
@@ -661,23 +667,39 @@ fn shown(args: &[String], receiver: &str, target: &Target<'_>) -> Result<(), Str
         slot.1.notify_all();
     }
     drop(sound);
-    let _ = worker.join();
+    let encoded = worker.join();
     let _ = std::fs::remove_file(airplay::path_of(pid));
-    let ended = match &result {
-        Ok(Some(why)) => Some(why.clone()),
-        _ => None,
-    };
+    let reason = mirror.end_reason();
     drop(mirror);
-    match result {
+    match outcome(result, reason, encoded) {
         Ok(None) => {
             say("stopped", None);
             Ok(())
         }
         Ok(Some(why)) => {
-            say("ended", ended.as_deref());
-            if why.contains("can't be reached") { Err(why) } else { Ok(()) }
+            say("ended", Some(&why));
+            Ok(())
         }
-        Err(e) => Err(e),
+        Err(why) => {
+            if json {
+                say("failed", Some(&why));
+            }
+            Err(why)
+        }
+    }
+}
+
+// A final write can fail because the receiver already stopped. Use its
+// reason in that case. Otherwise the encoder's own error must reach --notify.
+fn outcome(capture: Result<Option<String>, String>, reason: Option<End>, encoded: std::thread::Result<Result<(), String>>) -> Result<Option<String>, String> {
+    let source = capture?;
+    match reason {
+        Some(End::Failed(why)) => Err(why),
+        Some(End::Stopped(why)) => Ok(Some(why)),
+        None => {
+            encoded.map_err(|_| "the video encoder stopped unexpectedly")??;
+            Ok(source)
+        }
     }
 }
 
@@ -900,6 +922,25 @@ mod tests {
             assert_eq!(name, "Living Room");
             assert_eq!(target.at, Some("cast:127.0.0.1:8009"));
             assert_eq!(what_of(&args).unwrap().title, title);
+        }
+    }
+
+    #[test]
+    fn show_notifies_once_for_failures_and_stays_quiet_on_stop() {
+        let args = ["--notify", "--no-sound"].map(String::from);
+        for (reason, encoded, expected) in [
+            (None, Ok(()), None),
+            (Some(End::Stopped("another film".into())), Err("last write".into()), None),
+            (Some(End::Failed("no playlist request".into())), Ok(()), Some("no playlist request")),
+            (Some(End::Failed("sound stopped".into())), Err("last write".into()), Some("sound stopped")),
+            (None, Err("late key frame".into()), Some("late key frame")),
+            (None, Err("storage full".into()), Some("storage full")),
+        ] {
+            let result = outcome(Ok(None), reason, Ok(encoded)).map(|_| ());
+            let mut told = None;
+            let result = report(&args, None, result, |_, _, why| told = Some(why.to_owned()));
+            assert_eq!(result.err().as_deref(), expected);
+            assert_eq!(told.as_deref(), expected);
         }
     }
 

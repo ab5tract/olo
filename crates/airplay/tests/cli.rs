@@ -1078,6 +1078,25 @@ fn a_changed_code_prevents_playback_before_the_initial_seek() {
 }
 
 #[test]
+fn a_receiver_refusing_the_live_screen_fails_the_command() {
+    use olo_airplay::older::fake;
+    let dir = own_dir();
+    let state = dir.path();
+    let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
+    let address = format!("older:{}", fake::serve(tv.clone()));
+    assert!(run(state, &["pair", "Den", "--code", "0451", "--at", &address]).0);
+    tv.lock().unwrap().refuse = Some("/play");
+    let socket = state.join("display");
+    let _desk = desk::Desk::at(&socket, 130);
+    let out = command(state, "").env("WAYLAND_DISPLAY", socket).args(["show", "Den", "--at", &address, "--encoder", "cpu", "--no-sound", "--json"]).output().unwrap();
+    assert!(tv.lock().unwrap().asked.iter().any(|request| request == "POST /play"), "{out:?}");
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("500"), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let last: serde_json::Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(last["state"], "failed");
+}
+
+#[test]
 fn a_leftover_pairings_file_is_private_before_it_is_reused() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = own_dir();

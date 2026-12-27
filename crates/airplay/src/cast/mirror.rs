@@ -26,7 +26,7 @@ use super::{
     stream::{GONE, Offered, Stream, Which},
 };
 use crate::{
-    mirror::{Options, Screen, Shows, video},
+    mirror::{End, Options, Screen, Shows, video},
     pairing::hap::random,
     play::Trace,
 };
@@ -159,7 +159,7 @@ fn taken(said: &Value) -> Result<Taken, Error> {
 struct Shared {
     /// The app that shows it, once it runs.
     app: OnceLock<App>,
-    ended: Mutex<Option<String>>,
+    ended: Mutex<Option<End>>,
     changed: Condvar,
     stop: AtomicBool,
     /// It ended at the receiver: what runs there now isn't this one's.
@@ -212,16 +212,16 @@ impl Volume {
 }
 
 impl Shared {
-    fn end(&self, why: &str) {
+    fn end(&self, why: End) {
         let mut ended = self.ended.lock().unwrap();
         if ended.is_some() || self.stop.load(Relaxed) {
             return;
         }
-        *ended = Some(why.to_owned());
+        *ended = Some(why.clone());
         self.changed.notify_all();
         drop(ended);
         if let Some(trace) = &self.trace {
-            trace(&format!("ended: {why}"));
+            trace(&format!("ended: {}", why.message()));
         }
         if let Some(f) = &self.on_end {
             f();
@@ -229,20 +229,20 @@ impl Shared {
     }
 
     fn heard(&self, said: Option<(&str, &Value)>) {
-        let left = |why: &str| {
+        let left = |why| {
             self.left.store(true, Relaxed);
             self.end(why);
         };
-        let Some((from, said)) = said else { return left("the receiver can't be reached: the connection was lost") };
+        let Some((from, said)) = said else { return left(End::Failed("the receiver can't be reached: the connection was lost".into())) };
         let app = self.app.get();
         match said["type"].as_str().unwrap_or_default() {
             "RECEIVER_STATUS" => {
                 self.volume.lock().unwrap().said(&said["status"]["volume"], Instant::now());
                 if app.is_some_and(|app| !app.runs(&said["status"])) {
-                    left("the receiver went on to something else");
+                    left(End::Stopped("the receiver went on to something else".into()));
                 }
             }
-            "CLOSE" if app.is_some_and(|app| app.name == from) => left("it was stopped at the receiver"),
+            "CLOSE" if app.is_some_and(|app| app.name == from) => left(End::Stopped("it was stopped at the receiver".into())),
             _ => {}
         }
     }
@@ -333,7 +333,7 @@ impl Mirror {
             let news = {
                 let (shared, ready) = (shared.clone(), options.ready.clone());
                 Box::new(move |over: Option<&str>| match (over, &ready) {
-                    (Some(why), _) => shared.end(&format!("the receiver can't be reached: {why}")),
+                    (Some(why), _) => shared.end(End::Failed(format!("the receiver can't be reached: {why}"))),
                     (None, Some(ready)) => ready(),
                     (None, None) => {}
                 })
@@ -368,7 +368,7 @@ impl Mirror {
     /// Wait for it to end, `wait` at most: why, if it has.
     pub fn wait_ended(&self, wait: Duration) -> Option<String> {
         let ended = self.shared.ended.lock().unwrap();
-        self.shared.changed.wait_timeout_while(ended, wait, |e| e.is_none()).unwrap().0.clone()
+        self.shared.changed.wait_timeout_while(ended, wait, |e| e.is_none()).unwrap().0.clone().map(End::message)
     }
 }
 
@@ -501,7 +501,7 @@ impl Shows for Mirror {
         });
     }
 
-    fn ended(&self) -> Option<String> {
+    fn end_reason(&self) -> Option<End> {
         self.shared.ended.lock().unwrap().clone()
     }
 }
