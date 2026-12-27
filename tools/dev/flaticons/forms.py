@@ -44,16 +44,25 @@ def svg(title, items):
             '<style>.o{paint-order:stroke;stroke:none}</style>\n%s\n</svg>\n') % (title, "\n".join(items))
 
 # --- forms ---------------------------------------------------------------
-def page(x=13, y=5, w=38, h=54, fold=11, paper=PAPER, c=None):
-    "A sheet with its corner folded, a rim so it shows on white. `edged` draws it small."
+def page(x=13, y=5, w=38, h=54, fold=11, c=None):
+    """A sheet with its corner folded and a rim, so it shows on white. Below 48
+    pixels `edged` draws it: the sheet's bounds and the rim round them, rounded
+    to whole pixels, a tie inwards. `c` gives only the large drawing, in that class."""
+    if c is None:
+        out = []
+        for size, at in ((16, "upto16"), (24, "from24 upto24"), (32, "from32 upto32")):
+            u = 64 / size
+            near, far = (lambda v: math.floor(v / u + 0.5) * u), (lambda v: math.ceil(v / u - 0.5) * u)
+            out += edged(near(x - 1), near(y - 1), far(x + w + 1), far(y + h + 1), u, at, far(fold + 1) if fold else 0)
+        return out + page(x, y, w, h, fold, "from48")
     r = 3
     d = "M%s %sH%sL%s %sV%sQ%s %s %s %sH%sQ%s %s %s %sV%sQ%s %s %s %sZ" % (
         n(x + r), n(y), n(x + w - fold), n(x + w), n(y + fold), n(y + h - r), n(x + w), n(y + h), n(x + w - r), n(y + h),
         n(x + r), n(x), n(y + h), n(x), n(y + h - r), n(y + r), n(x), n(y), n(x + r), n(y))
-    return [S(d, RIM, 2, c), P(d, paper, c), P("M%s %sV%sQ%s %s %s %sH%sZ" % (n(x + w - fold), n(y), n(y + fold - 2), n(x + w - fold), n(y + fold), n(x + w - fold + 2), n(y + fold), n(x + w)), G300, c)]
+    return [S(d, RIM, 2, c), P(d, PAPER, c), P("M%s %sV%sQ%s %s %s %sH%sZ" % (n(x + w - fold), n(y), n(y + fold - 2), n(x + w - fold), n(y + fold), n(x + w - fold + 2), n(y + fold), n(x + w)), G300, c)]
 def edged(x0, y0, x1, y1, rim, c, fold=0, spread=False, color=G400):
     """A page drawn for a small size, with a darker rim `rim` wide inside its
-    bounds. The rim `page` draws is a quarter of a pixel wide at 16 pixels, too
+    bounds. The large drawing's rim is a quarter of a pixel wide at 16 pixels, too
     faint to see on a white list row. Give the bounds and `rim` in whole pixels of
     the size the drawing is for (4 units a pixel at 16, 2.667 at 24, 2 at 32). The
     page is two filled shapes with no stroke, so no gap shows between them.

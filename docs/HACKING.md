@@ -3379,10 +3379,11 @@ its rows with a short weekday. Its command-line reports use 24 hours
 without connecting to the desktop.
 
 `style::day_pill` is the day heading's
-pill, its ground and words: white on a grey that reads (4.9 : 1 in the
-light look). A time on what the person sent is its text at 72 % in the
-dark look, not a card's 52 % (`CardInk::dim`): the sent bubble's blue
-is lighter than an incoming one's grey, and 52 % was 3.2 : 1 on it.
+pill, its ground and words: white on grey in a light look, light grey on
+a darker one in a dark look, held to 4.5 : 1 in every look. A time on
+what the person sent is its text at 72 % in the dark look, not a card's
+52 % (`CardInk::dim`): the sent bubble's blue is lighter than an
+incoming one's grey, and 52 % was 3.2 : 1 on it.
 
 ### Showing a control (`olo_kit::spotlight`)
 

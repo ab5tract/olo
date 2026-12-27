@@ -826,7 +826,7 @@ fn idle_ui(ui: &mut Ui, facts: Option<&Facts>, st: &State) {
                     };
                     let palette = olo_kit::theme::palette();
                     let condition: Element = if worn {
-                        StringView::new("Service recommended").color(olo_kit::style::c(palette.warning)).bold(true).wrap(true).into_element()
+                        StringView::new("Service recommended").color(olo_kit::style::warning_text(&palette)).bold(true).wrap(true).into_element()
                     } else {
                         StringView::new("Normal").wrap(true).into_element()
                     };

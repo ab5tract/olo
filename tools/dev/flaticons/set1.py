@@ -11,9 +11,7 @@ def _(): return folder() + [R(6, 22, 52, 3, 0, YELLOW_L, "from32")]
 @icon("folder-open", "Folder, open")
 def _(): return [P("M6 14 Q6 10 10 10 H24 Q26 10 27.5 11.5 L30 14.5 Q31 16 33 16 H54 Q58 16 58 20 V50 Q58 54 54 54 H10 Q6 54 6 50Z", AMBER), R(12, 18, 40, 30, 2, PAPER), P("M2 30 Q1.4 26 5.4 26 H54.6 Q58.6 26 58 30 L55.4 50.4 Q55 54 51 54 H9 Q5 54 4.6 50.4Z" .replace("M2 30 Q1.4 26 5.4 26 H54.6 Q58.6 26 58 30", "M3 30 Q2.5 26 6.5 26 H57.5 Q61.5 26 61 30"), YELLOW)]
 @icon("document", "Document")
-def _():
-    small = edged(12, 4, 52, 60, 4, "upto16", 12) + edged(13.333, 5.333, 50.667, 58.667, 2.667, "from24 upto24", 10.667) + edged(12, 4, 52, 60, 2, "from32 upto32", 12)
-    return small + page(c="from48") + lines(20, 24, 24, 4)
+def _(): return page() + lines(20, 24, 24, 4)
 @icon("text", "Text")
 def _(): return page() + [L(20, 18, 34, 18, BLUE, 3.4)] + lines(20, 27, 24, 4, 6.5)
 @icon("new-document", "New document")

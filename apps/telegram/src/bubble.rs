@@ -114,6 +114,12 @@ impl Look {
     }
 }
 
+/// The pill under a photo's time and a video's length, dark enough for
+/// white words where the picture is white.
+fn photo_pill() -> Hsla {
+    hsla(0.0, 0.0, 0.0, 140.0 / 255.0)
+}
+
 /// How a message sits with its neighbours.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Place {
@@ -979,7 +985,7 @@ pub fn paint(gr: &mut Painter, o: Point<Pixels>, m: &Message, laid: &Laid, pp: &
     if laid.meta_over {
         let mr = Bounds { origin: point(mp.x - px(6.0), mp.y - px(2.0)), size: size(px(g.w + 12.0 + if m.out { TICKS } else { 0.0 }), px(g.h + 4.0)) };
         let mr = style::snap(gr, mr);
-        fill(gr, mr, mr.size.height / 2.0, hsla(0.0, 0.0, 0.0, 110.0 / 255.0));
+        fill(gr, mr, mr.size.height / 2.0, photo_pill());
     }
     if m.views.is_some() {
         eye(gr, point(mp.x - px(9.0), mp.y + px(g.h / 2.0)), ink);
@@ -1071,7 +1077,7 @@ fn paint_media(gr: &mut Painter, r: Bounds<Pixels>, m: &Message, laid: &Laid, pp
                 triangle(gr, [(-6.0, -9.0), (-6.0, 9.0), (10.0, 0.0)], cc, white());
                 let g = line(&olo_tg::clock(*duration), META, font(FontWeight::NORMAL), white(), None);
                 let tr = Bounds { origin: point(rr.origin.x + px(6.0), rr.origin.y + px(6.0)), size: size(px(g.w + 10.0), px(g.h + 4.0)) };
-                fill(gr, tr, tr.size.height / 2.0, hsla(0.0, 0.0, 0.0, 120.0 / 255.0));
+                fill(gr, tr, tr.size.height / 2.0, photo_pill());
                 g.paint(gr, point(tr.origin.x + px(5.0), tr.origin.y + px(2.0)));
             }
             if let Some(f) = pp.progress {
@@ -1289,6 +1295,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A photo's white time, and a video's white length, read at 4.5 to 1 on
+    /// their pill where the picture is white. (Fault: 3.15 to 1 for the time.)
+    #[test]
+    fn a_photos_time_reads_on_a_white_photo() {
+        use olo_kit::palette::{contrast, mix};
+        let pill = olo_kit::Rgba::from(photo_pill());
+        let photo = [255, 255, 255, 255];
+        let ground = mix(photo, [pill.r, pill.g, pill.b, 1.0].map(|v| (v * 255.0).round() as u8), pill.a);
+        let reads = contrast([255, 255, 255, 255], ground);
+        assert!(reads >= 4.5, "{reads:.2} on {ground:?}");
     }
 
     #[test]

@@ -130,6 +130,13 @@ pub fn secondary_on(p: &Palette, ground: Rgba) -> Hsla {
     c(olo_theme::readable(quiet, ground, 4.5))
 }
 
+/// Words of warning on a panel (what a command costs, "Service
+/// recommended"): the palette's warning colour, darkened or lightened
+/// where it would read under 4.5:1 against the panel.
+pub fn warning_text(p: &Palette) -> Hsla {
+    c(olo_theme::readable(p.warning, p.panel_background, 4.5))
+}
+
 /// The rim of a check box's or radio button's well: the panel a shade
 /// darker on a light panel (BeOS's sunken well), and lighter than the
 /// panel on a dark one, where a darker rim round a dark well vanished
@@ -2153,15 +2160,15 @@ pub fn pill_width(text: &str, font_size: f32, font: &Font) -> f32 {
 }
 
 /// A conversation's day heading's pill ("Today", "Yesterday"), Phone's
-/// and Telegram's: its ground and its words. White on a grey dark enough
-/// to read, 4.9 : 1 in the light look (a lighter grey was 2.1 : 1, found
-/// by a second look, 2026-11-19); light grey on a darker one in the dark.
+/// and Telegram's: its ground and its words. White on grey in a light
+/// look, light grey on a darker one in a dark one. The ground is one solid
+/// colour, 85% of that grey over the conversation's gutter, darkened where
+/// the words would read under 4.5:1 on it.
 pub fn day_pill(p: &Palette) -> (Hsla, Hsla) {
-    if p.mode == olo_theme::ThemeMode::Dark {
-        (c(olo_theme::mix(p.document_text, p.document_background, 0.75)).opacity(0.85), c([235, 235, 235, 255]))
-    } else {
-        (c(olo_theme::mix(p.document_text, p.document_background, 0.28)).opacity(0.85), c([255, 255, 255, 255]))
-    }
+    let (share, words) = if p.mode == olo_theme::ThemeMode::Dark { (0.75, [235, 235, 235, 255]) } else { (0.28, [255, 255, 255, 255]) };
+    let (gutter, _) = card_paper(p);
+    let ground = olo_theme::mix(gutter, olo_theme::mix(p.document_text, p.document_background, share), 0.85);
+    (c(olo_theme::readable(ground, words, 4.5)), c(words))
 }
 
 /// A short tag in a pill (a badge, a count), its left edge at `x` and
@@ -3170,6 +3177,58 @@ mod tests {
                     if reads < 4.5 || reads >= text {
                         faults.push(format!("{} {mode:?}, {on}: {reads:.2} (its text {text:.2})", theme.id));
                     }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// `ink` as it shows on `ground`, and how well it reads there.
+    fn reads(ink: Hsla, ground: olo_theme::Rgba) -> (olo_theme::Rgba, f32) {
+        let ink = olo_interface::Rgba::from(ink);
+        let [r, g, b, a] = [ink.r, ink.g, ink.b, ink.a].map(|v| (v * 255.0).round() as u8);
+        let shown = olo_theme::mix(ground, [r, g, b, 255], f32::from(a) / 255.0);
+        (shown, olo_theme::contrast(shown, ground))
+    }
+
+    /// A day heading's words ("Today") read at 4.5 to 1 on their pill in a
+    /// conversation, in every look, light and dark. Classic's light pill
+    /// keeps its grey. (Fault: under 4.5 in 21 of the 28 light looks, 3.15 in
+    /// Tomorrow.)
+    #[test]
+    fn a_day_headings_words_read_in_every_look() {
+        use olo_theme::ThemeMode;
+        let mut faults = Vec::new();
+        for theme in olo_theme::looks::THEMES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = olo_theme::looks::palette(theme.id, mode);
+                let (pill, words) = day_pill(&p);
+                let (ground, _) = reads(pill, card_paper(&p).0);
+                let (_, ratio) = reads(words, ground);
+                if ratio < 4.5 {
+                    faults.push(format!("{} {mode:?}: {ratio:.2}", theme.id));
+                }
+                if theme.id == "classic" && mode == ThemeMode::Light {
+                    assert_eq!(ground, [0x6d, 0x71, 0x79, 0xff], "Classic's light pill");
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// Words of warning read at 4.5 to 1 on a panel, in every look, light and
+    /// dark. (Fault: under 4.5 in 26 of the 28 light looks, 3.94 in Classic
+    /// and 2.19 in Amiga, and in Solarized's dark one.)
+    #[test]
+    fn a_warnings_words_read_on_a_panel_in_every_look() {
+        use olo_theme::ThemeMode;
+        let mut faults = Vec::new();
+        for theme in olo_theme::looks::THEMES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = olo_theme::looks::palette(theme.id, mode);
+                let (_, ratio) = reads(warning_text(&p), p.panel_background);
+                if ratio < 4.5 {
+                    faults.push(format!("{} {mode:?}: {ratio:.2}", theme.id));
                 }
             }
         }
