@@ -90,7 +90,7 @@ pub fn play(at: SocketAddr, credentials: &Credentials, what: &What, options: &Op
         What::Address(a) => return Err(Error::Address(a.clone())),
     };
     let shared = Shared::new(options);
-    let mut link = Link::proved(at, credentials, options.wait)?;
+    let mut link = Link::controlled(at, credentials, options.wait)?;
     shared.say(|| credentials.connected());
     let (address, served) = match (file, what) {
         (Some((path, kind)), _) => {
@@ -138,6 +138,7 @@ fn keep(shared: &Shared, link: &Mutex<Link>, options: &Options, came: Option<Box
             Ok(None) => {}
             Ok(Some((state, why))) => return shared.over(state, why),
             Err(_) if shared.stopping() => return,
+            Err(e) if !shared.started.load(Relaxed) || from.is_some() || matches!(e, pairing::Error::AnotherCode) => return shared.over(State::Failed, Some(e.to_string())),
             Err(e) => return shared.over(State::Left, Some(format!("the session was lost: {e}"))),
         }
         if !shared.started.load(Relaxed) && begun.elapsed() >= options.start {
@@ -230,6 +231,21 @@ mod tests {
         let (tv, at, credentials) = fake::paired("1234");
         tv.lock().unwrap().refuse = Some("/playback-info");
         assert!(matches!(super::super::check(at, &credentials, HANG), Err(pairing::Error::Status(500))));
+    }
+
+    #[test]
+    fn a_new_code_during_playback_is_an_error_even_after_starting() {
+        for started in [false, true] {
+            let (tv, at, credentials) = fake::paired("1234");
+            let link = Link::controlled(at, &credentials, HANG).unwrap();
+            tv.lock().unwrap().code = "5678".into();
+            let options = Options { from: if started { 0.0 } else { 90.0 }, ..quick() };
+            let shared = Shared::new(&options);
+            shared.started.store(started, Relaxed);
+            keep(&shared, &Mutex::new(link), &options, None);
+            assert_eq!(shared.now().state, State::Failed);
+            assert_eq!(shared.now().why, Some(pairing::Error::AnotherCode.to_string()));
+        }
     }
 
     #[test]

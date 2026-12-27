@@ -29,7 +29,10 @@ mod play;
 #[cfg(feature = "show")]
 mod ts;
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use md5::{Digest as _, Md5};
 use zeroize::Zeroize as _;
@@ -116,11 +119,20 @@ impl Link {
         Ok(link)
     }
 
+    /// Some receivers accept /play before checking whether this code
+    /// can seek or stop it. Check on the same connection first.
+    fn controlled(at: SocketAddr, credentials: &Credentials, wait: Duration) -> Result<Link, Error> {
+        let mut link = Self::proved(at, credentials, wait)?;
+        let status = link.ask("GET", "/playback-info", "", &[])?.status;
+        if (200..300).contains(&status) { Ok(link) } else { Err(Error::Status(status)) }
+    }
+
     /// A request ("GET", "/playback-info") and its answer, whatever its
     /// status. A receiver that asks for its password is asked again with
     /// it; one that doesn't take it shows another code by now.
     pub fn ask(&mut self, method: &str, path: &str, kind: &str, body: &[u8]) -> Result<Answer, Error> {
-        let answer = self.exchange(method, path, kind, body)?;
+        let since = Instant::now();
+        let answer = self.exchange(since, method, path, kind, body)?;
         if answer.status != 401 || self.code.is_empty() {
             return Ok(answer);
         }
@@ -128,13 +140,13 @@ impl Link {
         if self.asks.is_none() {
             return Ok(answer);
         }
-        match self.exchange(method, path, kind, body)? {
+        match self.exchange(since, method, path, kind, body)? {
             answer if answer.status == 401 => Err(Error::AnotherCode),
             answer => Ok(answer),
         }
     }
 
-    fn exchange(&mut self, method: &str, path: &str, kind: &str, body: &[u8]) -> Result<Answer, Error> {
+    fn exchange(&mut self, since: Instant, method: &str, path: &str, kind: &str, body: &[u8]) -> Result<Answer, Error> {
         let length = body.len().to_string();
         let mut head = vec![("Host", self.host.as_str()), ("User-Agent", AGENT), ("X-Apple-Session-ID", self.session.as_str()), ("Content-Length", length.as_str())];
         if !body.is_empty() {
@@ -142,7 +154,7 @@ impl Link {
         }
         let signed = self.asks.as_ref().map(|asks| authorization(asks, &self.code, method, path));
         head.extend(signed.as_deref().map(|signed| ("Authorization", signed)));
-        self.http.exchange(&format!("{method} {path} HTTP/1.1"), &head, body)
+        self.http.exchange_since(since, &format!("{method} {path} HTTP/1.1"), &head, body)
     }
 
     /// This end's address, which the receiver reaches this computer by.
@@ -168,8 +180,7 @@ impl Drop for Link {
 /// Check the pairing and ask for playback status. Only a receiver
 /// that gave its key at pairing can prove its identity.
 pub fn check(at: SocketAddr, credentials: &Credentials, wait: Duration) -> Result<(), Error> {
-    let status = Link::proved(at, credentials, wait)?.ask("GET", "/playback-info", "", &[])?.status;
-    if (200..300).contains(&status) { Ok(()) } else { Err(Error::Status(status)) }
+    Link::controlled(at, credentials, wait).map(drop)
 }
 
 /// The realm and the nonce of a "Digest" asked for; None: it asks for

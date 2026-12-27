@@ -45,6 +45,8 @@ pub struct Tv {
     pub gives_its_key: bool,
     /// Substitute a test reply for the last step of pairing.
     pub key_reply: Option<Vec<u8>>,
+    /// End the final HTTP reply by closing the connection.
+    pub close_key_reply: bool,
     /// It proves that it knows the code it shows (one that took another's
     /// place can't).
     pub proves: bool,
@@ -78,6 +80,7 @@ impl Tv {
             paired: Vec::new(),
             gives_its_key: true,
             key_reply: None,
+            close_key_reply: false,
             proves: true,
             password: true,
             fetches: true,
@@ -194,6 +197,11 @@ fn connection(mut stream: TcpStream, tv: &Arc<Mutex<Tv>>) {
             let tv = tv.clone();
             std::thread::spawn(move || play(&tv, &address));
         }
+        if path == "/pair-setup-pin" && tv.lock().unwrap().close_key_reply && pl::read(&body).is_some_and(|v| pl::at(&v, &["epk"]).is_some()) {
+            let _ = stream.write_all(format!("HTTP/1.1 {status} It\r\nConnection: close\r\n\r\n").as_bytes());
+            let _ = stream.write_all(&answer);
+            return;
+        }
         let _ = stream.write_all(format!("HTTP/1.1 {status} It\r\n{more}Content-Length: {}\r\n\r\n", answer.len()).as_bytes());
         let _ = stream.write_all(&answer);
     }
@@ -286,7 +294,7 @@ fn answer(tv: &mut Tv, proof: &mut Proof, path: &str, body: &[u8]) -> (u16, Vec<
 }
 
 /// What's at an address, whole.
-fn get(address: &str) -> Option<Vec<u8>> {
+pub(super) fn get(address: &str) -> Option<Vec<u8>> {
     let (host, path) = address.strip_prefix("http://")?.split_once('/')?;
     let mut stream = TcpStream::connect(host).ok()?;
     stream.set_read_timeout(Some(HANG)).ok()?;
@@ -298,7 +306,7 @@ fn get(address: &str) -> Option<Vec<u8>> {
     all.starts_with(b"HTTP/1.1 200").then(|| all[end + 4..].to_vec())
 }
 
-fn play(tv: &Mutex<Tv>, address: &str) {
+pub(super) fn play(tv: &Mutex<Tv>, address: &str) {
     tv.lock().unwrap().playing = true;
     if !address.ends_with(".m3u8") {
         let Some(film) = get(address) else { return };

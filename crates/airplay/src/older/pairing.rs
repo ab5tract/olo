@@ -138,12 +138,12 @@ pub(super) fn verify(link: &mut Link, c: &Credentials) -> Result<(), Error> {
         answer => Err(Error::Status(answer.status)),
     };
     let signing = SigningKey::from_bytes(&c.our_secret);
-    let mut secret = random::<32>();
-    let our_public = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
+    let mut secret = zeroize::Zeroizing::new(random::<32>());
+    let our_public = MontgomeryPoint::mul_base_clamped(*secret).to_bytes();
     let theirs = said(&[&[1, 0, 0, 0][..], &our_public, &signing.verifying_key().to_bytes()].concat())?;
     let (their_public, signature) = theirs.split_first_chunk::<32>().ok_or(Error::Unexpected("no key for the connection"))?;
     let mut signature: [u8; 64] = signature.try_into().map_err(|_| Error::Unexpected("no signature"))?;
-    let mut shared = MontgomeryPoint(*their_public).mul_clamped(secret).to_bytes();
+    let mut shared = MontgomeryPoint(*their_public).mul_clamped(*secret).to_bytes();
     secret.zeroize();
     // One stream of AES for both signatures, theirs first.
     let mut stream = Ctr::new(&made("Pair-Verify-AES-Key", &shared).into(), &made("Pair-Verify-AES-IV", &shared).into());
@@ -215,6 +215,17 @@ mod tests {
         let paired = pair(at, "1111").unwrap();
         assert!(!paired.signed && paired.credentials.receiver_key.is_none());
         assert_eq!(super::super::check(at, &paired.credentials, WAIT), Ok(()));
+    }
+
+    #[test]
+    fn closing_the_connection_delimits_the_final_key_reply() {
+        let tv = Arc::new(Mutex::new(fake::Tv::new("1111")));
+        tv.lock().unwrap().close_key_reply = true;
+        let at = fake::serve(tv.clone());
+        let paired = pair(at, "1111").unwrap();
+        assert!(paired.signed && paired.credentials.receiver_key.is_some());
+        tv.lock().unwrap().key_reply = Some(b"incomplete".to_vec());
+        assert!(pair(at, "1111").is_err());
     }
 
     #[test]

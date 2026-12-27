@@ -1063,6 +1063,21 @@ fn an_address_only_pairing_needs_a_name_of_its_own() {
 }
 
 #[test]
+fn a_changed_code_prevents_playback_before_the_initial_seek() {
+    use olo_airplay::older::fake;
+    let dir = own_dir();
+    let state = dir.path();
+    let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
+    let address = format!("older:{}", fake::serve(tv.clone()));
+    assert!(run(state, &["pair", "Den", "--code", "0451", "--at", &address]).0);
+    tv.lock().unwrap().code = "1234".into();
+    let (ok, said) = run(state, &["play", "Den", "http://127.0.0.1:9/film.mp4", "--from", "90", "--at", &address]);
+    assert!(!ok && said.contains("another code"), "{said}");
+    let tv = tv.lock().unwrap();
+    assert!(!tv.playing && !tv.asked.iter().any(|a| a == "POST /play"), "{:?}", tv.asked);
+}
+
+#[test]
 fn a_leftover_pairings_file_is_private_before_it_is_reused() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = own_dir();
