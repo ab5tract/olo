@@ -213,7 +213,8 @@ fn listed() -> Vec<Screen> {
 /// Result of opening a Linux `pidfd` for a running screen compositor.
 enum PidfdOpen {
     Opened(OwnedFd),
-    /// Process already exited before `pidfd_open` (`ESRCH`).
+    /// Process already exited before `pidfd_open` (`ESRCH`, or `EINVAL` while
+    /// its process group still has something in it).
     Exited,
     /// Non-exit error (e.g. `EMFILE`/`ENOSYS`).
     Unavailable,
@@ -230,7 +231,7 @@ fn open_pidfd(pid: i32) -> PidfdOpen {
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0 as libc::c_uint) as i32 };
     if fd >= 0 {
         PidfdOpen::Opened(unsafe { OwnedFd::from_raw_fd(fd) })
-    } else if io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+    } else if matches!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) {
         PidfdOpen::Exited
     } else {
         PidfdOpen::Unavailable

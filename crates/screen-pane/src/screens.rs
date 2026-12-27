@@ -2498,7 +2498,10 @@ fn open_pidfd(pid: i32) -> PidfdOpen {
     if fd >= 0 {
         // SAFETY: `fd >= 0` is a freshly opened pidfd.
         PidfdOpen::Opened(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
-    } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+    } else if matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) {
+        // EINVAL: the process has ended, but its number is still that of a
+        // process group or session with something left in it (a screen's
+        // recorder is in its session's group).
         PidfdOpen::Exited
     } else {
         PidfdOpen::Unavailable
@@ -4069,6 +4072,30 @@ mod tests {
         assert_eq!(binding.presence(), SessionPresence::Unverified);
         drop(session);
         assert_eq!(binding.presence(), SessionPresence::Gone);
+    }
+
+    /// As a screen's recorder is: in the process group of its session, whose
+    /// number the kernel keeps in use until the recorder has ended too.
+    #[test]
+    fn a_session_has_ended_while_its_recorder_is_still_in_its_group() {
+        if safety_fixture(concat!(module_path!(), "::a_session_has_ended_while_its_recorder_is_still_in_its_group")) {
+            return;
+        }
+        use std::os::unix::process::CommandExt as _;
+        let in_group = |arg0: &str, group: i32| {
+            let mut command = Command::new("/usr/bin/tail");
+            SafetySession::while_testing(command.arg0(arg0)).env_clear().env("OLO_SCREEN", "qa").env("XDG_RUNTIME_DIR", runtime_dir()).process_group(group);
+            SafetySession(command.spawn().unwrap())
+        };
+        let session = in_group("olo-session", 0);
+        session.wait_running(&dir(), "qa");
+        session.publish("qa");
+        let _recorder = in_group("olo-screen", session.pid());
+        let binding = RecorderBinding::open("qa").unwrap();
+        assert_eq!(binding.presence(), SessionPresence::Running);
+        drop(session);
+        assert_eq!(binding.presence(), SessionPresence::Gone, "the recorder would wait for itself");
+        assert!(matches!(inspect_screen_in(&dir(), "qa"), InspectScreen::Stopped), "the screen couldn't be started, stopped or deleted");
     }
 
     #[test]
