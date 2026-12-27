@@ -273,6 +273,8 @@ action hurt(fall: Bool, fromX: Num) for line sam.hearts {
         setHealth(3)
         safe = 90
         flinch = 0
+        nearBowl = -1
+        splashing = 0
         jump = 0
         left = false
         right = false

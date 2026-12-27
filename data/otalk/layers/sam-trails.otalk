@@ -1,4 +1,4 @@
-// @layer {"id":"sam-trails","name":"Kite Hollow","app":"sam","origin":"olo","version":7,"host":[1,1],"base":[1,7]}
+// @layer {"id":"sam-trails","name":"Kite Hollow","app":"sam","origin":"olo","version":8,"host":[1,1],"base":[1,8]}
 // @extend levels
 fn levels() -> List<Stage> for lines sam.levels, sam.kites {
     base().with(kiteHollow())

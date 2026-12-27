@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Sam lands on his paws in Sunset Run
+
+*07:46*
+
+A toaster catches Sam as he splashes in a bowl. His extra life puts him back on the dune with three hearts. Now his paws land on the sand while the last drops fall beside the bowl.
+
+![Sam lands on his paws in Sunset Run](2026-12-27/074646-sam-lands-on-his-paws-in-sunset-run.png)
+
 ### Read a graph in a small Activity window
 
 *06:54*

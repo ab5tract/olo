@@ -249,8 +249,10 @@ Checking only the final height can let a fast fall skip a platform.
 For a moving hazard, use the same position function for drawing and
 collision. In Sam, `patrol(bird, tick)` supplies both. The `contact`
 action uses the previous height to distinguish a bounce from a side hit.
-In version 7, a hit that uses a 1UP ends the step. Sam checks for
-toasters and pickups at his checkpoint on the next step.
+In versions 7 and 8, a hit that uses a 1UP ends the step. Sam checks for
+toasters and pickups at his checkpoint on the next step. In version 8,
+he stops paddling as soon as he returns to the checkpoint. The spray
+finishes at the bowl.
 
 Use `press("Space")` for a single jump, `hold("Right", 320ms)` for
 motion through 20 steps, `wait(160ms)` to let go and coast, and
@@ -287,24 +289,24 @@ height and reach. List safe bowl sites in `water`. Sam picks one of
 the first two and another later site on each run. A course with no
 sites gets a search for room on the dunes. Put `pizza` on an optional
 route. The finish needs room for Sam to slide and trot past the pole.
-In versions 3 through 7, `checkpoint` keeps Sam on the approach to the
-flag even if he landed moving left. Versions 4 through 7 start Sam on
+In versions 3 through 8, `checkpoint` keeps Sam on the approach to the
+flag even if he landed moving left. Versions 4 through 8 start Sam on
 the dune under x 62 even if `land` lists a shelf first. When you edit the
 height of a dune, Sam stays on top if he was standing there. A
 checkpoint on that dune moves with it.
 
-In versions 5 through 7, move the flag along the same dune during
+In versions 5 through 8, move the flag along the same dune during
 the finish and Sam moves with it. If he has already landed, resuming the
 run won’t replay the tune. Wait for the landing and his tail wag
 before checking the result.
 
-Here is a separate layer for Sam versions 1 through 7. Save it as
+Here is a separate layer for Sam versions 1 through 8. Save it as
 `$work/sandbar.otalk`. It appends a short course and changes the jump
 only there. Smaller vertical velocities lift Sam higher because the
 y axis points down.
 
 ```otalk-layer
-// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,7]}
+// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,8]}
 // @extend levels
 fn levels() -> List<Stage> for lines sam.levels, sam.sandbar {
     base().with(Stage(title: "Sandbar", finish: 820,
@@ -358,18 +360,18 @@ Choose **Sandbar** from the level menu or press **4**, then
 choose **Start**. Jump with **Space** and hold **Right**. The level
 menu starts a fresh run with three hearts and no collected rings.
 Use **Next Level** after a finish to carry your score forward.
-In versions 6 and 7, pressing **Space** or **Up** at **Next Level** or
+In versions 6 through 8, pressing **Space** or **Up** at **Next Level** or
 **Play Again** starts Sam with a jump. Press **Enter** to start on
 the ground.
 
 ## Change the controls, art and sound together
 
-On Sam versions 2 through 7, this layer gives X the same action as B,
+On Sam versions 2 through 8, this layer gives X the same action as B,
 adds an echo to the bark and changes the collar. The player’s mute setting
 still applies. Save the following as `$work/trail-call.otalk`.
 
 ```otalk-layer
-// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,7]}
+// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,8]}
 // @extend binding
 fn binding(key: Text) -> Text for lines sam.keys, sam.call {
     if key == "x" { "b" } else { base(key) }
@@ -446,7 +448,7 @@ of milliseconds, zero or greater.
 ```
 
 Compare `result.before.view` and `result.after.view`. Find the
-`level` and `sam` nodes by key. On Sam versions 2 through 7, the original
+`level` and `sam` nodes by key. On Sam versions 2 through 8, the original
 game stays on Biscuit Bay and reports `62, 211` for Sam’s position after
 160 ms. The draft starts Sandbar and reports `62, 186`. His paws
 are 25 world units higher. Compare the proposed effects too.
