@@ -308,6 +308,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_worker_can_return_a_window_at_the_view_depth_limit() -> Result<()> {
+        for depth in [60, 61, 64] {
+            let mut body = r#"Text("Dock 7", name: "Destination")"#.to_owned();
+            let mut sections = String::new();
+            for level in 0..depth - 2 {
+                sections.push_str(&format!("view part{level}() {{ Section {{ {body} }} }}\n"));
+                body = format!("part{level}()");
+            }
+            let app = format!("app Orders {{ view {{ Panel {{ {body} }} }} }}\n{sections}");
+            let program = otalk_lang::compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+            let mut vm = Runtime::new(Arc::new(program))?;
+            vm.open()?;
+            let command = Command { op: Operation::RenderWindow(840., 560.), options: Default::default(), budget_ms: 1000, wake_time: None };
+            let mut response = Vec::new();
+            apply(&mut vm, command, false)?.send(&mut response)?;
+            let reply = wire::worker_message(&mut response.as_slice()).unwrap_or_else(|e| panic!("{depth} controls: {e}"));
+            let Message::Answer(Answer { result: Ok(Output::Rendered { view, .. }), .. }) = reply else { panic!("No view for {depth} controls") };
+            assert_eq!(view.walk().count(), depth);
+            assert_eq!(view.walk().last().unwrap().label(), "Destination");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn older_commands_can_edit_and_resume_a_window_without_context() -> Result<()> {
         let app = r#"app Notes {
             state draft = ""

@@ -29,6 +29,9 @@ pub struct View {
 }
 
 impl View {
+    /// Count controls from the root through the deepest leaf.
+    pub const MAX_DEPTH: usize = 64;
+
     pub fn walk(&self) -> impl Iterator<Item = &Node> {
         let mut stack: Vec<_> = self.nodes.iter().rev().collect();
         std::iter::from_fn(move || {
@@ -155,7 +158,7 @@ impl Builder {
         hasher.finish() as i64
     }
     fn push(&mut self, mut node: Node, max: usize) -> Res<()> {
-        if self.keys.len() >= max || self.stack.len() >= 64 {
+        if self.keys.len() >= max || self.stack.len() >= View::MAX_DEPTH {
             return too_much("The view exceeds the control limit.");
         }
         let in_field = self.stack.last().is_some_and(|parent| parent.kind == "Playfield");

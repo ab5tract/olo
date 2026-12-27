@@ -9,7 +9,7 @@ publish = false
 otalk-lang = { path = "../otalk-lang" }
 otalk-runtime = { path = "../otalk-runtime" }
 serde = { workspace = true, features = ["rc"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value", "unbounded_depth"] }
 anyhow.workspace = true
 libc = "0.2"
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }

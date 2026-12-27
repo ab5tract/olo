@@ -387,7 +387,7 @@ impl Process {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         fn visit(nodes: &mut [Node], keys: &mut HashSet<String>, calls: &mut HashMap<u64, u64>, source: &str, depth: usize, rows: &mut RowViewports) -> Result<(), Stop> {
             for n in nodes {
-                if depth >= 64 || n.key.len() > 2048 || n.key.is_empty() || !keys.insert(n.key.clone()) || keys.len() > 12_000 || source.get(n.start as usize..n.end as usize).is_none() {
+                if depth >= View::MAX_DEPTH || n.key.len() > 2048 || n.key.is_empty() || !keys.insert(n.key.clone()) || keys.len() > 12_000 || source.get(n.start as usize..n.end as usize).is_none() {
                     return Err(error("The worker returned an invalid control."));
                 }
                 let Some(kind) = otalk_lang::library::library().elements.iter().find(|e| e.name.as_ref() == n.kind) else {
@@ -437,7 +437,7 @@ impl Process {
             remaining = remaining.min(self.budget());
             ensure!(!remaining.is_zero(), "The worker timed out.");
             let from = Instant::now();
-            let msg: Message = wire::receive(&mut Pending { socket: &self.socket, cancel: &self.cancel, binding_failed: None, end: from + remaining })?;
+            let msg = wire::worker_message(&mut Pending { socket: &self.socket, cancel: &self.cancel, binding_failed: None, end: from + remaining })?;
             remaining = remaining.saturating_sub(from.elapsed());
             match msg {
                 Message::Answer(out) => {

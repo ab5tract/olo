@@ -161,6 +161,10 @@ pub fn send<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
 }
 
 pub fn receive<T: DeserializeOwned>(r: &mut impl Read) -> Result<T> {
+    Ok(serde_json::from_slice(&payload(r)?)?)
+}
+
+fn payload(r: &mut impl Read) -> Result<Vec<u8>> {
     // Reject an incompatible peer before waiting for its length word.
     let mut u = [0u8; 4];
     r.read_exact(&mut u)?;
@@ -170,7 +174,7 @@ pub fn receive<T: DeserializeOwned>(r: &mut impl Read) -> Result<T> {
     ensure!((1..=MAX).contains(&n), "The worker message has an invalid size.");
     let mut data = vec![0u8; n];
     r.read_exact(&mut data)?;
-    Ok(serde_json::from_slice(&data)?)
+    Ok(data)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -273,8 +277,8 @@ impl Operation {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Answer {
-    pub result: Result<Output, Stop>,
+pub struct Answer<T = Output> {
+    pub result: Result<T, Stop>,
     pub wake: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
@@ -364,6 +368,80 @@ pub enum Message {
     Call(Request),
     Answer(Answer),
 }
+
+// A control occupies two JSON levels. Near the VM's depth limit the
+// control tree no longer fits in the decoder's ordinary 128 levels.
+// Decode the envelope, including window state, with the usual limits.
+// Only the view gets the separate budget below.
+pub fn worker_message(r: &mut impl Read) -> Result<Message> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    enum Frame<'a> {
+        Answer(#[serde(borrow)] Answer<Render<'a>>),
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    enum Render<'a> {
+        Rendered {
+            #[serde(borrow)]
+            view: &'a serde_json::value::RawValue,
+            state: J,
+        },
+    }
+
+    let data = payload(r)?;
+    let original = match serde_json::from_slice(&data) {
+        Ok(message) => return Ok(message),
+        Err(e) if e.is_syntax() => e,
+        Err(e) => return Err(e.into()),
+    };
+    let Ok(Frame::Answer(Answer { result: Ok(Render::Rendered { view, state }), wake, stopped_at, trace, tones })) = serde_json::from_slice(&data) else {
+        return Err(original.into());
+    };
+    let data = view.get().as_bytes();
+    if !view_fits(data) {
+        return Err(original.into());
+    }
+    // Bound recursion before decoding this exact slice. Process::publish
+    // also checks the depth and identity of every control in the result.
+    let mut decoder = serde_json::Deserializer::from_slice(data);
+    decoder.disable_recursion_limit();
+    let view = Arc::new(View::deserialize(&mut decoder)?);
+    decoder.end()?;
+    let result = Ok(Output::Rendered { view, state });
+    Ok(Message::Answer(Answer { result, wake, stopped_at, trace, tones }))
+}
+
+// Count only structural delimiters. Quoted text can include braces,
+// escaped quotes and escaped backslashes. Serde checks the JSON grammar.
+// Allow a wrapper, two levels per control and space for nested properties.
+fn view_fits(data: &[u8]) -> bool {
+    const MAX_NESTING: usize = 2 * View::MAX_DEPTH + 10;
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut bytes = data.iter().copied();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'[' | b'{' if !quoted => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return false;
+                }
+            }
+            b']' | b'}' if !quoted => {
+                let Some(previous) = depth.checked_sub(1) else { return false };
+                depth = previous;
+            }
+            _ => {}
+        }
+    }
+    !quoted && depth == 0
+}
+
 pub type Reply = std::result::Result<Response, String>;
 
 #[cfg(test)]
@@ -518,6 +596,29 @@ mod tests {
         assert_eq!(serde_json::to_vec(&packet).unwrap(), prior);
         let Output::Rendered { view, .. } = packet else { panic!("Expected a window") };
         assert_eq!(Arc::try_unwrap(view).unwrap().revision, 27);
+    }
+
+    #[test]
+    fn deep_replies_keep_limits_on_control_depth_and_ordinary_json() {
+        fn nest(levels: usize) -> Vec<u8> {
+            let text = serde_json::to_string(&r#"\"]]]}"\\[[[[{"#.repeat(80)).unwrap();
+            format!("{}{text}{}", "[".repeat(levels), "]".repeat(levels)).into_bytes()
+        }
+        assert!(view_fits(&nest(7)));
+        assert!(view_fits(&nest(128)));
+        assert!(view_fits(&nest(2 * View::MAX_DEPTH + 10)));
+        assert!(!view_fits(&nest(2 * View::MAX_DEPTH + 11)));
+        for (start, end) in [(r#"{"Json":"#, "}"), (r#"{"Rendered":{"view":{"nodes":[],"revision":2},"state":{"$otalk":{},"extra":"#, "}}}")] {
+            let mut packet = Packet(vec![0; HEADER]);
+            packet.write_all(br#"{"Answer":{"result":{"Ok":"#).unwrap();
+            packet.write_all(start.as_bytes()).unwrap();
+            packet.write_all(&nest(130)).unwrap();
+            packet.write_all(end.as_bytes()).unwrap();
+            packet.write_all(br#"},"wake":null,"trace":[]}}"#).unwrap();
+            let mut data = vec![];
+            packet.send(&mut data).unwrap();
+            assert!(worker_message(&mut data.as_slice()).is_err());
+        }
     }
 
     #[test]

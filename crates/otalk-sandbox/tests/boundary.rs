@@ -15,6 +15,7 @@ fn main() -> anyhow::Result<()> {
     failed_advance_clock()?;
     published_window()?;
     visible_window()?;
+    deep_window()?;
     physical_key_release()?;
     sound_cues()?;
     opening_actions()?;
@@ -543,6 +544,34 @@ fn physical_key_release() -> Result<()> {
         vm.release_keys(None)?;
         ensure!(vm.render(480., 320.)?.nodes[0].text() == "no/no/0");
     }
+    Ok(())
+}
+
+fn deep_window() -> Result<()> {
+    struct Orders;
+    impl Host for Orders {}
+    let mut body = r#"Button("Next", press: () => page += 1)"#.to_owned();
+    let mut sections = String::new();
+    for level in 0..62 {
+        sections.push_str(&format!("view part{level}() {{ Section {{ {body} }} }}\n"));
+        body = format!("part{level}()");
+    }
+    let app = format!(
+        r#"app Orders {{ state page = 1
+view {{ Panel {{ {body} }} }} }}
+{sections}"#
+    );
+    let program = otalk_lang::compile(Inputs { app: &app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+    let mut vm = Runtime::launch(Arc::new(program), vec![], Box::new(Orders), 0, 0, "UTC")?;
+    vm.open_window()?;
+    let view = vm.render_window(840., 560.)?;
+    vm.commit_window()?;
+    ensure!(view.walk().count() == 64);
+    let last = view.walk().last().unwrap();
+    ensure!(last.kind == "Button");
+    vm.invoke(last.callbacks["press"], &[])?;
+    vm.render_window(840., 560.)?;
+    ensure!(vm.frame().unwrap().state["page"] == 2);
     Ok(())
 }
 
