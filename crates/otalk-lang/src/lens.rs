@@ -412,6 +412,10 @@ impl Maker<'_> {
                 let t = self.field(n)?;
                 let mut pairs: Vec<(Const, Const)> = Vec::new();
                 for arm in arms {
+                    if let Some(guard) = &arm.when {
+                        self.say(guard.at, "A lens needs a fixed pair of values for each case. Remove the condition from this case.");
+                        return None;
+                    }
                     let from = match arm.pattern.as_slice() {
                         [Pattern::Value(e)] => self.constant(e),
                         [Pattern::Case(n, b, _)] if b.is_empty() => Some(Const::Case(n.text.clone())),

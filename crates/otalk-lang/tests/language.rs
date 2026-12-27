@@ -53,6 +53,59 @@ fn a_case_can_depend_on_a_plain_name() {
     }
 }
 
+#[test]
+fn a_value_pattern_and_a_lambda_body_each_get_their_own_arrow() {
+    use otalk_lang::ast::{ExprKind, Pattern, StmtKind};
+    use otalk_lang::parse::parse_expr;
+    for value in ["true", "false", "none", "(true)", "(true, false)", "1...last", "base + offset", "1min", r#""Yes""#, "[1, 2].any(n => n > 0)"] {
+        let source = format!("match value {{ {value} => n => n, _ => (n: Int) => n + 1 }}");
+        let expr = parse_expr(&source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        let ExprKind::Match(_, arms) = expr.kind else { panic!("{source}") };
+        assert_eq!(arms.len(), 2, "{source}");
+        assert!(matches!(arms[0].pattern.as_slice(), [Pattern::Value(_)]));
+        assert!(matches!(arms[1].pattern.as_slice(), [Pattern::Else(_)]));
+        for arm in arms {
+            assert!(matches!(&arm.body.body[0].kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Lambda(..))), "{source}");
+        }
+    }
+}
+
+#[test]
+fn a_match_can_cover_true_false_and_none() {
+    ok(
+        r#"app Answers {
+        fn label(answer: Bool?) -> Text {
+            match answer { true => "Yes", false => "No", none => "Unknown" }
+        }
+        view { Text(label(none)) }
+    }"#,
+        "",
+    );
+}
+
+#[test]
+fn a_recipe_lens_maps_each_boolean_to_its_own_value() {
+    use otalk_lang::lens::{Const, How};
+    let source = r#"app Kitchen {
+    needs Recipe read because "Show the recipes"
+    view { for r in Recipe.all() { Text(r.name) } }
+}
+kind Recipe { name: Text, minutes: Duration, written: Bool }
+kind OldRecipe { name: Text, minutes: Int, instructions: Text? }
+lens OldRecipe from Recipe {
+    name = name
+    minutes = minutes / 1min
+    instructions = match written { true => "No instructions", false => none }
+}"#;
+    let p = ok(source, "");
+    let (_, instructions) = p.lenses[0].fields.iter().find(|(name, _)| &**name == "instructions").unwrap();
+    let pairs = vec![(Const::Bool(true), Const::Text("No instructions".into())), (Const::Bool(false), Const::None)];
+    assert_eq!(instructions, &How::Match { from: "written".into(), pairs });
+    for pattern in ["true if false", "true when false"] {
+        wrong(&source.replace("true =>", &format!("{pattern} =>")), "A lens needs a fixed pair of values");
+    }
+}
+
 /// Verifies overload/duplicate diagnostics and separate check-helper scoping so check steps like
 /// `choose("File")` never collide with app functions.
 #[test]
@@ -441,4 +494,108 @@ record Friend { name: Text, ages: Map<Text, Int> = [:], words: List<Text> = [] }
     let bare = app.replace("ada?.ages[\"now\"]", "ada[0]");
     let says = compile(Inputs { app: &bare, ..Inputs::default() }).expect_err("nothing was asked before").show();
     assert!(says.contains("may be missing"), "{says}");
+}
+
+#[test]
+fn lambdas_inside_a_match_pattern_keep_their_arrows() {
+    use otalk_lang::ast::{ExprKind, StmtKind};
+    use otalk_lang::parse::parse_expr;
+
+    for pattern in [
+        "if useFirst { let f: (Int) -> Int = n => n + 1; f(1) } else { 0 }",
+        "if let f = n => n + 1 { f(1) } else { 0 }",
+        "if a { let f = x => x; f(1) } else { 0 } + offset",
+        "if a { 0 } else if b { let f: (Int) -> Int = (n: Int) => n * 2; f(1) } else { 1 }",
+        "if useFirst { 1 } else { let f: () -> Int = () => { 2 }; f() }",
+        "match n => n + 1 { f => f(1) }",
+        "match other { 1 => { let f: (Int) -> Int = n => n + 1; f(0) }, _ => 2 }",
+        "n if if enabled { let test: (Int) -> Bool = x => x > 0; test(n) } else { false }",
+    ] {
+        let source = format!("match value {{ {pattern} => 10, _ => 20 }}");
+        let expr = parse_expr(&source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        let ExprKind::Match(_, arms) = expr.kind else { panic!("{source}") };
+        assert_eq!(arms.len(), 2, "{source}");
+        assert!(matches!(&arms[0].body.body[0].kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Int(10))));
+    }
+}
+#[test]
+fn a_guard_can_leave_a_boolean_or_none_unmatched() {
+    let source = |arms: &str| {
+        format!(
+            r#"app Answers {{
+        fn label(answer: Bool?, allowed: Bool) -> Text {{
+            match answer {{ {arms} }}
+        }}
+        view {{ Text(label(none, false)) }}
+    }}"#
+        )
+    };
+    for (arms, missing) in [
+        (r#"true if allowed => "Yes", false => "No", none => "Unknown""#, "true"),
+        (r#"true => "Yes", false when allowed => "No", none => "Unknown""#, "false"),
+        (r#"true => "Yes", false => "No", none if allowed => "Unknown""#, "none"),
+        (r#"true | false if allowed => "Known", none => "Unknown""#, "false, true"),
+    ] {
+        wrong(&source(arms), &format!("This doesn't handle {missing}."));
+    }
+    ok(&source(r#"true if allowed => "Yes", true => "Hidden", false => "No", none => "Unknown""#), "");
+}
+
+#[test]
+fn a_guarded_none_does_not_narrow_the_next_binding() {
+    let source = r#"app Answers {
+        fn inc(answer: Int?, allowed: Bool) -> Int {
+            match answer { none if allowed => 0, n => n + 1 }
+        }
+        view { Text("{inc(none, false)}") }
+    }"#;
+    wrong(source, "may be missing");
+    ok(&source.replace("n => n + 1", "none => -1, n => n + 1"), "");
+}
+
+#[test]
+fn an_alternative_in_the_same_arm_cannot_rule_out_none() {
+    let source = r#"app Answers {
+        fn inc(answer: Int?) -> Int {
+            match answer { none | n => n + 1 }
+        }
+        view { Text("{inc(none)}") }
+    }"#;
+    wrong(source, "may be missing");
+}
+
+#[test]
+fn a_guarded_enum_case_still_needs_a_fallback() {
+    let source = r#"app Labels {
+        fn label(status: Status, allowed: Bool) -> Text {
+            match status { .ready if allowed => "Ready", .busy => "Busy" }
+        }
+        view { Text(label(.ready, false)) }
+    }
+    enum Status { ready, busy }"#;
+    wrong(source, "This doesn't handle .ready.");
+    ok(&source.replace(".busy =>", ".ready => \"Hidden\", .busy =>"), "");
+}
+
+#[test]
+fn a_case_binding_must_exist_on_every_path_to_the_arm() {
+    let source = |patterns: &str| {
+        format!(
+            r#"app Answers {{
+        fn shown(a: Answer?) -> Int {{
+            match a {{ {patterns} }}
+        }}
+        view {{ Text("{0}") }}
+    }}
+    enum Answer {{ known(value: Int), earlier(day: Int, value: Int), note(value: Text), skipped }}"#,
+            "{shown(none)}"
+        )
+    };
+    for arms in [".known(n) | none => n, _ => 0", ".known(n) | .skipped if n > 0 => n, _ => 0", "none | .known(n) => n, _ => 0", ".known(n) | .earlier(_, m) => n, _ => 0", ".known(n) | n => n"] {
+        wrong(&source(arms), "every alternative");
+    }
+    wrong(&source(".known(n) | .note(n) => n, _ => 0"), "same type");
+    wrong(&source(".earlier(n, n) => n, _ => 0"), "more than once");
+    ok(&source(".known(n) | .earlier(_, n) if n > 0 => n, _ => 0"), "");
+    ok(&source(".known(_) | .earlier(_, _) | none => 1, _ => 0"), "");
 }

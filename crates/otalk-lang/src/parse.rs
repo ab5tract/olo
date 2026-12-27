@@ -57,7 +57,7 @@ struct Parser<'a> {
     /// True inside `if`/`for`/`while` headers where `{` opens the body rather than a trailing
     /// block.
     no_block: bool,
-    /// True inside a match guard where `=>` ends the guard rather than starting a lambda.
+    /// In a pattern or its guard, `=>` starts the arm body.
     guard: bool,
     deep: usize,
     /// Byte range where top-level app declarations are allowed outside `app Name { ... }`.
@@ -1508,7 +1508,7 @@ impl Parser<'_> {
                 }
                 "if" => {
                     self.next();
-                    let i = self.if_rest()?;
+                    let i = self.inner(Self::if_rest)?;
                     ExprKind::If(Box::new(i))
                 }
                 "match" | "switch" if !matches!(self.peek(1).tok, Tok::Sign("(" | "." | "=" | ",")) || self.match_ahead() => {
@@ -1516,7 +1516,7 @@ impl Parser<'_> {
                         self.problems.push(Problem::new(at, "Write `match` here.").fix("use `match`", at, "match"));
                     }
                     self.next();
-                    let what = self.head()?;
+                    let what = self.inner(Self::head)?;
                     self.want("{")?;
                     let arms = self.inner(|p| p.arms())?;
                     ExprKind::Match(Box::new(what), arms)
@@ -1676,6 +1676,7 @@ impl Parser<'_> {
             }
             let at = self.at();
             self.eat_word("case");
+            self.guard = true;
             let mut pattern = Vec::new();
             loop {
                 pattern.push(self.pattern()?);
@@ -1684,14 +1685,8 @@ impl Parser<'_> {
                 }
                 self.eat(",");
             }
-            let when = if self.eat_word("if") || self.eat_word("when") {
-                self.guard = true;
-                let e = self.head();
-                self.guard = false;
-                Some(e?)
-            } else {
-                None
-            };
+            let when = if self.eat_word("if") || self.eat_word("when") { Some(self.head()?) } else { None };
+            self.guard = false;
             if self.is(":") || self.is("->") {
                 let at = self.at();
                 self.problems.push(Problem::new(at, "Write `=>` here.").fix("use `=>`", at, " =>"));

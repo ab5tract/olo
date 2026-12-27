@@ -32,6 +32,28 @@ fn press(view: &View, key: &str) -> u64 {
 }
 
 #[test]
+fn every_alternative_initializes_the_value_read_by_a_guard_and_its_body() {
+    let program = app(
+        r#"app Answers {
+            fn shown(a: Answer?) -> Int {
+                match a {
+                    .known(n) | .earlier(_, n) if n > 0 => n
+                    none => -1
+                    _ => 0
+                }
+            }
+            view { Text("{shown(.known(7))} {shown(.earlier(9, 12))} {shown(.earlier(8, -5))} {shown(none)}") }
+        }
+        enum Answer { known(value: Int), earlier(day: Int, value: Int) }"#,
+        "",
+    );
+    let mut runtime = Runtime::new(program).unwrap();
+    runtime.open().unwrap();
+    let view = runtime.render(480., 320.).unwrap();
+    assert_eq!(view.nodes[0].props["content"], "7 12 0 -1");
+}
+
+#[test]
 fn two_windows_and_an_undo_keep_their_own_counts() {
     fn send<T: Send>() {}
     send::<Runtime>();

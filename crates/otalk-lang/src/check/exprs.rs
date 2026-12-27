@@ -926,10 +926,16 @@ impl Checker<'_> {
         let inner = bare(&ty).clone();
         let mut out: Vec<hir::Arm> = Vec::new();
         let mut result: Option<Type> = None;
-        let (mut seen, mut rest, mut missing) = (Vec::new(), false, false);
+        let (mut seen, mut rest, mut covered_none) = (Vec::new(), false, false);
         for arm in arms {
+            // Alternatives share the same body. Only an earlier unguarded
+            // arm can rule out `none` for a binding in this one.
+            let binding = if covered_none { &inner } else { &ty };
             self.cx().scopes.push(Vec::new());
             let mut patterns = Vec::new();
+            // A case field is available only after its pattern matched.
+            // Check all alternatives before putting names in scope.
+            let mut payloads = std::collections::BTreeMap::<Arc<str>, Vec<(usize, u16, Name, Type)>>::new();
             for p in &arm.pattern {
                 // Treat top-level constant names as value patterns rather than fresh wildcard
                 // bindings.
@@ -948,7 +954,7 @@ impl Checker<'_> {
                     }
                     Pattern::Any(n) => {
                         rest |= arm.when.is_none();
-                        let ty = if missing { inner.clone() } else { ty.clone() };
+                        let ty = binding.clone();
                         let symbol = self.symbol(&n.text, &ty, "let", n.at, n.at.end);
                         let v = Var { symbol, declared: Some(n.at), name: n.text.clone(), slot, ty, var: false, copy: false, own: None };
                         self.cx().scopes.last_mut().expect("a scope").push(v);
@@ -978,16 +984,15 @@ impl Checker<'_> {
                         if binds.len() > fields.len() {
                             self.say(n.at, format!("`.{}` holds {}.", &**n, crate::parse_count(fields.len())));
                         }
-                        let mut list = Vec::new();
                         for (i, b) in binds.iter().enumerate().take(fields.len()) {
                             if &**b != "_" {
-                                list.push((i as u16, self.local(b, fields[i].ty.clone(), false)));
+                                payloads.entry(b.text.clone()).or_default().push((patterns.len(), i as u16, b.clone(), fields[i].ty.clone()));
                             }
                         }
-                        patterns.push(Pat::Case(c as u16, list));
+                        patterns.push(Pat::Case(c as u16, Vec::new()));
                     }
                     Pattern::Value(e) if matches!(e.kind, ExprKind::None) => {
-                        missing = true;
+                        covered_none |= arm.when.is_none();
                         patterns.push(Pat::None);
                     }
                     Pattern::Value(e) => {
@@ -1003,7 +1008,9 @@ impl Checker<'_> {
                         }
                         let e = self.expr(e, Want::Is(&inner));
                         let e = self.coerce(e, &inner);
-                        if let K::Bool(b) = e.k {
+                        if arm.when.is_none()
+                            && let K::Bool(b) = e.k
+                        {
                             seen.push(b as usize);
                         }
                         if let K::Text(t) = &e.k {
@@ -1011,6 +1018,31 @@ impl Checker<'_> {
                             self.key_text(&v.k, &t, e.at);
                         }
                         patterns.push(Pat::Value(e));
+                    }
+                }
+            }
+            for (name, fields) in payloads {
+                let (_, _, first, ty) = &fields[0];
+                if let Some(pair) = fields.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+                    self.say(pair[1].2.at, format!("This case binds `{name}` more than once."));
+                    continue;
+                }
+                if fields.len() != arm.pattern.len() {
+                    self.say(first.at, format!("Bind `{name}` in every alternative or give this case its own body."));
+                    continue;
+                }
+                if let Some((_, _, other, _)) = fields.iter().find(|(_, _, _, t)| t != ty) {
+                    self.say(other.at, format!("Every alternative must give `{name}` the same type."));
+                    continue;
+                }
+                let slot = self.local(first, ty.clone(), false);
+                let Some(local) = self.cx().scopes.last().and_then(|scope| scope.last()).filter(|v| v.slot == slot).cloned() else { continue };
+                for (pattern, field, binding, _) in &fields {
+                    if binding.at != first.at {
+                        self.reference(&local, binding.at);
+                    }
+                    if let Pat::Case(_, writes) = &mut patterns[*pattern] {
+                        writes.push((*field, slot));
                     }
                 }
             }
@@ -1045,7 +1077,7 @@ impl Checker<'_> {
                 _ => vec!["everything else, with `_ => …`".into()],
             };
             let mut left = left;
-            if matches!(ty, Type::Option(_)) && !missing {
+            if matches!(ty, Type::Option(_)) && !covered_none {
                 left.push("none".into());
             }
             if !left.is_empty() {
