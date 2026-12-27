@@ -150,7 +150,13 @@ def readme_text(entries):
         if d != day:
             out += [f"## {d}", ""]
             day = d
-        out += [f"### {e['title']}", "", f"*{e['time'][11:16]}*" + (f" — {e['caption']}" if e.get("caption") else ""), ""]
+        stamp = f"*{e['time'][11:16]}*"
+        if caption := e.get("caption"):
+            # The journal switched to caption paragraphs on December 27.
+            # Keep older entries unchanged when adding a screenshot.
+            separator = " — " if d < "2026-12-27" else "\n\n"
+            stamp += f"{separator}{caption}"
+        out += [f"### {e['title']}", "", stamp, ""]
         out += [f"![{e['title']}]({e['image']})", ""]
     return "\n".join(out)
 
