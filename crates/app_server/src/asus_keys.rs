@@ -109,13 +109,14 @@ impl Keyboards {
         !self.held.is_empty()
     }
 
-    /// The seat has released its keys. Keep the keyboards registered,
-    /// but forget who held Alt or Super and any Super waiting for P.
+    /// Remote Desktop takes over the seat and may receive F7's releases.
+    /// Keep the keyboards registered and forget the modifiers and F7.
     pub(crate) fn forget_modifiers(&mut self) {
         self.modifiers.clear();
         for held in self.held.values_mut() {
             held.super_down = None;
             held.taken_super = false;
+            held.taken_p = false;
         }
     }
 
@@ -175,7 +176,7 @@ impl Keyboards {
             return if held { Route::Swallow } else { Route::Modifier(sent) };
         }
 
-        if self.held.is_empty() || !matches!(key, KEY_P | KEY_PROG1) {
+        if self.held.is_empty() || !matches!(key, KEY_P | KEY_PROG1 | KEY_CAMERA) {
             return Route::Pass;
         }
         let device = device();
@@ -186,6 +187,10 @@ impl Keyboards {
                 held.taken_p = true;
                 held.taken_super = true;
                 Route::Display { release: self.release(&device, KEY_LEFTMETA) }
+            }
+            (KEY_P, true) => {
+                held.taken_p = false;
+                Route::Pass
             }
             (KEY_P, false) if std::mem::take(&mut held.taken_p) => Route::Swallow,
             (KEY_PROG1, true) => {
@@ -261,6 +266,39 @@ mod tests {
         assert_eq!(typed(&mut k, &keys, |key| key).1, ["display"]);
         let next = [("event5", KEY_LEFTMETA, true, 5000), ("event5", KEY_LEFTMETA, false, 8000)];
         assert_eq!(typed(&mut k, &next, |key| key).0, [(KEY_LEFTMETA, true), (KEY_LEFTMETA, false)]);
+    }
+
+    #[test]
+    fn remote_desktop_can_take_over_while_f7_is_down() {
+        let f7 = [("event5", KEY_LEFTMETA, true, 0), ("event5", KEY_P, true, 1000)];
+        let p = [("event5", KEY_P, true, 5000), ("event5", KEY_P, false, 8000)];
+        // The firmware can release P during the remote session or after it ends.
+        for released_remotely in [true, false] {
+            let mut k = px13();
+            assert_eq!(typed(&mut k, &f7, |key| key).1, ["display"]);
+            k.forget_modifiers();
+            if !released_remotely {
+                assert_eq!(typed(&mut k, &[("event5", KEY_P, false, 3000)], |key| key).0, [(KEY_P, false)]);
+            }
+            assert_eq!(typed(&mut k, &p, |key| key).0, [(KEY_P, true), (KEY_P, false)]);
+        }
+    }
+
+    #[test]
+    fn a_fresh_p_keeps_its_release_if_the_firmware_lost_one() {
+        let mut k = px13();
+        let f7 = [("event5", KEY_LEFTMETA, true, 0), ("event5", KEY_P, true, 1000), ("event5", KEY_LEFTMETA, false, 2000)];
+        assert_eq!(typed(&mut k, &f7, |key| key).1, ["display"]);
+        let p = [("event5", KEY_P, true, 5000), ("event5", KEY_P, false, 8000)];
+        assert_eq!(typed(&mut k, &p, |key| key).0, [(KEY_P, true), (KEY_P, false)]);
+    }
+
+    #[test]
+    fn only_the_asus_camera_key_is_taken() {
+        let mut k = px13();
+        let tap = |device| [(device, KEY_CAMERA, true, 0), (device, KEY_CAMERA, false, 1000)];
+        assert_eq!(typed_with(&mut k, &tap("event5"), false, |key| key), (vec![], vec!["camera"]));
+        assert_eq!(typed_with(&mut k, &tap("event26"), false, |key| key), (vec![(KEY_CAMERA, true), (KEY_CAMERA, false)], vec![]));
     }
 
     #[test]
