@@ -156,6 +156,47 @@ fn the_editor_preserves_incomplete_source_and_refuses_a_competing_edit() {
 }
 
 #[test]
+fn a_named_repair_keeps_the_check_in_its_original_module() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"}));
+    let app = &made.result["id"];
+    let path = "buttons.checks.otalk";
+    let text = "check countUp \"Deux pressions\" /* Café */ {\n    expect screen.number(\"total\") == 2\n}\n// Fin\n";
+    let draft = success(
+        &client,
+        json!({"id":"broken","version":1,"op":"batch","app":app,"base":made.revision,
+            "edits":[{"edit":"write","path":path,"text":text}]}),
+    )
+    .result;
+    assert_eq!(draft["valid"], false);
+    let steps = "click(\"Add one\")\nclick(\"Add one\")\nexpect screen.number(\"total\") == 2";
+    let repaired = success(
+        &client,
+        json!({"id":"fix","version":1,"op":"repair","app":app,"base":made.revision,"draft":draft["draft"],
+            "edits":[{"edit":"check","rule":"countUp","name":"Deux pressions","steps":steps}]}),
+    )
+    .result;
+    let read = success(&client, json!({"id":"read","version":1,"op":"read","app":app,"path":path,"draft":repaired["draft"]}));
+    assert_eq!(read.result["text"], text.replace("    expect", "    click(\"Add one\")\n    click(\"Add one\")\n    expect"));
+    assert_eq!(repaired["valid"], true, "{repaired:#}");
+}
+
+#[test]
+fn a_replace_refuses_overlapping_matches() {
+    let profile = tempfile::tempdir().unwrap();
+    let client = Client::new(profile.path());
+    let made = success(&client, json!({"id":"new","version":1,"op":"create","name":"Tally","publisher":"local"}));
+    let reply = call(
+        &client,
+        json!({"id":"edit","version":1,"op":"batch","app":made.result["id"],"base":made.revision,
+            "edits":[{"edit":"write","path":"catalogs/en.json","text":r#"{"rating":"★★★"}"#},
+                     {"edit":"replace","path":"catalogs/en.json","old":"★★","new":"☆☆"}]}),
+    );
+    assert_eq!(reply.error.unwrap().code, "invalid_request");
+}
+
+#[test]
 fn an_agent_cannot_approve_new_access_or_read_a_private_window() {
     let profile = tempfile::tempdir().unwrap();
     let client = Client::new(profile.path());

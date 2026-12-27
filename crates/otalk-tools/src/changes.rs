@@ -79,13 +79,15 @@ impl Changes {
                 }
                 Edit::Replace { path, old, new } => {
                     check_path(path)?;
-                    let text = self.read(draft, path)?;
-                    ensure!(!old.is_empty() && text.match_indices(old).take(2).count() == 1, "The old text must match exactly once in {path}.");
-                    self.files.insert(path.clone(), text.replacen(old, new, 1));
+                    let mut text = self.read(draft, path)?;
+                    // `match_indices` skips overlapping matches.
+                    let at = text.find(old).filter(|&start| !old.is_empty() && text.rfind(old) == Some(start)).with_context(|| format!("The old text must match exactly once in {path}."))?;
+                    text.replace_range(at..at + old.len(), new);
+                    self.files.insert(path.clone(), text);
                 }
                 Edit::Check { rule, name, steps } => {
-                    let checks = self.read(draft, files::CHECKS)?;
-                    self.files.insert(files::CHECKS.into(), put_check(&checks, rule, name, steps)?);
+                    let (path, text) = put_check(self, draft, rule, name, steps)?;
+                    self.files.insert(path, text);
                 }
                 _ => self.operations.push(edit.clone()),
             }
@@ -140,13 +142,20 @@ impl Changes {
     }
 }
 
-/// Replace one named check in place. Preserve unrelated examples and helpers.
-fn put_check(checks: &str, line: &str, how: &str, steps: &str) -> Result<String> {
-    let (file, problems) = parse(checks);
-    ensure!(problems.is_empty(), "Repair checks.otalk before editing a named check.");
-    let mut found = file.checks.iter().filter(|f| *f.line.text == *line && *f.how == *how);
-    let old = found.next();
-    ensure!(found.next().is_none(), "Give checks for {line} distinct names.");
+/// Edit a named check in its original module. A draft can add a module
+/// or replace one that already contains a check with the same name.
+fn put_check(changes: &Changes, draft: &Draft, line: &str, how: &str, steps: &str) -> Result<(String, String)> {
+    let base = draft.base.files.iter().filter(|(path, _)| !changes.files.contains_key(*path)).map(|(path, bytes)| (path.as_str(), bytes.as_slice()));
+    let edited = changes.files.iter().map(|(path, text)| (path.as_str(), text.as_bytes()));
+    let mut old = None;
+    for (path, bytes) in base.chain(edited).filter(|(path, _)| files::is_checks(path) && !path.contains('/')) {
+        let (file, problems) = parse(str::from_utf8(bytes)?);
+        ensure!(problems.is_empty(), "Repair {path} before editing a named check.");
+        for check in file.checks.iter().filter(|f| *f.line.text == *line && *f.how == *how) {
+            ensure!(old.is_none(), "Give checks for {line} distinct names.");
+            old = Some((path, check.body.at));
+        }
+    }
     let escaped = how.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{");
     let steps: String = steps.trim_matches('\n').lines().map(|l| format!("    {l}").trim_end().to_string() + "\n").collect();
     let block = format!("check {line} \"{escaped}\" {{\n{steps}}}");
@@ -155,9 +164,10 @@ fn put_check(checks: &str, line: &str, how: &str, steps: &str) -> Result<String>
         errors.is_empty() && one.checks.len() == 1 && one.checks[0].at.of(&block) == block && one.checks[0].line.text.as_ref() == line && one.checks[0].how.as_ref() == how,
         "Use a valid rule ID, name and one check body."
     );
-    let mut text = checks.to_owned();
-    if let Some(c) = old {
-        text.replace_range(c.at.start as usize..c.body.at.end as usize, &block);
+    let path = old.map_or(files::CHECKS, |(path, _)| path);
+    let mut text = changes.read(draft, path)?;
+    if let Some((_, body)) = old {
+        text.replace_range(body.start as usize..body.end as usize, one.checks[0].body.at.of(&block));
     } else {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
@@ -165,7 +175,7 @@ fn put_check(checks: &str, line: &str, how: &str, steps: &str) -> Result<String>
         text.push_str(&block);
         text.push('\n');
     }
-    Ok(text)
+    Ok((path.into(), text))
 }
 
 /// A new check may branch on a setting the old view did not have. Add only
