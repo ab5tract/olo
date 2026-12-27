@@ -101,11 +101,11 @@ leave normal startup, default handlers and the person’s data alone.
 - `/usr/bin/python3 tools/dev/otalk billing` and `/usr/bin/python3 tools/dev/otalk notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
 - `/usr/bin/python3 tools/dev/ui-lint --dev --tiles --all-themes otalk` checks the pilot windows at the standard tile sizes.
 - `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to check all thirteen packages in an empty home. The pre-push hook runs this check on the release binary from the commit it tests.
-- `/usr/bin/python3 -IB tools/dev/otalk-game --tiles --menus` plays Sam on a private desktop, adds Kite Hollow to the running app and checks art, jump height, focus and the Change Game menu. Build the matching Palette beside app_server for the menu check.
+- `/usr/bin/python3 -IB tools/dev/otalk-game --tiles --menus` plays Sam on a private desktop, adds Kite Hollow to the running app and checks the kite art, jump height, focus, menu label spacing and GPU cleanup on exit. Build the matching Palette beside app_server for the menu check.
 - `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes` resizes running apps, checks the controls and saves pictures. Add `--language de` for the German Hours and Billing layouts. Use `tools/dev/otalk-embedded --desktop-menus` with the same build of Deskbar and Command Palette to check the title tab, both Deskbar menus and search.
-- `/usr/bin/python3 tools/dev/otalk-pilot --archive /var/tmp/otalk-pilot.tar.gz` tests a release binary and writes a separate archive. Its source comes from the executable. This command neither installs nor publishes anything.
+- `/usr/bin/python3 tools/dev/otalk-pilot --archive /var/tmp/otalk-pilot.tar.gz` tests a release binary and writes a separate archive. The host supplies the app source. The archive stays local.
 
-For the game, run `otalk guide games`. Add `--desktop-dir target/debug` to `tools/dev/otalk-pilot --archive PATH` to bundle the matching `olo-activity` and `olo-screenshot` binaries after building them.
+For the game, run `otalk guide games`. Build `olo-activity` and `olo-screenshot` alongside the host. Pass `--desktop-dir target/release` to `tools/dev/otalk-pilot --archive PATH` to include both helpers. If you set `CARGO_TARGET_DIR`, use its `release` directory instead.
 
 Use `jato dev build -p olo-otalk` and `jato dev test -p otalk-kit`
 while editing. For the headless scripts, use `jato cargo build -p olo-otalk`

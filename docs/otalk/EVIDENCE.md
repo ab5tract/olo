@@ -5,10 +5,40 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The [r7 checks](#seventh-pilot-checks) cover the desktop menus, embedded
+The [r8 checks](#eighth-pilot-checks) cover private windows, editor
+timings and shutdown. The [r7 checks](#seventh-pilot-checks) cover the desktop menus, embedded
 Rex and automatic layout. The [r5 archive](#fifth-pilot-archive) and
 [build record](#fifth-pilot-build) document the earlier release-profile
 measurements. These results do not replace the opt-in user trials.
+
+## Eighth pilot checks
+
+The local r8 archive for Linux x86_64 had SHA-256
+`65d4fbb1a2b8a70f79c8736224de8aa4d2f4c326fdfb9b2c39691087ecc2ad8e`.
+All 115 file hashes matched after extraction, including the host
+`3969ef0ec0c13ff775e1c9d62b032319e547aeec0f547f4e4fa594d648726b28`.
+See [the editor measurements](MEASUREMENTS.md#eighth-pilot-build) and
+[the private window test](#private-windows-and-screen-capture).
+
+Fresh runs passed 193 host, data, store and tools tests, 166 kit tests
+and 150 interface tests. The interface suite skipped 10 ignored tests.
+The two focused graphics tests went from 57 GPU cleanup warnings to
+zero. Sam and Quiz exited with empty error logs in both builds.
+
+The [game driver](../../tools/dev/otalk-game) captured 190 pictures
+each in development and release builds. All passed. Six menu reviews
+per build flagged the vertical alignment of “Change Game”. In each
+theme the top and bottom gaps around the full label measured 4/4, 5/4,
+6/5, 7/7 and 8/7 pixels at scales from 1 to 2 in quarter steps.
+The largest difference was one pixel. When software rendering ran
+behind, requesting another review on every picture attempt kept a
+zoomed window redrawing. The driver now waits for a matching frame
+and still requires two stable reviews.
+
+The five upgrade cases passed. The Hours story and control gallery
+survived reload. A local stand-in recorded the prompt in embedded Rex.
+The driver submitted Kite Hollow through the client, accepted it and
+selected course 4 in Sam’s existing window. The game driver played it.
 
 ## Seventh pilot checks
 
@@ -215,11 +245,22 @@ field at five scales in light, dark and night modes. The protected
 window returned no tree or review to the kit socket. We used
 disposable screens with no credentials for these 45 pictures.
 
-**E2 remains open for pictures.** Olo's [capture rules](../../crates/app_server/src/private.rs)
-include all visible pixels in screen shares, recordings and Agent Screen
-live views. A viewer can see what the window displays. The pilot leaves
-that desktop policy in place. Keep sensitive content off a shared screen.
-The isolated privacy tests used synthetic text.
+### Private windows and screen capture
+
+On December 26 we kept Olo’s [capture policy](../../crates/app_server/src/private.rs).
+Screenshots, screen shares, recordings and Agent Screen live views include
+visible private windows. Anyone with access to those pixels can read the
+window. OTalk withholds its structured inspection and recovery data.
+
+In r8 we typed a synthetic note in private Hours. The edit changed 921
+pixels in the captured note. Before and after typing, the note matched
+the corresponding ordinary window pixel for pixel. All 15 combinations
+of theme and scale returned no inspection tree, input tree, review,
+menu review, hints or field labels. The private window had no draft,
+inspector or timing files. Three scans of the profile and test logs
+found no copy of the note. The agent could locate the public window
+and could not locate the private one. The [kit tests](../../crates/otalk-kit/src/tests.rs)
+also cover saved state and revocation.
 
 ## F and L. Hours while typing
 
@@ -920,7 +961,7 @@ additional evidence named in its row.
 | D3 | [Declaration index](../../crates/otalk-lang/src/index.rs) and [specification tests](../../crates/otalk-tools/tests/spec.rs) |
 | D4 | [Incremental builds](../../crates/otalk-lang/src/incremental.rs), [diagnostics](../../crates/otalk-lang/tests/diagnostics.rs) and [navigation](../../crates/otalk-lang/tests/navigation.rs) |
 | E1 | [VM](../../crates/otalk-runtime/src/vm.rs) and [execution tests](../../crates/otalk-runtime/tests/runtime.rs) |
-| E2 | [Grant journal](../../crates/otalk-store/tests/grant_journal.rs), [inspection](../../apps/otalk/src/context.rs) and [protected views](#entering-a-protected-view). Desktop capture still shows visible pixels. |
+| E2 | [Grant journal](../../crates/otalk-store/tests/grant_journal.rs), [inspection](../../apps/otalk/src/context.rs) and [protected views](#entering-a-protected-view). [Desktop capture](#private-windows-and-screen-capture) still shows visible pixels. |
 | E3 | [Process limits](../../crates/otalk-sandbox/tests/boundary.rs) and [failed launches](../../apps/otalk/tests/failures.rs) |
 | F1 | [Native bridge](../../crates/otalk-kit/src/bridge.rs) and [controls](../../crates/otalk-kit/src/controls.rs) |
 | F2 | [Desktop tests](../../crates/otalk-kit/src/tests.rs) and [input method](../../crates/otalk-kit/src/tests/ime.rs) |

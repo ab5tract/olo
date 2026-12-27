@@ -1779,8 +1779,8 @@ Each test prints the directory containing its reports.
 
 While editing use `jato dev check -p olo-otalk --all-targets` and
 `jato dev test -p olo-otalk` with the affected crates. Run
-`jato cargo test -p olo-otalk` for a fresh result. On a machine without
-Jato substitute `cargo` for `jato`, or `cargo fmt` for `jato cargo fmt`.
+`jato cargo test -p olo-otalk` for a fresh result. Run `cargo fmt` directly.
+Without Jato, use `cargo check` and `cargo test` with the same arguments.
 The [developer guide](otalk/README.md#developer-commands) lists the
 catalog, package, control and layout checks. Run the
 [release measurements](otalk/MEASUREMENTS.md) for performance work.

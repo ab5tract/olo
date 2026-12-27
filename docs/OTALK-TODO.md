@@ -2,21 +2,19 @@
 
 [Vision and architecture deck](otalk.html) · [Verification record](otalk/EVIDENCE.md) · [Run the pilot](otalk/PILOT.md)
 
-**December 26, 2026.** The [r7 x86_64 pilot](otalk/EVIDENCE.md#seventh-pilot-checks)
-has 298 of 310 steps verified across 54 complete deliverables out of 60.
+**December 26, 2026.** The [r8 x86_64 pilot](otalk/EVIDENCE.md#eighth-pilot-checks)
+has 299 of 310 steps verified across 55 complete deliverables out of 60.
 Try [Change Game](otalk/PILOT.md#play-sam-and-change-the-course) to add
 a fourth course, sprite art and a jump rule to Sam in the same window.
 See the [evidence for each deliverable](otalk/EVIDENCE.md#where-to-check-each-deliverable),
-[r5 timings](otalk/MEASUREMENTS.md#fifth-pilot-build) and
+[r8 timings](otalk/MEASUREMENTS.md#eighth-pilot-build) and
 [pilot decision](otalk/DECISION.md).
 
-- E2 still needs a decision about pictures. Olo’s screen captures include
-  visible private windows.
 - K3 and T1 need a human author and opt-in participants doing real work.
   Two agent runs used synthetic records.
-- R4 timed 50 warm editor saves each with one and two windows while typing.
-  At p95 one window took 134.8 ms. With two windows, the first showed
-  the change in 125.8 ms and both in 134.4 ms. The target is under 100 ms.
+- R4 remains open. With one window, 50 warm editor saves took 108.8 ms
+  at p95. With two windows the first showed the change in 144.5 ms and
+  both in 153.5 ms. The target is under 100 ms.
 - S3 has a local review package. The publication step is conditional.
   T2 remains deferred until someone authorizes a named successor.
 
@@ -194,13 +192,13 @@ Work through A to L for the first live demonstration, with R running alongside. 
   - [x] Limit work per turn, recursion, memory, collection growth, pending jobs and output. Account for work requested from Rust too. Move expensive operations off the UI thread.
   - [x] Return a useful source location and preserve the last usable view when an action fails. Stop a runaway layer without taking down other windows or apps.
 
-- [ ] **E2. Define what code can reach.**
+- [x] **E2. Define what code can reach.**
   - [x] Inventory privileged operations, including file access, data providers, app offers, network, clipboard, notifications and background work. Expose only explicit typed operations.
   - [x] Model grants by app, layer, caller, operation, field set, resource scope and lifetime. Resolve aliases to the underlying fields. A new layer starts without the base app’s grants.
   - [x] Keep prompts, private-window policy, grant storage and revocation in trusted Rust code. A script or agent cannot approve itself. Distinguish authority to edit code from authority to use personal data.
   - [x] Implement allow once, bounded grants, denial, renewal and revocation. Recheck at dispatch and delivery. Close subscriptions and clear derived data when access expires.
   - [x] Track the origin of a request through nested offers and callbacks. Require fresh authorization when a revision asks for more access or the recipient changes.
-  - [ ] Define what the inspection API may reveal in private windows. Redact protected values from trees, diagnostics, snapshots, pictures, logs and agent context.
+  - [x] Keep protected values out of inspection trees, diagnostics, session snapshots, logs and agent context. Follow [Olo’s capture policy](otalk/EVIDENCE.md#private-windows-and-screen-capture) for visible pixels in pictures, recordings and screen shares.
 
 - [x] **E3. Contain failures and third-party code.**
   - [x] Define trust boundaries for shipped source, locally edited layers and received packages. Keep untrusted code in a restricted process behind a broker for approved operations.
@@ -483,7 +481,7 @@ Apply the relevant checks to each completed bundle. Use the repository’s curre
 
 - [x] **R1. Integrate with Olo’s build and test tools.**
   - [x] Add package discovery and affected-test selection for `.otalk`, spec, catalog, fixture and API changes. Confirm [test-changed](../tools/dev/test-changed) selects the right crates even when no Rust file changed.
-  - [x] Use the dev profile for iteration. Use Jato where available, including `jato diag` for small edits. At bundle completion run formatting, targeted compiler checks, Clippy and the relevant tests together. Document the normal Cargo fallback when Jato is absent.
+  - [x] Use `jato dev` while editing and `jato cargo test` for fresh results. At bundle completion run formatting, targeted compiler checks, Clippy and the relevant tests together. Document the normal Cargo fallback when Jato is absent.
   - [x] Cover parser errors, type checking, incremental builds, VM limits, layer ordering, data invariants, permissions, migrations, agent protocol and crash recovery with focused tests.
   - [x] Exercise one installation end to end from a clean Olo checkout with no Ply3 checkout. Repeat with no agent running. Keep stand-ins for remote systems and use isolated, disposable profiles under `/var/tmp`.
   - [x] Verify a normal Rust app builds and runs without an otalk package or service. Check the desktop’s startup path when the experiment is disabled.

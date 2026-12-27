@@ -4,6 +4,24 @@ This is a draft for a separate Linux x86_64 pilot. Extracting it leaves
 Olo's installed programs, startup and default handlers alone.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
+## Eighth pilot build (r8)
+
+This pilot uses the release build of otalk and the matching Activity
+and Screenshot helpers. When the last reference to the shared
+atlas drops, Olo now frees its textures and upload buffers if the GPU
+has finished drawing.
+
+When a layer changes how Hours groups a week, Billing can still call
+`Hours.openEntry`. For a caller with one import, the data service can
+reuse its last successful compiler check. It recompiles the caller if its
+version, source, checks or the imported interface changes.
+
+In the [Hours example](PILOT.md#try-hours-with-sample-entries), run
+`bin/otalk --profile "$profile" watch hours --apply --timings` to see
+how much of each editor save goes to compiling and checking the
+change. As with `--apply`, a passing edit becomes active in your open
+windows. Leave out `--apply --timings` to check edits without applying them.
+
 ## Seventh pilot build (r7)
 
 Right-click a window’s title tab or its Deskbar button and choose

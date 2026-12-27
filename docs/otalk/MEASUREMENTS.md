@@ -1,10 +1,47 @@
 # Measuring otalk on Olo
 
-In [r5](#fifth-pilot-build), the first frame after a warm editor save
-took 134.8 ms at p95 in one window and 125.8 ms in the first of two
-windows. The proposed target is under 100 ms. The worker sent fewer
-messages during checks, but the time to see an edit still varied
-between runs on this shared computer.
+The [r8 editor runs](#eighth-pilot-build) missed the proposed 100 ms
+target. Reusing Billing’s compiler check saved work when the Hours
+interface stayed the same. The time to see an edit varied with the run.
+
+## Eighth pilot build
+
+Both release builds timed the watcher while another action typed in
+Hours. In the first build, changing the body of a grouping function
+also recompiled Billing. The second build reused Billing’s successful
+check when all compiler inputs matched. We ran two rounds of 25 new
+edits per build and window count, reversing build order in round two.
+Each pair below gives the median and nearest-rank p95 in milliseconds.
+The first layer is separate from subsequent saves.
+
+| Run | Windows | Saves | First to show the edit | Last to show it |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 1 | 50 | 125.9 / 152.5 | 125.9 / 152.5 |
+| r8 | 1 | 50 | 92.3 / 108.8 | 92.3 / 108.8 |
+| Before | 2 | 50 | 107.0 / 136.6 | 116.8 / 144.8 |
+| r8 | 2 | 50 | 104.0 / 144.5 | 113.6 / 153.5 |
+| r8 repeat | 1 | 50 | 142.5 / 169.6 | 142.5 / 169.6 |
+| r8 repeat | 2 | 50 | 97.8 / 152.8 | 108.7 / 161.7 |
+
+In the paired one-window run, time from readiness to publication
+fell from 25.5 / 35.1 to 12.1 / 15.3 ms. Compilation took 4.2 / 5.5,
+checks 28.9 / 35.1 and layout and paint 1.7 / 3.5 ms on r8. The
+one-window repeat was slower than either paired run. Other builds
+shared the computer. These results give no consistent speedup.
+
+We also started 25 new profiles per window count with `--watch --typing
+--profiles 25 --edits 1 --idle 1`. One run stopped after 12 complete
+profiles. We collected the other 13 in a second run. Each completed
+profile contributed a first layer and one further edit.
+
+| Windows | Startup | First layer, first window | Next edit, first window | Next edit, last window |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 435.0 / 488.3 | 142.6 / 178.7 | 117.4 / 157.8 | 117.4 / 157.8 |
+| 2 | 416.7 / 508.5 | 143.5 / 179.9 | 109.3 / 156.6 | 134.4 / 173.3 |
+
+Every counted edit overlapped typing and reached all expected windows.
+The monitored processes accumulated zero CPU ticks and zero context
+switches during the one-second idle samples.
 
 ## Live edits on December 26, 2026
 
@@ -88,14 +125,16 @@ The values in a percentile column can come from different edits.
 Use a private release target under `/var/tmp`. Keep the same target for
 all commands. Each script prints the path of its reports. These are
 performance probes for the pilot. Routine checks use the dev profile.
+Without Jato, use `cargo build --release` with the same arguments.
 
 ```sh
 export CARGO_TARGET_DIR="$(mktemp -d /var/tmp/otalk-release.XXXXXXXX)"
-jato build --release -p olo-otalk -p app_server -p olo-session -p olo-fakesound
-jato build --release -p otalk-providers --example burst
+jato cargo build --release --locked -p olo-otalk -p app_server -p olo-session -p olo-bus -p olo-fakesound
+jato cargo build --release --locked -p otalk-providers --example burst
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --series novel
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --edits 25 --typing --series novel
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --series alternating
+/usr/bin/python3 -IB tools/dev/otalk-cost --windows 1 --edits 25 --typing --watch
 /usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --edits 25 --typing --watch
 /usr/bin/python3 -IB tools/dev/otalk-cost --profiles 25 --windows 2 --edits 1 --idle 1 --typing
 /usr/bin/python3 -IB tools/dev/otalk-workload atlas
@@ -103,6 +142,15 @@ jato build --release -p otalk-providers --example burst
 /usr/bin/python3 -IB tools/dev/otalk-workload notebook
 /usr/bin/python3 -IB tools/dev/otalk-burst
 ```
+
+For editor saves, the driver runs `watch hours --apply --timings`.
+Use a host built from the same checkout. A successful change returns
+`receipt` and `times`. Without `--timings`, the watcher still returns the
+receipt on its own. In `samples.json`, `compile_us` includes resolving
+imports and `check_us` includes the part of the save that overlapped
+checks (`save_overlap_us`). The watcher reports `activation_us` for time
+outside compilation and checks. The watcher's work can continue after
+the first frame. Use the presentation timestamps for the visible delay.
 
 ## Agent requests
 

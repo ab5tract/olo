@@ -352,7 +352,8 @@ review through `review-mapping APP DRAFT`.
 `open hours --private` omits the window's state and controls from the
 agent API and session snapshots. It disables real file panels and
 opening writes. **Screenshots, screen sharing and recordings can still
-show the contents of a visible window.** Use a display you trust.
+show the contents of a visible window.** Anyone with a live view of an
+Agent Screen can also see what’s on it. Use a display you trust.
 The trusted host, permissions
 database and files belong to the local OS account. Keep other programs
 running as that account in mind when choosing who can edit your profile.
