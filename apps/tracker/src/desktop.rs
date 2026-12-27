@@ -165,6 +165,8 @@ fn inner(b: Bounds<Pixels>) -> Bounds<Pixels> {
 /// cells. The cells past the last whole column, where the grid goes
 /// round again between its cells, are left out.
 struct Grid {
+    /// Repack after a group drop with Deskbar as it was for the drop.
+    bar: (Spot, bool),
     cells: Vec<Bounds<Pixels>>,
     corner: Bounds<Pixels>,
 }
@@ -174,7 +176,7 @@ impl Grid {
         let free = free_part(screen, free, spot);
         let room = room(free, spot, folded);
         let (rows, cols) = grid_size(room);
-        Grid { cells: (0..rows * cols).map(|k| grid_slot(k, room)).collect(), corner: trash_cell(free, spot) }
+        Grid { bar: (spot, folded), cells: (0..rows * cols).map(|k| grid_slot(k, room)).collect(), corner: trash_cell(free, spot) }
     }
 
     /// Where each icon of `wanted` goes: the free cell nearest to the
@@ -441,7 +443,9 @@ impl Places {
 
     /// For a drag within the desktop, `by` moves the original cells by
     /// the pointer's displacement. Incoming items already have a destination.
-    fn put(&mut self, screen: Bounds<Pixels>, mut wanted: Dragged, by: Option<Point<Pixels>>, snap: Option<(&Grid, &[Shown])>) -> Placed {
+    /// Return the Undo step and the group members that snapped back to
+    /// their displayed cell without a saved position there.
+    fn put(&mut self, screen: Bounds<Pixels>, mut wanted: Dragged, by: Option<Point<Pixels>>, snap: Option<(&Grid, &[Shown])>) -> (Placed, BTreeSet<String>) {
         let mut at: Vec<_> = wanted.iter().map(|(_, p)| *p + by.unwrap_or_default()).collect();
         if let Some((grid, shown)) = snap {
             // The requested positions follow the grab. Compare the result
@@ -462,19 +466,24 @@ impl Places {
                 }
             }
         }
+        let group = snap.is_some() && wanted.len() > 1;
         let mut moved = Vec::new();
+        let mut stayed = BTreeSet::new();
         for ((key, original), p) in wanted.into_iter().zip(at) {
             let (before, to) = (self.icons.get(&key).copied(), Places::offset(screen, p));
-            // Landing back on an automatic cell must leave it automatic.
-            if by.is_some() && same_place(Some(Places::offset(screen, original)), Some(to)) {
+            if same_place(before, Some(to)) {
                 continue;
             }
-            if !same_place(before, Some(to)) {
-                self.icons.insert(key.clone(), to);
-                moved.push((key, before, Some(to)));
+            if by.is_some() && same_place(Some(Places::offset(screen, original)), Some(to)) {
+                if group {
+                    stayed.insert(key);
+                }
+                continue;
             }
+            self.icons.insert(key.clone(), to);
+            moved.push((key, before, Some(to)));
         }
-        moved
+        (moved, stayed)
     }
 
     /// Clean Up: each icon placed by hand goes to the free cell of the
@@ -797,6 +806,14 @@ impl Desktop {
         {
             self.press = None;
         }
+        // A rescan can lose part of a selection without a removal event.
+        // A later arrival at that path must not join the pending drag.
+        if let Some(press) = &mut self.press
+            && press.icons.len() > 1
+        {
+            let present: std::collections::HashSet<_> = self.items.iter().chain([&self.trash]).map(|it| &it.entry.path).collect();
+            press.icons.retain(|path, _| present.contains(path));
+        }
         if self.last_click.as_ref().is_some_and(|path| self.index(path).is_none()) {
             self.last_click = None;
         }
@@ -912,10 +929,24 @@ impl Desktop {
             return Vec::new();
         }
         let layout = snap.then(|| self.placement());
-        let moved = self.places.put(self.screen, icons, by, layout.as_ref().map(|(grid, shown)| (grid, shown.as_slice())));
-        if !moved.is_empty() {
-            self.places_changed();
+        let (mut moved, stayed) = self.places.put(self.screen, icons, by, layout.as_ref().map(|(grid, shown)| (grid, shown.as_slice())));
+        if moved.is_empty() {
+            return moved;
         }
+        // Moving one member can leave a gap earlier in the grid. Keep
+        // a blocked member automatic unless filling that gap would move it.
+        if !stayed.is_empty()
+            && let Some((grid, shown)) = layout
+        {
+            for ((key, assigned), packed) in shown.into_iter().zip(self.cells(grid.bar)) {
+                if assigned != packed && stayed.contains(&key) {
+                    let to = Places::offset(self.screen, assigned.origin);
+                    let before = self.places.icons.insert(key.clone(), to);
+                    moved.push((key, before, Some(to)));
+                }
+            }
+        }
+        self.places_changed();
         moved
     }
 
@@ -1847,7 +1878,7 @@ mod tests {
         let drag = |places: &mut Places, by: (f32, f32)| {
             let shown = shown(places, screen, false, &names);
             let wanted = ["Left", "Right"].map(|k| (k.to_owned(), shown.iter().find(|(n, _)| n == k).unwrap().1.origin)).map(|(k, p)| (k, point(p.x + px(by.0), p.y + px(by.1)))).to_vec();
-            places.put(screen, wanted, None, Some((&grid, shown.as_slice())))
+            places.put(screen, wanted, None, Some((&grid, shown.as_slice()))).0
         };
         // A little left and down: one column over, one row down.
         assert_eq!(drag(&mut places, (-110.0, 60.0)).len(), 2);
@@ -1960,11 +1991,31 @@ mod tests {
     enum Request {
         Open(PathBuf),
         DropInto(PathBuf),
+        Drag(Vec<PathBuf>),
+        Trash(Vec<PathBuf>),
+    }
+
+    // The headless window has no Wayland data device. Capture the paths
+    // at the point where the folder view offers them for a drag.
+    struct DragRecorder(std::sync::mpsc::Sender<Request>);
+
+    impl olo_folder_view::Holder for DragRecorder {
+        fn ask(&self, ask: FolderAsk) {
+            crate::holder::Tracker.ask(ask);
+        }
+
+        fn saved(&self, folder: olo_folder_view::SavedFolder) -> Option<String> {
+            crate::holder::Tracker.saved(folder)
+        }
+
+        fn drag_extra(&self, paths: &[PathBuf]) -> Vec<(String, Arc<[u8]>)> {
+            let _ = self.0.send(Request::Drag(paths.to_vec()));
+            Vec::new()
+        }
     }
 
     // Run the desktop with a private home. Its window receives real watch
-    // messages and drops. Collect the folders it asks Tracker to open or
-    // copy into without opening a window or starting a file job.
+    // messages and drops. Record the requests it sends to Tracker.
     fn desktop_test(test: &str, names: &[&str], run: impl FnOnce(&olo_kit::WindowHandle<Desktop>, std::sync::mpsc::Receiver<Request>)) {
         let home = tempfile::tempdir().unwrap();
         if olo_kit::lint::own_program_with(&format!("desktop::tests::{test}"), |child| {
@@ -1981,13 +2032,16 @@ mod tests {
             return;
         }
         let (tx, heard) = std::sync::mpsc::channel();
-        olo_folder_view::set_holder(crate::holder::Tracker);
+        olo_folder_view::set_holder(DragRecorder(tx.clone()));
         let ended = olo_kit::lint::program_that_ends(move |app| {
             olo_kit::message_handler(app, move |message, _| {
                 let Some(ToHub::Asked(ask)) = message.downcast_ref::<ToHub>() else { return };
                 match ask {
                     FolderAsk::Open { path, .. } => {
                         let _ = tx.send(Request::Open(path.clone()));
+                    }
+                    FolderAsk::Job { kind: JobKind::Trash, sources, .. } => {
+                        let _ = tx.send(Request::Trash(sources.clone()));
                     }
                     FolderAsk::Job { dest: Some(path), .. } => {
                         let _ = tx.send(Request::DropInto(path.clone()));
@@ -2131,6 +2185,101 @@ mod tests {
                     assert_eq!(d.places.icons["Trips"], kept(cell_at(1, 1)));
                     d.put_places(&moved);
                 }
+            });
+        });
+    }
+
+    #[test]
+    fn a_rescan_drops_a_missing_drag_member_even_if_its_name_returns() {
+        desktop_test("a_rescan_drops_a_missing_drag_member_even_if_its_name_returns", &["A", "B"], |window, heard| {
+            let a = desktop_dir().join("A");
+            let b = desktop_dir().join("B");
+            let at = on_desktop(window, |d, cx| {
+                let position = d.layouts.borrow()[0].icon.center();
+                d.select_paths(&["A", "B"].map(|name| desktop_dir().join(name)));
+                d.press(&MouseDownEvent { position, button: MouseButton::Left, ..Default::default() }, cx);
+                position
+            });
+            std::fs::rename(&b, fs::home().join("Old B")).unwrap();
+            let selected = on_desktop(window, |d, cx| {
+                d.message(DesktopMsg::Changed(Arc::new(vec![watch::Change::Rescan(desktop_dir())])), cx);
+                d.selected_paths()
+            });
+            assert_eq!(selected, std::slice::from_ref(&a));
+            let replacement = new_folder("B");
+            std::fs::write(b.join("note"), "new").unwrap();
+            on_desktop(window, move |d, cx| d.message(replacement, cx));
+            olo_kit::lint::settle(window);
+            let icons = on_desktop(window, move |d, cx| {
+                assert_eq!(d.selected_paths(), [desktop_dir().join("A")]);
+                d.moved(&MouseMoveEvent { position: at - point(px(20.), px(0.)), pressed_button: Some(MouseButton::Left), ..Default::default() }, cx);
+                d.dragging.as_ref().unwrap().1.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()
+            });
+            let Request::Drag(paths) = heard.recv_timeout(GUARD).unwrap() else { panic!("expected a drag") };
+            let (mime, data) = items::offered(&paths, false).types.into_iter().find(|(mime, _)| mime == "text/uri-list").unwrap();
+            on_desktop(window, move |d, cx| {
+                let position = d.layouts.borrow().last().unwrap().icon.center();
+                d.dropped(Dropped { target: DropTarget::Trash.name(), mime, data: data.to_vec(), types: vec![], action: DragAction::Move, from_us: true, position }, cx);
+            });
+            let Request::Trash(sources) = heard.recv_timeout(GUARD).unwrap() else { panic!("expected a Trash request") };
+            assert_eq!(sources, std::slice::from_ref(&a));
+            assert_eq!(paths, sources);
+            assert_eq!(icons, ["A"]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::ops::start(1, crate::ops::Kind::Trash, sources, None, Vec::new(), move |result| tx.send(result).unwrap());
+            assert_eq!(rx.recv_timeout(GUARD).unwrap().error, None);
+            assert!(!a.exists());
+            assert_eq!(std::fs::read_to_string(b.join("note")).unwrap(), "new");
+        });
+    }
+
+    #[test]
+    fn a_blocked_member_of_a_snapped_group_keeps_its_cell_through_undo_and_redo() {
+        desktop_test("a_blocked_member_of_a_snapped_group_keeps_its_cell_through_undo_and_redo", &["A", "B", "C", "D", "E", "F", "G"], |window, _| {
+            on_desktop(window, |d, cx| {
+                // Include the startup disk and Home, but no other mounts.
+                d.reload();
+                d.items.retain(|it| it.entry.path == Path::new("/") || it.entry.path == fs::home() || it.entry.path.parent() == Some(&desktop_dir()));
+                d.places.icons.insert("G".into(), kept(cell_at(2, 0)));
+                let before = d.places.icons.clone();
+                let pair = |d: &Desktop| {
+                    let cells = d.cells(deskbar());
+                    ["A", "F"].map(|name| cells[d.index(&desktop_dir().join(name)).unwrap()].origin)
+                };
+                let start = [cell_at(0, 2), cell_at(1, 0)];
+                let finish = [cell_at(1, 2), cell_at(1, 0)];
+                assert_eq!(pair(d), start);
+                let at = start[0] + point(px(48.), px(30.));
+                let to = at - point(px(92.), px(0.));
+                d.select_paths(&["A", "F"].map(|name| desktop_dir().join(name)));
+                d.press(&MouseDownEvent { position: at, button: MouseButton::Left, ..Default::default() }, cx);
+                d.moved(&MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), ..Default::default() }, cx);
+                let drag = d.dragging.clone();
+                let moved = d.place_dragged(to, true);
+                assert_eq!(pair(d), finish);
+                assert_eq!(moved, [("A".into(), None, Some(kept(finish[0]))), ("F".into(), None, Some(kept(finish[1])))]);
+                let after = d.places.icons.clone();
+
+                d.put_places(&moved);
+                assert_eq!(d.places.icons, before);
+                assert_eq!(pair(d), start);
+                // A nudge that leaves the whole group in place must not pin either icon.
+                d.dragging = drag.clone();
+                assert!(d.place_dragged(at - point(px(10.), px(0.)), true).is_empty());
+                assert_eq!(d.places.icons, before);
+                let undo::Change::Placed(redo) = undo::Change::swapped(&moved) else { unreachable!() };
+                d.put_places(&redo);
+                assert_eq!(d.places.icons, after);
+                assert_eq!(pair(d), finish);
+
+                // If G blocks A instead, moving F leaves A in its automatic cell.
+                d.put_places(&moved);
+                d.places.icons.insert("G".into(), kept(cell_at(1, 2)));
+                d.dragging = drag;
+                let moved = d.place_dragged(to, true);
+                assert_eq!(pair(d), [start[0], cell_at(2, 0)]);
+                assert_eq!(moved, [("F".into(), None, Some(kept(cell_at(2, 0))))]);
+                assert!(!d.places.icons.contains_key("A"));
             });
         });
     }
