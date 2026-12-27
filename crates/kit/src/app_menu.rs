@@ -321,6 +321,11 @@ pub fn on_about(cx: &mut WindowCx, handler: impl Fn(&mut WindowCx) + 'static) {
     cx.window_state::<About>().0 = Some(std::rc::Rc::new(handler));
 }
 
+/// Restore the kit's About alert when a running app removes its handler.
+pub fn clear_about(cx: &mut WindowCx) {
+    cx.window_state::<About>().0 = None;
+}
+
 /// Runs `command` if it's one of the kit's (About, Keyboard Shortcuts, a
 /// Preferences panel), in the window it was chosen in: whether it was.
 pub fn run(command: &str, cx: &mut WindowCx) -> bool {
@@ -575,6 +580,9 @@ mod tests {
         assert_eq!(on(&custom, |cx| run(ABOUT, cx) && cx.window_title().as_ref() == "About Log"), Some(true));
         assert_eq!(alerts(), 0);
         assert_eq!(on(&ordinary, |cx| run(ABOUT, cx)), Some(true));
+        assert_eq!(alerts(), 1);
+        on(&custom, clear_about).unwrap();
+        assert_eq!(on(&custom, |cx| run(ABOUT, cx)), Some(true));
         assert_eq!(alerts(), 1);
         custom.close();
         ordinary.close();

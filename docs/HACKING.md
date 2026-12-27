@@ -6517,6 +6517,9 @@ it.
   `about-app` itself. Browser uses this to check the installed Ladybird
   engine from File > About Browser. The bar, palette and agent run the
   same handler. Other windows keep the standard About alert.
+  Use `app_menu::clear_about(cx)` to restore that alert if a live
+  edit removes a window’s handler. The otalk host does this when
+  a revision removes `on about`.
   `app_menu::review(menus)` is what the window review
   (`review::review_window`, so `tsession review`, the live and the
   built-in layout lint) finds wrong with a bar, as errors of kind
