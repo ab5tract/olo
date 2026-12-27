@@ -13,8 +13,9 @@ import time
 
 helper = Path(__file__).with_name("otalk")
 otalk = runpy.run_path(str(helper if helper.is_file() else Path.cwd() / "tools/dev/otalk"))
-DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam")
-GERMAN = ("hours", "billing")
+DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
+         "pantry", "fieldbook", "sam")
+GERMAN = ("hours", "billing", "pantry", "fieldbook")
 APPS = ("hours", "billing", "notebook", "planner", "availability", "starter", *DEMOS)
 THEMES = ("light", "dark", "night")
 SCALES = (1, 1.25, 1.5, 1.75, 2)
@@ -31,6 +32,14 @@ PROVIDERS = {"planner": "Check proofs", "availability": "Free from "}
 DRAFT = "Ferry landing at Pier 3"
 REPLACEMENT = "Ferry timetable"
 ADD = ("Add one", "+1", "Add 1")
+FIELD_NOTE = "Nine birds feeding along the far shore under the willow"
+LONG_SPECIES = "Northern rough-winged swallow or violet-green swallow"
+OUTINGS = ("Cedar Landing, 2028-02-29", "Union Bay, 2026-12-23", "Carkeek Park, 2026-12-19")
+FIELD_COUNTS = {
+    "fieldbook-selected": 4, "fieldbook-limit": 999, "fieldbook-blank": "",
+    "fieldbook-over": 1000, "fieldbook-blur": 1000, "fieldbook-original": 4, "fieldbook-corrected": 4,
+}
+RECIPES = ("Lemon couscous", "Chickpea salad", "Mint yogurt dip", "Spiced pita chips", "Garlic hummus", "Honey yogurt")
 
 
 def dimensions(value):
@@ -63,7 +72,7 @@ def options():
     parser.add_argument("--scale", type=float, choices=SCALES, default=1)
     parser.add_argument("--matrix", action="store_true", help="use all three themes at all five scales")
     parser.add_argument("--language", choices=("en", "de"), default="en",
-                        help="use de for the German Hours and Billing checks")
+                        help="German checks cover " + ", ".join(GERMAN))
     parser.add_argument("--size", type=dimensions, default="840x560", help="content size in points for the picture")
     parser.add_argument("--screen", type=dimensions, default="2560x1600", help="desktop size in pixels")
     parser.add_argument("--tiles", action="store_true", help="also review the six ui-lint tiling layouts")
@@ -89,8 +98,18 @@ def captions(app, language):
     folder = otalk["ROOT"] / "data/otalk/apps" / app / "catalogs"
     english = json.loads((folder / "en.json").read_text())
     translated = json.loads((folder / f"{language}.json").read_text())
-    return {caption: translated[key] for key, caption in english.items()
-            if key.endswith((".name", ".label")) and key in translated}
+    labels = {caption: translated[key] for key, caption in english.items() if key in translated and (
+        key.endswith((".name", ".label", ".content", ".content.other", ".cancel_label", ".action", ".question", ".detail")) or ".options." in key)}
+    if app in ("pantry", "fieldbook"):
+        # The kit names the two step buttons after translating the field.
+        words = (otalk["ROOT"] / "data/words" / f"{language}.txt").read_text().splitlines()
+        for label in ("Decrease {}", "Increase {}"):
+            labels[label] = words[words.index(label) + 1]
+    return labels
+
+
+def pantry_progress(text, checked, total):
+    return text("{n} of {m} checked").format(n=checked, m=total)
 
 
 def control(nodes, role, *names):
@@ -284,6 +303,67 @@ def track_errors(nodes, content, label, reading, *, full=False):
         yield f"The {label} track should fill the window between the insets."
 
 
+def form_gap_errors(nodes, content):
+    """Check the painted edge of each control beside a form scrollbar."""
+    # The kit reports the track and its optional arrow buttons separately.
+    parts = [n for n in nodes if n["role"] == "ScrollBar"
+             or (n["role"] == "Button" and n.get("name") in ("Scroll Up", "Scroll Down"))]
+    for n in nodes:
+        if n["role"] not in ("Slider", "TextInput", "ComboBox", "Label") or not visible(n, content):
+            continue
+        for bar in parts:
+            if not visible(bar, content) or abs(bar["width"] - 14) > 1:
+                continue
+            if n["x"] >= bar["x"] or n["y"] + n["height"] <= bar["y"] or n["y"] >= bar["y"] + bar["height"]:
+                continue
+            # TextControl reports its editable content, inset from the well.
+            edge = n["x"] + n["width"] + (6 if n["role"] == "TextInput" else 0)
+            if bar["x"] - edge < 5:
+                yield f"Leave a six-point gap between {n.get('name') or n['role']} and the scrollbar."
+                break
+
+
+def stepper_errors(nodes, content, text, name, expected, maximum):
+    name = text(name)
+    entry = control(nodes, "TextInput", name)
+    if not visible(entry, content) or (entry.get("value") or "") != str(expected):
+        yield f"Expected the {name} field to show “{expected}”."
+        return
+    valid = isinstance(expected, int) and 1 <= expected <= maximum
+    for action, enabled in (("Decrease {}", valid and expected > 1), ("Increase {}", valid and expected < maximum)):
+        title = text(action).format(name)
+        button = next((n for n in nodes if n["role"] == "Button" and n.get("name") == title), None)
+        if not visible(button, content) or button["enabled"] != enabled or (enabled and not button.get("clickable")):
+            yield f"Expected a visible, {'enabled' if enabled else 'disabled'} {title} button."
+            continue
+        left, right = (button, entry) if action == "Decrease {}" else (entry, button)
+        if left["x"] + left["width"] >= right["x"] or abs(
+                button["y"] + button["height"] / 2 - entry["y"] - entry["height"] / 2) > 1:
+            yield f"The {title} button should sit beside its field."
+
+
+def fieldbook_totals(nodes, content, text, *, saved=False):
+    total = "43" if saved else "34"
+    chart = next((n for n in nodes if n["role"] == "List" and n.get("name") == text("Birds by species")), None)
+    if not visible(chart, content) or chart.get("value") != total:
+        yield f"Fieldbook should show {total} birds in Totals."
+    bird = control(nodes, "ListItem", "Mallard")
+    if not visible(bird, content) or bird.get("value") != ("18" if saved else "9"):
+        yield "The Mallard total should stay visible and include each flock once."
+    if saved:
+        if any(n["role"] == "ListItem" and pressed(n) for n in nodes):
+            yield "Saving a sighting should clear the selection in Totals."
+    elif not pressed(bird):
+        yield "Mallard should stay selected while the form shows that species."
+    # A short list may scroll past the first row to show the selection.
+    coot = control(nodes, "ListItem", "American coot")
+    if saved or (content["width"] >= 720 and content["height"] >= 500) or visible(coot, content):
+        if not visible(coot, content) or coot.get("value") != "17" or pressed(coot):
+            yield "American coot should still show 17 birds."
+        elif visible(bird, content) and (bird["y"] < coot["y"]) != saved:
+            yield "Mallard should pass American coot only after saving the new sighting."
+
+
 def night_operators(path, window, nodes, scale):
     """Check the actual symbols after the compositor warms the display."""
     from PIL import Image
@@ -422,7 +502,153 @@ def check_controls(app, nodes, content, text, *, opening=False):
                           "Files", "Proofs.txt", "Mail", "Atlas brief")
     elif app == "availability":
         yield from labels("Free from 09:00 to 15:00", "Free from 16:00 to 17:00")
+    elif app in ("fieldbook", "fieldbook-draft", "fieldbook-back", "fieldbook-saved"):
+        back = app == "fieldbook-back"
+        saved = app == "fieldbook-saved"
+        if not compact or back:
+            yield from require("Button", "Outings", "New Sighting")
+            yield from value(text("Site"), "Union Bay")
+            yield from value(text("Birds"), text("{n} birds").format(n=43 if saved else 34))
+            if opening:
+                yield from require("ListItem", "Gadwall")
+                yield from value("Gadwall", "4", "ListItem")
+            else:
+                yield from fieldbook_totals(nodes, content, text, saved=saved)
+        elif shown("Button", text("Outings")):
+            yield "The outings toolbar should disappear with the log in a small editor."
+        if back:
+            yield from require("Button", "Resume")
+            if shown("TextInput", text("Species")):
+                yield "Back should give the tile to the log."
+        else:
+            yield from require("TextInput", "Species", "Note")
+            if compact:
+                yield from require("Button", "Back")
+            yield from stepper_errors(nodes, content, text, "Count", 1 if opening or saved else 9, 999)
+            if opening or saved:
+                for name in ("Species", "Note"):
+                    if (control(nodes, "TextInput", text(name)) or {}).get("value"):
+                        yield f"Fieldbook should start the next sighting with an empty {name}."
+            else:
+                yield from require("Button", "Add Sighting")
+                yield from value(text("Species"), "Mallard", "TextInput")
+                yield from value(text("Note"), FIELD_NOTE, "TextInput")
+                if not (control(nodes, "TextInput", text("Note")) or {}).get("focused"):
+                    yield "Fieldbook lost keyboard focus in the draft note."
+    elif app.startswith("fieldbook-"):
+        def enabled(name, expected):
+            buttons = [n for n in nodes if n["role"] == "Button" and n.get("name") == text(name) and visible(n, content)]
+            if len(buttons) != 1 or buttons[0]["enabled"] != expected:
+                yield f"Expected one visible {name} button, {'enabled' if expected else 'disabled'}."
+
+        if app in FIELD_COUNTS:
+            count = FIELD_COUNTS[app]
+            invalid = count in ("", 1000)
+            yield from require("Button", "Remove")
+            yield from value(text("Species"), "Gadwall", "TextInput")
+            yield from stepper_errors(nodes, content, text, "Count", count, 999)
+            yield from enabled("Save Changes", app in ("fieldbook-limit", "fieldbook-corrected"))
+            errors = [n.get("name") for n in nodes if n["role"] == "Error" and visible(n, content)]
+            if errors != ([text("Enter 1 to 999.")] if invalid else []):
+                yield "Fieldbook should show the Count error only for a blank or out-of-range value."
+            if app not in ("fieldbook-selected", "fieldbook-corrected"):
+                focus = "Note" if app == "fieldbook-blur" else "Count"
+                if not (control(nodes, "TextInput", text(focus)) or {}).get("focused"):
+                    yield f"Fieldbook lost focus in {focus}."
+        elif app in ("fieldbook-first", "fieldbook-last"):
+            selected = OUTINGS[0 if app == "fieldbook-first" else -1]
+            rows = [control(nodes, "ListItem", name) for name in OUTINGS]
+            if not all(visible(row, content) and pressed(row) == (name == selected)
+                       for row, name in zip(rows, OUTINGS)):
+                yield f"All three outings should be visible with only {selected} selected."
+            elif any(a["y"] >= b["y"] for a, b in zip(rows, rows[1:])):
+                yield "Fieldbook should list the most recent outing first."
+        elif app == "fieldbook-rows":
+            yield from value(LONG_SPECIES, "1", "ListItem")
+            yield from value("Marsh wren", "1", "ListItem")
+            yield from labels("Low over the water")
+            long = control(nodes, "ListItem", LONG_SPECIES)
+            short = control(nodes, "ListItem", "Marsh wren")
+            if not long or pressed(long) or not pressed(short):
+                yield "Only the Marsh wren sighting should be selected."
+            elif long["height"] <= short["height"] or long["y"] + long["height"] > short["y"] + 1:
+                yield "The sighting with a note should be taller and end above the sighting without a note."
+        elif app == "fieldbook-confirm":
+            yield from labels("Remove this sighting?", "Your unsaved changes will be lost.")
+            yield from require("Button", "Remove", "Cancel")
+            if not compact:
+                rows = [n for n in nodes if n["role"] == "ListItem" and pressed(n) and visible(n, content)]
+                if (len(rows) != 1 or rows[0].get("name") != "Gadwall" or rows[0].get("value") != "4"
+                        or rows[0].get("enabled") or rows[0].get("clickable")):
+                    yield "Keep Gadwall selected and unavailable while confirming removal."
+                else:
+                    row = rows[0]
+                    ink = {n.get("name"): n["y"] for n in nodes if n["role"] == "Label" and visible(n, content)
+                           and row["y"] <= n["y"] < row["y"] + row["height"]
+                           and row["x"] <= n["x"] < row["x"] + row["width"]}
+                    if "Gadwall" not in ink or "4" not in ink or abs(ink["Gadwall"] - ink["4"]) > 1:
+                        yield "Keep the count on the species line while confirming removal."
+        elif app == "fieldbook-removed":
+            yield from require("Button", "Undo")
+            yield from value(text("Birds"), text("{n} birds").format(n=39))
+            if shown("ListItem", "Gadwall"):
+                yield "The removed sighting still appears in the log."
+        elif app == "fieldbook-restored":
+            yield from value("Gadwall", "4", "ListItem")
+            yield from value(text("Birds"), text("{n} birds").format(n=43))
+            if shown("Button", text("Undo")):
+                yield "Undo should disappear after the sighting returns."
+        elif app in ("fieldbook-bad-date", "fieldbook-new-site"):
+            bad = app == "fieldbook-bad-date"
+            yield from value(text("Site"), "Cedar Landing", "TextInput")
+            yield from value(text("Date"), "2027-02-29" if bad else "2028-02-29", "TextInput")
+            yield from enabled("Start Outing", not bad)
+        elif app == "fieldbook-empty":
+            yield from value(text("Site"), "Cedar Landing")
+            yield from value(text("Birds"), text("{n} birds").format(n=0))
+            yield from labels("No sightings yet")
+    elif app == "pantry-reset":
+        yield from require("Button", "Cancel", "Reset")
+        if shown("Button", text("View Recipe")):
+            yield "Pantry should wait for a decision before showing the recipes again."
+    elif app in ("pantry", "pantry-recipes", "pantry-card"):
+        wide = content["width"] >= 720
+        recipes = app == "pantry-recipes"
+        if not opening:
+            yield from require("Button", "Reset")
+            yield from value(text("Progress"), pantry_progress(text, 1 if app == "pantry" else 0, 18))
+        if wide or recipes:
+            yield from stepper_errors(nodes, content, text, "Servings of Lemon couscous", 4 if opening else 6, 12)
+            yield from require("CheckBox", "Lemon couscous")
+            if pressed(control(nodes, "CheckBox", "Lemon couscous")) == opening:
+                yield "Pantry lost the recipe selection."
+            if app != "pantry-card":
+                yield from require("Button", "View Recipe")
+            if opening or recipes:
+                yield from require("CheckBox", *RECIPES[1:])
+                yield from stepper_errors(nodes, content, text, "Servings of Honey yogurt", 2 if opening else 3, 12)
+        if recipes:
+            yield from require("Button", "Shopping List")
+            if shown("List", text("Shopping list")):
+                yield "The narrow recipe pane should replace the shopping list."
+        elif app == "pantry-card":
+            yield from value(text("Recipe"), "Lemon couscous", "ComboBox")
+            yield from value("Instant couscous for Lemon couscous", "1 1/2 cups")
+            yield from labels("Directions")
+            yield from require("Button", "Shopping List")
+        elif opening:
+            yield from labels("Choose a recipe to start your list.")
+        else:
+            if not wide:
+                yield from require("Button", "Recipes")
+                if shown("List", text("Recipes")):
+                    yield "The narrow shopping list should have the whole pane."
+            yield from require("CheckBox", "Blueberries")
+            yield from value("Blueberries amount", "1/2 cup more, have 1 cup")
+            if pressed(control(nodes, "CheckBox", "Blueberries")):
+                yield "Pantry should reopen Blueberries when the recipe needs another half cup."
     elif app == "mixer":
+        yield from form_gap_errors(nodes, content)
         yield from require("CheckBox", "Mute", "Mono")
         yield from require("Segment", "Speech", "Music", "Film")
         yield from require("Slider", "Voice")
@@ -490,6 +716,15 @@ def check_controls(app, nodes, content, text, *, opening=False):
     elif app in ("diskusage", "diskusage-inside", "diskusage-picker"):
         yield from disk_errors(nodes, content, picker=opening or app == "diskusage-picker",
                                inside=app == "diskusage-inside")
+    elif app == "tracker-forward":
+        parents = ("Island", "Music") if content["width"] >= 840 else ("Music",)
+        yield from require("ListItem", *parents, "Concert notes.txt")
+        for name in parents:
+            if not (control(nodes, "ListItem", name) or {}).get("selected"):
+                yield f"Forward lost the highlight on {name}."
+        if not any(n["role"] == "Button" and n.get("name") == text("Forward")
+                   and visible(n, content) and n.get("enabled") is False and not n.get("clickable") for n in nodes):
+            yield "Forward must remain visible and disabled at the last folder."
     elif app == "tracker":
         if opening:
             yield from require("ListItem", "Island")
@@ -531,6 +766,7 @@ def check_controls(app, nodes, content, text, *, opening=False):
         if not shown("Heading", "CPU"):
             yield "The Overview should show CPU usage."
     elif app == "screenshot":
+        yield from form_gap_errors(nodes, content)
         yield from require("Button", "Record…", "New Screenshot")
         for name in ("Copy to Clipboard", "Save"):
             button = next((n for n in nodes if n["role"] == "Button" and n.get("name") == name), None)
@@ -664,14 +900,228 @@ class Layouts(otalk["Session"]):
         self.wait_for("focus in Search", lambda w, n: (control(n, "TextInput", "Search") or {}).get("focused"))
         self.ipc("insert_text", text="Harbor")
         expect("harbor", 1, "23:30", "Harbor", "descending", "Harbor")
-        # Clearing the query keeps the selected train. Its position changes
-        # again when the table returns to chronological order.
+        # An incidental match must not displace the chosen train.
+        click(control(nodes, "Button", "Clear"))
+        expect("restored", 1, "23:55", "Summit", "descending")
+        click(control(nodes, "TextInput", "Search"))
+        self.wait_for("focus in Search", lambda w, n: (control(n, "TextInput", "Search") or {}).get("focused"))
+        self.ipc("insert_text", text="Harbor")
+        expect("harbor-again", 1, "23:30", "Harbor", "descending", "Harbor")
+        # Choosing a different train in a search does replace the selection.
+        click(control(nodes, "Cell", "23:30"))
         click(control(nodes, "Button", "Clear"))
         expect("cleared", 6, "23:30", "Harbor", "descending")
         click(control(nodes, "ColumnHeader", "Time"))
         expect("chronological", 211, "23:30", "Harbor", "ascending")
         click(control(nodes, "Button", "Last"))
         expect("last", 216, "23:55", "Summit", "ascending")
+
+    def activate(self, caption, role="Button"):
+        name = self.text(caption)
+        window, nodes = self.wait_for(name, lambda w, n: visible(control(n, role, name), w["content"]))
+        self.kit("click", *disk_point(window, control(nodes, role, name)))
+        if role == "TextInput":
+            self.wait_for(f"focus in {name}", lambda w, n: (control(n, role, name) or {}).get("focused"))
+
+    def reading(self, caption, expected, role="Label"):
+        name = self.text(caption)
+        return self.wait_for(f"{name} to show “{expected}”", lambda w, tree: any(
+            n["role"] == role and n.get("name") == name and n.get("value") == expected
+            and visible(n, w["content"]) for n in tree))
+
+    def pantry(self, mode, capture):
+        # Buy the berries before adding a serving. The list should reopen
+        # the row for the missing half cup, even after another dish uses yogurt.
+        self.activate("Honey yogurt", "CheckBox")
+        self.reading("Blueberries amount", "1 cup")
+        self.activate("Blueberries", "CheckBox")
+        self.reading("Progress", pantry_progress(self.text, 1, 5))
+        self.activate(self.text("Increase {}").format("Servings of Honey yogurt"))
+        self.reading("Blueberries amount", "1/2 cup more, have 1 cup")
+        for recipe in RECIPES[:-1]:
+            self.activate(recipe, "CheckBox")
+            self.wait_for(f"{recipe} on the list", lambda w, n: pressed(control(n, "CheckBox", recipe)))
+        self.reading("Progress", pantry_progress(self.text, 0, 18))
+        self.activate(self.text("Increase {}").format("Servings of Lemon couscous"))
+        self.reading("Servings of Lemon couscous", "5", "TextInput")
+        self.kit("key", 103)  # Up steps the focused count again.
+        self.reading("Instant couscous amount", "1 1/2 cups")
+        self.activate("View Recipe")
+        self.reading("Recipe", "Lemon couscous", "ComboBox")
+        capture("pantry-card", ["840x560"])
+        self.activate("Shopping List")
+        self.settled("360x560", mode, self.scale)
+        self.activate("Recipes")
+        self.wait_for("the recipe chooser", lambda w, n: control(n, "Button", self.text("View Recipe")))
+        capture("pantry-recipes", ["360x560"])
+        self.activate("Shopping List")
+        window, nodes = self.reading("Blueberries amount", "1/2 cup more, have 1 cup")
+        self.kit("move", *disk_point(window, control(nodes, "CheckBox", "Blueberries")))
+        self.kit("wheel", 30)
+        self.reading("Vegetable broth amount", "1 1/2 cups")
+        self.activate("Vegetable broth", "CheckBox")
+        _, tree = self.reading("Progress", pantry_progress(self.text, 1, 18))
+        if not pressed(control(tree, "CheckBox", "Vegetable broth")) or control(tree, "CheckBox", "Blueberries"):
+            raise RuntimeError("Scrolling should reach the last ingredient and check off only the broth.")
+        save(self.out / "step-last-ingredient.json", tree)
+        self.kit("wheel", -30)
+        self.reading("Blueberries amount", "1/2 cup more, have 1 cup")
+        self.activate("Reset")
+        self.wait_for("the reset question", lambda w, n: control(n, "Button", self.text("Cancel")))
+        capture("pantry-reset", ["360x560"])
+        self.activate("Cancel")
+        self.reading("Progress", pantry_progress(self.text, 1, 18))
+
+    def fieldbook(self, capture, mode):
+        self.activate("Totals", "Segment")
+        self.reading("Birds by species", "34", "List")
+        self.reading("American coot", "17", "ListItem")
+        self.reading("Mallard", "9", "ListItem")
+        self.activate("Mallard", "ListItem")
+        self.reading("Species", "Mallard", "TextInput")
+        self.settled("330x207", mode, self.scale)
+        self.activate("Back")
+        self.wait_for("Resume before the first edit", lambda w, n: control(n, "Button", self.text("Resume")))
+        capture("fieldbook-back", ["330x207"])
+        self.activate("Resume")
+        self.reading("Species", "Mallard", "TextInput")
+        self.reading("Count", "1", "TextInput")
+        self.wait_for("focus on the selected count", lambda w, n:
+                      (control(n, "TextInput", self.text("Count")) or {}).get("focused"))
+        self.activate(self.text("Increase {}").format(self.text("Count")))
+        self.reading("Count", "2", "TextInput")
+        self.kit("key", 29, 30)  # Ctrl+A
+        self.ipc("insert_text", text="9")
+        self.reading("Count", "9", "TextInput")
+        self.activate("Note", "TextInput")
+        self.ipc("insert_text", text=FIELD_NOTE)
+        self.reading("Note", FIELD_NOTE, "TextInput")
+        capture("fieldbook-draft", ["420x280"])
+        self.activate("Back")
+        self.wait_for("Resume in the log", lambda w, n: control(n, "Button", self.text("Resume")))
+        capture("fieldbook-back", ["420x280"])
+        self.activate("Resume")
+        self.reading("Note", FIELD_NOTE, "TextInput")
+        self.activate("Note", "TextInput")
+        self.kit("key", 29, 30)
+
+    def save_sighting(self, mode, capture):
+        # The selection should survive every resize. Saving nine more
+        # Mallards moves their total above the 17 American coots.
+        self.settled("840x560", mode, self.scale)
+        note = "North of the canoe launch"
+        self.ipc("insert_text", text=note)
+        self.reading("Note", note, "TextInput")
+        self.activate("Add Sighting")
+        self.reading("Birds by species", "43", "List")
+        capture("fieldbook-saved", ["840x560"])
+
+    def fieldbook_changes(self, capture):
+        def field(name, value):
+            self.activate(name, "TextInput")
+            self.kit("key", 29, 30)  # Ctrl+A
+            self.ipc("insert_text", text=value)
+            self.reading(name, value, "TextInput")
+
+        def changed(name, enabled):
+            self.wait_for(name, lambda w, tree: any(
+                item["role"] == "Button" and item.get("name") == self.text(name)
+                and item["enabled"] == enabled and visible(item, w["content"]) for item in tree))
+
+        self.activate("Sightings", "Segment")
+        self.activate("Gadwall", "ListItem")
+        self.reading("Species", "Gadwall", "TextInput")
+        changed("Save Changes", False)
+        capture("fieldbook-selected", ["840x560"])
+        sizes = ["330x207", "840x560"]
+        field("Count", "999")
+        changed("Save Changes", True)
+        capture("fieldbook-limit", sizes)
+        self.kit("key", 29, 30)  # Ctrl+A
+        self.kit("key", 14)  # Backspace
+        self.wait_for("a blank Count", lambda w, n: (entry := control(n, "TextInput", self.text("Count")))
+                      and not entry.get("value"))
+        changed("Save Changes", False)
+        capture("fieldbook-blank", sizes)
+        # Each valid prefix should leave the caret after its last digit.
+        for prefix in ("1", "10", "100", "1000"):
+            self.ipc("insert_text", text=prefix[-1])
+            self.reading("Count", prefix, "TextInput")
+            changed("Save Changes", prefix != "1000")
+        capture("fieldbook-over", sizes)
+        self.activate("Note", "TextInput")
+        self.reading("Count", "1000", "TextInput")
+        capture("fieldbook-blur", ["840x560"])
+        field("Count", "4")
+        changed("Save Changes", False)
+        capture("fieldbook-original", ["840x560"])
+        field("Note", "By the north pier")
+        changed("Save Changes", True)
+        capture("fieldbook-corrected", ["840x560"])
+        self.activate("Save Changes")
+        self.wait_for("the next sighting", lambda w, tree: control(tree, "TextInput", self.text("Species"))
+                      and not control(tree, "TextInput", self.text("Species")).get("value"))
+        self.activate("Gadwall", "ListItem")
+        self.reading("Note", "By the north pier", "TextInput")
+        field("Note", "On the jetty")
+        changed("Save Changes", True)
+        self.activate("Remove")
+        changed("Cancel", True)
+        capture("fieldbook-confirm", sizes)
+        self.activate("Cancel")
+        self.reading("Note", "On the jetty", "TextInput")
+        field("Note", "By the north pier")
+        changed("Save Changes", False)
+        self.activate("Remove")
+        self.reading("Birds", self.text("{n} birds").format(n=39))
+        capture("fieldbook-removed", sizes)
+        self.activate("Song sparrow", "ListItem")
+        changed("Save Changes", False)
+        self.kit("key", 29, 31)  # Ctrl+S on an unchanged correction must leave Undo available.
+        self.activate("Undo")
+        self.reading("Gadwall", "4", "ListItem")
+        capture("fieldbook-restored", ["840x560"])
+        self.activate("Outings")
+        field("Site", "Cedar Landing")
+        field("Date", "2027-02-29")
+        changed("Start Outing", False)
+        capture("fieldbook-bad-date", ["840x560"])
+        field("Date", "2028-02-29")
+        changed("Start Outing", True)
+        capture("fieldbook-new-site", ["840x560"])
+        self.activate("Start Outing")
+        self.reading("Site", "Cedar Landing")
+        capture("fieldbook-empty", ["840x560"])
+        self.activate("Outings")
+        capture("fieldbook-first", sizes)
+        self.activate(OUTINGS[-1], "ListItem")
+        self.reading("Site", "Carkeek Park")
+        self.activate("Outings")
+        capture("fieldbook-last", sizes)
+        self.activate(OUTINGS[0], "ListItem")
+        self.reading("Site", "Cedar Landing")
+        field("Species", "Marsh wren")
+        self.activate("Add Sighting")
+        self.reading("Marsh wren", "1", "ListItem")
+        field("Species", LONG_SPECIES)
+        field("Note", "Low over the water")
+        self.activate("Add Sighting")
+        self.reading(LONG_SPECIES, "1", "ListItem")
+        self.activate("Marsh wren", "ListItem")
+        self.reading("Species", "Marsh wren", "TextInput")
+        self.settled("330x207", self.last_mode, self.scale)
+        self.activate("Back")
+        capture("fieldbook-rows", ["840x560", "330x207"])
+
+    def fieldbook_tip(self):
+        def title(nodes):
+            return next((n for n in nodes if n["role"] == "Label" and n.get("name") == LONG_SPECIES), None)
+
+        window, nodes = self.wait_for("the shortened species", lambda w, n: visible(title(n), w["content"]))
+        self.kit("move", *disk_point(window, title(nodes)))
+        # Allow the default one-second delay. The tip can extend past the window.
+        time.sleep(1.2)
+        self.ipc("screenshot", path=str(self.out / f"rows-tip-{self.last_mode}-{self.scale:g}-330x207.png"), as_shown=True)
 
     def screenshot_question(self, approve):
         # Protected questions have no agent commands or control tree. Exercise
@@ -941,7 +1391,7 @@ class Layouts(otalk["Session"]):
         read("2^3^2")
         press("C", "")
 
-    def prepare(self, app, window, nodes, mode):
+    def prepare(self, app, window, nodes, mode, capture_cases):
         def click(item, owner=None):
             c = (owner or window)["content"]
             if not visible(item, c):
@@ -993,11 +1443,20 @@ class Layouts(otalk["Session"]):
             self.screenshot(click, mode)
         elif app == "tracker":
             click(control(nodes, "ListItem", "Island"))
-            current, tree = self.wait_for("Island columns", lambda w,n: control(n,"ListItem","Music"))
+            current, tree = self.wait_for("Island columns", lambda w, n: control(n, "ListItem", "Music"))
             click(control(tree, "ListItem", "Music"), current)
-            current, tree = self.wait_for("Music", lambda w,n: control(n,"ListItem","Concert notes.txt"))
+            current, tree = self.wait_for("Music", lambda w, n: control(n, "ListItem", "Concert notes.txt"))
+            click(control(tree, "Button", "Back"), current)
+            current, tree = self.wait_for("Back to Island", lambda w, n:
+                (control(n, "Button", "Forward") or {}).get("enabled")
+                and control(n, "ListItem", "Music") and not control(n, "ListItem", "Concert notes.txt"))
+            click(control(tree, "Button", "Forward"), current)
+            self.wait_for("Forward to Music", lambda w, n:
+                (control(n, "ListItem", "Music") or {}).get("selected") and control(n, "ListItem", "Concert notes.txt"))
+            capture_cases("tracker-forward", ["840x560", "330x207"] if self.small else ["840x560"])
+            current, tree = self.wait_for("the parent button", lambda w, n: control(n, "Button", "Up"))
             click(control(tree, "Button", "Up"), current)
-            self.wait_for("the Island folder", lambda w,n: control(n,"ListItem","Read me.txt"))
+            self.wait_for("the Island folder", lambda w, n: control(n, "ListItem", "Read me.txt") and not control(n, "ListItem", "Concert notes.txt"))
         elif app == "convert":
             click(control(nodes, "Button", "Swap"))
             wait_value("Result", "16.093 km", "Group")
@@ -1020,8 +1479,8 @@ class Layouts(otalk["Session"]):
         name = f"{mode}-{scale:g}-{layout}"
         if app in ("diskusage-inside", "diskusage-picker"):
             name = app.removeprefix("diskusage-") + "-" + name
-        if app.startswith("calculator-"):
-            name = app.removeprefix("calculator-") + "-" + name
+        if app.startswith(("calculator-", "fieldbook-", "pantry-", "tracker-")):
+            name = app.split("-", 1)[1] + "-" + name
         if app == "notebook-search":
             name = "search-" + name
         window, nodes = self.settled(layout, mode, scale)
@@ -1053,6 +1512,7 @@ class Layouts(otalk["Session"]):
         return window, nodes
 
     def sweep(self, app, args):
+        self.small = args.small
         self.words = captions(app, args.language)
         command = "provider-demo" if app in PROVIDERS else "open"
         target = app
@@ -1084,10 +1544,11 @@ class Layouts(otalk["Session"]):
             if app in DEMOS:
                 role, name = {"mixer": ("CheckBox", "Mute"), "departures": ("Button", "Last"),
                               "quiz": ("Button", "Reveal"), "convert": ("Button", "Swap"),
+                              "pantry": ("Button", "View Recipe"), "fieldbook": ("TextInput", "Species"),
                               "sam": ("Button", "Start"), "activity": ("ListItem", "Processes"), "calculator": ("Button", "="),
                               "diskusage": ("Button", "Scan a Folder…"), "tracker": ("ListItem", "Island"),
                               "screenshot": ("Button", "New Screenshot")}[app]
-                return control(nodes, role, name)
+                return control(nodes, role, self.text(name))
             return control(nodes, "Button", *ADD)
 
         if app == "screenshot":
@@ -1097,7 +1558,6 @@ class Layouts(otalk["Session"]):
         native = "{width}x{height}".format(**window["content"])
         if app not in DEMOS:
             window, nodes = self.settled("840x560", modes[0], scales[0])
-        self.prepare(app, window, nodes, modes[0])
         requested = "%dx%d" % args.size
         layouts = ["360x560", "480x560", "720x560", "840x560"]
         if args.small:
@@ -1117,8 +1577,14 @@ class Layouts(otalk["Session"]):
                     print(f"{state}  {mode}  {scale:g}×", flush=True)
                     self.appearance(mode)
                     for layout in sizes:
-                        self.record(state, layout, mode, scale, args.all_sizes or layout == requested)
+                        self.record(state, layout, mode, scale, args.all_sizes or layout == requested or len(sizes) == 1)
 
+        if app == "pantry":
+            self.pantry(modes[-1], capture_cases)
+        elif app == "fieldbook":
+            self.fieldbook(capture_cases, modes[0])
+        else:
+            self.prepare(app, window, nodes, modes[0], capture_cases)
         if app == "calculator":
             # DeskCalc floats. Changing the keypad resizes the window.
             for mode in modes:
@@ -1130,6 +1596,11 @@ class Layouts(otalk["Session"]):
                     self.calculator(mode)
             return
         capture_cases(app, layouts)
+        if app == "fieldbook":
+            self.save_sighting(modes[-1], capture_cases)
+            self.fieldbook_changes(capture_cases)
+            if args.all_sizes or requested == "330x207":
+                self.fieldbook_tip()
         if app == "tracker":
             current, tree = self.settled("840x560", modes[-1], self.scale)
             island = self.scratch / "home" / "Island"

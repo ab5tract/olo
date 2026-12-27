@@ -4,6 +4,24 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-27
+
+### Count birds by species in Fieldbook
+
+*01:07*
+
+Nine more mallards bring the total to 18, one more than the American coots. Select a species to record another sighting.
+
+![Count birds by species in Fieldbook](2026-12-27/010708-count-birds-by-species-in-fieldbook.png)
+
+### Scale a recipe in Pantry
+
+*01:07*
+
+Set the number of servings beside Lemon couscous. Pantry updates the ingredient amounts in the recipe and combines them with the rest of the shopping list.
+
+![Scale a recipe in Pantry](2026-12-27/010708-scale-a-recipe-in-pantry.png)
+
 ## 2026-12-26
 
 ### Mixer at 94 percent

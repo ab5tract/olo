@@ -31,6 +31,12 @@ layout, keep its structure and the IDs of controls the person uses.
   read-only `Property` values. Nest each field, its actions and its
   `Help` or `Problem` inside one `Labeled` group. Use `Choices` for
   alternatives and separate switches for independent settings.
+* Use one `Stepper(count, from: 1, to: 999, change: n => count = n)`
+  in a `Labeled` group for a bounded count. In a list, name it for the
+  record and use a stable ID. The kit supplies typing, buttons, keys
+  and limits. Use `edit` in place of `change` when Save depends on what
+  the user types. Keep the last valid count and disable Save when the
+  handler receives `none`. See Pantry and Fieldbook.
 * Put commands in a `Toolbar` or `CommandMenu`, document tabs in
   `TabBar` and final actions in `ActionBar`. Mark the primary button
   `.main` and deletion `.destructive`. Use `Confirmation` before a
@@ -41,7 +47,10 @@ layout, keep its structure and the IDs of controls the person uses.
   index. Use `Dashboard` and `Metric` for a set of summary figures.
 * Pair a `Bar` with its status `Text` in a `Toolbar`. The track runs
   under both labels. Use `Progress` for a task with counts, `Trend`
-  for percentage history and `Breakdown` for shares of disk space.
+  for percentage history and `Breakdown` to compare quantities.
+  Omit `unit` for bytes, pass an empty unit for counts or a label
+  for other measures. Give each row a group for subtotals. Use
+  `keys`, `selected_key` and `select_key` when rows can move.
   Put calculator buttons in a `Keypad`. Use `Preview` with the token
   from a saved screenshot.
 * Use a `Readout` with one `Field` for a calculator display. Keep the
@@ -60,6 +69,9 @@ layout, keep its structure and the IDs of controls the person uses.
   partial results, and keep sample data clearly identified.
 * Put ordinary rows in `ItemList`. Give a `ListItem` an optional shared
   first column with `lead: true`. Mark trailing figures with `digits: true`.
+  Group a title and optional caption in a `Column(grow: 1)` before
+  the figures. Disable the pane during confirmation to keep the
+  selection in view. See Fieldbook’s Sightings list.
   Use `EmptyState` for an empty list. Use `Rows` or `Table` for large
   collections so only the visible range is requested.
 * When replacing Counter, change the icon in both the app and its
@@ -80,6 +92,9 @@ layout, keep its structure and the IDs of controls the person uses.
   measurements, gutters, fonts, spacing and column alignment to the kit.
   Use window size classes only when the available actions have to change.
 * Check empty and populated states, long labels and a narrow window.
+  Exercise the keyboard with `press("Tab")` and `press("Shift+Tab")`.
+  Pick a `Choices` option by label in a check that must work with either
+  segments or a menu. Verify the folded menu in a narrow window.
   Use `resize` in checks while a draft is being edited. Verify the same
   control still contains the draft after widening the window. A passing
   behavior check alone cannot tell you if a label is clipped.
@@ -241,12 +256,19 @@ fresh counter that gives its total a stable control ID.
 ```
 
 Check `result.valid` even when `ok` is true. Keep `result.draft` on
-failure. Read its diagnostics and use `repair` with the same base, that
-draft and corrected edits. Use the new draft ID returned by the repair.
+failure. When a diagnostic's `at.revision` matches that ID, send
+`read_effective` with the same `base`, the draft ID and `at.file` as
+`path`. Use its UTF-8 byte offsets in the returned text. For example,
+a rule in `spec.md` can move when a layer adds a section.
+
+Use `read` for the editable file. Send `repair` with the same base,
+the draft ID and corrected edits. Use the new draft ID it returns.
 Compare the two views and proposed effects on synthetic inputs.
+Use `steps` for actions that work in both versions. Use `draft_steps`
+to continue the draft with controls you added.
 
 ```jsonl
-{"version":1,"id":"show","op":"preview","app":"$app","base":"$base","draft":"$draft","steps":[]}
+{"version":1,"id":"show","op":"preview","app":"$app","base":"$base","draft":"$draft","steps":[],"draft_steps":[{"op":"expect","key":"number","text":"0"}]}
 ```
 
 For an in-app request, send the checked draft ID and the original

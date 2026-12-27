@@ -55,6 +55,8 @@ macro_rules! standalone {
 
 standalone!(
     "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
+    "pantry" => ["recipes.otalk"],
+    "fieldbook" => ["survey.otalk"],
     "sam" => [
         "about.otalk", "animals.otalk", "beach.otalk", "encounters.otalk", "finish.otalk",
         "lab.otalk", "lab-poses.otalk", "treats.otalk", "levels.otalk", "motion.otalk", "sound.otalk", "trail.otalk",

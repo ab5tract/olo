@@ -122,7 +122,7 @@ other apps. The five desktop utilities leave the existing apps, default
 handlers and shortcuts in place.
 
 ```sh
-for app in mixer departures quiz convert calculator diskusage tracker activity screenshot
+for app in mixer departures quiz convert pantry fieldbook calculator diskusage tracker activity screenshot
 do
     bin/otalk --profile "$HOME/.local/share/olo/otalk-demo-$app" demo "$app" --no-open
 done
@@ -144,6 +144,13 @@ reopens the calculator. If you already have a demo profile, skip
   choose Remembered and look for the check beside the reviewed card.
 * **Convert** changes its drawing with the selected measurement. Swap
   units and edit the amount to see the answer beside its unit.
+* **Pantry** combines ingredients across recipes. Choose Mint yogurt dip
+  and Honey yogurt. Mark Greek yogurt as bought, then raise the servings
+  of Honey yogurt. The shopping list shows how much more you need.
+  **View Recipe** opens the ingredients and directions.
+* **Fieldbook** keeps a bird count for each outing. Open **Totals**,
+  choose Mallard and enter the number you saw. Select **Add Sighting**
+  to update the totals. Click an entry in **Sightings** to correct it.
 * **Calculator** opens DeskCalc with its basic keypad. Color separates
   the operators, Clear and Equals from the digits. Right-click the keypad to switch to the scientific layout, hide the keys or change
   angle units. Use the arrow keys to revisit calculations.

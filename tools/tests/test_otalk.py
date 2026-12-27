@@ -88,6 +88,209 @@ class PilotTest(unittest.TestCase):
         self.assertTrue(errors(bar, dict(value, y=60)))
         self.assertTrue(errors(dict(bar, x=19, width=805), value))
 
+    def test_form_scrollbars_leave_room_for_the_field_frame_and_readings(self):
+        check = script("otalk-layouts")["form_gap_errors"]
+        area = dict(width=330, height=207)
+        bar = dict(role="ScrollBar", x=300, y=30, width=14, height=136)
+        down = dict(bar, role="Button", name="Scroll Down", y=166, height=14)
+        field = dict(role="TextInput", name="Name", x=16, y=120, width=272, height=24)
+        label = dict(role="Label", name="Level", x=272, y=16, width=22, height=16)
+        slider = dict(role="Slider", x=16, y=36, width=278, height=20)
+        self.assertFalse(list(check([bar, down, field, label, slider], area)))
+        for item in [field, label, slider, dict(slider, role="ComboBox", y=170)]:
+            flush = dict(item, width=item["width"] + 6)
+            self.assertEqual(len(list(check([bar, down, flush], area))), 1)
+            self.assertFalse(list(check([bar, down, dict(flush, offscreen=True)], area)))
+            self.assertFalse(list(check([dict(bar, offscreen=True), dict(down, offscreen=True), flush], area)))
+            self.assertFalse(list(check([bar, down, dict(flush, y=180)], area)))
+
+    def test_tracker_forward_must_reach_a_visible_disabled_arrow(self):
+        check = script("otalk-layouts")["check_controls"]
+        row = dict(role="ListItem", x=20, width=130, height=18, enabled=True, clickable=True)
+        path = [dict(row, name="Music", y=60, selected=True), dict(row, name="Concert notes.txt", y=80)]
+        forward = dict(role="Button", name="Forward", x=32, y=26, width=20, height=20, enabled=False)
+
+        def errors(*extra):
+            return list(check("tracker-forward", [*path, *extra], dict(width=330, height=207), str))
+
+        self.assertFalse(errors(forward))
+        self.assertTrue(errors())
+        for flag in ("enabled", "offscreen", "clickable"):
+            self.assertTrue(errors(dict(forward, **{flag: True})), flag)
+
+    def test_stepper_review_checks_the_limit_and_each_named_button(self):
+        layouts = script("otalk-layouts")
+        captions = layouts["captions"]("fieldbook", "de")
+        row = dict(y=25, height=24, width=24, enabled=True, clickable=True, role="Button")
+        less = dict(row, x=15, name="Anzahl verringern", enabled=False)
+        entry = dict(row, x=45, width=40, name="Anzahl", role="TextInput", value="1")
+        more = dict(row, x=91, name="Anzahl erhöhen")
+
+        def errors(*nodes):
+            return list(layouts["stepper_errors"](nodes, dict(width=330, height=207),
+                                                   lambda name: captions.get(name, name), "Count", 1, 999))
+
+        self.assertFalse(errors(less, entry, more))
+        self.assertTrue(errors(dict(less, enabled=True), entry, more))
+        self.assertTrue(errors(less, entry, dict(more, x=82)))
+        self.assertTrue(errors(less, entry, dict(more, name="Increase Count")))
+        self.assertTrue(errors(less, entry, dict(more, offscreen=True)))
+
+    def test_fieldbook_review_clears_the_selection_when_saving_reorders_totals(self):
+        check = script("otalk-layouts")["fieldbook_totals"]
+        chart = dict(role="List", name="Birds by species", value="43", x=15, y=55, width=370, height=420)
+        row = dict(role="ListItem", enabled=True, clickable=True, x=16, width=340, height=40)
+        first = dict(row, y=60, name="Mallard", value="18")
+        second = dict(row, y=100, name="American coot", value="17")
+
+        def errors(*nodes, saved=True):
+            return list(check(nodes, dict(width=840, height=560), str, saved=saved))
+
+        self.assertFalse(errors(chart, first, second))
+        self.assertTrue(errors(dict(chart, value="34"), first, second))
+        self.assertTrue(errors(chart, first, dict(second, y=40)))
+        self.assertTrue(errors(chart, dict(first, selected=True), second))
+        self.assertTrue(errors(chart, first, dict(second, selected=True)))
+        self.assertTrue(errors(chart, first, dict(first, name="Gadwall", selected=True), second))
+        self.assertTrue(errors(chart, dict(first, value="18 B"), second))
+        before = dict(chart, value="34")
+        mallard = dict(first, y=140, value="9")
+        self.assertFalse(errors(before, dict(mallard, selected=True), second, saved=False))
+        self.assertTrue(errors(before, mallard, second, saved=False))
+
+    def test_fieldbook_removal_warning_names_the_unsaved_changes_in_both_languages(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=840, height=560)
+        for lang in ("en", "de"):
+            captions = layouts["captions"]("fieldbook", lang)
+
+            def text(name):
+                return captions.get(name, name)
+
+            row = dict(x=432, y=80, width=290, height=24, role="Label")
+            question = dict(row, name=text("Remove this sighting?"))
+            warning = "Deine ungespeicherten Änderungen gehen verloren." if lang == "de" else "Your unsaved changes will be lost."
+            detail = dict(row, y=110, name=warning)
+            cancel = dict(row, y=148, width=100, role="Button", name=text("Cancel"), clickable=True, enabled=True)
+            remove = dict(cancel, x=550, name=text("Remove"))
+            selected = dict(row, x=18, height=48, role="ListItem", name="Gadwall", value="4", selected=True, enabled=False)
+            name = dict(row, x=24, width=50, y=86, name="Gadwall")
+            count = dict(name, x=280, width=8, name="4")
+
+            def errors(message, sighting=selected, number=count):
+                nodes = [sighting, name, number, question, message, cancel, remove]
+                return list(layouts["check_controls"]("fieldbook-confirm", nodes, area, text))
+
+            self.assertFalse(errors(detail))
+            self.assertTrue(errors(dict(detail, name="Gadwall · 4")))
+            self.assertTrue(errors(detail, dict(selected, selected=False)))
+            self.assertTrue(errors(detail, dict(selected, clickable=True)))
+            self.assertTrue(errors(detail, number=dict(count, y=98)))
+
+    def test_fieldbook_validates_count_before_and_after_blur(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=840, height=560)
+        for language in ("en", "de"):
+            captions = layouts["captions"]("fieldbook", language)
+
+            def text(name):
+                return captions.get(name, name)
+
+            button = dict(y=210, x=440, width=90, height=24, enabled=True, clickable=True, role="Button")
+            species = dict(button, y=80, name=text("Species"), role="TextInput", value="Gadwall")
+            remove = dict(button, name=text("Remove"))
+            problem = dict(button, y=140, role="Error", name=text("Enter 1 to 999."))
+            for state, raw, dirty, invalid in (
+                    ("limit", "999", True, False), ("blank", "", False, True), ("over", "1000", False, True),
+                    ("blur", "1000", False, True), ("original", "4", False, False)):
+                count = dict(button, name=text("Count"), role="TextInput", y=112, x=544, width=36, focused=state != "blur")
+                if raw:
+                    count["value"] = raw
+                note = dict(button, y=170, name=text("Note"), role="TextInput", focused=state == "blur")
+                less = dict(button, name=text("Decrease {}").format(text("Count")), x=514, y=112, width=24, enabled=not invalid)
+                more = dict(button, name=text("Increase {}").format(text("Count")), x=586, y=112, width=24,
+                            enabled=not invalid and raw != "999")
+                save = dict(button, name=text("Save Changes"), x=675, enabled=dirty)
+                items = [species, remove, note, count, less, more, save] + ([problem] if invalid else [])
+
+                def errors(tree):
+                    return list(layouts["check_controls"]("fieldbook-" + state, tree, area, text))
+
+                with self.subTest(state=state, language=language):
+                    self.assertFalse(errors(items))
+                    for control in (less, more, save):
+                        self.assertTrue(errors([dict(n, enabled=not n["enabled"]) if n is control else n for n in items]))
+                    self.assertTrue(errors([n for n in items if n is not count]))
+                    self.assertTrue(errors([dict(n, value="100") if n is count else n for n in items]))
+                    self.assertTrue(errors([dict(n, focused=False) for n in items]))
+                    self.assertTrue(errors(items[:-1] if invalid else [*items, problem]))
+
+    def test_fieldbook_reviews_both_ends_of_the_outing_list(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=330, height=207)
+        rows = [dict(role="ListItem", name=name, x=16, y=74 + i * 30, width=284, height=30, clickable=True, enabled=True)
+                for i, name in enumerate(layouts["OUTINGS"])]
+
+        def errors(state, nodes):
+            return list(layouts["check_controls"]("fieldbook-" + state, nodes, area, str))
+
+        for state, selected in (("first", 0), ("last", 2)):
+            tree = [dict(n, selected=i == selected) for i, n in enumerate(rows)]
+            self.assertFalse(errors(state, tree))
+            self.assertTrue(errors(state, rows))
+            self.assertTrue(errors(state, [tree[0], dict(tree[1], selected=True), tree[2]]))
+            self.assertTrue(errors(state, [tree[0], dict(tree[1], y=10), tree[2]]))
+            self.assertTrue(errors(state, tree[:-1]))
+
+    def test_fieldbook_keeps_a_short_row_for_a_bird_without_notes(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=330, height=207)
+        long = dict(role="ListItem", name=layouts["LONG_SPECIES"], value="1", enabled=True, clickable=True,
+                    x=16, y=74, width=284, height=48)
+        caption = dict(role="Label", name="Low over the water", x=22, y=98, width=112, height=16)
+        short = dict(long, name="Marsh wren", y=122, height=30, selected=True)
+
+        def errors(*nodes):
+            return list(layouts["check_controls"]("fieldbook-rows", nodes, area, str))
+
+        self.assertFalse(errors(long, caption, short))
+        self.assertTrue(errors(long, short))
+        self.assertTrue(errors(long, caption, dict(short, selected=False)))
+        self.assertTrue(errors(long, caption, dict(short, height=48)))
+        self.assertTrue(errors(dict(long, name="Northern…"), caption, short))
+
+    def test_fieldbook_rejects_a_non_leap_date_in_a_translated_form(self):
+        layouts = script("otalk-layouts")
+        captions = layouts["captions"]("fieldbook", "de")
+        area = dict(width=840, height=560)
+        site = dict(x=540, y=90, width=200, height=24, role="TextInput", name="Ort", value="Cedar Landing")
+        date = dict(site, y=126, name="Datum", value="2027-02-29")
+        start = dict(x=600, y=166, width=140, height=24, role="Button", name="Exkursion starten", enabled=False)
+
+        def errors(state, field, action):
+            return list(layouts["check_controls"](state, [site, field, action], area, lambda name: captions.get(name, name)))
+
+        self.assertFalse(errors("fieldbook-bad-date", date, start))
+        self.assertTrue(errors("fieldbook-bad-date", date, dict(start, enabled=True)))
+        self.assertFalse(errors("fieldbook-new-site", dict(date, value="2028-02-29"), dict(start, enabled=True)))
+
+    def test_narrow_pantry_review_requires_the_extra_quantity_and_a_way_back(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=330, height=207)
+        row = dict(x=8, width=72, height=24, enabled=True, clickable=True, role="Button")
+        nodes = [dict(row, y=30, name="Recipes"), dict(row, x=240, y=30, name="Reset"),
+                 dict(row, x=95, y=30, role="Label", name="Progress", value="1 of 18 checked"),
+                 dict(row, y=95, role="CheckBox", name="Blueberries", checked=False),
+                 dict(row, x=125, y=95, role="Label", name="Blueberries amount", value="1/2 cup more, have 1 cup")]
+
+        def errors(tree):
+            return list(layouts["check_controls"]("pantry", tree, area, str))
+
+        self.assertFalse(errors(nodes))
+        self.assertTrue(errors(nodes[1:]))
+        self.assertTrue(errors([*nodes[:-1], dict(nodes[-1], value="1 1/2 cups")]))
+        self.assertTrue(errors([*nodes[:-2], dict(nodes[-2], checked=True), nodes[-1]]))
+
     def test_the_desktop_lint_opens_each_layout_demo_in_its_own_profile(self):
         with tempfile.TemporaryDirectory() as home:
             apps = script("ui-lint", TSESSION_DIR=home)["apps"](home)
@@ -337,7 +540,8 @@ else:
                     self.assertEqual(files.getmember("otalk/bin/" + name).mode, 0o755)
                 self.assertIn("skills/otalk/SKILL.md", digest)
                 names = set(pilot["icon_names"]())
-                self.assertTrue({"calculator", "otalk-effects", "otalk-train", "music", "todo-done"} <= names)
+                self.assertTrue({"calculator", "otalk-effects", "otalk-fieldbook", "otalk-pantry",
+                                 "otalk-train", "music", "todo-done"} <= names)
                 data = DEV.parents[1] / "data"
                 art = {data / "icons/svg" / f"{name}.svg" for name in names}
                 for theme in ("amiga", "aqua", "beos", "flat", "platinum"):
@@ -352,6 +556,8 @@ else:
                 for demo in pilot["DEMOS"]:
                     for path in ("manifest.json", "app.otalk", "checks.otalk", "spec.md", "catalogs/en.json", "catalogs/de.json"):
                         self.assertIn(f"share/olo/otalk/apps/{demo}/{path}", digest)
+                for module in ("pantry/recipes.otalk", "fieldbook/survey.otalk"):
+                    self.assertIn(f"share/olo/otalk/apps/{module}", digest)
                 for path in ("packages.json", "formats.json", "client.json", "language.md"):
                     self.assertIn("share/olo/otalk/" + path, digest)
                 for name, expected in digest.items():

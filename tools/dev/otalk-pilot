@@ -21,7 +21,7 @@ HOST = ROOT / "apps/otalk"
 DONOR = re.compile(rb"(?i)\bply3\b|\bply[-_](?:draw|agent|store|lang|spec|share|run)\b|\.ply\b|/home/ben/")
 ROOTS = [HOST, SOURCE, *sorted((ROOT / "crates").glob("otalk-*"))]
 SHARED = ("hours", "billing", "notebook")
-DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam")
+DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "pantry", "fieldbook", "sam")
 
 
 def check(ok, message):

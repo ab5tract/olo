@@ -430,8 +430,11 @@ old game and pass on the draft.
 Check `ok` and `result.valid`. If validation fails, keep the draft,
 read the diagnostics and use `repair`. Use the latest valid
 `result.draft` for `$draft`. Preview the same inputs on both versions.
-The step `press` sends a press and release. Use `hold` in a check for
-continuous motion.
+The preview step `press` releases the key immediately. For continuous
+motion, use `{"op":"hold","key":"Right","millis":320}`. The preview
+advances the game clock by 320 ms before releasing Right, as
+`hold("Right", 320ms)` does in a check. Give `millis` a whole number
+of milliseconds, zero or greater.
 
 ```jsonl
 {"version":1,"id":"sandbar-look","op":"preview","app":"sam","base":"$base","draft":"$draft","steps":[{"op":"press","key":"4"},{"op":"click","key":"play"},{"op":"press","key":"Space"},{"op":"advance","millis":160}]}

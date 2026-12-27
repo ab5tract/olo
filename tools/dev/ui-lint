@@ -139,7 +139,7 @@ def apps(home):
            for app, title in (("hours", "Hours"), ("billing", "Billing"), ("notebook", "Notebook"), ("inspector", "Data Inspector"))
            for sample, suffix in (("atlas", ""), ("blank", " empty"))]
     out += [(f"otalk's {app.title()}", ["otalk", "--profile", os.path.join(home, f".otalk-{app}"), "demo", app], {}, False)
-            for app in ("convert", "departures", "mixer", "quiz", "diskusage", "tracker", "activity", "calculator", "screenshot", "sam")]
+            for app in ("convert", "departures", "mixer", "quiz", "diskusage", "tracker", "activity", "calculator", "screenshot", "pantry", "fieldbook", "sam")]
     out += [
         ("otalk's Planner", ["otalk", "provider-demo", "planner"], {}, False),
         ("otalk's Availability", ["otalk", "provider-demo", "availability"], {}, False),
