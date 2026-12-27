@@ -40,15 +40,17 @@ use crate::{
     },
 };
 
-/// How long a segment is, at least: it's cut at the first key frame after.
+/// Request a key frame after a second. Accept one up to 100 ms early.
 const SEGMENT: Duration = Duration::from_secs(1);
-/// The longest one is said to be, in whole seconds, as the list has it.
+/// Fixed playlist target duration in whole seconds.
 const LONGEST: u64 = 2;
-/// The segments there are before it's asked for (a player begins three
-/// from the end), listed, and kept for one that's late.
+/// Start playback after three segments. Keep at least six on the list.
 const FIRST: usize = 3;
 const LISTED: usize = 6;
-const KEPT: usize = 10;
+/// Budget for completed segments, including any still being sent.
+/// The count also bounds bookkeeping if the encoder outruns playback.
+const STORAGE: usize = 64 * 1024 * 1024;
+const MAX_SEGMENTS: usize = 64;
 /// How far behind that comes to, about.
 const LEAD: Duration = Duration::from_secs(4);
 /// A picture that hasn't changed is sent again this often: a segment has
@@ -75,7 +77,9 @@ const LIST: &str = "screen.m3u8";
 
 struct Segment {
     number: u64,
-    seconds: f64,
+    duration: Duration,
+    longest_list: Duration,
+    expires: Option<Instant>,
     bytes: Arc<Vec<u8>>,
 }
 
@@ -96,20 +100,45 @@ struct Listed {
 }
 
 impl Listed {
-    fn add(&mut self, seconds: f64, bytes: Vec<u8>) {
-        self.segments.push_back(Segment { number: self.next, seconds, bytes: Arc::new(bytes) });
-        self.next += 1;
-        while self.segments.len() > KEPT {
-            self.segments.pop_front();
+    fn add_at(&mut self, seconds: f64, bytes: Vec<u8>, now: Instant) -> Result<(), String> {
+        // Count buffers held by a reader even after their deadline.
+        self.segments.retain(|s| s.expires.is_none_or(|end| now < end) || Arc::strong_count(&s.bytes) > 1);
+        let used: usize = self.segments.iter().map(|s| s.bytes.capacity()).sum();
+        if self.segments.len() >= MAX_SEGMENTS || bytes.capacity() > STORAGE - used {
+            return Err("the live stream reached its storage limit".into());
         }
+        let duration = Duration::from_secs_f64(seconds);
+        self.segments.push_back(Segment { number: self.next, duration, longest_list: Duration::ZERO, expires: None, bytes: Arc::new(bytes) });
+        self.next += 1;
+
+        // RFC 8216 section 6.2.2. Removing the oldest entry must leave three
+        // target durations. A reader of any earlier list still has time
+        // to fetch that entry for its duration plus the longest such list.
+        let mut span = Duration::ZERO;
+        let mut count = 0;
+        for s in self.segments.iter().rev().take_while(|s| s.expires.is_none()) {
+            span += s.duration;
+            count += 1;
+            if count >= LISTED && span >= Duration::from_secs(3 * LONGEST) {
+                break;
+            }
+        }
+        for (n, s) in self.segments.iter_mut().rev().take_while(|s| s.expires.is_none()).enumerate() {
+            if n < count {
+                s.longest_list = s.longest_list.max(span);
+            } else {
+                s.expires = Some(now + s.longest_list + s.duration);
+            }
+        }
+        Ok(())
     }
 
     fn text(&self) -> String {
-        let listed = self.segments.iter().skip(self.segments.len().saturating_sub(LISTED));
+        let listed = self.segments.iter().filter(|s| s.expires.is_none());
         let first = listed.clone().next().map_or(0, |s| s.number);
         let mut out = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{LONGEST}\n#EXT-X-MEDIA-SEQUENCE:{first}\n#EXT-X-INDEPENDENT-SEGMENTS\n");
         for s in listed {
-            out.push_str(&format!("#EXTINF:{:.3},\n{}.ts\n", s.seconds, s.number));
+            out.push_str(&format!("#EXTINF:{:.3},\n{}.ts\n", s.duration.as_secs_f64(), s.number));
         }
         if self.ended {
             out.push_str("#EXT-X-ENDLIST\n");
@@ -219,31 +248,64 @@ impl Voice {
 
     /// Silence up to `at`.
     fn quiet(&mut self, at: u64, out: &mut ts::Stream) -> Result<(), String> {
-        let short = at.saturating_sub(self.reaches()) * u64::from(RATE) / TICKS;
-        self.frames(&vec![0; short as usize * 2], out)
-    }
-
-    fn frames(&mut self, samples: &[i16], out: &mut ts::Stream) -> Result<(), String> {
-        self.rest.extend(samples);
-        let (mut frames, mut at) = (Vec::new(), None);
-        let whole = self.rest.len() / (aac::FRAME * 2) * (aac::FRAME * 2);
-        for frame in self.rest[..whole].chunks(aac::FRAME * 2) {
-            let next = self.next.get_or_insert(0);
-            // (What comes out is of a frame earlier by what the encoder
-            // holds; from before the first picture, it's left out.)
-            let heard = next.checked_sub(u64::from(self.encoder.delay) * TICKS / u64::from(RATE));
-            *next += FRAME;
-            if let (Some(frame), Some(heard)) = (self.encoder.encode(frame)?, heard) {
-                at.get_or_insert(heard);
-                frames.extend(ts::adts(&frame, RATE, 2));
-            }
-        }
-        self.rest.drain(..whole);
-        if let Some(at) = at {
-            out.sound(&frames, at);
+        let mut short = at.saturating_sub(self.reaches()) * u64::from(RATE) / TICKS;
+        const SILENCE: [i16; 8 * aac::FRAME] = [0; 8 * aac::FRAME];
+        while short > 0 {
+            let pairs = short.min((SILENCE.len() / 2) as u64);
+            self.frames(&SILENCE[..pairs as usize * 2], out)?;
+            short -= pairs;
         }
         Ok(())
     }
+
+    fn frames(&mut self, samples: &[i16], out: &mut ts::Stream) -> Result<(), String> {
+        let mut frames = Vec::new();
+        let mut at = 0;
+        consume(&mut self.rest, samples, |samples| {
+            let next = self.next.get_or_insert(0);
+            let heard = next.checked_sub(u64::from(self.encoder.delay) * TICKS / u64::from(RATE));
+            *next += FRAME;
+            if let (Some(frame), Some(heard)) = (self.encoder.encode(samples)?, heard) {
+                let frame = ts::adts(&frame, RATE, 2)?;
+                if frames.len() + frame.len() > ts::AUDIO_MAX {
+                    out.sound(&frames, at)?;
+                    frames.clear();
+                }
+                if frames.is_empty() {
+                    at = heard;
+                }
+                frames.extend(frame);
+            }
+            Ok(())
+        })?;
+        if !frames.is_empty() {
+            out.sound(&frames, at)?;
+        }
+        Ok(())
+    }
+}
+
+/// Keep at most one partial stereo frame. Once the encoder has seen a
+/// frame, even a failed call must never feed it those samples again.
+fn consume(rest: &mut Vec<i16>, mut samples: &[i16], mut encode: impl FnMut(&[i16]) -> Result<(), String>) -> Result<(), String> {
+    const STEREO_FRAME: usize = aac::FRAME * 2;
+    if !rest.is_empty() {
+        let (fill, left) = samples.split_at((STEREO_FRAME - rest.len()).min(samples.len()));
+        rest.extend(fill);
+        if rest.len() < STEREO_FRAME {
+            return Ok(());
+        }
+        let result = encode(rest);
+        rest.clear();
+        result?;
+        samples = left;
+    }
+    let (whole, partial) = samples.as_chunks::<STEREO_FRAME>();
+    for frame in whole {
+        encode(frame)?;
+    }
+    rest.extend_from_slice(partial);
+    Ok(())
 }
 
 /// The segment being made.
@@ -262,12 +324,15 @@ impl Making {
     /// When something captured then is shown; None: before the first
     /// picture.
     fn stamp(&self, captured: Instant) -> Option<u64> {
-        captured.checked_duration_since(self.start?).map(|d| d.as_micros() as u64 * TICKS / 1_000_000)
+        captured.checked_duration_since(self.start?).map(|d| (d.as_micros() * u128::from(TICKS) / 1_000_000) as u64)
     }
 
     /// A picture; the segment before it, if it's the first of another:
     /// how long that was, and its bytes.
     fn picture(&mut self, annex_b: &[u8], captured: Instant) -> Result<Option<(f64, Vec<u8>)>, String> {
+        if annex_b.len() > ts::SEGMENT_MAX {
+            return Err("the picture exceeds the live segment limit".into());
+        }
         let mut key = false;
         let mut units = vec![0, 0, 0, 1, 9, 0xf0];
         for unit in video::units(annex_b) {
@@ -289,6 +354,12 @@ impl Making {
         }
         // (Each is after the last, whatever the clock says.)
         let at = if first { 0 } else { self.stamp(captured).unwrap_or(0).max(self.last + 1) };
+        // Publish the actual interval to the nearest millisecond. Even
+        // after EXTINF rounding it must round to at most TARGETDURATION.
+        let ms = (at - self.from).saturating_add(TICKS / 2000) / (TICKS / 1000);
+        if ms >= LONGEST * 1000 + 500 {
+            return Err("the next key frame arrived too late for the live stream".into());
+        }
         let mut whole = None;
         if key && at >= self.from + SEGMENT.as_secs() * TICKS * 9 / 10 {
             if let Some(voice) = &mut self.voice {
@@ -297,7 +368,7 @@ impl Making {
                 voice.next.get_or_insert(self.from);
                 voice.quiet(at.saturating_sub(2 * GAP), &mut self.out)?;
             }
-            whole = Some(((at - self.from) as f64 / TICKS as f64, self.out.take()));
+            whole = Some((ms as f64 / 1000.0, self.out.take()));
             (self.from, self.last) = (at, at);
             self.out.tables();
         }
@@ -306,7 +377,7 @@ impl Making {
             units.extend([0, 0, 0, 1]);
             units.extend(unit);
         }
-        self.out.picture(&units, key, at);
+        self.out.picture(&units, key, at)?;
         Ok(whole)
     }
 
@@ -339,20 +410,19 @@ pub struct Live {
 }
 
 impl Live {
-    /// To the receiver at `at`, paired with (`credentials`). It returns
-    /// once each side has proved itself, and blocks till then; the
-    /// receiver is asked to play when there's something to.
+    /// Connect to `at` with the saved pairing. Ask the receiver to play
+    /// once three segments are ready.
     pub fn begin(at: SocketAddr, credentials: &Credentials, options: &Options) -> Result<Live, Error> {
-        Live::begin_with(at, credentials, options, GONE)
+        Live::begin_with(at, credentials, options, GONE, || Aac::new(RATE, 2, aac::SOUND_BITRATE))
     }
 
-    fn begin_with(at: SocketAddr, credentials: &Credentials, options: &Options, gone: Duration) -> Result<Live, Error> {
+    fn begin_with(at: SocketAddr, credentials: &Credentials, options: &Options, gone: Duration, audio: impl FnOnce() -> Result<Aac, String>) -> Result<Live, Error> {
         let link = Link::proved(at, credentials, options.wait)?;
         let here = link.local().ok_or(Error::Unexpected("a connection without its ends"))?;
         let shared = Arc::new(Shared { listed: Mutex::default(), changed: Condvar::new(), trace: options.trace.clone(), on_end: options.ended.clone(), gone });
-        shared.say(|| "connected, and each side proved".to_owned());
+        shared.say(|| credentials.connected());
         let served = Served::giving(here.ip(), LIST, shared.clone(), "").map_err(|e| Error::File(format!("the screen couldn't be served: {e}")))?;
-        let (encoder, silent) = match options.sound.then(|| Aac::new(RATE, 2, aac::SOUND_BITRATE)) {
+        let (encoder, silent) = match options.sound.then(audio) {
             Some(Ok(encoder)) => (Some(encoder), None),
             Some(Err(why)) => (None, Some(why)),
             None => (None, None),
@@ -431,10 +501,15 @@ impl Shows for Live {
         if let Some(why) = self.ended() {
             return Err(why);
         }
-        let whole = self.making.lock().unwrap().picture(annex_b, captured)?;
+        let whole = {
+            let mut making = self.making.lock().unwrap();
+            // Silence at a segment boundary also goes through the
+            // encoder. Retire it on error before the next sound callback.
+            making.picture(annex_b, captured).inspect_err(|_| making.voice = None)?
+        };
         if let Some((seconds, bytes)) = whole {
             self.shared.say(|| format!("a segment of {seconds:.2} s, {} KB", bytes.len() / 1000));
-            self.shared.listed.lock().unwrap().add(seconds, bytes);
+            self.shared.listed.lock().unwrap().add_at(seconds, bytes, Instant::now())?;
             self.shared.changed.notify_all();
         }
         Ok(())
@@ -446,10 +521,17 @@ impl Shows for Live {
         let samples = as_loud(samples, f32::from_bits(self.volume.load(Relaxed)));
         let mut making = self.making.lock().unwrap();
         let Some(at) = making.stamp(captured) else { return };
+        // The next picture will end the stream if the key frame is late.
+        // Never generate silence for a clock jump beyond this segment.
+        if at.saturating_sub(making.from) >= (LONGEST + 1) * TICKS {
+            return;
+        }
         let Making { voice, out, .. } = &mut *making;
         let Some(put) = voice.as_mut().map(|v| v.put(&samples, at, out)) else { return };
         if let Err(why) = put {
-            self.shared.say(|| format!("sound left out: {why}"));
+            *voice = None;
+            drop(making);
+            self.shared.end(format!("sound encoding stopped: {why}"));
         }
     }
 
@@ -557,9 +639,10 @@ mod tests {
         let live = Live::begin(at, &credentials, &options(false)).unwrap();
         assert_eq!(live.sounds(), None);
         shown(&live, 2, false);
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(tv.lock().unwrap().asked.iter().all(|a| a != "POST /play"), "asked with two seconds of it");
+        assert_eq!(live.shared.listed.lock().unwrap().segments.len(), 2);
+        // Drop joins the thread that can send /play.
         drop(live);
+        assert!(tv.lock().unwrap().asked.iter().all(|a| a != "POST /play"), "asked with two seconds of it");
         assert!(!tv.lock().unwrap().playing);
 
         let live = Live::begin(at, &credentials, &options(false)).unwrap();
@@ -567,8 +650,9 @@ mod tests {
         wait_for(&tv, |tv| tv.fetched.len() == 5);
         assert!(tv.lock().unwrap().playing && live.ended().is_none());
         drop(live);
+        // The receiver reads the final playlist on a separate thread.
+        wait_for(&tv, |tv| !tv.playing);
         let tv = tv.lock().unwrap();
-        assert!(!tv.playing, "it plays on");
         assert!(tv.list.ends_with("#EXT-X-ENDLIST\n"), "{}", tv.list);
         assert_eq!(tv.asked.last().map(String::as_str), Some("POST /stop"));
 
@@ -590,17 +674,130 @@ mod tests {
         }
     }
 
-    /// The list: six of the seconds there are, those before them gone
-    /// from it, and the older ones no longer kept.
+    #[test]
+    fn segments_expire_after_the_longest_list_that_included_them() {
+        let start = Instant::now();
+        let mut listed = Listed::default();
+        // The first six segments span eight seconds. Number zero leaves
+        // the list at second nine and must stay available until second 19.
+        for (n, second) in (2..=18).filter(|s| *s != 4).enumerate() {
+            let seconds = if n == 0 || n == 2 { 2.0 } else { 1.0 };
+            listed.add_at(seconds, vec![0], start + Duration::from_secs(second)).unwrap();
+        }
+        assert!(!listed.text().contains("\n0.ts\n"));
+        assert_eq!(listed.segments.front().unwrap().number, 0);
+        listed.add_at(1.0, vec![0], start + Duration::from_secs(19)).unwrap();
+        assert!(listed.segments.front().unwrap().number > 0);
+    }
+
+    #[test]
+    fn the_storage_limit_cannot_evict_a_promised_segment() {
+        let mut listed = Listed::default();
+        let now = Instant::now();
+        listed.add_at(1.0, vec![42], now).unwrap();
+        assert!(listed.add_at(1.0, Vec::with_capacity(STORAGE), now).is_err());
+        assert_eq!(listed.segments.len(), 1);
+        assert_eq!(*listed.segments[0].bytes, [42]);
+        for _ in 1..MAX_SEGMENTS {
+            listed.add_at(1.0, vec![0], now).unwrap();
+        }
+        assert!(listed.add_at(1.0, vec![0], now).is_err());
+    }
+
+    #[test]
+    fn a_segment_still_being_sent_counts_towards_the_storage_limit() {
+        let mut listed = Listed::default();
+        let now = Instant::now();
+        for _ in 0..=LISTED {
+            listed.add_at(1.0, vec![1], now).unwrap();
+        }
+        let reader = listed.segments[0].bytes.clone();
+        let later = now + Duration::from_secs(8);
+        listed.add_at(1.0, vec![2], later).unwrap();
+        assert_eq!(listed.segments[0].number, 0);
+        drop(reader);
+        listed.add_at(1.0, vec![3], later).unwrap();
+        assert_eq!(listed.segments[0].number, 1);
+    }
+
+    #[test]
+    fn short_segments_keep_six_seconds_in_the_playlist() {
+        let mut listed = Listed::default();
+        for _ in 0..10 {
+            listed.add_at(0.9, vec![0], Instant::now()).unwrap();
+        }
+        assert_eq!(listed.text().matches("#EXTINF:").count(), 7);
+    }
+
+    #[test]
+    fn a_late_key_frame_cannot_exceed_the_fixed_target() {
+        let start = Instant::now();
+        let mut making = Making { out: ts::Stream::new(false), start: None, from: 0, last: 0, sets: Default::default(), voice: None };
+        making.picture(&picture(0, true), start).unwrap();
+        let (duration, _) = making.picture(&picture(1, true), start + Duration::from_millis(2499)).unwrap().unwrap();
+        assert_eq!(duration, 2.499);
+        assert!(making.picture(&picture(2, true), start + Duration::from_millis(4999)).is_err());
+    }
+
+    /// At one second per segment the last six are listed. A receiver
+    /// has seven more seconds to fetch one that left the list.
     #[test]
     fn the_list_moves_on() {
         let mut listed = Listed::default();
-        for _ in 0..20 {
-            listed.add(1.0, vec![0]);
+        let start = Instant::now();
+        for second in 0..20 {
+            listed.add_at(1.0, vec![0], start + Duration::from_secs(second)).unwrap();
         }
         let text = listed.text();
         assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:14\n") && text.contains("\n14.ts\n") && text.ends_with("\n19.ts\n") && !text.contains("\n13.ts\n"), "{text}");
-        assert_eq!((listed.segments.len(), listed.segments[0].number), (KEPT, 10));
+        assert_eq!((listed.segments.len(), listed.segments[0].number), (13, 7));
+    }
+
+    #[test]
+    fn the_video_still_plays_without_an_aac_encoder() {
+        let (tv, at, credentials) = fake::paired("1234");
+        let live = Live::begin_with(at, &credentials, &options(true), GONE, || Err("no AAC encoder".into())).unwrap();
+        assert_eq!(live.silent(), Some("no AAC encoder"));
+        assert_eq!(live.sounds(), None);
+        shown(&live, 3, true);
+        wait_for(&tv, |tv| tv.fetched.len() == 3);
+        drop(live);
+        for (_, ts) in &tv.lock().unwrap().fetched {
+            assert!(!carried(ts, 0x100).is_empty());
+            assert!(carried(ts, 0x101).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failed_encode_discards_samples_already_submitted() {
+        let mut rest = vec![1; 10];
+        let mut calls = 0;
+        let result = consume(&mut rest, &[1; 6 * aac::FRAME], |_| {
+            calls += 1;
+            if calls == 2 { Err("stopped".into()) } else { Ok(()) }
+        });
+        assert!(result.is_err() && rest.is_empty());
+        consume(&mut rest, &[2; 2 * aac::FRAME], |frame| {
+            assert!(frame.iter().all(|&v| v == 2));
+            Ok(())
+        })
+        .unwrap();
+        rest.push(1);
+        assert!(consume(&mut rest, &[1; 2 * aac::FRAME], |_| Err("stopped".into())).is_err());
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn a_gap_in_audio_is_filled_in_bounded_packets() {
+        let Ok(encoder) = Aac::new(RATE, 2, aac::SOUND_BITRATE) else { return eprintln!("no libfdk-aac here") };
+        let mut voice = Voice { encoder, next: Some(0), rest: Vec::new() };
+        let mut out = ts::Stream::new(true);
+        voice.quiet(5 * TICKS, &mut out).unwrap();
+        assert_eq!(voice.reaches(), 5 * TICKS);
+        let packets = carried(&out.take(), 0x101);
+        assert!(packets.len() > 1);
+        assert!(packets.iter().all(|(_, bytes)| !bytes.is_empty() && bytes.len() <= ts::AUDIO_MAX));
+        assert!(voice.rest.capacity() <= 2 * aac::FRAME);
     }
 
     /// Sound beside the pictures, without a hole in it where none was
@@ -682,7 +879,7 @@ mod tests {
         let (tv, at, credentials) = fake::paired("1234");
         let (said, heard) = std::sync::mpsc::channel();
         let ended: Option<Arc<dyn Fn() + Send + Sync>> = Some(Arc::new(move || said.send(()).unwrap_or_default()));
-        let live = Live::begin_with(at, &credentials, &Options { ended, ..options(false) }, Duration::from_secs(2)).unwrap();
+        let live = Live::begin_with(at, &credentials, &Options { ended, ..options(false) }, Duration::from_secs(2), || unreachable!()).unwrap();
         shown(&live, 4, false);
         wait_for(&tv, |tv| !tv.list.is_empty());
         tv.lock().unwrap().leaves = true;
