@@ -360,11 +360,11 @@ impl State {
     }
 }
 
-pub fn minutes_text(m: u32) -> String {
-    match m {
+pub fn minutes_text(m: impl Into<u64>) -> String {
+    match m.into() {
         0 => olo_kit::tr!("Never").into(),
-        m if m % 60 == 0 => olo_kit::words::count((m / 60).into(), "1 hour", "{n} hours"),
-        m => olo_kit::words::count(m.into(), "1 minute", "{n} minutes"),
+        m if m % 60 == 0 => olo_kit::words::count(m / 60, "1 hour", "{n} hours"),
+        m => olo_kit::words::count(m, "1 minute", "{n} minutes"),
     }
 }
 
@@ -1206,7 +1206,7 @@ mod tests {
         let mut l = b(80, Charge::NotCharging);
         l.charge_limit = Some(80);
         assert_eq!(summary(&l), "80% — plugged in, charge limit 80%");
-        assert_eq!(minutes_text(120), "2 hours");
-        assert_eq!(minutes_text(0), "Never");
+        assert_eq!(minutes_text(120u32), "2 hours");
+        assert_eq!(minutes_text(0u32), "Never");
     }
 }

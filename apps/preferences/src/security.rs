@@ -44,7 +44,11 @@ impl Tab {
                     s.security.never_lock_by_itself = Some(!from.security.automatic_locking());
                 }
                 s.screen_saver.lock = from.screen_saver.lock;
-                s.screen_saver.set_lock_delay(from.screen_saver.lock_delay());
+                // (Set only where it differs. Settings from an older Olo can
+                // hold the same delay in other minutes.)
+                if s.screen_saver.lock_delay() != from.screen_saver.lock_delay() {
+                    s.screen_saver.set_lock_delay(from.screen_saver.lock_delay());
+                }
                 s.power.lock_on_display_off = from.power.lock_on_display_off;
                 s.power.lock_when_away_seconds = from.power.lock_when_away_seconds;
             }

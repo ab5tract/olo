@@ -619,6 +619,39 @@ fn ui_lint_screen_lock_reset_follows_the_lock_delay() {
     }
 }
 
+/// With an app_server from before the lock's delay in seconds, Defaults and
+/// Revert on both pages with the password lock are there only for what it
+/// can put back. They stayed enabled, and a click changed nothing.
+#[ignore = "live: rendering, headless windows"]
+#[test]
+fn ui_lint_an_older_server_offers_no_reset_that_changes_nothing() {
+    let mut lint = Lint::new();
+    let mut settings = Settings::default();
+    settings.security.never_lock_by_itself = None;
+    settings.screen_saver.lock_delay_seconds = None;
+    // Its lock can be set to come before the saver starts, and then comes
+    // as the saver does.
+    let mut early = settings.clone();
+    early.screen_saver.lock_minutes = 1;
+    let mut locks = settings.clone();
+    locks.screen_saver.lock = true;
+    for (panel, tab) in [(Panel::ScreenSaver, "Fade"), (Panel::Security, "Screen Lock")] {
+        for (case, settings, defaults) in [("defaults", &settings, Some(false)), ("an early lock", &early, None), ("password lock on", &locks, Some(true))] {
+            crate::set_for_tests(Prefs { settings: Some(settings.clone()), ..fresh_prefs() });
+            let (w, h) = panel.design();
+            let options = WindowOptions::new(panel.window_title(), w, h).fits_content();
+            let settings = settings.clone();
+            let tree = lint.trees(&options, move |cx| PanelView::new(panel, settings.clone(), cx));
+            let (_, nodes) = tree.iter().find(|(name, _)| name.as_deref() == Some(olo_kit::words::tr(tab))).unwrap();
+            let enabled = |label: &'static str| nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr(label))).expect(label).enabled;
+            if let Some(defaults) = defaults {
+                assert_eq!(enabled("Defaults"), defaults, "{tab}, {case}");
+            }
+            assert!(!enabled("Revert"), "{tab}, {case}: nothing has changed since the window opened");
+        }
+    }
+}
+
 #[ignore = "live: rendering, headless windows"]
 #[test]
 fn ui_lint_every_panel() {

@@ -18115,12 +18115,16 @@ input disconnects it (after 1.5 s grace for a deliberate start). With
 `screen_saver.lock` it locks underneath once it has run for
 `lock_delay_seconds`, so input before then ends it without a password. A
 timer of its own (`time_saver_lock`) locks at that moment, since power's
-ticks are five seconds apart, as long as the shortest delay. The delay
-counts from the start at the corner too. After Test it counts from when
-the saver would have started by itself, so that looking at a module
-doesn't ask for the password. While something keeps the computer awake,
-it starts over. A saver that ends by itself and is started again doesn't
-put the lock off (`Saver::lock_from`). Until 2026-12-26 `lock_minutes`
+ticks are five seconds apart, as long as the shortest delay. It is set
+again when changed settings or the end of a hold move that moment. The
+delay counts from the start at the corner too. After Test it counts from
+when the saver would have started by itself, `run_minutes` after the last
+input, so that looking at a module doesn't ask for the password. While
+something keeps the computer awake, no lock comes, and the delay starts
+over once that ends. A saver that ends by itself and is started again
+doesn't put the lock off (`Saver::lock_from`). Unlocking the screen ends
+the saver, during the 1.5 s of grace too, or it would lock the screen
+again. Until 2026-12-26 `lock_minutes`
 counted whole minutes from the last input, as `run_minutes` does. An
 older Olo still reads it, so `set_lock_delay` and `set_run_minutes` keep
 it at the lock's time rounded up to a minute, and `lock_delay` works the

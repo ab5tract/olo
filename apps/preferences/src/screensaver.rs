@@ -68,9 +68,10 @@ fn steps_slider(ui: &mut Ui, id: &str, label: &str, steps: &'static [u32], (valu
 }
 
 /// "5 seconds", "1 hour", "4 minutes and 5 seconds".
-fn seconds_text(seconds: u32) -> String {
+fn seconds_text(seconds: impl Into<u64>) -> String {
+    let seconds = seconds.into();
     let (minutes, rest) = (seconds / 60, seconds % 60);
-    let rest_text = olo_kit::words::count(rest.into(), "1 second", "{n} seconds");
+    let rest_text = olo_kit::words::count(rest, "1 second", "{n} seconds");
     match (minutes, rest) {
         (0, _) => rest_text,
         (_, 0) => crate::power::minutes_text(minutes),
@@ -84,8 +85,9 @@ fn seconds_text(seconds: u32) -> String {
 /// lock due at that moment or later never comes.
 fn lock_text(s: &Settings, on_battery: bool) -> String {
     let saver = &s.screen_saver;
-    let lock = saver.run_minutes.saturating_mul(60).saturating_add(saver.lock_delay());
-    let off = s.power.idle_minutes(on_battery).0.saturating_mul(60);
+    // (In 64 bits, as app_server adds them: a settings file can hold any times.)
+    let lock = u64::from(saver.run_minutes) * 60 + u64::from(saver.lock_delay());
+    let off = u64::from(s.power.idle_minutes(on_battery).0) * 60;
     if off == 0 || off > lock {
         olo_kit::tr!("Locks after {} without use.", seconds_text(lock))
     } else if s.power.lock_on_display_off {
@@ -493,6 +495,9 @@ mod tests {
                 assert_eq!(text(4, delay, 5, on_battery, true), "Locks after 5 minutes without use.");
             }
         }
+        // More seconds than 32 bits hold: the lock still comes 45 seconds
+        // before the displays turn off.
+        assert_eq!(text(1, 4_294_967_235, 71_582_789, false, false), "Locks after 71582788 minutes and 15 seconds without use.");
     }
 
     /// An app_server from before the delay in seconds locks at the next

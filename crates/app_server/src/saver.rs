@@ -49,16 +49,29 @@ pub enum Start {
     Test,
 }
 
+/// What the password lock's delay counts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockFrom {
+    /// The saver's start, or the end of what held the lock off.
+    Moment(Instant),
+    /// When the saver would have started by itself (Test): `run_minutes`
+    /// after the last input, wherever that is by then.
+    IdleStart,
+    /// Something holds the lock off. The delay starts over as it ends.
+    Held,
+}
+
 #[derive(Debug, Default)]
 pub struct Saver {
     client: Option<(ClientId, Arc<AtomicBool>)>,
     grace_until: Option<Instant>,
-    /// The password lock's delay counts from here. A saver that ended by
-    /// itself leaves this for the next one, or a module that kept ending
-    /// would keep the screen from locking. Input clears it.
-    lock_from: Option<Instant>,
-    /// Looks when the delay is over: a tick is as long as the shortest one.
-    lock_timer: Option<RegistrationToken>,
+    /// A saver that ended by itself leaves this for the next one, or a
+    /// module that kept ending would keep the screen from locking. Input
+    /// clears it.
+    lock_from: Option<LockFrom>,
+    /// Looks when the delay is over, and the moment it is set for: a tick
+    /// is as long as the shortest delay.
+    lock_timer: Option<(Instant, RegistrationToken)>,
     /// The pointer is in the "Fade now" corner (start on entering only).
     in_corner: bool,
     /// The picture of the unlocked desktop it was given (`DESKTOP_MODULES`),
@@ -85,13 +98,16 @@ impl Saver {
     #[cfg(all(test, feature = "udev"))]
     pub(crate) fn use_test_saver(&mut self, id: ClientId) {
         self.client = Some((id, Arc::new(AtomicBool::new(false))));
-        self.lock_from = Some(Instant::now());
+        self.lock_from = Some(LockFrom::Moment(Instant::now()));
     }
 
-    /// Tests: as if the saver had started this much earlier.
+    /// Tests: as if the saver had started this much earlier. (A Test's lock
+    /// goes by the last input instead: `test_idle_for`.)
     #[cfg(all(test, feature = "udev"))]
     pub(crate) fn started_earlier(&mut self, by: Duration) {
-        *self.lock_from.as_mut().expect("no saver started") -= by;
+        if let LockFrom::Moment(from) = self.lock_from.as_mut().expect("no saver started") {
+            *from -= by;
+        }
     }
 
     /// Tests: the module ended by itself.
@@ -112,18 +128,6 @@ impl Saver {
 
     pub fn running(&self) -> bool {
         self.client.as_ref().is_some_and(|(_, gone)| !gone.load(Ordering::SeqCst))
-    }
-
-    /// The saver has run for the password lock's `delay`. While something
-    /// keeps the computer awake (`held`), the delay starts over, as the idle
-    /// time does.
-    pub fn lock_due(&mut self, delay: Duration, held: bool) -> bool {
-        let (running, now) = (self.running(), Instant::now());
-        let Some(from) = &mut self.lock_from else { return false };
-        if held {
-            *from = now.max(*from);
-        }
-        running && !held && now >= *from + delay
     }
 }
 
@@ -179,7 +183,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 // (Windows programs watch are lost as it starts.)
                 self.sight_tick();
                 self.saver.grace_until = (start != Start::Idle).then(|| Instant::now() + GRACE);
-                self.time_saver_lock(start);
+                self.count_to_lock(start);
                 self.power_changed();
             }
             Err(e) => warn!("cannot start the screen saver: {e}"),
@@ -202,38 +206,72 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.spawn_private("olo-screensaver", args)
     }
 
-    /// Look again when the password lock's delay is over.
-    fn time_saver_lock(&mut self, start: Start) {
-        let ss = &self.settings.screen_saver;
-        let first = match start {
-            Start::Idle | Start::Corner => Duration::ZERO,
-            Start::Test => Duration::from_secs(u64::from(ss.run_minutes) * 60),
+    /// When the saver starts by itself, unless there is input before then.
+    fn idle_start(&self) -> Instant {
+        self.power.last_input() + Duration::from_secs(u64::from(self.settings.screen_saver.run_minutes) * 60)
+    }
+
+    /// The password lock's delay counts from this start, or still from
+    /// where it did for a saver that ended by itself. (Not at the corner:
+    /// the pointer has just moved there.)
+    fn count_to_lock(&mut self, start: Start) {
+        let now = LockFrom::Moment(Instant::now());
+        self.saver.lock_from = Some(match start {
+            Start::Corner => now,
+            Start::Idle => self.saver.lock_from.unwrap_or(now),
+            Start::Test => self.saver.lock_from.unwrap_or(LockFrom::IdleStart),
+        });
+    }
+
+    /// When the password lock comes, as things are now. None while the
+    /// saver doesn't run, something holds the lock off, or none is wanted.
+    fn saver_lock_at(&mut self) -> Option<Instant> {
+        let from = self.saver.lock_from?;
+        let held = self.power.kept_awake() || self.in_never_fade_corner();
+        let from = match from {
+            LockFrom::Moment(_) if held => LockFrom::Held,
+            LockFrom::Held if !held => LockFrom::Moment(Instant::now()),
+            from => from,
         };
-        let from = *self.saver.lock_from.get_or_insert_with(|| Instant::now() + first);
-        let (lock, at) = (ss.lock, from + Duration::from_secs(ss.lock_delay().into()));
-        self.stop_lock_timer();
-        if lock {
-            let timer = Timer::from_deadline(at);
-            self.saver.lock_timer = self
-                .handle
-                .insert_source(timer, |_, _, state| {
+        self.saver.lock_from = Some(from);
+        let ss = &self.settings.screen_saver;
+        if held || !self.saver.running() || !ss.lock || !self.settings.security.automatic_locking() || self.lock.locked() {
+            return None;
+        }
+        let from = match from {
+            LockFrom::Moment(from) => from,
+            LockFrom::IdleStart => self.idle_start(),
+            LockFrom::Held => return None,
+        };
+        Some(from + Duration::from_secs(ss.lock_delay().into()))
+    }
+
+    /// Whether the password lock is due, with the timer set for when it
+    /// is. Asked at every tick, and wherever that moment can come sooner:
+    /// at a start, when settings change and when a hold ends
+    /// (`power_changed`). `power_tick` locks by this answer alone, so a
+    /// timer set for a moment already past locks and is never set again.
+    pub(crate) fn time_saver_lock(&mut self) -> bool {
+        let at = self.saver_lock_at();
+        if self.saver.lock_timer.as_ref().map(|(at, _)| *at) != at {
+            if let Some((_, timer)) = self.saver.lock_timer.take() {
+                self.handle.remove(timer);
+            }
+            self.saver.lock_timer = at.and_then(|at| {
+                let look = |_, _: &mut (), state: &mut Self| {
                     state.saver.lock_timer = None;
                     state.power_tick();
                     TimeoutAction::Drop
-                })
-                .ok();
+                };
+                Some((at, self.handle.insert_source(Timer::from_deadline(at), look).ok()?))
+            });
         }
-    }
-
-    fn stop_lock_timer(&mut self) {
-        if let Some(timer) = self.saver.lock_timer.take() {
-            self.handle.remove(timer);
-        }
+        at.is_some_and(|at| at <= Instant::now())
     }
 
     pub fn stop_screen_saver(&mut self) {
         self.saver.lock_from = None;
-        self.stop_lock_timer();
+        self.time_saver_lock();
         let Some((id, _)) = self.saver.client.take() else { return };
         info!("screen saver stopped");
         self.display_handle.backend_handle().kill_client(id, DisconnectReason::ConnectionClosed);
@@ -288,6 +326,11 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
     }
 
+    /// The pointer is in the "Don't fade" corner.
+    pub(crate) fn in_never_fade_corner(&self) -> bool {
+        self.settings.screen_saver.never_fade.is_some_and(|corner| self.pointer_corner() == Some(corner))
+    }
+
     fn saver_corner(&mut self) {
         let ss = &self.settings.screen_saver;
         let in_corner = ss.enabled && ss.fade_now.is_some() && self.pointer_corner() == ss.fade_now;
@@ -303,6 +346,11 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.saver.client = None;
             self.lock.over = None;
             self.drop_desktop_picture();
+            // (A Test that ended before the saver's own time left the next
+            // one nothing to count from.)
+            if self.saver.lock_from == Some(LockFrom::IdleStart) && self.idle_start() > Instant::now() {
+                self.saver.lock_from = None;
+            }
             self.power_changed();
         }
     }
@@ -319,6 +367,7 @@ mod tests {
     };
 
     use super::Start;
+    use crate::test_panels::{Rig, isolated};
 
     /// Ends only a broken test: the saver's requests take milliseconds.
     const HANG_GUARD: Duration = Duration::from_secs(30);
@@ -339,7 +388,6 @@ mod tests {
     /// (2026-12-22).
     #[test]
     fn a_saver_a_protocol_error_ended_is_no_longer_running() {
-        use crate::test_panels::{Rig, isolated};
         isolated("saver::tests::a_saver_a_protocol_error_ended_is_no_longer_running", || {
             let mut rig = Rig::start();
             rig.state.saver.use_test_launches();
@@ -366,6 +414,136 @@ mod tests {
             rig.step();
             rig.state.saver_tick();
             assert!(!rig.state.saver.running(), "a saver a protocol error ended still counts as running");
+        });
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// A desktop whose saver starts after four minutes and locks `delay`
+    /// seconds later, and its lock screen's connection.
+    fn locks_after(delay: u32) -> (Rig, std::os::unix::net::UnixStream) {
+        let mut rig = Rig::start();
+        let locker = rig.locker();
+        rig.state.saver.use_test_launches();
+        let settings = &mut rig.state.settings;
+        settings.security.never_lock_by_itself = Some(false);
+        settings.power.display_off_minutes = 0;
+        settings.power.battery_display_off_minutes = None;
+        settings.power.lock_on_display_off = false;
+        (settings.screen_saver.enabled, settings.screen_saver.lock) = (true, true);
+        settings.screen_saver.set_run_minutes(4);
+        settings.screen_saver.set_lock_delay(delay);
+        (rig, locker)
+    }
+
+    /// Input during the saver's first moments leaves it running. Here they
+    /// last for the whole test, however slow the computer.
+    fn stay_in_first_moments(rig: &mut Rig) {
+        rig.state.saver.grace_until = Some(Instant::now() + 60 * MINUTE);
+    }
+
+    /// Preferences' Test locks when the saver would have started by itself,
+    /// four minutes after the last input. Counted from Test, the lock came
+    /// after the displays had ended the saver, so it never came. After a
+    /// film it came as soon as the film ended.
+    #[test]
+    fn a_test_locks_when_the_saver_would_have_started() {
+        isolated("saver::tests::a_test_locks_when_the_saver_would_have_started", || {
+            let locks_at_four = |rig: &mut Rig, case: &str| {
+                for (idle, locked) in [(3 * MINUTE, false), (4 * MINUTE, true)] {
+                    rig.state.power.test_idle_for(idle);
+                    rig.state.power_tick();
+                    assert_eq!(rig.state.lock.locked(), locked, "{case}, {idle:?} after the last input");
+                }
+            };
+            // Started by a program three minutes after the last input.
+            let (mut rig, _locker) = locks_after(0);
+            rig.state.settings.power.display_off_minutes = 5;
+            rig.state.power.test_idle_for(3 * MINUTE);
+            rig.state.start_screen_saver(Start::Test);
+            locks_at_four(&mut rig, "Test after three minutes");
+
+            let (mut rig, _locker) = locks_after(0);
+            rig.state.start_screen_saver(Start::Test);
+            stay_in_first_moments(&mut rig);
+            rig.state.saver.started_earlier(3 * MINUTE);
+            rig.state.power_activity();
+            assert!(rig.state.saver.running());
+            locks_at_four(&mut rig, "input in Test's first moments");
+
+            let (mut rig, _locker) = locks_after(0);
+            let (film, _peer) = crate::ipc::Conn::test_pair();
+            rig.state.keep_awake(&film, "a film".into(), false);
+            rig.state.start_screen_saver(Start::Test);
+            rig.state.saver.started_earlier(10 * MINUTE);
+            rig.state.power_tick();
+            rig.state.ipc_closed(&film);
+            locks_at_four(&mut rig, "a film over Test has ended");
+
+            // Test's module ended by itself. The saver that starts at its
+            // own time still gives five seconds before the lock.
+            let (mut rig, _locker) = locks_after(5);
+            rig.state.start_screen_saver(Start::Test);
+            rig.state.saver.end_test_saver();
+            rig.state.power_tick();
+            assert!(!rig.state.saver.running());
+            rig.state.power.test_idle_for(4 * MINUTE + Duration::from_secs(5));
+            rig.state.power_tick();
+            assert!(rig.state.saver.running() && !rig.state.lock.locked(), "the lock came with the saver that followed Test's");
+        });
+    }
+
+    /// The lock of a saver that runs comes at the moment a change makes it
+    /// due, with no wait for the next tick up to five seconds later: input
+    /// in between ended the saver, and no password was asked for. Saving
+    /// other times doesn't start the count over.
+    #[test]
+    fn a_running_saver_locks_as_soon_as_a_change_makes_it_due() {
+        isolated("saver::tests::a_running_saver_locks_as_soon_as_a_change_makes_it_due", || {
+            type Change = fn(&mut olo_protocol::ScreenSaverSettings);
+            let shorter: (Change, Change) = (|s| s.set_lock_delay(3600), |s| s.set_lock_delay(5));
+            let on: (Change, Change) = (|s| s.lock = false, |s| s.lock = true);
+            for (case, (before, change)) in [("a shorter delay", shorter), ("the password lock turned on", on)] {
+                let (mut rig, _locker) = locks_after(0);
+                before(&mut rig.state.settings.screen_saver);
+                rig.state.start_screen_saver(Start::Corner);
+                rig.state.saver.started_earlier(MINUTE);
+                rig.step();
+                assert!(rig.state.saver.running() && !rig.state.lock.locked(), "{case}");
+                let mut settings = rig.state.settings.clone();
+                change(&mut settings.screen_saver);
+                rig.state.set_settings(settings);
+                rig.step();
+                assert!(rig.state.lock.locked(), "{case}: the lock waited for a tick");
+            }
+            let (mut rig, _locker) = locks_after(0);
+            let (film, _peer) = crate::ipc::Conn::test_pair();
+            rig.state.keep_awake(&film, "a film".into(), false);
+            rig.state.start_screen_saver(Start::Corner);
+            rig.step();
+            assert!(rig.state.saver.running() && !rig.state.lock.locked());
+            rig.state.ipc_closed(&film);
+            rig.step();
+            assert!(rig.state.lock.locked(), "the film ended: the lock waited for a tick");
+        });
+    }
+
+    /// A fingerprint can unlock the screen while input still leaves a saver
+    /// from the "Fade now" corner running. That saver locked it again at the
+    /// next tick, with nobody touching anything.
+    #[test]
+    fn a_screen_unlocked_in_the_savers_first_moments_stays_unlocked() {
+        use smithay::wayland::session_lock::SessionLockHandler;
+        isolated("saver::tests::a_screen_unlocked_in_the_savers_first_moments_stays_unlocked", || {
+            let (mut rig, _locker) = locks_after(0);
+            rig.state.start_screen_saver(Start::Corner);
+            stay_in_first_moments(&mut rig);
+            rig.step();
+            assert!(rig.state.lock.locked() && rig.state.saver.running());
+            SessionLockHandler::unlock(&mut rig.state);
+            rig.state.power_tick();
+            assert!(!rig.state.lock.locked(), "the saver locked the screen again");
+            assert!(!rig.state.saver.running());
         });
     }
 }

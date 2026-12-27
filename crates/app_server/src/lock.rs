@@ -468,6 +468,9 @@ impl<B: Backend + 'static> SessionLockHandler for AnvilState<B> {
         } else {
             self.seat.get_keyboard().unwrap().set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
+        // (Input leaves a saver started on purpose running for its first
+        // moments. Its lock would come again at the next look.)
+        self.stop_screen_saver();
         self.power_activity();
         if let Some(p) = marker() {
             let _ = std::fs::remove_file(p);

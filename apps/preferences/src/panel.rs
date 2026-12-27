@@ -243,7 +243,7 @@ impl Page {
     /// `to_defaults`, or as they were when its window opened), and
     /// nothing else: only what the page shows, never a setting of
     /// another section's that isn't in sight. It's also how the page
-    /// asks whether that would change anything (at every drawing).
+    /// asks whether that would change anything (`would_reset`).
     pub fn reset(self, settings: &mut Settings, from: &Settings, to_defaults: bool) {
         match self {
             // (Its default layout is the computer's: the one Olo has from
@@ -295,6 +295,16 @@ impl Page {
                 p.clear_seconds = saved.clear_seconds;
             }
         }
+    }
+
+    /// Whether `reset` would change a setting this app_server keeps: the
+    /// page's Defaults and Revert are there for that alone. (Asked at
+    /// every drawing.)
+    fn would_reset(self, settings: &Settings, from: &Settings, to_defaults: bool) -> bool {
+        let mut after = settings.clone();
+        self.reset(&mut after, from, to_defaults);
+        crate::keep_server_support(&mut after, settings);
+        after != *settings
     }
 }
 
@@ -1168,9 +1178,7 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
     if page.places_revert()
         && let State::Rex(st) = &mut v.state
     {
-        let mut probe = s.clone();
-        page.reset(&mut probe, &v.opened, false);
-        st.reverts = probe != s;
+        st.reverts = page.would_reset(&s, &v.opened, false);
     }
     let items = {
         let mut ui = Ui::new(cx, &s, &mut v.fields);
@@ -1267,11 +1275,6 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
     {
         (defaults.keyboard.layout, defaults.keyboard.variant) = theirs;
     }
-    let differs = |from: &Settings, to_defaults: bool| {
-        let mut probe = s.clone();
-        page.reset(&mut probe, from, to_defaults);
-        probe != s
-    };
     // (While a shortcut's keys are typed, only Esc is the way out: they'd
     // throw the change away under the hand typing it.)
     let typing = matches!(&v.state, State::Keyboard(k) if k.shortcuts.recording());
@@ -1287,7 +1290,7 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
     if let State::Keyboard(st) = &mut v.state {
         st.keep_opened_layout(&mut opened.keyboard, &s.keyboard);
     }
-    let (to_defaults, to_opened) = (differs(&defaults, true) && !typing && page.has_defaults(), differs(&opened, false) && !typing);
+    let (to_defaults, to_opened) = (page.would_reset(&s, &defaults, true) && !typing && page.has_defaults(), page.would_reset(&s, &opened, false) && !typing);
     let footer = div()
         .flex()
         .flex_row()

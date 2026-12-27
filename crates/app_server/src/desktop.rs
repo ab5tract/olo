@@ -5302,6 +5302,8 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.apply_pointer_settings();
         }
         self.update_appearance(true);
+        // (A saver that runs locks by the new times.)
+        self.time_saver_lock();
         // (The presence sensor watched only while a setting wants it.)
         self.presence_settings();
         self.headphones_settings();

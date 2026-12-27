@@ -543,6 +543,12 @@ impl Power {
         self.caffeinated || !self.inhibitors.is_empty() || !self.keep_awake.is_empty() || unattended()
     }
 
+    /// The last input, or the last look while something kept the computer
+    /// awake.
+    pub fn last_input(&self) -> Instant {
+        self.last_activity
+    }
+
     /// Tests: as if nothing had been touched for `idle`.
     #[cfg(test)]
     pub(crate) fn test_idle_for(&mut self, idle: Duration) {
@@ -1096,6 +1102,7 @@ impl<B: Backend> AnvilState<B> {
     }
 
     pub fn power_changed(&mut self) {
+        self.time_saver_lock();
         self.follow_sensors();
         self.send_power_change(self.power_status());
         self.remote_desktop_follow_lock();
@@ -1236,8 +1243,7 @@ impl<B: Backend> AnvilState<B> {
         self.power_displays_tick();
         self.saver_tick();
         let saver = self.settings.screen_saver.clone();
-        let dont_fade = saver.never_fade.is_some() && self.pointer_corner() == saver.never_fade;
-        if dont_fade {
+        if self.in_never_fade_corner() {
             self.power.last_activity = Instant::now();
         }
         let before = self.power.inhibitors.len() + self.power.keep_awake.len();
@@ -1324,9 +1330,7 @@ impl<B: Backend> AnvilState<B> {
         } else if saver.enabled && saver.run_minutes > 0 && idle >= minutes(saver.run_minutes) {
             self.start_screen_saver(crate::saver::Start::Idle);
         }
-        if self.saver.lock_due(Duration::from_secs(saver.lock_delay().into()), awake || dont_fade) && saver.lock {
-            lock = true;
-        }
+        lock |= self.time_saver_lock();
         if lock && self.settings.security.automatic_locking() && !self.lock.locked() {
             self.lock_screen();
         }
@@ -2526,6 +2530,7 @@ mod tests {
                 state.power.caffeinated = awake;
                 state.start_screen_saver(start);
                 state.saver.started_earlier(Duration::from_secs(ran));
+                state.power.last_activity = Instant::now() - Duration::from_secs(ran);
                 state.power_tick();
                 assert_eq!(state.lock.locked(), locked, "{start:?}, kept awake: {awake}, after {ran} s");
             }
