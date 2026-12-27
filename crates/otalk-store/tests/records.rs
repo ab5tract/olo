@@ -186,6 +186,35 @@ fn selective_undo_preserves_unrelated_edits_and_blocks_overlaps() -> Result<()> 
 }
 
 #[test]
+fn undoing_a_rename_keeps_fields_removed_by_a_later_restore() -> Result<()> {
+    let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+    let db = Store::open(dir.path())?;
+    let first = json!({"title":"Final"});
+    let target = Edit::Add { kind: "Note".into(), id: "other".into(), body: json!({"title":"Other"}) };
+    let note = Edit::Add { kind: "Note".into(), id: "draft".into(), body: first.clone() };
+    db.edit(&[target, note], &who())?;
+    let original = db.revision("Note", "draft")?;
+    let change = |fields: Value| {
+        let edit = Edit::Change { kind: "Note".into(), id: "draft".into(), fields: fields.as_object().unwrap().clone() };
+        db.edit(&[edit], &who())
+    };
+    change(json!({"title":"Draft","text":"Discarded detail","links":["other"]}))?;
+    change(json!({"title":"Final"}))?;
+    let rename = db.revision("Note", "draft")?;
+    db.restore("Note", "draft", original, 10)?;
+    db.edit(&[Edit::Delete { kind: "Note".into(), id: "other".into() }], &who())?;
+    let plan = db.plan_inverse(rename)?;
+    let expected = Some(json!({"title":"Draft"}));
+    assert_eq!(plan.changes[0].proposed, expected);
+    let redo = db.apply_inverse(&plan, 11)?;
+    assert_eq!(db.get("Note", "draft")?, expected);
+    db.apply_inverse(&db.plan_inverse(redo)?, 12)?;
+    assert_eq!(db.get("Note", "draft")?, Some(first));
+    assert!(db.get("Note", "other")?.is_none());
+    Ok(())
+}
+
+#[test]
 fn approved_rows_survive_an_export_without_grants_or_caches() -> Result<()> {
     let dir = tempfile::tempdir_in("/var/tmp")?;
     let db = Store::open(&dir.path().join("one"))?;

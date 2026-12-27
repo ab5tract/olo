@@ -145,17 +145,7 @@ fn replay(on: Option<J>, before: &Option<J>, v: &Version) -> Option<J> {
         (_, _, None) => None,
         // Record creation or restoration replaces `on` directly.
         (_, None, Some(b)) => Some(b.clone()),
-        (Some(mut on), Some(a), Some(b)) => {
-            let fields = b.as_object().into_iter().flatten().map(|(k, _)| k);
-            for f in fields {
-                let was = a.get(f).unwrap_or(&J::Null);
-                if !same(was, &b[f.as_str()]) {
-                    let now = on.get(f).cloned().unwrap_or(J::Null);
-                    on[f.as_str()] = moved(&now, was, &b[f.as_str()]);
-                }
-            }
-            Some(on)
-        }
+        (Some(on), Some(a), Some(b)) => Some(moved(&on, a, b)),
         // If the target created the record and someone else later edited it, removing the creation
         // removes the record.
         (None, Some(_), Some(_)) => None,
