@@ -78,10 +78,9 @@ pub struct Look {
     pub ours_edge: Hsla,
     pub text: Hsla,
     pub dim: Hsla,
-    /// A time and ticks on what the person sent: lighter in the dark
-    /// look, where the blue under them is lighter than an incoming
-    /// bubble's grey (Phone's same grey was 3.2 : 1 there; Codex,
-    /// 2026-11-19).
+    /// What's quiet on what the person sent (its time and ticks, a file's
+    /// size, a poll's votes): at least 4.5 to 1 on its blue, which `dim`,
+    /// made for an incoming bubble and the ground, isn't.
     pub ours_dim: Hsla,
     pub link: Hsla,
     pub accent: Hsla,
@@ -105,7 +104,7 @@ impl Look {
             ours_edge: style::c(olo_kit::palette::mix(ours, p.keyboard_navigation, 0.35)),
             text: ink.text,
             dim: ink.dim,
-            ours_dim: if dark { ink.text.opacity(0.72) } else { ink.dim },
+            ours_dim: style::c(olo_kit::palette::readable(olo_kit::palette::mix(ours, p.document_text, if dark { 0.72 } else { 0.60 }), ours, 4.5)),
             link: style::c(link),
             accent: style::c(p.keyboard_navigation),
             pill: style::day_pill(p).0,
@@ -286,9 +285,11 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
     let normal = font(FontWeight::NORMAL);
     let bold = font(FontWeight::BOLD);
     let ours = m.out;
+    let quiet = if ours { look.ours_dim } else { look.dim };
     let left_room = if place.many && !ours { AVATAR + 8.0 } else { 0.0 };
     let max_w = (col - left_room - 48.0).clamp(120.0, MAX_WIDTH);
-    let meta_g = line(&meta_text(m, time), META, normal.clone(), if ours { look.ours_dim } else { look.dim }, None);
+    let time_in = |ink: Hsla| line(&meta_text(m, time), META, normal.clone(), ink, None);
+    let mut meta_g = time_in(quiet);
     let meta_w = meta_g.w + if ours { TICKS + 2.0 } else { 0.0 };
     let empty = |meta_g: Line| Laid {
         shape: Shape::Service,
@@ -349,7 +350,7 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
             height,
             bubble,
             media: big.is_none().then_some(media),
-            meta: (meta_g, meta_pos),
+            meta: (time_in(look.pill_text), meta_pos),
             meta_over: true,
             reactions,
             big_emoji: big.map(|g| (g, (media.x, media.y))),
@@ -422,7 +423,7 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
         }
         Some(Media::Voice { duration, .. }) => {
             let r = R::new(pad_x, y, inner.min(240.0), 40.0);
-            media_text = Some((line("", META, normal.clone(), look.text, None), line(&olo_tg::clock(*duration), META, normal.clone(), look.dim, None)));
+            media_text = Some((line("", META, normal.clone(), look.text, None), line(&olo_tg::clock(*duration), META, normal.clone(), quiet, None)));
             media = Some(r);
             y += r.h + 4.0;
             width = width.max(r.w);
@@ -434,7 +435,7 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
                 _ => olo_tg::bytes(*bytes),
             };
             let tg = line(&label, TEXT - 0.5, bold.clone(), look.text, Some(inner - 52.0));
-            let dg = line(&detail, META, normal.clone(), look.dim, Some(inner - 52.0));
+            let dg = line(&detail, META, normal.clone(), quiet, Some(inner - 52.0));
             let w = 52.0 + tg.w.max(dg.w);
             let r = R::new(pad_x, y, w.min(inner), 42.0);
             media_text = Some((tg, dg));
@@ -450,7 +451,7 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
             let qg = Para::plain(question, TEXT, bold.clone(), look.text, inner, None);
             let total: u32 = answers.iter().map(|a| a.1).sum::<u32>().max(1);
             let kind = format!("{}{} · {} votes", if *closed { "Final results · " } else { "" }, if *quiz { "Quiz" } else { "Poll" }, voters);
-            let kg = line(&kind, META, normal.clone(), look.dim, Some(inner));
+            let kg = line(&kind, META, normal.clone(), quiet, Some(inner));
             let head = R::new(pad_x, y, inner, qg.h);
             let mut py = y + qg.h + 4.0 + kg.h + 6.0;
             let mut rows = Vec::new();
@@ -476,7 +477,7 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
                 other => (other.label(), String::new()),
             };
             let tg = line(&label, TEXT - 0.5, bold.clone(), look.text, Some(inner));
-            let dg = line(&detail, META, normal.clone(), look.dim, Some(inner));
+            let dg = line(&detail, META, normal.clone(), quiet, Some(inner));
             let r = R::new(pad_x, y, tg.w.max(dg.w).min(inner), tg.h + dg.h + 2.0);
             media_text = Some((tg, dg));
             media = Some(r);
@@ -517,6 +518,7 @@ pub fn lay(m: &Message, place: Place, look: &Look, col: f32, time: &str, sender_
     } else if photo_top && page.is_none() && poll.is_none() {
         // The time on the picture itself.
         meta_over = true;
+        meta_g = time_in(white());
         meta_y = y - pad_y - meta_g.h - 8.0;
         y -= pad_y;
     } else {
@@ -1111,7 +1113,7 @@ fn paint_media(gr: &mut Painter, r: Bounds<Pixels>, m: &Message, laid: &Laid, pp
                 Some(f) => olo_tg::clock(f * duration),
                 None => olo_tg::clock(*duration),
             };
-            let g = line(&t, META, font(FontWeight::NORMAL), look.dim, None);
+            let g = line(&t, META, font(FontWeight::NORMAL), if m.out { look.ours_dim } else { look.dim }, None);
             g.paint(gr, point(left, bottom + px(3.0)));
         }
         Some(Media::Audio { .. }) | Some(Media::File { .. }) => {
@@ -1239,6 +1241,55 @@ pub fn ring(gr: &mut Painter, c: Point<Pixels>, radius: f32, fraction: f32, ink:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The time and ticks on one's own message read at 4.5 to 1 on its colour, in every
+    /// look, light and dark. (Fault: 3.38 to 1 in Classic's light one.)
+    #[test]
+    fn the_time_on_ones_own_message_reads_in_every_look() {
+        use olo_kit::palette::{ThemeMode, contrast, looks, mix};
+        let rgba = |c: Hsla| {
+            let c = olo_kit::Rgba::from(c);
+            [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
+        };
+        let mut faults = Vec::new();
+        for theme in looks::THEMES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let look = Look::of(&looks::palette(theme.id, mode));
+                let (ground, [r, g, b, a]) = (rgba(look.ours), rgba(look.ours_dim));
+                let reads = contrast(mix(ground, [r, g, b, 255], f32::from(a) / 255.0), ground);
+                if reads < 4.5 {
+                    faults.push(format!("{} {mode:?}: {reads:.2}", theme.id));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// A time that lies on a pill of its own takes the colour made for that
+    /// pill, whoever sent it: under a sticker or a large emoji, and on a
+    /// photo, in every look. (Fault: it took a card's quiet grey, 1.1 to 1
+    /// on Classic's light pill, so a sticker's time couldn't be seen.)
+    #[test]
+    fn a_time_on_a_pill_takes_the_pills_colour() {
+        use olo_kit::palette::{ThemeMode, looks};
+        let sticker = Media::Sticker { emoji: "🚂".into(), animated: true, w: 512, h: 512 };
+        let photo = Media::Photo { w: 800, h: 600, thumb: None };
+        for theme in looks::THEMES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let look = Look::of(&looks::palette(theme.id, mode));
+                let over = [("a sticker", "", Some(sticker.clone()), look.pill_text), ("a large emoji", "🎉", None, look.pill_text), ("a photo", "", Some(photo.clone()), white())];
+                for (what, text, media, ink) in over {
+                    let wanted = line("8:35 PM", META, font(FontWeight::NORMAL), ink, None);
+                    for out in [false, true] {
+                        let m = Message { out, text: text.into(), media: media.clone(), ..Message::default() };
+                        let laid = lay(&m, Place { first: true, last: true, many: false }, &look, 600.0, "8:35 PM", None, true);
+                        assert!(laid.meta_over, "{what}'s time lies on a pill");
+                        assert_eq!(format!("{:?}", laid.meta.0.shaped), format!("{:?}", wanted.shaped), "{what}'s time in {} {mode:?}, sent: {out}", theme.id);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_link_preview_measures_and_hits_only_the_visible_rows() {

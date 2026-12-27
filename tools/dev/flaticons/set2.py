@@ -35,7 +35,9 @@ def _(): return page(11, 5, 42, 54, 0) + [L(17, 15, 47, 15, G500, 3.6), S("M17 2
 @icon("header-footer", "Header and footer")
 def _(): return page(11, 5, 42, 54, 0) + [R(11, 5, 42, 11, 3, BLUE_L), R(11, 48, 42, 11, 3, BLUE_L), L(17, 10.5, 34, 10.5, BLUE_D, 3), L(17, 53.5, 28, 53.5, BLUE_D, 3)] + lines(17, 24, 30, 3, 7.5, G400, 3)
 @icon("page-view", "Page view")
-def _(): return page(4, 10, 27, 44, 0) + page(33, 10, 27, 44, 0) + lines(9, 19, 17, 4, 7.5, G400, 3) + lines(38, 19, 17, 4, 7.5, G400, 3)
+def _():
+    small = edged(4, 12, 60, 52, 4, "upto16", spread=True) + edged(2.667, 10.667, 61.333, 53.333, 2.667, "from24 upto24", spread=True) + edged(4, 10, 60, 54, 2, "from32 upto32", spread=True)
+    return small + page(4, 10, 27, 44, 0, c="from48") + page(33, 10, 27, 44, 0, c="from48") + lines(9, 19, 17, 4, 7.5, G400, 3) + lines(38, 19, 17, 4, 7.5, G400, 3)
 @icon("insert-table", "Insert table")
 def _():
     out = [R(5, 9, 54, 46, 4, PAPER, extra=RIMMED), R(5, 9, 54, 12, 4, BLUE), R(5, 15, 54, 6, 0, BLUE)]

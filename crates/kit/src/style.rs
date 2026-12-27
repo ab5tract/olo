@@ -2369,7 +2369,8 @@ fn paint_count(g: &mut Painter, middle: Point<Pixels>, figures: &str, (height, f
 
 /// A card's colours: the gutter it sits
 /// in, the card, its edge, a well in it, the card under the pointer, and
-/// text on it (the document's, and quieter).
+/// text on it (the document's, and quieter: at least 4.5 to 1 on the card,
+/// under the pointer and in the gutter, in every look).
 #[derive(Clone, Copy, Debug)]
 pub struct CardInk {
     pub gutter: Hsla,
@@ -2394,14 +2395,19 @@ pub fn card_ink(palette: &Palette) -> CardInk {
     let ink = palette.document_text;
     let dark = palette.mode == olo_theme::ThemeMode::Dark;
     let see = |a: f32| c([ink[0], ink[1], ink[2], (a * 255.0).round() as u8]);
+    let hover = olo_theme::mix(card, ink, 0.025);
+    // One colour on all three grounds, so words don't change under the
+    // pointer: worked out on the one where they read least.
+    let least = if dark { hover } else { gutter };
+    let dim = olo_theme::readable(olo_theme::mix(least, ink, if dark { 0.52 } else { 0.60 }), least, 4.5);
     CardInk {
         gutter: c(gutter),
         card: c(card),
         edge: c(olo_theme::mix(card, ink, if dark { 0.09 } else { 0.13 })),
         well: see(if dark { 0.06 } else { 0.05 }),
-        hover: c(olo_theme::mix(card, ink, 0.025)),
+        hover: c(hover),
         text: c(ink),
-        dim: see(0.52),
+        dim: c(dim),
     }
 }
 
@@ -3140,6 +3146,34 @@ mod tests {
             assert_eq!(selection_ground(&dark, dark.panel_background, false), olo_theme::mix(dark.list_selected_background, dark.panel_background, 0.5));
             assert_eq!(selection_ground(&dark, dark.panel_background, true), dark.list_selected_background);
         }
+    }
+
+    /// A card's quiet words (a caption under a figure, a label beside its
+    /// value) read at 4.5 to 1 on the card, on the card under the pointer
+    /// and in the gutter, and are quieter than its text, in every look,
+    /// light and dark. (Fault: 3.56 to 1 on Classic's white card, and under
+    /// 4.5 on a card in 54 of the 56.)
+    #[test]
+    fn a_cards_quiet_words_read_in_every_look() {
+        use olo_theme::{ThemeMode, contrast, mix};
+        let rgba = |c: Hsla| {
+            let c = olo_interface::Rgba::from(c);
+            [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
+        };
+        let mut faults = Vec::new();
+        for theme in olo_theme::looks::THEMES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let ink = card_ink(&olo_theme::looks::palette(theme.id, mode));
+                for (on, ground) in [("a card", ink.card), ("the card under the pointer", ink.hover), ("the gutter", ink.gutter)] {
+                    let (ground, [r, g, b, a]) = (rgba(ground), rgba(ink.dim));
+                    let (reads, text) = (contrast(mix(ground, [r, g, b, 255], f32::from(a) / 255.0), ground), contrast(rgba(ink.text), ground));
+                    if reads < 4.5 || reads >= text {
+                        faults.push(format!("{} {mode:?}, {on}: {reads:.2} (its text {text:.2})", theme.id));
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
 
     /// What it costs a selected row's drawing: `cargo test --release -p

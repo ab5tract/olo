@@ -4018,12 +4018,14 @@ rounded by `metrics::CARD_RADIUS`, a hairline edge and a soft shadow,
 its content `metrics::CARD_INSET` in; selected, it lies in the
 selection's colours on a deeper shadow (picked up, not outlined). Its
 colours are `style::card_ink(palette)` (`CardInk`: `gutter` between
-cards, `card`, `edge`, `hover`, `text`, `dim`, and `well` for something
-set into a card, a message's balloon; `dim` and `well` are the text
-colour, see-through, so they read on a selected card too). On dark the
-card is a lift above the paper, not a darker hole in it. Don't head a
-card with a coloured band or a little yellow tab: a card is not a
-window, and a tab on every one repeats the window's own.
+cards, `card`, `edge`, `hover`, `text`, `dim`, and `well` for
+something set into a card, a message's balloon). `dim` is one solid
+colour that reads at 4.5:1 or more on all three grounds in every look.
+`well` is the text colour, see-through. A selected card's quiet words
+take the selection's text colour instead. On dark the card is a lift
+above the paper, not a darker hole in it. Don't head a card with a
+coloured band or a little yellow tab: a card is not a window, and a
+tab on every one repeats the window's own.
 
 ### Acting on what's chosen (`olo_kit::chosen`)
 
