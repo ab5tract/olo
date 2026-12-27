@@ -435,6 +435,7 @@ pub struct ScrollView {
     horizontal: bool,
     /// The vertical bar only while the content overflows.
     auto_hide: bool,
+    vertical_bar_gap: f32,
     border: bool,
     focused: bool,
     background: Option<olo_theme::Rgba>,
@@ -457,6 +458,7 @@ impl ScrollView {
             vertical: true,
             horizontal: false,
             auto_hide: false,
+            vertical_bar_gap: 0.0,
             border: true,
             focused: false,
             background: None,
@@ -498,6 +500,19 @@ impl ScrollView {
     pub fn auto_hide(mut self, on: bool) -> Self {
         self.auto_hide = on;
         self
+    }
+
+    /// Leave this many points between the content and a visible vertical
+    /// bar. When the bar hides, the content gets the full width back.
+    pub fn vertical_bar_gap(mut self, points: f32) -> Self {
+        self.vertical_bar_gap = points.max(0.0);
+        self
+    }
+
+    /// Width reserved for a vertical bar and its gap, excluding the
+    /// frame. A heading above the view can use the same right edge.
+    pub fn vertical_bar_space(&self) -> f32 {
+        if self.vertical && (!self.auto_hide || self.handle.max_offset().height > px(0.5)) { SCROLL_BAR + self.vertical_bar_gap } else { 0.0 }
     }
 
     pub fn horizontal(mut self, on: bool) -> Self {
@@ -564,9 +579,9 @@ impl IntoElement for ScrollView {
         // points would be three device pixels at 1.5×, a gap of one).
         let s = olo_interface::scale_factor();
         let inset = if self.border { style::line_pixels(s) * 2.0 / s } else { 0.0 };
-        let overflows = self.handle.max_offset().height > px(0.5);
-        let (vbar, hbar) = (self.vertical && (!self.auto_hide || overflows), self.horizontal);
-        let right = inset + if vbar { SCROLL_BAR } else { 0.0 };
+        let bar = self.vertical_bar_space();
+        let (vbar, hbar) = (bar > 0.0, self.horizontal);
+        let right = inset + bar;
         let bottom = inset + if hbar { SCROLL_BAR } else { 0.0 };
         let (border, focused, background) = (self.border, self.focused, self.background);
         let (above, below) = self.margin;
@@ -606,7 +621,7 @@ impl IntoElement for ScrollView {
             // changes.
             let handle = self.handle.clone();
             content = content.on_scroll(move |_, cx| {
-                if (handle.max_offset().height > px(0.5)) != overflows {
+                if (handle.max_offset().height > px(0.5)) != vbar {
                     cx.invalidate_owner();
                 }
             });

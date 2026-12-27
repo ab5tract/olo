@@ -5533,6 +5533,11 @@ it.
   frame's height; a field of lines with room round its text has it here,
   not as padding in what scrolls, where a line scrolled up past the top
   left its feet showing in the room (Armada's message bar).
+  `vertical_bar_gap(points)` leaves room between the content and a
+  visible vertical bar. The default is zero. OTalk uses `metrics::TIGHT`
+  for forms on the panel so the values clear the scrollbar. When the
+  bar hides, the form uses the full width again. A heading above the
+  view can reserve `vertical_bar_space()` for the bar and its gap.
   `auto_hide(true)` shows the vertical bar only while what it holds
   overflows (panes side by side); its content scrolls (clipped to the
   view, measured) with the bar hidden too, so the bar comes as soon as

@@ -257,6 +257,19 @@ in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
   margins is laid out differently: it is now as wide as that child's
   margin box. olo-interface's
   `a_set_width_takes_its_margins_in_what_holds_it` fails without it.
+  A sixth patch in `src/tree/cache.rs` keeps a measured dimension
+  separate from a known one even when the numbers match. A block
+  measured its child at 40 points, then gave it exactly 40 points.
+  Taffy reused the first layout and left a 50% grandchild at 40 points
+  instead of 20. The regression in olo-interface is
+  `a_percentage_resolves_when_the_measured_height_becomes_definite`.
+  Nested flex containers asked for the same measurements repeatedly.
+  The seventh patch lets a node keep several measurements with the same
+  width under different constraints. Its nine inline slots grow to 24
+  only when the first displaced key comes back before layout. In
+  `src/compute/flexbox.rs`, an explicit minimum also skips the unused
+  min-content measurement. The regression in olo-interface is
+  `nested_flex_containers_reuse_measurements_across_sizing_passes`.
 - **brush-interactive 0.4.0** (MIT): brush's line editor gives no way in
   for its hints or for the lines entered. The patch adds `src/hooks.rs`
   (`set_hooks`: a program's own hinter, given the shell's folder and last
