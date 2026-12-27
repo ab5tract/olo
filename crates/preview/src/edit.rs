@@ -150,6 +150,8 @@ pub enum Put {
     /// Replace this file at its own name. Refuse a missing file or a
     /// link, even one that leads to the same file.
     OverLeaf(Identity),
+    /// Replace the link itself only while both it and the file read through it match.
+    OverLink { link: Identity, file: Identity },
     /// A new file, never over anything. A name taken tries the next of
     /// `base`'s by Tracker's rule (“NAME 2.png”) after the one asked for,
     /// never a lower one and never one in `promised` (the names promised
@@ -201,12 +203,17 @@ type Report = Box<dyn Fn(EditEvent) + Send>;
 
 enum Message {
     Job(Job),
-    Revisit(Report),
+    Revisit(PathBuf, Option<(Leaf, Identity)>, Report),
+}
+
+enum Write {
+    Document(Put),
+    Turn,
 }
 
 enum Job {
     Show(Vec<Op>),
-    Save { id: u64, ops: Vec<Op>, from: PathBuf, to: PathBuf, put: Put, stop: Option<Stop> },
+    Save { id: u64, ops: Vec<Op>, from: PathBuf, to: PathBuf, write: Write, stop: Option<Stop> },
     Copy(Vec<Op>, CopyReply),
 }
 
@@ -324,6 +331,22 @@ pub struct Editor {
     next_save: u64,
 }
 
+/// The directory entry Quick Look saw before loading a picture. A turn
+/// replaces this entry even when the preview read through a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaf {
+    File(Identity),
+    Link(Identity),
+}
+
+impl Leaf {
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let meta = std::fs::symlink_metadata(path)?;
+        let id = Identity::of(&meta);
+        Ok(if meta.is_symlink() { Self::Link(id) } else { Self::File(id) })
+    }
+}
+
 impl Editor {
     /// Edit the picture at `path` (`size` as shown); `send` gets the
     /// worker's events on its thread.
@@ -337,16 +360,27 @@ impl Editor {
     /// reads it is never edited or saved over: its showing fails, and its
     /// saves fail ([`SaveWhy::Changed`]).
     pub fn of_shown(path: PathBuf, size: (u32, u32), shown: Option<Identity>, send: impl Fn(EditEvent) + Send + 'static) -> Editor {
+        Self::start(path, size, shown, None, send)
+    }
+
+    /// Check both the name a turn will replace and the file shown.
+    pub fn of_entry(path: PathBuf, size: (u32, u32), shown: Identity, leaf: Leaf, send: impl Fn(EditEvent) + Send + 'static) -> Editor {
+        Self::start(path, size, Some(shown), Some(leaf), send)
+    }
+
+    fn start(path: PathBuf, size: (u32, u32), shown: Option<Identity>, leaf: Option<Leaf>, send: impl Fn(EditEvent) + Send + 'static) -> Editor {
         let (to, from) = mpsc::channel();
         let p = path.clone();
-        std::thread::Builder::new().name("image-edit".into()).spawn(move || work(p, shown, from, Box::new(send))).ok();
+        std::thread::Builder::new().name("image-edit".into()).spawn(move || work(p, shown, leaf, from, Box::new(send))).ok();
         Editor { path, ops: Vec::new(), undone: Vec::new(), saved: Vec::new(), original: size, to, busy: false, saving: false, next_save: 0 }
     }
 
     /// Resume editing the picture at this name if it is still the file
     /// the worker read or saved. Earlier jobs keep their own recipient.
-    pub fn revisit(&mut self, send: impl Fn(EditEvent) + Send + 'static) {
-        let _ = self.to.send(Message::Revisit(Box::new(send)));
+    /// If the window saw an entry outside the known sequence of turns,
+    /// only a save still in flight can account for it.
+    pub fn revisit(&mut self, check: Option<(Leaf, Identity)>, send: impl Fn(EditEvent) + Send + 'static) {
+        let _ = self.to.send(Message::Revisit(self.path.clone(), check, Box::new(send)));
     }
 
     pub fn ops(&self) -> &[Op] {
@@ -432,8 +466,18 @@ impl Editor {
     /// [`Editor::save_snapshot`], put under its name as `put` says, and
     /// stopped before that if `stop` says so.
     pub fn save_put(&mut self, from: PathBuf, to: PathBuf, ops: Vec<Op>, put: Put, stop: Option<Stop>) -> Result<u64, String> {
+        self.queue_save(from, to, ops, Write::Document(put), stop)
+    }
+
+    /// Quick Look turns the entry it showed. Save As can choose any name,
+    /// including an earlier name of the same document.
+    pub fn save_turn(&mut self, stop: Option<Stop>) -> Result<u64, String> {
+        self.queue_save(self.path.clone(), self.path.clone(), self.ops.clone(), Write::Turn, stop)
+    }
+
+    fn queue_save(&mut self, from: PathBuf, to: PathBuf, ops: Vec<Op>, write: Write, stop: Option<Stop>) -> Result<u64, String> {
         let id = self.next_save;
-        self.to.send(Message::Job(Job::Save { id, ops, from, to, put, stop })).map_err(|e| e.to_string())?;
+        self.to.send(Message::Job(Job::Save { id, ops, from, to, write, stop })).map_err(|e| e.to_string())?;
         self.next_save += 1;
         self.saving = true;
         Ok(id)
@@ -461,22 +505,23 @@ impl Editor {
     }
 }
 
-fn work(path: PathBuf, shown: Option<Identity>, from: mpsc::Receiver<Message>, mut send: Report) {
+fn work(mut path: PathBuf, shown: Option<Identity>, leaf: Option<Leaf>, from: mpsc::Receiver<Message>, mut send: Report) {
     // The original pixels and the file last read or saved at this name.
-    let mut source: Option<(DynamicImage, Identity)> = None;
+    let mut source: Option<(DynamicImage, Identity, Option<Identity>)> = None;
     let mut revisited = false;
     // The last result and the steps that made it.
     let mut last: Option<(Vec<Op>, DynamicImage)> = None;
     let mut pending = None;
     while let Some(message) = pending.take().or_else(|| from.recv().ok()) {
         let mut job = match message {
-            Message::Revisit(next) => {
+            Message::Revisit(at, check, next) => {
+                path = at;
                 send = next;
                 revisited = true;
                 // Another program can replace the picture before Saved
                 // reaches Quick Look. Discard the old pixels if it did.
-                if let Some((_, id)) = &source
-                    && Identity::at(&path).ok().flatten() != Some(*id)
+                if let Some((_, id, _)) = &source
+                    && (check.is_some_and(|seen| seen != (Leaf::File(*id), *id)) || Identity::at(&path).ok().flatten() != Some(*id))
                 {
                     source = None;
                     last = None;
@@ -499,7 +544,7 @@ fn work(path: PathBuf, shown: Option<Identity>, from: mpsc::Receiver<Message>, m
         if source.is_none() {
             // The queued steps belong to the earlier picture. They
             // cannot be replayed on a replacement.
-            let loaded = if revisited { Err(SaveWhy::Changed) } else { read(&path, shown) };
+            let loaded = if revisited { Err(SaveWhy::Changed) } else { read(&path, shown, leaf) };
             match loaded {
                 Ok(picture) => source = Some(picture),
                 Err(why) => {
@@ -516,7 +561,7 @@ fn work(path: PathBuf, shown: Option<Identity>, from: mpsc::Receiver<Message>, m
                 }
             }
         }
-        let (src, source_id) = source.as_mut().expect("loaded");
+        let (src, source_id, link) = source.as_mut().expect("loaded");
         let ops = match &job {
             Job::Show(ops) | Job::Save { ops, .. } | Job::Copy(ops, _) => ops,
         };
@@ -548,17 +593,23 @@ fn work(path: PathBuf, shown: Option<Identity>, from: mpsc::Receiver<Message>, m
                 let result = DynamicImage::ImageRgba8(img.to_rgba8()).write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png);
                 reply.send(result.map(|()| png).map_err(|e| CopyError::Picture(e.to_string())));
             }
-            Job::Save { id, ops, from, to, put, stop } => {
-                let put = match put {
-                    Put::OverRead => Put::OverOnly(*source_id),
-                    Put::Over if revisited && to == path => Put::OverLeaf(*source_id),
-                    put => put,
+            Job::Save { id, ops, from, to, write, stop } => {
+                let put = match write {
+                    Write::Document(Put::OverRead) => Put::OverOnly(*source_id),
+                    Write::Document(put) => put,
+                    Write::Turn => match *link {
+                        Some(link) => Put::OverLink { link, file: *source_id },
+                        None => Put::OverLeaf(*source_id),
+                    },
                 };
                 match publish(img, &to, &put, stop.as_deref()) {
                     Ok((at, identity)) => {
                         // (What is at the name now is this window's.)
                         if at == path {
                             *source_id = identity;
+                            if !matches!(put, Put::OverOnly(_)) {
+                                *link = None;
+                            }
                         }
                         send(EditEvent::Saved { id, to: at, ops, identity: Some(identity) })
                     }
@@ -570,20 +621,26 @@ fn work(path: PathBuf, shown: Option<Identity>, from: mpsc::Receiver<Message>, m
 }
 
 /// The picture at `path`, and what the file was as it was read, through
-/// the one descriptor, decoded as it streams from it: a plain file only,
-/// no link at its name followed once its folder is found, and opened
-/// without waiting. When `shown` is the file a window shows, any other
-/// there now is not read ([`SaveWhy::Changed`]).
-fn read(path: &Path, shown: Option<Identity>) -> Result<(DynamicImage, Identity), SaveWhy> {
+/// the one descriptor. A turn replaces a link at the final name, so
+/// remember the link too. Refuse a different file from the one shown.
+fn read(path: &Path, shown: Option<Identity>, expected: Option<Leaf>) -> Result<(DynamicImage, Identity, Option<Identity>), SaveWhy> {
     let at = |e: io::Error| SaveWhy::Io(path.to_path_buf(), e);
+    let leaf = Leaf::at(path).map_err(at)?;
+    if expected.is_some_and(|expected| expected != leaf) {
+        return Err(SaveWhy::Changed);
+    }
+    let link = match leaf {
+        Leaf::Link(id) => Some(id),
+        Leaf::File(_) => None,
+    };
     let entry = Entry::open_to_read(path).map_err(at)?.ok_or_else(|| at(io::ErrorKind::NotFound.into()))?;
     let file = entry.read_file().map_err(at)?;
     let identity = Identity::of(&file.metadata().map_err(at)?);
-    if shown.is_some_and(|shown| shown != identity) {
+    if shown.is_some_and(|shown| shown != identity) || matches!(leaf, Leaf::File(id) if id != identity) {
         return Err(SaveWhy::Changed);
     }
     let (img, _) = olo_images::open_file(&file, path).map_err(SaveWhy::Unmade)?;
-    Ok((img, identity))
+    Ok((img, identity, link))
 }
 
 /// Encode `img` for `path`'s format and write it atomically.
@@ -658,14 +715,13 @@ fn publish_draft(
     let folder = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let in_folder = |e: io::Error| SaveWhy::Io(folder.to_path_buf(), e);
     let Some(name) = to.file_name() else { return Err(in_folder(io::ErrorKind::InvalidInput.into())) };
-    // A resumed Quick Look save checks the name itself. It must never
-    // write through a link that appeared after the first turn.
+    // A rotation checks the name itself from the first turn.
     let entry = match put {
         Put::OverOnly(_) => match Entry::open(to).map_err(in_folder)? {
             Some(entry) => entry,
             None => Entry::leaf(folder, name).map_err(in_folder)?,
         },
-        Put::Over | Put::OverRead | Put::OverLeaf(_) | Put::New { .. } => Entry::leaf(folder, name).map_err(in_folder)?,
+        Put::Over | Put::OverRead | Put::OverLeaf(_) | Put::OverLink { .. } | Put::New { .. } => Entry::leaf(folder, name).map_err(in_folder)?,
     };
     // (Whatever is at a new file's name is never its model.)
     let mode = match put {
@@ -697,6 +753,12 @@ fn publish_draft(
     };
     match put {
         Put::Over | Put::OverRead => entry.put_in_place(draft, calls).map(|_| (at.clone(), identity)).map_err(refused),
+        Put::OverLink { link, file } => {
+            if !std::fs::symlink_metadata(to).is_ok_and(|m| m.is_symlink() && Identity::of(&m) == *link) || !std::fs::metadata(to).is_ok_and(|m| Identity::of(&m) == *file) {
+                return Err(SaveWhy::Changed);
+            }
+            entry.put_in_place(draft, calls).map(|_| (at.clone(), identity)).map_err(refused)
+        }
         Put::OverOnly(read) | Put::OverLeaf(read) => match entry.look().map_err(|e| SaveWhy::Io(at.clone(), e))? {
             Held::Nothing if matches!(put, Put::OverOnly(_)) => entry.put_new(draft, calls).map(|_| (at.clone(), identity)).map_err(refused),
             Held::File(there) if there == *read => entry.replace(draft, read, calls).map(|_| (at.clone(), identity)).map_err(refused),
@@ -757,6 +819,48 @@ mod tests {
     }
 
     #[test]
+    fn first_picture_save_keeps_a_replacement_after_encoding() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture.png");
+        let other = dir.path().join("other.png");
+        picture(3, 2).save(&path).unwrap();
+        picture(7, 4).save(&other).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut editor = Editor::new(path.clone(), (3, 2), move |ev| tx.send(ev).unwrap());
+        editor.push(Op::RotateRight);
+        assert!(matches!(rx.recv_timeout(HANG_GUARD).unwrap(), EditEvent::Shown { .. }));
+        let to = path.clone();
+        let swap: Stop = Box::new(move || {
+            fs::rename(&other, &to).unwrap();
+            false
+        });
+        editor.save_turn(Some(swap)).unwrap();
+        let saved = rx.recv_timeout(HANG_GUARD).unwrap();
+        assert!(matches!(saved, EditEvent::SaveFailed { why: SaveWhy::Changed, .. }), "{saved:?}");
+        assert_eq!(image::open(path).unwrap().to_rgba8(), picture(7, 4).to_rgba8());
+    }
+
+    #[test]
+    fn first_picture_save_refuses_a_file_in_place_of_the_original_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("link.png");
+        let target = dir.path().join("target.png");
+        picture(3, 2).save(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut editor = Editor::new(path.clone(), (3, 2), move |ev| tx.send(ev).unwrap());
+        editor.push(Op::RotateRight);
+        assert!(matches!(rx.recv_timeout(HANG_GUARD).unwrap(), EditEvent::Shown { .. }));
+        std::fs::rename(&target, &path).unwrap();
+        editor.save_turn(None).unwrap();
+        let saved = rx.recv_timeout(HANG_GUARD).unwrap();
+        assert!(matches!(saved, EditEvent::SaveFailed { why: SaveWhy::Changed, .. }), "{saved:?}");
+        assert_eq!(image::open(path).unwrap().to_rgba8(), picture(3, 2).to_rgba8());
+    }
+
+    #[test]
     fn resumed_picture_save_keeps_a_file_swapped_in_after_encoding() {
         check_resumed_save(false);
     }
@@ -779,14 +883,14 @@ mod tests {
         let mut editor = Editor::new(path.clone(), (3, 2), move |ev| first.send(ev).unwrap());
         let next = || rx.recv_timeout(HANG_GUARD).expect("the picture worker did not answer");
         editor.push(Op::RotateRight);
-        editor.save(path.clone()).unwrap();
+        editor.save_turn(None).unwrap();
         assert!(matches!(next(), EditEvent::Shown { .. }));
         assert!(matches!(next(), EditEvent::Saved { .. }));
         // The first turn replaces the link itself.
         assert!(path.is_file() && !path.is_symlink());
         assert_eq!(image::open(&original).unwrap().to_rgba8(), picture(3, 2).to_rgba8());
 
-        editor.revisit(move |ev| tx.send(ev).unwrap());
+        editor.revisit(None, move |ev| tx.send(ev).unwrap());
         editor.push(Op::RotateRight);
         assert!(matches!(next(), EditEvent::Shown { .. }));
         let other = dir.path().join("other.png");
@@ -802,7 +906,7 @@ mod tests {
                 false
             }))
         };
-        editor.save_put(path.clone(), path.clone(), editor.ops().to_vec(), Put::Over, stop).unwrap();
+        editor.save_turn(stop).unwrap();
         let saved = next();
         assert!(matches!(saved, EditEvent::SaveFailed { why: SaveWhy::Changed, .. }), "{saved:?}");
         assert_eq!(path.is_symlink(), new_link);

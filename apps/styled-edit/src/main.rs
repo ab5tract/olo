@@ -3148,11 +3148,6 @@ impl Drop for Opening {
     }
 }
 
-/// Says something went wrong, with no window to say it over.
-fn app_error(message: String) {
-    app_error_window(&message, || {});
-}
-
 fn app_error_window(message: &str, dismissed: impl Fn() + Send + Sync + 'static) -> olo_kit::WindowId {
     open_app_alert("StyledEdit", "warning", message, &["OK"], move |_| dismissed()).id()
 }
@@ -3238,7 +3233,7 @@ impl Hub {
         }
         // A folder (dropped, named): said so, no window opened for it.
         if path.is_dir() {
-            return app_error(olo_kit::tr!("“{}” is a folder: StyledEdit opens files.", file_name(&path)));
+            return self.report_file_error(&olo_kit::tr!("“{}” is a folder: StyledEdit opens files.", file_name(&path)));
         }
         let file = path.clone();
         self.add_window(Some(path), 0, move |d, cx| d.load(file, cx));
@@ -3429,7 +3424,7 @@ impl Hub {
                             d.reset(doc, 0..0);
                         });
                     }
-                    Err(e) => app_error(olo_kit::tr!("“{}” couldn't be imported. {}", file_name(&path), e)),
+                    Err(e) => self.report_file_error(&olo_kit::tr!("“{}” couldn't be imported. {}", file_name(&path), e)),
                 }
                 // The document or the alert is asked for, and counts
                 // itself from here.
@@ -4885,7 +4880,7 @@ impl DocView {
             // and StyledEdit says the file couldn't be read.
             Work::Closing => {
                 self.saving = None;
-                return app_error(not_saved_unread_said(&file_name(&chose.path)));
+                return self.file_work_error(not_saved_unread_said(&file_name(&chose.path)), None);
             }
             // A name chosen in Save As while the window reads or writes
             // isn't written: what it holds is about to be replaced, or
@@ -5188,12 +5183,12 @@ impl DocView {
             },
             saving::Outcome::Refused(refused, next, found) => self.refused(&path, refused, next, found, after, cx),
             saving::Outcome::Unreadable(unread) => {
+                self.file_work_error(olo_kit::tr!("“{}” couldn't be saved. {}", name, pictures_unread_said(&unread)), Some(cx));
                 self.save_ended(cx);
-                self.error(olo_kit::tr!("“{}” couldn't be saved. {}", name, pictures_unread_said(&unread)), cx);
             }
             saving::Outcome::Failed(e) => {
+                self.file_work_error(olo_kit::tr!("“{}” couldn't be saved. {}", name, e), Some(cx));
                 self.save_ended(cx);
-                self.error(olo_kit::tr!("“{}” couldn't be saved. {}", name, e), cx);
             }
         }
     }
@@ -5265,12 +5260,12 @@ impl DocView {
             // under the name; or, the undo made, theirs back under the name
             // and a file left from the save under the hidden one.)
             entry::Refused::Unfinished { displaced, back, .. } => {
-                self.save_ended(cx);
                 let mut said = unfinished_said(&name, &displaced.to_string_lossy(), back, found.elsewhere.as_deref());
                 if let Some(k) = &kept {
                     said = format!("{said} {}", kept_said(k, found.elsewhere.as_deref()));
                 }
-                app_error(format!("{}\n\n{said}", olo_kit::tr!("Couldn’t finish saving “{}”.", name)));
+                self.file_work_error(format!("{}\n\n{said}", olo_kit::tr!("Couldn’t finish saving “{}”.", name)), None);
+                self.save_ended(cx);
             }
             entry::Refused::Failed { error, put, .. } => {
                 // The new file is under the window's own name, its folder
@@ -5288,12 +5283,12 @@ impl DocView {
                     self.doc.saved_generation = 0;
                     cx.invalidate();
                 }
-                self.save_ended(cx);
                 let mut said = olo_kit::tr!("“{}” couldn't be saved. {}", name, error);
                 if let Some(k) = &kept {
                     said = format!("{said} {}", kept_said(k, found.elsewhere.as_deref()));
                 }
-                self.error(said, cx);
+                self.file_work_error(said, Some(cx));
+                self.save_ended(cx);
             }
         }
     }

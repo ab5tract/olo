@@ -722,6 +722,12 @@ impl PreviewView {
         }
     }
 
+    /// The directory entry and the file read for this picture, together
+    /// from the load that supplied the displayed pixels.
+    pub fn shown_picture(&self) -> Option<(crate::edit::Leaf, olo_kit_base::files::Identity)> {
+        self.picture_source.map(|source| (source.leaf, source.file()))
+    }
+
     /// What is shown, once loaded.
     pub fn body(&self) -> Option<&Body> {
         self.body.as_ref()

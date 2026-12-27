@@ -3653,6 +3653,36 @@ mod key_tests {
     }
 
     #[test]
+    fn save_as_can_return_to_the_first_name() {
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("A.png");
+        let b = dir.path().join("B.png");
+        let moved = dir.path().join("moved.png");
+        picture_fixture(&a);
+        let window = open(a.clone(), false);
+        loaded(&window, "A.png");
+        let (events, deliver) = hold_picture_replies(&window);
+        window.update(|d, cx| d.run("rotate-right", cx));
+        for path in [&b, &a] {
+            let to = path.clone();
+            window.update(move |d, cx| d.chosen(Purpose::SaveAs, to, After::Nothing, cx));
+            let answer = picture_save_reply(&events);
+            expect_picture_write(&answer, path, Some(1));
+            deliver(answer);
+            assert_eq!(shown_document(&window), (file_name(path), false));
+            if path == &b {
+                std::fs::rename(&a, &moved).unwrap();
+            }
+        }
+        window.close();
+        assert_eq!(image::image_dimensions(moved).unwrap(), (30, 10));
+        for path in [a, b] {
+            assert_eq!(image::image_dimensions(path).unwrap(), (10, 30));
+        }
+    }
+
+    #[test]
     fn viewer_updates_the_window_path_when_save_as_keeps_the_basename() {
         let _lint = olo_kit::lint::Lint::new();
         let dir = tempfile::tempdir().unwrap();
