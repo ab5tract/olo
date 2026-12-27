@@ -20,89 +20,85 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     timescale: u32,
-    /// Media ticks before the edit list's first visible picture.
-    pub(crate) lead: u32,
-    audio: Option<crate::trim::AudioTrack>,
     samples: u32,
     duration: u64,
     /// What its decoder starts from.
     start: Start,
-    /// Later sample entries' parameter sets (another encoder's stream,
-    /// where a recording's failed), each from its first sample.
-    later: Vec<(u32, Vec<u8>)>,
+    /// Each later decoder configuration and its first sample.
+    later: Vec<(u32, Start)>,
 }
 
-/// A later sample entry's parameter sets, as its decoder is given them
-/// before its first sample: H.264's SPS and PPS (Annex B), AV1's
-/// configOBUs. (HEVC's: none; no recording goes on in another's.)
-fn entry_sets(entry: &[u8]) -> Option<Vec<u8>> {
-    let boxes = entry.get(86..)?;
-    match entry.get(4..8)? {
-        b"avc1" | b"avc3" => {
-            let c = crate::trim::find(boxes, b"avcC")?;
-            let mut out = Vec::new();
-            crate::trim::avc_sets(c, |set| {
-                out.extend_from_slice(&[0, 0, 0, 1]);
-                out.extend_from_slice(set);
-            })?;
-            Some(out)
-        }
-        b"av01" => crate::trim::find(boxes, b"av1C").and_then(|c| c.get(4..)).map(<[u8]>::to_vec),
-        _ => None,
-    }
-}
-
-/// A decoder's start: H.264's parameter sets (Annex B, sent before the
-/// first sample), HEVC's `hvcC`, AV1's configOBUs (its sequence header,
-/// sent before the first sample).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Start {
-    H264(Vec<u8>),
+    H264 { sets: Vec<u8>, nal_len: usize },
     Hevc(Vec<u8>),
     Av1(Vec<u8>),
 }
 
+impl Start {
+    fn from_entry(entry: &[u8]) -> Option<Self> {
+        let boxes = entry.get(86..)?;
+        let config = |kind| crate::trim::find(boxes, kind);
+        match entry.get(4..8)? {
+            b"avc1" | b"avc3" => {
+                let c = config(b"avcC")?;
+                let nal_len = usize::from(*c.get(4)? & 3) + 1;
+                let mut sets = Vec::new();
+                crate::trim::avc_sets(c, |set| {
+                    sets.extend_from_slice(&[0, 0, 0, 1]);
+                    sets.extend_from_slice(set);
+                })?;
+                Some(Self::H264 { sets, nal_len })
+            }
+            b"av01" => Some(Self::Av1(config(b"av1C")?.get(4..)?.to_vec())),
+            b"hvc1" | b"hev1" => Some(Self::Hevc(config(b"hvcC")?.to_vec())),
+            _ => None,
+        }
+    }
+}
+
 impl Video {
     pub fn open(path: &Path) -> Result<Video, String> {
-        let crate::trim::Movie { reader, track, start: lead, audio, entries, .. } = crate::trim::Movie::open(path)?;
+        let crate::trim::Movie { reader, track, entries, .. } = crate::trim::Movie::open(path)?;
         let t = &reader.tracks()[&track];
+        let mut entries = entries.into_iter();
+        let (_, first) = entries.next().ok_or("no video entry")?;
+        let (width, height) = crate::trim::dimensions(&first);
+        let start = Start::from_entry(&first).ok_or("invalid video sample configuration")?;
         let mut later = Vec::new();
-        for (from, e) in entries.iter().skip(1) {
-            if !matches!(&e[4..8], b"hvc1" | b"hev1") {
-                later.push((*from, entry_sets(e).ok_or("invalid video sample configuration")?));
+        for (from, e) in entries {
+            let next = Start::from_entry(&e).ok_or("invalid video sample configuration")?;
+            // The HEVC decoder keeps its configuration for the entire stream.
+            if std::mem::discriminant(&start) != std::mem::discriminant(&next) || (matches!(start, Start::Hevc(_)) && start != next) {
+                return Err("the video changes codec or HEVC configuration".into());
             }
+            later.push((from, next));
         }
-        let entry = entries.into_iter().next().map(|(_, e)| e).ok_or("no video entry")?;
-        // (A visual sample entry: 8 bytes of header and 78 of fields, then
-        // its boxes.)
-        let config = |kind: &[u8; 4]| entry.get(86..).and_then(|b| crate::trim::find(b, kind)).map(<[u8]>::to_vec);
-        let start = match &entry[4..8] {
-            b"hvc1" | b"hev1" => Start::Hevc(config(b"hvcC").ok_or("an HEVC video without its configuration")?),
-            b"av01" => Start::Av1(config(b"av1C").and_then(|c| c.get(4..).map(<[u8]>::to_vec)).ok_or("an AV1 video without its configuration")?),
-            _ => Start::H264(entry_sets(&entry).ok_or("an H.264 video without its configuration")?),
-        };
-        let (width, height) = crate::trim::dimensions(&entry);
         if t.timescale() == 0 {
             return Err("a movie or track clock is missing".into());
         }
-        let (timescale, samples, duration) = (t.timescale(), t.sample_count(), t.duration().as_millis() as u64);
-        Ok(Video { reader: Mutex::new(reader), track, width, height, timescale, lead: lead.unwrap_or(0), audio, samples, duration, start, later })
+        let (timescale, samples, duration) = (t.timescale(), t.sample_count(), t.duration_ticks());
+        Ok(Video { reader: Mutex::new(reader), track, width, height, timescale, samples, duration, start, later })
     }
 
-    /// Export reads the sound from the same file after the last picture.
-    pub(crate) fn into_audio(self) -> Option<(crate::trim::Reader, crate::trim::AudioTrack)> {
-        Some((self.reader.into_inner().unwrap_or_else(|e| e.into_inner()), self.audio?))
+    /// Inspect the selected video and its companion tracks before encoding.
+    pub(crate) fn with_tracks<T>(&self, f: impl FnOnce(&crate::trim::Reader, &mp4::Mp4Track) -> T) -> T {
+        let reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        f(&reader, &reader.tracks()[&self.track])
     }
 
-    /// Whether sample `i` starts a stream (the first, or a later sample
-    /// entry's first, whose sets `dec` is given).
+    pub(crate) fn into_reader(self) -> crate::trim::Reader {
+        self.reader.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether sample `i` starts a stream with new parameter sets.
     fn fresh(&self, dec: &mut Decoder, i: u32) -> bool {
-        match self.later.iter().find(|(from, _)| *from == i) {
-            Some((_, sets)) => {
-                dec.restart(sets);
+        match self.later.binary_search_by_key(&i, |&(from, _)| from) {
+            Ok(at) => {
+                dec.restart(&self.later[at].1);
                 true
             }
-            None => i == 1,
+            Err(_) => i == 1,
         }
     }
 
@@ -112,7 +108,7 @@ impl Video {
     }
 
     pub fn seconds(&self) -> f64 {
-        self.duration as f64 / 1000.0
+        self.duration as f64 / f64::from(self.timescale)
     }
 
     /// Each picture in order, full size (RGB), with when it shows from
@@ -225,7 +221,7 @@ impl Video {
 /// A video's decoder, of its codec.
 enum Decoder {
     /// (With its parameter sets, and the colour they say.)
-    H264(Box<openh264::decoder::Decoder>, Vec<u8>, (u8, bool)),
+    H264(Box<openh264::decoder::Decoder>, Vec<u8>, usize, (u8, bool)),
     Hevc(Box<olo_images::hevc::Decoder>),
     Av1(olo_images::av1::Decoder, Vec<u8>),
 }
@@ -233,7 +229,7 @@ enum Decoder {
 impl Decoder {
     fn new(start: &Start) -> Result<Decoder, String> {
         Ok(match start {
-            Start::H264(params) => Decoder::H264(Box::new(openh264::decoder::Decoder::new().map_err(|e| e.to_string())?), params.clone(), colour_of(params)),
+            Start::H264 { sets, nal_len } => Decoder::H264(Box::new(openh264::decoder::Decoder::new().map_err(|e| e.to_string())?), sets.clone(), *nal_len, colour_of(sets)),
             Start::Hevc(record) => {
                 let config = olo_images::hevc::config(record).ok_or("an HEVC configuration Olo can't read")?;
                 // (One thread: each sample's picture out at once, none held.)
@@ -249,17 +245,16 @@ impl Decoder {
     /// that size.
     fn decode(&mut self, sample: &[u8], first: bool, size: (u32, u32), rgb: &mut [u8]) -> Result<bool, String> {
         let pictures = match self {
-            Decoder::H264(dec, params, colour) => {
+            Decoder::H264(dec, params, nal_len, colour) => {
                 let mut annex_b = if first { params.clone() } else { Vec::new() };
                 let mut b = sample;
-                while b.len() >= 4 {
-                    let n = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
-                    if b.len() < 4 + n {
-                        break;
-                    }
+                while !b.is_empty() {
+                    let (prefix, rest) = b.split_at_checked(*nal_len).ok_or("missing H.264 NAL length")?;
+                    let n = prefix.iter().fold(0usize, |n, &byte| n << 8 | usize::from(byte));
+                    let (nal, rest) = rest.split_at_checked(n).ok_or("incomplete H.264 NAL unit")?;
                     annex_b.extend_from_slice(&[0, 0, 0, 1]);
-                    annex_b.extend_from_slice(&b[4..4 + n]);
-                    b = &b[4 + n..];
+                    annex_b.extend_from_slice(nal);
+                    b = rest;
                 }
                 return Ok(match dec.decode(&annex_b).map_err(|e| e.to_string())? {
                     Some(yuv) => {
@@ -293,14 +288,15 @@ impl Decoder {
     }
 
     /// Another stream's parameter sets from the next sample (`fresh`).
-    fn restart(&mut self, sets: &[u8]) {
-        match self {
-            Decoder::H264(_, params, colour) => {
-                *params = sets.to_vec();
+    fn restart(&mut self, next: &Start) {
+        match (self, next) {
+            (Decoder::H264(_, params, len, colour), Start::H264 { sets, nal_len }) => {
+                params.clone_from(sets);
+                *len = *nal_len;
                 *colour = colour_of(sets);
             }
-            Decoder::Av1(_, config) => *config = sets.to_vec(),
-            Decoder::Hevc(_) => {}
+            (Decoder::Av1(_, config), Start::Av1(sets)) => config.clone_from(sets),
+            _ => {}
         }
     }
 

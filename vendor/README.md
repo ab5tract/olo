@@ -187,6 +187,9 @@ in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
   `avc1.rs`, `hev1.rs` and `vp09.rs`, marked "Olo:") looks through the
   entry's boxes for it. Its sample-file doc example fails as published
   (the file isn't in the crate).
+  `src/mp4box/edts.rs` scans the children of an edit box so padding
+  before the edit list no longer hides it. It checks child sizes and
+  rejects duplicate lists.
   In `src/track.rs`, `read_sample` returns the timing error when a
   readable packet has no `stts` entry. For fragmented files,
   `src/mp4box/mvex.rs` keeps every `trex` and writes them back in an
@@ -197,8 +200,15 @@ in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
   `src/track.rs` uses the packet duration from `trun`, then the
   fragment default from `tfhd`, then the track default. Sample reads
   and Trim use the same duration runs and count ticks in 64 bits.
-  Preview builds its seek table from these runs. `sync_samples` uses
-  the same fragment flags as `read_sample` to locate key frames.
+  A single normal-speed edit with duration zero on a fragmented track
+  runs through the last fragment. For that edit or a missing media
+  duration, `duration_ticks` uses the validated fragment total.
+  `sample_description_runs` maps samples to codec entries from the
+  chunk table or each fragment's header and track defaults. Trim,
+  Export and Preview use that same mapping. Preview builds its seek
+  table from the duration runs and `composition_offsets`, which reads
+  `ctts` or the same `trun` offsets as the packet reader. `sync_samples`
+  uses the same fragment flags as `read_sample` to locate key frames.
   The reader checks each packet's address against its `mdat`, including
   the signed run offset and the sizes of earlier packets. It reads sync
   flags and composition offsets from the fragment. It requires explicit
@@ -387,7 +397,13 @@ Owned here outright (path dependencies), not tracking a release.
   has no `colr` box. The patch (`src/sps.rs`: `StreamColour`, kept as the
   VUI is read; `src/lib.rs`: `stream_colour`, for an SPS NAL unit) keeps
   it, for Olo's HDR video (`olo_images::hevc`). Its tests, benches and
-  examples are left out. Drop it if upstream reads the VUI.
+  examples are left out. Drop the colour patch if upstream reads the VUI.
+  In `src/decoder.rs`, `decode_nal_timed` keeps the first slice's optional
+  presentation time and duration with the picture through decoding and
+  reordering. Preview gets a time only when the decoder returns that
+  picture. Reference-only pictures and leading pictures skipped after a
+  seek cannot take another picture's time. The test frames in
+  `src/output.rs` have no timing.
 - **ghostty-vt/** (MIT; Ghostty `6d244209978e599277904ff3ced7b8a2ebcc528d`):
   prebuilt static C ABI library (`lib/x86_64-linux-gnu/libghostty-vt.a`,
   tracked in Git LFS) and headers (`include/ghostty/vt/...`) used by

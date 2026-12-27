@@ -296,9 +296,46 @@ impl Mp4Track {
         self.trak.mdia.mdhd.timescale
     }
 
+    /// Olo: a single normal-speed edit of duration zero on a fragmented
+    /// track runs from its media time through the last fragment.
+    pub fn has_open_edit(&self) -> bool {
+        let Some(list) = self.trak.edts.as_ref().and_then(|e| e.elst.as_ref()) else {
+            return false;
+        };
+        let [edit] = list.entries.as_slice() else {
+            return false;
+        };
+        let last = match list.version {
+            0 => i32::MAX as u64,
+            1 => i64::MAX as u64,
+            _ => return false,
+        };
+        !self.trafs.is_empty()
+            && edit.segment_duration == 0
+            && edit.media_time <= last
+            && edit.media_rate == 1
+            && edit.media_rate_fraction == 0
+    }
+
+    /// Olo: only use the accumulated ticks if the entire fragment index is valid.
+    pub fn duration_ticks(&self) -> u64 {
+        let duration = self.trak.mdia.mdhd.duration;
+        if !self.trafs.is_empty() && (duration == 0 || self.has_open_edit()) {
+            self.fragments.as_ref().map_or(0, |index| index.ticks)
+        } else {
+            duration
+        }
+    }
+
     pub fn duration(&self) -> Duration {
-        Duration::from_micros(
-            self.trak.mdia.mdhd.duration * 1_000_000 / self.trak.mdia.mdhd.timescale as u64,
+        let scale = u64::from(self.timescale());
+        if scale == 0 {
+            return Duration::ZERO;
+        }
+        let ticks = self.duration_ticks();
+        Duration::new(
+            ticks / scale,
+            ((ticks % scale) * 1_000_000_000 / scale) as u32,
         )
     }
 
@@ -379,6 +416,55 @@ impl Mp4Track {
         } else {
             Ok(&self.fragment_index()?.durations)
         }
+    }
+
+    /// Olo: the first sample and description index of each change in
+    /// sample description, both one-based. Fragments need no stsc.
+    pub fn sample_description_runs(&self) -> Result<Vec<(u32, u32)>> {
+        let mut runs = Vec::new();
+        let mut push = |first, index| {
+            if index == 0 {
+                return Err(Error::InvalidData("sample descriptions start at one"));
+            }
+            if runs.last().is_none_or(|&(_, last)| last != index) {
+                runs.push((first, index));
+            }
+            Ok(())
+        };
+        if self.trafs.is_empty() {
+            let table = &self.trak.mdia.minf.stbl;
+            let chunks = table
+                .stco
+                .as_ref()
+                .map(|c| c.entries.len())
+                .or_else(|| table.co64.as_ref().map(|c| c.entries.len()))
+                .unwrap_or(0);
+            let mut previous = 0;
+            for run in &table.stsc.entries {
+                if run.samples_per_chunk == 0
+                    || run.first_chunk <= previous
+                    || (previous == 0 && run.first_chunk != 1)
+                    || run.first_chunk as usize > chunks
+                {
+                    return Err(Error::InvalidData("invalid sample description run"));
+                }
+                push(run.first_sample, run.sample_description_index)?;
+                previous = run.first_chunk;
+            }
+        } else {
+            let fragments = self.fragment_index()?;
+            for (&start, traf) in fragments.first.iter().zip(&self.trafs) {
+                let index = traf
+                    .tfhd
+                    .sample_description_index
+                    .unwrap_or(self.default_sample_description_index);
+                push((start + 1) as u32, index)?;
+            }
+        }
+        if runs.is_empty() && self.sample_count() != 0 {
+            return Err(Error::InvalidData("missing sample description run"));
+        }
+        Ok(runs)
     }
 
     /// Olo: one-based key frames for seeking. Without a sync table,
@@ -640,6 +726,36 @@ impl Mp4Track {
         flags & 0x0001_0000 == 0 && matches!(depends_on, 0 | 2)
     }
 
+    fn fragment_cts(run: &TrunBox, i: usize) -> Result<i32> {
+        let cts = run.sample_cts.get(i).copied().unwrap_or(0);
+        match run.version {
+            0 => i32::try_from(cts)
+                .map_err(|_| Error::InvalidData("fragment composition offset too large")),
+            1 => Ok(cts as i32),
+            v => Err(Error::UnsupportedBoxVersion(BoxType::TrunBox, v)),
+        }
+    }
+
+    /// Olo: composition offsets in decode order, for seeking without
+    /// reading the packets. A missing flat table means all offsets are zero.
+    pub fn composition_offsets(&self) -> impl Iterator<Item = Result<i32>> + '_ {
+        let flat = self
+            .trak
+            .mdia
+            .minf
+            .stbl
+            .ctts
+            .iter()
+            .filter(move |_| self.trafs.is_empty())
+            .flat_map(|table| &table.entries)
+            .flat_map(|e| std::iter::repeat_n(e.sample_offset, e.sample_count as usize))
+            .map(Ok);
+        let runs = self.trafs.iter().filter_map(|traf| traf.trun.as_ref());
+        flat.chain(runs.flat_map(|run| {
+            (0..run.sample_count as usize).map(move |i| Self::fragment_cts(run, i))
+        }))
+    }
+
     // Olo: resolve all fragment fields from the same run and local packet.
     fn fragment_sample(&self, index: usize) -> Result<(u64, u32, i32, bool)> {
         let fragments = self.fragment_index()?;
@@ -656,13 +772,7 @@ impl Mp4Track {
             .as_ref()
             .ok_or(Error::BoxNotFound(BoxType::TrunBox))?;
         let sync = self.fragment_sync(traf, run, i);
-        let cts = run.sample_cts.get(i).copied().unwrap_or(0);
-        let rendering_offset = match run.version {
-            0 => i32::try_from(cts)
-                .map_err(|_| Error::InvalidData("fragment composition offset too large"))?,
-            1 => cts as i32,
-            v => return Err(Error::UnsupportedBoxVersion(BoxType::TrunBox, v)),
-        };
+        let rendering_offset = Self::fragment_cts(run, i)?;
         Ok((offset, run.sample_sizes[i], rendering_offset, sync))
     }
 
