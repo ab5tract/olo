@@ -221,7 +221,7 @@ note. Leave it unapproved if you want to keep the narrower scope.
 In the extracted pilot folder, choose a fresh profile for Sam.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-sam-5"
+sam="$HOME/.local/share/olo/otalk-sam-6"
 bin/otalk --profile "$sam" demo sam
 ```
 
@@ -251,7 +251,7 @@ The pilot includes a worked version. Keep Sam open and run these
 commands from the pilot folder in a second terminal.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-sam-5"
+sam="$HOME/.local/share/olo/otalk-sam-6"
 bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
 bin/otalk --profile "$sam" check sam
 ```
@@ -266,15 +266,19 @@ and the course picker returns to the first three courses. Change
 Close the old game and set `sam` to its profile. Use the new pilot’s
 `bin/otalk` for these commands. If you installed the original,
 unmodified Kite Hollow, add its new version first. The new layer
-accepts Sam versions 1 through 5. Skip this step if you never added it.
+accepts Sam versions 1 through 6. Skip this step if you never added it.
 Keep any custom layer edits and review their base versions first.
 
 ```sh
 bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
 ```
 
-Review the comparison. To install the update and run the saved checks,
-use the remaining commands.
+Run `compare-update` first. Check both `conflicts` and `merged.failures`.
+A layer that still expects an older Sam can fail even when the files
+merge cleanly. If you edited `controlKey` in `app.otalk`, merge your keys
+with version 6’s jump handling. Keeping the old handler can fail the
+new jump checks. OTalk leaves the previous revision active if a check
+fails during `update`.
 
 ```sh
 bin/otalk --profile "$sam" compare-update share/olo/otalk/apps/sam

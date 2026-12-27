@@ -652,3 +652,26 @@ check sam.hearts "When a dune disappears, Sam can still use the previous checkpo
     expect screen.text("Sam") == "1012, 302"
     expect screen.text("Rings") == "2"
 }
+
+check sam.keys "Space starts the next course with a jump." {
+    given dog = Dog(x: 2130, y: 286)
+    hold("Right", 1600ms)
+    expect screen.has("Next Level")
+    press("Space")
+    wait(160ms)
+    expect screen.has("Windmill Pass")
+    expect screen.text("Sam") == "62, 211"
+}
+
+check sam.keys "Up starts a new run with a jump after the last heart." {
+    hold("Right", 2s)
+    hold("Right", 2s)
+    hold("Right", 2s)
+    hold("Right", 2s)
+    expect screen.has("Out of hearts")
+    press("Up")
+    wait(160ms)
+    expect screen.text("Hearts") == "3"
+    expect screen.text("Rings") == "0"
+    expect screen.text("Sam") == "62, 211"
+}

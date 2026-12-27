@@ -84,11 +84,8 @@ app Sam {
         if key == "Enter" { play(); return }
         let jumping = key == "Space" || key == "Up"
         if !arrow && !jumping && key != "b" { return }
-        if mode == .ready || mode == .paused { play() }
-        if mode != .running {
-            if jumping { play() }
-            return
-        }
+        if mode == .ready || mode == .paused || (jumping && mode != .running) { play() }
+        if mode != .running { return }
         if goal.time > 0 { return }
         if arrow {
             newestLeft = key == "Left"
