@@ -472,10 +472,10 @@ fn opacity(ui: &mut Ui, app: Option<String>) {
                 &format!("opacity-{key}-{app}"),
                 f32::from(now),
                 range,
-                |s| s.step(5.0).label(label).value_text(format!("{now}%")),
+                |s| s.step(1.0).label(label).value_text(format!("{now}%")),
                 move |s, v| {
                     let (mut focused, mut unfocused) = s.tiling.app_opacity(&app);
-                    *(if key == "focused" { &mut focused } else { &mut unfocused }) = v as u8;
+                    *(if key == "focused" { &mut focused } else { &mut unfocused }) = v.round() as u8;
                     s.tiling.set_app_opacity(&app, Some((focused, unfocused)));
                 },
             );
