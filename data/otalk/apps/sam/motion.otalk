@@ -46,6 +46,13 @@ action settle(course: Stage) for lines sam.levels, sam.hearts {
 
 // @id reset
 action reset(index: Int) for line sam.levels {
+    enterCourse(index)
+    if index == 0 { setHealth(3); total = 0; oneUp = false }
+}
+// @end
+
+// @id enter-course
+action enterCourse(index: Int) for line sam.levels {
     stopMoving()
     level = index
     fillBowls(courses[index])
@@ -66,9 +73,8 @@ action reset(index: Int) for line sam.levels {
     tick = 0
     rings.clear()
     toast.clear()
-    collected = Collected(slot: index, course: courses[index].title, stopped: generation)
+    collected = Collected(slot: index, course: courseKeys[index], stopped: generation)
     glint = 0
-    if index == 0 { setHealth(3); total = 0; oneUp = false }
 }
 // @end
 
@@ -347,11 +353,11 @@ action restorePickups(course: Stage) for line sam.pickups {
     if collected.slot != level || collected.ringIndices != rings || collected.toastIndices != toast {
         collected.rings = rings.filter(i => i >= 0 && i < course.rings.count).map(i => course.rings[i])
         collected.toast = toast.filter(i => i >= 0 && i < course.toast.count).map(i => course.toast[i])
-    } else if collected.course != course.title {
+    } else if collected.course != courseKeys[level] {
         collected = Collected(stopped: generation)
     }
     collected.slot = level
-    collected.course = course.title
+    collected.course = courseKeys[level]
     rings = pickupIndices(course.rings, collected.rings)
     toast = pickupIndices(course.toast, collected.toast)
     collected.ringIndices = rings

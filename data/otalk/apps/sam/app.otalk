@@ -52,7 +52,7 @@ app Sam {
 
     on open for lines sam.water, sam.levels {
         settle(courses[level])
-        collected = Collected(slot: level, course: courses[level].title, stopped: generation)
+        collected = Collected(slot: level, course: courseKeys[level], stopped: generation)
         if bowls.is_empty { fillBowls(courses[level]) }
     }
 
@@ -129,10 +129,16 @@ app Sam {
         // Older versions can start a new run without touching collected.
         // If they did, trust their current indices and course number.
         if expected != generation { collected = Collected(stopped: generation) }
-        if collected.slot == level && (level >= courses.count || courses[level].title != collected.course) {
-            if let index = courses.position(c => c.title == collected.course) {
+        if collected.slot == level && (level >= courses.count || courseKeys[level] != collected.course) {
+            if let index = courseKeys.index_of(collected.course) {
                 level = index
                 collected.slot = index
+            } else if level < courses.count {
+                // Only a completed course adds its rings to the total.
+                if mode == .cleared { total += rings.count }
+                if mode == .lost || mode == .won { reset(0) }
+                else { enterCourse(level) }
+                mode = .ready
             }
         }
         if level >= courses.count { reset(0); mode = .ready }

@@ -6,6 +6,22 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Sam starts Tidepools at the first dune
+
+*11:14*
+
+When a different course takes that spot, Sam starts at the beginning and keeps the rings from completed courses. A course with the same ID keeps his place through a rename.
+
+![Sam starts Tidepools at the first dune](2026-12-27/111414-sam-starts-tidepools-at-the-first-dune.png)
+
+### Sam won a course he had never played
+
+*11:14*
+
+After Sam finished Shell Row, turning off that layer put Tidepools in the same spot on the menu. Sam appeared at its flag with the game already over.
+
+![Sam won a course he had never played](2026-12-27/111414-sam-won-a-course-he-had-never-played.png)
+
 ### One wheel turn leaves four whole shifts in view
 
 *10:41*

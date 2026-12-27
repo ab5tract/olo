@@ -229,7 +229,7 @@ note. Leave it unapproved if you want to keep the narrower scope.
 In the extracted pilot folder, choose a fresh profile for Sam.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-sam-9"
+sam="$HOME/.local/share/olo/otalk-sam-10"
 bin/otalk --profile "$sam" demo sam
 ```
 
@@ -259,7 +259,7 @@ The pilot includes a worked version. Keep Sam open and run these
 commands from the pilot folder in a second terminal.
 
 ```sh
-sam="$HOME/.local/share/olo/otalk-sam-9"
+sam="$HOME/.local/share/olo/otalk-sam-10"
 bin/otalk --profile "$sam" layer sam add share/olo/otalk/layers/sam-trails.otalk
 bin/otalk --profile "$sam" check sam
 ```
@@ -274,7 +274,7 @@ and the course picker returns to the first three courses. Change
 Close the old game and set `sam` to its profile. Use the new pilot’s
 `bin/otalk` for these commands. If you installed the original,
 unmodified Kite Hollow, add its new version first. The new layer
-accepts Sam versions 1 through 9. Skip this step if you never added it.
+accepts Sam versions 1 through 10. Skip this step if you never added it.
 Keep any custom layer edits and review their base versions first.
 
 ```sh
@@ -295,6 +295,8 @@ Older games saved each ring and slice of toast by its place in the
 list. Open the updated game once before changing that order so Sam
 can remember the positions. If you go back and play in an older
 version, Sam uses that version’s pickup list when you return.
+If you edited `levels.otalk`, keep version 10’s optional `Stage.id` and
+`courseKeys`. The game uses the course title when `id` is empty.
 
 The comparison compiles the game. The `update` command runs the saved
 checks and leaves the previous revision active if a check fails.

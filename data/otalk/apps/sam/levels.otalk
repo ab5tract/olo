@@ -12,9 +12,12 @@ record Stage {
     scene: Int = 0
     water: List<Spot> = []
     pizza: Spot? = none
+    id: Text = ""
 }
 
 let courses = levels()
+// To rename a course without starting over, give it its old title as its id.
+let courseKeys = courses.map(c => if c.id == "" { c.title } else { c.id })
 
 // Decide what belongs on a course once, including after a layer changes it.
 record TrailDetails { cats: Bool, squirrels: Bool, crabTop: Num? }
