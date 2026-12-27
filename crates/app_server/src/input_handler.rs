@@ -24,6 +24,7 @@ use smithay::{
         tablet::{TabletDescriptor, TabletSeatTrait},
         touch::{DownEvent, UpEvent},
     },
+    output::Output,
     reexports::{wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1, wayland_server::protocol::wl_pointer},
     utils::{Logical, Point, SERIAL_COUNTER as SCOUNTER, Serial, Transform},
     wayland::{
@@ -39,8 +40,6 @@ use smithay::backend::input::AbsolutePositionEvent;
 /// screen being the pointer presses.
 const BTN_LEFT: u32 = 0x110;
 
-#[cfg(feature = "winit")]
-use smithay::output::Output;
 use tracing::{debug, error, info};
 
 use crate::state::Backend;
@@ -2540,8 +2539,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.pointer_track.note(std::time::Duration::from_micros(evt.time().micros()), pos);
         self.absolute_mouse_motion(pos, evt.time());
     }
+}
 
-    /// Input injected over IPC by UI tests.
+impl<BackendData: Backend> AnvilState<BackendData> {
     /// Take the next key as a shortcut (Preferences is recording one), for
     /// up to 30 s. Not while the screen is locked: it would be the first of
     /// the password.
