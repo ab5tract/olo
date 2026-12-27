@@ -1326,8 +1326,8 @@ start with it). It has nothing but libc, so app_server, the session,
 brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
 
 - **A report**, one JSON file a crash, in `olo_crash::dir()`
-  (`~/.local/state/olo/crashes/PROGRAM-PID-MILLIS.json`; a service
-  with no home, as root, /var/lib/olo/crashes), written beside as
+  (`~/.local/state/olo/crashes/PROGRAM-PID-MILLIS.json`; "Whose
+  folder", below, for a program with no home), written beside as
   `.NAME` and renamed, so a reader never sees half of one; the newest
   ten of each program kept, four at most from one process. Every
   report has `program`, `pid`, `exe`, `build` (the executable's time),
@@ -1358,7 +1358,7 @@ brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
     program stripped then of its names too). Registers and addresses only: no
     memory's contents. `core` names `coredumpctl info PID`. The handler is
     async-signal-safe (system calls into buffers on its stack, the
-    folders made one by one with mkdir, nothing allocated or locked),
+    folders' names made at `install`, nothing allocated or locked),
     kept out of line so the handler's own frame is small (a signal can
     come on what's left of a thread's alternate stack: std's
     stack-overflow abort does). Then it hands the signal on: a fault
@@ -1368,6 +1368,18 @@ brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
     the program ends as its sender meant (std alone lets a program go
     on after a sent SIGSEGV). An abort after a panic is that panic's
     crash: not reported twice.
+- **Whose folder.** A program with no home (HOME unset, or `/`) leaves
+  its reports in /var/lib/olo/crashes as root. As anyone else it uses
+  `$XDG_RUNTIME_DIR/olo/crashes` if that runtime folder is the
+  account's own and private (its reports go when the account logs out),
+  or else `/var/tmp/olo-crashes-UID`. The panic hook and the signal
+  handler share two functions. `open_dir` makes the folder (0700), opens
+  it without following a link and checks what it opened; `leave` writes
+  the report there as a new file (0600). A folder that is a link or
+  another account's gets no report, nor does one in /var/tmp that others
+  can write to. One that others can read, as earlier releases made it
+  (0755), is made 0700 by the first report after the upgrade; where that
+  can't be done (a file system without modes) it gets no report.
 - **stderr to the journal when it goes nowhere.** A program whose
   stderr is /dev/null (or closed), as everything started by Tracker,
   Deskbar or another app is (`olo_xdg::open::spawn_app`), connects it
@@ -1401,7 +1413,8 @@ install_cost -- --ignored`), and 33 KB of code in a binary.
 worker's panic, a segfault, a sent SIGSEGV, an abort, a stack
 overflow; no core, as `PR_SET_DUMPABLE` 0) and checks each report and
 how the program ended, and the journal stream against a stand-in
-socket.
+socket. It checks where reports go in scratch folders of its own:
+`OLO_CRASH_SHARED` names one to use in place of /var/tmp.
 
 **`OLO_CRASH_CHECK=panic`** makes `install()` panic at once, in a
 function of its own (`olo_crash::panic_asked_for`), before the program
