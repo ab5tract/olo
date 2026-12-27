@@ -1105,6 +1105,8 @@ fn ui_lint_airplay_with_a_chromecast_chosen() {
     assert_clean("AirPlay & Chromecast with a Chromecast chosen", &found);
     let found = lint.window(&options, panel(|st, _| airplay::choose(st, "Projector in the Meeting Room")));
     assert_clean("AirPlay & Chromecast with an older receiver chosen", &found);
+    let found = lint.window(&options, panel(|st, _| airplay::choose(st, "Study")));
+    assert_clean("AirPlay & Chromecast with a paired older receiver chosen", &found);
 
     let nodes = lint.tree_after(&options, panel(|st, cx| airplay::list_more(st, 20, cx)), |view, cx| {
         if let State::AirPlay(st) = &mut view.state {

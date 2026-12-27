@@ -22,8 +22,8 @@ use std::{
 
 use olo_airplay::{Kind, Pairing, Receiver, Speaks, cast, kept};
 use olo_kit::{
-    Child, Cx, ParentElement as _, Styled as _, WindowCx, div, metrics as m, px,
-    widgets::{Button, Column, ColumnListView, EmptyState, ListModel, StringView, TextControl, TextField, TextFieldEvent, inline_warning},
+    Child, Cx, IntoElement as _, ParentElement as _, Styled as _, WindowCx, div, metrics as m, px,
+    widgets::{Button, Column, ColumnListView, DEFAULT_RING, EmptyState, ListModel, StringView, TextControl, TextField, TextFieldEvent, inline_warning},
 };
 use olo_protocol::airplay::{self as ap, Paired, Playing, Shown};
 use olo_sync::Mutex;
@@ -128,15 +128,17 @@ fn kind_said(r: &Receiver) -> &'static str {
 }
 
 /// Test data (the layout lint): receivers named as long as real ones,
-/// one paired and showing, one paired and away, a Chromecast; never the
-/// network.
+/// one showing, one paired and ready, another paired and away,
+/// and a Chromecast. These never use the network.
 fn test_shared() -> Shared {
     let at = |port: u16| std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let front = Receiver::of_a_test("Front Room", at(7000));
     let tv = Receiver { kind: Kind::Television, model: "OLED65C3PUA".into(), ..Receiver::of_a_test("Living Room LG OLED65C3PUA Television", at(7001)) };
     let old = Receiver { older: true, ..Receiver::of_a_test("Projector in the Meeting Room", at(7002)) };
+    let study = Receiver { older: true, ..Receiver::of_a_test("Study", at(7003)) };
     let kitchen = Receiver::of_a_test_cast("Kitchen", at(8009));
     let paired = vec![
+        Paired { device_id: study.device_id.clone(), name: study.name.clone(), ..Default::default() },
         Paired { device_id: front.device_id.clone(), name: front.name.clone(), ..Default::default() },
         Paired { device_id: "02:00:00:00:AA:01".into(), name: "Studio Mac mini (M4 Pro, 2026)".into(), ..Default::default() },
     ];
@@ -155,7 +157,7 @@ fn test_shared() -> Shared {
         started: 0,
         live: true,
     }];
-    Shared { found: Some(vec![front, tv, old, kitchen]), paired, plays, ..Default::default() }
+    Shared { found: Some(vec![front, tv, old, study, kitchen]), paired, plays, ..Default::default() }
 }
 
 /// The panel's link to the network and the files (one for the app),
@@ -586,11 +588,16 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                         }
                     }));
                 } else if let Some(show) = r.show_command() {
-                    row = row.child(Button::new("Show Display").default(true).enabled(!busy).on_click(move |_, _| {
+                    let button = Button::new("Show Display").default(true).enabled(!busy).on_click(move |_, _| {
                         if let Err(e) = olo_xdg::spawn_detached(&show) {
                             tracing::warn!("airplay: couldn't show the display: {e}");
                         }
-                    }));
+                    });
+                    // The kit snaps both edges of the ring to the nearest pixel.
+                    // At 1.5× that leaves four pixels on the left and five on the right.
+                    let scale = ui.cx.scale_factor();
+                    let ring = DEFAULT_RING * scale;
+                    row = row.child(button.into_element().ml(px((ring - 0.5).ceil() / scale)).mr(px(ring.round() / scale)));
                 }
                 if let Some(f) = found.clone() {
                     let key = r.key.clone();
