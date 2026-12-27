@@ -264,6 +264,13 @@ impl Controls {
     }
 
     fn element(&self, n: &Node, row: bool, selected: bool, gestures: &gestures::Gestures, flow: Flow<'_>, cx: &mut Cx<Window>) -> Element {
+        // A checked view can nest 64 controls. Without optimization the
+        // element and group frames together use over 400 KiB per level.
+        // Check before either frame, including for plain rows and columns.
+        stacker::maybe_grow(1024 * 1024, 4 * 1024 * 1024, || self.render_element(n, row, selected, gestures, flow, cx))
+    }
+
+    fn render_element(&self, n: &Node, row: bool, selected: bool, gestures: &gestures::Gestures, flow: Flow<'_>, cx: &mut Cx<Window>) -> Element {
         let key = n.key.clone();
         // Inputs retains hidden editors and their undo history. An editor
         // drawn with zero width would paint its hint over the visible tab.

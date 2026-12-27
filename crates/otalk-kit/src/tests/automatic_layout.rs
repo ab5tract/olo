@@ -2107,6 +2107,24 @@ fn relaxed_keypads_keep_the_requested_columns_when_there_is_extra_height() {
 }
 
 #[test]
+fn a_window_draws_the_innermost_control_at_the_view_depth_limit() {
+    let _lint = Lint::new();
+    // The panel and the text take two of the VM's 64 levels. Use a
+    // separate view per section to keep the source blocks shallow.
+    let mut body = r#"Text("Dock 7", name: "Destination")"#.to_owned();
+    let mut sections = String::new();
+    for level in 0..62 {
+        sections.push_str(&format!("view part{level}() {{ Section {{ {body} }} }}\n"));
+        body = format!("part{level}()");
+    }
+    let hub = open_source(&format!("app Orders {{ view {{ Panel {{ {body} }} }} }}\n{sections}"));
+    let window = &hub.windows[&1];
+    let nodes = room(window, 840, 560, 1.);
+    inside(named(&nodes, "Destination"), 840, 560);
+    window.close();
+}
+
+#[test]
 fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
     let _lint = Lint::new();
     let _restore = RestoreLook(theme::palette().mode);
