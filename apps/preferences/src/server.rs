@@ -368,6 +368,7 @@ fn only_a_closed_connection_repeats_a_change() {
             .env("XDG_RUNTIME_DIR", home.path())
             .env("OLO_SOCKET", home.path().join("server"))
             .env("OLO_TEST_PREFS_WRITER", "1")
+            .envs(["OLO_DATA", "CARGO_MANIFEST_DIR"].into_iter().filter_map(|key| Some((key, std::env::var_os(key)?))))
             .output()
             .unwrap();
         let report = String::from_utf8_lossy(&output.stdout);
