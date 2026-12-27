@@ -1884,9 +1884,12 @@ mod input_method_tests {
         });
         let (flushed, done) = mpsc::channel();
         window.with(move |cx| {
-            let _ = flushed.send(cx.flush_now());
+            // A pointer event can still need the previous layout.
+            cx.flush_then(move |_| {
+                let _ = flushed.send(());
+            });
         });
-        assert!(done.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the window draws"));
+        done.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the window draws");
         rx.try_recv().expect("the window answers")
     }
 
