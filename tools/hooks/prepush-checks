@@ -236,9 +236,9 @@ checks() {
     echo "pre-push: release build, then the live layout lint…" >&2
     began=$SECONDS
     # (Through Jato where it's there: it keeps the builds it has made.)
-    build=cargo
-    command -v jato > /dev/null 2>&1 && build=jato
-    env -u WAYLAND_DISPLAY -u OLO_SOCKET "$build" build --release --workspace >&2
+    cargo=(cargo)
+    command -v jato > /dev/null 2>&1 && cargo=(jato cargo)
+    env -u WAYLAND_DISPLAY -u OLO_SOCKET "${cargo[@]}" build --release --workspace >&2
     echo "pre-push: the release build took $((SECONDS - began)) s" >&2
     began=$SECONDS
     if "$ui_code"; then

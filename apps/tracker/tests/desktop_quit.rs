@@ -133,7 +133,7 @@ mod test_dir;
 fn desktop_quit_paths_before_and_after_upgrade() {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
     for name in ["olo-app-server", "olo-session", "olo-bus"] {
-        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato build -p app_server -p olo-session -p olo-bus");
+        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato cargo build -p app_server -p olo-session -p olo-bus");
     }
     let scratch = test_dir::new("tr-desktop-quit");
     let dir = scratch.path();

@@ -23,7 +23,7 @@ crop of it), lossless. Apps that would show this computer's own
 (the journal, processes, devices, accounts) are left out or run on their
 demo data. Look at every picture before committing it.
 
-Build first: `jato build --release --workspace`, or picture a release's
+Build first: `jato cargo build --release --workspace`, or picture a release's
 own build (OLO_SHOTS_BUILD, below). Run with /usr/bin/python3 (it has
 PIL).
 

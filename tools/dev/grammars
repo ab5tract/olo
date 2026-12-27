@@ -10,7 +10,7 @@
 # It needs tree-sitter's CLI, of the version of the `tree-sitter` crate
 # in Cargo.lock (a parser of a later ABI isn't loaded by an older
 # library), and Node for it to read grammar.js with:
-#   CARGO_TARGET_DIR=/var/tmp/ts-cli/target jato cargo install --locked \
+#   CARGO_TARGET_DIR=/var/tmp/ts-cli/target cargo install --locked \
 #     --root /var/tmp/ts-cli tree-sitter-cli --version X.Y.Z
 # then TREE_SITTER=/var/tmp/ts-cli/bin/tree-sitter, or put it on the PATH.
 # What it writes is checked in: a build needs neither.

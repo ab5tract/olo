@@ -171,9 +171,15 @@ elif what == "timed":
     try:
         sock = r.host()
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET")}
-        env.update(OLO_REX_TEST_HOST=f"unix://{sock}", JATO_CACHE_TESTS="0")
-        builder = "jato" if shutil.which("jato") else "cargo"
-        out = subprocess.run([builder, "test", "-q", "-p", "olo-rex-client", "--test", "host", "typing_over_the_link_is_timed", "--", "--ignored", "--nocapture"], cwd=R3, env=env, capture_output=True, text=True, timeout=900)
+        env.update(OLO_REX_TEST_HOST=f"unix://{sock}")
+        test = ["cargo", "test", "-q", "-p", "olo-rex-client", "--test", "host"]
+        # (Jato builds the test and plain Cargo runs it: `jato cargo test` runs it under its observer, a
+        # seccomp filter that sets NoNewPrivs and slows every file call, which the times would hold too.)
+        if shutil.which("jato"):
+            built = subprocess.run(["jato", *test, "--no-run"], cwd=R3, env=env, timeout=900)
+            if built.returncode:
+                sys.exit(built.returncode)
+        out = subprocess.run([*test, "typing_over_the_link_is_timed", "--", "--ignored", "--nocapture"], cwd=R3, env=env, capture_output=True, text=True, timeout=900)
         print("\n".join(l for l in (out.stdout + out.stderr).splitlines() if l and not l.startswith(("warning", "package:", "workspace:", "running", "test "))))
         if out.returncode:
             sys.exit(out.returncode)
@@ -1004,7 +1010,7 @@ elif what == "pool":
     # Rex carries), its line there following; its own window ("Token Manager on far": the app's, for the host)
     # opened and read; and taken away again, nothing of it left. The far host's pool listens on ports of the
     # rig's (farhost.py), the person's own pool being on this computer too, and asks a provider that isn't
-    # there. Needs: jato build -p olo-pool -p olo-rex (olo-pool's build carries the host's program).
+    # there. Needs: jato cargo build -p olo-pool -p olo-rex (olo-pool's build carries the host's program).
     with Rig("shell", delay=0, far=True) as r:
         def said(window):
             return [str(n.get("name") or n.get("value") or "") for n in r.nodes(window) if n.get("role") in ("Text", "Label", "StaticText", "Heading") and (n.get("name") or n.get("value"))]

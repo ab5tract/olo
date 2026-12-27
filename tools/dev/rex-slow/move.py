@@ -17,7 +17,7 @@
 #
 # Needs the two images (fedora-host/, ubuntu-host/: `sudo docker build -f
 # Containerfile -t olo-rig-fedora44 .` and `olo-rig-ubuntu2604`) and the
-# helper built with `move` (`jato build -p olo-rex-link --features move`).
+# helper built with `move` (`jato cargo build -p olo-rex-link --features move`).
 # Scratch in $REX_SLOW_DIR (/var/tmp/olo-rex-slow by default); the
 # containers and their network are removed with it (--keep: kept till
 # Enter, to look at).
@@ -31,7 +31,7 @@ HELPER = f"{ROOT}/target/debug/olo-rex-link"
 
 
 def test_binary(name):
-    out = subprocess.run(["jato", "test", "-p", "olo-rex-client", "--test", name, "--no-run"], cwd=ROOT, capture_output=True, text=True)
+    out = subprocess.run(["jato", "cargo", "test", "-p", "olo-rex-client", "--test", name, "--no-run"], cwd=ROOT, capture_output=True, text=True)
     words = (out.stdout + out.stderr).replace("(", " ").replace(")", " ").split()
     return ROOT + "/" + [w for w in words if f"/{name}-" in w and w.startswith("target/")][-1]
 

@@ -13,10 +13,10 @@ code, and its reviewer asks. A deterministic sibling — the same race
 forced by channels, a barrier, a held callback — stays in the default
 run, and a hang is fixed, never moved here.
 
-Each marked test is run through `jato test -p PACKAGE NAME -- --ignored`,
-so a failure names its test as usual (the names are long and are what
-tells which code each guards). Nothing else ignored is
-run: the measurements stay in `docs/IGNORED-TESTS.md`.
+Each marked test is run through `jato cargo test -p PACKAGE NAME --
+--ignored`, so a failure names its test as usual (the names are long and
+are what tells which code each guards). Nothing else ignored is run: the
+measurements stay in `docs/IGNORED-TESTS.md`.
 """
 import re
 import subprocess
@@ -57,7 +57,7 @@ print(f"race-tests: {len(found)} marked", flush=True)
 failed = []
 for package, name, why, path in found:
     print(f"  {package} {name}  ({why})", flush=True)
-    began = subprocess.run(["jato", "test", "-p", package, name, "--", "--ignored"], cwd=repo)
+    began = subprocess.run(["jato", "cargo", "test", "-p", package, name, "--", "--ignored"], cwd=repo)
     if began.returncode:
         failed.append((package, name, path))
 if failed:

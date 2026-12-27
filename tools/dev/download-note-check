@@ -5,7 +5,7 @@ progress, from its start to its end.
   download-note-check [--shots DIR] [--scale N] [--dark] [PATH-TO-olo-chrome]
 
 (PATH-TO-olo-chrome defaults to target/debug/olo-chrome, with the
-olo-notifications beside it: `jato build -p olo-chrome -p
+olo-notifications beside it: `jato cargo build -p olo-chrome -p
 olo-notifications -p app_server`.)
 
 Slack's window is an app's, with no Chrome toolbar, so Chrome's own

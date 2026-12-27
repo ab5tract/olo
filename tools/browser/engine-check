@@ -40,7 +40,7 @@ def main():
 
     target = Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent.parent / "target")).resolve()
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), LADYBIRD_SOURCE_DIR=str(src),
-               VCPKG_ROOT=str(src / "Build/vcpkg"), JATO_CACHE_TESTS="0")
+               VCPKG_ROOT=str(src / "Build/vcpkg"))
     env.setdefault("CC", "clang")
     env.setdefault("CXX", "clang++")
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as links:
@@ -48,10 +48,15 @@ def main():
         for key, path in [("LIBRARY_PATH", links), ("LD_LIBRARY_PATH", build / "vcpkg_installed/x64-linux/lib")]:
             env[key] = os.pathsep.join(filter(None, [str(path), env.get(key)]))
 
-        tool = "jato" if shutil.which("jato") else "cargo"
-        result = subprocess.run([tool, "test", "--locked", "--release", "--target", "x86_64-unknown-linux-gnu",
-                                 "--no-fail-fast", "--lib", "-p", "libhttp_rust", "-p", "requestserver_service"],
-                                cwd=src, env=env)
+        test = ["cargo", "test", "--locked", "--release", "--target", "x86_64-unknown-linux-gnu",
+                "--no-fail-fast", "--lib", "-p", "libhttp_rust", "-p", "requestserver_service"]
+        # Jato builds the tests and plain Cargo runs them: `jato cargo test` runs them under
+        # its observer, a seccomp filter that sets NoNewPrivs and slows every file call.
+        if shutil.which("jato"):
+            built = subprocess.run(["jato", *test, "--no-run"], cwd=src, env=env)
+            if built.returncode:
+                raise SystemExit(built.returncode)
+        result = subprocess.run(test, cwd=src, env=env)
         raise SystemExit(result.returncode)
 
 

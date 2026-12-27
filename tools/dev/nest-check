@@ -3,7 +3,7 @@
 
   nest-check [--shots DIR] [PATH-TO-olo-rex]
 
-(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato build -p olo-rex
+(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato cargo build -p olo-rex
 -p app_server`. /usr/bin/python3.)
 
 Ben, 2026-12-02: "often when an agent in rex launches a shell or another
@@ -55,7 +55,7 @@ if "--shots" in args:
     shots.mkdir(parents=True, exist_ok=True)
 program = Path(args[0] if args else repo / "target/debug/olo-rex").resolve()
 if not program.is_file():
-    sys.exit(f"nest-check: no Rex binary at {program} (jato build -p olo-rex -p app_server, or name one)")
+    sys.exit(f"nest-check: no Rex binary at {program} (jato cargo build -p olo-rex -p app_server, or name one)")
 name = f"nest-{os.getpid()}"
 tsession = repo / "tools/dev/tsession"
 shell = "com.superlogical.terminal.shell"

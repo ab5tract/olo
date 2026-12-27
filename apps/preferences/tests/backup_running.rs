@@ -30,7 +30,7 @@ const OLD: &str = r#"{"keyboard":{"layout":"de","layout_from_computer":false,"co
 fn app_server() -> Option<PathBuf> {
     let app_server = Path::new(env!("CARGO_BIN_EXE_olo-preferences")).with_file_name("olo-app-server");
     if !app_server.is_file() {
-        println!("not tried: olo-app-server is missing beside olo-preferences. Run jato build -p app_server");
+        println!("not tried: olo-app-server is missing beside olo-preferences. Run jato cargo build -p app_server");
         return None;
     }
     Some(app_server)

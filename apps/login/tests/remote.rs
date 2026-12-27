@@ -756,7 +756,7 @@ fn a_session_started_by_an_older_olo_session_is_heard_to_start() {
 /// with these tests.
 fn pam_asks() -> String {
     let module = Path::new(OLO_LOGIN).with_file_name("examples").join("libpam_asks.so");
-    assert!(module.exists(), "{} isn't there: test the whole package (jato test -p olo-login)", module.display());
+    assert!(module.exists(), "{} isn't there: test the whole package (jato cargo test -p olo-login)", module.display());
     module.display().to_string()
 }
 

@@ -3,7 +3,7 @@
 
   select-check [--keep] [PATH-TO-olo-rex]
 
-(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato build -p olo-rex
+(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato cargo build -p olo-rex
 -p app_server`. /usr/bin/python3: it compares pictures, PIL.)
 
 Ben, 2026-12-02: "bug in rex terminal i seleted stuff and now it wont

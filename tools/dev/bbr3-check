@@ -65,7 +65,7 @@ kernel/README.md, "A new kernel".
 
 Needs: this kernel's headers, make and the compiler (as the module's
 service does), qemu-system-x86_64 with /dev/kvm, and tcp-flow
-(`jato build --release -p olo-net --example tcp-flow`).
+(`jato cargo build --release -p olo-net --example tcp-flow`).
 """
 
 import glob
@@ -554,7 +554,7 @@ def main():
         print(__doc__)
         return 0
     if not os.path.isfile(FLOW):
-        sys.exit("bbr3-check: build tcp-flow first (jato build --release -p olo-net --example tcp-flow)")
+        sys.exit("bbr3-check: build tcp-flow first (jato cargo build --release -p olo-net --example tcp-flow)")
     opt = lambda flag, default: args[args.index(flag) + 1] if flag in args else default
     vm = opt("--armada-vm", None)
     allocations_only = "--allocations-only" in args

@@ -43,7 +43,7 @@ as_root() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
 BUILD=cargo
-command -v jato >/dev/null 2>&1 && BUILD=jato
+command -v jato >/dev/null 2>&1 && BUILD="jato cargo"
 
 # Arch, or a system made from it (os-release's ID or ID_LIKE), as Olo
 # Doctor tells them apart (apps/doctor/src/distro.rs).
@@ -104,7 +104,7 @@ case "${1:-}" in
     exit 0
     ;;
 --plymouth)
-    "$BUILD" build --release -p app_server
+    $BUILD build --release -p app_server
     made=$(mktemp -d /var/tmp/olo-plymouth.XXXXXX)
     trap 'rm -rf "$made"' EXIT
     target/release/olo-app-server --plymouth-theme "$made"
@@ -135,7 +135,7 @@ case "${1:-}" in
     ;;
 esac
 
-"$BUILD" build --release -p olo-login -p olo-greeter -p olo-session -p app_server -p olo-wlproxy -p olo-pam-keyring
+$BUILD build --release -p olo-login -p olo-greeter -p olo-session -p app_server -p olo-wlproxy -p olo-pam-keyring
 LIBEXEC=/usr/local/libexec/olo
 SHARE=/usr/local/share/olo
 as_root install -d -m 755 "$LIBEXEC" "$SHARE"

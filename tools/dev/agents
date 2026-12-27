@@ -184,42 +184,34 @@ READING_RO = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "sort", "
         "sed -n", "awk", "id", "uname", "nproc", "free", "uptime", "cd", "sleep"]
 READING = READING_RO + ["mkdir", "touch"]
 CARGO_TOOLS = ["cargo --version", "cargo -V", "rustc --version", "rustc -V", "rustc --print", "rustup show"]
-# (`run` is intentionally NOT pre-allowed on either `jato` or `cargo`: arbitrary
-# workspace binaries can mutate the person's desktop settings even with a private
-# CARGO_TARGET_DIR. Layout lint runs via `tools/hooks/ui-lint` so Jato's test cache
-# hits instead of bypassing it through a Cargo alias.)
-CARGO_BARE = ["cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt -p", "cargo metadata", "cargo tree", "cargo doc", "cargo bench"]
-# (Jato, which every build/test/check/clippy/bench here goes through: its builds
-# and tests are cargo's, with whole-build restore, script/test caching and queuing.
-# Each `jato dev` verb is enumerated explicitly because bare `jato dev` is a profile
-# modifier that dispatches to every top-level jato subcommand, including gc/remote/cargo install.)
-CARGO_JATO_CORE = [
-    "jato build", "jato check", "jato test", "jato clippy", "jato bench",
-    "jato dev build", "jato dev check", "jato dev test", "jato dev clippy", "jato dev bench",
-    "jato stats", "jato why", "jato rust-analyzer status",
-    "jato cargo fmt -p", "jato cargo metadata", "jato cargo tree", "jato cargo doc",
-    "jato --version", "jato -V",
-]
-CARGO_JATO_SEMANTIC = ["jato diag", "jato def", "jato refs", "jato hover", "jato symbols"]
-CARGO_JATO = CARGO_JATO_CORE + CARGO_JATO_SEMANTIC
-CARGO = CARGO_TOOLS + CARGO_JATO
+# (`run` is intentionally NOT pre-allowed on `jato dev`, `jato cargo` or `cargo`:
+# arbitrary workspace binaries can mutate the person's desktop settings even with a
+# private CARGO_TARGET_DIR. The layout lint runs via `tools/hooks/ui-lint`: Jato runs
+# no Cargo aliases.)
+# (Allowed unasked only where there is no Jato. With it, a builder asks leave for plain
+# `cargo test` or `cargo bench`: for a test that is timed or needs setuid, which Jato's
+# observer would change.)
+CARGO_BARE = ["cargo build", "cargo check", "cargo test", "cargo clippy", "cargo bench"]
+# (What Jato doesn't run: plain Cargo's, with Jato or without it.)
+CARGO_PLAIN = ["cargo fmt -p", "cargo metadata", "cargo tree", "cargo doc"]
+# (Jato, which every build, check, test, clippy and bench here goes through: `jato dev`
+# while editing, `jato cargo` for the checks before the work is handed in. Each action
+# is named, since bare `jato dev` would allow `jato dev run` too.)
+CARGO_JATO = [f"jato {mode} {action}" for mode in ("dev", "cargo") for action in ("build", "check", "test", "clippy", "bench")] + ["jato --version", "jato -V"]
+CARGO = CARGO_TOOLS + CARGO_JATO + CARGO_PLAIN
 GIT = ["git status", "git diff", "git log", "git show", "git blame", "git ls-files", "git grep", "git rev-parse", "git merge-base", "git describe", "git cat-file",
        "git branch --show-current", "git worktree list"]
 TOOLS = ["tsession", "ui-lint", "cost", "bench", "scroll-check", "words", "layout-check", "damage-check", "rest-check", "agent-board"]
 HOOK_TOOLS = ["ui-lint"]
 # The agent programs' own account of themselves: read by whoever's task is about them.
 ABOUT_AGENTS = [f"{cli} {word}" for cli in ("claude", "codex", "agy") for word in ("--help", "--version", "help", "-h", "-V")]
-# Install/publish verbs across cargo, jato, jato dev, and +toolchain selectors
-# (both wildcard `+*` for glob-aware matchers and concrete toolchain channels
-# for prefix matchers).
+# Install/publish verbs across cargo and its +toolchain selectors (both wildcard
+# `+*` for glob-aware matchers and concrete toolchain channels for prefix
+# matchers). Jato runs neither.
 CARGO_FORBIDDEN = [
     f"{prefix} {verb}"
     for verb in ("install", "publish")
-    for prefix in (
-        "cargo", "cargo +*", "cargo +nightly", "cargo +stable", "cargo +beta",
-        "jato cargo", "jato cargo +*", "jato cargo +nightly", "jato cargo +stable", "jato cargo +beta",
-        "jato dev cargo", "jato dev cargo +*", "jato dev cargo +nightly", "jato dev cargo +stable", "jato dev cargo +beta",
-    )
+    for prefix in ("cargo", "cargo +*", "cargo +nightly", "cargo +stable", "cargo +beta")
 ]
 # Refused without asking: what an agent's rules forbid outright, so it
 # hears no at once and no approval waits on you that you'd never give.
@@ -227,8 +219,7 @@ DENY = ["git push", "git commit", "git add", "git stash", "git checkout", "git s
         "git mv", "git tag", "git cherry-pick", "git revert", "git am", "git apply", "sudo", "su", "olo agent prune", "tools/dev/agents",
         "tools/dev/agy-help", "tools/dev/agy-look", "tools/dev/agy-review", "tools/dev/astra-look", "tools/dev/astra-review", "tools/dev/opus-look", "tools/install-session.sh",
         *CARGO_FORBIDDEN,
-        "jato rust-analyzer stop", "jato rust-analyzer shim", "jato rust-analyzer __daemon",
-        "jato dev rust-analyzer", "jato dev dev",
+        "jato install-agent-kit",  # (It rewrites the skills of every agent of this account.)
         "pkill", "killall",
         "systemctl", "loginctl", "reboot", "shutdown", "poweroff"]
 # (`olo agent resume`: a minder brings a helper back with `tools/dev/agents
@@ -244,37 +235,6 @@ MINDER_DENY = (
 
 def jato_available_now():
     return shutil.which("jato", path=clean_path()) is not None
-
-
-def jato_semantic_available_now():
-    """Whether the installed `jato` supports the CLI semantic queries (`diag`,
-    `def`, `refs`, `hover`, `symbols`, added without bumping 0.20.0). Probing
-    `jato diag --help` with stdout/stderr discarded exits 0 without starting
-    the daemon on new builds and exits non-zero on older builds."""
-    jato_bin = shutil.which("jato", path=clean_path())
-    if not jato_bin:
-        return False
-    try:
-        r = subprocess.run(
-            [jato_bin, "diag", "--help"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=3,
-        )
-        return r.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def _resolve_jato(jato_available, jato_semantic):
-    if jato_available is None:
-        jato_available = jato_available_now()
-    if not jato_available:
-        return False, False
-    if jato_semantic is None:
-        jato_semantic = jato_semantic_available_now()
-    return True, bool(jato_semantic)
 
 
 def _crate_package(crate_dir):
@@ -297,15 +257,14 @@ def _crate_package(crate_dir):
     return None
 
 
-def allow(jato_available=None, jato_semantic=None):
+def allow(jato_available=None):
     """Every prefix that goes ahead: Olo's tools as they are run, from
     the repository or by their whole path, with python or without.
     Bare `cargo` build/test verbs are added only as a fallback when `jato`
-    is absent from the builder's effective PATH; `jato diag/def/refs/hover/
-    symbols` are pre-allowed only when `jato_semantic` is supported."""
-    jato_available, jato_semantic = _resolve_jato(jato_available, jato_semantic)
-    jato_cmds = CARGO_JATO if jato_semantic else CARGO_JATO_CORE
-    cargo = (CARGO_TOOLS + jato_cmds) if jato_available else (CARGO_TOOLS + jato_cmds + CARGO_BARE)
+    is absent from the builder's effective PATH."""
+    if jato_available is None:
+        jato_available = jato_available_now()
+    cargo = CARGO if jato_available else CARGO + CARGO_BARE
     out = READING + cargo + GIT + ABOUT_AGENTS
     for t in TOOLS:
         for path in (f"tools/dev/{t}", f"./tools/dev/{t}", f"{ROOT}/tools/dev/{t}"):
@@ -1146,8 +1105,9 @@ APPROVALS_TEMPLATE = """Asking leave
   ahead without anyone's leave: ls,
   cat, head, tail, grep, find, sed -n, wc, {build_commands},
   git status/diff/log/show, tools/dev/tsession and the like, alone or
-  piped together. (`jato run` / `cargo run` ask leave individually so
-  arbitrary binaries cannot modify the person's desktop settings.)
+  piped together. (`jato dev run`, `jato cargo run` and `cargo run` ask
+  leave each time, so that no program changes the person's desktop
+  settings unasked.)
   Important or blocked prompts stop and ask, and are answered within
   seconds by a minder that reads your task: what your task reasonably
   needs is given leave. So ask for what you need and say why in a word;
@@ -1167,37 +1127,32 @@ APPROVALS_TEMPLATE = """Asking leave
   don't look for a third."""
 
 
-def render_approvals(jato_available=None, jato_semantic=None, include_rust=True, fmt=True):
+def render_approvals(jato_available=None, include_rust=True, fmt=True):
     """`fmt` false: for one who must not change the tree it works in (a
     second investigator), with the formatter left out of what goes ahead."""
     if not fmt:
-        said = render_approvals(jato_available, jato_semantic, include_rust)
-        for gone in ("jato cargo fmt -p, ", "cargo fmt -p, "):
-            said = said.replace(gone, "")
+        said = render_approvals(jato_available, include_rust).replace("cargo fmt -p, ", "")
         return said.replace("git status/diff/log/show,", "git status/diff/log/show (never a formatter nor `clippy --fix` in the working tree: they rewrite it),")
-    jato_available, jato_semantic = _resolve_jato(jato_available, jato_semantic)
+    if jato_available is None:
+        jato_available = jato_available_now()
     if not include_rust:
         build_commands = "read-only repo/doc tools (this target is not a Rust crate; run only the checks your task names)"
-    elif jato_available and jato_semantic:
-        build_commands = (
-            "jato build/check/test/clippy/bench, jato diag/def/refs/hover/symbols, "
-            "jato cargo fmt -p, tools/hooks/ui-lint "
-            "(use `jato` for everything jato supports instead of bare `cargo`)"
-        )
     elif jato_available:
         build_commands = (
-            "jato build/check/test/clippy/bench, jato cargo fmt -p, "
-            "tools/hooks/ui-lint (use `jato` for everything jato supports instead of bare `cargo`)"
+            "jato dev build/check/test/clippy/bench, jato cargo build/check/test/clippy/bench, "
+            "cargo fmt -p, cargo metadata/tree/doc, tools/hooks/ui-lint "
+            "(plain `cargo test` and `cargo bench` ask leave: they are for a test "
+            "that Jato's observer would change)"
         )
     else:
         build_commands = (
-            "cargo build/check/test/clippy/bench, cargo fmt -p, "
+            "cargo build/check/test/clippy/bench, cargo fmt -p, cargo metadata/tree/doc, "
             "tools/hooks/ui-lint (`cargo` fallback because `jato` is not on PATH)"
         )
     return APPROVALS_TEMPLATE.format(build_commands=build_commands)
 
 
-APPROVALS = render_approvals(jato_available=True, jato_semantic=True)
+APPROVALS = render_approvals(jato_available=True)
 
 RULES = """You are a subagent working on Olo (a BeOS-inspired Wayland desktop
 written in Rust) for another agent, the lead, who reads your screen,
@@ -1304,37 +1259,41 @@ The task:
 """
 
 
-def render_rules(root, crate, package, name, d, jato_available=None, is_crate=True, jato_semantic=None):
-    jato_available, jato_semantic = _resolve_jato(jato_available, jato_semantic)
+def render_rules(root, crate, package, name, d, jato_available=None, is_crate=True):
+    if jato_available is None:
+        jato_available = jato_available_now()
     has_pkg = bool(is_crate and package)
     pkg = package or "-"
     if not has_pkg:
-        build_scope_rule = "This target is not a single Rust crate: do not run Rust builds, formatting, or semantic queries unless the task specifies how it is checked."
-        build_test_rule = "This target is not a single Rust crate: run only the checks or tests your task specifies (do not run Rust builds, `jato test -p`, or `tools/hooks/ui-lint` unless asked)."
+        build_scope_rule = "This target is not a single Rust crate: do not run Rust builds or formatting unless the task specifies how it is checked."
+        build_test_rule = "This target is not a single Rust crate: run only the checks or tests your task specifies (do not run Rust builds, tests, or `tools/hooks/ui-lint` unless asked)."
     elif jato_available:
-        semantic_note = ""
-        if jato_semantic:
-            semantic_note = (
-                "Between small edits, prefer instant semantic queries backed by the shared "
-                f"`jato rust-analyzer` daemon: pass paths inside `{crate}/` (`jato diag <FILE>` "
-                f"or `jato diag {crate}` — avoid bare `jato diag`, `--workspace`, or `--check` "
-                "in a shared working tree), and use `jato def <FILE:LINE:COL>`, "
-                "`jato refs <FILE:LINE:COL>`, `jato hover <FILE:LINE:COL>`, and "
-                "`jato symbols <FILE>` for fast semantic navigation. "
-            )
         build_scope_rule = (
-            "Always use `jato` for everything jato supports (`jato build`, "
-            "`jato check`, `jato test`, `jato clippy`, `jato bench`, `jato cargo …`) "
-            "and `tools/hooks/ui-lint` for layout lints rather than bare `cargo`. "
-            + semantic_note
-            + f"Keep `jato check -p {pkg}`, `jato test -p {pkg}`, and `jato clippy -p {pkg}` "
-            "for final package-scoped verification gates. "
-            f"Format your crate only: `jato cargo fmt -p {pkg}`, never a bare `cargo fmt`."
+            f"While editing, use `jato dev check -p {pkg}`, `jato dev clippy -p {pkg}` and "
+            f"`jato dev test -p {pkg}`. The last one skips a test program that passed before "
+            "with the same code and inputs: report it as skipped. "
+            f"`jato cargo check -p {pkg} --all-targets` checks with Olo's own profiles. "
+            f"Before you finish, run `jato cargo clippy -p {pkg} --all-targets` and "
+            f"`jato cargo test -p {pkg}`, which runs every test. "
+            "Jato watches each program it runs, which slows its file calls and leaves a "
+            "setuid program without its privileges. So a test that is timed, or that needs "
+            f"setuid or a seccomp filter of its own, is built with `jato cargo test -p {pkg} --no-run` "
+            f"and then run with `cargo test -p {pkg}` and the same options (`bench` in both for a "
+            "benchmark). The second command asks leave: say this is why. "
+            "Jato runs only `build`, `check`, `test`, `clippy`, `bench` and `run`. Use plain "
+            "`cargo` for `metadata`, `tree`, `doc` and `fmt`, and `tools/hooks/ui-lint` for "
+            "layout lints. "
+            f"Format your crate only: `cargo fmt -p {pkg}`, never a bare `cargo fmt`."
         )
         build_test_rule = (
-            "Your builds go in a target folder of your own (CARGO_TARGET_DIR is\n"
-            "  set for you: leave it). Debug builds; run the tests of what you change\n"
-            f"  (`jato test -p {pkg}`) and keep them passing; run layout lints via\n"
+            "Your `jato cargo` builds go in a target folder of your own\n"
+            "  (CARGO_TARGET_DIR is set for you: leave it). `jato dev` builds in a\n"
+            "  private folder beside Jato's cache. Where Jato can't clone files, both\n"
+            "  warn and run plain Cargo in your target folder, with every test live:\n"
+            "  the command has already run, so read its exit status before you repeat\n"
+            "  it. A tool that looks for a built program in the target folder needs\n"
+            f"  `jato cargo build -p {pkg}`. Debug builds; run the tests of what you\n"
+            "  change and keep them passing; run layout lints via\n"
             "  `tools/hooks/ui-lint`; add tests for what you add, as the code around\n"
             "  it does."
         )
@@ -1358,7 +1317,7 @@ def render_rules(root, crate, package, name, d, jato_available=None, is_crate=Tr
         package=pkg,
         name=name,
         dir=d,
-        approvals=render_approvals(jato_available=jato_available, jato_semantic=jato_semantic, include_rust=has_pkg),
+        approvals=render_approvals(jato_available=jato_available, include_rust=has_pkg),
         board=BOARD_BIN,
         build_scope_rule=build_scope_rule,
         build_test_rule=build_test_rule,
@@ -1693,11 +1652,11 @@ CLAUDE_NO_MEMORY = json.dumps({"autoMemoryEnabled": False}, separators=(",", ":"
 # What rewrites sources where it is run: not an investigator's to run in
 # the working tree it reads (its file tools are kept out of it; these are
 # the commands of its list that would write there all the same).
-REWRITES = ["jato cargo fmt", "cargo fmt", "rustfmt", "cargo +* fmt", "jato cargo +* fmt", "jato clippy*--fix", "jato dev clippy*--fix", "cargo clippy*--fix",
-            "jato cargo clippy*--fix", "cargo +* clippy*--fix", "jato cargo +* clippy*--fix", "cargo fix", "jato cargo fix", "cargo +* fix"]
+REWRITES = ["cargo fmt", "rustfmt", "cargo +* fmt", "jato dev clippy*--fix", "jato cargo clippy*--fix", "cargo clippy*--fix",
+            "cargo +* clippy*--fix", "cargo fix", "cargo +* fix"]
 
 
-def claude_builder_settings(folders, own=(), jato_available=None, jato_semantic=None, keep=()):
+def claude_builder_settings(folders, own=(), jato_available=None, keep=()):
     """Settings JSON for a Claude Opus 5.5 builder or second
     investigator (both at xhigh): ALWAYS disables Claude auto-memory
     (`autoMemoryEnabled: false`), disables the rust-analyzer plugin (Olo
@@ -1707,9 +1666,9 @@ def claude_builder_settings(folders, own=(), jato_available=None, jato_semantic=
     change (the lead's working tree, for an investigator): its file tools
     are kept out of them, and the formatter and `clippy --fix` are refused
     it (`REWRITES`)."""
-    allowed = allow(jato_available=jato_available, jato_semantic=jato_semantic)
+    allowed = allow(jato_available=jato_available)
     if keep:
-        allowed = [c for c in allowed if not c.endswith("cargo fmt -p")]
+        allowed = [c for c in allowed if c != "cargo fmt -p"]
     yes = _bash_rules(allowed)
     yes += _path_rules(("Read",), folders)
     yes += _edits(own)
@@ -1721,7 +1680,7 @@ def claude_builder_settings(folders, own=(), jato_available=None, jato_semantic=
     }
 
 
-def launch_claude_builder(name, d, cwd, others, target=None, again=None, jato_available=None, jato_semantic=None,
+def launch_claude_builder(name, d, cwd, others, target=None, again=None, jato_available=None,
                           model=None, effort=None, keep=()):
     """Claude Opus 5.5 at xhigh, for a builder: working in `cwd` (and reading
     `d` and `others`), with auto-approval mode (`--permission-mode auto`) so
@@ -1732,7 +1691,7 @@ def launch_claude_builder(name, d, cwd, others, target=None, again=None, jato_av
     investigator's, which is run the same way: `launch_investigator`.)"""
     folders = list(dict.fromkeys([cwd, d, *others]))
     settings_path = os.path.join(d, "settings.json")
-    json.dump(claude_builder_settings(folders, own=[d, *others], jato_available=jato_available, jato_semantic=jato_semantic, keep=keep), open(settings_path, "w"), indent=1)
+    json.dump(claude_builder_settings(folders, own=[d, *others], jato_available=jato_available, keep=keep), open(settings_path, "w"), indent=1)
     env = ["CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"]
     if target:
         env.append(f"CARGO_TARGET_DIR={target}")
@@ -1754,13 +1713,13 @@ def launch_claude_builder(name, d, cwd, others, target=None, again=None, jato_av
             extra_meta={"permission_mode": "auto"})
 
 
-def launch_investigator(name, d, cwd, work, jato_available=None, jato_semantic=None):
+def launch_investigator(name, d, cwd, work, jato_available=None):
     """Opus 5.5 at xhigh, for a second investigator (tools/dev/agy-help): run
     as a builder is (auto mode, auto-memory off, no agents of its own), in the
     repository `cwd`, which it reads and must not change (its rules say so,
     and a deny on its file tools holds it to them); what it writes is in `d`
     and `work`, its builds in `work`/target."""
-    launch_claude_builder(name, d, cwd, [work], os.path.join(work, "target"), jato_available=jato_available, jato_semantic=jato_semantic,
+    launch_claude_builder(name, d, cwd, [work], os.path.join(work, "target"), jato_available=jato_available,
                           model=HELPER_MODEL, effort=HELPER_EFFORT, keep=[cwd])
 
 
@@ -2440,14 +2399,13 @@ def start(name, crate, brief, tree=None):
             shutil.rmtree(d)
         os.makedirs(os.path.join(d, "target"))
         has_jato = jato_available_now()
-        has_jato_semantic = jato_semantic_available_now() if has_jato else False
         open(os.path.join(d, "task.md"), "w").write(task + "\n")
-        rules = render_rules(repo, crate, package, name, d, jato_available=has_jato, is_crate=is_crate, jato_semantic=has_jato_semantic)
+        rules = render_rules(repo, crate, package, name, d, jato_available=has_jato, is_crate=is_crate)
         open(os.path.join(d, "brief.md"), "w").write(rules + task + "\n")
         rec = {"cli": BUILDER_CLI, "permission_mode": "auto", "crate": crate, "package": package, "root": ROOT, "worktree": repo, "started": time.time(), "seen": "", "seen_state": "", "done": os.path.join(d, "report.md")}
         save_meta(name, rec)
         save_trusted_meta(name, rec)
-        launch_claude_builder(name, d, repo, [], os.path.join(d, "target"), jato_available=has_jato, jato_semantic=has_jato_semantic)
+        launch_claude_builder(name, d, repo, [], os.path.join(d, "target"), jato_available=has_jato)
         receipt = trusted_meta(name)
         board_handle = _seed_initial_board(name, d, "Builder", crate, task, receipt=receipt)
     if board_handle is not None:
@@ -2503,12 +2461,11 @@ def investigate(brief, where, wait=True):
             brief_txt = open(brief).read().strip()
             board_file = os.path.join(d, "board.json")
             has_jato = jato_available_now()
-            has_jato_semantic = jato_semantic_available_now() if has_jato else False
-            open(os.path.join(d, "brief.md"), "w").write(HELP_RULES.format(root=ROOT, dir=work, approvals=render_approvals(jato_available=has_jato, jato_semantic=has_jato_semantic, fmt=False), board=BOARD_BIN, board_file=board_file, name=name) + brief_txt + "\n")
+            open(os.path.join(d, "brief.md"), "w").write(HELP_RULES.format(root=ROOT, dir=work, approvals=render_approvals(jato_available=has_jato, fmt=False), board=BOARD_BIN, board_file=board_file, name=name) + brief_txt + "\n")
             rec = {"work": work, "root": ROOT, "cli": HELPER_CLI, "permission_mode": "auto", "started": time.time(), "seen": "", "seen_state": "", "done": os.path.join(work, "answer.md")}
             save_meta(name, rec)
             save_trusted_meta(name, rec)
-            launch_investigator(name, d, ROOT, work, jato_available=has_jato, jato_semantic=has_jato_semantic)
+            launch_investigator(name, d, ROOT, work, jato_available=has_jato)
             board_handle = _seed_initial_board(name, d, "Investigator", "", brief_txt, board_file=board_file, receipt=trusted_meta(name))
             print(f"agents: {name} started on {brief}; its answer will be {work}/answer.md, its notes {work}/notes.md", flush=True)
         else:

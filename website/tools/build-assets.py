@@ -424,7 +424,7 @@ def icon_sets():
     """assets/img/iconset-SET-{1x,2x}.webp. A set's own drawing of an icon
     (data/themes/SET/icons/svg) is drawn as it is; else Classic's, in the
     set's colours (its recolour.txt), as Olo does. Needs the svgicon
-    example built (`jato build -p olo-xdg --example svgicon`; SVGICON=PATH
+    example built (`jato cargo build -p olo-xdg --example svgicon`; SVGICON=PATH
     for another): skipped without it."""
     import tempfile
 

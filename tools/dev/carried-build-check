@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as sc
     for folder, package, _ in scripts:
         manifest += f'[[bin]]\nname="{package}"\npath={json.dumps(str(repo / folder / "build.rs"))}\n'
     (work / "Cargo.toml").write_text(manifest)
-    subprocess.run(["jato", "build", "--manifest-path", work / "Cargo.toml", "--target-dir", work / "target"],
+    subprocess.run(["jato", "cargo", "build", "--manifest-path", work / "Cargo.toml", "--target-dir", work / "target"],
                    cwd=repo, env=dict(os.environ, JATO_CACHE_DIR=str(work / "scripts-cache")), check=True)
 
     (work / "zig").write_text("#!/bin/sh\nexit 0\n")

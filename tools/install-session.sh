@@ -71,11 +71,11 @@ as_build() {
 }
 
 # Every fixed-size window and panel must lay out in every look and scale
-# first (docs/HACKING.md, "The layout lint"). Use jato when available so
-# whole builds and cached tests are reused.
+# first (docs/HACKING.md, "The layout lint"). Use Jato when available so
+# what it has compiled is reused.
 as_build sh "$TREE/tools/hooks/ui-lint"
 if as_build sh -c 'command -v jato >/dev/null 2>&1'; then
-    as_build jato build --release --workspace
+    as_build jato cargo build --release --workspace
 else
     as_build cargo build --release --workspace
 fi

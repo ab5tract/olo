@@ -406,7 +406,7 @@ def drag(frm, to, steps=10):
 def main():
     missing = [p for p in ("olo-app-server", "olo-bus", "olo-notifications", "olo-screenshot", "olo-tracker", "olo-deskbar", "olo-pbcopy", "olo-pbpaste") if not os.path.exists(os.path.join(BUILT, p))]
     if missing:
-        sys.exit(f"shot-note-check: not built in {BUILT}: {', '.join(missing)} (jato build -p app_server -p olo-bus -p olo-notifications -p olo-screenshot -p olo-tracker -p olo-deskbar -p olo-pb)")
+        sys.exit(f"shot-note-check: not built in {BUILT}: {', '.join(missing)} (jato cargo build -p app_server -p olo-bus -p olo-notifications -p olo-screenshot -p olo-tracker -p olo-deskbar -p olo-pb)")
     if not shutil.which("gdbus"):
         sys.exit("shot-note-check: needs gdbus (glib2)")
     os.makedirs(HOME)

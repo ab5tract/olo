@@ -29,7 +29,7 @@ as it does for an agent that takes files (a program's pin takes none), and the f
 no other owner and gives its agent nothing to do.
 
 The programs are ARMADA_BIN's (a build's folder), else the tree's target/debug:
-`jato build -p olo-armada -p olo-armadad` first. Sheets go to DIR (by default
+`jato cargo build -p olo-armada -p olo-armadad` first. Sheets go to DIR (by default
 /var/tmp/olo-pin-gallery-sheets): BLOCK-SCALEx.png, and BLOCK.txt with what the app said
 of each picture (what it cut or moved to fit, what its layout check found).
 
@@ -248,7 +248,7 @@ class Run:
     def start(self):
         for program in ("olo-armada", "olo-armadad", "oa"):
             if not os.access(os.path.join(BIN, program), os.X_OK):
-                raise SystemExit(f"armada-pin-gallery: no {program} in {BIN}: jato build -p olo-armada -p olo-armadad")
+                raise SystemExit(f"armada-pin-gallery: no {program} in {BIN}: jato cargo build -p olo-armada -p olo-armadad")
         started = self.ts("start", self.session, "2560x1600", "--light", "--scale", "1", "--home", self.home, "--owner", str(os.getpid()))
         if started.returncode:
             raise SystemExit(f"armada-pin-gallery: tsession start: {started.stderr.strip()[-400:]}")

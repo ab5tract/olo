@@ -17,7 +17,7 @@ mod test_dir;
 fn deskbar_on_the_main_display_only_leaves_the_others_their_room() {
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
     for name in ["olo-app-server", "olo-bus", "olo-deskcalc"] {
-        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato build -p app_server -p olo-bus -p olo-deskcalc");
+        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato cargo build -p app_server -p olo-bus -p olo-deskcalc");
     }
     let scratch = test_dir::new("md");
     let dir = scratch.path();

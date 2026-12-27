@@ -1394,7 +1394,7 @@ def build_line(programs):
         for n in names:
             owner.setdefault(n, package)
     packages = list(dict.fromkeys(owner.get(p, p) for p in programs))
-    return "jato build " + " ".join(f"-p {p}" for p in packages) + (" --release" if PROFILE == "release" else "")
+    return "jato cargo build " + " ".join(f"-p {p}" for p in packages) + (" --release" if PROFILE == "release" else "")
 
 
 def signature(exe, screen, scales, show_review, tiles=False, language=None):
@@ -2823,7 +2823,7 @@ def self_test():
     holds; and Armada as the tree built it, seeded with a person of this computer's
     account's name: an error the lint finds on its windows and says without the name (or,
     where that name is a word of the seed's, the run's one line saying it isn't looked
-    for). Armada is built in the profile asked first (jato build -p olo-armada -p
+    for). Armada is built in the profile asked first (jato cargo build -p olo-armada -p
     app_server -p olo-fakesound -p olo-armadad, then ui-lint --dev --self-test); where it
     isn't, that case fails in words, with the line that builds it."""
     import tempfile
@@ -2845,7 +2845,7 @@ def self_test():
         lint = lambda: subprocess.run(["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if PROFILE == "debug" else []), name], env=env, capture_output=True, text=True, timeout=300)
         checks = []
         first = lint()
-        said = f"{name}: not linted: {program}, olo-app-server, olo-fakesound aren’t built in {os.path.join(target, PROFILE)} (jato build -p {program} -p app_server -p olo-fakesound{' --release' if PROFILE == 'release' else ''}), and never run from the PATH"
+        said = f"{name}: not linted: {program}, olo-app-server, olo-fakesound aren’t built in {os.path.join(target, PROFILE)} (jato cargo build -p {program} -p app_server -p olo-fakesound{' --release' if PROFILE == 'release' else ''}), and never run from the PATH"
         lines = first.stdout.splitlines()
         checks.append((f"an app the tree hasn't built, with a program of its name on the PATH: {lines}, exit {first.returncode}", first.returncode == 1 and lines == [said, "ui-lint: 1 errors"] and not os.path.exists(mark)))
         # (A cache from before the refusal, saying the entry was clean, as the lint's run of

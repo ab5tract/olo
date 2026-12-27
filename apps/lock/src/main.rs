@@ -1564,7 +1564,7 @@ mod remote_tests {
         // (Cargo's `examples` folder is beside one of those this program is in.)
         let program = std::env::current_exe().unwrap();
         let module = program.ancestors().map(|folder| folder.join("examples/libpam_asks_lock.so")).find(|module| module.exists());
-        let module = module.expect("the module isn't built: test the whole package (jato test -p olo-lock)");
+        let module = module.expect("the module isn't built: test the whole package (jato cargo test -p olo-lock)");
         let check = format!("pam_exec.so expose_authtok quiet {}", olo_xdg::runtime_dir().join("check.sh").display());
         let auth = auth.replace("PASSWORD", "auth [success=1 default=ignore] CHECK\nauth requisite pam_deny.so").replace("CHECK", &check).replace("ASKS", &module.display().to_string());
         let service = PathBuf::from(std::env::var_os("OLO_PAM_CONFDIR").unwrap()).join("lock");

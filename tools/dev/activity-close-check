@@ -31,7 +31,7 @@ cache) — and the check proves it end to end: it starts a child on the
 private service with that helper, and waits for the child's row in the
 real Activity sidebar, which only a follow that reached the service, and a
 service that reached this Rex server, can draw. It needs
-`target/{debug,release}/olo-rex-link` (`jato build -p olo-rex-link`), and
+`target/{debug,release}/olo-rex-link` (`jato cargo build -p olo-rex-link`), and
 says so and exits when it is missing.
 
 Before the close it opens the menu once while a replacement snapshot is
@@ -76,7 +76,7 @@ if layout:
             plain = candidate
             break
     if plain is None:
-        sys.exit("activity-close-check: --release-layout needs the plain helper a workspace builds: run `jato build -p olo-rex-link` (target/debug/olo-rex-link)")
+        sys.exit("activity-close-check: --release-layout needs the plain helper a workspace builds: run `jato cargo build -p olo-rex-link` (target/debug/olo-rex-link)")
 mode = "measure" if measure else ("layout" if layout else "close")
 name = f"bug1-cut-{mode}-{os.getpid()}"
 tsession = repo / "tools/dev/tsession"

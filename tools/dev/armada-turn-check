@@ -4,7 +4,7 @@
   armada-turn-check [BUILD]
 
 (BUILD: the folder with olo-armada, olo-armadad and oa, target/debug if not said:
-`jato build -p olo-armada -p olo-armadad -p app_server`. Run by /usr/bin/python3, whose PIL
+`jato cargo build -p olo-armada -p olo-armadad -p app_server`. Run by /usr/bin/python3, whose PIL
 reads the pictures.)
 
 Run at any change to the window's clock (`Painter::paint_again_within`), to what the stage
@@ -175,7 +175,7 @@ def measure(app, server, secs):
 def main():
     for program in ("olo-armada", "olo-armadad", "oa"):
         if not os.path.exists(os.path.join(BUILD, program)):
-            sys.exit(f"build first: jato build -p olo-armada -p olo-armadad -p app_server ({program} isn't in {BUILD})")
+            sys.exit(f"build first: jato cargo build -p olo-armada -p olo-armadad -p app_server ({program} isn't in {BUILD})")
     os.makedirs(HOME)
     clean = {k: v for k, v in os.environ.items() if not k.startswith("OLO_ARMADA_") and k not in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")}
     seeded = subprocess.run(

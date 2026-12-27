@@ -3,9 +3,9 @@
 
   rescue-check
 
-Build with `jato build --release -p app_server -p olo-rescue -p
+Build with `jato cargo build --release -p app_server -p olo-rescue -p
 olo-session -p olo-styled-edit -p olo-bus -p olo-lock`. Set TSESSION_PROFILE to use
-another build. Each run has its own desktop under TMPDIR.
+another build. Each run has its own desktop under TMPDIR. Checks, exiting 1 on a mismatch:
 
   the keys    Ctrl+Shift+Super+Delete (and Backspace) from a window that
               has the keyboard: Rescue on, the window put away, Rescue's

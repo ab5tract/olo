@@ -4,7 +4,7 @@
   armada-term-check [--build DIR] [--scratch DIR] [--program CMD]
 
 (--build: the folder with a DEBUG build of olo-armada, olo-armadad and oa,
-target/debug if not said: `jato build -p olo-armada -p olo-armadad`. Only a
+target/debug if not said: `jato cargo build -p olo-armada -p olo-armadad`. Only a
 debug build's app says what its copy holds: OLO_ARMADA_TERM_DUMP, compiled
 out of a release build.)
 
@@ -216,7 +216,7 @@ class Check:
     def run(self):
         for program in ("olo-armada", "olo-armadad", "oa"):
             if not os.path.exists(os.path.join(self.build, program)):
-                sys.exit(f"build first: jato build -p olo-armada -p olo-armadad ({program} isn't in {self.build})")
+                sys.exit(f"build first: jato cargo build -p olo-armada -p olo-armadad ({program} isn't in {self.build})")
         for d in (self.home, self.state):
             os.makedirs(d, exist_ok=True)
         os.makedirs(self.run_dir, mode=0o700, exist_ok=True)

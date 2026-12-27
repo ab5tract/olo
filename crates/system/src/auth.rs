@@ -824,7 +824,7 @@ mod tests {
         // (Cargo's `examples` folder is beside one of those this program is in.)
         let program = std::env::current_exe().unwrap();
         let module = program.ancestors().map(|folder| folder.join("examples/libpam_asks_system.so")).find(|module| module.exists());
-        let module = module.expect("the module isn't built: test the whole package (jato test -p olo-system)");
+        let module = module.expect("the module isn't built: test the whole package (jato cargo test -p olo-system)");
         let script = dir.join("check.sh");
         std::fs::write(&script, format!("#!/bin/sh\nread -r p\n[ \"$p\" = \"{RIGHT}\" ]\n")).unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

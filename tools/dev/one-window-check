@@ -4,7 +4,7 @@ while its other window stays behind (SCREEN-ONE-WINDOW, 2026-12-02).
 
   one-window-check [--keep] [--shots DIR]
 
-Uses dev builds (`jato build -p app_server -p olo-wlproxy -p olo-session
+Uses dev builds (`jato cargo build -p app_server -p olo-wlproxy -p olo-session
 -p olo-chrome`). Starts two headless sessions under olo-session (`A` at
 2× scale for the person's display, `B` at 1× scale for an agent screen),
 opens two windows of one Chrome process on `A` pointing at local pages

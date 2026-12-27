@@ -379,14 +379,8 @@ else
     in_build rustup toolchain install
     ok "rustc $(in_build rustc --version | awk '{print $2}') ($PINNED, rustup, in ~/.cargo)"
 fi
-# Jato caches whole Cargo builds, scripts and tests (and shares rust-analyzer
-# across worktrees). Check/bootstrap it before the first build below so the
-# installer uses it when present, then verify both shim and backend.
-shim_ready() {
-    local out
-    out=$(in_build jato rust-analyzer shim status 2>/dev/null || true)
-    printf '%s\n' "$out" | grep -qE '^Shim[[:space:]]+active at ' && ! printf '%s\n' "$out" | grep -qE '^Backend[[:space:]]+unavailable'
-}
+# Jato caches what Cargo compiles, across checkouts. It is looked for, or
+# installed, before the first build below, so that build uses it.
 if ! build_ready; then
     :
 elif ! build_has jato && [ $CHECK = 0 ] && [ -f "$HOME/src/jato/Cargo.toml" ]; then
@@ -395,31 +389,9 @@ fi
 if ! build_ready; then
     :
 elif build_has jato; then
-    ok "$(in_build jato --version) (build & test cache)"
-    if shim_ready; then
-        ok "jato rust-analyzer shim active"
-    elif [ $CHECK = 1 ]; then
-        ra_status=$(in_build jato rust-analyzer shim status 2>/dev/null || true)
-        if printf '%s\n' "$ra_status" | grep -qE '^Backend[[:space:]]+unavailable'; then
-            todo "jato rust-analyzer backend unavailable (run \`rustup component add rust-analyzer\` then \`jato rust-analyzer shim install\`)"
-        else
-            todo "jato rust-analyzer shim isn't installed yet (jato rust-analyzer shim install)"
-        fi
-    else
-        ra_status=$(in_build jato rust-analyzer shim status 2>/dev/null || true)
-        if printf '%s\n' "$ra_status" | grep -qE '^Backend[[:space:]]+unavailable'; then
-            in_build rustup component add rust-analyzer > /dev/null 2>&1 || true
-        fi
-        ra_out=$(in_build jato rust-analyzer shim install 2>&1 || true)
-        if shim_ready; then
-            ok "jato rust-analyzer shim active"
-        else
-            ra_note=$(printf '%s\n' "$ra_out" | tail -n 1)
-            todo "jato rust-analyzer shim isn't ready yet${ra_note:+ ($ra_note)}; run \`jato rust-analyzer shim install\` by hand"
-        fi
-    fi
+    ok "$(in_build jato --version) (build cache)"
 else
-    todo "jato isn't installed yet (install from ~/src/jato with \`cargo install --locked --path ~/src/jato\` for whole-build & test caching)"
+    todo "jato isn't installed yet (install from ~/src/jato with \`cargo install --locked --path ~/src/jato\` to share compilations across checkouts)"
 fi
 
 say "Building and installing"

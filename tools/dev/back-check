@@ -3,7 +3,7 @@
 
   back-check [--keep] [--shot FILE.png] [PATH-TO-olo-rex]
 
-(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato build -p olo-rex
+(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato cargo build -p olo-rex
 -p app_server`.)
 
 ⌘[ in Olo Rex Client was Previous Tab (its key was ⇧⌘[, which a terminal's

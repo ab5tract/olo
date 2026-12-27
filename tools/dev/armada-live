@@ -22,7 +22,7 @@ they should be tested live with claude/codex/agy".
 
   run's options: --bin DIR   olo-armadad and oa already built there (no build)
                  --carried   the static daemon a release carries, as the tree built it
-                             (`jato build -p olo-armada`): what a host runs
+                             (`jato cargo build -p olo-armada`): what a host runs
                  --no-slot   build without the host's `build` slot
                  --keep      leave its daemon and folders running, for a look (end it after)
                  --keep-bin  keep its copy of olo-armadad and oa (`bin`) once it ends, for a
@@ -536,7 +536,7 @@ class Run:
             self.built_from = f"its daemon given in {bin_dir} (made {made}), not built by this run"
         (self.dir / "built-from.txt").write_text(self.built_from + "\n")
         if bin_dir is None:
-            cmd, slot = ["nice", "-n", "10", "jato", "build", "-p", "olo-armadad"], slot and shutil.which("oa")
+            cmd, slot = ["nice", "-n", "10", "jato", "cargo", "build", "-p", "olo-armadad"], slot and shutil.which("oa")
             say(f"building olo-armadad and oa ({' '.join(cmd)}{', in a build slot' if slot else ''})")
             built(cmd, self.dir / "build.log", slot, dict(os.environ, CARGO_BUILD_JOBS="24"))
             bin_dir = REPO / "target/debug"
@@ -1713,7 +1713,7 @@ def mark_turns(c):
 
     app = REPO / "target/debug/olo-armada"
     if not (app.exists() and (REPO / "target/debug/olo-app-server").exists()):
-        raise NotTried(f"the app or app_server isn't built in {REPO / 'target/debug'}: jato build -p olo-armada -p app_server")
+        raise NotTried(f"the app or app_server isn't built in {REPO / 'target/debug'}: jato cargo build -p olo-armada -p app_server")
     h = c.start()
     desk = f"armlive-{os.getuid()}-{os.getpid()}"
     # (tsession itself with nothing of an agent's or the pool's: the app is given the run's.)
@@ -2213,7 +2213,7 @@ def term_copy(c):
     long answer and no tool; Codex on the mock, its answer as long."""
     app = REPO / "target/debug/olo-armada"
     if not (app.exists() and (REPO / "target/debug/olo-app-server").exists()):
-        raise NotTried(f"the app or app_server isn't built in {REPO / 'target/debug'}: jato build -p olo-armada -p app_server")
+        raise NotTried(f"the app or app_server isn't built in {REPO / 'target/debug'}: jato cargo build -p olo-armada -p app_server")
     numbers = "\n".join(f"{n}. the number {n} written out" for n in range(1, 301))
     h = c.start(script={"turns": [{"work": 4, "say": numbers}]}) if c.harness == "codex" else c.start()
     before = c.run.cursor()
@@ -6210,7 +6210,7 @@ def persons_app(c):
     project of its own found its pin missing ("0 pins")."""
     app = REPO / "target" / "debug" / "olo-armada"
     if not app.exists():
-        raise Failed(f"the app isn't built here ({app}): `jato build -p olo-armada`")
+        raise Failed(f"the app isn't built here ({app}): `jato cargo build -p olo-armada`")
     tsession = ["/usr/bin/python3", str(REPO / "tools" / "dev" / "tsession")]
     name = f"al-pin-{os.getpid()}"
     home, rt = c.dir / "app-home", c.dir / "app-rt"
@@ -7634,7 +7634,7 @@ def board_dismiss_told(c):
 
 def carried_bin(root):
     """The static (musl) daemon and `oa` a release carries, as tree `root` built them
-    (`jato build -p olo-armada`): what a host runs, whose libc differs from a build's own
+    (`jato cargo build -p olo-armada`): what a host runs, whose libc differs from a build's own
     (a glibc build's `Metadata::created()` gives a time, the static one's never did).
     Refused in words where they aren't built."""
     arch = os.uname().machine
@@ -7642,7 +7642,7 @@ def carried_bin(root):
     at = pathlib.Path(root) / "target/armadad" / triple / triple / "release"
     missing = [exe for exe in ("olo-armadad", "oa") if not (at / exe).is_file()]
     if missing:
-        raise SystemExit(f"armada-live: the static daemon a release carries isn't built here ({', '.join(missing)} not in {at}): `jato build -p olo-armada` builds it")
+        raise SystemExit(f"armada-live: the static daemon a release carries isn't built here ({', '.join(missing)} not in {at}): `jato cargo build -p olo-armada` builds it")
     return str(at)
 
 
@@ -8731,7 +8731,7 @@ def self_test():
         made.mkdir(parents=True)
         for exe in ("olo-armadad", "oa"):
             (made / exe).write_text("")
-        ok = bool(refused) and "jato build -p olo-armada" in refused and carried_bin(tree) == str(made)
+        ok = bool(refused) and "jato cargo build -p olo-armada" in refused and carried_bin(tree) == str(made)
         say(f"{'ok  ' if ok else 'FAIL'} --carried: the tree's static daemon where it is built, refused in words where not ({refused})")
         failed += not ok
         others += 1

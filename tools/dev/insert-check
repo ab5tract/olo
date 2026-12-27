@@ -3,7 +3,7 @@
 
   insert-check [--keep] [--shot FILE.png] [PATH-TO-olo-rex]
 
-(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato build -p olo-rex
+(PATH-TO-olo-rex defaults to target/debug/olo-rex: `jato cargo build -p olo-rex
 -p app_server`.)
 
 The emoji picker's choice, and anything composed (Chinese, Japanese,

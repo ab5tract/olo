@@ -13,14 +13,15 @@ The default mode works as follows.
 
 Each test must make and remove its own folder. Anything it writes to
 the account's home, its XDG folders (config, cache, data, state) or its
-runtime folder reaches the person's files under `jato test -p PKG`. Two of
+runtime folder reaches the person's files under `cargo test -p PKG`. Two of
 Rex's tests replaced the account's palette index with an empty one
 (found-8, 2026-12-09).
 
-So the packages' test programs are built (`jato test --no-run`), and then
-each is run alone, in its package's folder as cargo runs it, with HOME,
-XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME and
-XDG_RUNTIME_DIR set to empty folders under TMPDIR (default /var/tmp).
+So the packages' test programs are built (`jato cargo test --no-run`, or
+Cargo's own where there is no Jato), and then each is run alone, in its
+package's folder as cargo runs it, with HOME, XDG_CONFIG_HOME,
+XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_RUNTIME_DIR set to
+empty folders under TMPDIR (default /var/tmp).
 Allow up to 56 bytes for TMPDIR. Linux has 107 bytes for a Unix socket
 path. The runner adds 15 for /shXXXXXXXX/run and the kit's instance
 tests need up to 36 more for /olo-test-pid-4194304-wayland-0.sock.
@@ -75,7 +76,8 @@ MAX_TMPDIR_BYTES = 107 - 15 - 36
 
 def programs(packages, repo, manifest=None, workspace=False):
     """(label, package folder, executable) of each test program of `packages`."""
-    args = ["jato", "test", "--no-run", "--message-format=json"]
+    args = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
+    args += ["test", "--no-run", "--message-format=json"]
     if manifest:
         args.extend(["--manifest-path", manifest])
     if workspace:
@@ -322,7 +324,7 @@ def self_test():
         os.environ.update(WAYLAND_DISPLAY="wayland-9", DBUS_SESSION_BUS_ADDRESS="unix:path=/nowhere", OLO_ARMADA_SOCK="/nowhere")
         want = {name: w for name, (_, w) in SELF.items() if w}
         wrong = []
-        # 29 characters, 57 bytes. Keep Jato off PATH even if the check fails.
+        # 29 characters, 57 bytes. Keep Jato and Cargo off PATH even if the check fails.
         long_path = {"TMPDIR": "/" + "é" * 28, "PATH": str(t)}
         refused = subprocess.run([sys.executable, __file__, "olo-kit-base"], env=long_path, capture_output=True, text=True)
         if refused.returncode != 2 or "57 bytes" not in refused.stderr:

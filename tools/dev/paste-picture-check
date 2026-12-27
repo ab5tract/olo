@@ -34,8 +34,8 @@ guard of its own and isn't repeated.
 
 Needs olo-app-server, olo-styled-edit, olo-screenshot, olo-tracker,
 olo-pb and olo-pb's `offer` example built in the dev profile (`jato
-build -p app_server -p olo-styled-edit -p olo-screenshot -p olo-tracker
--p olo-pb`, then `jato build -p olo-pb --example offer`). Run it with
+cargo build -p app_server -p olo-styled-edit -p olo-screenshot -p olo-tracker
+-p olo-pb`, then `jato cargo build -p olo-pb --example offer`). Run it with
 `/usr/bin/python3 -I`.
 """
 import json

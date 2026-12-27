@@ -5,7 +5,7 @@ session.
 
   chord-check [--release] [--keep]
 
-Dev builds (`jato build -p app_server -p olo-palette -p olo-kache -p
+Dev builds (`jato cargo build -p app_server -p olo-palette -p olo-kache -p
 olo-weather`), or with --release the release ones. In a session of its
 own (a new name each run, a scratch home under $TMPDIR or /var/tmp, removed after;
 --keep leaves both for a look), Kache and Weather with made-up data.
