@@ -2953,8 +2953,8 @@ its first words. Tracker keeps desktop icon positions in
 `~/.config/olo/desktop.json` as offsets from the top right of the screen
 in logical pixels. A rename carries the position over. Disks and Home
 come first on the grid. Desktop folders follow, then files. Tracker
-sorts each group by the names it shows. Snap to Grid is off by default.
-Turn it on in the desktop menu to drop icons in nearby free cells.
+sorts folders and files by the names it shows. Snap to Grid is off by
+default. Turn it on in the desktop menu to drop icons in nearby free cells.
 Hold the command key to reverse the setting for one drag within the
 desktop. Clean Up moves icons you placed to the nearest free cells.
 Hold Shift as you open the menu for Clean Up All, which restores the
@@ -35245,11 +35245,12 @@ deferred so the Tracker can update the window back):
     spread out. An icon covers a cell when it overlaps by more than
     4 points on both axes (`inner`). The same rule applies to Trash,
     which can also return to its corner.
-  - Tracker saves offsets from the screen's top right. If a panel or
-    Trash covers an icon after a resize, Tracker finds a temporary
-    cell until the saved position fits again. In `desktop.json`,
-    `Trash` identifies the system Trash. A file or folder named
-    `~/Desktop/Trash` uses its full path.
+  - Tracker saves offsets from the screen's top right. If a panel
+    covers an icon, or its picture or name would be drawn over
+    Trash's, Tracker shows it in the nearest free cell until the
+    saved position fits again. An icon beside Trash stays where you
+    put it. In `desktop.json`, `Trash` identifies the system Trash.
+    A file or folder named `~/Desktop/Trash` uses its full path.
 - Drops come through the kit's (`View::takes_drops`, `drop_over`,
   `dropped`): each part says whether it takes what's dragged
   over it (`items::take_drop`, BeOS's rules: move within a

@@ -21,7 +21,6 @@ use olo_protocol::deskbar::Spot;
 
 use crate::{
     FolderAsk, JobKind, ToHub, WinInfo,
-    folder::mods,
     fs::{self, Entry},
     items::{self, DropTarget, ICON_CELL, ItemLayout, Look, Rename, Spring},
     launchers, to_hub, undo, watch,
@@ -108,6 +107,10 @@ fn room(free: Bounds<Pixels>, spot: Spot, folded: bool) -> Bounds<Pixels> {
 /// From the screen edge to the first column of icons.
 const EDGE: f32 = m::SPACING;
 const DRAG_SLOP: f32 = 3.0;
+
+fn bounds_bits(r: Bounds<Pixels>) -> [u32; 4] {
+    [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|v| f32::from(v).to_bits())
+}
 
 /// Which of the items laid out in `hits` (in the order they're drawn) is
 /// under `p`: the last, drawn over the others (where the grid goes round
@@ -272,6 +275,7 @@ pub struct Desktop {
     /// where they were then (to put them where they are dropped).
     dragging: Option<(Point<Pixels>, Dragged)>,
     press: Option<Press>,
+    last_click: Option<PathBuf>,
     /// The items as last laid out, and what each was laid out from (a
     /// name's lines are measured: laid out again only when its cell,
     /// name, selection or the scale changes).
@@ -306,6 +310,8 @@ struct Press {
     at: Point<Pixels>,
     button: MouseButton,
     item: Option<PathBuf>,
+    /// Keep the selected icons where the drag began, even if the list changes.
+    icons: HashMap<PathBuf, Bounds<Pixels>>,
     was_selected: bool,
     ctrl: bool,
     shift: bool,
@@ -350,55 +356,82 @@ fn places_path() -> PathBuf {
 }
 
 impl Places {
-    /// One cell per desktop item, with Trash last. Use the saved positions
-    /// whenever the display has room for them.
-    fn cells<'a>(&self, screen: Bounds<Pixels>, free: Option<Bounds<Pixels>>, spot: Spot, folded: bool, paths: impl Iterator<Item = &'a Path>) -> Vec<Bounds<Pixels>> {
+    /// Items supply their path, displayed name and link style, with Trash
+    /// last. A covered icon keeps its saved position for when it fits again.
+    fn cells<'a>(
+        &self,
+        screen: Bounds<Pixels>,
+        free: Option<Bounds<Pixels>>,
+        spot: Spot,
+        folded: bool,
+        mut entries: impl DoubleEndedIterator<Item = (&'a Path, &'a str, bool)>,
+    ) -> Vec<Bounds<Pixels>> {
         let free = free_part(screen, free, spot);
         let room = room(free, spot, folded);
         let cell = size(px(ICON_CELL.0), px(ICON_CELL.1));
-        let placed = |path: &Path| {
+        let saved = |path: &Path| {
             if self.icons.is_empty() {
                 return None;
             }
             let p = self.icons.get(&place_key(path))?;
-            let x = (screen.right() - px(p[0])).clamp(screen.left(), (screen.right() - cell.width).max(screen.left()));
-            let y = (screen.top() + px(p[1])).clamp(screen.top(), (screen.bottom() - cell.height).max(screen.top()));
+            Some(point(screen.right() - px(p[0]), screen.top() + px(p[1])))
+        };
+        let left = if free.left() > screen.left() { room.left() } else { free.left() };
+        let right = if free.right() < screen.right() { room.right() } else { free.right() };
+        let placed = |at: Point<Pixels>| {
+            let x = at.x.clamp(screen.left(), (screen.right() - cell.width).max(screen.left()));
+            let y = at.y.clamp(screen.top(), (screen.bottom() - cell.height).max(screen.top()));
             let bounds = Bounds { origin: point(x, y), size: cell };
-            // Clamping each icon to a panel's edge piles them on top
-            // of one another. Let the grid find a temporary slot for
-            // each one the panel or the shifted column now covers.
-            let left = if free.left() > screen.left() { room.left() } else { free.left() };
-            let right = if free.right() < screen.right() { room.right() } else { free.right() };
             (x >= left && bounds.right() <= right && y >= free.top() && bounds.bottom() <= free.bottom()).then_some(bounds)
         };
-        let mut cells: Vec<Option<Bounds<Pixels>>> = paths.map(placed).collect();
-        let (trash, icons) = cells.split_last_mut().expect("the desktop always includes Trash");
-        let corner = trash.get_or_insert_with(|| trash_cell(free, spot));
-        // A smaller screen can bring Trash up under an icon even
-        // without a panel. Keep the saved offset for when it fits again.
-        for icon in icons.iter_mut() {
-            if icon.is_some_and(|cell| inner(*corner).intersects(&cell)) {
-                *icon = None;
+        let (path, label, link) = entries.next_back().expect("the desktop always includes Trash");
+        let trash = saved(path).and_then(placed).unwrap_or_else(|| trash_cell(free, spot));
+        let mut trash_hit = None;
+        let mut displaced = Vec::new();
+        let mut icons: Vec<_> = entries
+            .enumerate()
+            .map(|(i, (path, name, is_link))| {
+                let at = saved(path)?;
+                // Two cells can overlap while the icons and names are well
+                // apart. Only measure the names if the cells meet.
+                let fits = placed(at).filter(|cell| {
+                    if !cell.intersects(&trash) {
+                        return true;
+                    }
+                    let hit = trash_hit.get_or_insert_with(|| items::layout_item(trash, label, Look::Icons, link).hit());
+                    !items::layout_item(*cell, name, Look::Icons, is_link).hit().intersects(hit)
+                });
+                if fits.is_none() {
+                    displaced.push((i, at));
+                }
+                fits
+            })
+            .collect();
+        let mut fixed: Vec<_> = icons.iter().flatten().copied().chain([trash]).collect();
+        if !displaced.is_empty() {
+            // Give displaced icons the nearest free cells before filling
+            // the grid with icons that have never been moved.
+            let grid = Grid::new(screen, Some(free), spot, folded);
+            let wanted: Vec<_> = displaced.iter().map(|&(_, at)| (at, false)).collect();
+            for ((i, _), slot) in displaced.into_iter().zip(grid.nearest_free(&fixed, &wanted)) {
+                if let Some(bounds) = slot {
+                    icons[i] = Some(bounds);
+                    fixed.push(bounds);
+                }
             }
         }
-        // (What the grid goes round: the icons placed by hand and the
-        // Trash, not the grid's own, which past the last column that
-        // shows are stacked over the first round.)
-        let fixed: Vec<_> = icons.iter().flatten().copied().chain([*corner]).collect();
         let mut k = 0;
-        for slot in icons {
+        for slot in &mut icons {
             if slot.is_some() {
                 continue;
             }
-            // The next grid slot no placed icon covers (a few thousand
-            // slots at most).
             while k < 4096 && fixed.iter().any(|c| inner(*c).intersects(&grid_slot(k, room))) {
                 k += 1;
             }
             *slot = Some(grid_slot(k, room));
             k += 1;
         }
-        cells.into_iter().map(|c| c.unwrap_or_default()).collect()
+        icons.into_iter().flatten().chain([trash]).collect()
     }
 
     /// The place kept for an icon whose cell has its top left at `at`.
@@ -408,11 +441,20 @@ impl Places {
 
     /// For a drag within the desktop, `by` moves the original cells by
     /// the pointer's displacement. Incoming items already have a destination.
-    fn put(&mut self, screen: Bounds<Pixels>, wanted: Dragged, by: Option<Point<Pixels>>, snap: Option<(&Grid, &[Shown])>) -> Placed {
+    fn put(&mut self, screen: Bounds<Pixels>, mut wanted: Dragged, by: Option<Point<Pixels>>, snap: Option<(&Grid, &[Shown])>) -> Placed {
         let mut at: Vec<_> = wanted.iter().map(|(_, p)| *p + by.unwrap_or_default()).collect();
         if let Some((grid, shown)) = snap {
-            let moving: BTreeSet<&str> = wanted.iter().map(|(k, _)| k.as_str()).collect();
-            let taken: Vec<Bounds<Pixels>> = shown.iter().filter(|(k, _)| !moving.contains(k.as_str())).map(|(_, c)| *c).collect();
+            // The requested positions follow the grab. Compare the result
+            // with what is on screen now, after any additions or removals.
+            let mut moving: HashMap<_, _> = wanted.iter_mut().map(|(k, p)| (k.as_str(), p)).collect();
+            let mut taken = Vec::new();
+            for (key, cell) in shown {
+                if let Some(origin) = moving.get_mut(key.as_str()) {
+                    **origin = cell.origin;
+                } else {
+                    taken.push(*cell);
+                }
+            }
             let asks: Vec<(Point<Pixels>, bool)> = wanted.iter().zip(&at).map(|((k, _), p)| (*p, k == TRASH_KEY)).collect();
             for (p, cell) in at.iter_mut().zip(grid.nearest_free(&taken, &asks)) {
                 if let Some(cell) = cell {
@@ -559,6 +601,7 @@ impl Desktop {
             free: None,
             dragging: None,
             press: None,
+            last_click: None,
             layouts: RefCell::default(),
             laid: Vec::new(),
             spring: Spring::default(),
@@ -704,6 +747,12 @@ impl Desktop {
                     }
                     if entry.is_none() {
                         self.waiting.remove(path);
+                        if self.last_click.as_ref() == Some(path) {
+                            self.last_click = None;
+                        }
+                        if let Some(press) = &mut self.press {
+                            press.icons.remove(path);
+                        }
                     }
                     let at = self.items.iter().position(|it| it.entry.path == *path);
                     match (at, entry) {
@@ -747,6 +796,9 @@ impl Desktop {
             && self.index(path).is_none()
         {
             self.press = None;
+        }
+        if self.last_click.as_ref().is_some_and(|path| self.index(path).is_none()) {
+            self.last_click = None;
         }
         // The next layout will ask again about a stationary drag. Until
         // then, no old hit rectangle belongs to an item in the new list.
@@ -839,7 +891,7 @@ impl Desktop {
     }
 
     fn cells(&self, (spot, folded): (Spot, bool)) -> Vec<Bounds<Pixels>> {
-        self.places.cells(self.screen, self.free, spot, folded, self.items.iter().chain([&self.trash]).map(|it| it.entry.path.as_path()))
+        self.places.cells(self.screen, self.free, spot, folded, self.items.iter().chain([&self.trash]).map(|it| (it.entry.path.as_path(), it.label.as_str(), it.entry.is_link)))
     }
 
     /// A watch, panel or display change can arrive before the next frame.
@@ -1092,27 +1144,59 @@ impl Desktop {
 
     // ---- input -------------------------------------------------------------
 
-    fn hit(&self, p: Point<Pixels>) -> Option<usize> {
-        self.laid_deskbar?;
+    fn layout_items(&mut self, cells: &[Bounds<Pixels>]) {
+        let n = cells.len();
+        let scale = olo_kit::scale_factor().to_bits();
+        let (laid, layouts): (Vec<u64>, Vec<ItemLayout>) = {
+            let old = self.layouts.borrow();
+            (0..n)
+                .map(|i| {
+                    let it = self.item(i).expect("an item");
+                    let selected = self.selected.contains(&i);
+                    let key = style::key((bounds_bits(cells[i]), &it.label, selected, it.entry.is_link, scale));
+                    let l = match (self.laid.get(i), old.get(i)) {
+                        (Some(k), Some(l)) if *k == key => l.clone(),
+                        _ => items::layout_item(cells[i], &it.label, Look::Icons, it.entry.is_link),
+                    };
+                    (key, l)
+                })
+                .unzip()
+        };
+        self.laid = laid;
+        *self.layouts.get_mut() = layouts;
+    }
+
+    /// A press or a release can arrive after a watch and before redraw.
+    /// Leave the pending frame to refresh any stationary drag.
+    fn hit(&mut self, bar: (Spot, bool), p: Point<Pixels>) -> Option<usize> {
+        if self.laid_deskbar.is_none() {
+            self.layout_items(&self.cells(bar));
+        }
         top_hit(self.layouts.borrow().iter().map(|l| l.hit()), p)
     }
 
     fn press(&mut self, e: &MouseDownEvent, cx: &mut Cx<Self>) {
+        let previous = self.last_click.take();
+        if !matches!(e.button, MouseButton::Left | MouseButton::Right) {
+            self.press = None;
+            self.band = None;
+            return;
+        }
         if self.editing.is_some() {
             self.end_rename(true, cx);
         }
         self.focus.focus(cx);
-        self.geometry(cx);
-        if self.laid_deskbar.is_none() {
+        let bar = self.geometry(cx);
+        if self.screen.is_empty() {
             return;
         }
         let pos = e.position;
-        let hit = self.hit(pos);
+        let hit = self.hit(bar, pos);
+        let item = hit.and_then(|i| self.item(i)).map(|it| it.entry.path.clone());
         let (ctrl, shift) = (e.modifiers.control || e.modifiers.platform, e.modifiers.shift);
-        // (A double click opens at its release, where it wasn't
-        // dragged: a press that moves is a drag, the second of two quick
-        // ones too. See `FolderWin::icon_press`.)
-        let opens = e.button == MouseButton::Left && e.click_count >= 2 && hit.is_some();
+        // Wayland counts clicks at a point. A new folder may have
+        // taken the first click's place between clicks.
+        let opens = e.button == MouseButton::Left && e.click_count >= 2 && item.is_some() && item == previous;
         let was_selected = hit.is_some_and(|i| self.selected.contains(&i));
         match hit {
             // Kept for the menu, or a drag, if it's one of them; ⌘ or ⇧
@@ -1139,35 +1223,45 @@ impl Desktop {
                 }
             }
         }
-        let _ = mods;
-        let item = hit.and_then(|i| self.item(i)).map(|it| it.entry.path.clone());
-        self.press = Some(Press { at: pos, button: e.button, item, was_selected, ctrl, shift, dragging: false, opens });
+        let mut icons = HashMap::new();
+        if item.is_some() {
+            let layouts = self.layouts.borrow();
+            for &i in &self.selected {
+                if let (Some(it), Some(layout)) = (self.item(i), layouts.get(i)) {
+                    icons.insert(it.entry.path.clone(), layout.icon);
+                }
+            }
+        }
+        self.press = Some(Press { at: pos, button: e.button, item, icons, was_selected, ctrl, shift, dragging: false, opens });
         cx.invalidate();
     }
 
     fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Cx<Self>) {
         let Some(press) = &mut self.press else { return };
-        if e.pressed_button.is_none() || self.laid_deskbar.is_none() {
+        if e.pressed_button.is_none() {
             return;
         }
         let moved = (e.position - press.at).magnitude() >= DRAG_SLOP as f64;
         match &press.item {
             Some(path) if moved && !press.dragging => {
                 let Some(i) = self.items.iter().chain([&self.trash]).position(|it| it.entry.path == *path) else { return };
+                let Some(&icon) = press.icons.get(path) else { return };
                 press.dragging = true;
                 let (at, ask) = (press.at, press.button == MouseButton::Right);
-                // Every icon can be moved about the desktop.
-                let layouts = self.layouts.borrow();
-                let icons = self
-                    .selected
-                    .iter()
-                    .filter_map(|&j| Some((place_key(&self.item(j)?.entry.path), layouts.get(j)?.icon.origin - point(px((ICON_CELL.0 - items::ICON) / 2.0), px(m::TIGHT)))))
-                    .collect();
-                let icon = layouts.get(i).map(|l| l.icon).unwrap_or_default();
-                drop(layouts);
+                let mut icons = Vec::with_capacity(press.icons.len());
+                let mut paths = Vec::new();
+                let inset = point(px((ICON_CELL.0 - items::ICON) / 2.0), px(m::TIGHT));
+                // Only start a drag for surviving members of the original
+                // selection. Trash can move here but cannot leave the desktop.
+                for (j, it) in self.items.iter().chain([&self.trash]).enumerate() {
+                    if let Some((path, picture)) = press.icons.remove_entry(&it.entry.path) {
+                        icons.push((place_key(&path), picture.origin - inset));
+                        if j < self.items.len() {
+                            paths.push(path);
+                        }
+                    }
+                }
                 self.dragging = Some((at, icons));
-                // Everything but the Trash can go elsewhere.
-                let paths: Vec<PathBuf> = self.selected.iter().filter(|&&j| j < self.items.len()).map(|&j| self.items[j].entry.path.clone()).collect();
                 let Some(it) = self.item(i) else { return };
                 let d = items::Drag {
                     paths,
@@ -1180,7 +1274,7 @@ impl Desktop {
                 items::start(cx, self.id, d, || DesktopMsg::DragOver);
                 cx.invalidate();
             }
-            None if press.button == MouseButton::Left => {
+            None if press.button == MouseButton::Left && self.laid_deskbar.is_some() => {
                 if let Some(band) = &mut self.band {
                     let start = band.start;
                     band.now = e.position;
@@ -1197,7 +1291,7 @@ impl Desktop {
     fn released(&mut self, e: &MouseUpEvent, cx: &mut Cx<Self>) {
         let Some(press) = self.press.take() else { return };
         self.band = None;
-        if press.dragging {
+        if press.dragging || press.button != e.button {
             cx.invalidate();
             return;
         }
@@ -1208,10 +1302,12 @@ impl Desktop {
             }
             None => None,
         };
+        let clicked = press.button == MouseButton::Left && (e.position - press.at).magnitude() < DRAG_SLOP as f64;
+        if clicked {
+            self.last_click = press.item;
+        }
         if press.opens {
-            if (e.position - press.at).magnitude() < DRAG_SLOP as f64
-                && let Some(entry) = hit.and_then(|i| self.item(i)).map(|it| &it.entry)
-            {
+            if clicked && let Some(entry) = hit.and_then(|i| self.item(i)).map(|it| &it.entry) {
                 self.open(entry);
             }
             cx.invalidate();
@@ -1318,6 +1414,7 @@ impl View for Desktop {
                 }
             }
             DesktopMsg::DragOver => {
+                self.last_click = None;
                 self.press = None;
                 self.dragging = None;
             }
@@ -1336,8 +1433,11 @@ impl View for Desktop {
     }
 
     fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
-        if !active && self.editing.is_some() {
-            self.end_rename(true, cx);
+        if !active {
+            self.last_click = None;
+            if self.editing.is_some() {
+                self.end_rename(true, cx);
+            }
         }
     }
 
@@ -1350,7 +1450,7 @@ impl View for Desktop {
     }
 
     fn drop_over(&mut self, offer: Option<&DropOffer>, at: Point<Pixels>, cx: &mut Cx<Self>) -> Option<DropAccept> {
-        self.geometry(cx);
+        let bar = self.geometry(cx);
         let was = self.drop_on.take();
         let offer = offer.filter(|_| self.laid_deskbar.is_some());
         let Some(o) = offer else {
@@ -1362,7 +1462,7 @@ impl View for Desktop {
         };
         // Onto a folder or the Trash, or onto the desktop (into
         // ~/Desktop).
-        let over = self.hit(at).and_then(|i| Some((i, &self.item(i)?.entry, self.selected.contains(&i))));
+        let over = self.hit(bar, at).and_then(|i| Some((i, &self.item(i)?.entry, self.selected.contains(&i))));
         let (mut accept, on) = items::item_drop(self.id, o, over, Some(&desktop_dir()));
         // Icons dragged from here and let go anywhere but on a folder or
         // the Trash: put them there. (Home and the volumes too, which
@@ -1396,15 +1496,7 @@ impl View for Desktop {
         // The kit clears hover before it hands over the data. Check the
         // accepted path against the folder under the pointer at release,
         // even if the new layout has yet to reach the screen.
-        let hit = if self.laid_deskbar.is_some() {
-            self.hit(drop.position)
-        } else {
-            let hits = self.cells(bar).into_iter().enumerate().map(|(i, cell)| {
-                let it = self.item(i).expect("one cell per desktop item");
-                items::layout_item(cell, &it.label, Look::Icons, it.entry.is_link).hit()
-            });
-            top_hit(hits, drop.position)
-        };
+        let hit = self.hit(bar, drop.position);
         let folder = hit.and_then(|i| {
             let e = &self.item(i)?.entry;
             (e.is_dir && !(items::from_view(self.id) && self.selected.contains(&i))).then_some(&e.path)
@@ -1473,30 +1565,12 @@ impl View for Desktop {
         }
         self.laid_deskbar = Some(bar);
         let n = self.items.len() + 1;
-        let bits = |r: Bounds<Pixels>| [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|v| f32::from(v).to_bits());
-        let scale = olo_kit::scale_factor().to_bits();
-        let (laid, layouts): (Vec<u64>, Vec<ItemLayout>) = {
-            let old = self.layouts.borrow();
-            (0..n)
-                .map(|i| {
-                    let it = self.item(i).expect("an item");
-                    let selected = self.selected.contains(&i);
-                    let key = style::key((bits(cells[i]), &it.label, selected, it.entry.is_link, scale));
-                    let l = match (self.laid.get(i), old.get(i)) {
-                        (Some(k), Some(l)) if *k == key => l.clone(),
-                        _ => items::layout_item(cells[i], &it.label, Look::Icons, it.entry.is_link),
-                    };
-                    (key, l)
-                })
-                .unzip()
-        };
-        self.laid = laid;
+        self.layout_items(&cells);
         let editing = self.editing.as_ref().and_then(|r| self.items.iter().position(|it| it.entry.path == r.path));
         if self.editing.is_some() && editing.is_none() {
             self.editing = None;
         }
-        let field = editing.and_then(|i| Some(self.editing.as_ref()?.element(cx, &layouts[i], point(px(0.0), px(0.0)))));
-        *self.layouts.borrow_mut() = layouts;
+        let field = editing.and_then(|i| Some(self.editing.as_ref()?.element(cx, &self.layouts.borrow()[i], point(px(0.0), px(0.0)))));
         // Each item a drawing of its own, drawn again only when what it
         // shows changes (a step of the selection draws the two it's
         // between, a band's sweep only those it takes in or lets go).
@@ -1531,7 +1605,7 @@ impl View for Desktop {
                 style::selection_band(g, r, &theme::palette());
             }
         })
-        .paint_key(style::key(band.map(bits)))
+        .paint_key(style::key(band.map(bounds_bits)))
         .absolute()
         .inset_0();
         div()
@@ -1539,8 +1613,7 @@ impl View for Desktop {
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d: &mut Desktop, e: &KeyDownEvent, cx| d.key_down(e, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|d: &mut Desktop, e: &MouseDownEvent, cx| d.press(e, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|d: &mut Desktop, e: &MouseDownEvent, cx| d.press(e, cx)))
+            .on_any_mouse_down(cx.listener(|d: &mut Desktop, e: &MouseDownEvent, cx| d.press(e, cx)))
             .on_drag_move(cx.listener(|d: &mut Desktop, e: &MouseMoveEvent, cx| d.moved(e, cx)))
             .on_window_mouse_up(cx.listener(|d: &mut Desktop, e: &MouseUpEvent, cx| d.released(e, cx)))
             .children(icons)
@@ -1665,6 +1738,11 @@ mod tests {
         assert_eq!(trash_cell(free_part(screen, Some(above), Spot::Bottom), Spot::Bottom), b);
     }
 
+    fn test_icon(path: &Path) -> (&Path, &str, bool) {
+        let label = if path == fs::trash_files() { "Trash" } else { path.file_name().unwrap().to_str().unwrap() };
+        (path, label, false)
+    }
+
     #[test]
     fn a_panel_moves_icons_apart_until_it_leaves() {
         let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
@@ -1674,7 +1752,7 @@ mod tests {
         let trash = fs::trash_files();
         places.icons.insert("Amber".into(), [104.0, 280.0]);
         places.icons.insert("Blue".into(), [206.0, 280.0]);
-        let layout = |free| places.cells(screen, Some(free), Spot::TopRight, false, [&amber, &blue, &trash].into_iter().map(PathBuf::as_path));
+        let layout = |free| places.cells(screen, Some(free), Spot::TopRight, false, [&amber, &blue, &trash].into_iter().map(PathBuf::as_path).map(test_icon));
         let before = layout(screen);
         assert_eq!((before[0].left(), before[1].left()), (px(1176.0), px(1074.0)));
 
@@ -1682,6 +1760,8 @@ mod tests {
         free.size.width -= px(160.0);
         let during = layout(free);
         assert_eq!(during[2].right(), free.right() - px(EDGE));
+        assert_eq!(during[1].origin, point(px(820.), px(312.)));
+        assert_eq!(during[0].origin, point(px(820.), px(212.)));
         for (i, icon) in during[..2].iter().enumerate() {
             assert!(icon.right() <= free.right() - px(RIGHT_COLUMNS));
             assert!(during[i + 1..].iter().all(|other| !icon.intersects(other)));
@@ -1705,7 +1785,7 @@ mod tests {
     fn shown(places: &Places, screen: Bounds<Pixels>, folded: bool, names: &[&str]) -> Vec<Shown> {
         let mut paths: Vec<PathBuf> = names.iter().map(|n| desktop_dir().join(n)).collect();
         paths.push(fs::trash_files());
-        let cells = places.cells(screen, Some(screen), Spot::TopRight, folded, paths.iter().map(PathBuf::as_path));
+        let cells = places.cells(screen, Some(screen), Spot::TopRight, folded, paths.iter().map(PathBuf::as_path).map(test_icon));
         paths.iter().map(|p| place_key(p)).zip(cells).collect()
     }
 
@@ -1869,10 +1949,10 @@ mod tests {
             let snapped = grid.nearest_free(&[trash], &[(cell.origin, false)])[0].unwrap();
             assert_eq!(snapped == cell, overlap <= px(4.));
             places.icons.insert("Notes".into(), Places::offset(screen, snapped.origin));
-            let cells = places.cells(screen, free, Spot::Top, false, paths.iter().map(PathBuf::as_path));
+            let cells = places.cells(screen, free, Spot::Top, false, paths.iter().map(PathBuf::as_path).map(test_icon));
             assert_eq!(cells, [snapped, trash], "overlap {overlap:?}");
             places.icons.insert("Notes".into(), Places::offset(screen, cell.origin));
-            assert_eq!(places.cells(screen, free, Spot::Top, false, paths.iter().map(PathBuf::as_path))[0] == cell, overlap <= px(4.));
+            assert_eq!(places.cells(screen, free, Spot::Top, false, paths.iter().map(PathBuf::as_path).map(test_icon))[0], cell);
         }
     }
 
@@ -1951,11 +2031,131 @@ mod tests {
     }
 
     #[test]
+    fn only_the_drawn_icon_and_name_need_to_clear_trash() {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+        let mut places = Places::default();
+        let corner = trash_cell(screen, Spot::TopRight).origin;
+        let left = point(px(80.), px(0.));
+        let file = "Notes.txt";
+        places.put(screen, vec![(file.into(), corner - left)], None, None);
+        assert_eq!(shown(&places, screen, true, &[file])[0].1.origin, corner - left);
+
+        let at = point(px(600.), px(308.));
+        places.put(screen, vec![(file.into(), at)], None, None);
+        places.put(screen, vec![(TRASH_KEY.into(), at + left)], None, None);
+        let beside = shown(&places, screen, true, &[file]);
+        assert_eq!(beside[0].1.origin, at);
+        assert_eq!(beside[1].1.origin, at + left);
+    }
+
+    #[test]
+    fn an_icon_over_trash_takes_the_nearest_free_cell_until_trash_moves() {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+        let mut places = Places::default();
+        let at = trash_cell(screen, Spot::TopRight).origin - point(px(24.), px(0.));
+        places.put(screen, vec![("Notes.txt".into(), at)], None, None);
+        let beside = point(px(1076.), px(612.));
+        assert_eq!(shown(&places, screen, true, &["Notes.txt"])[0].1.origin, beside);
+        places.icons.insert("Trips".into(), kept(beside));
+        let blocked = shown(&places, screen, true, &["Notes.txt", "Trips"]);
+        assert_eq!(blocked[0].1.origin, point(px(1172.), px(512.)));
+        assert_eq!(blocked[1].1.origin, beside);
+        places.icons.insert(TRASH_KEY.into(), kept(point(px(410.), px(360.))));
+        assert_eq!(shown(&places, screen, true, &["Notes.txt"])[0].1.origin, at);
+    }
+
+    fn click(d: &mut Desktop, cx: &mut Cx<Desktop>, position: Point<Pixels>, click_count: usize) {
+        d.press(&MouseDownEvent { position, click_count, button: MouseButton::Left, ..Default::default() }, cx);
+        d.released(&MouseUpEvent { position, button: MouseButton::Left, ..Default::default() }, cx);
+    }
+
+    #[test]
+    fn a_new_folder_between_clicks_does_not_take_the_double_click() {
+        desktop_test("a_new_folder_between_clicks_does_not_take_the_double_click", &["Photos"], |window, heard| {
+            let change = new_folder("Albums");
+            let at = on_desktop(window, move |d, cx| {
+                let at = d.layouts.borrow()[0].icon.center();
+                click(d, cx, at, 1);
+                d.message(change, cx);
+                at
+            });
+            olo_kit::lint::settle(window);
+            on_desktop(window, move |d, cx| {
+                click(d, cx, at, 2);
+                assert_eq!(d.selected_paths(), [desktop_dir().join("Albums")]);
+                // Only the next complete pair should open a folder.
+                let photos = d.layouts.borrow()[1].icon.center();
+                click(d, cx, photos, 1);
+                click(d, cx, photos, 2);
+            });
+            assert_eq!(heard.recv_timeout(GUARD).unwrap(), Request::Open(desktop_dir().join("Photos")));
+        });
+    }
+
+    #[test]
+    fn a_click_before_repaint_hits_the_new_folder() {
+        desktop_test("a_click_before_repaint_hits_the_new_folder", &["Photos"], |window, _| {
+            let change = new_folder("Albums");
+            on_desktop(window, move |d, cx| {
+                let at = d.layouts.borrow()[0].icon.center();
+                d.message(change, cx);
+                click(d, cx, at, 1);
+                assert_eq!(d.selected_paths(), [desktop_dir().join("Albums")]);
+            });
+        });
+    }
+
+    #[test]
+    fn a_drag_keeps_the_grab_point_when_a_new_folder_moves_the_selection() {
+        desktop_test("a_drag_keeps_the_grab_point_when_a_new_folder_moves_the_selection", &["Photos", "Trips", "Work"], |window, _| {
+            let change = new_folder("Albums");
+            let at = on_desktop(window, move |d, cx| {
+                let position = d.layouts.borrow()[0].icon.center();
+                d.select_paths(&["Photos", "Trips", "Work"].map(|n| desktop_dir().join(n)));
+                d.press(&MouseDownEvent { position, button: MouseButton::Left, ..Default::default() }, cx);
+                d.message(change, cx);
+                let removed = watch::Change::Item { dir: desktop_dir(), path: desktop_dir().join("Work"), entry: None };
+                d.message(DesktopMsg::Changed(Arc::new(vec![removed])), cx);
+                position
+            });
+            olo_kit::lint::settle(window);
+            on_desktop(window, move |d, cx| {
+                let position = at - point(px(96.), px(0.));
+                d.moved(&MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), ..Default::default() }, cx);
+                let drag = d.dragging.clone();
+                for snap in [false, true] {
+                    d.dragging = drag.clone();
+                    let moved = d.place_dragged(position, snap);
+                    assert_eq!(moved.len(), 2);
+                    assert_eq!(d.places.icons["Photos"], kept(cell_at(1, 0)));
+                    assert_eq!(d.places.icons["Trips"], kept(cell_at(1, 1)));
+                    d.put_places(&moved);
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn a_drop_can_reclaim_an_automatic_icons_vacated_cell() {
+        desktop_test("a_drop_can_reclaim_an_automatic_icons_vacated_cell", &["Albums", "Photos"], |window, _| {
+            on_desktop(window, |d, cx| {
+                let at = cell_at(0, 1);
+                d.dragging = Some((at, vec![("Photos".into(), at)]));
+                let removed = watch::Change::Item { dir: desktop_dir(), path: desktop_dir().join("Albums"), entry: None };
+                d.message(DesktopMsg::Changed(Arc::new(vec![removed])), cx);
+                let moved = d.place_dragged(at + point(px(10.), px(0.)), true);
+                assert_eq!(moved, [("Photos".into(), None, Some(kept(at)))]);
+            });
+        });
+    }
+
+    #[test]
     fn a_double_click_opens_the_folder_pressed_before_an_insertion() {
         desktop_test("a_double_click_opens_the_folder_pressed_before_an_insertion", &["Photos"], |window, heard| {
             let change = new_folder("Albums");
             on_desktop(window, move |d, cx| {
                 let position = d.layouts.borrow()[0].icon.center();
+                click(d, cx, position, 1);
                 d.press(&MouseDownEvent { position, click_count: 2, button: MouseButton::Left, ..Default::default() }, cx);
                 d.message(change, cx);
                 d.released(&MouseUpEvent { position, button: MouseButton::Left, ..Default::default() }, cx);
@@ -2194,10 +2394,10 @@ mod tests {
             assert_eq!(above.bottom() - grid.corner.top(), px(overlap));
             let mut places = Places::default();
             places.icons.insert("Notes".into(), Places::offset(screen, above.origin));
-            let cells = places.cells(screen, Some(free), Spot::TopRight, true, paths.iter().map(PathBuf::as_path));
+            let cells = places.cells(screen, Some(free), Spot::TopRight, true, paths.iter().map(PathBuf::as_path).map(test_icon));
             let snapped = grid.nearest_free(&[grid.corner], &[(above.origin, false)])[0];
             assert_eq!(snapped == Some(above), overlap <= 4.);
-            assert_eq!(cells[0] == above, overlap <= 4., "overlap {overlap}");
+            assert_eq!(cells[0], above, "overlap {overlap}");
             assert_eq!(cells[1], grid.corner);
         }
     }
@@ -2215,6 +2415,7 @@ mod tests {
         let during = shown(&places, small, true, &["Notes"]);
         assert_eq!(during[1].1, trash_cell(small, Spot::TopRight));
         assert!(!during[0].1.intersects(&during[1].1));
+        assert_eq!(during[0].1.origin, point(px(1076.), px(912.)));
         assert_eq!(shown(&places, large, true, &["Notes"]), before);
     }
 
@@ -2271,7 +2472,7 @@ mod tests {
             let snapped = grid.nearest_free(&[trash], &[(cell.origin, false)])[0];
             (snapped == Some(cell), visible[0].1 == cell)
         });
-        assert_eq!(stays, [(true, true), (true, true), (true, true), (false, false)]);
+        assert_eq!(stays, [(true, true), (true, true), (true, true), (false, true)]);
     }
 
     #[test]
