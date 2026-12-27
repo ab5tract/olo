@@ -808,6 +808,48 @@ fn validation_changes_only_a_copy_and_reports_the_current_revision() -> Result<(
 }
 
 #[test]
+fn two_billing_edits_report_the_conflicting_charge_revision() -> Result<()> {
+    use otalk_data::{Mutation, Outcome, Provider, Stale};
+    use otalk_store::Request;
+    let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+    let db = Store::open(dir.path())?;
+    setup(&db)?;
+    let socket = dir.path().join("data");
+    let _server = Service::start(&db, &socket)?;
+    let mut left = Client::connect(&socket, "billing")?;
+    let mut right = Client::connect(&socket, "billing")?;
+    let expected = db.revision("Event", "monday")?;
+    let start = std::sync::Barrier::new(2);
+    let save = |client: &mut Client, value| {
+        let edits = [Mutation { expected, change: minutes(value), reason: None }];
+        let request = Request::new("person");
+        start.wait();
+        client.apply(&request, &edits)
+    };
+    let (a, b) = thread::scope(|group| {
+        let a = group.spawn(|| save(&mut left, 135));
+        let b = save(&mut right, 150);
+        (a.join().unwrap(), b)
+    });
+    let (saved, conflict) = match (a?, b?) {
+        (Outcome::Accepted(_), Outcome::Conflict(c)) => (135, c),
+        (Outcome::Conflict(c), Outcome::Accepted(_)) => (150, c),
+        pair => anyhow::bail!("Expected one saved correction and one conflict, got {pair:?}"),
+    };
+    let current = db.revision("Event", "monday")?;
+    assert_eq!(conflict, Stale { kind: "Charge".into(), id: "monday".into(), expected, current });
+    assert_eq!(db.get("Event", "monday")?.unwrap()["end"], saved * 60_000);
+
+    // An app update can block a save even when the revision still matches.
+    let publishing = std::fs::File::open(dir.path())?;
+    publishing.try_lock()?;
+    let edits = [Mutation { expected: current, change: minutes(165), reason: None }];
+    assert!(left.apply(&Request::new("person"), &edits).is_err());
+    assert_eq!(db.revision("Event", "monday")?, current);
+    Ok(())
+}
+
+#[test]
 fn a_weekly_watch_resets_after_a_clock_change_and_expires_without_a_write() -> Result<()> {
     let dir = tempfile::tempdir_in("/var/tmp")?;
     let db = Store::open(dir.path())?;

@@ -704,8 +704,16 @@ impl Door {
                         return Ok(may);
                     }
                 }
-                let id: Arc<str> = split_id(e.id()).0.into();
-                anyhow::ensure!(*expected == crate::data::revision(t, self.space, e.kind(), &id)?, "The record changed. Read it again before saving.");
+                let actual = crate::data::revision(t, self.space, e.kind(), split_id(e.id()).0)?;
+                if actual != *expected {
+                    // Report the alias and occurrence the app edited. The underlying record can include other fields.
+                    let kind = match access {
+                        Access::Add(kind) | Access::Change(kind) | Access::Delete(kind) => kind.to_string(),
+                        _ => unreachable!("Only record edits are pending."),
+                    };
+                    let conflict = crate::Conflict { kind, id: e.id().to_string(), expected: *expected, actual, current: None, proposal: None };
+                    return Err(anyhow::Error::new(conflict).context("The record changed. Read it again before saving."));
+                }
             }
             let Some(changes) = self.prepare_kept(t, values)? else { return Ok(May::No) };
             saved = changes;

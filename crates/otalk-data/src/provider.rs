@@ -76,6 +76,16 @@ impl Client {
 }
 
 pub(crate) fn apply(door: &Door, request: Request, edits: Vec<Mutation>, preview: bool, now: i64) -> Result<Outcome> {
+    apply_with(door, request, edits, preview, now, Door::edit)
+}
+
+fn stale(door: &Door, kind: &Arc<str>, id: &Arc<str>, expected: i64) -> Result<Option<Stale>> {
+    let source = &door.ready.vias[kind].kind;
+    let current = door.store.revision(source, otalk_store::repeat::split_id(id).0)?;
+    Ok((current != expected).then(|| Stale { kind: kind.clone(), id: id.clone(), expected, current }))
+}
+
+fn apply_with(door: &Door, request: Request, edits: Vec<Mutation>, preview: bool, now: i64, mut stage: impl FnMut(&mut Door, Do, Said) -> Result<Arc<str>, String>) -> Result<Outcome> {
     ensure!((1..=4096).contains(&edits.len()), "Supply a batch of 1 to 4096 records.");
     if let Some(ids) = door.replay_batch(&request, edits.iter().map(|e| (&e.change, &e.reason, e.expected)), now)? {
         return Ok(Outcome::Accepted(ids));
@@ -88,11 +98,11 @@ pub(crate) fn apply(door: &Door, request: Request, edits: Vec<Mutation>, preview
             Do::Delete { kind, .. } => Access::Delete(kind.clone()),
         };
         ensure!(door.may_now(&access, now)? == May::Yes, "This app cannot edit those records.");
-        granted.push((door.ready.app, access.to_string()));
+        granted.push(access);
     }
     let store = if preview {
         let copy = door.store.preview()?;
-        copy.agree(granted);
+        copy.agree(granted.iter().map(|access| (door.ready.app, access.to_string())));
         copy
     } else {
         door.store.clone()
@@ -101,20 +111,81 @@ pub(crate) fn apply(door: &Door, request: Request, edits: Vec<Mutation>, preview
     batch.scope = door.scope.clone();
     batch.begin_request(request)?;
     let mut ids = vec![];
-    for edit in edits {
-        match &edit.change {
-            Do::Add { .. } => ensure!(edit.expected == 0, "A new record must start at revision zero."),
+    for (edit, access) in edits.into_iter().zip(granted) {
+        let target = match &edit.change {
+            Do::Add { .. } => {
+                ensure!(edit.expected == 0, "A new record must start at revision zero.");
+                None
+            }
             Do::Change { kind, id, .. } | Do::Delete { kind, id } => {
-                let source = &batch.ready.vias[kind].kind;
-                let current = store.revision(source, otalk_store::repeat::split_id(id).0)?;
-                if current != edit.expected {
-                    return Ok(Outcome::Conflict(Stale { kind: kind.clone(), id: id.clone(), expected: edit.expected, current }));
+                if let Some(conflict) = stale(&batch, kind, id, edit.expected)? {
+                    return Ok(Outcome::Conflict(conflict));
                 }
                 batch.expect_revision(kind, id, edit.expected)?;
+                Some((kind.clone(), id.clone()))
             }
         };
-        ids.push(batch.edit(edit.change, edit.reason).map_err(anyhow::Error::msg)?);
+        match stage(&mut batch, edit.change, edit.reason) {
+            Ok(id) => ids.push(id),
+            Err(message) => {
+                // Another writer can delete the record after the check and before the edit reads it.
+                if let Some((kind, id)) = target
+                    && let Ok(May::Yes) = door.may_now(&access, crate::service::now())
+                    && let Ok(Some(conflict)) = stale(&batch, &kind, &id, edit.expected)
+                {
+                    return Ok(Outcome::Conflict(conflict));
+                }
+                bail!(message);
+            }
+        }
     }
-    ensure!(batch.commit(0, now)? == May::Yes, "Permission changed while applying the batch.");
-    Ok(Outcome::Accepted(ids))
+    match batch.commit(0, now) {
+        Ok(May::Yes) => Ok(Outcome::Accepted(ids)),
+        Ok(_) => bail!("Permission changed while applying the batch."),
+        Err(error) => error.downcast::<otalk_store::Conflict>().map(|c| Outcome::Conflict(Stale { kind: c.kind.into(), id: c.id.into(), expected: c.expected, current: c.actual })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otalk_store::{Edit, Long, Parts, Store, Who};
+    use serde_json::json;
+
+    #[test]
+    fn deletion_between_check_and_edit_reports_a_conflict_only_while_authorized() -> Result<()> {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let db = Store::open(dir.path())?;
+        let code = r#"app Hours {
+            needs Event read, change because "Correct the end time"
+            view { for e in Event.all() { Button(e.title, press: () => { change e { title = "edited" } }) } }
+        }"#;
+        let ready = db.bind("hours", Parts { title: "Hours".into(), code: code.into(), ..Default::default() }, 0)?;
+        let kind: Arc<str> = "Event".into();
+        let id: Arc<str> = "monday".into();
+        let change = Access::Change(kind.clone());
+        db.grant(&ready, &change, Long::Always, 0)?;
+        let door = Door::new(&db, ready.clone());
+        for revoked in [false, true] {
+            let body = json!({"title":"Planning","start":0,"end":120*60_000});
+            db.edit(&[Edit::Add { kind: kind.clone(), id: id.clone(), body }], &Who::default())?;
+            let expected = db.revision(&kind, &id)?;
+            let edit = Do::Change { kind: kind.clone(), id: id.clone(), fields: vec![("end".into(), json!(135 * 60_000))] };
+            let edits = vec![Mutation { expected, change: edit, reason: None }];
+            let result = apply_with(&door, Request::new("person"), edits, false, 0, |batch, edit, reason| {
+                db.edit(&[Edit::Delete { kind: kind.clone(), id: id.clone() }], &Who::default()).unwrap();
+                if revoked {
+                    db.revoke(&ready, &change).unwrap();
+                }
+                batch.edit(edit, reason)
+            });
+            if revoked {
+                assert!(result.is_err());
+            } else {
+                let current = db.revision(&kind, &id)?;
+                assert_eq!(result?, Outcome::Conflict(Stale { kind: kind.clone(), id: id.clone(), expected, current }));
+            }
+        }
+        Ok(())
+    }
 }
