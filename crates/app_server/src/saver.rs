@@ -248,9 +248,10 @@ impl<B: Backend + 'static> AnvilState<B> {
 
     /// Whether the password lock is due, with the timer set for when it
     /// is. Asked at every tick, and wherever that moment can come sooner:
-    /// at a start, when settings change and when a hold ends
-    /// (`power_changed`). `power_tick` locks by this answer alone, so a
-    /// timer set for a moment already past locks and is never set again.
+    /// at a start, when settings change, when a hold ends (`look_at_holds`)
+    /// and as the pointer leaves the "Don't fade" corner. `power_tick` locks
+    /// by this answer alone, so a timer set for a moment already past locks
+    /// and is never set again.
     pub(crate) fn time_saver_lock(&mut self) -> bool {
         let at = self.saver_lock_at();
         if self.saver.lock_timer.as_ref().map(|(at, _)| *at) != at {
@@ -314,14 +315,17 @@ impl<B: Backend + 'static> AnvilState<B> {
     }
 
     /// Input: end the saver (unless it was just started on purpose), and
-    /// start it if the pointer has just reached the "Fade now" corner.
+    /// start it if the pointer has just reached the "Fade now" corner. A
+    /// saver that stays has its lock held off while the pointer is in the
+    /// "Don't fade" corner.
     pub fn saver_activity(&mut self) {
         if (self.saver.client.is_some() || self.saver.lock_from.is_some()) && self.saver.grace_until.is_none_or(|t| Instant::now() >= t) {
             self.stop_screen_saver();
         }
         // Activity is noted before the event moves the pointer: look at the
         // corner once it has been handled.
-        if self.settings.screen_saver.fade_now.is_some() {
+        let ss = &self.settings.screen_saver;
+        if ss.fade_now.is_some() || ss.never_fade.is_some() && self.saver.running() {
             self.handle.insert_idle(|state| state.saver_corner());
         }
     }
@@ -338,6 +342,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.start_screen_saver(Start::Corner);
         }
         self.saver.in_corner = in_corner;
+        self.time_saver_lock();
     }
 
     /// Every power tick: forget a saver that went away by itself.
@@ -365,6 +370,7 @@ mod tests {
         globals::{GlobalListContents, registry_queue_init},
         protocol::{wl_compositor::WlCompositor, wl_registry::WlRegistry, wl_surface::WlSurface},
     };
+    use wayland_protocols::wp::idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1};
 
     use super::Start;
     use crate::test_panels::{Rig, isolated};
@@ -379,6 +385,8 @@ mod tests {
     }
     delegate_noop!(StandIn: ignore WlCompositor);
     delegate_noop!(StandIn: ignore WlSurface);
+    delegate_noop!(StandIn: ZwpIdleInhibitManagerV1);
+    delegate_noop!(StandIn: ZwpIdleInhibitorV1);
 
     /// A screen saver that a protocol error ended is no longer running,
     /// as the lock screen isn't (the same check, `private_ended`). With
@@ -480,6 +488,19 @@ mod tests {
             rig.state.ipc_closed(&film);
             locks_at_four(&mut rig, "a film over Test has ended");
 
+            // The film ended long after the last tick had seen it.
+            let (mut rig, _locker) = locks_after(0);
+            let (film, _peer) = crate::ipc::Conn::test_pair();
+            rig.state.keep_awake(&film, "a film".into(), false);
+            rig.state.start_screen_saver(Start::Test);
+            rig.state.power.test_later(3 * MINUTE);
+            rig.state.ipc_closed(&film);
+            for (later, locked) in [(3 * MINUTE, false), (MINUTE, true)] {
+                rig.state.power.test_later(later);
+                rig.state.power_tick();
+                assert_eq!(rig.state.lock.locked(), locked, "the four minutes didn't count from the end of the film");
+            }
+
             // Test's module ended by itself. The saver that starts at its
             // own time still gives five seconds before the lock.
             let (mut rig, _locker) = locks_after(5);
@@ -516,15 +537,131 @@ mod tests {
                 rig.step();
                 assert!(rig.state.lock.locked(), "{case}: the lock waited for a tick");
             }
-            let (mut rig, _locker) = locks_after(0);
-            let (film, _peer) = crate::ipc::Conn::test_pair();
-            rig.state.keep_awake(&film, "a film".into(), false);
-            rig.state.start_screen_saver(Start::Corner);
-            rig.step();
-            assert!(rig.state.saver.running() && !rig.state.lock.locked());
-            rig.state.ipc_closed(&film);
-            rig.step();
-            assert!(rig.state.lock.locked(), "the film ended: the lock waited for a tick");
+        });
+    }
+
+    /// What kept the computer awake lets go while a saver from the "Fade
+    /// now" corner runs. Nobody came back, so the saver stays, and the lock
+    /// comes without waiting for a tick, however the hold ended. A program
+    /// that quits tells nobody that its inhibitor went.
+    #[test]
+    fn a_running_saver_locks_as_soon_as_the_last_hold_ends() {
+        isolated("saver::tests::a_running_saver_locks_as_soon_as_the_last_hold_ends", || {
+            type LetGo = Box<dyn FnOnce(&mut Rig)>;
+            type Hold<'a> = &'a dyn Fn(&mut Rig) -> LetGo;
+            let connection = |rig: &mut Rig| -> LetGo {
+                let (film, peer) = crate::ipc::Conn::test_pair();
+                rig.state.keep_awake(&film, "a film".into(), false);
+                Box::new(move |rig| {
+                    rig.state.ipc_closed(&film);
+                    drop(peer);
+                })
+            };
+            let caffeine = |rig: &mut Rig| -> LetGo {
+                rig.state.set_caffeinated(true, None, false);
+                Box::new(|rig| rig.state.set_caffeinated(false, None, false))
+            };
+            let inhibitor_destroyed = |rig: &mut Rig| -> LetGo {
+                let (conn, inhibitor) = player(rig);
+                Box::new(move |rig| {
+                    inhibitor.destroy();
+                    conn.flush().unwrap();
+                    rig.step();
+                    drop(conn);
+                })
+            };
+            let player_quits = |rig: &mut Rig| -> LetGo {
+                let player = player(rig);
+                Box::new(move |rig| {
+                    drop(player);
+                    rig.step();
+                })
+            };
+            let holds: [(&str, Hold<'_>); 4] =
+                [("a closed connection", &connection), ("Caffeinated off", &caffeine), ("an inhibitor destroyed", &inhibitor_destroyed), ("a player that quit", &player_quits)];
+            for (case, hold) in holds {
+                let (mut rig, _locker) = locks_after(0);
+                let first = connection(&mut rig);
+                let last = hold(&mut rig);
+                rig.state.start_screen_saver(Start::Corner);
+                rig.state.saver.grace_until = None;
+                first(&mut rig);
+                rig.step();
+                assert!(rig.state.saver.running() && !rig.state.lock.locked(), "{case}: still held");
+                last(&mut rig);
+                rig.step();
+                assert!(rig.state.saver.running(), "{case} ended the saver");
+                assert!(rig.state.lock.locked(), "{case}: the lock waited for a tick");
+            }
+        });
+    }
+
+    /// A program playing a film: its connection, and the inhibitor that
+    /// keeps the computer awake.
+    fn player(rig: &mut Rig) -> (Connection, ZwpIdleInhibitorV1) {
+        let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+        rig.state.display_handle.insert_client(server, std::sync::Arc::new(crate::state::ClientState::default())).unwrap();
+        let player = std::thread::spawn(move || {
+            let conn = Connection::from_socket(client).unwrap();
+            let (globals, mut queue) = registry_queue_init::<StandIn>(&conn).unwrap();
+            let compositor: WlCompositor = globals.bind(&queue.handle(), 4..=6, ()).unwrap();
+            let manager: ZwpIdleInhibitManagerV1 = globals.bind(&queue.handle(), 1..=1, ()).unwrap();
+            let surface = compositor.create_surface(&queue.handle(), ());
+            let inhibitor = manager.create_inhibitor(&surface, &queue.handle(), ());
+            queue.roundtrip(&mut StandIn).unwrap();
+            (conn, inhibitor)
+        });
+        rig.until("the player's inhibitor never came", |_| player.is_finished());
+        assert!(rig.state.power.kept_awake());
+        player.join().unwrap()
+    }
+
+    /// The pointer passes through the "Don't fade" corner while input still
+    /// leaves the saver running. The delay starts over as it leaves, and the
+    /// lock comes with no wait for a tick, whether or not a tick saw it
+    /// there, and with no "Fade now" corner set too.
+    #[test]
+    fn the_lock_counts_from_when_the_pointer_leaves_dont_fade() {
+        use crate::test_panels::WIDTH;
+        use olo_protocol::{Corner, SyntheticEvent};
+        isolated("saver::tests::the_lock_counts_from_when_the_pointer_leaves_dont_fade", || {
+            for (fade_now, ticks) in [(true, true), (true, false), (false, true), (false, false)] {
+                let case = format!("Fade now set: {fade_now}, a tick in the corner: {ticks}");
+                let (mut rig, _locker) = locks_after(3600);
+                let saver = &mut rig.state.settings.screen_saver;
+                (saver.never_fade, saver.fade_now) = (Some(Corner::TopLeft), fade_now.then_some(Corner::TopRight));
+                let go = |rig: &mut Rig, x: i32, y: f64| {
+                    rig.state.synthetic_input(SyntheticEvent::Move { x: x.into(), y });
+                    rig.step();
+                };
+                // The top right of one display, beside the top left of the next.
+                go(&mut rig, WIDTH - 1, 0.0);
+                if !fade_now {
+                    rig.state.start_screen_saver(Start::Corner);
+                }
+                assert!(rig.state.saver.running(), "{case}");
+                stay_in_first_moments(&mut rig);
+                let visit = |rig: &mut Rig| {
+                    go(rig, WIDTH, 0.0);
+                    if ticks {
+                        rig.state.power_tick();
+                    }
+                    rig.step();
+                    assert!(rig.state.saver.running() && !rig.state.lock.locked(), "{case}: locked in Don't fade");
+                    go(rig, WIDTH * 3 / 2, 200.0);
+                };
+                rig.state.saver.started_earlier(59 * MINUTE);
+                visit(&mut rig);
+                rig.state.saver.started_earlier(2 * MINUTE);
+                rig.state.power_tick();
+                assert!(!rig.state.lock.locked(), "{case}: the hour didn't start over");
+                // (Not told to the saver: only a look at the corner finds
+                // that the lock comes at once now.)
+                rig.state.settings.screen_saver.set_lock_delay(0);
+                visit(&mut rig);
+                rig.step();
+                assert!(rig.state.lock.locked(), "{case}: the lock waited for a tick");
+            }
         });
     }
 

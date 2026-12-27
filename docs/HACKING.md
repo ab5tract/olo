@@ -17604,9 +17604,13 @@ zwp_idle_inhibit inhibitor, and IPC connections that asked
 `Request::KeepAwake` (for as long as they stay open: olo-portal holds one
 for each app's wake lock, through the Inhibit portal or
 `org.freedesktop.ScreenSaver`, `apps/portal/src/inhibit.rs`, "Wake
-locks" under "Screen sharing" below) count as activity. A `KeepAwake`
-with `sleep_only` holds off only the sleep: the displays dim, turn off
-and lock on their own timers, and nothing lights them as it comes.
+locks" under "Screen sharing" below) count as activity. When the last of
+them lets go, idleness counts from that moment, and a screen saver that
+runs stays, since nobody came back (`look_at_holds`). A program that ends
+without destroying its inhibitor lets go as its surface does
+(`inhibitor_gone`). A `KeepAwake` with `sleep_only` holds off only the
+sleep: the displays dim, turn off and lock on their own timers, and
+nothing lights them as it comes.
 Sleep then counts from the later of the last input and the last tick
 that saw the hold, so a holder restarted by an upgrade doesn't put the
 computer to sleep in the gap (`keep_from_sleep`,
@@ -18116,19 +18120,20 @@ input disconnects it (after 1.5 s grace for a deliberate start). With
 `lock_delay_seconds`, so input before then ends it without a password. A
 timer of its own (`time_saver_lock`) locks at that moment, since power's
 ticks are five seconds apart, as long as the shortest delay. It is set
-again when changed settings or the end of a hold move that moment. The
-delay counts from the start at the corner too. After Test it counts from
-when the saver would have started by itself, `run_minutes` after the last
-input, so that looking at a module doesn't ask for the password. While
-something keeps the computer awake, no lock comes, and the delay starts
-over once that ends. A saver that ends by itself and is started again
-doesn't put the lock off (`Saver::lock_from`). Unlocking the screen ends
-the saver, during the 1.5 s of grace too, or it would lock the screen
-again. Until 2026-12-26 `lock_minutes`
-counted whole minutes from the last input, as `run_minutes` does. An
-older Olo still reads it, so `set_lock_delay` and `set_run_minutes` keep
-it at the lock's time rounded up to a minute, and `lock_delay` works the
-delay out from the two in settings that have only them. An older client
+again when changed settings, the end of a hold or the pointer leaving the
+"Don't fade" corner move that moment. The delay counts from the start at
+the corner too. After Test it counts from when the saver would have
+started by itself, `run_minutes` after the last input, so that looking at
+a module doesn't ask for the password. While something keeps the computer
+awake or the pointer is in the "Don't fade" corner, no lock comes, and the
+delay starts over once that ends. A saver that ends by itself and is
+started again doesn't put the lock off (`Saver::lock_from`). Unlocking the
+screen ends the saver, during the 1.5 s of grace too, or it would lock the
+screen again. Until 2026-12-26 `lock_minutes` counted whole minutes from
+the last input, as `run_minutes` does. An older Olo still reads it, so
+`set_lock_delay` and `set_run_minutes` keep it at the lock's time rounded
+up to a minute, and `lock_delay` works the delay out from the two in
+settings that have only them. An older client
 leaves the delay out of what it sends: `keep_lock_delay` keeps the one in
 use unless that client changed one of the two times. The saver keeps
 drawing over the lock screen (`Lock::over`) until the first input. The

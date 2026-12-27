@@ -213,6 +213,10 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
         panic!("Unknown client data type")
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.inhibitor_gone(surface);
+    }
+
     fn new_surface(&mut self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, move |state, _dh, surface| {
             // (A watched surface's new buffer: its ticket goes with the

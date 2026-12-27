@@ -277,6 +277,9 @@ pub struct Power {
     /// what leaving such a mode undoes.
     dimmed_at_rest: bool,
     last_activity: Instant,
+    /// Whether something held the saver and sleep off at the last look
+    /// (`look_at_holds`).
+    was_kept_awake: bool,
     caffeinated: bool,
     /// When a timed caffeinated stretch ends.
     caffeinated_until: Option<SystemTime>,
@@ -412,6 +415,7 @@ impl Power {
             interactive_boost: false,
             dimmed_at_rest: false,
             last_activity: Instant::now(),
+            was_kept_awake: false,
             caffeinated: false,
             caffeinated_until: None,
             caffeinated_lid: false,
@@ -543,8 +547,7 @@ impl Power {
         self.caffeinated || !self.inhibitors.is_empty() || !self.keep_awake.is_empty() || unattended()
     }
 
-    /// The last input, or the last look while something kept the computer
-    /// awake.
+    /// The last input, or when something last kept the computer awake.
     pub fn last_input(&self) -> Instant {
         self.last_activity
     }
@@ -553,6 +556,12 @@ impl Power {
     #[cfg(test)]
     pub(crate) fn test_idle_for(&mut self, idle: Duration) {
         self.last_activity = Instant::now() - idle;
+    }
+
+    /// Tests: as if this much time had gone by without input.
+    #[cfg(test)]
+    pub(crate) fn test_later(&mut self, by: Duration) {
+        self.last_activity -= by;
     }
 
     /// Tests: as if the displays had gone to sleep for idleness.
@@ -1102,10 +1111,24 @@ impl<B: Backend> AnvilState<B> {
     }
 
     pub fn power_changed(&mut self) {
-        self.time_saver_lock();
+        self.look_at_holds();
         self.follow_sensors();
         self.send_power_change(self.power_status());
         self.remote_desktop_follow_lock();
+    }
+
+    /// Where the last thing that kept the computer awake has let go since
+    /// the last look, the idle time counts from now, and so does the
+    /// password lock's delay. Nobody came back, so a saver that runs stays.
+    /// (Leaving the "Don't fade" corner is input, which has set the idle
+    /// time itself: `saver_activity` looks at the lock.)
+    fn look_at_holds(&mut self) {
+        let kept = self.power.kept_awake();
+        let let_go = std::mem::replace(&mut self.power.was_kept_awake, kept) && !kept;
+        if let_go && !self.in_never_fade_corner() {
+            self.power.last_activity = Instant::now();
+        }
+        self.time_saver_lock();
     }
 
     pub(crate) fn send_power_change(&mut self, status: PowerStatus) {
@@ -1256,6 +1279,7 @@ impl<B: Backend> AnvilState<B> {
             info!("caffeinated time is up");
             self.set_caffeinated(false, None, false);
         }
+        self.look_at_holds();
         let settings = self.settings.power.clone();
         let dims_at_rest = self.dims_at_rest();
         let p = &mut self.power;
@@ -1362,7 +1386,9 @@ impl<B: Backend> AnvilState<B> {
         p.caffeinated_lid = lid;
         p.caffeinated_until = until;
         info!(on, ?minutes, lid, "caffeinated");
-        self.power_activity();
+        if on {
+            self.power_activity();
+        }
         self.power_changed();
     }
 
@@ -1764,9 +1790,17 @@ impl<B: Backend> AnvilState<B> {
         self.power.inhibitors.retain(|s| *s != surface && s.is_alive());
         if on {
             self.power.inhibitors.push(surface);
+            self.power_activity();
         }
-        self.power_activity();
         self.power_changed();
+    }
+
+    /// A surface is gone. A program that ends without destroying its
+    /// inhibitor says no more than this.
+    pub fn inhibitor_gone(&mut self, surface: &WlSurface) {
+        if self.power.inhibitors.contains(surface) {
+            self.idle_inhibit(surface.clone(), false);
+        }
     }
 
     /// Brightness, volume and playback keys, and the keys that open a
