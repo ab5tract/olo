@@ -6920,6 +6920,9 @@ Corregidos ({})
 Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).
 Lo fijan los protocolos del hardware de Apple (HomeKit HAP con X25519/Ed25519 y RPA con AES-128, sin cifrado para un archivo de película).
 
+Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file). A receiver from before AirPlay 2 has no encryption for a live screen either: others on the network could see what is played or shown on it.
+Lo fijan los protocolos del hardware de Apple (HomeKit HAP con X25519/Ed25519 y RPA con AES-128, sin cifrado para un archivo de película). Un receptor anterior a AirPlay 2 tampoco tiene cifrado para una pantalla en directo: otros en la red podrían ver lo que se reproduce o muestra en él.
+
 Fixed by CTAP2 hardware keys and WebAuthn ES256 relying parties (local Olo FIDO seal uses 256-bit XChaCha20-Poly1305).
 Lo fijan las llaves físicas CTAP2 y los servicios WebAuthn con ES256 (el sello FIDO local de Olo usa XChaCha20-Poly1305 de 256 bits).
 

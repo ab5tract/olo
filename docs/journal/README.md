@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Preferences warns about sharing with older AirPlay receivers
+
+*13:32* — Olo can now pair with AirPlay receivers from before AirPlay 2, play films on them and show a screen there. When you choose one, the panel warns that a screen shown on it is a few seconds behind and that others on the network could see what you send. Before, its status was Older AirPlay and it couldn’t be paired.
+
+![Preferences warns about sharing with older AirPlay receivers](2026-12-27/133204-preferences-warns-about-sharing-with-older-airpl.png)
+
 ### Passwords: the buttons under an SSH key fit
 
 *13:08* — Before on the left, after on the right, at the size the window first opens at. New, Import… and Show shared the width under the key equally, and Show was cut at the edge of the form. Each is now as wide as its label needs, with an equal share of what is left, and the last one ends with the field’s −. Where they don’t fit under the value, the row starts under the label.
@@ -36,17 +42,6 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Security: choose how many touches type a security key’s code](2026-12-27/124421-security-choose-how-many-touches-type-a-security.png)
 
-### Bluetooth: where the AirPods setting is
-
-*07:37* — While paired AirPods are in the list, a second note under “Pause music when you take your headphones off” says that AirPods have this setting in Preferences ▸ AirPods.
-
-![Bluetooth: where the AirPods setting is](2026-12-27/073753-bluetooth-where-the-airpods-setting-is.png)
-
-### Permission: which devices a program will control, in your language
-
-*07:37* — A program that asks to control the computer was described in English in every language, and the dialog said it could type even when it had asked for the pointer alone (left, in a German desktop). The question now names the devices the program asked for, in all 13 languages, and says how to stop it: click the sharing icon in Deskbar and choose Stop Remote Control. The dialog for choosing a screen or window names them too.
-
-![Permission: which devices a program will control, in your language](2026-12-27/073753-permission-which-devices-a-program-will-control-.png)
 ### The desktop's grid takes a folded Deskbar's column
 
 *12:26* — With Deskbar folded away, the icons start at the screen's edge, and Snap to Grid and Clean Up use the column Deskbar keeps free while it's open. The columns are the same either way, so snapped icons stay in line. An icon you placed in that column can be under Deskbar when it opens, and Clean Up brings it out.
@@ -58,11 +53,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *09:57* — Turn on Snap to Grid in the desktop menu to drop icons in the nearest free cells. Clean Up moves icons you placed to nearby cells. A group can spread out at an edge or around other icons. Hold Shift as you open the menu for Clean Up All, which puts every icon back on the grid: the disks and Home, then folders, then files, by name.
 
 ![Snap to Grid and Clean Up on the desktop](2026-12-27/095752-snap-to-grid-and-clean-up-on-the-desktop.png)
-### Preferences warns about sharing with older AirPlay receivers
 
-*13:32* — Olo can now pair with AirPlay receivers from before AirPlay 2, play films on them and show a screen there. When you choose one, the panel warns that a screen shown on it is a few seconds behind and that others on the network could see what you send. Before, its status was Older AirPlay and it couldn’t be paired.
+### Bluetooth: where the AirPods setting is
 
-![Preferences warns about sharing with older AirPlay receivers](2026-12-27/133204-preferences-warns-about-sharing-with-older-airpl.png)
+*07:37* — While paired AirPods are in the list, a second note under “Pause music when you take your headphones off” says that AirPods have this setting in Preferences ▸ AirPods.
+
+![Bluetooth: where the AirPods setting is](2026-12-27/073753-bluetooth-where-the-airpods-setting-is.png)
+
+### Permission: which devices a program will control, in your language
+
+*07:37* — A program that asks to control the computer was described in English in every language, and the dialog said it could type even when it had asked for the pointer alone (left, in a German desktop). The question now names the devices the program asked for, in all 13 languages, and says how to stop it: click the sharing icon in Deskbar and choose Stop Remote Control. The dialog for choosing a screen or window names them too.
+
+![Permission: which devices a program will control, in your language](2026-12-27/073753-permission-which-devices-a-program-will-control-.png)
 
 ### Window text with the kit’s stroke weight and contrast
 

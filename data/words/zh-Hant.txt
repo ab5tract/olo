@@ -6874,6 +6874,9 @@ Fixed ({})
 Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).
 由 Apple 硬體通訊協定決定（HomeKit HAP 使用 X25519/Ed25519，RPA 使用 AES-128，影片檔案不加密）。
 
+Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file). A receiver from before AirPlay 2 has no encryption for a live screen either: others on the network could see what is played or shown on it.
+由 Apple 硬體通訊協定決定（HomeKit HAP 使用 X25519/Ed25519，RPA 使用 AES-128，影片檔案不加密）。AirPlay 2 之前的接收器對即時螢幕也不加密：網路上的其他人可能會看到在上面播放或顯示的內容。
+
 Fixed by CTAP2 hardware keys and WebAuthn ES256 relying parties (local Olo FIDO seal uses 256-bit XChaCha20-Poly1305).
 由 CTAP2 硬體金鑰和使用 ES256 的 WebAuthn 服務決定（Olo 的本機 FIDO 封裝使用 256 位元 XChaCha20-Poly1305）。
 
