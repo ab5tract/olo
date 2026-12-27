@@ -4,6 +4,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-27
+
+### Screen Saver: the password lock counts from its start
+
+*01:25* — Before (left) and after (right). The password lock was only in Security ▸ Screen Lock, where it counted whole minutes from the last input. It is in Screen Saver ▸ Fade now as well. On both pages the slider sets when the screen locks after the screen saver starts: immediately, 5 seconds later, or up to 3 hours later. The line under it says how long the computer goes unused before it locks, or that the displays turn off first. Run module is now called Start after.
+
+![Screen Saver: the password lock counts from its start](2026-12-27/012524-screen-saver-the-password-lock-counts-from-its-s.png)
+
 ## 2026-12-26
 
 ### AirPlay & Chromecast: a Chromecast in the same menus

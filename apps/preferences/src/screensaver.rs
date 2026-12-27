@@ -74,7 +74,8 @@ fn seconds_text(seconds: u32) -> String {
     match (minutes, rest) {
         (0, _) => rest_text,
         (_, 0) => crate::power::minutes_text(minutes),
-        _ => olo_kit::tr!("{} and {}", crate::power::minutes_text(minutes), rest_text),
+        // (Some languages join two parts of a time without the "and" of a list.)
+        _ => olo_kit::words::fill(olo_kit::words::tr_keyed("{} and {} of time", "{} and {}"), &[&crate::power::minutes_text(minutes), &rest_text]),
     }
 }
 
@@ -479,7 +480,9 @@ mod tests {
             s.power.lock_on_display_off = lock_on_display_off;
             lock_text(&s, on_battery)
         };
-        for (run, delay, time) in [(4, 5, "4 minutes and 5 seconds"), (4, 0, "4 minutes"), (4, 60, "5 minutes"), (1, 1, "1 minute and 1 second"), (60, 30, "1 hour and 30 seconds"), (30, 1800, "1 hour")] {
+        for (run, delay, time) in
+            [(4, 5, "4 minutes and 5 seconds"), (4, 0, "4 minutes"), (4, 60, "5 minutes"), (1, 1, "1 minute and 1 second"), (60, 30, "1 hour and 30 seconds"), (30, 1800, "1 hour")]
+        {
             assert_eq!(text(run, delay, 0, false, false), format!("Locks after {time} without use."));
         }
         for on_battery in [false, true] {

@@ -24748,6 +24748,9 @@ other: {n} 作業中
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 ゴミ箱に戻せませんでした: {}、ほかに {} 件。「{}」を確認してください。
 
+{} and {} of time
+{}{}
+
 {} and {} more stayed in the Trash.
 ゴミ箱に残りました: {}、ほかに {} 件
 

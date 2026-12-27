@@ -10385,7 +10385,7 @@ Lock after idle for:
 空闲多久后锁定：
 
 Lock after the screen saver starts
-屏幕保护程序启动后延时锁定
+屏幕保护程序启动后锁定
 
 Lock the Screen
 锁定屏幕
@@ -18698,7 +18698,7 @@ The disk is full.
 磁盘已满。
 
 The displays turn off after {}, before the screen saver can lock the screen.
-显示器会在 {} 后关闭，早于屏幕保护程序锁定屏幕。
+显示器会在 {} 后关闭，屏幕保护程序来不及锁定屏幕。
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 退出救援模式后，显示器将重新使用 Olo 的原有设置。
@@ -24747,6 +24747,9 @@ other: {n} 个工作中
 
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 无法放回废纸篓：{}，另有 {} 个。请查看“{}”。
+
+{} and {} of time
+{} {}
 
 {} and {} more stayed in the Trash.
 仍留在废纸篓中：{}，另有 {} 个。

@@ -2442,28 +2442,29 @@ mod tests {
             state.settings.power.battery_display_off_minutes = None;
             let saver = &mut state.settings.screen_saver;
             (saver.enabled, saver.run_minutes, saver.lock) = (true, 1, true);
-            saver.set_lock_delay(5);
-            // Nobody there for a minute and nearly a whole tick more.
-            let idle = |state: &mut AnvilState<_>| state.power.last_activity = Instant::now() - Duration::from_secs(64);
+            // (An hour, so that a slow computer can't bring the lock early.)
+            let (delay, last) = (Duration::from_secs(3600), Duration::from_secs(600));
+            saver.set_lock_delay(3600);
+            // Nobody there for longer than the start and the delay together.
+            let idle = |state: &mut AnvilState<_>| state.power.last_activity = Instant::now() - delay * 2;
             idle(state);
             state.power_tick();
-            state.power.last_activity -= Duration::from_secs(4);
             state.power_tick();
             assert!(state.saver.running() && !state.lock.locked(), "the lock came before the saver had run for its delay");
             // Someone still there, as the lock was about to come.
-            state.saver.started_earlier(Duration::from_secs(5));
+            state.saver.started_earlier(delay);
             state.power_activity();
             assert!(!state.saver.running());
             idle(state);
             state.power_tick();
             assert!(state.saver.running() && !state.lock.locked(), "the delay counted from the saver before");
             // The module ends by itself, and the next tick starts another.
-            state.saver.started_earlier(Duration::from_secs(4));
+            state.saver.started_earlier(delay - last);
             state.saver.end_test_saver();
             state.power_tick();
             assert_eq!(state.saver.test_launches().len(), 3);
             assert!(state.saver.running() && !state.lock.locked());
-            state.saver.started_earlier(Duration::from_secs(1));
+            state.saver.started_earlier(last);
             state.power_tick();
             assert!(state.lock.locked(), "a saver started again put the lock off");
         });

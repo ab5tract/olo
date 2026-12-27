@@ -25010,6 +25010,9 @@ hace {} · haz clic en un gráfico para otro momento
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 No se pudieron devolver a la papelera: {} y {} más. Mira en «{}».
 
+{} and {} of time
+{} y {}
+
 {} and {} more stayed in the Trash.
 Se quedaron en la papelera: {} y {} más.
 

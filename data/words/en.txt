@@ -8248,6 +8248,7 @@ your own picture
 {} and {} are typing…
 {} and {} more
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
+{} and {} of time
 {} and {} more stayed in the Trash.
 {} and {} others
 {} answered with another key than the one this computer knows for it (now {}; the one known is on line {} of {}). Someone may be between you and the host, or the host was reinstalled. Nothing was sent to it. If it was reinstalled, forget the old key with: ssh-keygen -R {}

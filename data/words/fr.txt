@@ -25010,6 +25010,9 @@ il y a {} · cliquez sur un graphique pour un autre moment
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 N’ont pas pu être remis dans la corbeille : {}, et {} de plus. Regardez dans « {} ».
 
+{} and {} of time
+{} et {}
+
 {} and {} more stayed in the Trash.
 Restés dans la corbeille : {}, et {} de plus.
 

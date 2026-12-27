@@ -25010,6 +25010,9 @@ vor {} · Klicken Sie auf einen Graphen für einen anderen Moment
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 Nicht in den Papierkorb zurückgelegt: {} und {} weitere. Sehen Sie in „{}“ nach.
 
+{} and {} of time
+{} und {}
+
 {} and {} more stayed in the Trash.
 Im Papierkorb geblieben: {} und {} weitere.
 

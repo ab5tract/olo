@@ -25006,6 +25006,9 @@ other: {n} कार्यरत
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 रद्दी में वापस नहीं रखे जा सके: {} और {} और। “{}” में देखें।
 
+{} and {} of time
+{} और {}
+
 {} and {} more stayed in the Trash.
 रद्दी में रह गए: {} और {} और।
 

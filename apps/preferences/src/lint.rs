@@ -369,7 +369,8 @@ fn ui_lint_screen_lock_shows_when_the_screen_locks_and_the_displays_turn_off() {
     if olo_kit::words::current().code != "en" {
         return;
     }
-    for battery in [false, true] {
+    // On battery the displays turn off first, and lock the screen as they do.
+    for (battery, on_battery, total) in [(false, false, "10 minutes and 5 seconds"), (true, false, "10 minutes and 5 seconds"), (true, true, "5 minutes")] {
         let mut settings = Settings::default();
         settings.security.never_lock_by_itself = Some(false);
         settings.screen_saver.enabled = true;
@@ -378,7 +379,7 @@ fn ui_lint_screen_lock_shows_when_the_screen_locks_and_the_displays_turn_off() {
         settings.screen_saver.set_lock_delay(5);
         settings.power.display_off_minutes = 20;
         settings.power.battery_display_off_minutes = Some(5);
-        let policy = olo_protocol::power_mode::State { percent: battery.then_some(79), ..Default::default() };
+        let policy = olo_protocol::power_mode::State { percent: battery.then_some(79), on_battery, ..Default::default() };
         crate::set_for_tests(Prefs { settings: Some(settings.clone()), power: Some(PowerStatus { policy, ..Default::default() }), ..fresh_prefs() });
         let [saver, security] = [(Panel::ScreenSaver, "Fade"), (Panel::Security, "Screen Lock")].map(|(panel, tab)| {
             let (w, h) = panel.design();
@@ -390,7 +391,8 @@ fn ui_lint_screen_lock_shows_when_the_screen_locks_and_the_displays_turn_off() {
         for nodes in [&saver, &security] {
             let delay = nodes.iter().find(|n| n.role == "Slider" && n.name.as_deref() == Some("Lock after the screen saver starts")).expect("the delay's slider");
             assert_eq!(delay.value.as_deref(), Some("5 seconds"));
-            assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Locks after 10 minutes and 5 seconds without use.")), "no total time");
+            let lines: Vec<_> = nodes.iter().filter_map(|n| n.name.as_deref()).filter(|name| name.starts_with("Locks after")).collect();
+            assert_eq!(lines, [format!("Locks after {total} without use.")], "battery: {battery}, in use: {on_battery}");
         }
         let nodes = &security;
         let timeout = if battery { "Display timeout on battery: 5 minutes. Plugged in: 20 minutes." } else { "Display timeout: 20 minutes." };

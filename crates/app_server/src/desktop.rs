@@ -1561,8 +1561,9 @@ fn normalize_loaded_settings(settings: &mut Settings) {
     settings.headphones_pause.get_or_insert(true);
     settings.hot_corners.get_or_insert_with(Default::default);
     settings.reconcile_saver_corners();
-    // A file from before the lock's delay was kept: said, so that
-    // Preferences' Revert resets to it.
+    // Files from before the lock's delay have only the two times. Preferences
+    // takes a server that leaves the delay out for an older one, which locks
+    // on whole minutes, and Revert needs the delay to go back to.
     settings.screen_saver.set_lock_delay(settings.screen_saver.lock_delay());
     adopt_old_app_ids(settings);
     settings.tiling.upgrade();
@@ -5600,6 +5601,26 @@ mod settings_tests {
         assert_eq!(loaded_old.appearance.pointer, None);
         normalize_loaded_settings(&mut loaded_old);
         assert_eq!(set(serde_json::to_value(&loaded_old).unwrap()), "");
+    }
+
+    /// The password lock's delay is told to Preferences when the settings
+    /// file is from before it. Without it, Preferences takes this app_server
+    /// for an older one, and 5 seconds chosen there become a minute. A client
+    /// built before the delay saves the settings without it, and it stays.
+    #[test]
+    fn the_password_locks_delay_survives_an_older_file_and_an_older_client() {
+        let mut current: Settings = serde_json::from_str(r#"{"screen_saver":{"lock":true,"run_minutes":4,"lock_minutes":5}}"#).unwrap();
+        normalize_loaded_settings(&mut current);
+        assert_eq!(serde_json::to_value(&current).unwrap()["screen_saver"]["lock_delay_seconds"], 60);
+        current.screen_saver.set_lock_delay(5);
+        let mut old = serde_json::to_value(&current).unwrap();
+        old["screen_saver"].as_object_mut().unwrap().remove("lock_delay_seconds");
+        old["screen_saver"]["module"] = serde_json::json!("Lens");
+        let olo_protocol::Request::SetSettings { settings: mut sent } = serde_json::from_value(serde_json::json!({ "type": "set_settings", "settings": old })).unwrap() else {
+            panic!("expected SetSettings");
+        };
+        keep_omitted_rex_settings(&mut sent, &current);
+        assert_eq!((sent.screen_saver.module.as_str(), sent.screen_saver.lock_delay()), ("Lens", 5));
     }
 
     /// Three fingers for workspaces and natural swiping off stay so when

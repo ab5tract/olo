@@ -25010,6 +25010,9 @@ há {} · clique em um gráfico para ver outro momento
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 Não foram devolvidos à lixeira: {} e mais {}. Veja em “{}”.
 
+{} and {} of time
+{} e {}
+
 {} and {} more stayed in the Trash.
 Ficaram na lixeira: {} e mais {}.
 

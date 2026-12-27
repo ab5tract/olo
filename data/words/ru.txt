@@ -10595,7 +10595,7 @@ Lock after idle for:
 Блокировать при бездействии через:
 
 Lock after the screen saver starts
-Блокировать после включения заставки через
+Блокировка после включения заставки
 
 Lock the Screen
 Заблокировать экран
@@ -25536,6 +25536,9 @@ Armada удалён: {}
 
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 Не удалось вернуть в корзину: {} и ещё {}. Посмотрите в «{}».
+
+{} and {} of time
+{} {}
 
 {} and {} more stayed in the Trash.
 Осталось в корзине: {} и ещё {}.

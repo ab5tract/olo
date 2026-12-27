@@ -18698,7 +18698,7 @@ The disk is full.
 디스크가 가득 찼습니다.
 
 The displays turn off after {}, before the screen saver can lock the screen.
-화면 보호기가 화면을 잠그기 전에 {} 후 디스플레이가 꺼집니다.
+디스플레이가 {} 후에 꺼지므로 화면 보호기가 화면을 잠그지 못합니다.
 
 The displays' settings are Olo's own again, from when you leave Rescue.
 복구 모드에서 나가면 Olo의 기존 디스플레이 설정으로 돌아갑니다.
@@ -24747,6 +24747,9 @@ other: {n}개 작업 중
 
 {} and {} more couldn’t be put back in the Trash. Look in “{}”.
 휴지통에 되돌리지 못했습니다: {} 외 {}개. ‘{}’을(를) 확인하세요.
+
+{} and {} of time
+{} {}
 
 {} and {} more stayed in the Trash.
 휴지통에 남았습니다: {} 외 {}개.
