@@ -137,7 +137,7 @@ fn each_sam_layer_target_contains_one_whole_declaration() -> Result<()> {
         }
     }
     let extension = Layer::parse(
-        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,3]}
 // @extend opponent
 fn opponent(c: Critter, clock: Int) -> Animal { base(c, clock) }
 "#,

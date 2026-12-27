@@ -164,6 +164,17 @@ action step(course: Stage) for lines sam.move, sam.jump, sam.levels, sam.bark, s
 }
 // @end
 
+// @id checkpoint
+fn checkpoint(course: Stage, point: Spot) -> Spot for line sam.hearts {
+    let pole = course.finish - 20
+    if point.x < pole { return point }
+    if let last = course.land.find(p => !p.floating && p.x < pole && p.x + p.width >= pole) {
+        return at(min(last.x + 52, (last.x + pole) / 2), last.top)
+    }
+    at(62, course.land[0].top)
+}
+// @end
+
 // @id land
 action land(course: Stage, oldY: Num) for line sam.jump {
     var floorY = 999.0
@@ -174,7 +185,7 @@ action land(course: Stage, oldY: Num) for line sam.jump {
                     floorY = p.top
                     if !dog.grounded && !p.floating && p.width >= 96 {
                         let edge = if dog.vx < 0 { p.x + p.width - 52 } else { p.x + 52 }
-                        home = at(edge, p.top)
+                        home = checkpoint(course, at(edge, p.top))
                     }
                 }
             }
@@ -227,6 +238,8 @@ action hurt(fall: Bool, fromX: Num) for line sam.hearts {
     wave = Bark()
     queuedBark = 0
     setHealth(health() - 1)
+    // Older runs can have a checkpoint beyond the flag.
+    home = checkpoint(courses[level], home)
     if health() == 0 && oneUp {
         oneUp = false
         setHealth(3)
@@ -239,12 +252,12 @@ action hurt(fall: Bool, fromX: Num) for line sam.hearts {
         celebrate(.used, home)
         return
     }
+    reward = 0
     if soundOn { yelp() }
     if health() == 0 {
         stopMoving()
         safe = 0
         glint = 0
-        reward = 0
         dropClock = 0
         splashing = 0
         if fall { dog = Dog(x: home.x, y: home.y) }

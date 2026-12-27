@@ -403,6 +403,27 @@ check sam.pizza "The high slice heals a hurt dog and leaves the shelf empty." {
     expect !screen.has("Extra life")
 }
 
+check sam.pizza "A fall clears the pizza reward even if Sam pauses at the checkpoint." {
+    resize(1280, 800)
+    press("2")
+    click("Start")
+    for stretch in [560ms, 1008ms, 544ms, 608ms, 720ms, 1088ms, 816ms] {
+        press("Space")
+        hold("Right", stretch)
+    }
+    wait(304ms)
+    expect screen.text("Hearts") == "3"
+    expect screen.has("Pizza! Hearts full.")
+    expect screen.text("Reward") == "♥♥♥"
+    wait(16ms)
+    press("p")
+    expect screen.has("Paused")
+    expect screen.text("Sam") == "1067, 266"
+    expect screen.text("Hearts") == "2"
+    expect !screen.has("Pizza! Hearts full.")
+    expect !screen.has("Reward")
+}
+
 check sam.pizza "At full health one slice banks a 1UP. Restart clears it." {
     given level = 1
     given dog = Dog(x: 1345, y: 180)
@@ -565,4 +586,41 @@ check sam.hearts "The safety star disappears when Sam loses his last heart." {
     expect screen.has("Out of hearts")
     wait(2s)
     expect !screen.has("Safe")
+}
+
+check sam.hearts "Sam still has to reach the flag after a fall in Biscuit Bay." {
+    given dog = Dog(x: 1898, y: 286)
+    press("Space")
+    wait(704ms)
+    hold("Left", 640ms)
+    expect screen.text("Hearts") == "2"
+    expect screen.text("Sam") == "1908, 286"
+    expect screen.has("Safe")
+    hold("Right", 1200ms)
+    wait(1500ms)
+    expect screen.has("Next Level")
+}
+
+check sam.pizza "A 1UP corrects an old Windmill Pass checkpoint beyond the flag." {
+    given level = 1
+    given hearts = 1
+    given oneUp = true
+    given home = at(2418, 200)
+    given dog = Dog(x: 2040, y: 395, vy: 8, grounded: false, grace: 0)
+    click("Start")
+    wait(48ms)
+    expect screen.text("Sam") == "2132, 200"
+    expect screen.text("Hearts") == "3"
+    expect screen.has("Safe")
+    expect !screen.has("Extra life")
+}
+
+check sam.hearts "A fall on Sunset Run keeps Sam in play." {
+    given level = 2
+    given dog = Dog(x: 2414, y: 290, vx: -4, vy: 4, grounded: false, grace: 0)
+    hold("Left", 640ms)
+    expect screen.text("Hearts") == "2"
+    wait(1500ms)
+    expect screen.has("Pause")
+    expect !screen.has("You won!")
 }

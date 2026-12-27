@@ -371,6 +371,13 @@ class Game(layouts["Layouts"]):
         if k.name == "v" { chooseLevel(0); dog = Dog(x: 1240, y: 302); tick = 30; return }
         if k.name == "x" { chooseLevel(0); dog = Dog(x: 338, y: 298); bowls = [at(355, 298)]; hearts = 2; return }
         if k.name == "z" { chooseLevel(1); dog = Dog(x: 1270, y: 180); rings = [11]; return }
+        if k.name == "g" {
+            chooseLevel(1)
+            home = at(2418, 200)
+            dog = Dog(x: 2040, y: 395, vy: 8, grounded: false, grace: 0)
+            celebrate(.full, at(2040, 232))
+            return
+        }
 """
         proposal = client("batch", base=base, expect=[], edits=[
             dict(edit="replace", path="app.otalk", old=anchor, new=anchor + tests)])["result"]
@@ -448,6 +455,18 @@ class Game(layouts["Layouts"]):
             self.game(scene, lambda tree: find(tree, label) and find(tree, "Start"))
             for size in ("330x207", "840x560"):
                 self.snapshot(scene, mode, size, label, "Start")
+        # A saved checkpoint from version 2 can lie past the pole.
+        # Let the next step make Sam fall and return to the last dune.
+        self.key(34)  # G
+        self.game("the old checkpoint", lambda tree: paws(tree) == (2040, 395) and find(tree, "Start"))
+        self.key(ENTER)
+        self.game("a landing before the pole", lambda tree: paws(tree) == (2132, 200) and find(tree, "Hearts")["value"] == "2")
+        self.key(PAUSE)
+        _, paused = self.button("Resume")
+        check(not find(paused, "Reward") and not find(paused, "Pizza! Hearts full."), "The old health reward survived the fall.")
+        check(paws(paused) == (2132, 200) and not find(paused, "Next Level"), "A fall finished the course.")
+        for size in ("330x207", "840x560"):
+            self.snapshot("checkpoint", mode, size, "Finish", "Resume")
         self.key(FOUR)
         self.game("the kites", lambda tree: find(tree, "Lift kite"))
 

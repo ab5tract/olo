@@ -4,7 +4,7 @@ Run through the Olo dunes with Sam, a golden English Labrador.
 ## What you see
 - File > About Sam and the O Rings shows a photo of Sir Samwise and his dedication. Back or Escape returns to the same game. {sam.about}
 - Each level ends at a pennant. Finish the last level to see how many rings Sam fetched across the dunes. {sam.levels}
-- Sam starts with three hearts. A fall costs one heart and returns him to the last dune. Run out of hearts and the game ends. {sam.hearts}
+- Sam starts with three hearts. A fall costs one heart and returns him to a safe spot on the last dune, before the flag. Run out of hearts and the game ends. {sam.hearts}
 
 ## How it plays
 - Follow the arcs of O rings. A slice of toast restores one heart, up to three. Each pickup works once per level. {sam.pickups}

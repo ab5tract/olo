@@ -111,7 +111,7 @@ When the current screen has no visible `Playfield`, choose
   `// @extend levels`, `// @extend leap` and `// @after scenery`.
   Check existing layers before appending a course. An earlier check
   may assume that a specific level is the last one.
-* In Sam 2, `binding` maps keys, `prowl` and `scamper` move enemies
+* In Sam 2 and 3, `binding` maps keys, `prowl` and `scamper` move enemies
   and `labColors` sets Sam’s coat and collar. The game guide includes
   a checked layer that adds an echo and changes the collar and keys.
   If an edit needs a window’s private state, edit its owning module
