@@ -2,12 +2,14 @@
 """Audit the otalk source tree or bundle a tested binary with its public source."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -100,30 +102,92 @@ def smoke(binary, destination=None, rex=None, desktop=None):
             archive(stage, destination, env)
 
 
+def read_asset(root, relative, *, optional=False):
+    """Open only regular files under root, without following links in the path."""
+    check(not relative.is_absolute() and ".." not in relative.parts, f"Invalid pilot path {relative}.")
+    try:
+        with ExitStack() as files:
+            directory = None
+            for part in (root, *relative.parts[:-1]):
+                directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                files.callback(os.close, directory)
+            fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as source:
+                check(stat.S_ISREG(os.fstat(fd).st_mode), f"Expected a regular file at {relative}.")
+                return source.read()
+    except OSError as error:
+        if optional and isinstance(error, FileNotFoundError):
+            return None
+        raise SystemExit(f"Cannot read {relative} without following links. {error.strerror}.") from error
+
+
+def icon_names():
+    # The literal list also drives include_bytes! in the standalone host.
+    source = read_asset(ROOT, Path("apps/otalk/src/art.rs")).decode()
+    lists = re.findall(r"^icons!\(([^)]*)\);", source, re.MULTILINE)
+    check(len(lists) == 1 and re.fullmatch(r'\s*(?:"[a-z0-9_-]+",\s*)+', lists[0]),
+          "Expected one list of icon names in apps/otalk/src/art.rs.")
+    names = re.findall(r'"([^"]+)"', lists[0])
+    check(names == sorted(set(names)), "Sort the icon names in art.rs and remove duplicates.")
+    return names
+
+
+def export_icons(stage, manifests):
+    names = icon_names()
+    missing = manifests.difference(names)
+    check(not missing, f"Add sample icons to apps/otalk/src/art.rs before packaging. Missing {sorted(missing)}.")
+
+    def copy(relative, *, optional=False):
+        art = read_asset(ROOT, Path("data") / relative, optional=optional)
+        if art is not None:
+            check(art, f"Empty icon file at {relative}.")
+            target = stage / "share/olo" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(art)
+
+    for name in names:
+        copy(Path("icons/svg") / f"{name}.svg")
+    for theme in ("amiga", "aqua", "beos", "flat", "platinum"):
+        icons = Path("themes") / theme / "icons"
+        copy(icons / "recolour.txt")
+        for name in names:
+            copy(icons / "svg" / f"{name}.svg", optional=True)
+
+
 def export_samples(stage, run):
     data = stage / "share/olo/otalk"
     data.parent.mkdir(parents=True)
     packages = run("samples", data)
+    for path in stage.rglob("*"):
+        check(not path.is_symlink(), f"Symbolic link in pilot output at {path}")
     check(sorted(p["id"] for p in packages) == sorted(SHARED + DEMOS), "Missing or unexpected sample apps.")
     layers = {p.name: p.read_bytes() for p in (SOURCE / "layers").glob("*.otalk")}
     bundled = {p.name: p.read_bytes() for p in (data / "layers").glob("*.otalk")}
     check(bundled == layers, "The sample layers differ from the editable sources.")
+    manifests = set()
     for package in packages:
         app = package["id"]
         original = SOURCE / "apps" / app
-        bundled = data / "apps" / app
         expected = {str(p.relative_to(original)) for p in original.rglob("*") if p.is_file()}
-        check(set(package["files"]) == expected, f"The {app} package has the wrong files.")
+        check("manifest.json" in expected and set(package["files"]) == expected, f"The {app} package has the wrong files.")
         for name in expected:
-            source = (original / name).read_bytes()
-            copy = (bundled / name).read_bytes()
+            relative = Path("apps") / app / name
+            source = read_asset(SOURCE, relative)
+            copy = read_asset(data, relative)
             if name == "manifest.json":
                 # The host fills in omitted optional fields.
                 defaults = {"dependencies": {}, "access": [], "assets": [], "features": []}
-                same = (defaults | json.loads(source)) == json.loads(copy)
+                manifest = json.loads(copy)
+                check(isinstance(manifest, dict), f"Invalid manifest for {app}.")
+                same = (defaults | json.loads(source)) == manifest
+                icon = manifest.get("icon")
+                check(isinstance(icon, str) and re.fullmatch("[a-z0-9_-]+", icon), f"Invalid icon for {app}.")
+                manifests.add(icon)
             else:
                 same = source == copy
             check(same, f"The bundled {app}/{name} differs from the editable source.")
+    export_icons(stage, manifests)
     (data / "packages.json").write_text(json.dumps(packages, indent=2) + "\n")
 
 
@@ -149,12 +213,6 @@ def archive(stage, destination, env):
     words.mkdir(parents=True)
     for code in ("en", "de"):
         shutil.copy2(ROOT / "data/words" / f"{code}.txt", words)
-    icons = stage / "share/olo/icons/svg"
-    icons.mkdir(parents=True)
-    for manifest in (data / "apps").glob("*/manifest.json"):
-        icon = json.loads(manifest.read_text())["icon"]
-        check(re.fullmatch("[a-z0-9_-]+", icon), f"Unknown built-in icon {icon!r}.")
-        shutil.copy2(ROOT / "data/icons/svg" / f"{icon}.svg", icons)
     skill = ROOT / ".claude/skills/otalk"
     for rel in ("SKILL.md", "agents/openai.yaml"):
         dest = stage / "skills/otalk" / rel

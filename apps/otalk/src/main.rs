@@ -1,6 +1,7 @@
 //! Run an experimental native app or manage source in a single profile.
 
 mod activation;
+mod art;
 mod broker;
 mod context;
 mod desktop;
@@ -94,6 +95,7 @@ fn main() {
         }
         return;
     }
+    art::register();
     olo_crash::install();
     otalk_sandbox::enable();
     if let Err(e) = run(std::env::args().skip(1).collect()) {

@@ -30,6 +30,28 @@ fn quoted(path: &Path) -> Result<String> {
     Ok(format!("\"{s}\""))
 }
 
+// A running Deskbar may predate the pilot's drawings. Give it the exact
+// bundled SVG for these names. Installed Olo icons keep following the theme.
+fn launcher_icon(exe: &Path, name: &str) -> String {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return "application".into();
+    }
+    if name.starts_with("otalk-")
+        && crate::art::ICONS.iter().any(|(icon, _)| *icon == name)
+        && let Some(root) = exe.parent().and_then(Path::parent)
+        && root.is_absolute()
+    {
+        let svg = root.join("share/olo/icons/svg").join(format!("{name}.svg"));
+        if svg.is_file()
+            && let Some(path) = svg.to_str()
+            && !path.chars().any(char::is_control)
+        {
+            return path.to_owned();
+        }
+    }
+    name.to_owned()
+}
+
 fn entry(p: &Profile, id: &str, key: &str) -> Result<String> {
     let draft = broker::load(p, id, false)?;
     let m = &draft.base.manifest;
@@ -38,8 +60,9 @@ fn entry(p: &Profile, id: &str, key: &str) -> Result<String> {
     let (code, mime) = if files { (" %f", "MimeType=text/plain;text/markdown;\n") } else { ("", "") };
     let name = &m.name;
     ensure!(!name.chars().any(char::is_control), "Remove control characters from the app name.");
-    let icon = if m.icon.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) { &m.icon } else { "application" };
-    let exe = quoted(&std::env::current_exe()?)?;
+    let program_path = std::env::current_exe()?;
+    let exe = quoted(&program_path)?;
+    let icon = launcher_icon(&program_path, &m.icon);
     let root = quoted(&p.root)?;
     let body = format!(
         "[Desktop Entry]\nType=Application\nName={name}\nGenericName=otalk ({id})\nIcon={icon}\nExec={exe} --profile {root} open {id}{code}\nTerminal=false\nCategories=Utility;\nStartupWMClass={key}\n{mime}X-Olo-Otalk={key}\n"
@@ -63,6 +86,25 @@ fn previous(path: &Path, key: &str) -> Result<Option<String>> {
         return Ok(Some(text));
     }
     bail!("Another launcher or a manual change occupies {}. Move it before changing registration.", path.display())
+}
+
+#[test]
+fn pilot_launchers_use_the_bundled_drawing_only_for_known_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Test pilot");
+    let exe = root.join("bin/otalk");
+    let icons = root.join("share/olo/icons/svg");
+    std::fs::create_dir_all(&icons).unwrap();
+    assert_eq!(launcher_icon(&exe, "otalk-hours"), "otalk-hours");
+    for stem in ["otalk-hours", "otalk-other", "calendar"] {
+        std::fs::write(icons.join(format!("{stem}.svg")), "drawing").unwrap();
+    }
+    assert_eq!(launcher_icon(&exe, "otalk-hours"), icons.join("otalk-hours.svg").to_str().unwrap());
+    assert_eq!(launcher_icon(&exe, "calendar"), "calendar");
+    assert_eq!(launcher_icon(&exe, "otalk-other"), "otalk-other");
+    for invalid in ["", "otalk-../image", "otalk-hours\nIcon=other", "/etc/image"] {
+        assert_eq!(launcher_icon(&exe, invalid), "application");
+    }
 }
 
 pub fn register(p: &Profile, id: &str, add: bool) -> Result<Value> {

@@ -205,6 +205,51 @@ class PilotTest(unittest.TestCase):
                     self.assertIn("olo-otalk", command)
                     self.assertEqual("--release" in command, profile == "release")
 
+    def test_pilot_checks_art_before_an_archive_is_requested(self):
+        pilot = script("otalk-pilot")
+        export = pilot["export_icons"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = root / "apps/otalk/src/art.rs"
+            catalog.parent.mkdir(parents=True)
+            source = root / "data/icons/svg"
+            source.mkdir(parents=True)
+            (source / "calendar.svg").write_text("calendar")
+            with patch.dict(export.__globals__, ROOT=root):
+                catalog.write_text('icons!("calendar", "otalk-effects",);')
+                with self.assertRaisesRegex(SystemExit, "otalk-train"):
+                    export(root / "absent", {"otalk-train"})
+                with self.assertRaisesRegex(SystemExit, "otalk-effects.svg"):
+                    export(root / "missing", {"calendar"})
+                (source / "otalk-effects.svg").symlink_to(source / "calendar.svg")
+                with self.assertRaisesRegex(SystemExit, "following links"):
+                    export(root / "link", {"calendar"})
+                catalog.write_text('icons!("../../outside",);')
+                with self.assertRaisesRegex(SystemExit, "icon names"):
+                    export(root / "invalid", set())
+                catalog.write_text('icons!("calendar",);')
+                with self.assertRaisesRegex(SystemExit, "recolour.txt"):
+                    export(root / "missing-theme", {"calendar"})
+
+    def test_icon_sources_and_exports_reject_linked_directories(self):
+        pilot = script("otalk-pilot")
+        read = pilot["read_asset"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "outside").mkdir()
+            (root / "outside/calendar.svg").write_text("not an Olo icon")
+            (root / "svg").symlink_to(root / "outside")
+            for path in ("svg/calendar.svg", "svg/missing.svg", "../calendar.svg", "/calendar.svg"):
+                with self.subTest(path=path), self.assertRaises(SystemExit):
+                    read(root, Path(path), optional=True)
+
+            def linked_output(command, samples):
+                (samples.parent / "icons").symlink_to(root / "outside")
+                return []
+
+            with self.assertRaisesRegex(SystemExit, "Symbolic link in pilot output"):
+                pilot["export_samples"](root / "stage", linked_output)
+
     def test_archive_contains_the_binary_that_passed_the_offline_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)
@@ -291,7 +336,18 @@ else:
                     self.assertEqual(files.extractfile("otalk/bin/" + name).read(), name.encode())
                     self.assertEqual(files.getmember("otalk/bin/" + name).mode, 0o755)
                 self.assertIn("skills/otalk/SKILL.md", digest)
-                self.assertIn("share/olo/icons/svg/calculator.svg", digest)
+                names = set(pilot["icon_names"]())
+                self.assertTrue({"calculator", "otalk-effects", "otalk-train", "music", "todo-done"} <= names)
+                data = DEV.parents[1] / "data"
+                art = {data / "icons/svg" / f"{name}.svg" for name in names}
+                for theme in ("amiga", "aqua", "beos", "flat", "platinum"):
+                    folder = data / "themes" / theme / "icons"
+                    art.add(folder / "recolour.txt")
+                    art.update(p for p in (folder / "svg").glob("*.svg") if p.stem in names)
+                expected = {"share/olo/" + str(p.relative_to(data)): p for p in art}
+                self.assertEqual(set(expected), {p for p in digest if p.startswith(("share/olo/icons/", "share/olo/themes/"))})
+                for path, source in expected.items():
+                    self.assertEqual(files.extractfile("otalk/" + path).read(), source.read_bytes(), path)
                 self.assertIn("share/olo/words/de.txt", digest)
                 for demo in pilot["DEMOS"]:
                     for path in ("manifest.json", "app.otalk", "checks.otalk", "spec.md", "catalogs/en.json", "catalogs/de.json"):
