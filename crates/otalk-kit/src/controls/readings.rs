@@ -1,15 +1,51 @@
-//! Byte counts, sample histories and approved pictures. The worker sends
-//! values. The kit owns the labels, the wells and the available space.
+//! The worker sends readings and approved pictures. The kit fits the
+//! labels and drawings to their wells.
+
+mod bars;
+mod day;
 
 use super::*;
 use olo_kit::{
     Bounds, Corners, Pixels, RenderImage,
-    widgets::{STATUS_GAP, charts, level_bar},
+    widgets::{STATUS_GAP, StatusBar, charts, level_bar},
 };
 use std::sync::Arc;
 
 fn values<'a>(n: &'a Node, key: &str) -> &'a [Value] {
     n.props.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+pub(super) fn bar(n: &Node, inline: bool) -> Element {
+    let name = n.string("name");
+    let share = n.number("share").unwrap_or_default().clamp(0., 1.);
+    let mode = bars::Mode::new(n.props.get("steps").and_then(Value::as_u64), n.flag("audio"));
+    let p = theme::palette();
+    let accessible = !n.flag("hidden") && !n.flag("secret");
+    if accessible && !inline && mode == bars::Mode::Level {
+        return StatusBar::new(share).color(style::neutral_bar(&p)).label(name.to_owned()).into_element();
+    }
+    let key = style::key(("bar", mode, share.to_bits(), style::neutral_bar_rgba(&p), p.success, p.failure));
+    let track = canvas(move |g, bounds| mode.paint(g, bounds, share)).paint_key(key).h(px(m::LABEL_ROW - STATUS_GAP)).w_full().flex_shrink_0();
+    // In a toolbar the name and reading already share a row above the bar.
+    let bar = if inline {
+        track
+    } else {
+        let label = StringView::new(name.to_owned()).unlabelled().cut(true).height(m::LABEL_ROW);
+        div().flex().flex_col().w_full().min_w_0().flex_shrink_0().gap(px(STATUS_GAP)).child(label).child(track)
+    };
+    if accessible { bar.agent("ProgressBar", name.to_owned()).agent_value(format!("{:.0}%", 100. * share)) } else { bar }
+}
+
+pub(super) fn day_track(n: &Node, inline: bool) -> Element {
+    let day = day::Track::new(values(n, "spans"), &theme::palette());
+    let key = style::key(("day", &day, inline));
+    let value = (!n.flag("hidden") && !n.flag("secret")).then(|| match n.string("value") {
+        "" => day.description(),
+        text => text.to_owned(),
+    });
+    let height = if inline { m::LABEL_ROW - STATUS_GAP } else { m::LABEL_ROW + STATUS_GAP + m::CONTROL_HEIGHT };
+    let track = canvas(move |g, b| day.paint(g, b, inline)).paint_key(key).h(px(height)).w_full().min_w_0().flex_shrink_0();
+    if let Some(value) = value { track.agent("Graph", title(n)).agent_value(value) } else { track }
 }
 
 fn heading(label: &str, reading: String, selected: Option<bool>) -> Element {

@@ -932,6 +932,12 @@ impl Window {
         }
         if changed {
             self.player.stop();
+            let icon = &picture.app_icon;
+            self.controls.app_icon = if !icon.is_empty() && icon.len() <= 80 && icon.as_ref() != "app-window" && icon.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+                icon.clone()
+            } else {
+                Arc::from("application")
+            };
             if !self.options.embedded {
                 if picture.events.contains("about") {
                     let target = cx.messenger();

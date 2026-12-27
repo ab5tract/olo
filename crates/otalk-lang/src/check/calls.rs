@@ -486,6 +486,9 @@ impl Checker<'_> {
                 self.no_module_entry(b, n);
                 return self.bad(at);
             }
+            // New library types must not take calls away from apps the
+            // author already named in a needs declaration.
+            let offer = || self.out.needs.iter().any(|need| matches!(&need.access, Access::App(app, name) if app == &b.text && name == &n.text));
             if let Some(r) = self.out.types.record(b) {
                 let ty = Type::Record(r);
                 if let Some(id) = self.methods.get(&(ty.clone(), n.text.clone())).copied()
@@ -496,6 +499,9 @@ impl Checker<'_> {
                 if self.out.types.records[r as usize].shared {
                     return self.data(r, n, args, at);
                 }
+                if self.out.types.records[r as usize].own && offer() {
+                    return self.offered(b, n, args, at);
+                }
                 self.no_static(b, n, &ty);
                 return self.bad(at);
             }
@@ -505,7 +511,17 @@ impl Checker<'_> {
                 {
                     return self.call_function(id, n, args, at, None);
                 }
+                if self.out.types.enums[e as usize].own && offer() {
+                    return self.offered(b, n, args, at);
+                }
                 return self.case(e, n, args, at);
+            }
+            if &**b == "Olo"
+                && !offer()
+                && let Some(r) = self.out.types.record(&format!("Olo.{}", &**n))
+                && self.out.types.records[r as usize].own
+            {
+                return self.make(r, n, args, None, at);
             }
             if self.others.iter().any(|o| o.app == b.text) || self.needs_app(b) {
                 return self.offered(b, n, args, at);

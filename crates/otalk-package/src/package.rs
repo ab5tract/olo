@@ -109,7 +109,7 @@ impl Package {
             host: [HOST; 2],
             entry: APP.into(),
             name: name.into(),
-            icon: "application".into(),
+            icon: "otalk-counter".into(),
             operations: vec![],
             dependencies: BTreeMap::new(),
             access: vec![],
@@ -120,6 +120,7 @@ impl Package {
         let language_name = format!("{}{}", id[..1].to_ascii_uppercase(), id[1..].replace('-', "_"));
         let source = format!(
             r#"app {language_name} {{
+    icon "otalk-counter"
     state count = 0
 
     // @id increment
@@ -128,8 +129,8 @@ impl Package {
 
     view {{
         Panel() for line countUp {{
-            Text("{{count}}", name: "total", style: .figure)
-            ActionBar(position: .start) {{
+            Text("{{count}}", name: "total", style: .figure, subject: .counter)
+            ActionBar() {{
                 Button("Add one", press: () => increment())
             }}
             // @anchor buttons

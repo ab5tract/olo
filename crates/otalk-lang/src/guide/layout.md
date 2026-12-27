@@ -5,6 +5,12 @@ chooses a record, edits a document or opens a tool beside it, use a
 `Workspace`. Name the job of each pane. The host lays out the controls
 and keeps their identities when they move.
 
+Leave out `width` and `height` to let Olo choose the opening size. A
+workspace starts wide enough to put the panes beside each other. A
+single reading and its action fit in a small window. A saved window
+keeps its size through a live change. If you give only one dimension,
+Olo still chooses the other one.
+
 ## Choose a record and edit it
 
 ```otalk
@@ -129,6 +135,16 @@ A `select` callback receives the original record index. If the source can
 be reordered or replaced, supply a list of unique `keys` so selection
 follows the record. `screen.text("cargo")` reports the matching count.
 
+Keep the status in words. For a delayed train, `ListItem(state: .warning)`
+shows a mark in place of a project swatch. Use `state: .normal` for a
+pending item that can become `.complete`. The row keeps room for the
+checkmark as the list changes. For a `DataTable` with Time,
+To and Status, supply `state_column: 2` and one state per source row.
+If the first train is on time and the second delayed, use
+`states: [.normal, .warning]`. You can also use `.error` and `.complete`.
+Marks follow records through sorting and filtering. Set `primary_column: 0`
+to emphasize Time. Column numbers start at zero.
+
 Give the table a stable `id` to keep its sort and selection during a
 live change. An explicit `selected` value in the new view takes priority.
 The window keeps positions for up to 64 visible tables with IDs of at
@@ -187,10 +203,63 @@ app Dispatch {
 }
 ```
 
-Use `EmptyState` with an optional icon, a title and a line of guidance
-when a list is empty. For large data sets use `Rows` or `Table` so the
+Use `EmptyState(subject: .mail)` with a title and a next step for an
+empty inbox. For large data sets use `Rows` or `Table` so the
 host requests only visible rows or cells. Keep a heading or actions
 outside the scrolling list.
+
+## Icons and project colors
+
+Use an Olo icon name such as `otalk-invoice` in the manifest and
+`icon "otalk-invoice"` in the app. Always keep the written labels.
+When space allows, Olo shows a drawing from the current icon set.
+An `EmptyState` without a subject uses the app icon.
+
+* Use `Toolbar(subject: .time)` or a standalone title such as
+  `Text("Today", style: .title, subject: .event)`.
+* In a mixed `ItemList`, give each `ListItem` its `subject`. For example,
+  `.event` uses `calendar` and `.file` uses `document`. Olo skips repeated
+  icons when every row has the same drawing.
+* Give `Choices` one subject per option, as in `subjects: [.notes, .mail]`
+  for Note and Mail. The drawing follows the selected segment.
+
+Rename Harbor in the Project field. The row and its time span keep
+their color because both use a stable project key for `identity`.
+The row’s `id` identifies that control alone. Show project names too,
+since two projects can share a color.
+
+```otalk
+app Tuesday {
+    icon "otalk-hours"
+    state project = "Harbor"
+    view {
+        let key = "project-17"
+        Panel {
+            Toolbar(subject: .time) { Text("Tuesday", style: .heading) }
+            DayTrack([DaySpan(540, 541, identity: key),
+                      DaySpan(541, 600, free: true)], name: "Tuesday")
+            ItemList {
+                ListItem(id: "visit", identity: key) {
+                    Text(project)
+                    Text("09:00 to 09:01")
+                }
+                ListItem { Text("Free"); Text("09:01 to 10:00") }
+            }
+            Form {
+                Labeled("Project") {
+                    Field(project, change: t => project = t)
+                }
+            }
+        }
+    }
+}
+```
+
+Give `DayTrack` up to 256 spans in local minutes from midnight, with
+`0 <= start < end <= 1440`. Split overnight work at midnight. Use
+`free: true` for openings. Bookings cover openings where they overlap.
+Even a one-minute booking gets a mark. Keep exact times in the rows
+since short intervals can look alike and a narrow row may omit the track.
 
 ## Readings and controls that belong together
 
@@ -212,6 +281,17 @@ app Copies {
     }
 }
 ```
+
+Use `Property("Miles", "6.214 mi", result: true)` for the answer beside
+a form label. The renderer enlarges the answer when it fits. For an app
+that shows one number and one action, put a `Text` with `style: .figure`
+above an `ActionBar` with a single button in a `Panel`. Leave the bar’s
+position unset to center them together.
+
+For six files, `Bar(share: done / 6.0, steps: 6)` fills one segment per
+file. Use 2 to 64 steps. The bar becomes continuous if they won’t fit.
+For a sound level use `Bar(share: peak, audio: true)` without `steps`.
+Both take a share from 0 to 1.
 
 Each `Trend` in a `Dashboard` shows the latest percentage over its history.
 Send samples in time order. A negative number leaves a gap. A

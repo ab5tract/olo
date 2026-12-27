@@ -187,7 +187,7 @@ pub fn selected(profile: &Profile, id: &str, draft_id: &str, selection: &Path) -
     ensure!(saved.saved_stamp() == draft.saved_stamp() && saved == draft, "The draft changed. Review the selection again.");
     let title = format!("{} (Private Preview)", live.base.manifest.name);
     let clock = fixture.clock;
-    let size = (program.about.width as f32, program.about.height as f32);
+    let size = otalk_kit::opening_size(&program);
     let key = format!("olo.otalk.preview.{}", profile.key);
     otalk_kit::Desktop::new(&key, &title, move || {
         let (runtime, _) = otalk_check::interactive(program.clone(), &fixture, &dependencies)?;

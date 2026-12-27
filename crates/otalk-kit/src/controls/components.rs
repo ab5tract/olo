@@ -1,6 +1,6 @@
 //! Keep the same otalk control and callback when a row of choices folds.
 
-use super::{Node, Props, Window};
+use super::{Node, Props, Window, art};
 use crate::bridge::gestures::{Guard, Picker, PopupButton, buttons, caption as label, current_tab};
 use olo_kit::{
     ClickEvent, Corner, Cx, Element, IntoElement as _, Menu, SharedString, menu, metrics as m,
@@ -43,7 +43,12 @@ pub(super) fn choices(n: &Node, room: f32, cx: &mut Cx<Window>) -> Element {
         let items: Vec<_> = labels.iter().cloned().map(Segment::new).collect();
         let width = segmented_width(&items);
         if width <= room {
-            return SegmentedControl::new(n.key.clone(), items, chosen).width(width).enabled(enabled).on_choose(change).into_element();
+            let control = SegmentedControl::new(n.key.clone(), items, chosen).width(width).enabled(enabled).on_choose(change).into_element();
+            let icon = n.props.get("subjects").and_then(|list| list.get(chosen)).and_then(Value::as_str).and_then(art::subject);
+            if let Some(icon) = icon.filter(|_| width + m::SPACING + 28. <= room) {
+                return art::alongside(control, icon, 28.);
+            }
+            return control;
         }
     }
     let field = MenuField::new(n.key.clone(), labels, chosen).name(field_name(n, "Choices")).enabled(enabled).on_change(change);

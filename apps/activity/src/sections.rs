@@ -26,7 +26,7 @@ use olo_theme::Palette;
 use crate::{
     Access, Activity, Section,
     actions::Action,
-    sample::{Group, Unit},
+    sample::{Group, Source, Unit},
 };
 
 /// A big graph's height in a card.
@@ -41,11 +41,46 @@ const CONNECTIONS_HEIGHT: f32 = 320.0;
 
 type Me = ViewRef<Activity>;
 
+// A resource's usual ink. The sampler's keys stay the same in every language.
+fn source_color(route: crate::Route, p: &Palette, source: &Source) -> olo_theme::Rgba {
+    use olo_theme::Hue;
+
+    if route == crate::Route::Standalone {
+        return p.hue(source.color);
+    }
+    let slate = style::neutral_bar_rgba(p);
+    let ink = match (source.group, source.key.as_str()) {
+        (Group::Main, "cpu") | (Group::Pressure, "psi-cpu") => p.hue(Hue::Blue),
+        (Group::Main, "memory") | (Group::Pressure, "psi-memory") => p.hue(Hue::Purple),
+        (Group::Main, "net-rx") => p.hue(Hue::Teal),
+        (Group::Main, "disk-read") | (Group::Pressure, "psi-io") => p.hue(Hue::Brown),
+        (Group::Main, "battery") => p.hue(Hue::Green),
+        (Group::Main, "cpu-user") => olo_theme::mix(slate, p.document_background, 0.35),
+        (Group::Gpu, key) if key.ends_with("-busy") || key.ends_with("-render") => p.hue(Hue::Pink),
+        (Group::Gpu, key) if key.ends_with("-memory") => p.hue(Hue::Purple),
+        (Group::Gpu, key) if key.ends_with("-media") || key.ends_with("-encode") => slate,
+        (Group::Gpu, key) if key.ends_with("-decode") => olo_theme::mix(slate, p.document_text, 0.5),
+        (Group::Network, key) if key.ends_with(":rx") => p.hue(Hue::Teal),
+        (Group::Disks, key) if key.ends_with(":read") => p.hue(Hue::Brown),
+        (Group::Main, "cpu-system" | "cached" | "net-tx" | "battery-power") | (Group::Pressure, "psi-memory-full" | "psi-io-full") => slate,
+        (Group::Network, key) if key.ends_with(":tx") => slate,
+        // Network and disk rates also appear together on one graph.
+        (Group::Main, "cpu-iowait" | "swap" | "disk-write") => olo_theme::mix(slate, p.document_text, 0.5),
+        (Group::Disks, key) if key.ends_with(":write") => olo_theme::mix(slate, p.document_text, 0.5),
+        _ => return p.hue(source.color),
+    };
+    olo_theme::readable(ink, style::card_paper(p).1, 3.0)
+}
+
+fn warning_ink(app: &Activity, p: &Palette) -> Hsla {
+    if app.browser.is_some() { c(olo_theme::readable(p.warning, style::card_paper(p).1, 4.5)) } else { c(p.hue(olo_theme::Hue::Red)) }
+}
+
 /// A source's series for a graph: its name, colour and samples.
 fn series(app: &Activity, p: &Palette, key: &str, fill: bool) -> Option<Series> {
     let i = app.source(key)?;
     let s = &app.sources[i];
-    Some(Series::new(s.name.clone(), c(p.hue(s.color)), app.history[i].clone()).fill(fill))
+    Some(Series::new(s.name.clone(), c(source_color(app.route, p, s)), app.history[i].clone()).fill(fill))
 }
 
 fn value(app: &Activity, key: &str) -> String {
@@ -61,7 +96,7 @@ fn legend_items(app: &Activity, p: &Palette, keys: &[&str], names: &[&str]) -> V
         .zip(names)
         .filter_map(|(k, n)| {
             let i = app.source(k)?;
-            Some(LegendItem { color: c(p.hue(app.sources[i].color)), name: SharedString::from(n.to_string()), value: value(app, k).into() })
+            Some(LegendItem { color: c(source_color(app.route, p, &app.sources[i])), name: SharedString::from(n.to_string()), value: value(app, k).into() })
         })
         .collect()
 }
@@ -444,6 +479,9 @@ fn overview(app: &Activity, me: &Me, area: f32, cx: &Cx<Activity>) -> Vec<Elemen
         let section = *s;
         let mut card =
             Card::new(format!("overview-{title}"), title).figure(figure_text).caption_within(caption, card_inner).on_click(move |_, cx| go.update(cx, move |a, cx| a.set_section(section, cx)));
+        if app.browser.is_some() {
+            card = card.title_icon(if section == Section::Sensors && sys.battery.is_some() { "power" } else { section.icon() });
+        }
         if !keys.is_empty() {
             card = card.child(graph(app, Some(me), &keys, max, graph_h, cx));
         } else if *s == Section::Sensors {
@@ -707,7 +745,7 @@ fn memory(app: &Activity, area: f32, inner: f32, cx: &Cx<Activity>) -> Vec<Eleme
     let caption = olo_kit::tr!("of {} · {} available", format_size(total), format_size(field("MemAvailable")));
     let used = app.latest("memory").unwrap_or(0.0);
     let cached = app.latest("cached").unwrap_or(0.0);
-    let hue = |k: &str| app.source(k).map_or(olo_kit::opaque_grey(0.5, 1.0), |i| c(p.hue(app.sources[i].color)));
+    let hue = |k: &str| app.source(k).map_or(olo_kit::opaque_grey(0.5, 1.0), |i| c(source_color(app.route, &p, &app.sources[i])));
     out.push(
         Card::new("memory", "Memory")
             .figure(value(app, "memory"))
@@ -1036,11 +1074,12 @@ fn gpu(app: &Activity, me: &Me, area: f32, inner: f32, cx: &Cx<Activity>) -> Vec
                     .into_any_element(),
             );
         }
-        if app.source(&memory).is_some() {
+        if let Some(index) = app.source(&memory) {
             let caption = if g.memory_limit > 0 { olo_kit::tr!("of {} it may use", format_size(g.memory_limit)) } else { String::new() };
             let mut card = Card::new(SharedString::from(memory.clone()), "Memory").figure(value(app, &memory)).caption(caption);
             if g.memory_limit > 0 {
-                card = card.child(meter_el(vec![(c(p.hue(olo_theme::Hue::Red)), g.memory_used as f64)], g.memory_limit as f64, 8.0)).child(div().h(px(m::SPACING)));
+                let color = if app.browser.is_some() { source_color(app.route, &p, &app.sources[index]) } else { p.hue(olo_theme::Hue::Red) };
+                card = card.child(meter_el(vec![(c(color), g.memory_used as f64)], g.memory_limit as f64, 8.0)).child(div().h(px(m::SPACING)));
             }
             pair.push(card.child(graph(app, None, &[&memory], None, GRAPH * 0.8, cx)).into_any_element());
         }
@@ -1161,7 +1200,7 @@ fn displays(app: &Activity, me: &Me, inner: f32, cx: &Cx<Activity>) -> Vec<Eleme
         };
         let mut card = named_card(format!("display-{}", d.output), d.output.clone(), "Display", Some(figure), caption, inner);
         if d.late_minute > 0 {
-            card = card.figure_ink(c(p.hue(olo_theme::Hue::Red)));
+            card = card.figure_ink(warning_ink(app, &p));
         }
         let (fps, late, p95) = (format!("display.{}.fps", d.output), format!("display.{}.late", d.output), format!("display.{}.p95", d.output));
         let graph = history_graph(
@@ -1366,7 +1405,7 @@ fn inputs(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
         };
         let mut card = Card::new("inputs-pointer", "Pointer").figure(figure).caption_within(caption, inner);
         if h.gaps_minute > 0 {
-            card = card.figure_ink(c(p.hue(olo_theme::Hue::Red)));
+            card = card.figure_ink(warning_ink(app, &p));
         }
         let graph = history_graph(app, "pointer", &[("pointer.hz", "Reports a second", olo_theme::Hue::Blue)], whole, None, inner, cx);
         out.push(card.child(facts(rows, inner)).children(graph).into_any_element());
@@ -1526,12 +1565,20 @@ fn sensors(app: &Activity, inner: f32, cx: &Cx<Activity>) -> Vec<Element> {
             let label = if b.status == "Charging" { "Full in" } else { "Lasts" };
             rows.push((tr(label).into(), duration(hours * 3600.0)));
         }
-        let hue = if b.capacity < 15.0 { olo_theme::Hue::Red } else { olo_theme::Hue::Green };
+        let color = if b.capacity < 15.0 {
+            p.hue(olo_theme::Hue::Red)
+        } else if app.browser.is_some()
+            && let Some(index) = app.source("battery")
+        {
+            source_color(app.route, &p, &app.sources[index])
+        } else {
+            p.hue(olo_theme::Hue::Green)
+        };
         out.push(
             Card::new("battery", "Battery")
                 .figure(value(app, "battery"))
                 .caption_within(b.model.clone(), inner)
-                .child(meter_el(vec![(c(p.hue(hue)), b.capacity)], 100.0, 10.0))
+                .child(meter_el(vec![(c(color), b.capacity)], 100.0, 10.0))
                 .child(div().h(px(m::SPACING)))
                 .child(facts_two(rows, inner))
                 .child(div().h(px(m::SPACING)))
@@ -1827,6 +1874,57 @@ fn system(app: &Activity, me: &Me, inner: f32, cx: &Cx<Activity>) -> Vec<Element
 
 // ---- Graphs ----------------------------------------------------------
 
+// Reserve the first use of each resource color before assigning another
+// to a second disk or interface. A later CPU line keeps its own blue.
+fn separate_lines(p: &Palette, selected: &mut [(usize, olo_theme::Rgba)]) {
+    use olo_theme::Hue;
+
+    let mut used = std::collections::HashSet::new();
+    let repeats: Vec<_> = selected.iter_mut().filter_map(|(_, color)| (!used.insert(*color)).then_some(color)).collect();
+    if repeats.is_empty() {
+        return;
+    }
+    let paper = style::card_paper(p).1;
+    used.extend([p.warning, p.failure, olo_kit::widgets::WARNING_AMBER]);
+    // Try the other resource hues, then stronger shades of them. Repeat
+    // that bounded set only when the graph has used every available ink.
+    let mut spare = Vec::new();
+    for amount in [0., 0.45] {
+        for hue in [Hue::Blue, Hue::Teal, Hue::Purple, Hue::Brown, Hue::Pink, Hue::Green] {
+            let ink = olo_theme::readable(olo_theme::mix(p.hue(hue), p.document_text, amount), paper, 3.0);
+            if used.insert(ink) {
+                spare.push(ink);
+            }
+        }
+    }
+    for (target, &ink) in repeats.into_iter().zip(spare.iter().cycle()) {
+        *target = ink;
+    }
+}
+
+fn graph_lines(app: &Activity, p: &Palette, keys: &[String], since: f64) -> (Vec<LegendItem>, Vec<Series>) {
+    let mut selected: Vec<_> = keys.iter().filter_map(|key| app.source(key)).map(|i| (i, source_color(app.route, p, &app.sources[i]))).collect();
+    if app.browser.is_some() {
+        separate_lines(p, &mut selected);
+    }
+    // Each source scaled to its own range (its fixed top, or what it
+    // shows), so CPU and memory share a graph.
+    selected
+        .into_iter()
+        .map(|(i, ink)| {
+            let src = &app.sources[i];
+            let unit = src.unit;
+            let top = src.max.unwrap_or_else(|| {
+                let seen = app.history[i].iter().filter(|(t, _)| *t >= since).map(|(_, v)| *v).filter(|v| v.is_finite()).fold(0.0, f64::max);
+                nice_ceiling(seen)
+            });
+            let line = Series::new(src.name.clone(), c(ink), app.history[i].clone()).top(top).format(move |x| unit.format(x));
+            let item = LegendItem { color: line.color, name: line.name.clone(), value: value(app, &src.key).into() };
+            (item, line)
+        })
+        .unzip()
+}
+
 /// Haiku's ActivityMonitor: graphs of whatever you choose (right-click a
 /// graph to choose; add and remove graphs), sharing the window's height
 /// (each card's graph as tall as the others'). In a short tile, or with
@@ -1840,26 +1938,8 @@ fn graphs(app: &Activity, width: f32, cx: &mut Cx<Activity>) -> Element {
     let mut least = 2.0 * GAP + GAP * app.settings.views.len().saturating_sub(1) as f32;
     let mut col = div().flex().flex_col().gap(px(GAP)).p(px(GAP)).size_full();
     for (v, keys) in app.settings.views.iter().enumerate() {
-        let items: Vec<LegendItem> = keys
-            .iter()
-            .filter_map(|k| {
-                let i = app.source(k)?;
-                Some(LegendItem { color: c(p.hue(app.sources[i].color)), name: app.sources[i].name.clone().into(), value: value(app, k).into() })
-            })
-            .collect();
+        let (items, s) = graph_lines(app, &p, keys, now - span);
         let lh = legend_height(inner, &items).max(FACT_ROW);
-        // Each source scaled to its own range (its fixed top, or what it
-        // shows), so CPU and memory share a graph.
-        let s: Vec<Series> = keys
-            .iter()
-            .filter_map(|k| app.source(k))
-            .map(|i| {
-                let src = &app.sources[i];
-                let unit = src.unit;
-                let seen = app.history[i].iter().filter(|(t, _)| *t >= now - span).map(|(_, v)| *v).filter(|v| v.is_finite()).fold(0.0, f64::max);
-                Series::new(src.name.clone(), c(p.hue(src.color)), app.history[i].clone()).top(src.max.unwrap_or_else(|| nice_ceiling(seen))).format(move |x| unit.format(x))
-            })
-            .collect();
         let g = Graph::live(SharedString::from(format!("activity-view-{v}")), s, app.graph_clock()).span(span).grid(grid_for(app.settings.span)).smooth(app.settings.smooth).plain();
         let card = canvas(|g, b| style::card(g, b, &theme::palette(), false, false)).paint_key(0).absolute().inset_0();
         // (Untitled cards: what isn't graph is the same in each, so the
@@ -2110,6 +2190,96 @@ fn supervisor(app: &Activity, me: &Me, inner: f32, _: &Cx<Activity>) -> Vec<Elem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_charts_follow_the_palette_without_changing_the_standalone_colors() {
+        use crate::Route;
+        use olo_theme::Hue;
+
+        for p in [Palette::light(), Palette::dark()] {
+            let paper = style::card_paper(&p).1;
+            let color = |group, key: &str| {
+                let source = Source { key: key.into(), name: "Translated name".into(), group, unit: Unit::Percent, color: Hue::Red, max: None };
+                let ink = source_color(Route::Example, &p, &source);
+                assert_eq!(source_color(Route::Standalone, &p, &source), p.hue(Hue::Red));
+                assert_eq!(source_color(Route::Live(1), &p, &source), ink);
+                assert!(olo_theme::contrast(ink, paper) >= 3.0, "{key}");
+                ink
+            };
+            for (key, hue) in [("cpu", Hue::Blue), ("memory", Hue::Purple), ("net-rx", Hue::Teal), ("disk-read", Hue::Brown), ("battery", Hue::Green)] {
+                assert_eq!(color(Group::Main, key), olo_theme::readable(p.hue(hue), paper, 3.0));
+            }
+            assert_eq!(color(Group::Gpu, "gpu-busy"), olo_theme::readable(p.hue(Hue::Pink), paper, 3.0));
+            assert_eq!(color(Group::Gpu, "gpu1-memory"), color(Group::Main, "memory"));
+            assert_eq!(color(Group::Network, "net:wlan0:rx"), color(Group::Main, "net-rx"));
+            assert_eq!(color(Group::Disks, "disk:sda:read"), color(Group::Main, "disk-read"));
+            assert_ne!(color(Group::Main, "disk-write"), color(Group::Main, "net-tx"));
+            assert_ne!(color(Group::Main, "cpu-system"), color(Group::Main, "cpu-iowait"));
+        }
+    }
+
+    #[test]
+    fn custom_graph_distinguishes_memory_network_and_drive_sources() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let keys =
+            ["memory", "gpu-memory", "net-rx", "net:wlan0:rx", "net:eth0:rx", "disk-read", "disk:sda:read", "disk:sdb:read", "cpu", "cpu-system", "cpu-iowait", "cpu-user", "gpu-busy", "battery"];
+        Lint::new().tree_after(
+            &WindowOptions::new("Activity (otalk)", 900., 620.),
+            |cx| Page(cx.new_view(Activity::example)),
+            move |page, cx| {
+                page.0.update(cx, |app, _| {
+                    let extra = [("net:wlan0:rx", "net:eth0:rx"), ("disk:sda:read", "disk:sdb:read")].map(|(old, key)| {
+                        let source = app.sources[app.source(old).unwrap()].clone();
+                        Source { key: key.into(), name: key.into(), ..source }
+                    });
+                    app.take_sources(extra.into(), false);
+                    for p in [Palette::light(), Palette::dark()] {
+                        let preferred = keys.map(|k| c(source_color(app.route, &p, &app.sources[app.source(k).unwrap()])));
+                        let (items, lines) = graph_lines(app, &p, &keys.map(str::to_owned), 0.);
+                        let colors: Vec<_> = lines.iter().map(|s| s.color).collect();
+                        let legend: Vec<_> = items.iter().map(|item| item.color).collect();
+                        tx.send((preferred, legend, colors, [p.warning, p.failure, olo_kit::widgets::WARNING_AMBER].map(c))).unwrap();
+                    }
+                });
+            },
+        );
+        for _ in 0..2 {
+            let (preferred, legend, colors, warnings) = rx.recv_timeout(olo_kit::lint::HANG_GUARD).unwrap();
+            assert_eq!(colors.len(), keys.len());
+            assert_eq!(legend, colors);
+            for (i, &color) in colors.iter().enumerate() {
+                assert!(!colors[..i].contains(&color), "duplicate color for {}", keys[i]);
+                if !preferred[..i].contains(&preferred[i]) {
+                    assert_eq!(color, preferred[i], "a fallback took the color for {}", keys[i]);
+                }
+                assert!(!warnings.contains(&color));
+            }
+        }
+    }
+
+    #[test]
+    fn the_example_keeps_legend_colors_and_accessible_card_headings_together() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let nodes = Lint::new().tree_after(
+            &WindowOptions::new("Activity (otalk)", 1080., 680.),
+            |cx| Page(cx.new_view(Activity::example)),
+            move |page, cx| {
+                page.0.update(cx, |app, _| {
+                    let p = Palette::dark();
+                    let keys = ["cpu", "cpu-system", "memory", "cached", "net-rx", "disk-read", "gpu-busy", "battery"];
+                    let items = legend_items(app, &p, &keys, &keys);
+                    let matched = items.len() == keys.len() && items.iter().zip(keys).all(|(item, k)| series(app, &p, k, false).is_some_and(|s| s.color == item.color));
+                    tx.send(matched).unwrap();
+                });
+            },
+        );
+        assert!(rx.recv_timeout(olo_kit::lint::HANG_GUARD).unwrap());
+        for name in ["CPU", "Memory", "Network", "Disks", "GPU", "Battery"] {
+            let card = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(tr(name))).unwrap();
+            assert!(card.clickable && card.value.is_some());
+            assert!(nodes.iter().any(|n| n.role == "Heading" && n.name == card.name && n.value == card.value));
+        }
+    }
 
     #[test]
     fn local_clock_activity_keeps_seconds_at_noon() {

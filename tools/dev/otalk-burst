@@ -125,7 +125,7 @@ def band(hour, advance=0):
     upper = (hour + 1) * 60
     rule = f"hours.band{hour}"
     layer = {"id": f"band-{hour}", "name": f"Week over {lower} minutes", "app": "hours",
-             "origin": "local", "version": 1, "host": [1, 1], "base": [3, 3]}
+             "origin": "local", "version": 1, "host": [1, 1], "base": [3, 4]}
     return f'''// @layer {json.dumps(layer)}
 // @after summary
 let minutes{hour} = rows.sum(of: row => row.minutes)

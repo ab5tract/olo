@@ -34,8 +34,14 @@ The host grants the bundled examples access to the fictional data.
 Use these profiles only for examples. Give personal records a separate
 profile. The `large` sample adds 40,000 entries for performance tests.
 
+Hours opens with the log beside the editor. The colored marks beside
+projects also mark time on each day’s strip. The strips all start at
+midnight. They disappear before the day labels or totals run out of
+space. If you group entries by project, the weekday moves into each row.
+
 Open Billing in the same profile to see the same time entries through
-its Charge lens. Billing gets the project, start time and billable minutes.
+its Charge lens. The same project keeps its color. Billing gets the
+project, start time and billable minutes.
 It can ask Hours to open the matching entry. The note stays in Hours.
 Notebook uses the native file panel. Planner and Availability can run
 separately with `otalk provider-demo planner` and
@@ -128,25 +134,34 @@ example, `bin/otalk --profile "$HOME/.local/share/olo/otalk-demo-calculator" ope
 reopens the calculator. If you already have a demo profile, skip
 `demo` for that app and use `open` directly.
 
-* **Departures** sorts a timetable. Click a heading twice to reverse the
-  order. Filter by station or time. The selected train follows the sort.
-* **Mixer** lets you change a simulated mix, switch presets and restore
-  saved settings. It leaves system audio alone.
-* **Quiz** reveals an answer, repeats missed cards and tracks progress.
-* **Convert** swaps units and checks the amount as you type.
-* **Calculator** opens DeskCalc with its basic keypad. Right-click the
-  keypad to switch to the scientific layout, hide the keys or change
+* **Departures** shows times in bold. The 06:25 train has a five-minute
+  delay and the 06:40 train is cancelled. Sort by destination or search
+  for a train. Its status and selection follow it.
+* **Mixer** shows the left and right levels as you move the sliders.
+  Set all three channels to full volume to see the peak colors. Switch
+  presets and restore a saved mix. It leaves system audio alone.
+* **Quiz** fills one segment per remembered phrase. Reveal the answer,
+  choose Remembered and look for the check beside the reviewed card.
+* **Convert** changes its drawing with the selected measurement. Swap
+  units and edit the amount to see the answer beside its unit.
+* **Calculator** opens DeskCalc with its basic keypad. Color separates
+  the operators, Clear and Equals from the digits. Right-click the keypad to switch to the scientific layout, hide the keys or change
   angle units. Use the arrow keys to revisit calculations.
-* **DiskUsage** measures Home, a volume or a folder. Click a ring or
+* **DiskUsage** measures Home, a volume or a folder. The map fills the
+  circle even when the folder has few levels. On writable volumes the
+  meter turns amber at 85% used and red at 95%. Click a ring or
   open a folder in the sortable list. Click the center or **Up** to
   go back. Drop items in the Collector to see their combined size.
-* **Tracker** starts at Home. Use **View** to switch between columns,
+* **Tracker** starts at Home. Its folder icon gives way to a long path
+  when you narrow the window. Use **View** to switch between columns,
   a list, icons and mini icons. Navigator, Quick Look and file operations
   work on your real files. Use a spare folder for experiments.
-* **Activity** waits for you to start monitoring. Inspect a process,
+* **Activity** waits for you to start monitoring. Follow a resource’s
+  color from its graph to its legend. Inspect a process,
   choose a graph or use Alt+Left and Alt+Right to revisit sections.
   Test desktops show fictional readings and disable process actions.
-* **Screenshot** asks before the first capture. Select the screen or
+* **Screenshot** asks before the first capture. Your picture replaces
+  the capture icon in the preview. Select the screen or
   active window, choose the border and pointer options and set a delay.
   Copy the preview, save it as PNG, JPEG, BMP, TIFF or WebP, or choose
   **Record…**. Keep the matching `olo-screenshot` and `olo-activity`
@@ -160,6 +175,39 @@ doesn’t mount these desktop components.
 Run `bin/otalk guide layout` for working examples of the controls these
 apps use. A new version of the pilot leaves the installed source in
 existing profiles alone. Use a fresh profile to see the new layouts.
+
+## Update an older sample profile
+
+To keep an r9 profile, close its windows and copy the whole profile
+directory to a private backup. Set `profile` to the original directory
+and work from the new pilot folder. Check the installed versions with
+`bin/otalk --profile "$profile" list`.
+
+Before you update Hours, adopt version 2 of each sample layer you
+already have, including disabled ones. Skip any layer you do not have.
+If a command reports conflicts, stop and review the competing changes
+before you update the app.
+
+```sh
+samples=share/olo/otalk
+bin/otalk --profile "$profile" layer hours adopt "$samples/layers/weekly-totals.otalk" '{}'
+bin/otalk --profile "$profile" layer hours adopt "$samples/layers/entry-count.otalk" '{}'
+bin/otalk --profile "$profile" compare-update "$samples/apps/hours"
+```
+
+After reviewing the comparison, run
+`bin/otalk --profile "$profile" update "$samples/apps/hours"`.
+Compare and update Billing next, using `"$samples/apps/billing"`.
+For a separate demo such as Quiz, use its own profile and
+`"$samples/apps/quiz"`. Register the new launcher if you want Deskbar
+to open the updated pilot.
+
+A new base package needs a new [access review](#access-and-privacy).
+Run `access hours` and `access billing` with this profile and check the
+fields before granting anything. In a new Atlas profile, **Open in Hours**
+can read only the entry’s start and deletion flag on Billing’s behalf.
+A manual review of that caller can request more fields, including the
+note. Leave it unapproved if you want to keep the narrower scope.
 
 ## Play Sam and change the course
 

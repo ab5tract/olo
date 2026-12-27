@@ -30,24 +30,24 @@ app Mixer {
     view for lines mixer.presets, mixer.levels, mixer.save {
         Panel(density: .compact) {
             Toolbar() {
-                Choices(["Speech", "Music", "Film"], current.preset, name: "Preset", id: "preset",
+                Choices(["Speech", "Music", "Film"], current.preset, subjects: [.voice, .music, .film], name: "Preset", id: "preset",
                     change: i => preset(i))
                 Space()
                 Switch(current.muted, label: "Mute", id: "mute", change: on => current.muted = on)
             }
             ItemList(id: "channels", name: "Channels") {
                 Form() {
-                    Toolbar() {
+                    Toolbar(subject: .voice) {
                         Slider(current.voice, name: "Voice", id: "voice", from: 0, to: 100, step: 1,
                             change: n => current.voice = n.round())
                         Text("{current.voice}%", name: "Voice level", id: "voice-level", digits: true)
                     }
-                    Toolbar() {
+                    Toolbar(subject: .music) {
                         Slider(current.music, name: "Music", id: "music", from: 0, to: 100, step: 1,
                             change: n => current.music = n.round())
                         Text("{current.music}%", name: "Music level", id: "music-level", digits: true)
                     }
-                    Toolbar() {
+                    Toolbar(subject: .effects) {
                         Slider(current.effects, name: "Effects", id: "effects", from: 0, to: 100, step: 1,
                             change: n => current.effects = n.round())
                         Text("{current.effects}%", name: "Effects level", id: "effects-level", digits: true)
@@ -66,12 +66,12 @@ app Mixer {
                 FieldRow() {
                     Toolbar() {
                         let left = output(true)
-                        Bar(share: left / 100.0, name: "Left", id: "left")
+                        Bar(audio: true, share: left / 100.0, name: "Left", id: "left")
                         Text("{left}%", name: "Left output", id: "left-output", style: .figure)
                     }
                     Toolbar() {
                         let right = output(false)
-                        Bar(share: right / 100.0, name: "Right", id: "right")
+                        Bar(audio: true, share: right / 100.0, name: "Right", id: "right")
                         Text("{right}%", name: "Right output", id: "right-output", style: .figure)
                     }
                 }

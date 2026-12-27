@@ -1,26 +1,92 @@
 //! The host owns the window and toolbar. The picker, scan, file names,
 //! selection and Collector stay together in one child view.
 
-use olo_kit::{Bounds, Cx, Menu, Pixels, Size, WindowHandle, file_panel::PanelView, metrics};
+use olo_kit::{Bounds, Cx, FontWeight, Menu, Painter, Pixels, Size, WindowHandle, agent, file_panel::PanelView, files::format_size, metrics, point, px, style, theme, widgets};
+use olo_theme::{Palette, Rgba, readable};
 use serde_json::Value;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
-use super::{ROOT, Saved, UsagePane};
+use super::{
+    ROOT, Saved, UsagePane, chart,
+    scan::{NodeId, Tree},
+};
+
+fn capacity_colors(total: u64, free: u64, read_only: bool, p: &Palette) -> (Rgba, Option<Rgba>) {
+    let used = 100 * u128::from(total.saturating_sub(free));
+    if read_only || total == 0 || used < 85 * u128::from(total) {
+        return (style::neutral_bar_rgba(p), None);
+    }
+    let (fill, ink) = if used >= 95 * u128::from(total) { (p.failure, p.failure) } else { (widgets::WARNING_AMBER, p.warning) };
+    (fill, Some(readable(ink, p.panel_background, 4.5)))
+}
+
+pub(super) fn meter(g: &mut Painter, row: Bounds<Pixels>, name: &str, (total, free, read_only): (u64, u64, bool)) {
+    let p = theme::palette();
+    let (fill, warning) = capacity_colors(total, free, read_only, &p);
+    let mut report = olo_kit::tr!("{} free of {}", format_size(free), format_size(total));
+    let compact = if warning.is_some() {
+        let percent = 100 * u128::from(free) / u128::from(total);
+        let amount = if percent == 0 && free > 0 { "<1%".into() } else { format!("{percent}%") };
+        let word = olo_kit::tr!("Warning");
+        report = format!("{word} · {report} ({amount})");
+        format!("{word} · {}", olo_kit::tr!("{} free", amount))
+    } else {
+        olo_kit::tr!("{} free", format_size(free))
+    };
+    let font = style::ui_font(FontWeight::NORMAL);
+    let room = (row.size.width - px(metrics::CONTROL_HEIGHT + metrics::TIGHT)).max(px(0.));
+    let label = if style::text_width(report.clone(), style::PLAIN_SIZE, font.clone()) <= room { report.clone() } else { compact };
+    let ink = warning.map_or_else(|| style::secondary_text(&p), style::c);
+    let text = style::label_fit(g, row.right(), row.center().y, style::Align::Right, label, style::PLAIN_SIZE, font, ink, room);
+    let bar = Bounds::from_corners(row.origin, point(text.left() - px(metrics::TIGHT), row.bottom()));
+    if bar.size.width >= px(metrics::CONTROL_HEIGHT) {
+        let used = total.saturating_sub(free) as f32 / total.max(1) as f32;
+        widgets::level_bar(g, bar, used, Some(style::c(fill)), &p);
+    }
+    g.agent(agent::Node { role: "ProgressBar", name: Some(name.to_owned().into()), value: Some(report.into()), bounds: row, enabled: true, ..Default::default() });
+}
 
 pub(super) struct Host {
     pub(super) panel: Option<WindowHandle<PanelView>>,
     pub(super) collector: bool,
     room: Option<Size<Pixels>>,
     last: &'static str,
+    map: Option<MapLayout>,
+}
+
+struct MapLayout {
+    source: (u64, NodeId, u64, usize),
+    palette: Arc<Palette>,
+    depth: usize,
 }
 
 impl Default for Host {
     fn default() -> Self {
-        Self { panel: None, collector: true, room: None, last: "" }
+        Self { panel: None, collector: true, room: None, last: "", map: None }
     }
 }
 
 impl UsagePane {
+    // A hover or a selection changes the paint but not the slices.
+    pub(super) fn refresh_chart(&mut self, tree: &Tree, palette: &Arc<Palette>, rings: usize) {
+        let source = (self.epoch, self.folder, tree.generation, rings);
+        if let Some(map) = self.host.as_ref().and_then(|host| host.map.as_ref())
+            && map.source == source
+            && Arc::ptr_eq(&map.palette, palette)
+        {
+            return;
+        }
+        self.slices = Arc::new(chart::layout(tree, self.folder, palette, rings, self.host.is_some()));
+        if let Some(host) = &mut self.host {
+            let depth = self.slices.iter().map(|s| s.ring).max().unwrap_or(1);
+            host.map = Some(MapLayout { source, palette: palette.clone(), depth });
+        }
+    }
+
+    pub(super) fn visible_rings(&self) -> Option<usize> {
+        self.host.as_ref()?.map.as_ref().map(|layout| layout.depth)
+    }
+
     /// Make one child for the picker and map. Keep it when the toolbar changes.
     pub fn embedded(cx: &mut Cx<Self>) -> Self {
         let mut view = Self::new(None, cx);
@@ -188,10 +254,41 @@ mod tests {
     use super::*;
     use crate::scan::{Node, Progress, Scan, Tree};
 
+    #[test]
+    fn only_writable_volumes_warn_and_their_words_stay_readable() {
+        for p in [Palette::light(), Palette::dark()] {
+            let normal = (style::neutral_bar_rgba(&p), None);
+            for (total, free) in [(100, 16), (0, 0), (100, 101), (u64::MAX, u64::MAX / 2)] {
+                assert_eq!(capacity_colors(total, free, false, &p), normal);
+            }
+            for (free, color) in [(15, widgets::WARNING_AMBER), (6, widgets::WARNING_AMBER), (5, p.failure), (0, p.failure)] {
+                let (bar, text) = capacity_colors(100, free, false, &p);
+                assert_eq!(bar, color);
+                assert!(olo_theme::contrast(text.unwrap(), p.panel_background) >= 4.5);
+                assert_eq!(capacity_colors(100, free, true, &p), normal);
+            }
+        }
+    }
+
     fn pane() -> UsagePane {
         let mut view = UsagePane::empty();
         view.host = Some(Host::default());
         view
+    }
+
+    #[test]
+    fn the_host_reuses_slices_while_the_selection_changes() {
+        let mut view = pane();
+        let mut tree = Tree::new(Path::new("/sample"));
+        let look = Arc::new(Palette::light());
+        view.refresh_chart(&tree, &look, chart::RINGS);
+        let first = view.slices.clone();
+        view.selected = Some(ROOT);
+        view.refresh_chart(&tree, &look, chart::RINGS);
+        assert!(Arc::ptr_eq(&first, &view.slices));
+        tree.generation += 1;
+        view.refresh_chart(&tree, &look, chart::RINGS);
+        assert!(!Arc::ptr_eq(&first, &view.slices));
     }
 
     fn measured() -> UsagePane {

@@ -145,6 +145,14 @@ fn builder(vm: &mut Vm) -> Res<&mut Builder> {
     }
 }
 
+fn check_identity(kind: &str, value: Option<&J>) -> Res<()> {
+    // The identity can be a record ID from the store.
+    if value.and_then(J::as_str).is_some_and(|id| id.len() > 512) {
+        return stop(format!("Use at most 512 UTF-8 bytes for {kind}.identity."));
+    }
+    Ok(())
+}
+
 pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<Value>) -> Res<()> {
     let element = &library().elements[used.element as usize];
     let span = m.at(&vm.program);
@@ -161,6 +169,7 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
                 "headings" => Some(&mut input.headings),
                 "records" => Some(&mut input.records),
                 "keys" => Some(&mut input.keys),
+                "states" => Some(&mut input.states),
                 "query" => Some(&mut input.query),
                 "select" => Some(&mut input.select),
                 _ => None,
@@ -195,6 +204,43 @@ pub fn open(vm: &mut Vm, m: &mut Machine, _n: u32, used: &ElementUse, args: Vec<
         }
         "Trend" if node.props.get("samples").and_then(J::as_array).is_some_and(|values| values.len() > 4096) => {
             return stop("Keep at most 4096 samples in a Trend.");
+        }
+        "DayTrack" => {
+            let Some(spans) = node.props.get("spans").and_then(J::as_array) else { return stop("Give DayTrack a list of DaySpan values.") };
+            if spans.len() > 256 {
+                return stop("Give DayTrack at most 256 spans.");
+            }
+            vm.spend(spans.len())?;
+            for span in spans {
+                let (Some(start), Some(end)) = (span.get("start").and_then(J::as_i64), span.get("end").and_then(J::as_i64)) else {
+                    return stop("Give each DaySpan a start and an end in minutes.");
+                };
+                if !(0..=1440).contains(&start) || !(0..=1440).contains(&end) {
+                    return stop("Use minutes from 0 to 1440 for both times in a DaySpan.");
+                }
+                if end <= start {
+                    return stop("Each DaySpan must end after it starts.");
+                }
+                check_identity("DaySpan", span.get("identity"))?;
+            }
+        }
+        "ListItem" => check_identity("ListItem", node.props.get("identity"))?,
+        "Bar" => {
+            if let Some(steps) = node.props.get("steps").and_then(J::as_i64) {
+                if !(2..=64).contains(&steps) {
+                    return stop("Choose 2 to 64 steps for a Bar.");
+                }
+                if node.props.get("audio") == Some(&J::Bool(true)) {
+                    return stop("Remove steps from a Bar with audio set to true.");
+                }
+            }
+        }
+        "Choices" => {
+            if let Some(subjects) = node.props.get("subjects").and_then(J::as_array)
+                && node.props.get("options").and_then(J::as_array).is_none_or(|options| options.len() != subjects.len())
+            {
+                return stop("Give Choices one subject for each option.");
+            }
         }
         "Keypad" if !node.props.get("columns").and_then(J::as_u64).is_some_and(|n| (1..=12).contains(&n)) => {
             return stop("Choose 1 to 12 columns for a Keypad.");

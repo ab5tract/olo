@@ -49,6 +49,65 @@ fn every_preview_size_is_in_device_pixels() {
 }
 
 #[test]
+fn the_empty_preview_leaves_space_around_the_drawing() {
+    let large = 48. + 2. * m::TIGHT;
+    let small = 32. + 2. * m::TIGHT;
+    for (edge, expected) in [(large, Some(48.)), (large - 0.5, Some(32.)), (small, Some(32.)), (small - 0.5, None), (1., None), (0., None)] {
+        assert_eq!(drawing_size(edge, 220.), expected);
+        assert_eq!(drawing_size(220., edge), expected);
+    }
+    for p in [palette::Palette::light(), palette::Palette::dark()] {
+        let well = empty_well(&p);
+        assert!(palette::luminance(well) < palette::luminance(p.panel_background));
+    }
+}
+
+#[test]
+fn a_capture_replaces_the_drawing_before_the_preview_is_ready() {
+    let _lint = olo_kit::lint::Lint::new();
+    let w = olo_kit::open_window(olo_kit::WindowOptions::new("Preview", 360., 210.), |_| CaptureSession::empty());
+    olo_kit::lint::drawn(&w, |cx| {
+        cx.update_main_view(|s: &mut CaptureSession, cx| {
+            assert_eq!(s.caption(), "No screenshot yet");
+            assert_eq!(s.preview_look(None), PreviewLook::Empty);
+            s.begin("Taking a screenshot…");
+            s.pending = Some(Pending::First(Settings::default()));
+            s.answer(s.serial, false, cx);
+            assert_eq!(s.caption(), "Cancelled");
+            assert!(!s.failed && !s.approved);
+            assert_eq!(s.preview_look(None), PreviewLook::Empty);
+
+            let source = Arc::new(Picture { image: image::RgbaImage::new(8, 4), png: vec![] });
+            s.message(CaptureMessage(Event::Taken(Ok(source.clone()))), cx);
+            s.room = (160., 90.);
+            let key = (s.taken, (8, 4));
+            assert_eq!(s.previews.want(key, None), Some(key));
+            assert!(s.image(cx).is_none());
+            assert_eq!(s.preview_look(None), PreviewLook::Pending);
+            assert_eq!(s.caption(), "8 × 4 pixels");
+
+            let image = preview_of(&source.image, 8, 4).unwrap();
+            s.message(CaptureMessage(Event::Preview(key, Some(image.clone()))), cx);
+            let (ready, shown) = s.image(cx).unwrap();
+            assert_eq!(s.preview_look(Some(ready)), PreviewLook::Image(key));
+            assert!(Arc::ptr_eq(&image, &shown));
+            s.fail("Couldn’t take the screenshot.");
+            assert!(s.failed);
+            s.begin("Taking a screenshot…");
+            assert!(!s.failed);
+            s.pending = Some(Pending::Countdown(Settings::default()));
+            s.answer(s.serial, false, cx);
+            assert_eq!(s.caption(), "Cancelled");
+            assert!(!s.failed);
+            assert!(Arc::ptr_eq(&s.image(cx).unwrap().1, &image));
+            assert!(Arc::ptr_eq(s.picture.as_ref().unwrap(), &source));
+        })
+        .unwrap();
+    });
+    w.close();
+}
+
+#[test]
 fn a_pending_form_holds_the_capture_buttons_and_menu() {
     let _lint = olo_kit::lint::Lint::new();
     let w = olo_kit::open_window(olo_kit::WindowOptions::new("Preview", 360., 210.), |_| CaptureSession::empty());

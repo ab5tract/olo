@@ -4,6 +4,28 @@ This is a draft for a separate Linux x86_64 pilot. Extracting it leaves
 Olo's installed programs, startup and default handlers alone.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
 
+## Tenth pilot build (r10)
+
+Hours and Billing use the same color for each project. On the week
+view, a strip beside each day shows when you worked. Availability
+uses a strip to show openings. Planner distinguishes tasks, meetings,
+documents and mail at a glance.
+
+[Explore the examples](PILOT.md#explore-other-layouts) to try Quiz’s
+six steps, Mixer’s stereo meters, the measurement icons in Convert and
+the delays and cancellations in Departures. The pilot includes ten
+new drawings and the theme files to render them.
+
+DiskUsage fits its rings to each folder. Tracker makes room for long
+paths. Activity matches graph colors to the legend. Calculator groups
+keys by function, and Screenshot shows a framed screen until the first capture.
+These changes apply to the otalk versions. Your installed apps stay in place.
+
+Run `bin/otalk guide layout` for examples of `subject`, `identity` and
+`state`. The same hints work in a new app and in a live edit.
+To keep existing sample data, [update the profile](PILOT.md#update-an-older-sample-profile).
+A fresh profile already has the new examples.
+
 ## Ninth pilot build (r9)
 
 [Sam and the O Rings](PILOT.md#play-sam-and-change-the-course) is

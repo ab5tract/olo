@@ -159,3 +159,55 @@ impl FolderWin {
 fn navigator_event(shown: bool) -> String {
     if shown { "navigator-on" } else { "navigator-off" }.to_owned()
 }
+
+// Give the whole path priority over the folder drawing. Keep both ends
+// of a long path so the root and current folder stay recognisable.
+fn fit_location(path: SharedString, font: &olo_kit::Font, room: Pixels, beside: Pixels) -> Option<(SharedString, bool)> {
+    let width = style::text_width(path.clone(), style::SMALL_SIZE, font.clone());
+    if width <= room {
+        return Some((path, width <= beside));
+    }
+    if room < style::text_width("…", style::SMALL_SIZE, font.clone()) {
+        return None;
+    }
+    Some((style::fit_middle_with(&olo_kit::thread_text_system(), path, style::SMALL_SIZE, font, room), false))
+}
+
+pub(super) fn paint_location(g: &mut Painter, cavity: Bounds<Pixels>, baseline: Pixels, path: &str, font: olo_kit::Font, ink: Hsla) {
+    let bounds = style::snap(g, cavity);
+    let left = style::snap_coord(g, cavity.left() + px(NAV_TEXT_PAD_L));
+    let right = style::snap_coord(g, cavity.right() - px(m::TEXT_INSET));
+    let icon = style::snap_centred(g, point(left + px(items::MINI / 2.), bounds.center().y), items::MINI, items::MINI);
+    let after = style::snap_coord(g, icon.right() + px(m::MARK_GAP));
+    let full = SharedString::from(path.to_owned());
+    let Some((shown, fits)) = fit_location(full.clone(), &font, right - left, right - after) else { return };
+    g.with_content_mask(Some(olo_kit::ContentMask { bounds }), |g| {
+        let folder = fits && icon.top() >= bounds.top() && icon.bottom() <= bounds.bottom() && olo_kit::icons::paint(g, icon, "folder");
+        let x = if folder { after } else { left };
+        let cut = shown != full;
+        let at = style::label_on_baseline(g, x, baseline, Align::Left, shown, style::SMALL_SIZE, font, ink);
+        if cut {
+            g.note_cut(full, at);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_icon_gives_way_before_the_location_is_shortened() {
+        let font = style::ui_font(FontWeight::NORMAL);
+        let path = SharedString::from("~/Music/Field recordings/December/Island");
+        let width = style::text_width(path.clone(), style::SMALL_SIZE, font.clone());
+        let mark = px(items::MINI + m::MARK_GAP);
+        let fit = |room| fit_location(path.clone(), &font, room, room - mark);
+        assert_eq!(fit(width + mark), Some((path.clone(), true)));
+        assert_eq!(fit(width), Some((path.clone(), false)));
+        let (shown, folder) = fit(width * 0.75).unwrap();
+        assert!(!folder && shown.starts_with("~/") && shown.contains('…') && shown.ends_with("Island"));
+        assert_eq!(fit(px(0.)), None);
+        assert!(style::text_width(shown, style::SMALL_SIZE, font) <= width * 0.75);
+    }
+}

@@ -149,11 +149,17 @@ struct Saved {
     collected: Vec<PathBuf>,
 }
 
-/// The chart's pointer: where it is, and a press that may become a drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChartTarget {
+    Hub,
+    Item(NodeId),
+}
+
+/// A press on a slice may turn into a drag.
 #[derive(Default, Clone, Copy)]
 struct Pointer {
     at: Option<Point<Pixels>>,
-    pressed: Option<(Point<Pixels>, Option<NodeId>)>,
+    pressed: Option<(Point<Pixels>, ChartTarget)>,
 }
 
 /// A row as the list draws it: its name, size, whether a folder, its
@@ -830,29 +836,46 @@ impl DiskUsage {
     // ---- drawing ----------------------------------------------------------
 
     fn volumes_view(&self, cx: &mut Cx<Self>) -> Element {
-        let mut rows: Vec<(String, &'static str, String, Option<(u64, u64)>, PathBuf)> = vec![(olo_kit::words::tr("Home").into(), "home", display_path(&home()), None, home())];
+        let mut rows = vec![(olo_kit::words::tr("Home").to_owned(), "home", display_path(&home()), None, home())];
         for v in self.volumes.iter().flatten() {
-            rows.push((v.name.clone(), "disk", v.mount.display().to_string(), Some((v.total, v.free)), v.mount.clone()));
+            rows.push((v.name.clone(), "disk", v.mount.display().to_string(), Some((v.total, v.free, v.read_only)), v.mount.clone()));
         }
         let (width, height) = self.room(cx);
         let short = height < SHORT;
+        let hosted = self.host.is_some();
         let across = if short { dashboard::across(width, MIN_WIDTH, rows.len()) } else { 1 };
-        let card_h = if short { 42.0 } else { 56.0 };
         let mut cards = div().w_full().grid().grid_cols(across as u16).gap(px(m::SPACING));
         let button_w = olo_kit::widgets::button_width("Scan", false);
+        let icon_side = if hosted && short { 16. } else { 32. };
+        let inline = hosted && short && {
+            let width = (width - SCROLL_BAR - (across - 1) as f32 * m::SPACING) / across as f32;
+            let room = width - 3. * m::LABEL_GAP - icon_side - button_w - m::WINDOW_INSET;
+            let warning = format!("{} · {}", olo_kit::tr!("Warning"), olo_kit::tr!("{} free", "15%"));
+            let text = style::text_width(warning, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL));
+            rows.len() == 1 || room >= m::BUTTON_MIN_WIDTH + m::SPACING + m::CONTROL_HEIGHT + m::TIGHT + f32::from(text)
+        };
+        let card_h = if inline {
+            m::CONTROL_HEIGHT + 2. * m::TIGHT
+        } else if short && !hosted {
+            42.
+        } else {
+            56.
+        };
         for (i, (name, icon, place, space, path)) in rows.into_iter().enumerate() {
             let scan_it = Button::new("Scan").id(format!("scan-{i}")).on_click(cx.msg_with(move |_: &ClickEvent| Msg::Scan(path.clone())));
-            let look = style::key((&name, icon, &place, space));
+            let look = style::key((&name, icon, &place, space, hosted, short, inline));
             let face = olo_kit::canvas(move |g, r| {
                 let p = theme::palette();
                 style::bevel(g, r, style::c(p.shine), style::c(mix(p.panel_background, p.panel_text, 0.25)));
-                let icon_r = Bounds { origin: point(r.left() + px(10.0), r.center().y - px(16.0)), size: size(px(32.0), px(32.0)) };
+                let icon_r = Bounds { origin: point(r.left() + px(m::LABEL_GAP), r.center().y - px(icon_side / 2.)), size: size(px(icon_side), px(icon_side)) };
                 icons::paint(g, icon_r, icon);
-                let x = icon_r.right() + px(10.0);
-                let right = r.right() - px(10.0 + button_w + m::WINDOW_INSET);
-                let dy = px(if short { m::LABEL_ROW / 2.0 } else { m::SPACING });
-                let top = r.center().y - dy;
-                let bottom = r.center().y + dy;
+                let x = icon_r.right() + px(m::LABEL_GAP);
+                let end = r.right() - px(m::LABEL_GAP);
+                let room = end - px(button_w + m::WINDOW_INSET);
+                let right = if inline && space.is_some() { x + px(m::BUTTON_MIN_WIDTH) } else { room };
+                let dy = px(if short && !hosted { m::LABEL_ROW / 2.0 } else { m::SPACING });
+                let top = if hosted { r.top() + px(m::TIGHT + m::CONTROL_HEIGHT / 2.) } else { r.center().y - dy };
+                let bottom = if hosted { top + px(m::CONTROL_HEIGHT) } else { r.center().y + dy };
                 let named = style::label_fit(g, x, top, style::Align::Left, name.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), style::c(p.panel_text), right - x);
                 let dim = style::c(mix(p.panel_text, p.panel_background, 0.45));
                 let plain = style::ui_font(FontWeight::NORMAL);
@@ -861,11 +884,21 @@ impl DiskUsage {
                 if right - path_x >= px(m::LABEL_ROW) {
                     used = style::label_fit(g, path_x, top, style::Align::Left, place.clone(), style::PLAIN_SIZE, plain.clone(), dim, right - path_x).right();
                 }
+                if hosted {
+                    if let Some(space) = space {
+                        let (left, y, right) = if inline { (right + px(m::SPACING), top, room) } else { (x, bottom, end) };
+                        let band = Bounds::from_corners(point(left, y - px(m::TIGHT)), point(right, y + px(m::TIGHT)));
+                        embedded::meter(g, band, &name, space);
+                    } else if !inline {
+                        style::label_fit(g, x, bottom, style::Align::Left, olo_kit::words::tr("Your own files and folders"), style::PLAIN_SIZE, plain, dim, end - x);
+                    }
+                    return;
+                }
                 match (icon, space) {
                     ("home", _) => {
                         style::label_fit(g, x, bottom, style::Align::Left, olo_kit::words::tr("Your own files and folders"), style::PLAIN_SIZE, plain, dim, right - x);
                     }
-                    (_, Some((total, free))) => {
+                    (_, Some((total, free, _))) => {
                         let free_text = olo_kit::tr!("{} free of {}", format_size(free), format_size(total));
                         // Where the free space won't fit after the path, it
                         // shares the second line with as much bar as fits.
@@ -885,7 +918,9 @@ impl DiskUsage {
             .left(px(0.0))
             .top(px(0.0))
             .size_full();
-            cards = cards.child(div().relative().min_w_0().h(px(card_h)).flex().items_center().justify_end().pr(px(10.0)).child(face).child(scan_it));
+            let card = div().relative().min_w_0().h(px(card_h)).flex().justify_end().pr(px(m::LABEL_GAP));
+            let card = if hosted && !inline { card.items_start().pt(px(m::TIGHT)) } else { card.items_center() };
+            cards = cards.child(card.child(face).child(scan_it));
         }
         if self.volumes.is_none() {
             cards = cards.child(StringView::new("Looking for volumes…"));
@@ -905,9 +940,10 @@ impl DiskUsage {
     }
 
     /// The chart's place in its box.
-    fn geometry(b: Bounds<Pixels>) -> chart::Geometry {
+    fn geometry(&self, b: Bounds<Pixels>) -> chart::Geometry {
         let side = f32::from(b.size.width.min(b.size.height));
-        chart::Geometry::fit(b.center(), side / 2.0 - 2.0, Self::hub_least())
+        let radius = side / 2.0 - 2.0;
+        if let Some(depth) = self.visible_rings() { chart::Geometry::fit_rings(b.center(), radius, Self::hub_least(), depth) } else { chart::Geometry::fit(b.center(), radius, Self::hub_least()) }
     }
 
     /// The box the middle's words go in, inscribed in it (its corners on
@@ -1028,7 +1064,7 @@ impl DiskUsage {
         } else {
             chart::RINGS
         };
-        self.slices = Arc::new(chart::layout(&tree.read().unwrap(), self.folder, &p, rings));
+        self.refresh_chart(&tree.read().unwrap(), &p, rings);
 
         let rows = self.rows();
         let list_w = match layout {
@@ -1156,7 +1192,7 @@ impl DiskUsage {
 
     fn paint_chart(&self, gx: &mut Painter, b: Bounds<Pixels>) {
         let Some(scan) = &self.scan else { return };
-        let g = Self::geometry(b);
+        let g = self.geometry(b);
         self.geometry.set(Some(g));
         // (The middle's words set by the rings, not level with the list's
         // rows beside them: "2.5 MB" a few points off a row was chance.)
@@ -1166,7 +1202,11 @@ impl DiskUsage {
         let hover = self.pointer.at.and_then(|pos| chart::hit(slices, &g, pos));
         let on_hub = self.pointer.at.is_some_and(|pos| g.at(pos).is_some_and(|(ring, _)| ring == 0));
         gx.with_content_mask(Some(olo_kit::ContentMask { bounds: b }), |gx| {
-            chart::paint(gx, &g, slices, hover, selected, style::c(p.panel_background));
+            let outlined = self.host.as_ref().and(selected).and_then(|id| slices.iter().position(|s| s.node == id));
+            chart::paint(gx, &g, slices, hover.filter(|&i| Some(i) != outlined), selected.filter(|_| self.host.is_none()), style::c(p.panel_background));
+            if let Some(i) = outlined {
+                chart::outline(gx, &g, &slices[i]);
+            }
             let hub_fill = if on_hub && folder != ROOT { mix(p.document_background, p.list_selected_background, 0.3) } else { p.document_background };
             chart::paint_hub(gx, &g, style::c(hub_fill), style::c(mix(p.panel_text, p.panel_background, 0.5)));
             let t = scan.tree.read().unwrap();
@@ -1227,7 +1267,7 @@ impl DiskUsage {
         let before = state(self.pointer.at, self);
         self.pointer.at = e.map(|e| e.position);
         if let Some(e) = e
-            && let Some((from, Some(node))) = self.pointer.pressed
+            && let Some((from, ChartTarget::Item(node))) = self.pointer.pressed
             && e.pressed_button == Some(MouseButton::Left)
             && f32::from(e.position.x - from.x).hypot(f32::from(e.position.y - from.y)) > 3.0
         {
@@ -1241,12 +1281,20 @@ impl DiskUsage {
         }
     }
 
+    fn chart_target(&self, at: Point<Pixels>) -> Option<ChartTarget> {
+        let geometry = self.geometry.get()?;
+        if matches!(geometry.at(at), Some((0, _))) {
+            return Some(ChartTarget::Hub);
+        }
+        self.hit(at).map(|i| ChartTarget::Item(self.slices[i].node))
+    }
+
     fn chart_pressed(&mut self, e: &MouseDownEvent, cx: &mut Cx<Self>) {
-        let hit = self.hit(e.position).map(|i| self.slices[i].node);
+        let hit = self.chart_target(e.position);
         match e.button {
-            MouseButton::Left => self.pointer.pressed = Some((e.position, hit)),
+            MouseButton::Left => self.pointer.pressed = hit.map(|target| (e.position, target)),
             MouseButton::Right => {
-                let Some(id) = hit else { return };
+                let Some(ChartTarget::Item(id)) = hit else { return };
                 self.context = Some(id);
                 self.selected = Some(id);
                 let chose = cx.msg_with(|command: &str| Msg::Command(command.to_owned()));
@@ -1257,18 +1305,20 @@ impl DiskUsage {
         }
     }
 
-    /// A click: into the folder clicked, or up from the middle.
+    fn chart_click(&mut self, at: Point<Pixels>) -> Option<ChartTarget> {
+        let (_, pressed) = self.pointer.pressed.take()?;
+        // A scan can change the number of rings while the button is down.
+        self.chart_target(at).filter(|target| *target == pressed)
+    }
+
     fn chart_released(&mut self, e: &MouseUpEvent, cx: &mut Cx<Self>) {
-        let Some((_, pressed)) = self.pointer.pressed.take() else { return };
-        let hit = self.hit(e.position).map(|i| self.slices[i].node);
-        let on_hub = self.geometry.get().is_some_and(|g| g.at(e.position).is_some_and(|(r, _)| r == 0));
-        match hit.filter(|h| Some(*h) == pressed) {
-            Some(id) => {
+        match self.chart_click(e.position) {
+            Some(ChartTarget::Item(id)) => {
                 self.selected = Some(id);
                 self.enter(id, cx);
             }
-            None if on_hub => self.up(cx),
-            None => {}
+            Some(ChartTarget::Hub) => self.up(cx),
+            None => return,
         }
         self.tell_host(cx);
         cx.invalidate();
@@ -1674,6 +1724,25 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_that_grows_the_hub_cannot_turn_a_slice_click_into_up() {
+        let mut view = DiskUsage::empty();
+        let center = point(px(150.), px(150.));
+        let at = point(px(225.), center.y);
+        view.slices = Arc::new(vec![chart::Slice { node: 1, ring: 1, start: 0., end: std::f32::consts::TAU, color: style::c(olo_theme::Palette::light().panel_text) }]);
+        view.geometry.set(Some(chart::Geometry::fit_rings(center, 150., 40., 2)));
+        let item = view.chart_target(at).unwrap();
+        assert_eq!(item, ChartTarget::Item(1));
+        view.pointer.pressed = Some((at, item));
+        assert_eq!(view.chart_click(at), Some(item));
+        view.pointer.pressed = Some((at, item));
+        view.geometry.set(Some(chart::Geometry::fit_rings(center, 150., 40., 1)));
+        assert_eq!(view.chart_target(at), Some(ChartTarget::Hub));
+        assert_eq!(view.chart_click(at), None);
+        view.pointer.pressed = Some((center, ChartTarget::Hub));
+        assert_eq!(view.chart_click(at), Some(ChartTarget::Hub));
+    }
 
     #[test]
     fn rings_and_list_in_the_six_tiles_and_least_window() {

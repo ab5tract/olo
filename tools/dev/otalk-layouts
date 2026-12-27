@@ -284,6 +284,36 @@ def track_errors(nodes, content, label, reading, *, full=False):
         yield f"The {label} track should fill the window between the insets."
 
 
+def night_operators(path, window, nodes, scale):
+    """Check the actual symbols after the compositor warms the display."""
+    from PIL import Image
+
+    def light(pixel):
+        def channel(byte):
+            level = byte / 255
+            return level / 12.92 if level <= .04045 else ((level + .055) / 1.055) ** 2.4
+
+        r, g, b = map(channel, pixel[:3])
+        return .2126 * r + .7152 * g + .0722 * b
+
+    left, top = (window["content"][a] - window["frame"][a] for a in ("x", "y"))
+    with Image.open(path) as image:
+        for key in nodes:
+            if key["role"] != "Button" or key.get("name") not in ("+", "−", "×", "÷"):
+                continue
+            x = round((left + key["x"] + key["width"] / 2) * scale)
+            y = round((top + key["y"] + key["height"] / 2) * scale)
+            radius = round(min(key["width"], key["height"]) * scale / 4)
+            # The face has a vertical gradient. Sample it on the symbol's
+            # center line, halfway between the symbol and the key's edge.
+            paper = light(image.getpixel((x + round(key["width"] * scale / 3), y)))
+            ink = max(light(image.getpixel((i, j)))
+                      for j in range(y - radius, y + radius) for i in range(x - radius, x + radius))
+            ratio = (ink + .05) / (paper + .05)
+            if ratio < 4.5:
+                yield f"Night contrast for {key['name']} is {ratio:.2f} to 1. It needs at least 4.5 to 1."
+
+
 def keypad_errors(nodes, content, state):
     if any(n["role"] == "MenuBar" for n in nodes):
         yield "DeskCalc should keep its commands in the context menu."
@@ -344,6 +374,12 @@ def check_controls(app, nodes, content, text, *, opening=False):
         elif not opening and (editor.get("value") != ("Ferry" if app == "notebook-search" else DRAFT) or not editor.get("focused")):
             yield f"The {name} editor lost the draft or keyboard focus."
     if app == "hours":
+        tracks = [n for n in nodes if n["role"] == "Graph" and visible(n, content)]
+        if opening and len(tracks) != 4:
+            yield "The four days in Atlas should fit beside the editor at launch."
+        for bar in tracks[1:]:
+            if any(abs(bar[axis] - tracks[0][axis]) > 1 for axis in ("x", "width")):
+                yield "All the days should use the same time scale."
         yield from labels("Project", "Start", "End")
         yield from require("TextInput", "Project", "Start", "End")
         if opening:
@@ -378,6 +414,9 @@ def check_controls(app, nodes, content, text, *, opening=False):
         if not visible(control(nodes, "Button", *ADD), content):
             yield "Cannot reach the increment button."
         yield from value("total", "0" if opening else "1")
+        action = control(nodes, "Button", *ADD)
+        if action and abs(action["x"] * 2 + action["width"] - content["width"]) > 2:
+            yield "Keep the action centered below the single figure."
     elif app == "planner":
         yield from labels("To-Do", "Check proofs", "Calendar", "Wed 15:00 · Studio review",
                           "Files", "Proofs.txt", "Mail", "Atlas brief")
@@ -387,6 +426,10 @@ def check_controls(app, nodes, content, text, *, opening=False):
         yield from require("CheckBox", "Mute", "Mono")
         yield from require("Segment", "Speech", "Music", "Film")
         yield from require("Slider", "Voice")
+        if opening:
+            yield from require("Slider", "Music", "Effects")
+            if any(n["role"] == "ScrollBar" and visible(n, content) for n in nodes):
+                yield "The initial window should fit the whole channel group without a scrollbar."
         for slider in (n for n in nodes if n["role"] == "Slider" and not n.get("offscreen")):
             label = slider.get("name")
             if not label:
@@ -410,6 +453,9 @@ def check_controls(app, nodes, content, text, *, opening=False):
         bars = [n for n in nodes if n["role"] == "ProgressBar" and visible(n, content)]
         if len(bars) == 2:
             left, right = sorted(bars, key=lambda n: n["x"])
+            caption = next((n for n in nodes if n.get("name") == "Simulated mix"), None)
+            if visible(caption, content) and abs(caption["x"] - left["x"]) > 1:
+                yield "The channel status and the first meter should share a left edge."
             if abs(left["width"] - right["width"]) > 1 or abs(right["x"] - left["x"] - left["width"] - 24) > 1:
                 yield "Mixer needs equal channel widths and one section gap."
     elif app == "departures":
@@ -832,6 +878,13 @@ class Layouts(otalk["Session"]):
             self.kit("move", x + 35, y + round(item["y"] + item["height"] / 2))
             popup(selected=True)
             self.kit("key", 28)
+            # The popup closes before the worker publishes the new setting.
+            # Angle changes leave the expression and window size untouched.
+            def applied(w, _nodes):
+                items = self.menu(menus_in=w["surface"]).get("entries", [])
+                return any(i["label"] == name and i.get("checked") for i in items)
+
+            self.wait_for(f"{name} to take effect", applied)
 
         print(f"DeskCalc  {mode}  {self.scale:g}×", flush=True)
         self.settled("answer", mode, self.scale)
@@ -991,6 +1044,8 @@ class Layouts(otalk["Session"]):
                 errors.append("tsession review did not match the settled window.")
             self.wait_for_picture(window["surface"], time.monotonic() + 25, name)
             self.frame_picture(name, window, mode, scale)
+            if mode == "night" and app in ("calculator", "calculator-scientific"):
+                errors.extend(night_operators(self.out / f"{name}.png", window, nodes, scale))
         self.summary.append(dict(app=self.out.name, case=name, language=self.env["OLO_LANGUAGE"], content=window["content"], frame=window["frame"],
                                  findings=len(review["findings"]), errors=errors))
         for error in errors:

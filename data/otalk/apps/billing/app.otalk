@@ -1,8 +1,6 @@
 app Billing {
     title "Billing"
-    icon "calculator"
-    width 660
-    height 510
+    icon "otalk-invoice"
 
     needs Project(name) read because "List the projects you can bill."
     needs Charge read because "Preview unbilled time for each project."
@@ -30,7 +28,7 @@ app Billing {
 
     view for lines billing.charges, billing.preview {
         Workspace() {
-            Toolbar() {
+            Toolbar(subject: .invoice) {
                 if choosing && !archive {
                     Button("Back", id: "back", kind: .navigate, press: () => choosing = false)
                 } else {
@@ -103,7 +101,7 @@ view projects() for line billing.charges {
             }
         }
         for p in all {
-            ListItem(id: "project-{p.id}", name: "Choose {p.name}", selected: job == p.id, press: () => {
+            ListItem(id: "project-{p.id}", name: "Choose {p.name}", identity: "{p.id}", selected: job == p.id, press: () => {
                 if job != p.id && !marked.is_empty {
                     message = "Finish or clear the current draft before switching projects."
                 } else {
@@ -168,8 +166,7 @@ view charges(rows: List<Charge>) for lines billing.charges, billing.edit, billin
     if !window.shallow { period(current, last) }
     ItemList(id: "charges", name: "Unbilled entries") {
         if rows.is_empty {
-            EmptyState() {
-                Icon("calculator")
+            EmptyState(subject: .invoice) {
                 if job == none {
                     Text("Log time in Hours to start an invoice.", id: "empty-help")
                 } else {

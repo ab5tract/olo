@@ -142,3 +142,20 @@ enum PaneKind { list, detail, navigator, document, inspector }
 
 /// Offer options as segments when they fit or in a menu.
 enum ChoiceStyle { auto, segments, menu }
+
+/// The thing a toolbar, choice, row or message represents. The host chooses its drawing.
+enum ItemSubject {
+    time, invoice, notes, task, event, file, folder, mail, project, availability, departure,
+    length, mass, temperature, voice, music, film, effects, study, counter, sound, search, photo
+}
+
+/// A status mark accompanies the words describing a row.
+enum ItemState { normal, warning, error, complete }
+
+/// Local minutes from midnight. Use the same identity on the matching row.
+record DaySpan {
+    start: Int
+    end: Int
+    identity: Text = ""
+    free: Bool = false
+}

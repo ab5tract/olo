@@ -2,11 +2,11 @@
   "format": 1,
   "id": "hours",
   "publisher": "olo",
-  "version": 3,
+  "version": 4,
   "host": [1, 1],
   "entry": "app.otalk",
   "name": "Hours",
-  "icon": "datetime",
+  "icon": "otalk-hours",
   "operations": ["openEntry"],
   "access": ["Project read, add", "Entry read, add, change"]
 }

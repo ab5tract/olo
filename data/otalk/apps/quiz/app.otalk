@@ -1,6 +1,6 @@
 app Quiz {
     title "Quiz"
-    icon "language"
+    icon "otalk-cards"
 
     state queue: List<Card> = deck()
     state learned: List<Card> = []
@@ -10,10 +10,11 @@ app Quiz {
         let total = queue.count + learned.count
         Panel(density: .compact) {
             Toolbar() {
-                Bar(share: 1.0 * learned.count / max(1, total), name: "Spanish phrases", id: "deck")
+                Bar(steps: if total >= 2 && total <= 64 { total } else { none },
+                    share: 1.0 * learned.count / max(1, total), name: "Spanish phrases", id: "deck")
                 Text("{learned.count} of {total} remembered", name: "Progress", id: "progress")
             }
-            EmptyState() {
+            EmptyState(subject: .study) {
                 if let card = queue.first {
                     Text(card.prompt, style: .title, name: "Prompt", id: "prompt")
                     if revealed {
@@ -42,13 +43,13 @@ app Quiz {
                 if queue.count > 1 {
                     Text("Up next", style: .heading, id: "up-next")
                     for card in queue.drop(1) {
-                        ListItem() { Text(card.prompt) }
+                        ListItem(state: .normal) { Text(card.prompt) }
                     }
                 }
                 if !learned.is_empty {
                     Text("Reviewed", style: .heading, id: "reviewed")
                     for card in learned {
-                        ListItem() {
+                        ListItem(state: .complete) {
                             Text(card.prompt)
                             Text(card.answer, emphasis: true)
                         }

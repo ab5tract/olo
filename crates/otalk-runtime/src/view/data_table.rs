@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Weak};
 
+use otalk_lang::types::Type;
 use serde::{Deserialize, Serialize};
 
 use super::{HashMap, HashSet, J, Machine, Node, Res, Span, Value, Vm, builder, close, open_column, stop, too_much};
@@ -16,6 +17,7 @@ pub(super) struct Input {
     pub headings: Value,
     pub records: Value,
     pub keys: Value,
+    pub states: Value,
     pub query: Value,
     pub select: Value,
 }
@@ -330,7 +332,7 @@ impl Table {
             requested,
             selected,
             top: changed || (self.top && requested == self.requested),
-            sources: input.records.src() | input.query.src() | input.keys.src(),
+            sources: input.records.src() | input.query.src() | input.keys.src() | input.states.src(),
         })
     }
 
@@ -379,6 +381,22 @@ impl Input {
                 *slot = true;
             }
         }
+        let column = |name: &str| -> Res<Option<usize>> {
+            let Some(value) = parent.props.get(name).filter(|value| !value.is_null()) else { return Ok(None) };
+            let Some(index) = value.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|&i| i < headings.len()) else {
+                return stop(format!("DataTable {name} is outside the headings. The first column is 0."));
+            };
+            Ok(Some(index))
+        };
+        let state_column = column("state_column")?;
+        let primary_column = column("primary_column")?;
+        let has_states = !self.states.is_none();
+        if has_states != state_column.is_some() {
+            return stop("Give DataTable both states and state_column.");
+        }
+        if has_states && self.states.as_list().len() != self.records.as_list().len() {
+            return stop("DataTable needs one state for each record.");
+        }
         let requested = parent.props.get("selected").and_then(J::as_i64);
         disabled.hash(&mut columns);
         parent.callbacks.contains_key("pick").hash(&mut columns);
@@ -391,6 +409,9 @@ impl Input {
         let table = old.update(vm, &self, requested, disabled, saved, columns.finish())?;
         let parent = builder(vm)?.stack.last_mut().expect("open DataTable");
         table.describe(parent, headings, self.records.as_list().len());
+        if has_states {
+            parent.props.insert("has_states".into(), true.into());
+        }
         let bring = parent.props["bring_row"].as_u64().unwrap_or_default() as usize;
         let height = (vm.size.1 / 22.).ceil() as usize + 2;
         let start = bring.saturating_sub(height - 1);
@@ -400,7 +421,7 @@ impl Input {
         }
         let columns = columns.start..columns.end.min(headings.len());
         for column in columns.clone() {
-            cell(vm, format!("{key}/heading:{column}"), column, &headings[column], false)?;
+            cell(vm, format!("{key}/heading:{column}"), column, &headings[column], false, false, None)?;
         }
         for row in rows.start..rows.end.min(table.index.order.len()) {
             let mut group = Node { key: format!("{key}/row:{row}"), kind: "Row".into(), ..Node::default() };
@@ -409,9 +430,11 @@ impl Input {
             group.props.insert("selected".into(), (table.selected == Some(row)).into());
             let limit = vm.limits.nodes;
             builder(vm)?.push(group, limit)?;
-            let cells = self.records.as_list()[table.index.order[row]].as_list();
+            let record = table.index.order[row];
+            let cells = self.records.as_list()[record].as_list();
             for column in columns.clone() {
-                cell(vm, format!("{key}/cell:{row}:{column}"), column, &cells[column], table.index.numeric[column])?;
+                let state = (state_column == Some(column)).then(|| &self.states.as_list()[record]);
+                cell(vm, format!("{key}/cell:{row}:{column}"), column, &cells[column], table.index.numeric[column], primary_column == Some(column), state)?;
             }
             close(vm)?;
         }
@@ -422,12 +445,20 @@ impl Input {
     }
 }
 
-fn cell(vm: &mut Vm, key: String, column: usize, value: &Value, numeric: bool) -> Res<()> {
+fn cell(vm: &mut Vm, key: String, column: usize, value: &Value, numeric: bool, primary: bool, state: Option<&Value>) -> Res<()> {
     vm.charge(448 + 2 * key.len())?;
     vm.charge_value(value, 0)?;
     open_column(vm, key, column)?;
     let mut text = Node { kind: "Text".into(), ..Node::default() };
     text.props.insert("content".into(), value.as_str().into());
+    if primary {
+        vm.charge(64)?;
+        text.props.insert("emphasis".into(), true.into());
+    }
+    if let Some(state) = state {
+        let Value::Case(kind, _, None) = state else { return stop("DataTable states must be ItemState values.") };
+        text.props.insert("state".into(), vm.encode(state, &Type::Enum(*kind))?);
+    }
     if numeric {
         text.props.insert("digits".into(), true.into());
         text.props.insert("align".into(), "end".into());
@@ -500,5 +531,100 @@ impl Runtime {
             *saved = position;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::View;
+    use serde_json::json;
+
+    fn board(app: &str) -> Runtime {
+        let p = otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+        Runtime::new(Arc::new(p)).unwrap()
+    }
+
+    fn text<'a>(view: &'a View, key: &str) -> &'a Node {
+        &view.walk().find(|node| node.key == key).unwrap().children[0]
+    }
+
+    fn pick(r: &mut Runtime, view: &View, row: i64, column: i64) {
+        let p = json!({"phase":"end","row":row,"column":column,"from_row":row,"from_column":column,"right":false});
+        r.invoke(view.nodes[0].callbacks["pick"], &[p]).unwrap();
+    }
+
+    #[test]
+    fn states_follow_source_records_through_sort_filter_and_scroll() {
+        let mut r = board(
+            r#"app Board {
+            state search = ""
+            state chosen = 0
+            state rows = [["10", "West", "Same"], ["2", "East", "Same"], ["11", "East", "Same"], ["3", "West", "Same"]]
+            state flags: List<ItemState> = [.warning, .error, .normal, .complete]
+            action resolve() { flags = [.warning, .error, .normal, .normal] }
+            action filterEast() { search = "East" }
+            view {
+                DataTable(["Boxes", "Port", "Report"], rows, id: "board", states: flags, state_column: 2,
+                    primary_column: 0, query: search, selected: chosen, select: i => chosen = i)
+            }
+        }"#,
+        );
+        let first = r.render(460., 300.).unwrap();
+        let props = &first.nodes[0].props;
+        assert_eq!(props["has_states"], true);
+        assert!(!props.contains_key("states"));
+        assert_eq!(text(&first, "board/cell:0:2").props["state"], "warning");
+        let amount = &text(&first, "board/cell:0:0").props;
+        assert_eq!(amount["align"], "end");
+        assert_eq!(amount["digits"], true);
+        assert_eq!(amount["emphasis"], true);
+        assert!(!amount.contains_key("state"));
+        assert!(!text(&first, "board/heading:0").props.contains_key("emphasis"));
+        pick(&mut r, &first, -1, 0);
+        let sorted = r.render(460., 300.).unwrap();
+        for (row, state) in ["error", "complete", "warning", "normal"].into_iter().enumerate() {
+            let label = text(&sorted, &format!("board/cell:{row}:2"));
+            assert_eq!(label.text(), "Same");
+            assert_eq!(label.props["state"], state);
+        }
+        r.set_visible("board", 1..2, 2..3);
+        r.call("resolve", &[]).unwrap();
+        let part = r.render(460., 300.).unwrap();
+        assert_eq!(part.nodes[0].props["order_revision"], sorted.nodes[0].props["order_revision"]);
+        assert_eq!(part.walk().filter(|n| n.props.contains_key("state")).count(), 1);
+        assert_eq!(text(&part, "board/cell:1:2").props["state"], "normal");
+        r.set_visible("board", 0..4, 0..3);
+        r.call("filterEast", &[]).unwrap();
+        let filtered = r.render(460., 300.).unwrap();
+        assert_eq!(filtered.nodes[0].props["rows"], 2);
+        assert_eq!(text(&filtered, "board/cell:0:2").props["state"], "error");
+        assert_eq!(text(&filtered, "board/cell:1:2").props["state"], "normal");
+        pick(&mut r, &filtered, 1, 2);
+        assert_eq!(r.state()["chosen"], 2);
+    }
+
+    #[test]
+    fn data_table_requires_paired_states_and_valid_columns() {
+        for (args, expected) in [
+            ("states: [.normal]", "both states and state_column"),
+            ("state_column: 0", "both states and state_column"),
+            ("states: [.error, .warning], state_column: 0", "one state for each record"),
+            ("states: [.complete], state_column: -1", "state_column is outside"),
+            ("primary_column: 1", "primary_column is outside"),
+        ] {
+            let mut r = board(&format!(r#"app Board {{ view {{ DataTable(["X"], [["Y"]], {args}) }} }}"#));
+            let error = r.render(400., 200.).unwrap_err().to_string();
+            assert!(error.contains(expected), "{args}: {error}");
+        }
+        let mut plain = board(r#"app Board { view { DataTable(["X"], [["Y"]], id: "board", states: none, state_column: none, primary_column: none) } }"#);
+        let view = plain.render(400., 200.).unwrap();
+        let props = &text(&view, "board/cell:0:0").props;
+        assert!(!props.contains_key("state") && !props.contains_key("emphasis"));
+        let mut old = board(r#"app Board { view { DataTable(["Report"], [["Cancelled"]], id: "board") } }"#);
+        let view = old.render(400., 200.).unwrap();
+        let label = text(&view, "board/cell:0:0");
+        assert!(!view.nodes[0].props.contains_key("has_states"));
+        assert!(!label.props.contains_key("state") && !label.props.contains_key("emphasis"));
     }
 }

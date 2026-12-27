@@ -2646,6 +2646,7 @@ impl FolderWin {
                 None => "Click to edit location".into(),
             };
             let host_shown = remote.as_ref().map(|rex| self.host_shown(rex)).unwrap_or_default();
+            let hosted = self.hosted.is_some();
             olo_kit::tip::on(
                 canvas(move |g, b| {
                     let p = theme::palette();
@@ -2671,6 +2672,8 @@ impl FolderWin {
                         let path_x = div_x + line + px(NAV_TEXT_PAD_L);
                         let avail = (cavity.right() - px(6.0) - path_x).max(px(0.0));
                         paint_path_tail(g, path_x, baseline, &rex.path, style::SMALL_SIZE, font, doc_ink, avail);
+                    } else if hosted {
+                        embedded::paint_location(g, cavity, baseline, &shown_path, font, doc_ink);
                     } else {
                         let path_x = cavity.left() + px(NAV_TEXT_PAD_L);
                         let avail = (cavity.right() - px(6.0) - path_x).max(px(0.0));

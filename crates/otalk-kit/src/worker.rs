@@ -99,6 +99,7 @@ impl Task {
 #[derive(Clone)]
 pub(crate) struct Picture {
     pub(crate) owner: Arc<()>,
+    pub(crate) app_icon: Arc<str>,
     pub(crate) transient: bool,
     pub(crate) previews: Arc<std::collections::HashMap<String, Arc<olo_kit::RenderImage>>>,
     pub(crate) view: Arc<View>,
@@ -475,6 +476,7 @@ impl Worker {
         }
         Picture {
             owner: self.identity.clone(),
+            app_icon: self.vm.program().about.icon.clone(),
             transient,
             previews: Arc::new(previews),
             view: self.shown.clone(),

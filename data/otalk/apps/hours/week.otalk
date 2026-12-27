@@ -65,7 +65,33 @@ fn week(rows: List<Portion>) -> List<Group> for line hours.week {
 fn weekday(day: Date) -> Text for line hours.week { day.show("%a") }
 // @end
 
-view log(rows: List<Portion>) for lines hours.week, hours.delete {
+// A summary layer can read the log parameters. Keep notes in the editor.
+record EntryTimes { start: Time, end: Time }
+
+fn byEntry(records: List<Entry>) -> Map<Id<Entry>, EntryTimes> for line hours.week {
+    var indexed: Map<Id<Entry>, EntryTimes> = [:]
+    for e in records { indexed[e.id] = EntryTimes(start: e.start, end: e.end) }
+    indexed
+}
+
+// The track uses local clock times. The total counts elapsed minutes.
+// Keep the list alone when one track cannot show every entry.
+fn daySpans(day: Date, rows: List<Portion>, indexed: Map<Id<Entry>, EntryTimes>) -> List<DaySpan> for line hours.week {
+    var spans: List<DaySpan> = []
+    if rows.count > 256 { return spans }
+    let midnight = day.start
+    let next = day.end
+    for row in rows {
+        let e = indexed[row.entry] else { return [] }
+        let first = if e.start <= midnight { 0 } else { e.start.hour * 60 + e.start.minute }
+        let last = if e.end >= next { 1440 } else { e.end.hour * 60 + e.end.minute }
+        if last <= first { return [] }
+        spans.add(DaySpan(start: first, end: last, identity: "{row.project}"))
+    }
+    spans
+}
+
+view log(rows: List<Portion>, indexed: Map<Id<Entry>, EntryTimes>) for lines hours.week, hours.delete {
     Section() {
         Toolbar() {
             if deleted {
@@ -80,8 +106,7 @@ view log(rows: List<Portion>) for lines hours.week, hours.delete {
         }
         ItemList(id: "week", name: "Entries", density: .compact) {
             if rows.is_empty {
-                EmptyState() {
-                    Icon("datetime")
+                EmptyState(subject: .time) {
                     if deleted {
                         Text("No deleted entries this week.", id: "no-deleted", style: .heading)
                     } else {
@@ -93,9 +118,16 @@ view log(rows: List<Portion>) for lines hours.week, hours.delete {
                 }
             }
             for group in week(rows) {
+                let byDay = if let date = group.date {
+                    group.title == date.show("%A") && group.rows.all(r => r.day == date)
+                } else { false }
                 ListItem() {
-                    if let date = group.date && group.title == date.show("%A") {
+                    if let date = group.date && byDay {
                         Text(date.show("%A"), id: "day-title-{date.iso}", style: .heading)
+                        let spans = daySpans(date, group.rows, indexed)
+                        if !spans.is_empty {
+                            DayTrack(spans, name: "Time by project", id: "day-track-{date.iso}")
+                        }
                     } else {
                         Text(group.title, style: .heading)
                     }
@@ -104,10 +136,11 @@ view log(rows: List<Portion>) for lines hours.week, hours.delete {
                 }
                 for row in group.rows {
                     let day = weekday(row.day)
-                    ListItem(lead: true, selected: row.entry == selected,
+                    let showDay = !byDay || day != row.day.show("%a")
+                    ListItem(lead: showDay, identity: "{row.project}", selected: row.entry == selected,
                         id: "row-{row.entry}-{row.day.iso}", name: "{day} {row.begins} {row.name}",
                         press: () => select(row.entry)) {
-                        Text(weekday(row.day), id: "day-label-{row.entry}-{row.day.iso}")
+                        if showDay { Text(weekday(row.day), id: "day-label-{row.entry}-{row.day.iso}") }
                         Text(row.name)
                         Text(row.begins, digits: true)
                         Text(elapsed(row.minutes), digits: true)

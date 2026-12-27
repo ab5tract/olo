@@ -5,8 +5,10 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use olo_kit::{
     Bounds, ClickEvent, Cx, Element, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, ScrollHandle, Styled as _, canvas, div, metrics, px, style, theme,
-    widgets::{Button, SCROLL_BAR, ScrollView, StringView, list::sort_arrow},
+    Pixels, Point, ScrollHandle, Styled as _, canvas, div, found, metrics,
+    palette::{Palette, Rgba, readable},
+    point, px, style, theme,
+    widgets::{Button, SCROLL_BAR, ScrollView, StringView, WARNING_AMBER, list::sort_arrow},
 };
 use otalk_runtime::Node;
 use serde_json::json;
@@ -15,6 +17,9 @@ use crate::{
     bridge::{Window, gestures::Guard},
     controls::{Props as _, title},
 };
+
+const DOT: f32 = metrics::TIGHT;
+const DOT_ROOM: f32 = DOT + metrics::MARK_GAP;
 
 struct Axis {
     ends: Vec<f32>,
@@ -49,12 +54,14 @@ impl Axis {
         let mut edge = 0.;
         let font = style::ui_font(FontWeight::BOLD);
         let average = f32::from(style::text_width("0", style::PLAIN_SIZE, font));
+        let state_column = n.props.get("state_column").and_then(|value| value.as_u64());
         for column in 0..result.count {
             // Use counts from the whole result so scrolling does not
             // move a column. The worker sends only visible cell text.
             let count = n.props.get("widest").and_then(|w| w.get(column)).and_then(|c| c.as_u64()).unwrap_or(8).min(32);
             let text = (average * count as f32).ceil();
-            edge += (text + metrics::SPACING + 2. * metrics::CELL_INSET).max(2. * metrics::CONTROL_HEIGHT);
+            let dot = if state_column == Some(column as u64) { DOT_ROOM } else { 0. };
+            edge += (text + dot + metrics::SPACING + 2. * metrics::CELL_INSET).max(2. * metrics::CONTROL_HEIGHT);
             result.ends.push(edge);
         }
         result
@@ -309,6 +316,50 @@ fn column_in(n: &Node, property: &str, column: usize) -> bool {
     n.props.get(property).and_then(|v| v.as_array()).is_some_and(|cols| cols.iter().any(|c| c.as_u64() == Some(column as u64)))
 }
 
+fn colors(p: &Palette, state: &str, selected: bool, focused: bool) -> (Rgba, Option<Rgba>) {
+    let (text, dot) = match state {
+        "warning" => (p.warning, Some(WARNING_AMBER)),
+        "error" => (p.failure, Some(p.failure)),
+        "complete" => (p.success, Some(p.success)),
+        _ => (p.list_item_text, None),
+    };
+    let ink = if selected {
+        style::selection_text(p, p.list_item_text, focused)
+    } else if dot.is_some() {
+        readable(text, p.list_background, 4.5)
+    } else {
+        text
+    };
+    (ink, dot)
+}
+
+fn data_cell(cell: &Node, label: String, numeric: bool, selected: bool, focused: bool) -> Element {
+    let text = cell.children.first();
+    let primary = text.is_some_and(|t| t.flag("emphasis"));
+    let state = text.map_or("", |t| t.string("state"));
+    let (ink, dot) = colors(&theme::palette(), state, selected, focused);
+    if !primary && state.is_empty() {
+        return StringView::new(label).color(style::c(ink)).unlabelled().cut(true).mono(numeric).right(numeric).into_element();
+    }
+    let weight = if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+    let font = if numeric { style::mono_font(weight) } else { style::ui_font(weight) };
+    let label = olo_kit::words::of(style::one_line(&label).into_owned());
+    let found = found::now();
+    // Leave the same gutter beside an ordinary status. A delay or a
+    // cancellation should never move the beginning of the status text.
+    let gutter = !state.is_empty();
+    let key = style::key((&label, ink, dot, numeric, primary, gutter, &found));
+    canvas(move |g, b| {
+        let space = if gutter { px(DOT_ROOM) } else { px(0.) };
+        let (x, align) = if numeric { (b.right(), style::Align::Right) } else { (b.left() + space, style::Align::Left) };
+        let text = found::marking(found.clone(), || style::label_fit(g, x, b.center().y, align, label.clone(), style::PLAIN_SIZE, font.clone(), style::c(ink), b.size.width - space));
+        if let Some(color) = dot {
+            style::dot(g, point(text.left() - px(metrics::MARK_GAP + DOT / 2.), b.center().y), DOT, style::c(color));
+        }
+    })
+    .paint_key(key)
+}
+
 fn heading(n: &Node, child: &Node, can_pick: bool, first_inset: f32) -> Element {
     let column = child.usize("column");
     let label = title(child);
@@ -329,9 +380,12 @@ fn heading(n: &Node, child: &Node, can_pick: bool, first_inset: f32) -> Element 
     })
     .paint_key(style::key((sorted, ascending)));
     let numeric = column_in(n, "numeric_columns", column);
+    let mut left = if column == 0 { first_inset } else { metrics::CELL_INSET };
+    if !numeric && n.flag("has_states") && n.usize("state_column") == column {
+        left += DOT_ROOM;
+    }
     let caption = StringView::new(label).unlabelled().cut(true).bold(sorted).right(numeric);
-    cell.child(decoration.absolute().inset_0())
-        .child(div().flex_1().min_w_0().pl(px(if column == 0 { first_inset } else { metrics::CELL_INSET })).pr(px(metrics::CELL_INSET + if sorted { metrics::SPACING } else { 0. })).child(caption))
+    cell.child(decoration.absolute().inset_0()).child(div().flex_1().min_w_0().pl(px(left)).pr(px(metrics::CELL_INSET + if sorted { metrics::SPACING } else { 0. })).child(caption))
 }
 
 fn footer(n: &Node, row: usize, count: usize, cx: &mut Cx<Window>) -> Element {
@@ -412,10 +466,8 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
                 // name would otherwise expose the container kind, “Column”.
                 let label = if data { cell.children.first().map_or("", Node::text).to_owned() } else { title(cell) };
                 let element = if data {
-                    let p = theme::palette();
-                    let ink = if chosen { style::selection_text(&p, p.list_item_text, selection.focused.get()) } else { p.list_item_text };
                     let numeric = column_in(n, "numeric_columns", cell.usize("column"));
-                    StringView::new(label.clone()).color(style::c(ink)).unlabelled().cut(true).mono(numeric).right(numeric).into_element()
+                    data_cell(cell, label.clone(), numeric, chosen, selection.focused.get())
                 } else {
                     render(cell, cx)
                 };
@@ -521,6 +573,9 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
     }
     if data && grid.rows.count > 12 {
         let gap = if f32::from(cx.viewport_size().height) < 340. { metrics::TIGHT } else { metrics::SPACING };
+        // The footer centers the row count in the window. Its edges do
+        // not move with the horizontally scrolling columns above it.
+        result = result.child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0());
         return div().flex().flex_col().gap(px(gap)).min_h_0().min_w_0().child(result.flex_1()).child(footer(n, selected_row.unwrap_or(0), grid.rows.count, cx));
     }
     result
@@ -529,6 +584,68 @@ pub(crate) fn list(n: &Node, handle: &ScrollHandle, selection: &Selection, width
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_text_is_readable_and_selection_keeps_its_own_ink() {
+        for p in [Palette::light(), Palette::dark()] {
+            assert_eq!(colors(&p, "normal", false, false), (p.list_item_text, None));
+            assert_eq!(colors(&p, "", false, false), (p.list_item_text, None));
+            for (state, dot, text) in [("warning", WARNING_AMBER, p.warning), ("error", p.failure, p.failure), ("complete", p.success, p.success)] {
+                let (ink, mark) = colors(&p, state, false, true);
+                assert_eq!(mark, Some(dot));
+                assert_eq!(ink, readable(text, p.list_background, 4.5));
+                assert!(olo_kit::palette::contrast(ink, p.list_background) >= 4.5);
+                assert_eq!(colors(&p, state, true, false), (p.list_item_text, mark));
+                assert_eq!(colors(&p, state, true, true), (p.list_selected_item_text, mark));
+            }
+        }
+    }
+
+    #[test]
+    fn status_marks_leave_the_original_cell_labels_and_number_edges_intact() {
+        use crate::{Desktop, Hub};
+        use olo_kit::{Proxy, lint, review};
+        use std::sync::Arc;
+
+        let _lint = lint::Lint::new();
+        let app = r#"app Inventory {
+            view {
+                Panel {
+                    DataTable(["Qty", "Report"], [["7", "Normal"], ["109", "Prüfen"], ["4", "Arrêt"], ["23", "Ready"]],
+                        id: "items", primary_column: 0, state_column: 1, states: [.normal, .warning, .error, .complete])
+                }
+            }
+        }"#;
+        let desktop = Desktop::new("olo.otalk-stock", "Inventory", move || {
+            let program = otalk_lang::compile(otalk_lang::Inputs { app, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?;
+            Ok(otalk_runtime::Runtime::new(Arc::new(program))?)
+        })
+        .size(330., 207.);
+        let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+        hub.open(None);
+        let window = &hub.windows[&1];
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            lint::drawn(window, move |cx| cx.set_headless_scale(scale));
+            lint::until_drawn(window, "the last status", move |_, cx| {
+                cx.scale_factor() == scale && olo_kit::agent::tree(cx).nodes.iter().any(|n| n.role == "Cell" && n.name.as_deref() == Some("Ready") && !n.offscreen)
+            });
+            let nodes = lint::nodes(window);
+            let ink = lint::drawn(window, review::drawn_text);
+            let line = |s: &str| ink.iter().find(|t| t.label == s).unwrap_or_else(|| panic!("Missing {s} at {scale}×"));
+            let cell = |s: &str| nodes.iter().find(|n| n.role == "Cell" && !n.offscreen && n.name.as_deref() == Some(s)).unwrap();
+            for status in ["Prüfen", "Arrêt", "Ready"] {
+                assert_eq!(cell(status).x, cell("Normal").x);
+                assert!((line(status).left - line("Normal").left).abs() <= 1.);
+                assert!((line(status).left - line("Report").left).abs() <= 1.);
+                assert!(line(status).rect.right() <= cell(status).x + cell(status).width);
+            }
+            for qty in ["109", "4", "23"] {
+                assert!((line(qty).rect.right() - line("7").rect.right()).abs() <= 1.);
+                assert!(line(qty).rect.right() > cell(qty).x + cell(qty).width / 2.);
+            }
+        }
+        window.close();
+    }
 
     #[test]
     fn a_variable_prefix_keeps_visible_rows_and_picks_aligned() {

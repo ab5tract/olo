@@ -70,6 +70,61 @@ fn foreign_record_changes_invalidate_checks_even_with_the_same_entry_point() {
 }
 
 #[test]
+fn a_shared_kind_named_day_span_keeps_the_builtin_track_fields_and_defaults() {
+    let provider = checked(
+        r#"app Hours {
+            offer fn entries() -> List<DaySpan> "List entries" { [] }
+            view {}
+        }
+        kind DaySpan { minutes: Int }"#,
+        &[],
+    );
+    let report = checked(
+        r#"app Report {
+            needs Hours.entries because "Count the spans"
+            view {
+                Text("{(Hours.entries() ?? []).count}")
+                DayTrack([Olo.DaySpan(0, 60)])
+            }
+        }"#,
+        &[provider.interface()],
+    );
+    let types = &report.types;
+    let builtin = types.record("Olo.DaySpan").unwrap();
+    let shared = types.record("DaySpan").unwrap();
+    assert_ne!(shared, builtin);
+    let day = &types.records[builtin as usize];
+    assert!(!day.shared);
+    assert_eq!(day.fields.len(), 4);
+    assert!(day.fields[3].default.is_some());
+    let imported = &types.records[shared as usize];
+    assert!(imported.shared);
+    assert_eq!(imported.fields[0].name.as_ref(), "minutes");
+}
+
+#[test]
+fn layout_type_names_do_not_hide_an_explicit_app_offer() {
+    for app in ["DaySpan", "ItemSubject", "ItemState"] {
+        let provider = checked(
+            &format!(
+                r#"app {app} {{
+            offer fn count() -> Int "Count visits" {{ 1 }}
+            view {{}}
+        }}"#
+            ),
+            &[],
+        );
+        let report = format!(
+            r#"app Report {{
+            needs {app}.count because "Count the visits"
+            view {{ Text("{{{app}.count() ?? 0}}") }}
+        }}"#
+        );
+        checked(&report, &[provider.interface()]);
+    }
+}
+
+#[test]
 fn incompatible_kinds_cannot_share_a_slot_in_either_import_order() {
     let provider = |app: &str, field: &str| {
         let text = format!(

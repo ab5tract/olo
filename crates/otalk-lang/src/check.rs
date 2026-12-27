@@ -154,6 +154,8 @@ pub struct About {
     pub icon: Arc<str>,
     pub width: f64,
     pub height: f64,
+    pub width_given: bool,
+    pub height_given: bool,
     pub min_width: f64,
     pub min_height: f64,
     pub category: Arc<str>,
@@ -507,7 +509,18 @@ impl<'a> Checker<'a> {
                     i as u16
                 } else {
                     let name: Arc<str> = if r.name.contains('.') || r.shared { r.name.clone() } else { format!("{}.{}", other.app, r.name).into() };
-                    match self.out.types.record(&name) {
+                    // A shared kind keeps its short name, even if a later
+                    // Olo release added a record with that name. The default
+                    // functions still refer to Olo's original field indices.
+                    if r.shared
+                        && let Some(index) = self.out.types.record(&name)
+                    {
+                        let existing = &mut self.out.types.records[index as usize];
+                        if existing.own && !existing.shared {
+                            existing.name = format!("Olo.{name}").into();
+                        }
+                    }
+                    match self.out.types.record(&name).filter(|&i| !self.out.types.records[i as usize].own) {
                         Some(i) => i,
                         None => {
                             self.out.types.records.push(Record { name, shared: r.shared, ..Default::default() });
@@ -1245,7 +1258,17 @@ impl<'a> Checker<'a> {
     }
 
     fn about(&mut self, app: &ast::App) {
-        self.out.about = About { title: access::spaced(&app.name).into(), icon: "app-window".into(), width: 480.0, height: 480.0, min_width: 240.0, min_height: 120.0, category: "".into() };
+        self.out.about = About {
+            title: access::spaced(&app.name).into(),
+            icon: "app-window".into(),
+            width: 480.0,
+            height: 480.0,
+            width_given: false,
+            height_given: false,
+            min_width: 240.0,
+            min_height: 120.0,
+            category: "".into(),
+        };
         for (name, e) in &app.about {
             let number = match e.kind {
                 ExprKind::Int(v) => Some(v as f64),
@@ -1275,10 +1298,12 @@ impl<'a> Checker<'a> {
                 }
                 ("width", Some(v), _) if (120.0..=4000.0).contains(&v) => {
                     a.width = v;
+                    a.width_given = true;
                     true
                 }
                 ("height", Some(v), _) if (80.0..=4000.0).contains(&v) => {
                     a.height = v;
+                    a.height_given = true;
                     true
                 }
                 ("min_width", Some(v), _) if (120.0..=4000.0).contains(&v) => {

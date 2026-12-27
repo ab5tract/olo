@@ -1,4 +1,4 @@
-// @layer {"id":"weekly-totals","name":"Weekly totals","app":"hours","origin":"olo","version":1,"host":[1,1],"base":[1,3]}
+// @layer {"id":"weekly-totals","name":"Weekly totals","app":"hours","origin":"olo","version":2,"host":[1,1],"base":[1,4]}
 // @add grouping
 setting grouping: Text in ["Day", "Project"] = "Project" {
     for line hours.week.totals

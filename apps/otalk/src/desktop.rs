@@ -85,8 +85,9 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         move |start| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, (!private && !safe).then(|| updates.clone()), start)
     };
     let open = build.clone();
+    let size = otalk_kit::opening_size(&program);
     let mut desktop = Desktop::cancellable(&instance, &draft.base.manifest.name, move |cancel| open(otalk_kit::WindowStart { cancel, pending: None }))
-        .size(program.about.width as f32, program.about.height as f32)
+        .size(size.0, size.1)
         .subscribe(&owner.socket, id)
         .open_files(files)
         .private(private);
@@ -175,14 +176,15 @@ pub fn planner(id: &str) -> Result<()> {
     };
     let key = format!("olo.otalk.examples.{id}");
     let id = id.to_owned();
+    let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app: source, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let size = otalk_kit::opening_size(&program);
     Desktop::new(&key, name, move || {
-        let program = Arc::new(otalk_lang::compile(otalk_lang::Inputs { app: source, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
         let projection = otalk_providers::demo(&id, &program)?;
         let host = NativeHost::new(&program, projection)?;
-        Ok(otalk_sandbox::Runtime::launch(program, vec![], Box::new(host), DEMO_CLOCK_MS, 1, "UTC")?)
+        Ok(otalk_sandbox::Runtime::launch(program.clone(), vec![], Box::new(host), DEMO_CLOCK_MS, 1, "UTC")?)
     })
     .clock(DEMO_CLOCK_MS)
-    .size(360., if name == "Planner" { 224. } else { 176. })
+    .size(size.0, size.1)
     .run();
     Ok(())
 }

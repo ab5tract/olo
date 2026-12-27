@@ -255,7 +255,7 @@ impl Activity {
                 }),
             );
         } else {
-            panel = EmptyState::new("Monitoring is off").detail("Open Activity on your desktop to read live data.");
+            panel = panel.detail("Open Activity on your desktop to read live data.");
         }
         Some(panel.into_element())
     }

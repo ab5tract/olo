@@ -2,11 +2,11 @@
   "format": 1,
   "id": "departures",
   "publisher": "olo",
-  "version": 1,
+  "version": 2,
   "host": [1, 1],
   "entry": "app.otalk",
   "name": "Departures",
-  "icon": "datetime",
+  "icon": "otalk-train",
   "operations": [],
   "access": []
 }

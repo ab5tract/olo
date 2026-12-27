@@ -14,6 +14,7 @@ mod drafts;
 mod editor;
 mod files;
 mod inputs;
+mod opening;
 mod permissions;
 mod table;
 mod timing;
@@ -30,6 +31,7 @@ pub use access::AccessRequest;
 pub use author::preview_controls;
 use bridge::{Message, Snapshot, Window};
 use olo_kit::{Proxy, WindowHandle, WindowOptions, instance};
+pub use opening::opening_size;
 use otalk_sandbox::{PendingWindow, Runtime};
 use serde_json::Value;
 

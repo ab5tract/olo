@@ -6,6 +6,30 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Mixer at 94 percent
+
+*21:05* — The shared layout aligns the channel names, sliders and readings. Each output meter reaches the red peak segments at 94 percent.
+
+![Mixer at 94 percent](2026-12-26/210559-mixer-at-94-percent.png)
+
+### DiskUsage in night mode
+
+*21:05* — The map fits the two levels in Island. The blue outer slice shows the file inside Music. Click the blue inner slice to open Music.
+
+![DiskUsage in night mode](2026-12-26/210559-diskusage-in-night-mode.png)
+
+### Two kinds of memory in Activity
+
+*21:05* — Add Graphics memory to the first graph. Activity keeps Memory purple and picks teal for Graphics memory. The legend uses the same colors.
+
+![Two kinds of memory in Activity](2026-12-26/210504-two-kinds-of-memory-in-activity.png)
+
+### A week in Hours
+
+*21:05* — The four days use the same clock. Blue marks Atlas and orange marks Ferry. Billing keeps those colors for the same projects.
+
+![A week in Hours](2026-12-26/210504-a-week-in-hours.png)
+
 ### For Sir Samwise
 
 *19:22* — Sam slides down the pole, trots past it and sits in the sand. File > About Sam and the O Rings shows his photograph and dedication.

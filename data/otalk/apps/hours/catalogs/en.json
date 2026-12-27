@@ -3,6 +3,7 @@
   "choose.label": "Choose…",
   "day-label.content": "{weekday}",
   "day-title.content": "{weekday}",
+  "day-track.name": "Time by project",
   "delete-entry.label": "Delete",
   "deleted-title.content": "Deleted entries",
   "deleted.label": "Deleted",

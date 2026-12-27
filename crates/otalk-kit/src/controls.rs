@@ -1,6 +1,7 @@
 //! The native elements for a checked view. The VM only supplies rows
 //! for the visible range. Olo handles pointer feedback and scrolling.
 
+mod art;
 mod components;
 mod game;
 pub(crate) mod keypad;
@@ -17,7 +18,7 @@ use std::{
 use olo_kit::{
     ClickEvent, Cx, Element, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, ScrollHandle, Styled as _, canvas, div, icons, metrics as m, point, px, relative, style,
     theme, tip,
-    widgets::{Button, CheckBox, ScrollView, Slider, StatusBar, StringView, separator},
+    widgets::{Button, CheckBox, ScrollView, Slider, StringView, separator},
 };
 use otalk_lang::bindings::Control;
 use otalk_runtime::{Node, View};
@@ -68,6 +69,7 @@ impl Props for Node {
 
 #[derive(Default)]
 pub(crate) struct Controls {
+    pub(crate) app_icon: std::sync::Arc<str>,
     pub(crate) platform: platform::Platform,
     pub(crate) previews: std::sync::Arc<HashMap<String, std::sync::Arc<olo_kit::RenderImage>>>,
     pub(crate) inputs: Inputs,
@@ -202,7 +204,7 @@ impl Controls {
                 self.platform.element(n)
             }
             Control::Readout => keypad::readout(n, &self.inputs, cx),
-            Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs),
+            Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs, flow.math_keypad),
             Control::Help => StringView::new(n.string("content").to_owned()).small(true).dim(true).lines(4).into_element(),
             Control::Problem => olo_kit::widgets::inline_error(n.string("content").to_owned()),
             Control::Preview => readings::preview(n, self.previews.get(&key).cloned()),
@@ -247,7 +249,38 @@ impl Controls {
                 let scroll = &self.scroll[&key];
                 table::list(n, &scroll.handle, &scroll.selection, flow.width, cx, |cell, cx| self.element(cell, true, false, gestures, flow.unstyled(), cx))
             }
-            Control::Text | Control::Span => text(n, row, selected, flow),
+            Control::Text | Control::Span => {
+                let label = text(n, row, selected, flow);
+                if !row
+                    && !flow.center
+                    && let Some(icon) = art::subject(n.string("subject"))
+                {
+                    if flow.solo {
+                        let mut figure = div().flex().flex_col().items_center().gap(px(m::SPACING));
+                        if flow.show_illustration() {
+                            figure = figure.child(art::picture(icon, if flow.short() { 48. } else { 64. }));
+                        }
+                        figure.child(label.w_full())
+                    } else {
+                        let size = if flow.short() {
+                            20.
+                        } else if flow.headline {
+                            40.
+                        } else {
+                            32.
+                        };
+                        let font = label_size(n, flow);
+                        if layout::fits_subject(n, flow.width, size, font) {
+                            let icon = art::beside_text(icon, size, font, m::CONTROL_HEIGHT.max(style::line_row(font)));
+                            div().flex().min_w_0().items_center().gap(px(m::SPACING)).child(icon).child(label.flex_1().min_w_0())
+                        } else {
+                            label
+                        }
+                    }
+                } else {
+                    label
+                }
+            }
             Control::Space => div().flex_1(),
             Control::Line => separator().into_element(),
             Control::Icon => {
@@ -271,7 +304,7 @@ impl Controls {
                 let label = if flow.shorten && !n.string("short").trim().is_empty() { n.string("short") } else { full };
                 let mut button = Button::new(label.to_owned()).id(key.clone()).enabled(presses || twice || gestures::enabled(n)).default(n.string("kind") == "main");
                 if n.props.contains_key("selected") {
-                    button = button.pushed(n.flag("selected"));
+                    button = if flow.document { button.document_tab(n.flag("selected")) } else { button.pushed(n.flag("selected")) };
                 }
                 if let Some(min) = flow.button_min {
                     button = button.min_width(min);
@@ -328,20 +361,8 @@ impl Controls {
                 }
                 slider.on_change(cx.listener(move |w: &mut Window, value: &f32, cx| w.invoke(&target, "change", vec![(*value).into()], cx))).into_element()
             }
-            Control::Bar if flow.meter => {
-                let share = n.number("share").unwrap_or_default().clamp(0., 1.);
-                let fill = style::neutral_bar(&theme::palette());
-                canvas(move |g, bounds| {
-                    olo_kit::widgets::level_bar(g, bounds, share, Some(fill), &theme::palette());
-                })
-                .paint_key(style::key((share.to_bits(), style::ink_key(Some(fill)))))
-                .h(px(m::LABEL_ROW - olo_kit::widgets::STATUS_GAP))
-                .w_full()
-                .flex_shrink_0()
-                .agent("ProgressBar", name.to_owned())
-                .agent_value(format!("{:.0}%", 100. * share))
-            }
-            Control::Bar => StatusBar::new(n.number("share").unwrap_or_default().clamp(0.0, 1.0)).color(style::neutral_bar(&theme::palette())).label(name.to_owned()).into_element(),
+            Control::Bar => readings::bar(n, flow.meter),
+            Control::DayTrack => readings::day_track(n, row || flow.shallow()),
             Control::Field if n.flag("search") && !n.flag("many_lines") && !n.flag("secret") => {
                 let target = key.clone();
                 let clear = Button::new("Clear").id(format!("{key}/clear-search")).enabled(changes && !n.string("text").is_empty()).on_click(cx.listener(move |w: &mut Window, _: &ClickEvent, cx| {
@@ -606,16 +627,31 @@ fn stack(n: &Node) -> Element {
     }
 }
 
+fn label_size(n: &Node, flow: Flow<'_>) -> f32 {
+    if flow.solo && n.number("size").is_none() {
+        style::TITLE_SIZE
+    } else if flow.headline && !flow.short() && n.number("size").is_none() {
+        style::LEAD_SIZE + 3.
+    } else if flow.featured {
+        style::LEAD_SIZE
+    } else {
+        n.font_size()
+    }
+}
+
 fn text(n: &Node, row: bool, selected: bool, flow: Flow<'_>) -> Element {
     let content = n.string("content");
     let cut = !row || flow.flexible || flow.right || n.number("grow").is_some() || n.number("width").is_some();
     let mut label = StringView::new(content.to_owned())
-        .size(n.font_size())
-        .bold(layout::bold(n) || flow.heading)
+        .size(label_size(n, flow))
+        .bold(layout::bold(n) || flow.heading || flow.featured)
         .mono(n.flag("mono") || layout::numeric(n))
         .right(n.string("align") == "end" || (flow.right && n.string("align").is_empty()))
-        .centred(n.string("align") == "center" || (flow.center && n.string("align").is_empty()))
+        .centred(n.string("align") == "center" || ((flow.center || flow.solo) && n.string("align").is_empty()))
         .cut(cut);
+    if flow.featured {
+        label = label.beside(style::PLAIN_SIZE);
+    }
     if let Some(h) = flow.line_height {
         label = label.height(h);
     } else if flow.meter {

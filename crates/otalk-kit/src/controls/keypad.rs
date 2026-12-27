@@ -4,7 +4,10 @@ use super::{Node, Props as _, Window, gestures};
 use crate::inputs::Inputs;
 use olo_kit::{
     ClickEvent, Cx, Element, FontWeight, InteractiveElement as _, KeyDownEvent, Menu, MouseButton, MouseDownEvent, ParentElement as _, Styled as _, ViewRef, WindowCx, agent, canvas, control_canvas,
-    div, menu, px, style, theme, widgets::TextField,
+    div, menu,
+    palette::{self, Palette, Rgba},
+    px, style, theme,
+    widgets::TextField,
 };
 use otalk_lang::library::{MAX_CONTEXT_ITEMS, valid_context_label};
 use otalk_runtime::View;
@@ -244,28 +247,102 @@ pub(super) fn readout(n: &Node, inputs: &Inputs, cx: &mut Cx<Window>) -> Element
     }))
 }
 
-pub(super) fn key(n: &Node, cx: &mut Cx<Window>, inputs: &Inputs) -> Element {
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Key {
+    Plain,
+    Operator,
+    Parenthesis,
+    Result,
+    Clear,
+}
+
+// Saved calculators use the mathematical symbol itself as the key.
+// A declared button kind takes precedence over that convention.
+fn role(n: &Node, math: bool) -> Key {
+    if !math {
+        return Key::Plain;
+    }
+    match (n.string("kind"), n.string("label")) {
+        ("main", _) | ("", "=") => Key::Result,
+        ("destructive", _) | ("", "C") => Key::Clear,
+        ("", "+" | "−" | "×" | "÷" | "-" | "*" | "/") => Key::Operator,
+        ("", "(" | ")") => Key::Parenthesis,
+        _ => Key::Plain,
+    }
+}
+
+// Only a keypad following a Readout reaches this check.
+pub(super) fn arithmetic(pad: &Node) -> bool {
+    let mut operator = false;
+    let mut result = false;
+    for button in pad.children.iter().filter(|n| n.kind == "Button" && visible(n)) {
+        match role(button, true) {
+            Key::Operator => operator = true,
+            Key::Result => result = true,
+            _ => {}
+        }
+        if operator && result {
+            return true;
+        }
+    }
+    false
+}
+
+fn face(key: Key, p: &Palette, down: bool, hovered: bool) -> (Rgba, Rgba, Rgba) {
+    if key == Key::Result {
+        let accent = palette::readable(p.control_highlight, palette::WHITE, 4.5);
+        let shade = match (down, hovered) {
+            (true, _) => 1.2,
+            (_, true) => 1.,
+            _ => 1.05,
+        };
+        let fill = palette::tint(accent, shade);
+        return (fill, fill, palette::WHITE);
+    }
+    let (base, ink) = match key {
+        Key::Operator => (palette::mix(p.control_background, p.control_highlight, 0.14), p.navigation_base),
+        Key::Parenthesis => (palette::mix(p.control_background, p.control_highlight, 0.07), p.control_text),
+        Key::Clear => (p.control_background, p.failure),
+        _ => (p.control_background, p.control_text),
+    };
+    let shine = if matches!(key, Key::Operator | Key::Parenthesis) { p.shine } else { palette::WHITE };
+    let (top, bottom) = if down {
+        (p.shade(base, 1.2), p.shade(base, 1.12))
+    } else if hovered {
+        (palette::mix(base, shine, 0.3), p.shade(base, 1.02))
+    } else {
+        (palette::mix(base, shine, 0.15), p.shade(base, 1.06))
+    };
+    if key == Key::Plain {
+        return (top, bottom, ink);
+    }
+    // Pressing a key reverses the gradient. Choose ink for the end
+    // nearest the text color, then check the other end for custom looks.
+    let (near, far) = if p.is_dark() == down { (bottom, top) } else { (top, bottom) };
+    // Night light dims blue more than the other channels. Leave enough
+    // contrast for thin operator strokes after the display warms up.
+    let ratio = if key == Key::Operator && p.is_dark() { 8. } else { 4.5 };
+    let ink = palette::readable(ink, near, ratio);
+    if palette::contrast(ink, far) < 4.5 { (near, near, ink) } else { (top, bottom, ink) }
+}
+
+pub(super) fn key(n: &Node, cx: &mut Cx<Window>, inputs: &Inputs, math: bool) -> Element {
     let full = if n.string("label").is_empty() { n.label() } else { n.string("label") };
     let label = style::one_line(full).into_owned();
     let pressed = n.flag("selected") || inputs.flashed(&label);
-    let paint = style::key((&label, pressed));
+    let role = role(n, math);
+    let paint = style::key((&label, pressed, role));
     let single = n.callbacks.contains_key("press");
     let double = n.callbacks.contains_key("double_press");
     let enabled = !n.flag("disabled") && (single || double || gestures::enabled(n));
     let target = n.key.clone();
     let button = control_canvas(move |g, b, state| {
         let p = theme::palette();
-        let base = p.control_background;
         let down = state.pressed || pressed;
-        let (top, bottom) = if down {
-            (style::shade(&p, base, 1.2), style::shade(&p, base, 1.12))
-        } else if state.hovered {
-            (style::tint(base, 0.7), style::shade(&p, base, 1.02))
-        } else {
-            (style::tint(base, 0.85), style::shade(&p, base, 1.06))
-        };
+        let (top, bottom, ink) = face(role, &p, down, state.hovered);
+        let base = if role == Key::Result { top } else { p.control_background };
         let inner = style::inset(g, b, 1.);
-        style::vgradient(g, inner, top, bottom);
+        style::vgradient(g, inner, style::c(top), style::c(bottom));
         style::frame_rect(g, b, style::shade(&p, p.panel_background, 1.6));
         if down {
             style::bevel(g, inner, style::shade(&p, base, 1.35), style::shade(&p, base, 1.1));
@@ -276,7 +353,8 @@ pub(super) fn key(n: &Node, cx: &mut Cx<Window>, inputs: &Inputs) -> Element {
         let size = (f32::from(b.size.height) * 0.42).clamp(10., 28.).round();
         let c = b.center();
         let room = (b.size.width - px(4.)).max(px(0.));
-        style::label_fit(g, c.x + offset, c.y + offset, style::Align::Center, label.clone(), size, style::ui_font(FontWeight::NORMAL), style::c(p.control_text), room);
+        let weight = if matches!(role, Key::Operator | Key::Result) { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+        style::label_fit(g, c.x + offset, c.y + offset, style::Align::Center, label.clone(), size, style::ui_font(weight), style::c(ink), room);
     })
     .paint_key(paint)
     .h_full()
@@ -309,6 +387,62 @@ mod tests {
     use crate::{Desktop, Hub};
     use olo_kit::{Proxy, TextInputEvent, WindowHandle, lint, point, review};
     use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn arithmetic_keys_respect_declared_kinds_and_saved_symbols() {
+        let button = |label: &str, kind: &str| {
+            let mut b = Node { kind: "Button".into(), ..Node::default() };
+            b.props.insert("label".into(), label.into());
+            if !kind.is_empty() {
+                b.props.insert("kind".into(), kind.into());
+            }
+            b
+        };
+        let mut pad = Node { kind: "Keypad".into(), children: vec![button("+", ""), button("C", "")], ..Node::default() };
+        assert!(!arithmetic(&pad));
+        pad.children.push(button("=", ""));
+        assert!(arithmetic(&pad));
+        pad.children[2].props.insert("away".into(), true.into());
+        assert!(!arithmetic(&pad));
+        pad.children.push(button("Evaluate", "main"));
+        assert!(arithmetic(&pad));
+        for (keys, want) in [("+−×÷", Key::Operator), ("()", Key::Parenthesis), ("=", Key::Result), ("C", Key::Clear), ("0.⌫π", Key::Plain)] {
+            for symbol in keys.chars() {
+                let key = button(&symbol.to_string(), "");
+                assert_eq!(role(&key, true), want);
+                assert_eq!(role(&key, false), Key::Plain);
+            }
+        }
+        assert_eq!(role(&button("=", "plain"), true), Key::Plain);
+        assert_eq!(role(&button("C", "main"), true), Key::Result);
+        assert_eq!(role(&button("Reset", "destructive"), true), Key::Clear);
+        assert_eq!(role(&button("Clear", ""), true), Key::Plain);
+    }
+
+    #[test]
+    fn mathematical_symbols_read_at_both_ends_of_the_key_face() {
+        use palette::{ThemeMode, contrast, looks};
+        for look in looks::THEMES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = looks::palette(look.id, mode);
+                if look.id == looks::CLASSIC {
+                    let idle = |key| face(key, &p, false, false);
+                    assert_ne!(idle(Key::Operator).0, idle(Key::Parenthesis).0);
+                    assert_ne!(idle(Key::Parenthesis).0, idle(Key::Plain).0);
+                    assert_ne!(idle(Key::Clear).2, idle(Key::Plain).2);
+                }
+                for key in [Key::Operator, Key::Parenthesis, Key::Result, Key::Clear] {
+                    for (down, hover) in [(false, false), (false, true), (true, false)] {
+                        let (top, bottom, ink) = face(key, &p, down, hover);
+                        assert!(contrast(ink, top).min(contrast(ink, bottom)) >= 4.5, "{} {mode:?} {key:?} down={down} hover={hover}", look.id);
+                        if key == Key::Result {
+                            assert_eq!((top, ink), (bottom, palette::WHITE));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     const DISPLAY_APP: &str = r#"app Numbers {
         state line = "2+3"

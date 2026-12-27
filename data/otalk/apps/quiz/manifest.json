@@ -2,11 +2,11 @@
   "format": 1,
   "id": "quiz",
   "publisher": "olo",
-  "version": 1,
+  "version": 2,
   "host": [1, 1],
   "entry": "app.otalk",
   "name": "Quiz",
-  "icon": "language",
+  "icon": "otalk-cards",
   "operations": [],
   "access": []
 }

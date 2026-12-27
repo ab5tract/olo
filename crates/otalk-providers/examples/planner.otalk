@@ -1,4 +1,5 @@
 app Planner {
+    icon "calendar"
     needs ToDo read because "Show tasks in the project list."
     needs Meeting read because "Show this week’s meetings."
     needs Document read because "Show files in the project folder."
@@ -11,7 +12,7 @@ app Planner {
         let files = Document.all
         let messages = Message.all
         Panel() {
-            Text("Week of {monday.show("%d %b %Y")}", style: .title)
+            Text("Week of {monday.show("%d %b %Y")}", style: .title, subject: .event)
             if tasks.is_empty && meetings.is_empty && files.is_empty && messages.is_empty {
                 EmptyState() {
                     Icon("calendar")
@@ -19,7 +20,7 @@ app Planner {
                 }
             } else {
                 ItemList(density: .compact) {
-                    for todo in tasks { item("To-Do", todo.title) }
+                    for todo in tasks { item(.task, "To-Do", todo.title) }
                     for meeting in meetings {
                         let at = if meeting.timeKind == "date" {
                             "{meeting.start.show("%a")} all day"
@@ -28,18 +29,18 @@ app Planner {
                         } else {
                             meeting.start.show("%a %H:%M")
                         }
-                        item("Calendar", "{at} · {meeting.title}")
+                        item(.event, "Calendar", "{at} · {meeting.title}")
                     }
-                    for file in files { item("Files", file.name) }
-                    for message in messages { item("Mail", message.subject) }
+                    for file in files { item(.file, "Files", file.name) }
+                    for message in messages { item(.mail, "Mail", message.subject) }
                 }
             }
         }
     }
 }
 
-view item(source: Text, detail: Text) {
-    ListItem(lead: true) {
+view item(subject: ItemSubject, source: Text, detail: Text) {
+    ListItem(lead: true, subject: subject) {
         Text(source, emphasis: true)
         Text(detail)
     }

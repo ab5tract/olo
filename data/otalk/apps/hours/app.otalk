@@ -1,8 +1,6 @@
 app Hours {
     title "Hours"
-    icon "datetime"
-    width 660
-    height 648
+    icon "otalk-hours"
 
     needs Project read, add because "Choose a project or start one when you save an entry."
     needs Entry read, add, change because "Log time, keep notes and restore deleted entries."
@@ -49,8 +47,9 @@ app Hours {
 
     view for line hours.week {
         Workspace() {
-            let rows = portions(entries())
-            Toolbar(scope: .list) {
+            let records = entries()
+            let rows = portions(records)
+            Toolbar(scope: .list, subject: .time) {
                 Button("Previous", id: "previous-week", disabled: draft != none, press: () => moveWeek(-7))
                 Button("Next", id: "next-week", disabled: draft != none, press: () => moveWeek(7))
                 Text(monday.show("%d %b %Y"), style: .heading, id: "week-date", name: "Week of")
@@ -58,7 +57,7 @@ app Hours {
                     id: "week-total", name: if deleted { "Deleted total" } else { "Week total" })
             }
             Pane(.list) {
-                log(rows)
+                log(rows, byEntry(records))
                 if deleted { form() }
             }
             if !deleted && (draft != none || selected != none) {

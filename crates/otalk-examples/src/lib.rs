@@ -9,14 +9,17 @@ use anyhow::{Result, ensure};
 use otalk_package::Package;
 
 macro_rules! package {
-    ($id:literal, $($module:literal),+ $(,)?) => {{
-        const MANIFEST: &[u8] = include_bytes!(concat!("../../../data/otalk/apps/", $id, "/manifest.json"));
+    ($id:literal, $($module:literal),+ $(,)?) => {
+        package!(@from concat!("../../../data/otalk/apps/", $id), $($module),+)
+    };
+    (@from $folder:expr, $($module:literal),+) => {{
+        const MANIFEST: &[u8] = include_bytes!(concat!($folder, "/manifest.json"));
         let package = Package {
             manifest: serde_json::from_slice(MANIFEST)?,
             files: [
-                ("catalogs/en.json".into(), include_bytes!(concat!("../../../data/otalk/apps/", $id, "/catalogs/en.json")).to_vec()),
-                ("catalogs/de.json".into(), include_bytes!(concat!("../../../data/otalk/apps/", $id, "/catalogs/de.json")).to_vec()),
-                $(($module.into(), include_bytes!(concat!("../../../data/otalk/apps/", $id, "/", $module)).to_vec())),+
+                ("catalogs/en.json".into(), include_bytes!(concat!($folder, "/catalogs/en.json")).to_vec()),
+                ("catalogs/de.json".into(), include_bytes!(concat!($folder, "/catalogs/de.json")).to_vec()),
+                $(($module.into(), include_bytes!(concat!($folder, "/", $module)).to_vec())),+
             ].into(),
         };
         package.validate()?;
@@ -81,12 +84,14 @@ pub fn demo_layers() -> [(&'static str, &'static str); 1] {
     [("sam-trails", include_str!("../../../data/otalk/layers/sam-trails.otalk"))]
 }
 
-/// Simulate the two earlier releases directly from the current source.
-/// Version 1 assumed all days had 24 hours. Version 3 renamed the grouping
-/// function while keeping its published ID.
+/// Keep the first three Hours releases byte for byte. The original pilot
+/// derived versions 1 and 2 from version 3 by changing the week module.
 pub fn hours_release(version: u32) -> Result<Package> {
-    ensure!((1..=3).contains(&version), "Choose Hours version 1, 2 or 3.");
-    let mut package = hours()?;
+    if version == 4 {
+        return hours();
+    }
+    ensure!((1..=3).contains(&version), "Choose an Hours version from 1 through 4.");
+    let mut package = package!(@from "../history/hours-v3", "app.otalk", "week.otalk", "entry.otalk", "checks.otalk", "spec.md");
     package.manifest.version = version;
     if version < 3 {
         let mut source = str::from_utf8(&package.files["week.otalk"])?.to_owned();

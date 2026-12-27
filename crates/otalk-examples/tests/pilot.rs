@@ -217,7 +217,7 @@ fn check(effective: &Effective) -> Result<Proof> {
 fn rae_installs_only_the_grouping_layer_and_keeps_her_log() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let archive = dir.path().join("weekly-totals");
-    layer("weekly-totals")?.pack(&archive)?;
+    Layer::parse(include_str!("../history/layers/weekly-totals.otalk"))?.pack(&archive)?;
     let received = Layer::open(&archive)?;
     for private in ["Atlas", "Ferry", "Review the tide chart", "Pier plan"] {
         assert!(!received.source().contains(private));

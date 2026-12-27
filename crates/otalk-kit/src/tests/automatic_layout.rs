@@ -695,6 +695,212 @@ fn the_longest_lead_sets_the_column_and_the_amounts_share_a_right_edge() {
     w.close();
 }
 
+const DAY: &str = r#"app Agenda {
+    view {
+        Panel {
+            Text("Schedule", style: .title, subject: .time)
+            DayTrack([DaySpan(540, 600, identity: "dock"), DaySpan(600, 720, free: true)], name: "Availability")
+            ItemList {
+                ListItem {
+                    Text("Wednesday 12 February", style: .heading, name: "Day")
+                    DayTrack([DaySpan(540, 600, identity: "dock")], name: "Booked")
+                    Text("1 h 00", digits: true, name: "Total")
+                }
+                ListItem(subject: .event, identity: "dock") { Text("Dock visit", name: "Visit"); Text("09:00", digits: true, name: "Start") }
+                ListItem(subject: .task) { Text("Send notes", name: "Notes"); Text("10:00", digits: true, name: "Due") }
+            }
+            Form { Property("Free before noon", "2 h 00", result: true) }
+        }
+    }
+}"#;
+
+#[test]
+fn mixed_rows_reserve_an_icon_column_and_the_day_track_yields_to_the_times() {
+    let _lint = Lint::new();
+    let mixed = open_source(DAY);
+    let same = open_source(&DAY.replace("subject: .event", "subject: .task"));
+    let (w, plain) = (&mixed.windows[&1], &same.windows[&1]);
+    for scale in SCALES {
+        for width in [840, 320, 720] {
+            let nodes = room(w, width, 480, scale);
+            let repeated = room(plain, width, 480, scale);
+            inspect(&nodes, &["Availability", "Day", "Total", "Visit", "Start", "Notes", "Due"], width, 480);
+            let [day, total, visit, notes] = ["Day", "Total", "Visit", "Notes"].map(|name| named(&nodes, name));
+            near(visit.x, notes.x, "rows with and without a project mark");
+            near(right(total), right(named(&nodes, "Due")), "day total and times");
+            let single = named(&repeated, "Notes");
+            near(single.x, named(&repeated, "Visit").x, "one subject throughout the list");
+            assert!(day.x < single.x && single.x < notes.x, "Expected a project column and then an icon column at {width} and {scale}×");
+            let full = part(&nodes, "Graph", "Availability");
+            let text = full.value.as_deref().unwrap();
+            assert!(text.contains("09:00") && text.contains("12:00") && !text.contains("dock"), "{text}");
+            if width == 320 {
+                absent(&nodes, &["Booked"]);
+            } else {
+                let track = part(&nodes, "Graph", "Booked");
+                assert!(right(day) < track.x && right(track) < total.x, "{day:?} {track:?} {total:?}");
+                assert!(track.width > 0. && track.height < full.height);
+                assert!(track.value.as_deref().unwrap().contains("10:00"));
+            }
+        }
+    }
+    w.close();
+    plain.close();
+}
+
+#[test]
+fn weekday_tracks_share_an_axis_and_larger_outputs_share_their_labels_baseline() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Week {
+        view {
+            Panel {
+                Toolbar(subject: .time) {
+                    Text("This week", style: .heading)
+                    Text("17 h 30", style: .figure)
+                }
+                ItemList {
+                    ListItem {
+                        Text("Friday", style: .heading)
+                        DayTrack([DaySpan(540, 600)], name: "First")
+                        Text("1 h", digits: true)
+                    }
+                    ListItem {
+                        Text("Wednesday", style: .heading)
+                        DayTrack([DaySpan(540, 600)], name: "Second")
+                        Text("16 h 30", digits: true)
+                    }
+                }
+                Form { Property("Miles", "6.214 mi", result: true) }
+            }
+        }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for width in [480, 320, 840] {
+            let nodes = room(w, width, 440, scale);
+            let a = part(&nodes, "Graph", "First");
+            let b = part(&nodes, "Graph", "Second");
+            assert!((named(&nodes, "Wednesday").x - named(&nodes, "Friday").x).abs() < 0.1);
+            near(a.x, b.x, "midnight");
+            near(right(a), right(b), "end of day");
+            assert!(a.width >= m::BUTTON_MIN_WIDTH - 1., "{a:?}");
+            let lines = lint::drawn(w, review::drawn_lines);
+            for (left, right) in [("This week", "17 h 30"), ("Miles", "6.214 mi")] {
+                assert!((baseline(&lines, left) - baseline(&lines, right)).abs() < 0.51, "{scale}× at {width}: {lines:?}");
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_single_figure_and_its_one_action_stay_together_when_the_window_grows() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Count {
+        state count = 0
+        view {
+            Panel {
+                Text("{count}", name: "Total", style: .figure, subject: .counter)
+                ActionBar { Button("Add one", press: () => count += 1) }
+            }
+        }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for (width, height) in [(320, 240), (330, 207), (480, 432), (840, 560), (320, 144)] {
+            let nodes = room(w, width, height, scale);
+            inspect(&nodes, &["Total", "Add one"], width, height);
+            let total = named(&nodes, "Total");
+            let add = named(&nodes, "Add one");
+            near(total.x + total.width / 2., add.x + add.width / 2., "figure and action");
+            near(width as f32 / 2., add.x + add.width / 2., "window and action");
+            assert!(bottom(total) < add.y && add.y - bottom(total) <= m::SECTION + 1., "{total:?} {add:?}");
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn empty_guidance_fits_the_well_when_an_editor_takes_most_of_the_window() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Log {
+        view {
+            Panel {
+                ItemList(name: "Entries") {
+                    EmptyState(subject: .time) { Text("No entries", style: .heading) }
+                }
+                Field("Note", name: "Editor", many_lines: true, height: 330)
+            }
+        }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for height in [560, 720, 560] {
+            let nodes = room(w, 540, height, scale);
+            let list = named(&nodes, "Entries");
+            let title = named(&nodes, "No entries");
+            encloses(list, title);
+            separate(list, named(&nodes, "Editor"));
+            if height == 560 {
+                near(list.y + list.height / 2., title.y + title.height / 2., "compact empty list");
+            } else {
+                assert!(title.y > list.y + 48. && bottom(title) < bottom(list) - m::SECTION);
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn compact_rows_keep_interactive_tracks_and_hidden_readings_stay_out_of_the_tree() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Delivery {
+        state checked = false
+        view {
+            Panel {
+                Toolbar { Text("33", style: .figure, size: 28, name: "Number") }
+                Bar(0.5, name: "Plain", hidden: true)
+                Bar(0.5, name: "Steps", steps: 4, hidden: true)
+                Bar(0.5, name: "Audio", audio: true, hidden: true)
+                ItemList {
+                    ListItem {
+                        Text("Wednesday 12 February", name: "Day", style: .heading)
+                        DayTrack([DaySpan(60, 120)], name: "Edit delivery", press: () => checked = true)
+                        Text("1 h 00", digits: true, name: "Total")
+                    }
+                }
+                if checked { Text("Opened") }
+            }
+        }
+    }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for width in [840, 320] {
+            let nodes = room(w, width, 520, scale);
+            absent(&nodes, &["Plain", "Steps", "Audio"]);
+            inspect(&nodes, &["Day", "Edit delivery", "Total"], width, 520);
+            let track = named(&nodes, "Edit delivery");
+            assert!(track.clickable && track.width > 0., "{track:?}");
+            if width == 320 {
+                assert!(track.y >= bottom(named(&nodes, "Day")));
+            }
+            let ink = lint::drawn(w, review::drawn_text);
+            near(ink.iter().find(|t| t.label == "33").unwrap().size, 28., "explicit figure size");
+        }
+    }
+    click_button(w, "Edit delivery");
+    named(&lint::nodes(w), "Opened");
+    w.close();
+}
+
 const FIELDS: &str = r#"app Schedule {
     state date = "Friday"
     state time = "13:30"
@@ -1073,7 +1279,7 @@ const CARGO: &str = r#"app Cargo {
     state mode = 0
     view {
         Panel {
-            Toolbar {
+            Toolbar(subject: .search) {
                 Field(filter, name: "Find a shipment", search: true, change: t => filter = t)
                 CommandMenu("More actions") {
                     Button("Clear selection", press: () => shipment = -1)
@@ -1083,8 +1289,10 @@ const CARGO: &str = r#"app Cargo {
             Choices(["Local", "All"], mode, name: "Region", presentation: .auto, change: i => mode = i)
             Choices(["Arrival", "Departure"], mode, name: "Direction", presentation: .segments, change: i => mode = i)
             Choices(["Today", "Tomorrow"], mode, name: "Day", presentation: .menu, change: i => mode = i)
-            DataTable(headings: ["Destination", "Crates"], records: [["Pier 7", "12"], ["Pier 9", "3"], ["Wharf", "1"]],
-                keys: ["oak", "pine", "elm"], selected: shipment, select: i => shipment = i,
+            DataTable(headings: ["Destination", "Crates", "Status"], primary_column: 0, state_column: 2,
+                records: [["Pier 7", "12", "Loading"], ["Pier 9", "3", "Late"], ["Pier 6", "8", "Cancelled"], ["Pier 2", "5", "Delivered"], ["Wharf", "1", "Loading"]],
+                states: [.normal, .warning, .error, .complete, .normal],
+                keys: ["oak", "pine", "ash", "fir", "elm"], selected: shipment, select: i => shipment = i,
                 query: filter, unsortable: [1], empty: "No shipments found.", id: "cargo", name: "Shipments")
         }
     }
@@ -1221,29 +1429,29 @@ fn table_clicks_keep_the_pressed_button_and_the_record_under_it() {
     w.close();
 }
 
+const READINGS: &str = r#"app Readings {
+    view {
+        Panel {
+            Toolbar(name: "Deck") {
+                Bar(share: 0.25, steps: 4, name: "Spanish phrases")
+                Text("1 of 4 remembered", name: "Progress")
+            }
+            FieldRow {
+                Toolbar { Bar(share: 0.3, audio: true, name: "Left"); Text("30%", name: "Left output", style: .figure) }
+                Toolbar { Bar(share: 0.8, audio: true, name: "Right"); Text("80%", name: "Right output", style: .figure) }
+            }
+            Toolbar {
+                Bar(share: 0.9, name: "Files copied from the backup volume")
+                Text("900 of 1000 files copied", name: "Long status")
+            }
+        }
+    }
+}"#;
+
 #[test]
 fn status_and_label_sit_above_both_ends_of_the_track() {
     let _lint = Lint::new();
-    let hub = sample(
-        r#"app Readings {
-        view {
-            Panel {
-                Toolbar(name: "Deck") {
-                    Bar(share: 0.25, name: "Spanish phrases")
-                    Text("1 of 4 remembered", name: "Progress")
-                }
-                FieldRow {
-                    Toolbar { Bar(share: 0.3, name: "Left"); Text("30%", name: "Left output", style: .figure) }
-                    Toolbar { Bar(share: 0.8, name: "Right"); Text("80%", name: "Right output", style: .figure) }
-                }
-                Toolbar {
-                    Bar(share: 0.9, name: "Files copied from the backup volume")
-                    Text("900 of 1000 files copied", name: "Long status")
-                }
-            }
-        }
-    }"#,
-    );
+    let hub = sample(READINGS);
     let w = &hub.windows[&1];
     for scale in SCALES {
         for width in [840, 330, 360, 720] {
@@ -1262,9 +1470,12 @@ fn status_and_label_sit_above_both_ends_of_the_track() {
                 separate(status, track);
             }
             let deck = part(&nodes, "ProgressBar", "Spanish phrases");
+            assert_eq!(deck.value.as_deref(), Some("25%"));
             near(deck.width, width as f32 - 2. * m::WINDOW_INSET, "full width track");
             let left = part(&nodes, "ProgressBar", "Left");
             let right_bar = part(&nodes, "ProgressBar", "Right");
+            assert_eq!(left.value.as_deref(), Some("30%"));
+            assert_eq!(right_bar.value.as_deref(), Some("80%"));
             near(right_bar.x - right(left), m::SECTION, "channels");
             near(left.width, right_bar.width, "equal channels");
             let long = part(&nodes, "ProgressBar", "Files copied from the backup volume");
@@ -1408,7 +1619,13 @@ fn property(element: &otalk_lang::library::Element, index: usize) -> String {
 }
 
 fn option(element: &otalk_lang::library::Element, kind: &str, case: &str) -> String {
-    if matches!(kind, "Density" | "PaneBalance" | "PaneKind") { format!("{}.{kind}.{case}", element.name) } else { format!("{kind}.{case}") }
+    if matches!(kind, "Density" | "PaneBalance" | "PaneKind" | "ItemState") { format!("{}.{kind}.{case}", element.name) } else { format!("{kind}.{case}") }
+}
+
+fn choices(ty: &Type) -> Option<&'static otalk_lang::types::Enum> {
+    let item = if let Type::List(item) = ty { item.as_ref() } else { ty };
+    let Type::Enum(kind) = item else { return None };
+    Some(&library().types.enums[*kind as usize])
 }
 
 fn expected() -> BTreeSet<String> {
@@ -1418,8 +1635,7 @@ fn expected() -> BTreeSet<String> {
         required.insert(element.name.to_string());
         for (index, arg) in element.args.iter().enumerate() {
             required.insert(property(element, index));
-            if let Type::Enum(kind) = &arg.ty {
-                let options = &lib.types.enums[*kind as usize];
+            if let Some(options) = choices(&arg.ty) {
                 for (case, _) in &options.cases {
                     required.insert(option(element, &options.name, case));
                 }
@@ -1452,9 +1668,11 @@ fn observe(seen: &mut BTreeSet<String>, view: &otalk_runtime::View) {
                 continue;
             }
             seen.insert(property(element, index));
-            if let Type::Enum(kind) = &element.args[index].ty {
-                let choice = node.props[key].as_str().expect("A layout choice must have a name");
-                seen.insert(option(element, &lib.types.enums[*kind as usize].name, choice));
+            if let Some(options) = choices(&element.args[index].ty) {
+                let value = &node.props[key];
+                for choice in value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice) {
+                    seen.insert(option(element, &options.name, choice.as_str().expect("A layout choice must have a name")));
+                }
             }
         }
         match node.kind.as_str() {
@@ -1468,6 +1686,11 @@ fn observe(seen: &mut BTreeSet<String>, view: &otalk_runtime::View) {
                 let count = |key: &str| node.props.get(key).and_then(Value::as_u64).unwrap_or_default();
                 if node.props.get("has_keys") == Some(&Value::Bool(true)) {
                     seen.insert("DataTable.keys".into());
+                }
+                // The table publishes only the states in visible cells.
+                assert!(!node.props.contains_key("states"));
+                if node.props.get("has_states") == Some(&Value::Bool(true)) {
+                    seen.insert("DataTable.states".into());
                 }
                 if node.props.get("has_select") == Some(&Value::Bool(true)) && node.callbacks.contains_key("pick") {
                     seen.insert("DataTable.select".into());
@@ -1490,6 +1713,11 @@ fn observe(seen: &mut BTreeSet<String>, view: &otalk_runtime::View) {
                 }
                 "DataTable" if child.props.contains_key("row") && child.children.iter().any(|c| c.props.contains_key("column") && !c.children.is_empty()) => {
                     seen.insert("DataTable.records".into());
+                    for label in child.children.iter().flat_map(|cell| &cell.children) {
+                        if let Some(state) = label.props.get("state").and_then(Value::as_str) {
+                            seen.insert(option(element, "ItemState", state));
+                        }
+                    }
                 }
                 "Table" if child.props.contains_key("column") && !child.children.is_empty() => {
                     seen.insert("Table.heading".into());
@@ -1508,6 +1736,33 @@ fn observe(seen: &mut BTreeSet<String>, view: &otalk_runtime::View) {
         }
     }
 }
+
+const SUBJECTS: &str = r#"app Subjects {
+    state quantity = 1
+    state channel = 2
+    view {
+        Panel {
+            Choices(["Length", "Mass", "Temperature"], quantity, subjects: [.length, .mass, .temperature], name: "Measurement", change: i => quantity = i)
+            Choices(["Voice", "Music", "Film", "Effects"], channel, subjects: [.voice, .music, .film, .effects], name: "Channel", change: i => channel = i)
+            Split {
+                ItemList(name: "Subjects") {
+                    ListItem(subject: .invoice, state: .warning) { Text("Invoice overdue") }
+                    ListItem(subject: .notes, state: .normal) { Text("Notes") }
+                    ListItem(subject: .file, state: .error) { Text("File missing") }
+                    ListItem(subject: .folder) { Text("Folder") }
+                    ListItem(subject: .mail) { Text("Mail") }
+                    ListItem(subject: .project) { Text("Project") }
+                    ListItem(subject: .availability) { Text("Availability") }
+                    ListItem(subject: .departure) { Text("Departures") }
+                    ListItem(subject: .study, state: .complete) { Text("Deck reviewed") }
+                    ListItem(subject: .counter) { Text("Count") }
+                    ListItem(subject: .sound) { Text("Sound") }
+                }
+                EmptyState(subject: .photo) { Text("No photos", style: .title, name: "Photo title") }
+            }
+        }
+    }
+}"#;
 
 const ARCADE: &str = r#"app Arcade {
     state score = "10"
@@ -1590,6 +1845,9 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
         (FOLDERS, "Message"),
         (PANES, "Filter"),
         (LEDGER, "Hours A"),
+        (DAY, "Booked"),
+        (READINGS, "Spanish phrases"),
+        (SUBJECTS, "Photo title"),
         (FIELDS, "Heading"),
         (EMPTY, "Guidance"),
         (CARGO, "Shipments"),

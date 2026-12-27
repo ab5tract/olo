@@ -1,16 +1,22 @@
 app Availability {
+    icon "otalk-available"
     needs Busy read because "Find gaps in today’s meetings without reading their titles."
 
     view {
-        let slots = openings(today().start + 9h, today().start + 17h)
+        let slots = openings(today().at(9), today().at(17))
+            .filter(s => s.end.hour * 60 + s.end.minute > s.start.hour * 60 + s.start.minute)
         Panel() {
-            Text(today().show("%A, %d %b %Y"), style: .title)
+            Text(today().show("%A, %d %b %Y"), style: .title, subject: .availability)
             if slots.is_empty {
                 EmptyState() {
                     Icon("datetime")
                     Text("No free time today.")
                 }
             } else {
+                if slots.count <= 256 {
+                    DayTrack(slots.map(s => DaySpan(start: s.start.hour * 60 + s.start.minute,
+                        end: s.end.hour * 60 + s.end.minute, free: true)), name: "Free time")
+                }
                 ItemList(density: .relaxed) {
                     for slot in slots {
                         ListItem() {

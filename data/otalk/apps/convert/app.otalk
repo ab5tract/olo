@@ -11,7 +11,7 @@ app Convert {
         let target = unit(!metricFirst)
         Panel(density: .compact) {
             Section() {
-                Choices(["Distance", "Mass", "Temperature"], category, name: "Measurement", id: "measurement",
+                Choices(["Distance", "Mass", "Temperature"], category, subjects: [.length, .mass, .temperature], name: "Measurement", id: "measurement",
                     change: index => category = index)
                 Form(labels: .beside) {
                     Labeled(source.label) {
@@ -20,7 +20,7 @@ app Convert {
                     }
                     if let value = amount.num {
                         if abs(value) <= 1000000.0 {
-                            Property(target.label, converted(value, source, target), id: "result", name: "Result")
+                            Property(target.label, converted(value, source, target), id: "result", name: "Result", result: true)
                         } else {
                             Problem("Enter a value within ±1 million.", id: "range-error", name: "Input error")
                         }

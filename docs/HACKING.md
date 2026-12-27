@@ -7879,7 +7879,12 @@ it.
   be cut: Weather's), `GAP`, `FACT_ROW`, `gutter(p)`. Use the widest
   `Card::title_width()` as the grid's least card width to fit the translated
   titles and their figures. `Card::whole_title()` reports a cut title in the
-  layout review. Cards in a flex row are as tall as the tallest.
+  layout review. With `Card::title_icon("cpu")`, the kit draws the icon
+  before the title only when the title, caption and figure fit. The
+  drawing aligns with the graph. The caption aligns with the title. Cards in a flex row are as tall as the tallest.
+  Use `Button::document_tab(selected)` in a strip directly above an
+  editor. The selected tab uses the page color and opens onto the
+  document. The button keeps its keyboard and accessibility behavior.
   `Facts::stack_when_narrow()`: where its
   labels and values don't fit side by side in the width it's given, each
   value goes under its label (`facts_layout`, measured with the width:

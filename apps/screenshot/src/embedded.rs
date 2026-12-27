@@ -6,7 +6,7 @@ mod work;
 
 use super::*;
 use olo_kit::{
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, ViewRef, WindowCx,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, ViewRef, WindowCx, icons, palette,
     widgets::alert::{Alert, open_protected_alert},
 };
 use std::{
@@ -180,6 +180,7 @@ pub struct CaptureSession {
     usual: save_folder::Usual,
     busy: bool,
     status: String,
+    failed: bool,
     saved: bool,
     recorded: bool,
     approved: bool,
@@ -227,6 +228,7 @@ impl CaptureSession {
             usual: Default::default(),
             busy: true,
             status: String::new(),
+            failed: false,
             saved: false,
             recorded: false,
             approved: false,
@@ -354,6 +356,7 @@ impl CaptureSession {
     fn begin(&mut self, status: &str) {
         self.busy = true;
         self.status = status.into();
+        self.failed = false;
         self.saved = false;
         self.recorded = false;
     }
@@ -361,6 +364,12 @@ impl CaptureSession {
     fn finish(&mut self, status: &str) {
         self.busy = false;
         self.status = status.into();
+        self.failed = false;
+    }
+
+    fn fail(&mut self, message: &str) {
+        self.finish(message);
+        self.failed = message != "Cancelled";
     }
 
     fn suggest(&self, cx: &mut Cx<Self>) {
@@ -530,7 +539,7 @@ impl CaptureSession {
             })
             .is_err()
         {
-            self.finish("Couldn’t start the recorder.");
+            self.fail("Couldn’t start the recorder.");
         }
     }
 }
@@ -551,7 +560,41 @@ fn fitted(room: (f32, f32), scale: f32, image: (u32, u32)) -> Option<(u32, u32)>
     Some((fit(image.0), fit(image.1)))
 }
 
+fn drawing_size(width: f32, height: f32) -> Option<f32> {
+    let room = width.min(height) - 2. * m::TIGHT;
+    [48., 32.].into_iter().find(|&side| side <= room)
+}
+
+fn empty_well(p: &palette::Palette) -> palette::Rgba {
+    if p.is_dark() { palette::mix(p.document_background, p.status_bar, 0.04) } else { palette::mix(p.panel_background, p.status_bar, 0.09) }
+}
+
+// The placeholder disappears as soon as the capture arrives, even if
+// the worker is still making its preview.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum PreviewLook {
+    Empty,
+    Pending,
+    Image(Wanted),
+}
+
 impl CaptureSession {
+    fn preview_look(&self, ready: Option<Wanted>) -> PreviewLook {
+        match ready {
+            Some(key) => PreviewLook::Image(key),
+            None if self.picture.is_some() => PreviewLook::Pending,
+            None => PreviewLook::Empty,
+        }
+    }
+
+    fn caption(&self) -> String {
+        match &self.picture {
+            Some(p) if self.status.is_empty() => format!("{} × {} pixels", p.image.width(), p.image.height()),
+            None if self.status.is_empty() => "No screenshot yet".to_owned(),
+            _ => self.status.clone(),
+        }
+    }
+
     fn image(&mut self, cx: &mut Cx<Self>) -> Option<(Wanted, Arc<RenderImage>)> {
         let picture = self.picture.as_ref()?;
         let size = fitted(self.room, cx.scale_factor(), picture.image.dimensions())?;
@@ -643,7 +686,11 @@ impl View for CaptureSession {
             }
             Event::Saved(Ok(copied)) => {
                 self.saved = true;
-                self.finish(if copied { "Saved and copied to the clipboard" } else { "Saved. Couldn’t copy to the clipboard." });
+                if copied {
+                    self.finish("Saved and copied to the clipboard");
+                } else {
+                    self.fail("Saved. Couldn’t copy to the clipboard.");
+                }
             }
             Event::Copied(image) => {
                 clipboard::write(ClipboardItem::from_entries(vec![ClipboardEntry::Image(image)]));
@@ -659,7 +706,7 @@ impl View for CaptureSession {
                         menu::popup(cx, menu, at, Corner::BottomLeft, chosen);
                     }
                 } else {
-                    self.finish("Couldn’t read recording settings.");
+                    self.fail("Couldn’t read recording settings.");
                 }
             }
             Event::Record(cmd) => self.record(cmd, cx),
@@ -669,7 +716,7 @@ impl View for CaptureSession {
             }
             Event::Control(Ok(())) => self.finish(""),
             Event::Folder(Err(e)) | Event::Taken(Err(e)) | Event::Destination(Err(e)) | Event::Saved(Err(e)) | Event::Recording(Err(e)) | Event::Control(Err(e)) => {
-                self.finish(e);
+                self.fail(e);
                 open_alert(cx, "Screenshot", "warning", e, &["OK"], |_, _| {});
             }
         }
@@ -678,10 +725,11 @@ impl View for CaptureSession {
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let preview = self.image(cx);
-        let look = style::key(preview.as_ref().map(|(key, _)| *key));
+        let look = self.preview_look(preview.as_ref().map(|(key, _)| *key));
         let height =
             self.picture.as_ref().and_then(|p| fitted(self.room, cx.scale_factor(), p.image.dimensions())).map(|(_, h)| (h as f32 + 4. * style::line_pixels(cx.scale_factor())) / cx.scale_factor());
         let picture = canvas(move |g, area| {
+            let p = theme::palette();
             let frame = if let Some(((_, (width, height)), image)) = &preview {
                 let scale = g.scale_factor();
                 let edge = 4. * style::line_pixels(scale);
@@ -689,16 +737,30 @@ impl View for CaptureSession {
                 let _ = g.paint_image(style::inset(g, frame, 2.), Corners::default(), image.clone(), 0, false);
                 frame
             } else {
-                area
+                let frame = style::snap(g, area);
+                let inner = style::inset(g, frame, 2.);
+                if inner.size.width <= px(0.) || inner.size.height <= px(0.) {
+                    return;
+                }
+                if look == PreviewLook::Empty {
+                    style::fill_rect(g, inner, style::c(empty_well(&p)));
+                    if let Some(side) = drawing_size(inner.size.width.into(), inner.size.height.into()) {
+                        let rect = style::snap_centred(g, inner.center(), side, side);
+                        icons::paint(g, rect, "screenshot");
+                    }
+                }
+                frame
             };
-            style::sunken(g, frame, &theme::palette(), false);
+            style::sunken(g, frame, &p, false);
         })
-        .paint_key(look)
+        .paint_key(style::key(look))
         .size_full();
-        let caption = match &self.picture {
-            Some(p) if self.status.is_empty() => format!("{} × {} pixels", p.image.width(), p.image.height()),
-            None if self.status.is_empty() => "No screenshot yet".to_owned(),
-            _ => self.status.clone(),
+        let caption = StringView::new(self.caption()).height(m::LABEL_ROW).centred(true).cut(true);
+        let caption = if self.failed {
+            let p = theme::palette();
+            caption.color(style::c(palette::readable(p.failure, p.panel_background, 4.5)))
+        } else {
+            caption.dim(true)
         };
         // Measure the full space, including the part below a short image.
         // Changing the image must not change its own measurement.
@@ -715,7 +777,7 @@ impl View for CaptureSession {
             }
         }))
         .child(slot.child(picture))
-        .child(StringView::new(caption).height(m::LABEL_ROW).centred(true).cut(true).dim(true))
+        .child(caption)
     }
 }
 

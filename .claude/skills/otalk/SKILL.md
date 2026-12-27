@@ -62,6 +62,18 @@ layout, keep its structure and the IDs of controls the person uses.
   first column with `lead: true`. Mark trailing figures with `digits: true`.
   Use `EmptyState` for an empty list. Use `Rows` or `Table` for large
   collections so only the visible range is requested.
+* When replacing Counter, change the icon in both the app and its
+  manifest. Let Olo choose the opening size from the view’s controls.
+  Choose an Olo icon such as `calendar`. Use `subject`
+  for a toolbar, title, `EmptyState` or a mixed list’s `ListItem`.
+  Give `Choices` one entry in `subjects` per option. Let Olo fit the labels.
+* Match a project’s `ListItem` and `DaySpan` by `identity`. Keep project
+  names and exact times visible. Use local minutes for `DayTrack`.
+  Write statuses in words. Pair `state_column` in a `DataTable` with
+  one entry in `states` per source row, in order.
+* Give the main answer in a form `Property(..., result: true)`.
+  Use `Bar` with `steps` for 2 to 64 distinct steps. For a sound level
+  use `audio: true` without `steps`.
 * Choose supported hints for a distinctive layout. Use `density`,
   `labels`, `balance`, `position` and text `style` where applicable.
   The client's `complete` response lists enum choices. Leave button
