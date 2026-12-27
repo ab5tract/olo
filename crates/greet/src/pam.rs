@@ -14,7 +14,7 @@ use std::{
     rc::Rc,
 };
 
-use crate::PromptKind;
+use crate::{AnswerText, PromptKind};
 
 const PAM_SUCCESS: c_int = 0;
 const PAM_BUF_ERR: c_int = 5;
@@ -59,7 +59,7 @@ pub type Converse = Box<dyn FnMut(PromptKind, &str) -> Answer>;
 /// An answer to what PAM said.
 pub enum Answer {
     /// Typed (for a question), or nothing (words shown).
-    Said(Option<String>),
+    Said(Option<AnswerText>),
     /// Given up: the conversation fails.
     GiveUp,
 }
@@ -153,11 +153,12 @@ unsafe extern "C" fn conversation(n: c_int, msgs: *mut *const PamMessage, resp: 
             };
             match (talk.converse)(kind, &text) {
                 Answer::Said(Some(answer)) => {
-                    let Ok(c) = CString::new(answer) else {
+                    if answer.0.contains('\0') {
                         free_responses(out, i);
                         return PAM_CONV_ERR;
-                    };
-                    let given = libc::strdup(c.as_ptr());
+                    }
+                    // Copy directly into the response PAM owns.
+                    let given = libc::strndup(answer.0.as_ptr().cast(), answer.0.len());
                     if given.is_null() {
                         free_responses(out, i);
                         return PAM_BUF_ERR;
@@ -188,7 +189,7 @@ unsafe fn free_responses(out: *mut PamResponse, n: usize) {
             let r = (*out.add(k)).resp;
             if !r.is_null() {
                 // (A password: wiped first.)
-                libc::memset(r.cast(), 0, libc::strlen(r));
+                libc::explicit_bzero(r.cast(), libc::strlen(r));
                 libc::free(r.cast());
             }
         }
@@ -401,7 +402,7 @@ mod tests {
             Box::new(move |kind, text: &str| {
                 asked.borrow_mut().push((kind, text.to_owned()));
                 match (kind, answer) {
-                    (PromptKind::Secret | PromptKind::Visible, Some(a)) => Answer::Said(Some(a.to_owned())),
+                    (PromptKind::Secret | PromptKind::Visible, Some(a)) => Answer::Said(Some(a.into())),
                     (PromptKind::Secret | PromptKind::Visible, None) => Answer::GiveUp,
                     _ => Answer::Said(None),
                 }

@@ -72,7 +72,7 @@ fn the_login_password_s_key_reaches_the_session_keyring() {
     let (user, uid) = me();
     let converse = || -> olo_greet::pam::Converse {
         Box::new(|kind, _text: &str| match kind {
-            PromptKind::Secret | PromptKind::Visible => Answer::Said(Some("open sesame".to_owned())),
+            PromptKind::Secret | PromptKind::Visible => Answer::Said(Some("open sesame".into())),
             _ => Answer::Said(None),
         })
     };

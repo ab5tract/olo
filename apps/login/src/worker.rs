@@ -13,7 +13,8 @@
 use std::{
     cell::{Cell, RefCell},
     ffi::CString,
-    io::{BufRead, Write},
+    io::Write,
+    os::fd::AsFd,
     os::unix::process::ExitStatusExt as _,
     path::PathBuf,
     process::ExitStatus,
@@ -61,19 +62,6 @@ fn say(m: &FromWorker) {
     let _ = out.flush();
 }
 
-fn hear() -> Option<ToWorker> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if std::io::stdin().lock().read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        if let Ok(m) = serde_json::from_str(line.trim()) {
-            return Some(m);
-        }
-    }
-}
-
 /// What this login's PAM conversation has come to.
 #[derive(Default)]
 struct Talk {
@@ -92,7 +80,7 @@ struct Talk {
 }
 
 impl Talk {
-    fn hear(&self, kind: PromptKind, text: &str) -> pam::Answer {
+    fn hear(&self, kind: PromptKind, text: &str, input: &mut impl Iterator<Item = ToWorker>) -> pam::Answer {
         let question = matches!(kind, PromptKind::Secret | PromptKind::Visible);
         if question && self.unattended.get() {
             // (Not `eprintln!`, which ends the program where its output
@@ -122,7 +110,7 @@ impl Talk {
         if !question {
             return pam::Answer::Said(None);
         }
-        match hear() {
+        match input.next() {
             Some(ToWorker::Answer { text: Some(t) }) => pam::Answer::Said(Some(t)),
             _ => {
                 self.gave_up.set(true);
@@ -137,9 +125,20 @@ pub fn run(setup: Setup) -> i32 {
     // SAFETY: one thread (the worker never starts another).
     unsafe { olo_system::auth::speak_the_computers_language() };
     let talk = Rc::new(Talk { unattended: Cell::new(setup.class == "greeter"), ..Talk::default() });
+    // Read the pipe directly. Stdin's own buffer would keep the password
+    // for the lifetime of the session.
+    let pipe = match std::io::stdin().as_fd().try_clone_to_owned() {
+        Ok(pipe) => pipe,
+        Err(e) => {
+            say(&FromWorker::Failed { reason: olo_greet::without_code(&e.to_string()).to_owned(), wrong: false, cause: None });
+            return 1;
+        }
+    };
+    let input = Rc::new(RefCell::new(olo_greet::messages(std::fs::File::from(pipe))));
     let converse: pam::Converse = Box::new({
         let talk = talk.clone();
-        move |kind, text: &str| talk.hear(kind, text)
+        let input = input.clone();
+        move |kind, text: &str| talk.hear(kind, text, &mut *input.borrow_mut())
     });
     let confdir = setup.test.as_ref().map(|t| t.join("pam"));
     let mut p = match pam::Pam::start(&setup.service, &setup.user, confdir.as_deref(), converse) {
@@ -166,7 +165,7 @@ pub fn run(setup: Setup) -> i32 {
     }
     say(&FromWorker::Authenticated);
     // Told to start (or the daemon gone: nothing to do).
-    let Some(ToWorker::Start { command, env }) = std::iter::from_fn(hear).find(|m| matches!(m, ToWorker::Start { .. })) else { return 0 };
+    let Some(ToWorker::Start { command, env }) = input.borrow_mut().find(|m| matches!(m, ToWorker::Start { .. })) else { return 0 };
     let tty = format!("tty{}", setup.vt);
     for (k, v) in [("XDG_SESSION_TYPE", "wayland"), ("XDG_SESSION_CLASS", setup.class), ("XDG_SEAT", "seat0")] {
         let _ = p.putenv(k, v);

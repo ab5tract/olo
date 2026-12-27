@@ -9033,6 +9033,7 @@ dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
