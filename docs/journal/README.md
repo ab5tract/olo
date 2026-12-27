@@ -6,11 +6,6 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
-### Screen Saver: the password lock counts from its start
-
-*01:25* — Before (left) and after (right). The password lock was only in Security ▸ Screen Lock, where it counted whole minutes from the last input. It is in Screen Saver ▸ Fade now as well. On both pages the slider sets when the screen locks after the screen saver starts: immediately, 5 seconds later, or up to 3 hours later. The line under it says how long the computer goes unused before it locks, or that the displays turn off first. Run module is now called Start after.
-
-![Screen Saver: the password lock counts from its start](2026-12-27/012524-screen-saver-the-password-lock-counts-from-its-s.png)
 ### Window text with the kit’s stroke weight and contrast
 
 *03:33* — At the same 4× magnification, the display dimensions and the tab title now have the stroke weight and edge contrast of the kit’s own small text. In StyledEdit’s menu, LCD rendering now thickens upright strokes and crossbars equally.
@@ -22,6 +17,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *03:29* — At 1×, the display badge and tab title used plain coverage for letter edges. In the menu below the tab, LCD rendering added only a third as much weight to upright strokes as to crossbars. This view enlarges each pixel four times.
 
 ![Window text before the change](2026-12-27/032935-window-text-before-the-change.png)
+
+### Screen Saver: the password lock counts from its start
+
+*01:25* — Before (left) and after (right). The password lock was only in Security ▸ Screen Lock, where it counted whole minutes from the last input. It is in Screen Saver ▸ Fade now as well. On both pages the slider sets when the screen locks after the screen saver starts: immediately, 5 seconds later, or up to 3 hours later. The line under it says how long the computer goes unused before it locks, or that the displays turn off first. Run module is now called Start after.
+
+![Screen Saver: the password lock counts from its start](2026-12-27/012524-screen-saver-the-password-lock-counts-from-its-s.png)
 
 ## 2026-12-26
 
@@ -67,6 +68,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![AirPlay: an older receiver is called one](2026-12-26/112836-airplay-an-older-receiver-is-called-one.png)
 
+### Passwords: an item changed elsewhere while you edit it
+
+*06:53* — When a browser or another app changes the item you are editing, your draft stays and takes in what it can. If both sides changed the same value, the form asks which to keep, on the left. Show reveals both passwords, in the middle. On the right the item was deleted elsewhere: Save became Add, which makes a new item from the draft.
+
+![Passwords: an item changed elsewhere while you edit it](2026-12-26/065359-passwords-an-item-changed-elsewhere-while-you-ed.png)
+
 ### Deskbar: drag running apps into another order
 
 *06:27* — Drag a running app along Deskbar to change its place, in a corner column or in a row. A blue line shows where it will go, and Escape puts it back. Dragged 24 points past Deskbar's edge, it is a link to its program as before.
@@ -92,15 +99,6 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *23:44* — Before on the left, now on the right. Above, the right password for an expired account: it was called incorrect and the panel shook, and now it says Can’t sign in with the system's reason under it. Below, the login screen as it comes back after a session that couldn't start: it said nothing, and now it says so with the cause. The reason stays until the person types, and the card grows downwards for a long one. An account locked after too many wrong passwords says Can’t sign in too, with the minutes left. The lock screen says Can’t unlock the same way.
 
 ![The login screen says why it refused](2026-12-25/234435-the-login-screen-says-why-it-refused.png)
-## 2026-12-26
-
-### Passwords: an item changed elsewhere while you edit it
-
-*06:53* — When a browser or another app changes the item you are editing, your draft stays and takes in what it can. If both sides changed the same value, the form asks which to keep, on the left. Show reveals both passwords, in the middle. On the right the item was deleted elsewhere: Save became Add, which makes a new item from the draft.
-
-![Passwords: an item changed elsewhere while you edit it](2026-12-26/065359-passwords-an-item-changed-elsewhere-while-you-ed.png)
-
-## 2026-12-25
 
 ### Passwords: the item you press opens in a narrow window
 
