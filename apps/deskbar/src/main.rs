@@ -2959,7 +2959,7 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
     let when = |t: i64| {
         let at = status::time_of_day(t.max(0) as u64, clock);
         match status::local_day(now) - status::local_day(t) {
-            0 => format!("at {at}"),
+            0 => olo_kit::tr!("at {}", at),
             1 => olo_kit::tr!("yesterday at {}", at),
             -1 => olo_kit::tr!("tomorrow at {}", at),
             d if d > 0 => olo_kit::words::count(d as u64, "1 day ago", "{n} days ago"),
@@ -3025,7 +3025,7 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
         _ => said.push(olo_kit::words::tr("Not backed up yet").into()),
     }
     if let Some(n) = st.next.filter(|_| st.doing == Doing::Idle) {
-        said.push(format!("Next {}", when(n)));
+        said.push(olo_kit::tr!("Next {}", when(n)));
     }
     let mut m = Menu::new("DiskBackup");
     for line in said {
@@ -3034,10 +3034,10 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
     let busy = matches!(st.doing, Doing::BackingUp | Doing::Pruning | Doing::Validating | Doing::Deleting { .. });
     m = m.separator();
     let stop = match st.doing {
-        Doing::Pruning => "Stop Tidying",
-        Doing::Validating => "Stop Validating",
-        Doing::Deleting { .. } => "Stop Deleting",
-        _ => "Stop Backing Up",
+        Doing::Pruning => olo_kit::en!("Stop Tidying"),
+        Doing::Validating => olo_kit::en!("Stop Validating"),
+        Doing::Deleting { .. } => olo_kit::en!("Stop Deleting"),
+        _ => olo_kit::en!("Stop Backing Up"),
     };
     m = if busy { m.item(stop, "backup:stop") } else { m.item("Back Up Now", "backup:now").enabled(st.pid != 0 && s.enabled) };
     m = if s.enabled { m.item("Pause Backups", "backup:enabled=off") } else { m.item("Resume Backups", "backup:enabled=on") };
@@ -3046,12 +3046,11 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
 
 /// What a play is, in a line: "A film.mp4 on Front Room".
 fn play_said(p: &olo_protocol::airplay::Playing) -> String {
-    let doing = match p.state.as_str() {
-        "paused" => " (paused)",
-        "loading" => " (loading)",
-        _ => "",
-    };
-    format!("{} on {}{doing}", p.title, p.receiver)
+    match p.state.as_str() {
+        "paused" => olo_kit::tr!("{} on {} (paused)", p.title, p.receiver),
+        "loading" => olo_kit::tr!("{} on {} (loading)", p.title, p.receiver),
+        _ => olo_kit::tr!("{} on {}", p.title, p.receiver),
+    }
 }
 
 /// Whether a play is going on (a film playing, a screen showing), and
@@ -3112,7 +3111,7 @@ fn sharing_menu(shares: &[olo_protocol::sharing::Share]) -> Menu {
             m = m.separator();
         }
         // (A program controlling the computer: the RemoteDesktop portal.)
-        let stop = if s.control.is_empty() { "Stop Sharing" } else { "Stop Remote Control" };
+        let stop = if s.control.is_empty() { olo_kit::en!("Stop Sharing") } else { olo_kit::en!("Stop Remote Control") };
         m = m.item(olo_protocol::SharingState::said(s), "").enabled(false).item(stop, format!("share:{}", s.session));
     }
     if shares.len() > 1 {
@@ -7562,6 +7561,73 @@ mod tests {
             let other = commands(&other_applications(&installed(vec![entry("org.gnome.Calendar", "Calendar", "gnome-calendar")])));
             assert_eq!(other, [("Calendar".to_owned(), "desktop:org.gnome.Calendar".to_owned())]);
         });
+    }
+
+    /// What plays on a receiver is said in the person's language, paused
+    /// and loading too.
+    #[test]
+    fn a_play_is_said_in_the_persons_language() {
+        test_language::in_language("de", || {
+            let said = |state: &str| {
+                let play = serde_json::json!({"pid": 1, "receiver": "Studio", "title": "A film.mp4", "state": state, "position": 0.0, "as_of": 0, "started": 0});
+                play_said(&serde_json::from_value(play).unwrap())
+            };
+            assert_eq!(said("playing"), "A film.mp4 auf Studio");
+            assert_eq!(said("paused"), "A film.mp4 auf Studio (pausiert)");
+            assert_eq!(said("loading"), "A film.mp4 auf Studio (wird geladen)");
+        });
+    }
+
+    /// A program's control of the computer is ended by the command its
+    /// permission dialog names, a share by its own.
+    #[test]
+    fn a_shares_menu_ends_it_in_the_persons_language() {
+        test_language::in_language("de", || {
+            let share = |session: &str, control: &[&str]| olo_protocol::sharing::Share { session: session.into(), control: control.iter().map(|c| (*c).into()).collect(), ..Default::default() };
+            let menu = commands(&sharing_menu(&[share("screen", &[]), share("desk", &["keyboard"])]));
+            for (label, ends) in [("Teilen beenden", "share:screen"), ("Fernsteuerung beenden", "share:desk"), ("Alle stoppen", "share:all")] {
+                assert!(menu.contains(&(label.to_owned(), ends.to_owned())), "{label}: {menu:?}");
+            }
+        });
+    }
+
+    /// DiskBackup's menu says when the next backup is, and stops what it
+    /// does, in the person's language. (A program of its own: the menu
+    /// reads DiskBackup's state where this account keeps it.)
+    #[test]
+    fn the_backup_menu_is_in_the_persons_language() {
+        use olo_protocol::diskbackup::{Doing, Last, STOPPED, State};
+        let dir = test_dir::new("backup-menu-");
+        let ran = olo_kit::lint::own_program_with("tests::the_backup_menu_is_in_the_persons_language", |program| {
+            program.env("HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path()).env("XDG_CONFIG_HOME", dir.path()).env("OLO_LANGUAGE", "de");
+        });
+        if ran.is_some() {
+            return;
+        }
+        assert!(State::path().starts_with(std::env::var_os("HOME").unwrap()));
+        olo_kit::words::set("de");
+        let menu = |doing| {
+            State { pid: std::process::id(), doing, next: Some(now_secs() as i64), ..Default::default() }.save().unwrap();
+            commands(&backup_menu(&Default::default()))
+        };
+        for (doing, stop) in
+            [(Doing::BackingUp, "Sicherung stoppen"), (Doing::Pruning, "Aufräumen stoppen"), (Doing::Validating, "Prüfung stoppen"), (Doing::Deleting { what: "2 backups".into() }, "Löschen stoppen")]
+        {
+            assert!(menu(doing).contains(&(stop.to_owned(), "backup:stop".to_owned())), "{stop}");
+        }
+        let idle = menu(Doing::Idle);
+        assert!(idle.iter().any(|(line, _)| line.starts_with("Nächste Sicherung ") && line.contains(" um ")), "{idle:?}");
+        // Where the sentence has the time's particle, the time hasn't one of its own.
+        let last = Last { time: now_secs() as i64, error: Some(STOPPED.into()), ..Default::default() };
+        State { pid: std::process::id(), last: Some(last), ..Default::default() }.save().unwrap();
+        for (language, before, after, particle) in
+            [("ja", "", "にバックアップを停止しました", "に"), ("ko", "", "에 백업을 중지했습니다", "에"), ("zh-Hans", "您已于 ", " 停止备份", "在"), ("zh-Hant", "您已於 ", " 停止備份", "在")]
+        {
+            olo_kit::words::set(language);
+            let menu = commands(&backup_menu(&Default::default()));
+            let time = menu.iter().find_map(|(line, _)| line.strip_prefix(before)?.strip_suffix(after)).unwrap_or_else(|| panic!("{language}: {menu:?}"));
+            assert!(!time.contains(particle), "{language}: {menu:?}");
+        }
     }
 
     /// A click on the active application's row hides its windows; the

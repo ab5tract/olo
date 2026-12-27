@@ -5294,9 +5294,11 @@ it.
 - Alerts: `WindowOptions::alert(title, width, height)` (fixed size,
   xdg-dialog modal over the app's window with the keyboard, floated);
   `widgets::AlertFrame::new(icon)` (the stripe with the icon over it,
-  children in the column beside it), `alert_title`, `paragraph(text)`
-  (wrapped, `style::LINE_HEIGHT`; `paragraph_height` sizes the
-  window before it opens), `button_row()` (right-aligned, default
+  children in the column beside it), `alert_title` (one line; where an
+  app's or a file's name can make the title longer, `question` wraps it
+  in the same bold, and `question_height` is its height),
+  `paragraph(text)` (wrapped, `style::LINE_HEIGHT`; `paragraph_height`
+  sizes the window before it opens), `button_row()` (right-aligned, default
   last), and `Conversation` with `ConversationField` in polkit, Terminal's
   sudo dialog and Deskbar's Approve Without Asking. A prompt that fits the
   label column sits beside the answer field. A longer prompt wraps above

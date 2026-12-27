@@ -292,6 +292,9 @@ other: +{n} और
 256 MB a screen
 प्रति स्क्रीन 256 MB
 
+256-bit XChaCha20-Poly1305 + Argon2id across Passwords, Secrets, Token Manager, Preferences, and DiskBackup; SHA-512 release checksums.
+Passwords, Secrets, Token Manager, वरीयताएँ और DiskBackup में 256-बिट XChaCha20-Poly1305 और Argon2id; रिलीज़ के लिए SHA-512 चेकसम।
+
 26 weeks
 26 हफ़्ते
 
@@ -465,6 +468,9 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 सूची का हर खंड बोर्ड पर एक कॉलम बनता है। हर कॉलम काम का एक चरण दिखाता है और आखिरी कॉलम में पूरे हुए कार्य रहते हैं। कार्य को खींचकर दूसरे कॉलम में ले जाएँ।
+
+A browser policy explicitly sets PostQuantumKeyAgreementEnabled to false, downgrading HTTPS connections in Chrome/Chromium to classical X25519. Writing Olo's managed policy restores ML-KEM hybrid TLS key exchange.
+ब्राउज़र की एक नीति PostQuantumKeyAgreementEnabled को false करती है, इसलिए Chrome/Chromium के HTTPS कनेक्शन केवल पुराना X25519 इस्तेमाल करते हैं। Olo की प्रबंधित नीति ML-KEM हाइब्रिड TLS कुंजी विनिमय बहाल करती है।
 
 A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
 Olo का बिल्ड चल रहा है। इसके पूरा होते ही Olo अपग्रेड होगा। सॉफ़्टवेयर अपडेट खोलने के लिए क्लिक करें।
@@ -1409,6 +1415,9 @@ Allow {} to add “{}” to {}?
 Allow {} to change “{}” in {}?
 {0} को {2} में “{1}” बदलने दें?
 
+Allow {} to control this computer?
+क्या {} को यह कंप्यूटर नियंत्रित करने दें?
+
 Allow {} to delete “{}” from {}?
 {0} को {2} से “{1}” मिटाने दें?
 
@@ -1582,6 +1591,9 @@ Always light
 
 Always on Top
 हमेशा ऊपर
+
+An SSH key uses a weak legacy algorithm
+एक SSH कुंजी कमज़ोर, पुराना एल्गोरिदम इस्तेमाल करती है
 
 An account can answer again.
 एक खाता फिर से जवाब दे सकता है।
@@ -1868,6 +1880,9 @@ AppImages
 
 Appearance
 दिखावट
+
+Apple AirPlay & AirPods BLE
+Apple AirPlay और AirPods (BLE)
 
 Apple {} GPU
 Apple {} GPU
@@ -3554,6 +3569,9 @@ dnf के बाहर चुना गया
 Chosen: {} takes it up at its next start.
 चुनी गई: {} अपनी अगली शुरुआत पर इसे आगे बढ़ाएगा।
 
+Chrome Extensions (CRX3) & Telegram
+Chrome एक्सटेंशन (CRX3) और Telegram
+
 Chrome Olo Starts
 Olo कौन-सा Chrome चलाए
 
@@ -3574,6 +3592,12 @@ Chrome होस्ट पर नहीं रखा जा सका। स्�
 
 Chrome holds it, as it may be harmful: keep it or delete it in Chrome’s Downloads.
 नुकसानदेह होने की आशंका से Chrome ने इसे रोका है। Chrome के डाउनलोड में जाकर इसे रखें या मिटाएँ।
+
+Chrome/Chromium already negotiates ML-KEM hybrid TLS by default; installing Olo's managed policy locks PostQuantumKeyAgreementEnabled on so it cannot silently turn off if an experiment flag resets.
+Chrome/Chromium डिफ़ॉल्ट रूप से पहले ही ML-KEM हाइब्रिड TLS इस्तेमाल करता है। Olo की प्रबंधित नीति PostQuantumKeyAgreementEnabled को लॉक करती है, ताकि प्रयोग वाला फ़्लैग रीसेट होने पर भी यह बंद न हो।
+
+Chrome/Chromium post-quantum TLS policy isn't locked on
+Chrome/Chromium में पोस्ट-क्वांटम TLS चालू पर लॉक नहीं है
 
 Chrome: Bookmarks and History
 Chrome: बुकमार्क और इतिहास
@@ -5597,6 +5621,9 @@ Done.
 Done: {}
 पूरा हुआ: {}
 
+Don’t Allow
+अनुमति न दें
+
 Don’t Cancel
 रद्द न करें
 
@@ -6026,6 +6053,9 @@ Emptying the Trash
 Enable Screen Saver
 स्क्रीनसेवर चालू करें
 
+Enable opportunistic DNS-over-TLS in systemd-resolved (optional).
+systemd-resolved में अवसरवादी DNS-over-TLS चालू करें (वैकल्पिक)।
+
 Enable systemd lingering for {}
 {} के लिए systemd लिंगरिंग चालू करें
 
@@ -6040,6 +6070,9 @@ Encode on:
 
 Encrypt it with a passphrase
 पासफ़्रेज़ से एन्क्रिप्ट करें
+
+Encrypted volume {} uses 128-bit effective symmetric strength (64-bit post-quantum Grover security). Back up with Olo DiskBackup first, then follow the Transition Wizard's offline AES-256-XTS re-encryption guide.
+एन्क्रिप्ट किए गए वॉल्यूम {} की प्रभावी सममित क्षमता 128 बिट है (क्वांटम ग्रोवर एल्गोरिदम के सामने 64 बिट)। पहले Olo DiskBackup से बैकअप लें, फिर बदलाव सहायक की गाइड से इसे ऑफ़लाइन AES-256-XTS में दोबारा एन्क्रिप्ट करें।
 
 End
 समाप्त करें
@@ -6085,6 +6118,9 @@ Ends a turn going on; Codex’s windows reconnect.
 
 Ends:
 समाप्ति:
+
+Enforces strong ciphers and post-quantum ML-KEM / ML-DSA across OpenSSL, GnuTLS, NSS, and OpenSSH.
+OpenSSL, GnuTLS, NSS और OpenSSH में मज़बूत साइफ़र और पोस्ट-क्वांटम ML-KEM और ML-DSA अनिवार्य करती है।
 
 English (Australia)
 अंग्रेज़ी (ऑस्ट्रेलिया)
@@ -6395,6 +6431,12 @@ Everything Else
 Everything else's brightness
 बाकी सामग्री की चमक
 
+Everything in the one you choose is shown until you stop sharing.
+आप जो चुनेंगे, उसमें मौजूद सब कुछ साझा करना बंद करने तक दिखेगा।
+
+Everything in the one you choose is shown.
+आप जो चुनेंगे, उसमें मौजूद सब कुछ दिखेगा।
+
 Everything it needs looked for, in {}.
 {} में सभी ज़रूरी चीज़ें जाँची गईं।
 
@@ -6461,6 +6503,9 @@ Extensions
 Extensions:
 एक्सटेंशन:
 
+External libsecret Apps (Chrome, Slack)
+libsecret वाले बाहरी ऐप (Chrome, Slack)
+
 Extra High
 बहुत अधिक
 
@@ -6484,6 +6529,12 @@ Extreme
 
 FD
 FD
+
+FIDO2 / WebAuthn Passkeys
+FIDO2 / WebAuthn पासकी
+
+FIPS 203 ML-KEM-1024 + HKDF-SHA-384 + 256-bit XChaCha20-Poly1305 on D-Bus between Olo’s own programs. Other apps use the Secret Service’s older encryption, or none if they ask for none.
+Olo के अपने प्रोग्रामों के बीच D-Bus पर ML-KEM-1024 (FIPS 203), HKDF-SHA-384 और 256-बिट XChaCha20-Poly1305। दूसरे ऐप Secret Service का पुराना एन्क्रिप्शन इस्तेमाल करते हैं, या माँगने पर कोई एन्क्रिप्शन नहीं।
 
 FOLDER
 फ़ोल्डर
@@ -6622,6 +6673,9 @@ Fedora {} भी उपलब्ध है। इस अपग्रेड क�
 
 Fedora {} is out.
 Fedora {} उपलब्ध है।
+
+Fedora's DEFAULT policy already puts X25519MLKEM768, mlkem768x25519-sha256, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled, without breaking web compatibility. Click Ignore if you intentionally want FUTURE.
+Fedora की DEFAULT नीति पहले से X25519MLKEM768, mlkem768x25519-sha256, ML-DSA और 256-बिट AEAD को प्राथमिकता देती है, SHA-1 हस्ताक्षर बंद रखती है और वेब पर कोई रुकावट नहीं डालती। अगर आप जानबूझकर FUTURE इस्तेमाल करते हैं, तो “अनदेखा करें” पर क्लिक करें।
 
 Fedora’s list of releases couldn’t be read: {}
 Fedora के संस्करणों की सूची नहीं पढ़ सके: {}
@@ -6860,6 +6914,18 @@ Olo Doctor में ठीक करें…
 Fixed ({})
 ठीक किए गए ({})
 
+Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).
+Apple के हार्डवेयर प्रोटोकॉल से तय है (HomeKit HAP में X25519/Ed25519 और AES-128 RPA, फ़िल्म की फ़ाइल एन्क्रिप्ट नहीं होती)।
+
+Fixed by CTAP2 hardware keys and WebAuthn ES256 relying parties (local Olo FIDO seal uses 256-bit XChaCha20-Poly1305).
+CTAP2 हार्डवेयर कुंजियों और ES256 वाली WebAuthn सेवाओं से तय है (Olo की स्थानीय FIDO सील 256-बिट XChaCha20-Poly1305 इस्तेमाल करती है)।
+
+Fixed by Chromium's CRX3 P-256 manifest format and Telegram's MTProto 2.0 servers.
+Chromium के P-256 वाले CRX3 मैनिफ़ेस्ट फ़ॉर्मैट और Telegram के MTProto 2.0 सर्वर से तय है।
+
+Fixed by Google's Cast protocol (TLS with a certificate the receiver signs itself, AES-128-CTR for a live screen, no encryption for a film file). Use a Chromecast only on a network you trust. Another device there could answer in its place and get what you play or show.
+Google के Cast प्रोटोकॉल से तय है (TLS में रिसीवर का ख़ुद हस्ताक्षर किया प्रमाणपत्र, लाइव स्क्रीन के लिए AES-128-CTR, फ़िल्म की फ़ाइल एन्क्रिप्ट नहीं होती)। Chromecast का इस्तेमाल केवल उसी नेटवर्क पर करें जिस पर आप भरोसा करते हैं। वहाँ कोई दूसरा डिवाइस उसकी जगह जवाब दे सकता है और आप जो चलाते या दिखाते हैं, वह उसे मिल सकता है।
+
 Fleet
 बेड़ा
 
@@ -6997,6 +7063,9 @@ For 4 Hours
 
 For 5 Minutes
 5 मिनट के लिए
+
+For AirPods, set this in Preferences ▸ AirPods.
+AirPods के लिए इसे वरीयताएँ ▸ AirPods में सेट करें।
 
 For Every Link
 हर कनेक्शन पर
@@ -7451,6 +7520,9 @@ Google
 Google (8.8.8.8)
 Google (8.8.8.8)
 
+Google Cast (Chromecast)
+Google Cast (Chromecast)
+
 Google Chrome
 Google Chrome
 
@@ -7894,6 +7966,12 @@ Humidity
 
 Humidity and pressure ({})
 नमी और दबाव ({})
+
+Hybrid X25519MLKEM768 key exchange preferred first with 256-bit AES-256-GCM / ChaCha20-Poly1305.
+हाइब्रिड X25519MLKEM768 कुंजी विनिमय को प्राथमिकता मिलती है, साथ में 256-बिट AES-256-GCM या ChaCha20-Poly1305।
+
+Hybrid mlkem768x25519-sha256 and 256-bit AEAD ciphers preferred first, with non-blocking fallback and warning notifications for older hosts or keys.
+हाइब्रिड mlkem768x25519-sha256 और 256-बिट AEAD साइफ़र को प्राथमिकता मिलती है। पुराने होस्ट और कुंजियाँ चेतावनी के साथ काम करती रहती हैं।
 
 Hyper key:
 Hyper कुंजी:
@@ -8501,6 +8579,27 @@ It backs up once the computer is connected by a cable. {}. {}.
 It backs up once the computer is plugged in. {}. {}.
 बिजली जुड़ने पर बैकअप लिया जाएगा। {}। {}।
 
+It can move the pointer and click as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह पॉइंटर चला और क्लिक कर सकता है।
+
+It can move the pointer, click and touch the screen as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह पॉइंटर चला, क्लिक कर और स्क्रीन छू सकता है।
+
+It can touch the screen as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह स्क्रीन छू सकता है।
+
+It can type and touch the screen as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह टाइप कर और स्क्रीन छू सकता है।
+
+It can type as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह टाइप कर सकता है।
+
+It can type, move the pointer and click as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह टाइप कर, पॉइंटर चला और क्लिक कर सकता है।
+
+It can type, move the pointer, click and touch the screen as you do, until you stop it.
+जब तक आप इसे न रोकें, यह आपकी तरह टाइप कर, पॉइंटर चला, क्लिक कर और स्क्रीन छू सकता है।
+
 It can’t be stopped once it has started.
 शुरू होने के बाद इसे रोका नहीं जा सकता।
 
@@ -9024,6 +9123,12 @@ Setting up the Vault service…
 
 Share For
 इतने समय के लिए साझा करें
+
+Share Screen
+स्क्रीन साझा करें
+
+Share Screen and Control
+स्क्रीन और नियंत्रण साझा करें
 
 Share with project’s agents
 प्रोजेक्ट के एजेंटों के साथ साझा करें
@@ -10484,6 +10589,12 @@ Lock & presence
 Lock After
 इतनी देर बाद लॉक करें
 
+Lock On Browser PQC
+ब्राउज़र में PQC लॉक करें
+
+Lock PostQuantumKeyAgreementEnabled on via managed browser policy (optional).
+ब्राउज़र की प्रबंधित नीति से PostQuantumKeyAgreementEnabled को चालू पर लॉक करें (वैकल्पिक)।
+
 Lock Screen
 लॉक स्क्रीन
 
@@ -10883,8 +10994,14 @@ Rex सर्वर प्रबंधित करें…
 Open Token Manager…
 Token Manager खोलें…
 
+Open Transition Wizard…
+बदलाव सहायक खोलें…
+
 Manage its accounts and service in its window. Sync from Desktop… there moves yours over.
 उसके खाते और सेवा उसकी विंडो में प्रबंधित करें। वहाँ डेस्कटॉप से सिंक करें… आपके खाते ले जाता है।
+
+Managed policy keeps PostQuantumKeyAgreementEnabled on for Chrome/Chromium.
+प्रबंधित नीति Chrome/Chromium में PostQuantumKeyAgreementEnabled को चालू रखती है।
 
 Manage…
 प्रबंधित करें…
@@ -11833,6 +11950,9 @@ Next window to the tile's right
 
 Next workspace
 अगला कार्यक्षेत्र
+
+Next {}
+अगला बैकअप: {}
 
 Next {}.
 अगला: {}।
@@ -13142,6 +13262,12 @@ Olo Rex Client {}@{} के रूप में लॉगिन करता ह
 Olo Rex Client: Agents & Sessions
 Olo Rex Client: एजेंट और सत्र
 
+Olo Rex QUIC Host Link
+होस्ट से Olo Rex का QUIC कनेक्शन
+
+Olo Rex SSH Transport
+Olo Rex का SSH ट्रांसपोर्ट
+
 Olo Rex:
 Olo Rex:
 
@@ -13255,6 +13381,9 @@ Olo अपने एजेंट कौशल हर एजेंट की श�
 
 Olo upgrades once the build finishes. Your windows stay open.
 बिल्ड पूरा होते ही Olo अपग्रेड होगा। आपकी विंडो खुली रहेंगी।
+
+Olo uses post-quantum encryption
+Olo पोस्ट-क्वांटम एन्क्रिप्शन इस्तेमाल करता है
 
 Olo will download it (about {} MB), install it and reload in place.
 Olo इसे डाउनलोड (लगभग {} MB) और इंस्टॉल करके यहीं रीस्टार्ट होगा।
@@ -14527,6 +14656,9 @@ Preferences
 Preferences…
 वरीयताएँ…
 
+Prefers ML-KEM, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled while staying compatible with 2048-bit public web certificates.
+ML-KEM, ML-DSA और 256-बिट AEAD को प्राथमिकता देती है। SHA-1 हस्ताक्षर बंद हैं और 2048-बिट वाले सार्वजनिक वेब प्रमाणपत्र काम करते रहते हैं।
+
 Preparing Upload…
 अपलोड की तैयारी…
 
@@ -14911,6 +15043,9 @@ Range
 
 Rate limited
 बहुत ज़्यादा अनुरोध
+
+Re-enable PostQuantumKeyAgreementEnabled in Chrome/Chromium managed policies.
+Chrome/Chromium की प्रबंधित नीतियों में PostQuantumKeyAgreementEnabled फिर चालू करें।
 
 Reach its local servers
 उसके स्थानीय सर्वर तक पहुँचें
@@ -16444,6 +16579,9 @@ Second:
 Secondary click (three: middle)
 दूसरा क्लिक (तीन उँगलियाँ: बीच का क्लिक)
 
+Secret Service & Keyring Prompts
+Secret Service और कीरिंग के अनुरोध
+
 Section
 खंड
 
@@ -16697,6 +16835,9 @@ Set Background
 Set Model
 मॉडल सेट करें
 
+Set Policy to DEFAULT
+नीति को DEFAULT करें
+
 Set Rex up there if it needs it
 ज़रूरत हो तो वहाँ Rex सेट अप करें
 
@@ -16930,6 +17071,9 @@ Severity
 
 Shaping
 ट्रैफ़िक नियंत्रण
+
+Shaping {}.
+{} पर ट्रैफ़िक सीमा लागू है।
 
 Share
 साझा करें
@@ -17845,6 +17989,9 @@ Stop All
 Stop Controlling
 नियंत्रण छोड़ें
 
+Stop Deleting
+हटाना रोकें
+
 Stop Ignoring
 अनदेखा करना बंद करें
 
@@ -17853,6 +18000,9 @@ Stop Process
 
 Stop Recording
 रिकॉर्डिंग बंद करें
+
+Stop Remote Control
+रिमोट नियंत्रण रोकें
 
 Stop Saving
 सहेजना रोकें
@@ -17869,6 +18019,9 @@ Stop Screen…
 Stop Sharing
 साझा करना बंद करें
 
+Stop Tidying
+सफ़ाई रोकें
+
 Stop Updating
 अपडेट करना रोकें
 
@@ -17877,6 +18030,9 @@ Stop Updating…
 
 Stop Upload
 अपलोड रोकें
+
+Stop Validating
+जाँच रोकें
 
 Stop and remove system olo-armadad.service
 सिस्टम olo-armadad.service रोकें और हटाएँ
@@ -18008,6 +18164,9 @@ Stretch the charge and keep everyday work responsive.
 
 Stretch the remaining charge while keeping everyday work responsive.
 रोज़मर्रा के काम फुर्तीले रखते हुए बाकी चार्ज ज़्यादा देर चलाएँ।
+
+Strict CNSA 2.0: ML-KEM-1024 key exchange, NIST FIPS 204 ML-DSA-87 certificates, AES-256-GCM-SHA384, and SHA-384 pinning.
+CNSA 2.0 का सख़्त पालन: ML-KEM-1024 कुंजी विनिमय, ML-DSA-87 प्रमाणपत्र (NIST FIPS 204), AES-256-GCM-SHA384 और SHA-384 पिनिंग।
 
 Strikeout
 काटा हुआ टेक्स्ट
@@ -18141,6 +18300,9 @@ Switch the running daemon to the new build
 Switch to Battery Saver:
 बैटरी बचत पर जाएँ:
 
+Switch to DEFAULT
+DEFAULT पर जाएँ
+
 Switch to a woken program at once
 जागे हुए प्रोग्राम को तुरंत चलाएँ
 
@@ -18198,8 +18360,26 @@ Syncing…
 System
 सिस्टम
 
+System DNS queries are sent unencrypted
+सिस्टम की DNS क्वेरी बिना एन्क्रिप्शन के भेजी जाती हैं
+
+System DNS-over-TLS is enabled
+सिस्टम में DNS-over-TLS चालू है
+
 System Font
 सिस्टम फ़ॉन्ट
+
+System crypto policy (FUTURE) blocks 2048-bit web certificates
+सिस्टम की क्रिप्टो नीति (FUTURE) 2048-बिट वेब प्रमाणपत्र रोकती है
+
+System crypto policy ({}) disables post-quantum or strong encryption
+सिस्टम की क्रिप्टो नीति ({}) पोस्ट-क्वांटम या मज़बूत एन्क्रिप्शन बंद करती है
+
+System crypto policy is {}
+सिस्टम की क्रिप्टो नीति {} है
+
+System crypto policy is {} (post-quantum preferred)
+सिस्टम की क्रिप्टो नीति {} है (पोस्ट-क्वांटम को प्राथमिकता)
 
 Systemd Linger:
 systemd लिंगरिंग:
@@ -19105,6 +19285,15 @@ The move was given up
 The network couldn't be asked for receivers.
 नेटवर्क पर रिसीवर नहीं खोज सके।
 
+The network couldn't be forgotten.
+नेटवर्क भुलाया नहीं जा सका।
+
+The network couldn't be joined.
+नेटवर्क से जुड़ नहीं सके।
+
+The network couldn't be left.
+नेटवर्क से डिस्कनेक्ट नहीं हो सके।
+
 The network failed.
 नेटवर्क विफल रहा।
 
@@ -19672,6 +19861,9 @@ This computer is “{}”.
 
 This computer runs Fedora {}.
 इस कंप्यूटर पर Fedora {} चल रहा है।
+
+This computer uses Fedora's FUTURE crypto policy, which enforces OpenSSL @SECLEVEL=3 (3072-bit RSA minimum) and breaks everyday sites and tools that still serve 2048-bit TLS certificates (crates.io, PyPI, 1Password, Slack, AWS, cargo, pip, curl, git).
+यह कंप्यूटर Fedora की FUTURE क्रिप्टो नीति इस्तेमाल करता है। यह OpenSSL @SECLEVEL=3 (कम से कम 3072-बिट RSA) अनिवार्य करती है, इसलिए 2048-बिट TLS प्रमाणपत्र वाली रोज़मर्रा की साइटें और टूल काम नहीं करते (crates.io, PyPI, 1Password, Slack, AWS, cargo, pip, curl, git)।
 
 This computer's sensor sees when someone is in front of it.
 कंप्यूटर का सेंसर पहचानता है कि कोई इसके सामने है या नहीं।
@@ -21497,6 +21689,9 @@ Vault:
 Vaults
 तिजोरियाँ
 
+Vaults, Backups & Releases
+वॉल्ट, बैकअप और रिलीज़
+
 Verify Olo Agent Armada is completely removed
 जाँचें कि Olo Agent Armada पूरी तरह हट गया है
 
@@ -22084,6 +22279,9 @@ Why misses missed
 
 Wi-Fi
 Wi-Fi
+
+Wi-Fi couldn't be turned on or off.
+Wi-Fi चालू या बंद नहीं हो सका।
 
 Wi-Fi networks
 Wi-Fi नेटवर्क
@@ -22919,6 +23117,9 @@ couldn’t be opened
 couldn’t start: {}
 शुरू नहीं हो सका: {}
 
+creating SSH key: {}
+SSH कुंजी नहीं बन सकी: {}
+
 daemon error
 डेमन त्रुटि
 
@@ -22970,6 +23171,15 @@ earlier lines not shown
 
 empty
 खाली
+
+encoding private key: {}
+निजी कुंजी एन्कोड नहीं हो सकी: {}
+
+encoding public key: {}
+सार्वजनिक कुंजी एन्कोड नहीं हो सकी: {}
+
+encrypting SSH key with passphrase: {}
+पासफ़्रेज़ से SSH कुंजी एन्क्रिप्ट नहीं हो सकी: {}
 
 ended by signal {}
 सिग्नल {} से समाप्त
@@ -23825,6 +24035,12 @@ sudo without a password · {} min left · ends {}
 systemd is required on the target host
 लक्ष्य होस्ट पर systemd ज़रूरी है
 
+systemd-resolved currently sends DNS lookups in plaintext UDP/53. Opportunistic DNS-over-TLS upgrades queries to TLS whenever your resolver supports it and falls back on captive portals and LAN DNS (note: a few routers that silently drop port 853 can add a brief initial delay before fallback).
+systemd-resolved अभी DNS क्वेरी UDP/53 पर सादे टेक्स्ट में भेजता है। अवसरवादी DNS-over-TLS आपके DNS सर्वर का समर्थन मिलते ही TLS पर चला जाता है, और लॉगिन पेज वाले नेटवर्क और LAN के DNS पर सादे टेक्स्ट पर लौट आता है। (कुछ राउटर पोर्ट 853 को बिना बताए रोक देते हैं। तब शुरू में थोड़ी देर लग सकती है।)
+
+systemd-resolved encrypts DNS queries over TLS when supported by your resolver.
+आपके DNS सर्वर का समर्थन होने पर systemd-resolved DNS क्वेरी को TLS से एन्क्रिप्ट करता है।
+
 tags
 टैग
 
@@ -24339,6 +24555,10 @@ other: कैलेंडर में {n} और देखें…
 {n} SSH keys
 one: {n} SSH कुंजी
 other: {n} SSH कुंजियाँ
+
+{n} SSH keys use weak legacy algorithms
+one: {n} SSH कुंजी कमज़ोर, पुराना एल्गोरिदम इस्तेमाल करती है
+other: {n} SSH कुंजियाँ कमज़ोर, पुराने एल्गोरिदम इस्तेमाल करती हैं
 
 {n} Screens Selected
 one: {n} स्क्रीन चुनी गई
@@ -25032,6 +25252,9 @@ other: {n} कार्यरत
 
 {} ago · click a graph for another moment
 {} पहले · दूसरे क्षण के लिए ग्राफ़ पर क्लिक करें
+
+{} already exists; choose a new filename so existing keys are untouched.
+{} पहले से मौजूद है। दूसरा फ़ाइल नाम चुनें ताकि मौजूदा कुंजियाँ न बदलें।
 
 {} and {}
 {} और {}
@@ -26180,6 +26403,24 @@ other: {} ने इस होस्ट का स्क्रॉल इति�
 {} wants to run this with sudo{}:
 {} इसे sudo से चलाना चाहता है{}:
 
+{} wants to see a window and control this computer.
+{} कोई विंडो देखना और इस कंप्यूटर को नियंत्रित करना चाहता है।
+
+{} wants to see your screen and control this computer.
+{} आपकी स्क्रीन देखना और इस कंप्यूटर को नियंत्रित करना चाहता है।
+
+{} wants to see your screen or a window and control this computer.
+{} आपकी स्क्रीन या कोई विंडो देखना और इस कंप्यूटर को नियंत्रित करना चाहता है।
+
+{} wants to share a window.
+{} कोई विंडो साझा करना चाहता है।
+
+{} wants to share your screen or a window.
+{} आपकी स्क्रीन या कोई विंडो साझा करना चाहता है।
+
+{} wants to share your screen.
+{} आपकी स्क्रीन साझा करना चाहता है।
+
 {} wants your attention
 {} को आपका ध्यान चाहिए
 
@@ -26447,6 +26688,9 @@ Tailscale पर, {}
 {}, {}% of its life used
 {}, आयु का {}% इस्तेमाल हुआ
 
+{}, {}, {}-bit effective cipher
+{}, {}, प्रभावी {}-बिट साइफ़र
+
 {}. Click to pause or stop.
 {}। थामने या बंद करने के लिए क्लिक करें।
 
@@ -26656,6 +26900,9 @@ Tailscale पर, {}
 
 ~/.ssh/authorized_keys of olo-agent-armada is longer than {} MiB, or not a file, so Set Up neither reads it nor adds your key to it. Make it a file of keys as olo-agent-armada, or take it away.
 olo-agent-armada की ~/.ssh/authorized_keys {} MiB से बड़ी है, या फ़ाइल नहीं है, इसलिए सेट अप न इसे पढ़ता है न आपकी कुंजी इसमें जोड़ता है। olo-agent-armada के रूप में इसे कुंजियों की फ़ाइल बनाएँ, या इसे हटा दें।
+
+~/.ssh/config sets `{}`, which blocks OpenSSH from negotiating mlkem768x25519-sha256. Remove that line or place mlkem768x25519-sha256 first.
+~/.ssh/config में `{}` है, इसलिए OpenSSH mlkem768x25519-sha256 इस्तेमाल नहीं कर सकता। वह पंक्ति हटाएँ या mlkem768x25519-sha256 को सबसे पहले रखें।
 
 ~/Videos/raw, **/*.iso
 ~/Videos/raw, **/*.iso
@@ -27049,6 +27296,9 @@ Checking the focused field…
 The field “{}” in “{}” (window {}).
 “{}” फ़ील्ड, “{}” में (विंडो {})।
 
+The file couldn't be read.
+फ़ाइल पढ़ी नहीं जा सकी।
+
 Focus the field on the screen, then check it here.
 स्क्रीन पर फ़ील्ड को फ़ोकस करें, फिर यहाँ उसकी जाँच करें।
 
@@ -27342,6 +27592,9 @@ cloud {}%
 
 sun {}–{}
 सूर्य {} से {} तक
+
+system randomness failed: {}
+सिस्टम का रैंडम जनरेटर विफल रहा: {}
 
 {} {}
 {} {}
@@ -28465,6 +28718,9 @@ Settings file
 Disk space
 डिस्क की जगह
 
+Disk volume {} uses {}-bit encryption
+डिस्क वॉल्यूम {} में {}-बिट एन्क्रिप्शन है
+
 Versions
 संस्करण
 
@@ -28593,6 +28849,9 @@ nothing found
 
 Found on this computer
 इस कंप्यूटर पर मिला
+
+Found {}. Rotating an SSH key requires adding the new public key to GitHub and your servers before retiring the old one. Open the Post-Quantum Transition Wizard to generate a replacement Ed25519 key.
+मिला: {}। SSH कुंजी बदलते समय पहले नई सार्वजनिक कुंजी GitHub और अपने सर्वर पर जोड़ें, फिर पुरानी हटाएँ। पोस्ट-क्वांटम बदलाव सहायक नई Ed25519 कुंजी बनाता है।
 
 Search on Server
 सर्वर पर खोजें
@@ -29501,6 +29760,9 @@ Check the network connection, then try again. If the system's software was updat
 RPM Fusion's servers may be busy: try again in a while, or go on without it (Olo works without).
 RPM Fusion के सर्वर व्यस्त हो सकते हैं। बाद में फिर कोशिश करें या इसके बिना आगे बढ़ें। Olo इसके बिना भी चलता है।
 
+RSA keys smaller than 3072 bits still work (Olo warns rather than blocking), but fall short of transition guidance. Replace with Ed25519 when ready.
+3072 बिट से छोटी RSA कुंजियाँ अभी काम करती हैं (Olo रोकता नहीं, चेतावनी देता है), पर बदलाव के दिशानिर्देशों पर खरी नहीं उतरतीं। सुविधा होने पर इन्हें Ed25519 से बदलें।
+
 Finding Olo
 Olo खोजा जा रहा है
 
@@ -29527,6 +29789,9 @@ Try again.
 
 The limits on open files couldn't be raised ({}): Olo Doctor offers to raise them.
 खुली फ़ाइलों की सीमा नहीं बढ़ सकी ({})। Olo Doctor में इसे बढ़ा सकते हैं।
+
+The link couldn't be connected.
+लिंक कनेक्ट नहीं हो सका।
 
 Try again: this computer has no other login screen, so Olo needs its own.
 फिर कोशिश करें। इस कंप्यूटर पर कोई दूसरी लॉगिन स्क्रीन नहीं है, इसलिए Olo को अपनी स्क्रीन चाहिए।
@@ -29598,7 +29863,7 @@ Fixed.
 समस्या ठीक हो गई।
 
 Applied.
-सुझाव लागू हो गया।
+लागू हो गया।
 
 Fix {} {}
 {} {} ठीक करें
@@ -29788,6 +30053,9 @@ Disk Read
 
 Disk Written
 लेखन
+
+Disk encryption uses a 128-bit cipher
+डिस्क एन्क्रिप्शन 128-बिट साइफ़र इस्तेमाल करता है
 
 Electrical Power
 शक्ति
@@ -31175,6 +31443,24 @@ The fix lets it sleep for this boot.
 An app or display using the second card wakes it.
 कोई ऐप या डिस्प्ले दूसरे कार्ड का इस्तेमाल करता है तो कार्ड स्लीप से जाग जाता है।
 
+An app wants to see a window and control this computer.
+एक ऐप कोई विंडो देखना और इस कंप्यूटर को नियंत्रित करना चाहता है।
+
+An app wants to see your screen and control this computer.
+एक ऐप आपकी स्क्रीन देखना और इस कंप्यूटर को नियंत्रित करना चाहता है।
+
+An app wants to see your screen or a window and control this computer.
+एक ऐप आपकी स्क्रीन या कोई विंडो देखना और इस कंप्यूटर को नियंत्रित करना चाहता है।
+
+An app wants to share a window.
+एक ऐप कोई विंडो साझा करना चाहता है।
+
+An app wants to share your screen or a window.
+एक ऐप आपकी स्क्रीन या कोई विंडो साझा करना चाहता है।
+
+An app wants to share your screen.
+एक ऐप आपकी स्क्रीन साझा करना चाहता है।
+
 The {} graphics card's sleep isn't kept at boot
 कंप्यूटर शुरू होने पर {} ग्राफ़िक्स कार्ड की स्लीप सेटिंग बनी नहीं रहती
 
@@ -31270,6 +31556,12 @@ Intel ग्राफ़िक्स H.264 और HEVC डिकोड नही
 
 Windows' graphics memory stays in memory
 विंडो की ग्राफ़िक्स मेमोरी रैम में रहती है
+
+WireGuard ({}) relies on Curve25519 alone without a 256-bit PresharedKey, leaving recorded traffic vulnerable to quantum decryption. Adding a matching PresharedKey on both ends makes the tunnel post-quantum safe.
+WireGuard ({}) 256-बिट PresharedKey के बिना केवल Curve25519 पर निर्भर है। रिकॉर्ड किया गया ट्रैफ़िक क्वांटम कंप्यूटर से पढ़ा जा सकता है। दोनों सिरों पर एक ही PresharedKey जोड़ने से टनल सुरक्षित हो जाती है।
+
+WireGuard tunnel has no quantum-resistant pre-shared key
+WireGuard टनल में क्वांटम-रोधी प्री-शेयर्ड कुंजी नहीं है
 
 Swap is off, so Intel's graphics driver (xe) has nowhere to move windows' buffers out to.
 स्वैप बंद है, इसलिए Intel का ग्राफ़िक्स ड्राइवर (xe) विंडो के बफ़र उसमें नहीं भेज सकता।
@@ -31506,6 +31798,9 @@ Start “{}”?
 To resume paused or draining agents, choose “{}”.
 रुके हुए या अपना काम पूरा कर रहे एजेंट फिर से चलाने के लिए “{}” चुनें।
 
+To stop it, click the sharing icon in Deskbar and choose Stop Remote Control.
+इसे रोकने के लिए Deskbar में साझाकरण आइकन पर क्लिक करें और “रिमोट नियंत्रण रोकें” चुनें।
+
 The list of stopped agents changed. Choose “{}” again.
 बंद एजेंटों की सूची बदल गई है। फिर से “{}” चुनें।
 
@@ -31557,6 +31852,9 @@ Add a Google, Fastmail or IMAP account to read its mail here.
 
 TLS
 TLS
+
+TLS 1.3 X25519MLKEM768 + 256-bit AEAD, Rex QUIC ML-KEM-1024 + ML-DSA-87, SSH mlkem768x25519-sha256, Secret Service & prompts ML-KEM-1024 + XChaCha20-Poly1305, and 256-bit vaults and backups.
+TLS 1.3 में X25519MLKEM768 और 256-बिट AEAD, Rex QUIC में ML-KEM-1024 और ML-DSA-87, SSH में mlkem768x25519-sha256, Secret Service और अनुरोधों में ML-KEM-1024 और XChaCha20-Poly1305, और 256-बिट वॉल्ट और बैकअप।
 
 STARTTLS
 STARTTLS
@@ -31843,6 +32141,9 @@ Browser इस साइट के प्रमाणपत्र की पु�
 Browser doesn’t trust the issuer of this certificate.
 Browser को इस प्रमाणपत्र के जारीकर्ता पर भरोसा नहीं है।
 
+Browser enforces post-quantum TLS key exchange
+ब्राउज़र पोस्ट-क्वांटम TLS कुंजी विनिमय अनिवार्य करता है
+
 Browser is using the camera and microphone. Click to stop both.
 Browser कैमरे और माइक्रोफ़ोन का इस्तेमाल कर रहा है। दोनों को बंद करने के लिए क्लिक करें।
 
@@ -31854,6 +32155,9 @@ Browser माइक्रोफ़ोन का इस्तेमाल कर
 
 Browser opens only HTML files from this computer.
 Browser इस कंप्यूटर की सिर्फ़ HTML फ़ाइलें खोलता है।
+
+Browser policy disables post-quantum TLS key exchange
+ब्राउज़र की नीति पोस्ट-क्वांटम TLS कुंजी विनिमय बंद करती है
 
 Browser reloads these pages when you return. If memory runs low, it can free sleeping tabs sooner.
 जब आप इन पेजों पर लौटते हैं, तो Browser इन्हें फिर लोड करता है। मेमोरी कम होने पर वह सोए हुए टैब की मेमोरी पहले भी खाली कर सकता है।
@@ -32011,6 +32315,9 @@ DNS {} · कनेक्शन {} · प्रतीक्षा {} · प्�
 DOM
 DOM
 
+DSA is cryptographically broken and disabled in modern OpenSSH. Generate a replacement Ed25519 key.
+DSA क्रिप्टोग्राफ़ी के स्तर पर टूट चुका है और नए OpenSSH में बंद है। नई Ed25519 कुंजी बनाएँ।
+
 Dark Pages
 गहरे रंग वाले पेज
 
@@ -32106,6 +32413,9 @@ Get Code
 
 HTTPS connection
 HTTPS कनेक्शन
+
+HTTPS, Mail, Calendar & Updates (TLS 1.3)
+HTTPS, Mail, कैलेंडर और अपडेट (TLS 1.3)
 
 Handles
 हैंडल
@@ -32865,6 +33175,12 @@ Disable
 Enable
 चालू करें
 
+Enable Browser PQC
+ब्राउज़र में PQC चालू करें
+
+Enable DNS-over-TLS
+DNS-over-TLS चालू करें
+
 Needs Sign-In
 साइन इन ज़रूरी
 
@@ -33266,6 +33582,9 @@ Change how {} signs in?
 
 {} will use {} in every project on this host. Running agents will pause and start fresh sessions.
 {} इस होस्ट के सभी प्रोजेक्ट में {} का इस्तेमाल करेगा। चल रहे एजेंट कुछ देर रुककर नए सत्र शुरू करेंगे।
+
+{} with {} ({}-bit key).
+{}, {} ({}-बिट कुंजी)।
 
 Change the account for {}?
 क्या {} का खाता बदलें?
@@ -33824,6 +34143,9 @@ Some runs are unavailable.
 Switch project
 प्रोजेक्ट बदलें
 
+Switch system crypto policy from {} to DEFAULT.
+सिस्टम की क्रिप्टो नीति {} से बदलकर DEFAULT करें।
+
 Unknown result
 अज्ञात नतीजा
 
@@ -33851,6 +34173,12 @@ other: {n} रन लोड हुए
 
 {} on {}
 {} ({})
+
+{} on {} (loading)
+{} ({}, लोड हो रहा है)
+
+{} on {} (paused)
+{} ({}, रुका हुआ)
 
 {} passed
 {} सफल
@@ -34344,6 +34672,9 @@ Agent folder: {}
 
 Allow account MCP servers and connectors
 खाते के MCP सर्वर और कनेक्टर की अनुमति दें
+
+Allow an app to control this computer?
+क्या किसी ऐप को यह कंप्यूटर नियंत्रित करने दें?
 
 Already installed
 पहले से इंस्टॉल है
@@ -35784,6 +36115,9 @@ The supervisor hasn’t found anything wrong with this process, and hasn’t cha
 The supervisor is off
 निगरानी बंद है
 
+The system crypto policy in /etc/crypto-policies/config is set to {}. This weakens or disables ML-KEM post-quantum key exchange and modern cipher preferences across OpenSSL, GnuTLS, NSS, and OpenSSH. Switching to DEFAULT restores post-quantum ML-KEM / ML-DSA and 256-bit AEAD priority system-wide without breaking 2048-bit web certificates, and can be undone from Olo Doctor.
+/etc/crypto-policies/config में क्रिप्टो नीति {} है। यह OpenSSL, GnuTLS, NSS और OpenSSH में ML-KEM पोस्ट-क्वांटम कुंजी विनिमय और आधुनिक साइफ़र की प्राथमिकता को कमज़ोर या बंद करती है। DEFAULT पूरे सिस्टम में ML-KEM, ML-DSA और 256-बिट AEAD को फिर प्राथमिकता देती है और 2048-बिट वेब प्रमाणपत्र काम करते रहते हैं। इसे Olo Doctor में पूर्ववत किया जा सकता है।
+
 Touch the pad to see how quickly its reports arrive
 देरी देखने के लिए टचपैड छुएँ
 
@@ -35992,6 +36326,9 @@ Key Use
 
 Key Use:
 कुंजी का उपयोग:
+
+Key filename must use letters, digits, '-', '_' or '.' with no path separators.
+कुंजी के फ़ाइल नाम में केवल अक्षर, अंक, “-”, “_” या “.” हो सकते हैं, पथ विभाजक नहीं।
 
 Key fingerprint (SHA-256)
 कुंजी की फ़िंगरप्रिंट (SHA-256)
@@ -36287,6 +36624,9 @@ Show or Hide Runs
 Stop Auto Answer
 अपने आप जवाब देना रोकें
 
+Stop Backing Up
+बैकअप रोकें
+
 Switch Project
 प्रोजेक्ट बदलें
 
@@ -36490,6 +36830,12 @@ Share Until Tomorrow
 
 Share Until…
 इस समय तक साझा करें…
+
+Share Your Screen
+अपनी स्क्रीन साझा करें
+
+Share and Control Your Screen
+अपनी स्क्रीन साझा और नियंत्रित करें
 
 Share for 1 Hour
 1 घंटे के लिए साझा करें
@@ -37429,6 +37775,9 @@ other: {n} संपादित वीडियो मूल फ़ाइलो
 It closes once it’s sent.
 संदेश भेजे जाने के बाद यह बंद होगा।
 
+It couldn't be disconnected.
+डिस्कनेक्ट नहीं हो सका।
+
 {} · Recorder
 {} · स्क्रीन रिकॉर्डर
 
@@ -37561,6 +37910,9 @@ Only one person’s Remote Desktop can answer before sign-in on this computer. {
 Switch
 बदलें
 
+Switch Fedora crypto policy from FUTURE back to DEFAULT (keeps ML-KEM & ML-DSA first without breaking developer tools).
+Fedora की क्रिप्टो नीति FUTURE से वापस DEFAULT करें (ML-KEM और ML-DSA की प्राथमिकता बनी रहती है और डेवलपर टूल काम करते हैं)।
+
 Needs Olo’s login screen on this computer.
 इस कंप्यूटर पर Olo की लॉगिन स्क्रीन चाहिए।
 
@@ -37572,6 +37924,9 @@ Play sound on the other device
 
 The connected device didn’t ask for sound when it connected.
 कनेक्ट किए गए डिवाइस ने कनेक्ट होते समय आवाज़ नहीं माँगी।
+
+The connection couldn't be changed.
+कनेक्शन बदला नहीं जा सका।
 
 Share the clipboard’s text
 क्लिपबोर्ड का टेक्स्ट साझा करें
@@ -37944,6 +38299,12 @@ The Trash on this host leads out of your home, so nothing is moved to it from he
 The Trash’s own folders can’t be changed from here.
 रद्दी के अपने फ़ोल्डर यहाँ से नहीं बदले जा सकते।
 
+The VPN couldn't be connected.
+VPN कनेक्ट नहीं हो सका।
+
+The VPN couldn't be removed.
+VPN हटाया नहीं जा सका।
+
 The folder couldn’t be made: {}.
 फ़ोल्डर नहीं बनाया जा सका: {}।
 
@@ -37955,6 +38316,9 @@ The host couldn’t read what was asked of it. Start the download again.
 
 The host’s list of the items to download is damaged, so nothing was downloaded.
 डाउनलोड किए जाने वाले आइटम की होस्ट की सूची ख़राब है, इसलिए कुछ भी डाउनलोड नहीं हुआ।
+
+The hotspot couldn't be started.
+हॉटस्पॉट शुरू नहीं हो सका।
 
 The record of where “{}” came from is damaged.
 “{}” कहाँ से आया था, इसका रिकॉर्ड ख़राब है।
@@ -37979,6 +38343,9 @@ There’s no record of where “{}” came from, so it can’t be put back: {}.
 
 There’s nothing at {}.
 {} पर कुछ नहीं है।
+
+These apps choose the Secret Service’s 1024-bit Diffie-Hellman key exchange or no encryption. Olo Secrets accepts both so that they keep working.
+ये ऐप Secret Service का 1024-बिट Diffie-Hellman कुंजी विनिमय चुनते हैं या कोई एन्क्रिप्शन नहीं। Olo Secrets दोनों स्वीकार करता है ताकि ये काम करते रहें।
 
 This download has more than 100,000 items. Download fewer at a time.
 इस डाउनलोड में 100,000 से ज़्यादा आइटम हैं। एक बार में कम डाउनलोड करें।
@@ -38009,6 +38376,9 @@ Your home folder itself can’t be changed from here.
 
 Your whole home can’t be downloaded at once. Choose the items in it.
 आपका पूरा होम फ़ोल्डर एक साथ डाउनलोड नहीं किया जा सकता। उसके आइटम चुनें।
+
+Your ~/.ssh/config overrides SSH key exchange without post-quantum algorithms
+आपका ~/.ssh/config पोस्ट-क्वांटम एल्गोरिदम के बिना SSH कुंजी विनिमय तय करता है
 
 {} isn’t in a folder: part of the way there is a file.
 {} किसी फ़ोल्डर में नहीं है: पथ का एक हिस्सा फ़ाइल है।

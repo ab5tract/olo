@@ -53,6 +53,9 @@ mod settings;
 mod shortcuts;
 mod shot;
 mod stream;
+#[cfg(test)]
+#[path = "../../../tools/dev/test_language.rs"]
+mod test_language;
 mod ui;
 mod wallpaper;
 

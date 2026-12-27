@@ -250,11 +250,13 @@ pub(crate) enum Detail {
     Swap(u64),
     Menu(&'static [&'static str]),
     Phrase(&'static str, Vec<Detail>),
+    /// One of Olo's own sentences, as a check keeps it (in English).
+    Said(String),
     Count(&'static str, u64),
     List(Join, Vec<Detail>),
 }
 
-use Detail::{Count, Data, Entries, Gigabytes, List, Menu, Number, Phrase, Swap};
+use Detail::{Count, Data, Entries, Gigabytes, List, Menu, Number, Phrase, Said, Swap};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Join {
@@ -281,7 +283,8 @@ impl Join {
 impl Detail {
     fn text(&self, window: bool) -> String {
         match self {
-            Data(s) => s.clone(),
+            Said(s) if window => words::of_said(s),
+            Data(s) | Said(s) => s.clone(),
             Number(n) | Entries(n) if window => olo_kit::style::integer(*n),
             Number(n) => olo_kit::style::english_integer(*n),
             Entries(n) => n.to_string(),
@@ -328,7 +331,7 @@ impl Report {
         debug_assert!(old.is_none_or(|previous| previous == self.details[key]), "conflicting text for {key}");
     }
 
-    fn describe(&mut self, id: &str, parts: Detail) -> String {
+    pub(crate) fn describe(&mut self, id: &str, parts: Detail) -> String {
         let english = parts.text(false);
         self.keep_detail(id, parts);
         english

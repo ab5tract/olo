@@ -652,6 +652,52 @@ fn ui_lint_an_older_server_offers_no_reset_that_changes_nothing() {
     }
 }
 
+/// The Bluetooth panel sends a person to the AirPods panel for this
+/// setting only while AirPods of theirs are in its list. The window grows
+/// for the note, and the buttons stay where they are: the pointer may be
+/// on one.
+#[ignore = "live: rendering, headless windows"]
+#[test]
+fn ui_lint_bluetooth_points_to_the_airpods_panel_for_airpods_alone() {
+    let mut lint = Lint::new();
+    fresh();
+    let panel = Panel::Bluetooth;
+    let (w, h) = panel.design();
+    let options = WindowOptions::new(panel.window_title(), w, h).fits_content();
+    // Whether it points there, how high the window is, and where the buttons
+    // right under its list are.
+    let mut shown = || {
+        let said = Some(olo_kit::words::tr("For AirPods, set this in Preferences ▸ AirPods."));
+        let nodes = lint.trees(&options, move |cx| PanelView::new(panel, Settings::default(), cx)).swap_remove(0).1;
+        let search = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr("Searching…"))).expect("the first button");
+        (nodes.iter().any(|n| n.name.as_deref() == said || n.value.as_deref() == said), nodes[0].height, search.y)
+    };
+    let (pointed, height, buttons) = shown();
+    assert!(pointed && height > h, "the test's devices have a pair: {height}");
+    // (The panel's own link, made as it opened; its devices are put back
+    // for the other tests, which wait for this one's lint.)
+    let link = crate::bluetooth::link(olo_kit::Proxy::new(|_| {}));
+    let was = link.shared.lock().unwrap().status.clone();
+    let with = |paired: Option<bool>| {
+        let mut status = was.clone().unwrap().unwrap();
+        status.devices.retain_mut(|d| {
+            let airpods = d.modalias.as_deref().is_some_and(olo_system::airpods::is_airpods);
+            if airpods {
+                d.paired = paired == Some(true);
+            }
+            !airpods || paired.is_some()
+        });
+        link.shared.lock().unwrap().status = Some(Ok(status));
+    };
+    with(Some(false));
+    let unpaired = shown();
+    with(None);
+    let none = shown();
+    link.shared.lock().unwrap().status = was.clone();
+    assert_eq!(unpaired, (false, h, buttons), "AirPods near by, but another person's");
+    assert_eq!(none, (false, h, buttons), "other headphones alone");
+}
+
 #[ignore = "live: rendering, headless windows"]
 #[test]
 fn ui_lint_every_panel() {

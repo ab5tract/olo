@@ -94,6 +94,7 @@
 24 months
 24-hour clock
 256 MB a screen
+256-bit XChaCha20-Poly1305 + Argon2id across Passwords, Secrets, Token Manager, Preferences, and DiskBackup; SHA-512 release checksums.
 26 weeks
 3 Seconds
 3 days
@@ -152,6 +153,7 @@ A WireGuard file (from the server, or wg-quick's) is kept with its keys; its DNS
 A backup reads one file at a time, and leaves what it read out of memory: it never takes much of either.
 A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
+A browser policy explicitly sets PostQuantumKeyAgreementEnabled to false, downgrading HTTPS connections in Chrome/Chromium to classical X25519. Writing Olo's managed policy restores ML-KEM hybrid TLS key exchange.
 A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
 A build of Olo is running: Olo upgrades as soon as it has finished.
 A build of Olo is still running.
@@ -465,6 +467,7 @@ Allow the terminals you type in on “{}” to sign in with your SSH keys? Its t
 Allow {} to add an item to {}?
 Allow {} to add “{}” to {}?
 Allow {} to change “{}” in {}?
+Allow {} to control this computer?
 Allow {} to delete “{}” from {}?
 Allow {} to move “{}” from {} to {}?
 Allow {} to move “{}” to the Archive?
@@ -523,6 +526,7 @@ Always dark
 Always float the application, or not
 Always light
 Always on Top
+An SSH key uses a weak legacy algorithm
 An account can answer again.
 An account is moved from a host reached over SSH, with another such host connected to move it to.
 An admin SSH key is needed
@@ -618,6 +622,7 @@ App caches
 App password:
 AppImages
 Appearance
+Apple AirPlay & AirPods BLE
 Apple {} GPU
 Applications
 Applications with no windows under “Running”
@@ -1176,6 +1181,7 @@ Chosen in Preferences.
 Chosen or Not
 Chosen outside dnf
 Chosen: {} takes it up at its next start.
+Chrome Extensions (CRX3) & Telegram
 Chrome Olo Starts
 Chrome and Slack
 Chrome blocked it.
@@ -1183,6 +1189,8 @@ Chrome couldn’t be put on the host (its installer ended with status {}). Scree
 Chrome couldn’t be put on the host yet: its installer can’t start there until the host has the libraries Olo’s programs need. Check Again puts it.
 Chrome couldn’t be put on the host. Screens work without it.
 Chrome holds it, as it may be harmful: keep it or delete it in Chrome’s Downloads.
+Chrome/Chromium already negotiates ML-KEM hybrid TLS by default; installing Olo's managed policy locks PostQuantumKeyAgreementEnabled on so it cannot silently turn off if an experiment flag resets.
+Chrome/Chromium post-quantum TLS policy isn't locked on
 Chrome: Bookmarks and History
 Chrome: Developer
 Chrome: Going Places
@@ -1851,6 +1859,7 @@ Done with the exercises
 Done {}
 Done.
 Done: {}
+Don’t Allow
 Don’t Cancel
 Don’t Make It
 Don’t Save
@@ -1994,11 +2003,13 @@ Empty file.
 Empty the Collector
 Emptying the Trash
 Enable Screen Saver
+Enable opportunistic DNS-over-TLS in systemd-resolved (optional).
 Enable systemd lingering for {}
 Enclosing Folder
 Encode With
 Encode on:
 Encrypt it with a passphrase
+Encrypted volume {} uses 128-bit effective symmetric strength (64-bit post-quantum Grover security). Back up with Olo DiskBackup first, then follow the Transition Wizard's offline AES-256-XTS re-encryption guide.
 End
 End Date and Time
 End Elevation
@@ -2014,6 +2025,7 @@ Ended the test (process {}): its slots go back to the pool.
 Ended the test (process {}, made up).
 Ends a turn going on; Codex’s windows reconnect.
 Ends:
+Enforces strong ciphers and post-quantum ML-KEM / ML-DSA across OpenSSL, GnuTLS, NSS, and OpenSSH.
 English (Australia)
 English (UK)
 English (US)
@@ -2115,6 +2127,8 @@ Everyone with an account on {} may sign in. The list is kept in {}.
 Everything
 Everything Else
 Everything else's brightness
+Everything in the one you choose is shown until you stop sharing.
+Everything in the one you choose is shown.
 Everything it needs looked for, in {}.
 Exit Full Screen
 Exit code
@@ -2137,6 +2151,7 @@ Expression
 Extended desktop
 Extensions
 Extensions:
+External libsecret Apps (Chrome, Slack)
 Extra High
 Extract All
 Extract Here
@@ -2145,6 +2160,8 @@ Extract Selected…
 Extract To…
 Extreme
 FD
+FIDO2 / WebAuthn Passkeys
+FIPS 203 ML-KEM-1024 + HKDF-SHA-384 + 256-bit XChaCha20-Poly1305 on D-Bus between Olo’s own programs. Other apps use the Secret Service’s older encryption, or none if they ask for none.
 FOLDER
 Fable 5.1
 Face Unlock
@@ -2190,6 +2207,7 @@ Feb
 Fedora
 Fedora {} is out too: after this upgrade, the next.
 Fedora {} is out.
+Fedora's DEFAULT policy already puts X25519MLKEM768, mlkem768x25519-sha256, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled, without breaking web compatibility. Click Ignore if you intentionally want FUTURE.
 Fedora’s list of releases couldn’t be read: {}
 Feels like
 Feels like {}
@@ -2269,6 +2287,10 @@ Fix
 Fix and apply what's checked
 Fix in Olo Doctor…
 Fixed ({})
+Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).
+Fixed by CTAP2 hardware keys and WebAuthn ES256 relying parties (local Olo FIDO seal uses 256-bit XChaCha20-Poly1305).
+Fixed by Chromium's CRX3 P-256 manifest format and Telegram's MTProto 2.0 servers.
+Fixed by Google's Cast protocol (TLS with a certificate the receiver signs itself, AES-128-CTR for a live screen, no encryption for a film file). Use a Chromecast only on a network you trust. Another device there could answer in its place and get what you play or show.
 Fleet
 Flip Horizontal
 Flip Vertical
@@ -2315,6 +2337,7 @@ For 1 Hour
 For 15 Minutes
 For 4 Hours
 For 5 Minutes
+For AirPods, set this in Preferences ▸ AirPods.
 For Every Link
 For a Day
 For ever
@@ -2466,6 +2489,7 @@ Good. Now lift it.
 Good. Now lift your hand.
 Google
 Google (8.8.8.8)
+Google Cast (Chromecast)
 Google Chrome
 Google Chrome is installed on this computer, but Olo has no copy of its own.\n\nOlo can start the installed Chrome, which your system keeps up to date, or download its own from Google into your home folder. Olo Passwords works only in Olo’s own copy.
 Google Chrome isn’t installed on this computer.
@@ -2614,6 +2638,8 @@ How windy will it be tomorrow?
 How’s the weekend looking?
 Humidity
 Humidity and pressure ({})
+Hybrid X25519MLKEM768 key exchange preferred first with 256-bit AES-256-GCM / ChaCha20-Poly1305.
+Hybrid mlkem768x25519-sha256 and 256-bit AEAD ciphers preferred first, with non-blocking fallback and warning notifications for older hosts or keys.
 Hyper key:
 I/O Pressure
 ID
@@ -2814,6 +2840,13 @@ Issued to
 It Matches
 It backs up once the computer is connected by a cable. {}. {}.
 It backs up once the computer is plugged in. {}. {}.
+It can move the pointer and click as you do, until you stop it.
+It can move the pointer, click and touch the screen as you do, until you stop it.
+It can touch the screen as you do, until you stop it.
+It can type and touch the screen as you do, until you stop it.
+It can type as you do, until you stop it.
+It can type, move the pointer and click as you do, until you stop it.
+It can type, move the pointer, click and touch the screen as you do, until you stop it.
 It can’t be stopped once it has started.
 It couldn’t be fetched: {}
 It couldn’t be reached ({}). Olo keeps trying.
@@ -2988,6 +3021,8 @@ Select an item above to see its fields here.
 Send Comment
 Setting up the Vault service…
 Share For
+Share Screen
+Share Screen and Control
 Share with project’s agents
 Show Comments
 Show Fewer
@@ -3469,6 +3504,8 @@ Location
 Lock
 Lock & presence
 Lock After
+Lock On Browser PQC
+Lock PostQuantumKeyAgreementEnabled on via managed browser policy (optional).
 Lock Screen
 Lock Terminal
 Lock after idle for:
@@ -3602,7 +3639,9 @@ Manage Hosts…
 Manage Host…
 Manage Rex Server…
 Open Token Manager…
+Open Transition Wizard…
 Manage its accounts and service in its window. Sync from Desktop… there moves yours over.
+Managed policy keeps PostQuantumKeyAgreementEnabled on for Chrome/Chromium.
 Manage…
 Manually
 Many providers need an app password for Olo instead of your account password. Olo keeps the password in your login keyring.
@@ -3919,6 +3958,7 @@ Next window below the tile
 Next window to the tile's left
 Next window to the tile's right
 Next workspace
+Next {}
 Next {}.
 Nice
 Night Mode
@@ -4355,6 +4395,8 @@ Olo Rex Client sets these as {}:
 Olo Rex Client signs in as {} with an SSH key from Olo Passwords, and changes nothing until that works.
 Olo Rex Client signs in as {}@{}, as it will to connect.
 Olo Rex Client: Agents & Sessions
+Olo Rex QUIC Host Link
+Olo Rex SSH Transport
 Olo Rex:
 Olo couldn’t find this address’s servers.
 Olo couldn’t make a secure connection to {}. Check the port and security.
@@ -4393,6 +4435,7 @@ Olo signs in to both servers and signs out again. No mail is sent.
 Olo signs in with it to check the servers.
 Olo updates its skills for agents at each agent’s start, or now.
 Olo upgrades once the build finishes. Your windows stay open.
+Olo uses post-quantum encryption
 Olo will download it (about {} MB), install it and reload in place.
 Olo {} is available: update this computer first
 Olo {} is on the host
@@ -4816,6 +4859,7 @@ Precipitation ({})
 Preemption
 Preferences
 Preferences…
+Prefers ML-KEM, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled while staying compatible with 2048-bit public web certificates.
 Preparing Upload…
 Presence
 Presentation
@@ -4944,6 +4988,7 @@ Ran for
 Ran {n} jobs again.
 Range
 Rate limited
+Re-enable PostQuantumKeyAgreementEnabled in Chrome/Chromium managed policies.
 Reach its local servers
 Reach their local servers
 Reaches:
@@ -5453,6 +5498,7 @@ Second
 Second folder
 Second:
 Secondary click (three: middle)
+Secret Service & Keyring Prompts
 Section
 Section:
 Section: {}
@@ -5537,6 +5583,7 @@ Set Aside
 Set Aside…
 Set Background
 Set Model
+Set Policy to DEFAULT
 Set Rex up there if it needs it
 Set Time Zone
 Set Up
@@ -5615,6 +5662,7 @@ Setup Stopped
 Seventh folder
 Severity
 Shaping
+Shaping {}.
 Share
 Shared
 Shared across hosts for audit logs and live operator presence.
@@ -5919,17 +5967,21 @@ Stop
 Stop After This Step
 Stop All
 Stop Controlling
+Stop Deleting
 Stop Ignoring
 Stop Process
 Stop Recording
+Stop Remote Control
 Stop Saving
 Stop Scanning
 Stop Screen
 Stop Screen…
 Stop Sharing
+Stop Tidying
 Stop Updating
 Stop Updating…
 Stop Upload
+Stop Validating
 Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 Stop asked
@@ -5973,6 +6025,7 @@ Store
 Stream closed: {}
 Stretch the charge and keep everyday work responsive.
 Stretch the remaining charge while keeping everyday work responsive.
+Strict CNSA 2.0: ML-KEM-1024 key exchange, NIST FIPS 204 ML-DSA-87 certificates, AES-256-GCM-SHA384, and SHA-384 pinning.
 Strikeout
 Stripes:
 Strong
@@ -6017,6 +6070,7 @@ Switch applications on the workspaces showing
 Switch automatically between this computer and your iPhone
 Switch the running daemon to the new build
 Switch to Battery Saver:
+Switch to DEFAULT
 Switch to a woken program at once
 Switch windows of the application
 Switch {} Account
@@ -6036,7 +6090,13 @@ Syncing with 1Password…
 Syncing with {} makes {}. Nothing changes on either side until you apply them.
 Syncing…
 System
+System DNS queries are sent unencrypted
+System DNS-over-TLS is enabled
 System Font
+System crypto policy (FUTURE) blocks 2048-bit web certificates
+System crypto policy ({}) disables post-quantum or strong encryption
+System crypto policy is {}
+System crypto policy is {} (post-quantum preferred)
 Systemd Linger:
 TCP opened in
 TCP/IP
@@ -6337,6 +6397,9 @@ The most powerful ({})
 The move didn’t finish, and {} is stopped
 The move was given up
 The network couldn't be asked for receivers.
+The network couldn't be forgotten.
+The network couldn't be joined.
+The network couldn't be left.
 The network failed.
 The new harness reads its account’s connectors from its own settings.
 The new harness uses its default effort.
@@ -6526,6 +6589,7 @@ This computer has no battery.
 This computer is “{}” to receivers.
 This computer is “{}”.
 This computer runs Fedora {}.
+This computer uses Fedora's FUTURE crypto policy, which enforces OpenSSL @SECLEVEL=3 (3072-bit RSA minimum) and breaks everyday sites and tools that still serve 2048-bit TLS certificates (crates.io, PyPI, 1Password, Slack, AWS, cargo, pip, curl, git).
 This computer's sensor sees when someone is in front of it.
 This computer’s Olo is older and keeps only each item’s fields and tags. To bring attachments and sections too, update Olo on this computer before you import.
 This computer’s Olo is older and keeps only each item’s fields. To bring attachments, sections and tags too, update Olo on this computer before you import.
@@ -7130,6 +7194,7 @@ Vault Passwords
 Vault Service Unavailable
 Vault:
 Vaults
+Vaults, Backups & Releases
 Verify Olo Agent Armada is completely removed
 Verify olo-armadad is healthy
 Verify the SSH address and that your SSH key (agent, op://, or key file) is authorized for this user. Nothing on {} was changed.
@@ -7326,6 +7391,7 @@ Who’s Here: {}
 Why
 Why misses missed
 Wi-Fi
+Wi-Fi couldn't be turned on or off.
 Wi-Fi networks
 Wi-Fi: there's no NetworkManager here to save the networks in.
 Wi-Fi: {} didn't come along ({}, set up with the other computer's certificates): join {} again here.
@@ -7602,6 +7668,7 @@ couldn't save the boost: {}
 couldn't save the setting: {}
 couldn’t be opened
 couldn’t start: {}
+creating SSH key: {}
 daemon error
 day
 default
@@ -7619,6 +7686,9 @@ e.g. Build Server
 e.g. Website
 earlier lines not shown
 empty
+encoding private key: {}
+encoding public key: {}
+encrypting SSH key with passphrase: {}
 ended by signal {}
 ending one gives its slots back to the pool
 entry model {}
@@ -7900,6 +7970,8 @@ sudo requires a password on this host
 sudo typed at a shell asks in a window of Olo’s, where Touch ID and a security key answer too. A command with no terminal, as an agent’s, always asks there.
 sudo without a password · {} min left · ends {}
 systemd is required on the target host
+systemd-resolved currently sends DNS lookups in plaintext UDP/53. Opportunistic DNS-over-TLS upgrades queries to TLS whenever your resolver supports it and falls back on captive portals and LAN DNS (note: a few routers that silently drop port 853 can add a brief initial delay before fallback).
+systemd-resolved encrypts DNS queries over TLS when supported by your resolver.
 tags
 taken as at least {}% busy
 tan is undefined there
@@ -8067,6 +8139,7 @@ your own picture
 {n} Jobs Selected
 {n} More in Calendar…
 {n} SSH keys
+{n} SSH keys use weak legacy algorithms
 {n} Screens Selected
 {n} Token Manager accounts can’t serve
 {n} account programs
@@ -8137,7 +8210,6 @@ your own picture
 {n} more lines aren’t shown: it isn’t offered to copy.
 {n} more waiting
 {n} need you
-{n} new
 {n} new items in Activity
 {n} new items on Agent Pins
 {n} new notifications
@@ -8257,6 +8329,7 @@ your own picture
 {} added a reminder for {}: {}
 {} ago
 {} ago · click a graph for another moment
+{} already exists; choose a new filename so existing keys are untouched.
 {} and {}
 {} and {} are typing…
 {} and {} more
@@ -8639,6 +8712,12 @@ Olo couldn’t restore the previous settings for {}. Check the display settings.
 {} waits on an approval: it gets this once that’s answered.
 {} waits on you at its terminal: it gets this once you’ve gone on from there.
 {} wants to run this with sudo{}:
+{} wants to see a window and control this computer.
+{} wants to see your screen and control this computer.
+{} wants to see your screen or a window and control this computer.
+{} wants to share a window.
+{} wants to share your screen or a window.
+{} wants to share your screen.
 {} wants your attention
 {} was added.
 {} was already removed.
@@ -8728,6 +8807,7 @@ Olo couldn’t restore the previous settings for {}. Check the display settings.
 {}, {} shown in this Terminal.
 {}, {}%
 {}, {}% of its life used
+{}, {}, {}-bit effective cipher
 {}. Click to pause or stop.
 {}. Click to put its applications away.
 {}. Click to resume or stop.
@@ -8798,6 +8878,7 @@ Olo couldn’t restore the previous settings for {}. Check the display settings.
 ~/.local/state/olo-armada kept as requested
 ~/.local/state/olo-armada removed
 ~/.ssh/authorized_keys of olo-agent-armada is longer than {} MiB, or not a file, so Set Up neither reads it nor adds your key to it. Make it a file of keys as olo-agent-armada, or take it away.
+~/.ssh/config sets `{}`, which blocks OpenSSH from negotiating mlkem768x25519-sha256. Remove that line or place mlkem768x25519-sha256 first.
 ~/Videos/raw, **/*.iso
 ~/go/pkg/mod, ~/.cache/go-build
 ~/tmp belongs to another account
@@ -8927,6 +9008,7 @@ Check Focused Field
 Check the focused field again.
 Checking the focused field…
 The field “{}” in “{}” (window {}).
+The file couldn't be read.
 Focus the field on the screen, then check it here.
 Sent {} characters to the checked window.
 The screen stopped answering. The last character may have reached the window.
@@ -9025,6 +9107,7 @@ cloud {}%
 {} {}%, {}
 {} {}%
 sun {}–{}
+system randomness failed: {}
 {} {}
 Demo (made up)
 A made-up place
@@ -9393,6 +9476,7 @@ Proxy
 Came with
 Settings file
 Disk space
+Disk volume {} uses {}-bit encryption
 Versions
 Installed as
 Licence
@@ -9436,6 +9520,7 @@ Mail From
 Mail To
 nothing found
 Found on this computer
+Found {}. Rotating an SSH key requires adding the new public key to GitHub and your servers before retiring the old one. Open the Post-Quantum Transition Wizard to generate a replacement Ed25519 key.
 Search on Server
 Only each mailbox's newest mail is kept here: search on the server for the rest, or everywhere kept with “in:anywhere”.
 {} cannot start because pool.accounts is missing. Restore the file from backup.
@@ -9736,6 +9821,7 @@ The Installer installs on Fedora Workstation 44 or newer, and on Arch Linux and 
 Check the network connection, then try again.
 Check the network connection, then try again. If the system's software was updating, let it finish first.
 RPM Fusion's servers may be busy: try again in a while, or go on without it (Olo works without).
+RSA keys smaller than 3072 bits still work (Olo warns rather than blocking), but fall short of transition guidance. Replace with Ed25519 when ready.
 Finding Olo
 Check the network connection, then try again: what has come so far is kept.
 Try again: if the archive was damaged, it's downloaded again.
@@ -9745,6 +9831,7 @@ Make some room in your home folder, then try again.
 The archive is missing a part: try again.
 Try again.
 The limits on open files couldn't be raised ({}): Olo Doctor offers to raise them.
+The link couldn't be connected.
 Try again: this computer has no other login screen, so Olo needs its own.
 Try again, or leave it out: Olo is on the login screen's session menu either way.
 Try again, or leave it out.
@@ -9831,6 +9918,7 @@ Each suggestion, from the question to the answer sent
 Slower than brush waits: some hints are brush’s own
 Disk Read
 Disk Written
+Disk encryption uses a 128-bit cipher
 Electrical Power
 Charging
 Discharging
@@ -10289,6 +10377,12 @@ The computer started on the {} graphics.
 The fix lets it sleep now and keeps the setting at startup while the same GPU shows the boot screen.
 The fix lets it sleep for this boot.
 An app or display using the second card wakes it.
+An app wants to see a window and control this computer.
+An app wants to see your screen and control this computer.
+An app wants to see your screen or a window and control this computer.
+An app wants to share a window.
+An app wants to share your screen or a window.
+An app wants to share your screen.
 The {} graphics card's sleep isn't kept at boot
 The {} graphics card never sleeps
 Let It Sleep
@@ -10321,6 +10415,8 @@ The fix adds RPM Fusion's repositories (their release packages, as rpmfusion.org
 Install the Full Video Driver
 Intel graphics can't decode H.264 and HEVC
 Windows' graphics memory stays in memory
+WireGuard ({}) relies on Curve25519 alone without a 256-bit PresharedKey, leaving recorded traffic vulnerable to quantum decryption. Adding a matching PresharedKey on both ends makes the tunnel post-quantum safe.
+WireGuard tunnel has no quantum-resistant pre-shared key
 Swap is off, so Intel's graphics driver (xe) has nowhere to move windows' buffers out to.
 Olo's kernel patch (olo_gpu_memory) is in: Intel's graphics driver (xe) is told there's no swap for windows' buffers, and the computer keeps its swap for everything else.
 Olo's kernel patch (olo_gpu_memory) is in the running kernel, but the service that builds it for each kernel and loads it at every start isn't installed, or isn't this build's.
@@ -10399,6 +10495,7 @@ Use one line within both limits, without spaces at either end.
 Review
 Start “{}”?
 To resume paused or draining agents, choose “{}”.
+To stop it, click the sharing icon in Deskbar and choose Stop Remote Control.
 The list of stopped agents changed. Choose “{}” again.
 This starts {n} stopped agents.
 Automatic Locking
@@ -10416,6 +10513,7 @@ Leave the name empty to use the app’s title.
 Couldn’t rename this window.
 Add a Google, Fastmail or IMAP account to read its mail here.
 TLS
+TLS 1.3 X25519MLKEM768 + 256-bit AEAD, Rex QUIC ML-KEM-1024 + ML-DSA-87, SSH mlkem768x25519-sha256, Secret Service & prompts ML-KEM-1024 + XChaCha20-Poly1305, and 256-bit vaults and backups.
 STARTTLS
 None, this computer only
 {} didn’t take the user name and password.
@@ -10511,10 +10609,12 @@ Browser couldn’t read the document tree.
 Browser couldn’t verify Ladybird. Reinstall Browser, then check again.
 Browser couldn’t verify the site’s certificate.
 Browser doesn’t trust the issuer of this certificate.
+Browser enforces post-quantum TLS key exchange
 Browser is using the camera and microphone. Click to stop both.
 Browser is using the camera. Click to stop it.
 Browser is using the microphone. Click to stop it.
 Browser opens only HTML files from this computer.
+Browser policy disables post-quantum TLS key exchange
 Browser reloads these pages when you return. If memory runs low, it can free sleeping tabs sooner.
 Browser sends what you type to this provider only when you choose Search.
 Browser will forget your visits when you close the last private window. Files you save will stay.
@@ -10567,6 +10667,7 @@ Create Passkey
 Create a passkey for “{}”?
 DNS {} · Connect {} · Wait {} · Receive {} ms
 DOM
+DSA is cryptographically broken and disabled in modern OpenSSH. Generate a replacement Ed25519 key.
 Dark Pages
 Darken light pages when the desktop is dark
 Darken This Site
@@ -10599,6 +10700,7 @@ Generate Password
 Generate a 24-character password and fill this field?
 Get Code
 HTTPS connection
+HTTPS, Mail, Calendar & Updates (TLS 1.3)
 Handles
 Hidden for {} min
 Hidden for {} s
@@ -10850,6 +10952,8 @@ Missing
 Conflict
 Disable
 Enable
+Enable Browser PQC
+Enable DNS-over-TLS
 Needs Sign-In
 No sign-in
 Terminal sign-in
@@ -10984,6 +11088,7 @@ Waiting for handoff
 Expected reset at {}
 Change how {} signs in?
 {} will use {} in every project on this host. Running agents will pause and start fresh sessions.
+{} with {} ({}-bit key).
 Change the account for {}?
 Running agents will pause and start fresh sessions with {}.
 Stop {} now?
@@ -11169,6 +11274,7 @@ Show available runs
 Signal {}
 Some runs are unavailable.
 Switch project
+Switch system crypto policy from {} to DEFAULT.
 Unknown result
 With open requests
 {n} projects
@@ -11177,6 +11283,8 @@ With open requests
 {n} runs loaded
 {} failed
 {} on {}
+{} on {} (loading)
+{} on {} (paused)
 {} passed
 {}+
 Auto Approve off
@@ -11341,6 +11449,7 @@ Agent folder
 Agent folder:
 Agent folder: {}
 Allow account MCP servers and connectors
+Allow an app to control this computer?
 Already installed
 Another program is being installed.
 Antigravity installs in ~/.local/bin and updates itself.
@@ -11820,6 +11929,7 @@ Temperatures
 The mouse's reports arrive as they should
 The supervisor hasn’t found anything wrong with this process, and hasn’t changed its priority.
 The supervisor is off
+The system crypto policy in /etc/crypto-policies/config is set to {}. This weakens or disables ML-KEM post-quantum key exchange and modern cipher preferences across OpenSSL, GnuTLS, NSS, and OpenSSH. Switching to DEFAULT restores post-quantum ML-KEM / ML-DSA and 256-bit AEAD priority system-wide without breaking 2048-bit web certificates, and can be undone from Olo Doctor.
 Touch the pad to see how quickly its reports arrive
 Touches reach app_server as they come
 Turned on in Performance preferences (or Deskbar’s gauge), it lowers background work and watches for stuck processes, leaks and memory hogs.
@@ -11889,6 +11999,7 @@ Expires in {} · {}
 Keep current sharing
 Key Use
 Key Use:
+Key filename must use letters, digits, '-', '_' or '.' with no path separators.
 Key fingerprint (SHA-256)
 Name, tag, vault, username or address
 No matching items
@@ -11986,6 +12097,7 @@ Set Up This Host Again
 Show All Runs
 Show or Hide Runs
 Stop Auto Answer
+Stop Backing Up
 Switch Project
 Waiting on You
 Who’s Here…
@@ -12054,6 +12166,8 @@ Save Pin File
 Scope…
 Share Until Tomorrow
 Share Until…
+Share Your Screen
+Share and Control Your Screen
 Share for 1 Hour
 Share for 15 Minutes
 Share for 4 Hours
@@ -12357,6 +12471,7 @@ Viewer can’t write {}, so that picture is saved beside the original as the PNG
 Viewer can’t write {n} pictures in their original format, so they are saved beside the originals as the PNGs shown.
 The {n} edited videos are exported beside the originals as the MP4s shown.
 It closes once it’s sent.
+It couldn't be disconnected.
 {} · Recorder
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {} is using this computer
@@ -12401,10 +12516,12 @@ Allow connections before sign-in
 Answer before sign-in for {} instead of {}?
 Only one person’s Remote Desktop can answer before sign-in on this computer. {}’s will stop.
 Switch
+Switch Fedora crypto policy from FUTURE back to DEFAULT (keeps ML-KEM & ML-DSA first without breaking developer tools).
 Needs Olo’s login screen on this computer.
 Your home folder is locked until you sign in.
 Play sound on the other device
 The connected device didn’t ask for sound when it connected.
+The connection couldn't be changed.
 Share the clipboard’s text
 Keep this computer awake while Remote Desktop is on
 Every connection also needs your account password, at the lock screen or the login screen.
@@ -12527,10 +12644,13 @@ The Trash on this host can’t take a record: {}.
 The Trash on this host has no free name left for it.
 The Trash on this host leads out of your home, so nothing is moved to it from here.
 The Trash’s own folders can’t be changed from here.
+The VPN couldn't be connected.
+The VPN couldn't be removed.
 The folder couldn’t be made: {}.
 The host couldn’t finish the download. {}.
 The host couldn’t read what was asked of it. Start the download again.
 The host’s list of the items to download is damaged, so nothing was downloaded.
+The hotspot couldn't be started.
 The record of where “{}” came from is damaged.
 The screen saver starts after {} without use.
 There’s already an item named “{}” in this folder.
@@ -12539,6 +12659,7 @@ There’s no Trash on this host yet.
 There’s no free name left for “{}” in this folder.
 There’s no record of where “{}” came from, so it can’t be put back: {}.
 There’s nothing at {}.
+These apps choose the Secret Service’s 1024-bit Diffie-Hellman key exchange or no encryption. Olo Secrets accepts both so that they keep working.
 This download has more than 100,000 items. Download fewer at a time.
 This download has more than 128 folder levels. Download a folder farther down.
 This download has more than 32 MiB of names. Download fewer at a time.
@@ -12549,6 +12670,7 @@ You don’t have permission to make a folder in ~/{}.
 You don’t have permission to open {}.
 Your home folder itself can’t be changed from here.
 Your whole home can’t be downloaded at once. Choose the items in it.
+Your ~/.ssh/config overrides SSH key exchange without post-quantum algorithms
 {} isn’t in a folder: part of the way there is a file.
 {} leads out of your home, to {}: only your home on this host is shown here.
 {} leads through links that go round in a loop.

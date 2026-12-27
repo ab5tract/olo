@@ -12,6 +12,7 @@
 //! RemoteDesktop (`remote.rs`) shares the sessions: one may share screens
 //! and control the computer.
 
+use olo_kit::words::tr;
 use olo_sync::Mutex;
 use std::{
     collections::HashMap,
@@ -333,24 +334,7 @@ impl Shared {
         server: &zbus::ObjectServer,
     ) -> Result<Results, u32> {
         let name = crate::app_name(app);
-        let who = if name.is_empty() { "an app".to_owned() } else { name.clone() };
-        let answer = lifetime
-            .ask(server, &handle, &self.to_ui, |reply| {
-                ToUi::Access(crate::access::Ask {
-                    request: handle.to_string(),
-                    parent: parent_window,
-                    title: format!("Allow {who} to control this computer?"),
-                    subtitle: format!("It can use your {} as you do: type, click and move the pointer, until you stop it.", crate::remote::devices_said(control)),
-                    body: "Deskbar shows it while it does, with Stop.".into(),
-                    deny: "Don’t Allow".into(),
-                    grant: "Allow".into(),
-                    icon: String::new(),
-                    choices: Vec::new(),
-                    reply,
-                })
-            })
-            .await
-            .flatten();
+        let answer = lifetime.ask(server, &handle, &self.to_ui, |reply| ToUi::Access(control_question(&name, control, handle.to_string(), parent_window, reply))).await.flatten();
         if answer.is_none() {
             return Err(CANCELLED);
         }
@@ -361,6 +345,23 @@ impl Shared {
         s.controls = control;
         publish(&sessions);
         Ok(Results::new())
+    }
+}
+
+/// The permission dialog for the program called `name` (empty where it
+/// has no name) to use `devices`.
+fn control_question(name: &str, devices: u32, request: String, parent: String, reply: async_channel::Sender<Option<Vec<(String, String)>>>) -> crate::access::Ask {
+    crate::access::Ask {
+        request,
+        parent,
+        title: if name.is_empty() { tr("Allow an app to control this computer?").into() } else { olo_kit::tr!("Allow {} to control this computer?", name) },
+        subtitle: crate::remote::what_it_can_do(devices).into(),
+        body: tr("To stop it, click the sharing icon in Deskbar and choose Stop Remote Control.").into(),
+        deny: tr("Don’t Allow").into(),
+        grant: tr("Allow").into(),
+        icon: String::new(),
+        choices: Vec::new(),
+        reply,
     }
 }
 
@@ -555,6 +556,33 @@ pub fn end(conn: &zbus::blocking::Connection, session: &str, expected: Option<Li
 #[cfg(test)]
 mod tests {
     use super::*;
+    use olo_protocol::remote::{KEYBOARD, POINTER, TOUCHSCREEN};
+
+    /// The permission dialog names the devices asked for and no other,
+    /// and in every language it sends the person to the command that
+    /// Deskbar's menu has.
+    #[test]
+    fn control_is_asked_about_in_the_persons_language() {
+        let asked = |name: &str, devices| control_question(name, devices, String::new(), String::new(), async_channel::bounded(1).0);
+        crate::test_language::in_language("de", || {
+            assert_eq!(asked("Studio", KEYBOARD).title, "Studio erlauben, diesen Computer zu steuern?");
+            assert_eq!(asked("", KEYBOARD).title, "Einer App erlauben, diesen Computer zu steuern?");
+            for devices in 1..=(KEYBOARD | POINTER | TOUCHSCREEN) {
+                let says = asked("Studio", devices).subtitle;
+                for (device, does) in [(KEYBOARD, "tippen"), (POINTER, "den Zeiger bewegen"), (POINTER, "klicken"), (TOUCHSCREEN, "den Bildschirm berühren")] {
+                    assert_eq!(says.contains(does), devices & device != 0, "{devices}: {says}");
+                }
+            }
+            for language in &olo_kit::words::LANGUAGES {
+                olo_kit::words::set(language.code);
+                let (says, stop) = (asked("Studio", KEYBOARD).body, tr("Stop Remote Control"));
+                assert!(says.contains(stop), "{}: {says}", language.code);
+                if language.code != "en" {
+                    assert!(stop != "Stop Remote Control" && !says.starts_with("To stop it"), "{} has it in English: {says}", language.code);
+                }
+            }
+        });
+    }
 
     #[test]
     fn restore_data_comes_back() {

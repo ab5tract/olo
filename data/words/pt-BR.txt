@@ -292,6 +292,9 @@ Relógio de 24 horas
 256 MB a screen
 256 MB por tela
 
+256-bit XChaCha20-Poly1305 + Argon2id across Passwords, Secrets, Token Manager, Preferences, and DiskBackup; SHA-512 release checksums.
+XChaCha20-Poly1305 de 256 bits e Argon2id no Passwords, Secrets, Token Manager, Preferências e DiskBackup; somas de verificação SHA-512 nas versões.
+
 26 weeks
 26 semanas
 
@@ -465,6 +468,9 @@ Manter a bateria sempre cheia acelera o desgaste. Use esta opção se o computad
 
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 Cada seção da lista é uma coluna do quadro para uma etapa do trabalho. A última reúne as tarefas concluídas. Arraste as tarefas entre as colunas.
+
+A browser policy explicitly sets PostQuantumKeyAgreementEnabled to false, downgrading HTTPS connections in Chrome/Chromium to classical X25519. Writing Olo's managed policy restores ML-KEM hybrid TLS key exchange.
+Uma política do navegador define PostQuantumKeyAgreementEnabled como false, e as conexões HTTPS do Chrome/Chromium passam a usar só o X25519 clássico. A política gerenciada do Olo restaura a troca de chaves TLS híbrida com ML-KEM.
 
 A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
 Há uma compilação do Olo em andamento. O Olo atualiza assim que ela terminar. Clique para abrir Atualização de software.
@@ -1409,6 +1415,9 @@ Permitir que {} adicione “{}” a {}?
 Allow {} to change “{}” in {}?
 Permitir que {} altere “{}” em {}?
 
+Allow {} to control this computer?
+Permitir que {} controle este computador?
+
 Allow {} to delete “{}” from {}?
 Permitir que {} apague “{}” de {}?
 
@@ -1582,6 +1591,9 @@ Sempre claro
 
 Always on Top
 Sempre no topo
+
+An SSH key uses a weak legacy algorithm
+Uma chave SSH usa um algoritmo antigo e fraco
 
 An account can answer again.
 Uma conta já pode responder de novo.
@@ -1868,6 +1880,9 @@ AppImages
 
 Appearance
 Aparência
+
+Apple AirPlay & AirPods BLE
+AirPlay e AirPods (BLE) da Apple
 
 Apple {} GPU
 GPU Apple {}
@@ -3554,6 +3569,9 @@ Selecionado fora do dnf
 Chosen: {} takes it up at its next start.
 Escolhida: {} a retoma no próximo início.
 
+Chrome Extensions (CRX3) & Telegram
+Extensões do Chrome (CRX3) e Telegram
+
 Chrome Olo Starts
 Chrome que o Olo abre
 
@@ -3574,6 +3592,12 @@ Não foi possível colocar o Chrome no host. As telas funcionam sem ele.
 
 Chrome holds it, as it may be harmful: keep it or delete it in Chrome’s Downloads.
 O Chrome reteve o arquivo por considerá-lo perigoso. Em Downloads do Chrome, você pode mantê-lo ou excluí-lo.
+
+Chrome/Chromium already negotiates ML-KEM hybrid TLS by default; installing Olo's managed policy locks PostQuantumKeyAgreementEnabled on so it cannot silently turn off if an experiment flag resets.
+O Chrome/Chromium já negocia TLS híbrido com ML-KEM por padrão. A política gerenciada do Olo trava PostQuantumKeyAgreementEnabled como ativado, mesmo que uma opção experimental seja redefinida.
+
+Chrome/Chromium post-quantum TLS policy isn't locked on
+O TLS pós-quântico não está travado no Chrome/Chromium
 
 Chrome: Bookmarks and History
 Chrome: favoritos e histórico
@@ -5597,6 +5621,9 @@ Concluído.
 Done: {}
 Concluída: {}
 
+Don’t Allow
+Não permitir
+
 Don’t Cancel
 Não cancelar
 
@@ -6026,6 +6053,9 @@ Esvaziando a lixeira
 Enable Screen Saver
 Ativar protetor de tela
 
+Enable opportunistic DNS-over-TLS in systemd-resolved (optional).
+Ativar DNS sobre TLS oportunista no systemd-resolved (opcional).
+
 Enable systemd lingering for {}
 Ativar o lingering do systemd para {}
 
@@ -6040,6 +6070,9 @@ Codificar em:
 
 Encrypt it with a passphrase
 Criptografar com uma frase secreta
+
+Encrypted volume {} uses 128-bit effective symmetric strength (64-bit post-quantum Grover security). Back up with Olo DiskBackup first, then follow the Transition Wizard's offline AES-256-XTS re-encryption guide.
+O volume criptografado {} tem força simétrica efetiva de 128 bits (64 bits contra o algoritmo quântico de Grover). Faça primeiro um backup com o Olo DiskBackup e depois siga o guia do assistente de transição para criptografá-lo de novo, offline, com AES-256-XTS.
 
 End
 Encerrar
@@ -6085,6 +6118,9 @@ Encerra a interação em andamento. As janelas do Codex se reconectam.
 
 Ends:
 Término:
+
+Enforces strong ciphers and post-quantum ML-KEM / ML-DSA across OpenSSL, GnuTLS, NSS, and OpenSSH.
+Exige cifras fortes e os algoritmos pós-quânticos ML-KEM e ML-DSA no OpenSSL, GnuTLS, NSS e OpenSSH.
 
 English (Australia)
 Inglês (Austrália)
@@ -6395,6 +6431,12 @@ Todo o resto
 Everything else's brightness
 Brilho do restante da tela
 
+Everything in the one you choose is shown until you stop sharing.
+Tudo o que estiver no item escolhido será mostrado até você parar de compartilhar.
+
+Everything in the one you choose is shown.
+Tudo o que estiver no item escolhido será mostrado.
+
 Everything it needs looked for, in {}.
 Verificada a presença de todos os dados necessários em {}.
 
@@ -6461,6 +6503,9 @@ Extensões
 Extensions:
 Extensões:
 
+External libsecret Apps (Chrome, Slack)
+Apps externos com libsecret (Chrome, Slack)
+
 Extra High
 Muito alta
 
@@ -6484,6 +6529,12 @@ Extremo
 
 FD
 FD
+
+FIDO2 / WebAuthn Passkeys
+Chaves de acesso FIDO2 / WebAuthn
+
+FIPS 203 ML-KEM-1024 + HKDF-SHA-384 + 256-bit XChaCha20-Poly1305 on D-Bus between Olo’s own programs. Other apps use the Secret Service’s older encryption, or none if they ask for none.
+ML-KEM-1024 (FIPS 203), HKDF-SHA-384 e XChaCha20-Poly1305 de 256 bits por D-Bus entre os programas do Olo. Os outros apps usam a criptografia mais antiga do Secret Service, ou nenhuma, se assim pedirem.
 
 FOLDER
 PASTA
@@ -6622,6 +6673,9 @@ O Fedora {} também está disponível. Instale-o após esta atualização.
 
 Fedora {} is out.
 O Fedora {} está disponível.
+
+Fedora's DEFAULT policy already puts X25519MLKEM768, mlkem768x25519-sha256, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled, without breaking web compatibility. Click Ignore if you intentionally want FUTURE.
+A política DEFAULT do Fedora já dá preferência a X25519MLKEM768, mlkem768x25519-sha256, ML-DSA e AEAD de 256 bits, com as assinaturas SHA-1 desativadas e sem problemas na web. Clique em “Ignorar” se você usa FUTURE de propósito.
 
 Fedora’s list of releases couldn’t be read: {}
 Não foi possível ler a lista de versões do Fedora: {}
@@ -6860,6 +6914,18 @@ Corrigir no Olo Doctor…
 Fixed ({})
 Corrigidos ({})
 
+Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).
+Definido pelos protocolos de hardware da Apple (HomeKit HAP com X25519/Ed25519 e RPA com AES-128, sem criptografia para um arquivo de filme).
+
+Fixed by CTAP2 hardware keys and WebAuthn ES256 relying parties (local Olo FIDO seal uses 256-bit XChaCha20-Poly1305).
+Definido pelas chaves físicas CTAP2 e pelos serviços WebAuthn com ES256 (o selo FIDO local do Olo usa XChaCha20-Poly1305 de 256 bits).
+
+Fixed by Chromium's CRX3 P-256 manifest format and Telegram's MTProto 2.0 servers.
+Definido pelo formato de manifesto CRX3 com P-256 do Chromium e pelos servidores MTProto 2.0 do Telegram.
+
+Fixed by Google's Cast protocol (TLS with a certificate the receiver signs itself, AES-128-CTR for a live screen, no encryption for a film file). Use a Chromecast only on a network you trust. Another device there could answer in its place and get what you play or show.
+Definido pelo protocolo Cast do Google (TLS com um certificado que o próprio receptor assina, AES-128-CTR para uma tela ao vivo, sem criptografia para um arquivo de filme). Use um Chromecast apenas em uma rede de confiança. Outro dispositivo nessa rede pode responder no lugar dele e receber o que você reproduz ou mostra.
+
 Fleet
 Frota
 
@@ -6997,6 +7063,9 @@ Por 4 horas
 
 For 5 Minutes
 Por 5 minutos
+
+For AirPods, set this in Preferences ▸ AirPods.
+Para os AirPods, ajuste isso em Preferências ▸ AirPods.
 
 For Every Link
 Para cada link
@@ -7451,6 +7520,9 @@ Google
 Google (8.8.8.8)
 Google (8.8.8.8)
 
+Google Cast (Chromecast)
+Google Cast (Chromecast)
+
 Google Chrome
 Google Chrome
 
@@ -7894,6 +7966,12 @@ Umidade
 
 Humidity and pressure ({})
 Umidade e pressão ({})
+
+Hybrid X25519MLKEM768 key exchange preferred first with 256-bit AES-256-GCM / ChaCha20-Poly1305.
+A troca de chaves híbrida X25519MLKEM768 tem preferência, com criptografia de 256 bits AES-256-GCM ou ChaCha20-Poly1305.
+
+Hybrid mlkem768x25519-sha256 and 256-bit AEAD ciphers preferred first, with non-blocking fallback and warning notifications for older hosts or keys.
+O híbrido mlkem768x25519-sha256 e as cifras AEAD de 256 bits têm preferência. Hosts e chaves mais antigos continuam funcionando, com um aviso.
 
 Hyper key:
 Tecla Hyper:
@@ -8501,6 +8579,27 @@ O backup começa quando o computador estiver conectado por cabo. {}. {}.
 It backs up once the computer is plugged in. {}. {}.
 O backup começa quando o computador estiver na tomada. {}. {}.
 
+It can move the pointer and click as you do, until you stop it.
+Ele pode mover o ponteiro e clicar como você, até que você o pare.
+
+It can move the pointer, click and touch the screen as you do, until you stop it.
+Ele pode mover o ponteiro, clicar e tocar na tela como você, até que você o pare.
+
+It can touch the screen as you do, until you stop it.
+Ele pode tocar na tela como você, até que você o pare.
+
+It can type and touch the screen as you do, until you stop it.
+Ele pode digitar e tocar na tela como você, até que você o pare.
+
+It can type as you do, until you stop it.
+Ele pode digitar como você, até que você o pare.
+
+It can type, move the pointer and click as you do, until you stop it.
+Ele pode digitar, mover o ponteiro e clicar como você, até que você o pare.
+
+It can type, move the pointer, click and touch the screen as you do, until you stop it.
+Ele pode digitar, mover o ponteiro, clicar e tocar na tela como você, até que você o pare.
+
 It can’t be stopped once it has started.
 Não é possível interromper depois que começar.
 
@@ -9024,6 +9123,12 @@ Configurando o serviço do cofre…
 
 Share For
 Compartilhar por
+
+Share Screen
+Compartilhar tela
+
+Share Screen and Control
+Compartilhar tela e controle
 
 Share with project’s agents
 Compartilhar com os agentes do projeto
@@ -10484,6 +10589,12 @@ Bloqueio e presença
 Lock After
 Bloquear após
 
+Lock On Browser PQC
+Travar PQC no navegador
+
+Lock PostQuantumKeyAgreementEnabled on via managed browser policy (optional).
+Travar PostQuantumKeyAgreementEnabled como ativado com uma política gerenciada do navegador (opcional).
+
 Lock Screen
 Tela de bloqueio
 
@@ -10883,8 +10994,14 @@ Gerenciar servidor Rex…
 Open Token Manager…
 Abrir Token Manager…
 
+Open Transition Wizard…
+Abrir o assistente de transição…
+
 Manage its accounts and service in its window. Sync from Desktop… there moves yours over.
 Gerencie as contas e o serviço dele na janela dele. Sincronizar do desktop… lá leva as suas.
+
+Managed policy keeps PostQuantumKeyAgreementEnabled on for Chrome/Chromium.
+Uma política gerenciada mantém PostQuantumKeyAgreementEnabled ativado no Chrome/Chromium.
 
 Manage…
 Gerenciar…
@@ -11833,6 +11950,9 @@ Próxima janela à direita do bloco
 
 Next workspace
 Próximo espaço de trabalho
+
+Next {}
+Próximo backup {}
 
 Next {}.
 Próximo {}.
@@ -13142,6 +13262,12 @@ O Olo Rex Client entra como {}@{}, do mesmo modo que fará para conectar.
 Olo Rex Client: Agents & Sessions
 Olo Rex Client: Agentes e sessões
 
+Olo Rex QUIC Host Link
+Conexão QUIC do Olo Rex com o host
+
+Olo Rex SSH Transport
+Transporte SSH do Olo Rex
+
 Olo Rex:
 Olo Rex:
 
@@ -13255,6 +13381,9 @@ O Olo atualiza suas habilidades para agentes a cada início de um agente, ou ago
 
 Olo upgrades once the build finishes. Your windows stay open.
 O Olo atualiza assim que a compilação terminar. Suas janelas continuarão abertas.
+
+Olo uses post-quantum encryption
+O Olo usa criptografia pós-quântica
 
 Olo will download it (about {} MB), install it and reload in place.
 O Olo vai baixá-la (cerca de {} MB), instalar e reiniciar no mesmo estado.
@@ -14527,6 +14656,9 @@ Preferências
 Preferences…
 Preferências…
 
+Prefers ML-KEM, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled while staying compatible with 2048-bit public web certificates.
+Dá preferência a ML-KEM, ML-DSA e AEAD de 256 bits. As assinaturas SHA-1 ficam desativadas e os certificados web públicos de 2048 bits continuam funcionando.
+
 Preparing Upload…
 Preparando envio…
 
@@ -14911,6 +15043,9 @@ Intervalo
 
 Rate limited
 Muitas solicitações
+
+Re-enable PostQuantumKeyAgreementEnabled in Chrome/Chromium managed policies.
+Reativar PostQuantumKeyAgreementEnabled nas políticas gerenciadas do Chrome/Chromium.
 
 Reach its local servers
 Acessar seus servidores locais
@@ -16444,6 +16579,9 @@ Segunda:
 Secondary click (three: middle)
 Clique secundário (três dedos: meio)
 
+Secret Service & Keyring Prompts
+Secret Service e pedidos do chaveiro
+
 Section
 Seção
 
@@ -16697,6 +16835,9 @@ Definir plano de fundo
 Set Model
 Definir modelo
 
+Set Policy to DEFAULT
+Definir a política como DEFAULT
+
 Set Rex up there if it needs it
 Configurar o Rex lá se necessário
 
@@ -16930,6 +17071,9 @@ Gravidade
 
 Shaping
 Controle de tráfego
+
+Shaping {}.
+{} tem limite de tráfego.
 
 Share
 Compartilhar
@@ -17845,6 +17989,9 @@ Parar tudo
 Stop Controlling
 Liberar controle
 
+Stop Deleting
+Parar a exclusão
+
 Stop Ignoring
 Voltar a monitorar
 
@@ -17853,6 +18000,9 @@ Parar processo
 
 Stop Recording
 Parar gravação
+
+Stop Remote Control
+Parar controle remoto
 
 Stop Saving
 Parar de salvar
@@ -17869,6 +18019,9 @@ Parar tela…
 Stop Sharing
 Parar compartilhamento
 
+Stop Tidying
+Parar a limpeza
+
 Stop Updating
 Parar de atualizar
 
@@ -17877,6 +18030,9 @@ Parar de atualizar…
 
 Stop Upload
 Parar envio
+
+Stop Validating
+Parar a validação
 
 Stop and remove system olo-armadad.service
 Parar e remover o olo-armadad.service do sistema
@@ -18008,6 +18164,9 @@ Estender a carga mantendo ágil o trabalho do dia a dia.
 
 Stretch the remaining charge while keeping everyday work responsive.
 Fazer a carga restante durar mais, mantendo as tarefas do dia a dia rápidas.
+
+Strict CNSA 2.0: ML-KEM-1024 key exchange, NIST FIPS 204 ML-DSA-87 certificates, AES-256-GCM-SHA384, and SHA-384 pinning.
+CNSA 2.0 estrito: troca de chaves ML-KEM-1024, certificados ML-DSA-87 (NIST FIPS 204), AES-256-GCM-SHA384 e fixação com SHA-384.
 
 Strikeout
 Tachado
@@ -18141,6 +18300,9 @@ Passar o daemon em execução para a nova versão
 Switch to Battery Saver:
 Mudar para Economia de bateria:
 
+Switch to DEFAULT
+Mudar para DEFAULT
+
 Switch to a woken program at once
 Executar de imediato um programa que desperta
 
@@ -18198,8 +18360,26 @@ Sincronizando…
 System
 Sistema
 
+System DNS queries are sent unencrypted
+As consultas DNS do sistema são enviadas sem criptografia
+
+System DNS-over-TLS is enabled
+DNS sobre TLS está ativado no sistema
+
 System Font
 Fonte do sistema
+
+System crypto policy (FUTURE) blocks 2048-bit web certificates
+A política criptográfica do sistema (FUTURE) bloqueia certificados web de 2048 bits
+
+System crypto policy ({}) disables post-quantum or strong encryption
+A política criptográfica do sistema ({}) desativa a criptografia pós-quântica ou forte
+
+System crypto policy is {}
+A política criptográfica do sistema é {}
+
+System crypto policy is {} (post-quantum preferred)
+A política criptográfica do sistema é {} (preferência pós-quântica)
 
 Systemd Linger:
 Lingering do systemd:
@@ -19105,6 +19285,15 @@ A mudança foi abandonada
 The network couldn't be asked for receivers.
 Não foi possível procurar receptores na rede.
 
+The network couldn't be forgotten.
+Não foi possível esquecer a rede.
+
+The network couldn't be joined.
+Não foi possível ingressar na rede.
+
+The network couldn't be left.
+Não foi possível sair da rede.
+
 The network failed.
 A rede falhou.
 
@@ -19672,6 +19861,9 @@ Este computador se chama “{}”.
 
 This computer runs Fedora {}.
 Este computador usa o Fedora {}.
+
+This computer uses Fedora's FUTURE crypto policy, which enforces OpenSSL @SECLEVEL=3 (3072-bit RSA minimum) and breaks everyday sites and tools that still serve 2048-bit TLS certificates (crates.io, PyPI, 1Password, Slack, AWS, cargo, pip, curl, git).
+Este computador usa a política criptográfica FUTURE do Fedora. Ela exige OpenSSL @SECLEVEL=3 (RSA de no mínimo 3072 bits) e bloqueia sites e ferramentas do dia a dia que ainda têm certificados TLS de 2048 bits (crates.io, PyPI, 1Password, Slack, AWS, cargo, pip, curl, git).
 
 This computer's sensor sees when someone is in front of it.
 O sensor deste computador detecta quando há alguém à sua frente.
@@ -21497,6 +21689,9 @@ Cofre:
 Vaults
 Cofres
 
+Vaults, Backups & Releases
+Cofres, backups e versões
+
 Verify Olo Agent Armada is completely removed
 Verificar se o Olo Agent Armada foi totalmente removido
 
@@ -22084,6 +22279,9 @@ Motivos das falhas de cache
 
 Wi-Fi
 Wi-Fi
+
+Wi-Fi couldn't be turned on or off.
+Não foi possível ativar ou desativar o Wi-Fi.
 
 Wi-Fi networks
 Redes Wi-Fi
@@ -22919,6 +23117,9 @@ não pôde ser aberto
 couldn’t start: {}
 não pôde iniciar: {}
 
+creating SSH key: {}
+não foi possível criar a chave SSH: {}
+
 daemon error
 erro do daemon
 
@@ -22970,6 +23171,15 @@ linhas anteriores não mostradas
 
 empty
 sem conteúdo
+
+encoding private key: {}
+não foi possível codificar a chave privada: {}
+
+encoding public key: {}
+não foi possível codificar a chave pública: {}
+
+encrypting SSH key with passphrase: {}
+não foi possível criptografar a chave SSH com a frase secreta: {}
 
 ended by signal {}
 encerrado pelo sinal {}
@@ -23825,6 +24035,12 @@ sudo sem senha · {} min restantes · termina às {}
 systemd is required on the target host
 O systemd é necessário no host de destino
 
+systemd-resolved currently sends DNS lookups in plaintext UDP/53. Opportunistic DNS-over-TLS upgrades queries to TLS whenever your resolver supports it and falls back on captive portals and LAN DNS (note: a few routers that silently drop port 853 can add a brief initial delay before fallback).
+O systemd-resolved envia as consultas DNS em texto puro por UDP/53. O DNS sobre TLS oportunista passa para TLS quando seu servidor DNS oferece suporte e volta ao texto puro em portais de login e com o DNS da rede local. (Alguns roteadores descartam a porta 853 sem avisar. Nesse caso, pode haver uma breve espera no início.)
+
+systemd-resolved encrypts DNS queries over TLS when supported by your resolver.
+O systemd-resolved criptografa as consultas DNS com TLS quando seu servidor DNS oferece suporte.
+
 tags
 etiquetas
 
@@ -24339,6 +24555,10 @@ other: Mais {n} no Calendário…
 {n} SSH keys
 one: {n} chave SSH
 other: {n} chaves SSH
+
+{n} SSH keys use weak legacy algorithms
+one: {n} chave SSH usa um algoritmo antigo e fraco
+other: {n} chaves SSH usam algoritmos antigos e fracos
 
 {n} Screens Selected
 one: {n} tela selecionada
@@ -25036,6 +25256,9 @@ há {}
 
 {} ago · click a graph for another moment
 há {} · clique em um gráfico para ver outro momento
+
+{} already exists; choose a new filename so existing keys are untouched.
+{} já existe. Escolha outro nome de arquivo para não mexer nas chaves existentes.
 
 {} and {}
 {} e {}
@@ -26184,6 +26407,24 @@ Ficou na lixeira: {}.
 {} wants to run this with sudo{}:
 {} quer executar este comando com sudo{}:
 
+{} wants to see a window and control this computer.
+{} quer ver uma janela e controlar este computador.
+
+{} wants to see your screen and control this computer.
+{} quer ver sua tela e controlar este computador.
+
+{} wants to see your screen or a window and control this computer.
+{} quer ver sua tela ou uma janela e controlar este computador.
+
+{} wants to share a window.
+{} quer compartilhar uma janela.
+
+{} wants to share your screen or a window.
+{} quer compartilhar sua tela ou uma janela.
+
+{} wants to share your screen.
+{} quer compartilhar sua tela.
+
 {} wants your attention
 {} requer sua atenção
 
@@ -26451,6 +26692,9 @@ cota de {1} de {0}
 {}, {}% of its life used
 {}, {}% da vida útil consumida
 
+{}, {}, {}-bit effective cipher
+{}, {}, cifra efetiva de {} bits
+
 {}. Click to pause or stop.
 {}. Clique para pausar ou parar.
 
@@ -26660,6 +26904,9 @@ Terminal de {}, desbloqueado
 
 ~/.ssh/authorized_keys of olo-agent-armada is longer than {} MiB, or not a file, so Set Up neither reads it nor adds your key to it. Make it a file of keys as olo-agent-armada, or take it away.
 O ~/.ssh/authorized_keys de olo-agent-armada tem mais de {} MiB ou não é um arquivo, então a configuração não o lê nem adiciona sua chave a ele. Transforme-o em um arquivo de chaves como olo-agent-armada, ou remova-o.
+
+~/.ssh/config sets `{}`, which blocks OpenSSH from negotiating mlkem768x25519-sha256. Remove that line or place mlkem768x25519-sha256 first.
+~/.ssh/config contém `{}`, o que impede o OpenSSH de negociar mlkem768x25519-sha256. Remova essa linha ou coloque mlkem768x25519-sha256 em primeiro lugar.
 
 ~/Videos/raw, **/*.iso
 ~/Videos/raw, **/*.iso
@@ -27053,6 +27300,9 @@ Verificando o campo em foco…
 The field “{}” in “{}” (window {}).
 O campo “{}” em “{}” (janela {}).
 
+The file couldn't be read.
+Não foi possível ler o arquivo.
+
 Focus the field on the screen, then check it here.
 Coloque o foco no campo da tela e confira-o aqui.
 
@@ -27346,6 +27596,9 @@ nuvens {}%
 
 sun {}–{}
 sol de {} a {}
+
+system randomness failed: {}
+o gerador aleatório do sistema falhou: {}
 
 {} {}
 {} {}
@@ -28469,6 +28722,9 @@ Arquivo de configuração
 Disk space
 Espaço em disco
 
+Disk volume {} uses {}-bit encryption
+O volume {} usa criptografia de {} bits
+
 Versions
 Versões
 
@@ -28597,6 +28853,9 @@ nada encontrado
 
 Found on this computer
 Neste computador
+
+Found {}. Rotating an SSH key requires adding the new public key to GitHub and your servers before retiring the old one. Open the Post-Quantum Transition Wizard to generate a replacement Ed25519 key.
+Encontrado: {}. Para trocar uma chave SSH, adicione primeiro a nova chave pública ao GitHub e aos seus servidores e depois retire a antiga. O assistente de transição pós-quântica gera uma nova chave Ed25519.
 
 Search on Server
 Buscar no servidor
@@ -29505,6 +29764,9 @@ Verifique a conexão de rede. Se o sistema estiver sendo atualizado, aguarde a c
 RPM Fusion's servers may be busy: try again in a while, or go on without it (Olo works without).
 Os servidores do RPM Fusion podem estar ocupados. Tente mais tarde ou continue sem o RPM Fusion. O Olo funciona sem ele.
 
+RSA keys smaller than 3072 bits still work (Olo warns rather than blocking), but fall short of transition guidance. Replace with Ed25519 when ready.
+Chaves RSA com menos de 3072 bits ainda funcionam (o Olo avisa, sem bloquear), mas não atendem às recomendações de transição. Troque-as por Ed25519 quando puder.
+
 Finding Olo
 Procurando o Olo
 
@@ -29531,6 +29793,9 @@ Tente novamente.
 
 The limits on open files couldn't be raised ({}): Olo Doctor offers to raise them.
 Não foi possível aumentar o limite de arquivos abertos ({}). Você pode aumentá-lo com o Olo Doctor.
+
+The link couldn't be connected.
+Não foi possível conectar o link.
 
 Try again: this computer has no other login screen, so Olo needs its own.
 Tente novamente. Este computador não tem outra tela de login, então o Olo precisa da sua própria tela.
@@ -29792,6 +30057,9 @@ Leitura
 
 Disk Written
 Gravação
+
+Disk encryption uses a 128-bit cipher
+A criptografia do disco usa uma cifra de 128 bits
 
 Electrical Power
 Potência
@@ -31179,6 +31447,24 @@ A correção permite que a placa entre em suspensão até a próxima reinicializ
 An app or display using the second card wakes it.
 A segunda placa é reativada quando um aplicativo ou monitor a utiliza.
 
+An app wants to see a window and control this computer.
+Um app quer ver uma janela e controlar este computador.
+
+An app wants to see your screen and control this computer.
+Um app quer ver sua tela e controlar este computador.
+
+An app wants to see your screen or a window and control this computer.
+Um app quer ver sua tela ou uma janela e controlar este computador.
+
+An app wants to share a window.
+Um app quer compartilhar uma janela.
+
+An app wants to share your screen or a window.
+Um app quer compartilhar sua tela ou uma janela.
+
+An app wants to share your screen.
+Um app quer compartilhar sua tela.
+
 The {} graphics card's sleep isn't kept at boot
 A configuração de suspensão da placa de vídeo {} se perde ao iniciar
 
@@ -31274,6 +31560,12 @@ O processador gráfico da Intel não consegue decodificar H.264 e HEVC
 
 Windows' graphics memory stays in memory
 A memória gráfica das janelas fica na RAM
+
+WireGuard ({}) relies on Curve25519 alone without a 256-bit PresharedKey, leaving recorded traffic vulnerable to quantum decryption. Adding a matching PresharedKey on both ends makes the tunnel post-quantum safe.
+O WireGuard ({}) depende só do Curve25519, sem uma PresharedKey de 256 bits. Um computador quântico poderia decifrar o tráfego gravado. Com a mesma PresharedKey nas duas pontas, o túnel fica protegido.
+
+WireGuard tunnel has no quantum-resistant pre-shared key
+O túnel WireGuard não tem uma chave pré-compartilhada resistente à computação quântica
 
 Swap is off, so Intel's graphics driver (xe) has nowhere to move windows' buffers out to.
 A swap está desativada. O driver gráfico da Intel (xe) não pode mover os buffers das janelas para lá.
@@ -31510,6 +31802,9 @@ Iniciar “{}”?
 To resume paused or draining agents, choose “{}”.
 Para retomar os agentes pausados ou que estão concluindo suas tarefas, escolha “{}”.
 
+To stop it, click the sharing icon in Deskbar and choose Stop Remote Control.
+Para pará-lo, clique no ícone de compartilhamento na Deskbar e escolha “Parar controle remoto”.
+
 The list of stopped agents changed. Choose “{}” again.
 A lista de agentes parados mudou. Escolha “{}” novamente.
 
@@ -31561,6 +31856,9 @@ Adicione uma conta do Google, Fastmail ou IMAP para ler os e-mails dela aqui.
 
 TLS
 TLS
+
+TLS 1.3 X25519MLKEM768 + 256-bit AEAD, Rex QUIC ML-KEM-1024 + ML-DSA-87, SSH mlkem768x25519-sha256, Secret Service & prompts ML-KEM-1024 + XChaCha20-Poly1305, and 256-bit vaults and backups.
+TLS 1.3 com X25519MLKEM768 e AEAD de 256 bits, Rex por QUIC com ML-KEM-1024 e ML-DSA-87, SSH com mlkem768x25519-sha256, Secret Service e pedidos com ML-KEM-1024 e XChaCha20-Poly1305, e cofres e backups de 256 bits.
 
 STARTTLS
 STARTTLS
@@ -31847,6 +32145,9 @@ O Browser não conseguiu verificar o certificado do site.
 Browser doesn’t trust the issuer of this certificate.
 O Browser não confia no emissor deste certificado.
 
+Browser enforces post-quantum TLS key exchange
+O navegador exige a troca de chaves TLS pós-quântica
+
 Browser is using the camera and microphone. Click to stop both.
 O Browser está usando a câmera e o microfone. Clique para desligar os dois.
 
@@ -31858,6 +32159,9 @@ O Browser está usando o microfone. Clique para desligá-lo.
 
 Browser opens only HTML files from this computer.
 O Browser abre apenas arquivos HTML deste computador.
+
+Browser policy disables post-quantum TLS key exchange
+Uma política do navegador desativa a troca de chaves TLS pós-quântica
 
 Browser reloads these pages when you return. If memory runs low, it can free sleeping tabs sooner.
 O Browser recarrega estas páginas quando você volta a elas. Se faltar memória, ele poderá liberar as abas suspensas mais cedo.
@@ -32015,6 +32319,9 @@ DNS {} · Conexão {} · Espera {} · Recebimento {} ms
 DOM
 DOM
 
+DSA is cryptographically broken and disabled in modern OpenSSH. Generate a replacement Ed25519 key.
+DSA foi quebrado criptograficamente e está desativado nas versões atuais do OpenSSH. Gere uma nova chave Ed25519.
+
 Dark Pages
 Páginas escuras
 
@@ -32110,6 +32417,9 @@ Obter código
 
 HTTPS connection
 Conexão HTTPS
+
+HTTPS, Mail, Calendar & Updates (TLS 1.3)
+HTTPS, Mail, Calendário e atualizações (TLS 1.3)
 
 Handles
 Identificadores
@@ -32869,6 +33179,12 @@ Desativar
 Enable
 Ativar
 
+Enable Browser PQC
+Ativar PQC no navegador
+
+Enable DNS-over-TLS
+Ativar DNS sobre TLS
+
 Needs Sign-In
 Requer login
 
@@ -33270,6 +33586,9 @@ Alterar como {} faz login?
 
 {} will use {} in every project on this host. Running agents will pause and start fresh sessions.
 {} usará {} em todos os projetos deste host. Os agentes em execução vão pausar e iniciar novas sessões.
+
+{} with {} ({}-bit key).
+{} com {} (chave de {} bits).
 
 Change the account for {}?
 Trocar a conta de {}?
@@ -33828,6 +34147,9 @@ Algumas execuções estão indisponíveis.
 Switch project
 Trocar de projeto
 
+Switch system crypto policy from {} to DEFAULT.
+Mudar a política criptográfica do sistema de {} para DEFAULT.
+
 Unknown result
 Resultado desconhecido
 
@@ -33855,6 +34177,12 @@ other: {n} execuções carregadas
 
 {} on {}
 {} em {}
+
+{} on {} (loading)
+{} em {} (carregando)
+
+{} on {} (paused)
+{} em {} (pausado)
 
 {} passed
 {} passaram
@@ -34348,6 +34676,9 @@ Pasta do agente: {}
 
 Allow account MCP servers and connectors
 Permitir servidores MCP e conectores da conta
+
+Allow an app to control this computer?
+Permitir que um app controle este computador?
 
 Already installed
 Já instalado
@@ -35788,6 +36119,9 @@ O supervisor não encontrou problemas neste processo nem mudou sua prioridade.
 The supervisor is off
 O supervisor está desativado
 
+The system crypto policy in /etc/crypto-policies/config is set to {}. This weakens or disables ML-KEM post-quantum key exchange and modern cipher preferences across OpenSSL, GnuTLS, NSS, and OpenSSH. Switching to DEFAULT restores post-quantum ML-KEM / ML-DSA and 256-bit AEAD priority system-wide without breaking 2048-bit web certificates, and can be undone from Olo Doctor.
+A política criptográfica em /etc/crypto-policies/config é {}. Ela enfraquece ou desativa a troca de chaves pós-quântica ML-KEM e a preferência por cifras modernas no OpenSSL, GnuTLS, NSS e OpenSSH. DEFAULT devolve a preferência a ML-KEM, ML-DSA e AEAD de 256 bits em todo o sistema sem bloquear certificados web de 2048 bits, e você pode desfazer isso no Olo Doctor.
+
 Touch the pad to see how quickly its reports arrive
 Toque no touchpad para ver a latência
 
@@ -35996,6 +36330,9 @@ Uso da chave
 
 Key Use:
 Uso da chave:
+
+Key filename must use letters, digits, '-', '_' or '.' with no path separators.
+O nome do arquivo só pode ter letras, números, “-”, “_” ou “.”, sem separadores de caminho.
 
 Key fingerprint (SHA-256)
 Impressão digital da chave (SHA-256)
@@ -36291,6 +36628,9 @@ Mostrar ou ocultar execuções
 Stop Auto Answer
 Parar resposta automática
 
+Stop Backing Up
+Parar o backup
+
 Switch Project
 Alternar projeto
 
@@ -36494,6 +36834,12 @@ Compartilhar até amanhã
 
 Share Until…
 Compartilhar até…
+
+Share Your Screen
+Compartilhar sua tela
+
+Share and Control Your Screen
+Compartilhar e controlar sua tela
 
 Share for 1 Hour
 Compartilhar por 1 hora
@@ -37433,6 +37779,9 @@ other: Os {n} vídeos editados são exportados ao lado dos originais como os MP4
 It closes once it’s sent.
 Fecha assim que a mensagem sair.
 
+It couldn't be disconnected.
+Não foi possível desconectar.
+
 {} · Recorder
 {} · Gravador de tela
 
@@ -37565,6 +37914,9 @@ Neste computador, só a área de trabalho remota de uma pessoa pode responder an
 Switch
 Trocar
 
+Switch Fedora crypto policy from FUTURE back to DEFAULT (keeps ML-KEM & ML-DSA first without breaking developer tools).
+Voltar a política criptográfica do Fedora de FUTURE para DEFAULT (ML-KEM e ML-DSA mantêm a preferência e as ferramentas de desenvolvimento funcionam).
+
 Needs Olo’s login screen on this computer.
 Requer a tela de login do Olo neste computador.
 
@@ -37576,6 +37928,9 @@ Reproduzir o som no outro dispositivo
 
 The connected device didn’t ask for sound when it connected.
 O dispositivo conectado não pediu som ao se conectar.
+
+The connection couldn't be changed.
+Não foi possível alterar a conexão.
 
 Share the clipboard’s text
 Compartilhar o texto da área de transferência
@@ -37948,6 +38303,12 @@ A lixeira neste host leva para fora da sua pasta pessoal, então nada é movido 
 The Trash’s own folders can’t be changed from here.
 As pastas da própria lixeira não podem ser alteradas daqui.
 
+The VPN couldn't be connected.
+Não foi possível conectar a VPN.
+
+The VPN couldn't be removed.
+Não foi possível remover a VPN.
+
 The folder couldn’t be made: {}.
 Não foi possível criar a pasta: {}.
 
@@ -37959,6 +38320,9 @@ O host não conseguiu ler o pedido. Inicie o download novamente.
 
 The host’s list of the items to download is damaged, so nothing was downloaded.
 A lista do host com os itens a baixar está danificada, então nada foi baixado.
+
+The hotspot couldn't be started.
+Não foi possível iniciar o ponto de acesso.
 
 The record of where “{}” came from is damaged.
 O registro de onde “{}” estava está danificado.
@@ -37983,6 +38347,9 @@ Não há registro de onde “{}” estava, então não é possível devolvê-lo 
 
 There’s nothing at {}.
 Não há nada em {}.
+
+These apps choose the Secret Service’s 1024-bit Diffie-Hellman key exchange or no encryption. Olo Secrets accepts both so that they keep working.
+Estes apps escolhem a troca de chaves Diffie-Hellman de 1024 bits do Secret Service ou nenhuma criptografia. O Olo Secrets aceita as duas opções para que eles continuem funcionando.
 
 This download has more than 100,000 items. Download fewer at a time.
 Este download tem mais de 100.000 itens. Baixe menos de cada vez.
@@ -38013,6 +38380,9 @@ A sua pasta pessoal em si não pode ser alterada daqui.
 
 Your whole home can’t be downloaded at once. Choose the items in it.
 Não é possível baixar toda a sua pasta pessoal de uma vez. Escolha os itens dentro dela.
+
+Your ~/.ssh/config overrides SSH key exchange without post-quantum algorithms
+Seu ~/.ssh/config define a troca de chaves SSH sem algoritmos pós-quânticos
 
 {} isn’t in a folder: part of the way there is a file.
 {} não está em uma pasta: parte do caminho é um arquivo.

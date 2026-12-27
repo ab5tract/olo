@@ -289,6 +289,9 @@ SSH鍵 1個
 256 MB a screen
 1画面あたり256 MB
 
+256-bit XChaCha20-Poly1305 + Argon2id across Passwords, Secrets, Token Manager, Preferences, and DiskBackup; SHA-512 release checksums.
+Passwords、Secrets、Token Manager、環境設定、DiskBackup で 256 ビット XChaCha20-Poly1305 と Argon2id を使用。リリースのチェックサムは SHA-512。
+
 26 weeks
 26週間
 
@@ -462,6 +465,9 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 ボードでは、リストのセクションが作業段階ごとに列で並びます。最後の列は完了したタスク用です。タスクはドラッグして別の列に移せます。
+
+A browser policy explicitly sets PostQuantumKeyAgreementEnabled to false, downgrading HTTPS connections in Chrome/Chromium to classical X25519. Writing Olo's managed policy restores ML-KEM hybrid TLS key exchange.
+ブラウザーのポリシーで PostQuantumKeyAgreementEnabled が false に設定されているため、Chrome/Chromium の HTTPS 接続は従来の X25519 だけを使います。Olo の管理ポリシーを書き込むと、ML-KEM によるハイブリッドの TLS 鍵交換に戻ります。
 
 A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
 Oloのビルドを実行中です。完了すると自動的に更新されます。クリックしてソフトウェアアップデートを開きます。
@@ -647,7 +653,7 @@ A project needs a folder on the host.
 プロジェクトにはホスト上のフォルダーが必要です。
 
 A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.
-すでに録画中です。\n\nOloが一度に行う録画は1つだけです。別の録画を始めるには、まず「録音…」メニューで「録画を停止」を選んでください。
+すでに録画中です。\n\nOloが一度に行う録画は1つだけです。別の録画を始めるには、まず「録画…」メニューで「録画を停止」を選んでください。
 
 A red dot beside a window’s or a tab’s name says something there is unread.
 ウインドウやタブの名前の横の赤いドットは、そこに未読のものがあることを示します。
@@ -1402,6 +1408,9 @@ Allow {} to add “{}” to {}?
 Allow {} to change “{}” in {}?
 {0}に{2}の「{1}」の変更を許可しますか？
 
+Allow {} to control this computer?
+{}にコンピューターの操作を許可しますか？
+
 Allow {} to delete “{}” from {}?
 {0}に{2}から「{1}」を削除することを許可しますか？
 
@@ -1575,6 +1584,9 @@ Always light
 
 Always on Top
 常に最前面に表示
+
+An SSH key uses a weak legacy algorithm
+古くて弱いアルゴリズムの SSH 鍵があります
 
 An account can answer again.
 アカウントが再び応答できるようになりました。
@@ -1860,6 +1872,9 @@ AppImages
 
 Appearance
 外観
+
+Apple AirPlay & AirPods BLE
+Apple の AirPlay と AirPods（BLE）
 
 Apple {} GPU
 Apple {} GPU
@@ -3535,6 +3550,9 @@ dnf以外から選択
 Chosen: {} takes it up at its next start.
 選択しました: {}は次回の起動時にこれを再開します。
 
+Chrome Extensions (CRX3) & Telegram
+Chrome 拡張機能（CRX3）と Telegram
+
 Chrome Olo Starts
 Oloが起動するChrome
 
@@ -3555,6 +3573,12 @@ Chrome をホストに入れられませんでした。画面は Chrome なし�
 
 Chrome holds it, as it may be harmful: keep it or delete it in Chrome’s Downloads.
 危険な可能性があるため、Chromeがファイルを保留しました。Chromeのダウンロード画面で保存または削除してください。
+
+Chrome/Chromium already negotiates ML-KEM hybrid TLS by default; installing Olo's managed policy locks PostQuantumKeyAgreementEnabled on so it cannot silently turn off if an experiment flag resets.
+Chrome/Chromium はすでに標準で ML-KEM によるハイブリッド TLS を使います。Olo の管理ポリシーは PostQuantumKeyAgreementEnabled を有効に固定するので、試験運用フラグがリセットされても無効になりません。
+
+Chrome/Chromium post-quantum TLS policy isn't locked on
+Chrome/Chromium の耐量子 TLS が有効に固定されていません
 
 Chrome: Bookmarks and History
 Chrome: ブックマークと履歴
@@ -5560,6 +5584,9 @@ Done.
 Done: {}
 完了：{}
 
+Don’t Allow
+許可しない
+
 Don’t Cancel
 キャンセルしない
 
@@ -5989,6 +6016,9 @@ Emptying the Trash
 Enable Screen Saver
 スクリーンセーバーを有効にする
 
+Enable opportunistic DNS-over-TLS in systemd-resolved (optional).
+systemd-resolved で日和見的な DNS over TLS を有効にします（任意）。
+
 Enable systemd lingering for {}
 {} の systemd lingering を有効にする
 
@@ -6003,6 +6033,9 @@ Encode on:
 
 Encrypt it with a passphrase
 パスフレーズで暗号化
+
+Encrypted volume {} uses 128-bit effective symmetric strength (64-bit post-quantum Grover security). Back up with Olo DiskBackup first, then follow the Transition Wizard's offline AES-256-XTS re-encryption guide.
+暗号化ボリューム {} の実効的な対称鍵強度は 128 ビットです（量子のグローバー探索に対しては 64 ビット）。まず Olo DiskBackup でバックアップし、移行アシスタントの手順に従ってオフラインで AES-256-XTS に再暗号化してください。
 
 End
 終了
@@ -6048,6 +6081,9 @@ Ends a turn going on; Codex’s windows reconnect.
 
 Ends:
 終了:
+
+Enforces strong ciphers and post-quantum ML-KEM / ML-DSA across OpenSSL, GnuTLS, NSS, and OpenSSH.
+OpenSSL、GnuTLS、NSS、OpenSSH で強い暗号と、耐量子の ML-KEM と ML-DSA を必須にします。
 
 English (Australia)
 英語（オーストラリア）
@@ -6352,6 +6388,12 @@ Everything Else
 Everything else's brightness
 その他の部分の明るさ
 
+Everything in the one you choose is shown until you stop sharing.
+共有を停止するまで、選んだものの内容がすべて表示されます。
+
+Everything in the one you choose is shown.
+選んだものの内容がすべて表示されます。
+
 Everything it needs looked for, in {}.
 {}で必要なデータがすべて揃っているか確認しました。
 
@@ -6418,6 +6460,9 @@ Extensions
 Extensions:
 拡張子:
 
+External libsecret Apps (Chrome, Slack)
+libsecret を使う外部アプリ（Chrome、Slack）
+
 Extra High
 非常に高い
 
@@ -6441,6 +6486,12 @@ Extreme
 
 FD
 FD
+
+FIDO2 / WebAuthn Passkeys
+FIDO2 / WebAuthn パスキー
+
+FIPS 203 ML-KEM-1024 + HKDF-SHA-384 + 256-bit XChaCha20-Poly1305 on D-Bus between Olo’s own programs. Other apps use the Secret Service’s older encryption, or none if they ask for none.
+Olo のプログラムどうしの D-Bus 通信には ML-KEM-1024（FIPS 203）、HKDF-SHA-384、256 ビット XChaCha20-Poly1305 を使います。ほかのアプリは Secret Service の古い暗号化を使い、暗号化なしを求めるアプリでは暗号化しません。
 
 FOLDER
 フォルダー
@@ -6576,6 +6627,9 @@ Fedora {}も公開されています。今回の更新後にアップグレー�
 
 Fedora {} is out.
 Fedora {}が公開されています。
+
+Fedora's DEFAULT policy already puts X25519MLKEM768, mlkem768x25519-sha256, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled, without breaking web compatibility. Click Ignore if you intentionally want FUTURE.
+Fedora の DEFAULT ポリシーは、すでに X25519MLKEM768、mlkem768x25519-sha256、ML-DSA、256 ビット AEAD を優先し、SHA-1 署名を無効にしていて、Web の利用にも支障がありません。意図して FUTURE を使っている場合は「無視」をクリックしてください。
 
 Fedora’s list of releases couldn’t be read: {}
 Fedoraのリリース一覧を読み込めません：{}
@@ -6814,6 +6868,18 @@ Olo Doctorで修正…
 Fixed ({})
 修正済み ({})
 
+Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).
+Apple のハードウェアのプロトコルで決まっています（HomeKit HAP の X25519/Ed25519 と AES-128 の RPA。映画ファイルは暗号化されません）。
+
+Fixed by CTAP2 hardware keys and WebAuthn ES256 relying parties (local Olo FIDO seal uses 256-bit XChaCha20-Poly1305).
+CTAP2 ハードウェアキーと ES256 を使う WebAuthn サービスで決まっています（Olo のローカルの FIDO シールは 256 ビット XChaCha20-Poly1305 を使います）。
+
+Fixed by Chromium's CRX3 P-256 manifest format and Telegram's MTProto 2.0 servers.
+Chromium の CRX3 マニフェスト形式（P-256）と Telegram の MTProto 2.0 サーバーで決まっています。
+
+Fixed by Google's Cast protocol (TLS with a certificate the receiver signs itself, AES-128-CTR for a live screen, no encryption for a film file). Use a Chromecast only on a network you trust. Another device there could answer in its place and get what you play or show.
+Google の Cast プロトコルで決まっています（受信機が自己署名した証明書による TLS、ライブ画面は AES-128-CTR、映画ファイルは暗号化なし）。Chromecast は信頼できるネットワークでのみ使用してください。同じネットワークの別の機器が代わりに応答し、再生または表示する内容を受け取る可能性があります。
+
 Fleet
 フリート
 
@@ -6951,6 +7017,9 @@ For 4 Hours
 
 For 5 Minutes
 5分間
+
+For AirPods, set this in Preferences ▸ AirPods.
+AirPodsについては「環境設定 ▸ AirPods」で設定します。
 
 For Every Link
 すべての接続で使用
@@ -7405,6 +7474,9 @@ Google
 Google (8.8.8.8)
 Google (8.8.8.8)
 
+Google Cast (Chromecast)
+Google Cast（Chromecast）
+
 Google Chrome
 Google Chrome
 
@@ -7848,6 +7920,12 @@ Humidity
 
 Humidity and pressure ({})
 湿度と気圧（{}）
+
+Hybrid X25519MLKEM768 key exchange preferred first with 256-bit AES-256-GCM / ChaCha20-Poly1305.
+ハイブリッドの X25519MLKEM768 鍵交換を優先し、256 ビットの AES-256-GCM または ChaCha20-Poly1305 で暗号化します。
+
+Hybrid mlkem768x25519-sha256 and 256-bit AEAD ciphers preferred first, with non-blocking fallback and warning notifications for older hosts or keys.
+ハイブリッドの mlkem768x25519-sha256 と 256 ビット AEAD 暗号を優先します。古いホストや鍵も、警告を表示したうえで引き続き使えます。
 
 Hyper key:
 Hyperキー:
@@ -8449,6 +8527,27 @@ It backs up once the computer is connected by a cable. {}. {}.
 It backs up once the computer is plugged in. {}. {}.
 コンピューターを電源につなぐとバックアップします。{}。{}。
 
+It can move the pointer and click as you do, until you stop it.
+停止するまで、ユーザーと同じようにポインターの移動とクリックができます。
+
+It can move the pointer, click and touch the screen as you do, until you stop it.
+停止するまで、ユーザーと同じようにポインターの移動、クリック、画面のタッチができます。
+
+It can touch the screen as you do, until you stop it.
+停止するまで、ユーザーと同じように画面のタッチができます。
+
+It can type and touch the screen as you do, until you stop it.
+停止するまで、ユーザーと同じように入力と画面のタッチができます。
+
+It can type as you do, until you stop it.
+停止するまで、ユーザーと同じように入力できます。
+
+It can type, move the pointer and click as you do, until you stop it.
+停止するまで、ユーザーと同じように入力、ポインターの移動、クリックができます。
+
+It can type, move the pointer, click and touch the screen as you do, until you stop it.
+停止するまで、ユーザーと同じように入力、ポインターの移動、クリック、画面のタッチができます。
+
 It can’t be stopped once it has started.
 一度開始すると途中で停止できません。
 
@@ -8970,6 +9069,12 @@ Setting up the Vault service…
 
 Share For
 共有期間
+
+Share Screen
+画面を共有
+
+Share Screen and Control
+画面と操作を共有
 
 Share with project’s agents
 プロジェクトのエージェントと共有
@@ -10414,6 +10519,12 @@ Lock & presence
 Lock After
 ロックまでの時間
 
+Lock On Browser PQC
+ブラウザーの PQC を有効に固定
+
+Lock PostQuantumKeyAgreementEnabled on via managed browser policy (optional).
+ブラウザーの管理ポリシーで PostQuantumKeyAgreementEnabled を有効に固定します（任意）。
+
 Lock Screen
 画面ロック
 
@@ -10813,8 +10924,14 @@ Rexサーバーを管理…
 Open Token Manager…
 Token Manager を開く…
 
+Open Transition Wizard…
+移行アシスタントを開く…
+
 Manage its accounts and service in its window. Sync from Desktop… there moves yours over.
 アカウントとサービスはそのウインドウで管理します。そこの「デスクトップから同期…」であなたのアカウントを移せます。
+
+Managed policy keeps PostQuantumKeyAgreementEnabled on for Chrome/Chromium.
+管理ポリシーにより、Chrome/Chromium の PostQuantumKeyAgreementEnabled は常に有効です。
 
 Manage…
 管理…
@@ -11764,6 +11881,9 @@ Next window to the tile's right
 Next workspace
 次のワークスペース
 
+Next {}
+次回のバックアップ：{}
+
 Next {}.
 次回：{}。
 
@@ -12161,7 +12281,7 @@ No repositories yet.
 リポジトリはまだありません。
 
 No screen recordings yet. Record one with ⌘⇧6.
-画面収録はまだありません。⌘⇧6で収録できます。
+画面録画はまだありません。⌘⇧6で録画できます。
 
 No screens in {}
 {} の画面はありません
@@ -13072,6 +13192,12 @@ Olo Rex Client signs in as {}@{}, as it will to connect.
 Olo Rex Client: Agents & Sessions
 Olo Rex Client：エージェントとセッション
 
+Olo Rex QUIC Host Link
+Olo Rex のホストとの QUIC 接続
+
+Olo Rex SSH Transport
+Olo Rex の SSH 通信
+
 Olo Rex:
 Olo Rex:
 
@@ -13185,6 +13311,9 @@ Oloはエージェント用のスキルを、エージェントの起動のた�
 
 Olo upgrades once the build finishes. Your windows stay open.
 ビルドが完了すると自動的に更新されます。ウィンドウは開いたままです。
+
+Olo uses post-quantum encryption
+Olo は耐量子暗号を使っています
 
 Olo will download it (about {} MB), install it and reload in place.
 Oloがダウンロード（約{} MB）してインストールし、その場で再起動します。
@@ -14174,7 +14303,7 @@ Pause Project
 プロジェクトを一時停止
 
 Pause Recording
-収録を一時停止
+録画を一時停止
 
 Pause Updates
 更新を一時停止
@@ -14454,6 +14583,9 @@ Preferences
 
 Preferences…
 環境設定…
+
+Prefers ML-KEM, ML-DSA, and 256-bit AEAD suites first with SHA-1 signatures disabled while staying compatible with 2048-bit public web certificates.
+ML-KEM、ML-DSA、256 ビット AEAD を優先します。SHA-1 署名は無効で、2048 ビットの公開 Web 証明書は引き続き使えます。
 
 Preparing Upload…
 アップロードを準備中…
@@ -14839,6 +14971,9 @@ Range
 Rate limited
 リクエスト過多
 
+Re-enable PostQuantumKeyAgreementEnabled in Chrome/Chromium managed policies.
+Chrome/Chromium の管理ポリシーで PostQuantumKeyAgreementEnabled を再び有効にします。
+
 Reach its local servers
 ローカルサーバーに接続する
 
@@ -15038,13 +15173,13 @@ Record
 録音
 
 Record Active Window
-アクティブウィンドウを収録
+アクティブウィンドウを録画
 
 Record Again
 もう一度録音
 
 Record Region…
-範囲を指定して収録…
+範囲を指定して録画…
 
 Record Screen
 画面録画
@@ -15059,10 +15194,10 @@ Record from:
 録音元:
 
 Record the Computer's Sound
-コンピューターの音を収録
+コンピューターの音を録音
 
 Record the Microphone
-マイクの音を収録
+マイクの音を録音
 
 Record the screen, or stop
 画面録画の開始/停止
@@ -15080,25 +15215,25 @@ Recording without sound: {}
 音声なしで録画中: {}
 
 Recording {} since {}
-{}を{}から収録中
+{}を{}から録画中
 
 Recording {} since {} (paused)
-{}を{}から収録中（一時停止）
+{}を{}から録画中（一時停止）
 
 Recording {} since {}, paused. Click to resume or stop.
-{}を{}から収録、一時停止中。クリックで再開または停止。
+{}を{}から録画、一時停止中。クリックで再開または停止。
 
 Recording {} since {}. Click to pause or stop.
-{}を{}から収録中。クリックで一時停止または停止。
+{}を{}から録画中。クリックで一時停止または停止。
 
 Recording: {} of {} seconds. Talk as you do on a call.
 録音中：{} / {}秒。普段の通話と同じように話してください。
 
 Recordings…
-収録一覧…
+録画一覧…
 
 Record…
-録音…
+録画…
 
 Red
 赤
@@ -15611,7 +15746,7 @@ Restart Now…
 今すぐ再起動…
 
 Restart Recording
-収録をやり直す
+録画をやり直す
 
 Restart and Shut Down end every program and stop the system in order, as Deskbar's menu does; Immediately doesn't wait for that. Held long, most computers' own firmware cuts the power whatever is set here (often after 4 to 10 seconds).
 「再起動」と「システム終了」はDeskbarのメニューと同様に、安全な順序でプログラムとシステムを終了します。「直ちに」は終了処理を待ちません。多くの機種では、この設定にかかわらずボタンを長押し（通常4～10秒）すると電源が切れます。
@@ -15710,7 +15845,7 @@ Resume Backups
 バックアップを再開
 
 Resume Recording
-収録を再開
+録画を再開
 
 Resume This One
 これを再開
@@ -16259,7 +16394,7 @@ Screen
 画面
 
 Screen Recordings
-画面収録
+画面録画
 
 Screen Saver
 スクリーンセーバー
@@ -16365,6 +16500,9 @@ Second:
 
 Secondary click (three: middle)
 副ボタンのクリック（3本指は中クリック）
+
+Secret Service & Keyring Prompts
+Secret Service とキーリングの確認画面
 
 Section
 セクション
@@ -16618,6 +16756,9 @@ Set Background
 Set Model
 モデルを設定
 
+Set Policy to DEFAULT
+ポリシーを DEFAULT にする
+
 Set Rex up there if it needs it
 必要に応じてリモートにRexを設定する
 
@@ -16851,6 +16992,9 @@ Severity
 
 Shaping
 通信制御
+
+Shaping {}.
+{}の通信を制限しています。
 
 Share
 共有
@@ -17764,6 +17908,9 @@ Stop All
 Stop Controlling
 操作を終了
 
+Stop Deleting
+削除を停止
+
 Stop Ignoring
 無視を解除
 
@@ -17772,6 +17919,9 @@ Stop Process
 
 Stop Recording
 録画を停止
+
+Stop Remote Control
+リモート操作を停止
 
 Stop Saving
 保存を中止
@@ -17788,6 +17938,9 @@ Stop Screen…
 Stop Sharing
 共有を停止
 
+Stop Tidying
+整理を停止
+
 Stop Updating
 更新を停止
 
@@ -17796,6 +17949,9 @@ Stop Updating…
 
 Stop Upload
 アップロードを停止
+
+Stop Validating
+検証を停止
 
 Stop and remove system olo-armadad.service
 システムの olo-armadad.service を停止して削除
@@ -17925,6 +18081,9 @@ Stretch the charge and keep everyday work responsive.
 
 Stretch the remaining charge while keeping everyday work responsive.
 普段の作業の応答性を保ちながら、残りのバッテリーを長持ちさせます。
+
+Strict CNSA 2.0: ML-KEM-1024 key exchange, NIST FIPS 204 ML-DSA-87 certificates, AES-256-GCM-SHA384, and SHA-384 pinning.
+CNSA 2.0 に厳密準拠：ML-KEM-1024 鍵交換、ML-DSA-87 証明書（NIST FIPS 204）、AES-256-GCM-SHA384、SHA-384 によるピン留め。
 
 Strikeout
 取り消し線
@@ -18058,6 +18217,9 @@ Switch the running daemon to the new build
 Switch to Battery Saver:
 バッテリー節約に切り替え:
 
+Switch to DEFAULT
+DEFAULT に切り替える
+
 Switch to a woken program at once
 起床したプログラムをすぐに実行
 
@@ -18115,8 +18277,26 @@ Syncing…
 System
 システム
 
+System DNS queries are sent unencrypted
+システムの DNS クエリが暗号化されずに送信されています
+
+System DNS-over-TLS is enabled
+システムの DNS over TLS は有効です
+
 System Font
 システムフォント
+
+System crypto policy (FUTURE) blocks 2048-bit web certificates
+システムの暗号ポリシー（FUTURE）が 2048 ビットの Web 証明書をブロックしています
+
+System crypto policy ({}) disables post-quantum or strong encryption
+システムの暗号ポリシー（{}）が耐量子暗号または強い暗号を無効にしています
+
+System crypto policy is {}
+システムの暗号ポリシーは {} です
+
+System crypto policy is {} (post-quantum preferred)
+システムの暗号ポリシーは {} です（耐量子暗号を優先）
 
 Systemd Linger:
 systemd lingering:
@@ -18638,7 +18818,7 @@ The backup is damaged.
 バックアップが破損しています。
 
 The backup {} didn’t finish: {}
-バックアップ{}が完了しませんでした：{}
+{}のバックアップが完了しませんでした：{}
 
 The backup's password is needed to open it.
 開くにはバックアップのパスワードが必要です。
@@ -19018,6 +19198,15 @@ The move was given up
 The network couldn't be asked for receivers.
 ネットワーク上の受信機を検索できませんでした。
 
+The network couldn't be forgotten.
+ネットワークの登録を解除できませんでした。
+
+The network couldn't be joined.
+ネットワークに参加できませんでした。
+
+The network couldn't be left.
+ネットワークから切断できませんでした。
+
 The network failed.
 ネットワークに失敗しました。
 
@@ -19388,7 +19577,7 @@ There are no network interfaces.
 ネットワークインターフェースがありません。
 
 There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.
-収録できるアクティブウィンドウがありません。\n\n収録するウィンドウを開くかクリックし、もう一度「アクティブウィンドウを収録」を選んでください。
+録画できるアクティブウィンドウがありません。\n\n録画するウィンドウを開くかクリックし、もう一度「アクティブウィンドウを録画」を選んでください。
 
 There is no journal for this user to read (in /var/log/journal or /run/log/journal).
 /var/log/journalにも/run/log/journalにも、このユーザーが読めるジャーナルはありません。
@@ -19584,6 +19773,9 @@ This computer is “{}”.
 
 This computer runs Fedora {}.
 このコンピューターはFedora {}を使用しています。
+
+This computer uses Fedora's FUTURE crypto policy, which enforces OpenSSL @SECLEVEL=3 (3072-bit RSA minimum) and breaks everyday sites and tools that still serve 2048-bit TLS certificates (crates.io, PyPI, 1Password, Slack, AWS, cargo, pip, curl, git).
+このコンピューターは Fedora の暗号ポリシー FUTURE を使っています。OpenSSL の @SECLEVEL=3（RSA は 3072 ビット以上）が必須になり、2048 ビットの TLS 証明書を使う身近なサイトやツールが使えなくなります（crates.io、PyPI、1Password、Slack、AWS、cargo、pip、curl、git）。
 
 This computer's sensor sees when someone is in front of it.
 このコンピューターのセンサーは、正面に人がいるかを検知します。
@@ -21397,6 +21589,9 @@ Vault:
 Vaults
 保管庫
 
+Vaults, Backups & Releases
+保管庫、バックアップ、リリース
+
 Verify Olo Agent Armada is completely removed
 Olo Agent Armada が完全に削除されたことを確認
 
@@ -21962,7 +22157,7 @@ While less is free than
 空き容量が次の値を下回る間
 
 While sharing or recording the screen (errors wait too)
-画面共有・収録中（エラー通知も保留）
+画面共有・録画中（エラー通知も保留）
 
 While uploading
 アップロード中
@@ -21984,6 +22179,9 @@ Why misses missed
 
 Wi-Fi
 Wi-Fi
+
+Wi-Fi couldn't be turned on or off.
+Wi-Fiをオンまたはオフにできませんでした。
 
 Wi-Fi networks
 Wi-Fiネットワーク
@@ -22685,7 +22883,7 @@ at the bottom
 下部
 
 at {}
-{}時点
+{}
 
 at {},{}
 位置 {},{}
@@ -22813,6 +23011,9 @@ couldn’t be opened
 couldn’t start: {}
 開始できませんでした：{}
 
+creating SSH key: {}
+SSH 鍵を作成できませんでした：{}
+
 daemon error
 デーモンのエラー
 
@@ -22863,6 +23064,15 @@ earlier lines not shown
 
 empty
 空
+
+encoding private key: {}
+秘密鍵をエンコードできませんでした：{}
+
+encoding public key: {}
+公開鍵をエンコードできませんでした：{}
+
+encrypting SSH key with passphrase: {}
+パスフレーズで SSH 鍵を暗号化できませんでした：{}
 
 ended by signal {}
 シグナル{}で終了
@@ -23707,6 +23917,12 @@ sudo without a password · {} min left · ends {}
 systemd is required on the target host
 対象のホストには systemd が必要です
 
+systemd-resolved currently sends DNS lookups in plaintext UDP/53. Opportunistic DNS-over-TLS upgrades queries to TLS whenever your resolver supports it and falls back on captive portals and LAN DNS (note: a few routers that silently drop port 853 can add a brief initial delay before fallback).
+systemd-resolved は現在、DNS クエリを UDP/53 の平文で送信しています。日和見的な DNS over TLS は、DNS サーバーが対応していれば TLS を使い、ログインが必要なネットワークや LAN の DNS では平文に戻ります。（一部のルーターはポート 853 を通知なしに破棄するため、最初に少し待つことがあります。）
+
+systemd-resolved encrypts DNS queries over TLS when supported by your resolver.
+DNS サーバーが対応していれば、systemd-resolved が DNS クエリを TLS で暗号化します。
+
 tags
 タグ
 
@@ -23876,7 +24092,7 @@ the power profiles daemon, through {}
 電源プロファイルサービス（{}経由）
 
 the recording failed
-収録に失敗しました
+録音に失敗しました
 
 the request failed
 要求に失敗しました
@@ -24207,6 +24423,9 @@ other: ほか{n}件をカレンダーで表示…
 
 {n} SSH keys
 other: SSH鍵 {n}個
+
+{n} SSH keys use weak legacy algorithms
+other: 古くて弱いアルゴリズムの SSH 鍵が {n} 個あります
 
 {n} Screens Selected
 other: {n} 個の画面を選択中
@@ -24774,6 +24993,9 @@ other: {n} 作業中
 
 {} ago · click a graph for another moment
 {}前 · グラフをクリックして時点を選択
+
+{} already exists; choose a new filename so existing keys are untouched.
+{} はすでにあります。既存の鍵をそのまま残すため、別のファイル名にしてください。
 
 {} and {}
 {}と{}
@@ -25921,6 +26143,24 @@ other: {} がこのホストのスクロール履歴を {n} 行に設定しま�
 {} wants to run this with sudo{}:
 {}がsudoで次の操作{}を実行しようとしています：
 
+{} wants to see a window and control this computer.
+{}がウィンドウの内容を見て、このコンピューターを操作しようとしています。
+
+{} wants to see your screen and control this computer.
+{}が画面の内容を見て、このコンピューターを操作しようとしています。
+
+{} wants to see your screen or a window and control this computer.
+{}が画面またはウィンドウの内容を見て、このコンピューターを操作しようとしています。
+
+{} wants to share a window.
+{}がウィンドウを共有しようとしています。
+
+{} wants to share your screen or a window.
+{}が画面またはウィンドウを共有しようとしています。
+
+{} wants to share your screen.
+{}が画面を共有しようとしています。
+
 {} wants your attention
 {}に確認が必要です
 
@@ -26188,6 +26428,9 @@ Tailscale経由で{}
 {}, {}% of its life used
 {}、寿命の{}%を消費
 
+{}, {}, {}-bit effective cipher
+{}、{}、実効 {} ビット暗号
+
 {}. Click to pause or stop.
 {}。クリックで一時停止または停止。
 
@@ -26397,6 +26640,9 @@ Tailscale経由で{}
 
 ~/.ssh/authorized_keys of olo-agent-armada is longer than {} MiB, or not a file, so Set Up neither reads it nor adds your key to it. Make it a file of keys as olo-agent-armada, or take it away.
 olo-agent-armada の ~/.ssh/authorized_keys が {} MiB を超えているか、ファイルではないため、設定はこれを読み取らず、あなたの鍵も追加しません。olo-agent-armada として鍵のファイルにするか、取り除いてください。
+
+~/.ssh/config sets `{}`, which blocks OpenSSH from negotiating mlkem768x25519-sha256. Remove that line or place mlkem768x25519-sha256 first.
+~/.ssh/config に `{}` があるため、OpenSSH は mlkem768x25519-sha256 を使えません。その行を削除するか、mlkem768x25519-sha256 を先頭に置いてください。
 
 ~/Videos/raw, **/*.iso
 ~/Videos/raw, **/*.iso
@@ -26785,6 +27031,9 @@ Checking the focused field…
 The field “{}” in “{}” (window {}).
 「{}」欄（「{}」、ウィンドウ {}）。
 
+The file couldn't be read.
+ファイルを読み込めませんでした。
+
 Focus the field on the screen, then check it here.
 画面でフィールドにフォーカスを移してから、ここで確認してください。
 
@@ -27078,6 +27327,9 @@ cloud {}%
 
 sun {}–{}
 日の出から日の入り {}〜{}
+
+system randomness failed: {}
+システムの乱数を取得できませんでした：{}
 
 {} {}
 {1}日({0})
@@ -28183,6 +28435,9 @@ Settings file
 Disk space
 ディスク容量
 
+Disk volume {} uses {}-bit encryption
+ボリューム {} は {} ビットで暗号化されています
+
 Versions
 バージョン
 
@@ -28311,6 +28566,9 @@ nothing found
 
 Found on this computer
 このコンピュータ上の結果
+
+Found {}. Rotating an SSH key requires adding the new public key to GitHub and your servers before retiring the old one. Open the Post-Quantum Transition Wizard to generate a replacement Ed25519 key.
+見つかった鍵：{}。SSH 鍵を交換するときは、先に新しい公開鍵を GitHub とサーバーに追加し、それから古い鍵を外してください。耐量子暗号への移行アシスタントで、新しい Ed25519 鍵を作成できます。
 
 Search on Server
 サーバで検索
@@ -29212,6 +29470,9 @@ Check the network connection, then try again. If the system's software was updat
 RPM Fusion's servers may be busy: try again in a while, or go on without it (Olo works without).
 RPM Fusion のサーバーが混み合っている可能性があります。しばらくしてから再試行するか、RPM Fusion なしで続けてください。Olo はそのままでも動作します。
 
+RSA keys smaller than 3072 bits still work (Olo warns rather than blocking), but fall short of transition guidance. Replace with Ed25519 when ready.
+3072 ビット未満の RSA 鍵はまだ使えますが（Olo は警告し、ブロックはしません）、移行の指針を満たしていません。都合のよいときに Ed25519 に交換してください。
+
 Finding Olo
 Olo を検索中
 
@@ -29238,6 +29499,9 @@ Try again.
 
 The limits on open files couldn't be raised ({}): Olo Doctor offers to raise them.
 開けるファイル数の上限を引き上げられませんでした（{}）。Olo Doctor で引き上げられます。
+
+The link couldn't be connected.
+リンクを接続できませんでした。
 
 Try again: this computer has no other login screen, so Olo needs its own.
 もう一度お試しください。このコンピューターにはほかのログイン画面がないため、Olo のログイン画面が必要です。
@@ -29496,6 +29760,9 @@ Disk Read
 
 Disk Written
 書き込み
+
+Disk encryption uses a 128-bit cipher
+ディスクの暗号化に 128 ビット暗号が使われています
 
 Electrical Power
 電力
@@ -30871,6 +31138,24 @@ The fix lets it sleep for this boot.
 An app or display using the second card wakes it.
 アプリやディスプレイが2枚目のカードを使うと、スリープが解除されます。
 
+An app wants to see a window and control this computer.
+アプリがウィンドウの内容を見て、このコンピューターを操作しようとしています。
+
+An app wants to see your screen and control this computer.
+アプリが画面の内容を見て、このコンピューターを操作しようとしています。
+
+An app wants to see your screen or a window and control this computer.
+アプリが画面またはウィンドウの内容を見て、このコンピューターを操作しようとしています。
+
+An app wants to share a window.
+アプリがウィンドウを共有しようとしています。
+
+An app wants to share your screen or a window.
+アプリが画面またはウィンドウを共有しようとしています。
+
+An app wants to share your screen.
+アプリが画面を共有しようとしています。
+
 The {} graphics card's sleep isn't kept at boot
 {}のグラフィックカードのスリープ設定が起動時に引き継がれません
 
@@ -30966,6 +31251,12 @@ IntelグラフィックスでH.264とHEVCをデコードできません
 
 Windows' graphics memory stays in memory
 ウィンドウの描画バッファーはメモリに残ります
+
+WireGuard ({}) relies on Curve25519 alone without a 256-bit PresharedKey, leaving recorded traffic vulnerable to quantum decryption. Adding a matching PresharedKey on both ends makes the tunnel post-quantum safe.
+WireGuard（{}）は Curve25519 だけに頼っていて、256 ビットの PresharedKey がありません。記録された通信は量子コンピューターで解読されるおそれがあります。両端に同じ PresharedKey を設定すれば、トンネルを保護できます。
+
+WireGuard tunnel has no quantum-resistant pre-shared key
+WireGuard トンネルに耐量子の事前共有鍵がありません
 
 Swap is off, so Intel's graphics driver (xe) has nowhere to move windows' buffers out to.
 スワップが無効なので、Intelのグラフィックドライバー（xe）はウィンドウのバッファーを退避できません。
@@ -31201,6 +31492,9 @@ Start “{}”?
 To resume paused or draining agents, choose “{}”.
 一時停止中または作業を終えようとしているエージェントを再開するには、「{}」を選んでください。
 
+To stop it, click the sharing icon in Deskbar and choose Stop Remote Control.
+停止するには、Deskbarの共有アイコンをクリックして「リモート操作を停止」を選んでください。
+
 The list of stopped agents changed. Choose “{}” again.
 停止中のエージェントが変わりました。もう一度「{}」を選んでください。
 
@@ -31251,6 +31545,9 @@ Google、Fastmail、IMAP のアカウントを追加すると、ここでメー�
 
 TLS
 TLS
+
+TLS 1.3 X25519MLKEM768 + 256-bit AEAD, Rex QUIC ML-KEM-1024 + ML-DSA-87, SSH mlkem768x25519-sha256, Secret Service & prompts ML-KEM-1024 + XChaCha20-Poly1305, and 256-bit vaults and backups.
+TLS 1.3 は X25519MLKEM768 と 256 ビット AEAD、Rex の QUIC は ML-KEM-1024 と ML-DSA-87、SSH は mlkem768x25519-sha256、Secret Service と確認画面は ML-KEM-1024 と XChaCha20-Poly1305、保管庫とバックアップは 256 ビットです。
 
 STARTTLS
 STARTTLS
@@ -31537,6 +31834,9 @@ Browser はサイトの証明書を検証できませんでした。
 Browser doesn’t trust the issuer of this certificate.
 Browser はこの証明書の発行元を信頼していません。
 
+Browser enforces post-quantum TLS key exchange
+ブラウザーは耐量子の TLS 鍵交換を必須にしています
+
 Browser is using the camera and microphone. Click to stop both.
 Browser がカメラとマイクを使用中です。クリックすると両方を停止します。
 
@@ -31548,6 +31848,9 @@ Browser がマイクを使用中です。クリックすると停止します。
 
 Browser opens only HTML files from this computer.
 Browser で開けるこのコンピューター上のファイルは、HTML ファイルだけです。
+
+Browser policy disables post-quantum TLS key exchange
+ブラウザーのポリシーが耐量子の TLS 鍵交換を無効にしています
 
 Browser reloads these pages when you return. If memory runs low, it can free sleeping tabs sooner.
 これらのページに戻ると、Browser が再読み込みします。メモリが不足すると、スリープ中のタブのメモリを早めに解放することがあります。
@@ -31705,6 +32008,9 @@ DNS {} · 接続 {} · 待機 {} · 受信 {} ミリ秒
 DOM
 DOM
 
+DSA is cryptographically broken and disabled in modern OpenSSH. Generate a replacement Ed25519 key.
+DSA は暗号として破られていて、現在の OpenSSH では無効です。新しい Ed25519 鍵を作成してください。
+
 Dark Pages
 ダーク表示のページ
 
@@ -31800,6 +32106,9 @@ Get Code
 
 HTTPS connection
 HTTPS 接続
+
+HTTPS, Mail, Calendar & Updates (TLS 1.3)
+HTTPS、Mail、カレンダー、アップデート（TLS 1.3）
 
 Handles
 ハンドル
@@ -32554,6 +32863,12 @@ Disable
 Enable
 有効にする
 
+Enable Browser PQC
+ブラウザーの PQC を有効にする
+
+Enable DNS-over-TLS
+DNS over TLS を有効にする
+
 Needs Sign-In
 ログインが必要
 
@@ -32955,6 +33270,9 @@ Change how {} signs in?
 
 {} will use {} in every project on this host. Running agents will pause and start fresh sessions.
 {} はこのホストの全プロジェクトで {} を使います。実行中のエージェントは一時停止し、新しいセッションを開始します。
+
+{} with {} ({}-bit key).
+{}、{}（{} ビット鍵）。
 
 Change the account for {}?
 {} のアカウントを切り替えますか？
@@ -33511,6 +33829,9 @@ Some runs are unavailable.
 Switch project
 プロジェクトを切り替え
 
+Switch system crypto policy from {} to DEFAULT.
+システムの暗号ポリシーを {} から DEFAULT に切り替えます。
+
 Unknown result
 結果不明
 
@@ -33534,6 +33855,12 @@ other: 実行{n}件を読み込み済み
 
 {} on {}
 {}（{}）
+
+{} on {} (loading)
+{}（{}、読み込み中）
+
+{} on {} (paused)
+{}（{}、一時停止中）
 
 {} passed
 {}件成功
@@ -34026,6 +34353,9 @@ Agent folder: {}
 
 Allow account MCP servers and connectors
 アカウントの MCP サーバーとコネクタを許可
+
+Allow an app to control this computer?
+アプリにコンピューターの操作を許可しますか？
 
 Already installed
 インストール済み
@@ -35464,6 +35794,9 @@ The supervisor hasn’t found anything wrong with this process, and hasn’t cha
 The supervisor is off
 監視はオフです
 
+The system crypto policy in /etc/crypto-policies/config is set to {}. This weakens or disables ML-KEM post-quantum key exchange and modern cipher preferences across OpenSSL, GnuTLS, NSS, and OpenSSH. Switching to DEFAULT restores post-quantum ML-KEM / ML-DSA and 256-bit AEAD priority system-wide without breaking 2048-bit web certificates, and can be undone from Olo Doctor.
+/etc/crypto-policies/config の暗号ポリシーは {} です。このポリシーは、OpenSSL、GnuTLS、NSS、OpenSSH で ML-KEM による耐量子の鍵交換と新しい暗号の優先を弱めるか、無効にします。DEFAULT にすると、2048 ビットの Web 証明書を使えるまま、ML-KEM、ML-DSA、256 ビット AEAD がシステム全体で再び優先されます。変更は Olo Doctor で元に戻せます。
+
 Touch the pad to see how quickly its reports arrive
 タッチパッドに触れると遅延が表示されます
 
@@ -35670,6 +36003,9 @@ Key Use
 
 Key Use:
 鍵の用途:
+
+Key filename must use letters, digits, '-', '_' or '.' with no path separators.
+鍵のファイル名に使えるのは、英字、数字、「-」「_」「.」だけです。パスの区切り文字は使えません。
 
 Key fingerprint (SHA-256)
 鍵のフィンガープリント (SHA-256)
@@ -35962,6 +36298,9 @@ Show or Hide Runs
 Stop Auto Answer
 自動応答を停止
 
+Stop Backing Up
+バックアップを停止
+
 Switch Project
 プロジェクトを切り替える
 
@@ -36165,6 +36504,12 @@ Share Until Tomorrow
 
 Share Until…
 期限を指定して共有…
+
+Share Your Screen
+画面を共有
+
+Share and Control Your Screen
+画面の共有と操作
 
 Share for 1 Hour
 1時間共有
@@ -37072,6 +37417,9 @@ other: 編集した{n}件の動画は、元のファイルの横に、表示さ�
 It closes once it’s sent.
 メッセージが送られたら閉じます。
 
+It couldn't be disconnected.
+切断できませんでした。
+
 {} · Recorder
 {} · 画面記録
 
@@ -37204,6 +37552,9 @@ Only one person’s Remote Desktop can answer before sign-in on this computer. {
 Switch
 切り替え
 
+Switch Fedora crypto policy from FUTURE back to DEFAULT (keeps ML-KEM & ML-DSA first without breaking developer tools).
+Fedora の暗号ポリシーを FUTURE から DEFAULT に戻します（ML-KEM と ML-DSA は優先のままで、開発ツールも使えます）。
+
 Needs Olo’s login screen on this computer.
 このコンピューターに Olo のログイン画面が必要です。
 
@@ -37215,6 +37566,9 @@ Play sound on the other device
 
 The connected device didn’t ask for sound when it connected.
 接続中のデバイスは、接続時に音を要求しませんでした。
+
+The connection couldn't be changed.
+接続を変更できませんでした。
 
 Share the clipboard’s text
 クリップボードのテキストを共有
@@ -37582,6 +37936,12 @@ The Trash on this host leads out of your home, so nothing is moved to it from he
 The Trash’s own folders can’t be changed from here.
 ゴミ箱自体のフォルダーは、ここからは変更できません。
 
+The VPN couldn't be connected.
+VPNに接続できませんでした。
+
+The VPN couldn't be removed.
+VPNを削除できませんでした。
+
 The folder couldn’t be made: {}.
 フォルダーを作れませんでした：{}。
 
@@ -37593,6 +37953,9 @@ The host couldn’t read what was asked of it. Start the download again.
 
 The host’s list of the items to download is damaged, so nothing was downloaded.
 ホストから届いたダウンロード項目の一覧が壊れているため、何もダウンロードしませんでした。
+
+The hotspot couldn't be started.
+ホットスポットを開始できませんでした。
 
 The record of where “{}” came from is damaged.
 「{}」の元の場所の記録が壊れています。
@@ -37617,6 +37980,9 @@ There’s no record of where “{}” came from, so it can’t be put back: {}.
 
 There’s nothing at {}.
 {} には何もありません。
+
+These apps choose the Secret Service’s 1024-bit Diffie-Hellman key exchange or no encryption. Olo Secrets accepts both so that they keep working.
+これらのアプリは、Secret Service の 1024 ビット Diffie-Hellman 鍵交換か、暗号化なしを選びます。Olo Secrets は、アプリが引き続き動作するように両方を受け入れます。
 
 This download has more than 100,000 items. Download fewer at a time.
 このダウンロードの項目は 100,000 件を超えています。数を減らしてダウンロードしてください。
@@ -37647,6 +38013,9 @@ Your home folder itself can’t be changed from here.
 
 Your whole home can’t be downloaded at once. Choose the items in it.
 ホームフォルダー全体を一度にダウンロードすることはできません。中の項目を選んでください。
+
+Your ~/.ssh/config overrides SSH key exchange without post-quantum algorithms
+~/.ssh/config が耐量子アルゴリズムなしの SSH 鍵交換を指定しています
 
 {} isn’t in a folder: part of the way there is a file.
 {} はフォルダーの中にありません：パスの途中がファイルです。
