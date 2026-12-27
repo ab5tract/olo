@@ -252,7 +252,7 @@ fn begin_pairing(link: &'static Link, r: Receiver) {
         s.pairing = Some(Pending { prompt: prompt.clone(), connection: None });
     }
     act(link, key, Some(&prompt), "Asking…", move || {
-        let pairing = Pairing::begin(at, &r.device_id, &r.name, WAIT).map_err(|e| olo_kit::tr!("{} didn't start pairing: {}.", r.name, e))?;
+        let pairing = Pairing::begin(at, r.older, &r.device_id, &r.name, WAIT).map_err(|e| olo_kit::tr!("{} didn't start pairing: {}.", r.name, e))?;
         Ok(Done::Code(Box::new(pairing)))
     });
 }
@@ -382,9 +382,9 @@ impl Row {
     }
 
     /// The receiver, if it's one to pair with (a Chromecast, to add): it's
-    /// there, it isn't kept yet, and it has the pairing for it.
+    /// there, and it isn't kept yet.
     fn to_pair(&self) -> Option<&Receiver> {
-        self.found.as_ref().filter(|r| self.kept.is_none() && !r.older)
+        self.found.as_ref().filter(|_| self.kept.is_none())
     }
 
     /// The command that shows this computer's display on it, if it's
@@ -513,7 +513,6 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                         (None, None, Some(_), true) if r.speaks == Speaks::Cast => olo_kit::words::tr("Added to menus").to_owned(),
                         (None, None, Some(_), false) if r.speaks == Speaks::Cast => olo_kit::words::tr("Not added").to_owned(),
                         (None, None, Some(_), true) => olo_kit::words::tr("Paired").to_owned(),
-                        (None, None, Some(r), false) if r.older => olo_kit::words::tr("Older AirPlay").to_owned(),
                         (None, None, Some(_), false) => olo_kit::words::tr("Not paired").to_owned(),
                     };
                     cell.text(g, text);
@@ -558,7 +557,10 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
     if let Some(r) = picked.as_ref().filter(|r| r.speaks == Speaks::Cast) {
         ui.add(inline_warning(olo_kit::tr!("Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.", r.name)));
     }
-    let too_old = picked.as_ref().filter(|r| r.kept.is_none() && r.found.as_ref().is_some_and(|f| f.older)).map(|r| r.name.clone());
+    // (One from before AirPlay 2 has no way to encipher what it's sent.)
+    if let Some(r) = picked.as_ref().filter(|r| r.found.as_ref().is_some_and(|f| f.older)) {
+        ui.add(inline_warning(olo_kit::tr!("{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.", r.name)));
+    }
     let mut row = div().flex().flex_row().items_center().gap(px(m::SPACING)).child(Button::new(if searching { "Searching…" } else { "Search" }).enabled(!searching).on_click(move |_, _| search(link)));
     if let Some(r) = picked {
         let busy = doing.contains_key(&r.key) || asking.is_some();
@@ -623,9 +625,6 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         }
     }
     ui.add(row);
-    if let Some(name) = too_old {
-        ui.note(olo_kit::tr!("{} only has an older AirPlay, which Olo can't send to.", name));
-    }
     // (In as many lines as it takes: what went wrong is a sentence.)
     match said {
         Some((true, wrong)) => ui.problem_note(wrong),
@@ -739,7 +738,7 @@ mod tests {
         assert!(offered(std::slice::from_ref(&tv), &[]));
         assert!(!offered(std::slice::from_ref(&tv), std::slice::from_ref(&paired)));
         assert!(!offered(&[], &[paired]));
-        assert!(!offered(&[Receiver { older: true, ..tv }], &[]));
+        assert!(offered(&[Receiver { older: true, ..tv }], &[]));
     }
 
     /// Two Chromecasts of one name: each has a name of its own in the

@@ -8033,6 +8033,7 @@ name = "olo-airplay"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "aes-gcm",
  "chacha20poly1305",
  "ctr",
  "curve25519-dalek",
@@ -8041,6 +8042,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hkdf",
  "libc",
+ "md-5 0.11.0",
  "num-bigint 0.4.8",
  "olo-capture",
  "olo-crash",
@@ -8057,6 +8059,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.1",
  "tempfile",
  "wayland-protocols 0.32.13",

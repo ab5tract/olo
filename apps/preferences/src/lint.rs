@@ -1080,9 +1080,10 @@ fn ui_lint_scheduled_night_mode() {
     assert_clean("Appearance with a gradual shift", &found);
 }
 
-/// AirPlay & Chromecast with a Chromecast chosen: its warning, which the
-/// panel lint, with nothing chosen, never draws, and the row chosen still
-/// in sight in the shorter list over it.
+/// AirPlay & Chromecast with a Chromecast chosen, and with a receiver
+/// from before AirPlay 2: the warning of each, which the panel lint, with
+/// nothing chosen, never draws, and the row chosen still in sight in the
+/// shorter list over it.
 #[ignore = "live: rendering, headless windows"]
 #[test]
 fn ui_lint_airplay_with_a_chromecast_chosen() {
@@ -1102,6 +1103,8 @@ fn ui_lint_airplay_with_a_chromecast_chosen() {
     };
     let found = lint.window(&options, panel(|st, _| airplay::choose(st, "Kitchen")));
     assert_clean("AirPlay & Chromecast with a Chromecast chosen", &found);
+    let found = lint.window(&options, panel(|st, _| airplay::choose(st, "Projector in the Meeting Room")));
+    assert_clean("AirPlay & Chromecast with an older receiver chosen", &found);
 
     let nodes = lint.tree_after(&options, panel(|st, cx| airplay::list_more(st, 20, cx)), |view, cx| {
         if let State::AirPlay(st) = &mut view.state {
