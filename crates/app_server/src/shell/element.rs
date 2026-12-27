@@ -37,6 +37,17 @@ use smithay::{
 use super::deco;
 use crate::{AnvilState, focus::PointerFocusTarget, state::Backend};
 
+thread_local! {
+    /// The apps whose windows are see-through
+    /// (`TilingSettings::app_opacity`), for drawing, which has no settings.
+    static APP_OPACITY: std::cell::RefCell<Vec<olo_protocol::AppOpacity>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The windows of `apps` are as opaque as it says, from the next frame on.
+pub fn set_app_opacity(apps: &[olo_protocol::AppOpacity]) {
+    APP_OPACITY.with_borrow_mut(|kept| apps.clone_into(kept));
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowElement(pub Window);
 
@@ -69,6 +80,22 @@ impl WindowElement {
                 olo_xdg::apps::window_app_id(with_states(t.wl_surface(), |states| states.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())).unwrap_or_default())
             }
         }
+    }
+
+    /// How opaque the screen draws it (Preferences ▸ Windows ▸ App Rules):
+    /// as its app's active window or as one of the others. One that fills
+    /// a display is opaque. A picture or a recording of it alone doesn't
+    /// ask, and neither do Overview's.
+    pub fn opacity(&self) -> f32 {
+        APP_OPACITY.with_borrow(|apps| {
+            // (Most computers have none: no app id to look for.)
+            if apps.is_empty() || self.meta().fullscreen.get() {
+                return 1.0;
+            }
+            let id = self.app_id();
+            let focused = self.decoration().focused;
+            apps.iter().find(|a| a.app_id == id).map_or(1.0, |a| f32::from(a.percent(focused)) / 100.0)
+        })
     }
 
     /// The client's own geometry size (without our decoration).

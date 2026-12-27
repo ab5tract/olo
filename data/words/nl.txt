@@ -34387,6 +34387,18 @@ Tussen vensters
 Choose Current workspace to remove only the workspace rule.
 Kies ‘Huidig werkblad’ om alleen de werkbladregel te verwijderen.
 
+Opacity
+Dekking
+
+When active
+Indien actief
+
+When not active
+Indien niet actief
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+Voor de gekozen app. Vensters op volledig scherm en afbeeldingen en opnamen van één venster blijven ondoorzichtig.
+
 Current workspace
 Huidig werkblad
 

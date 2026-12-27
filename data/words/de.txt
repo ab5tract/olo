@@ -34387,6 +34387,18 @@ Zwischen Fenstern
 Choose Current workspace to remove only the workspace rule.
 „Aktuelle Arbeitsfläche“ entfernt nur die Regel für die Arbeitsfläche.
 
+Opacity
+Deckkraft
+
+When active
+Wenn aktiv
+
+When not active
+Wenn nicht aktiv
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+Für das ausgewählte Programm. Vollbildfenster sowie Bilder und Aufnahmen eines einzelnen Fensters bleiben deckend.
+
 Current workspace
 Aktuelle Arbeitsfläche
 

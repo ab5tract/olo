@@ -383,7 +383,7 @@ fn rules(ui: &mut Ui) {
         rows.extend(apps.iter().cloned());
     } else {
         let mut seen = std::collections::HashSet::new();
-        for id in tiling.floating_apps.iter().chain(tiling.app_workspaces.iter().map(|a| &a.app_id)) {
+        for id in tiling.floating_apps.iter().chain(tiling.app_workspaces.iter().map(|a| &a.app_id)).chain(tiling.app_opacities().iter().map(|a| &a.app_id)) {
             if seen.insert(id) {
                 let name = apps.get().and_then(|apps| apps.iter().find(|(key, _)| key == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| olo_xdg::apps::app_name(id, None).0);
                 rows.push((id.clone(), name));
@@ -430,6 +430,7 @@ fn rules(ui: &mut Ui) {
         list = list.over_cell(selected, 2, div().size_full().flex().items_center().child(menu));
     }
     let chosen = table.show(ui, ids, list);
+    let app = chosen.clone();
     let pick = ui.on_click_view(move |_, cx| {
         cx.window_state::<Windows>().adding = !adding;
         cx.notify();
@@ -440,6 +441,7 @@ fn rules(ui: &mut Ui) {
             if let Some(id) = &chosen {
                 s.tiling.floating_apps.retain(|a| a != id);
                 s.tiling.set_app_workspace(id, None);
+                s.tiling.set_app_opacity(id, None);
             }
         });
         buttons = buttons
@@ -449,6 +451,36 @@ fn rules(ui: &mut Ui) {
     }
     ui.add(buttons);
     ui.note("Choose Current workspace to remove only the workspace rule.");
+    let sliders = ui.collect(|ui| opacity(ui, app)).into_iter().map(|s| div().flex_1().min_w_0().child(s));
+    let mut items = vec![div().flex().flex_row().gap(px(crate::form::COLUMN_GAP)).children(sliders).into_element()];
+    items.extend(ui.collect(|ui| ui.note("For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.")));
+    section(ui, "Opacity", items);
+}
+
+/// How opaque the windows of `app`, the one selected, are: the active one
+/// and the others. (100% is kept as a rule too, so that the app doesn't
+/// leave the list as its slider gets there: Remove Rule takes it out.)
+fn opacity(ui: &mut Ui, app: Option<String>) {
+    let (focused, unfocused) = app.as_ref().map_or((100, 100), |id| ui.s.tiling.app_opacity(id));
+    ui.enabled_if(app.is_some(), |ui| {
+        let app = app.unwrap_or_default();
+        for (key, label, now) in [("focused", "When active", focused), ("unfocused", "When not active", unfocused)] {
+            let app = app.clone();
+            let range = f32::from(olo_protocol::MIN_OPACITY)..=100.0;
+            // (Of this app: another's slider is another run of Undo.)
+            ui.slider(
+                &format!("opacity-{key}-{app}"),
+                f32::from(now),
+                range,
+                |s| s.step(1.0).label(label).value_text(format!("{now}%")),
+                move |s, v| {
+                    let (mut focused, mut unfocused) = s.tiling.app_opacity(&app);
+                    *(if key == "focused" { &mut focused } else { &mut unfocused }) = v.round() as u8;
+                    s.tiling.set_app_opacity(&app, Some((focused, unfocused)));
+                },
+            );
+        }
+    });
 }
 
 /// The main display to scale, Deskbar in its corner and three windows

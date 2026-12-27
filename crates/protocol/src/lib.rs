@@ -60,8 +60,8 @@ pub use notifications::{AppNotifications, CardSize, HistoryView, NoteApp, NoteLo
 pub use runtime::dir as runtime_dir;
 pub use sharing::SharingState;
 pub use shortcuts::{
-    AppPin, AppWorkspace, AutoTiling, Chord, CommandKey, Dir, KeyboardProfile, Keys, LAYOUT_PRESETS, LayoutChoice, MAX_MAINS, MainCountChoice, MainPlaceChoice, ModeChoice, NewWindowPlace, NewWindows,
-    Pin, Platform, Shortcut, ShortcutSettings, TILING_VERSION, Tile, TilingLayout, TilingSettings, WindowingMode,
+    AppOpacity, AppPin, AppWorkspace, AutoTiling, Chord, CommandKey, Dir, KeyboardProfile, Keys, LAYOUT_PRESETS, LayoutChoice, MAX_MAINS, MIN_OPACITY, MainCountChoice, MainPlaceChoice, ModeChoice,
+    NewWindowPlace, NewWindows, Pin, Platform, Shortcut, ShortcutSettings, TILING_VERSION, Tile, TilingLayout, TilingSettings, WindowingMode,
 };
 
 pub const SOCKET_ENV: &str = "OLO_SOCKET";

@@ -35026,6 +35026,18 @@ Between windows
 Choose Current workspace to remove only the workspace rule.
 Выберите «Текущее рабочее пространство», чтобы убрать только правило рабочего пространства.
 
+Opacity
+Непрозрачность
+
+When active
+Когда активно
+
+When not active
+Когда не активно
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+Для выбранного приложения. Окна во весь экран, а также снимки и записи одного окна остаются непрозрачными.
+
 Current workspace
 Текущее рабочее пространство
 

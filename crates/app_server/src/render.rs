@@ -431,7 +431,7 @@ where
             }
             let location = ((at - SpaceElement::geometry(w).loc - region.loc).to_f64() + shift(w)).to_physical_precise_round(scale);
             let start = std::time::Instant::now();
-            let elements: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale.into(), 1.0, false);
+            let elements: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale.into(), w.opacity(), false);
             menus.extend(w.menu_elements(renderer, location, scale.into(), 1.0).into_iter().map(window));
             slow_elements(start, || format!("window {} {:?}", w.id(), SpaceElement::geometry(w).size));
             out.extend(elements.into_iter().map(window));
@@ -453,7 +453,7 @@ where
             let by: Point<f64, Logical> = (slide.beside_offset, 0.0).into();
             for (w, at) in &slide.beside {
                 let location = ((*at - SpaceElement::geometry(w).loc - region.loc).to_f64() + by).to_physical_precise_round(scale);
-                let elements: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale.into(), 1.0, false);
+                let elements: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale.into(), w.opacity(), false);
                 out.extend(elements.into_iter().map(window));
             }
         }
@@ -798,7 +798,7 @@ where
                 let location = (at - SpaceElement::geometry(&w).loc - region.loc).to_physical_precise_round(scale);
                 let menu: Vec<WindowRenderElement<R>> = w.menu_elements(renderer, location, scale, 1.0);
                 menus.extend(menu.into_iter().map(|e| OutputRenderElements::Window(Wrap::from(e))));
-                let parts: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale, 1.0, false);
+                let parts: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale, w.opacity(), false);
                 front.extend(parts.into_iter().map(|e| OutputRenderElements::Window(Wrap::from(e))));
             }
         }
@@ -1216,7 +1216,7 @@ where
     surfaces(renderer, &mut out, &[Layer::Overlay, Layer::Top]);
     for (w, at) in windows {
         let location = (*at - SpaceElement::geometry(w).loc - region.loc).to_physical_precise_round(scale);
-        let elements: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale.into(), 1.0, false);
+        let elements: Vec<WindowRenderElement<R>> = w.render_parts(renderer, location, scale.into(), w.opacity(), false);
         out.extend(elements.into_iter().map(|e| OutputRenderElements::Space(SpaceRenderElements::Element(Wrap::from(e)))));
     }
     surfaces(renderer, &mut out, &[Layer::Bottom, Layer::Background]);

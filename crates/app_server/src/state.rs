@@ -2134,6 +2134,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 // `op` is there (or not) as Preferences ▸ Security says.
                 olo_xdg::link_op_here(settings.security.passwords.provides_op());
                 crate::shell::deco::set_title_chars(settings.tab_title_chars);
+                crate::shell::set_app_opacity(settings.tiling.app_opacities());
                 crate::desktop::set_unread_fade(settings.unread_dot_fade());
                 olo_xdg::themes::set(settings.appearance.icons());
                 crate::realtime::keep_core(settings.keep_core);
