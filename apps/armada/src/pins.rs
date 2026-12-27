@@ -72,7 +72,7 @@ pub(crate) mod comments;
 // (Find in Pins: its bar, its matches, its marks.)
 mod find;
 pub(crate) use find::{FindMsg, SavedFind};
-// (The folds this window keeps itself, a project's.)
+// Local folds and board changes waiting for the host.
 mod folds;
 pub(crate) use folds::FoldsHere;
 // (What a person has put in the pins' controls, each pin's own.)
@@ -172,6 +172,9 @@ pub struct PinsPane {
     /// ([`FoldsHere`]), gone with the window.
     pub(crate) sections_kept: bool,
     sections_here: HashMap<(String, String), bool>,
+    edits: folds::Edits,
+    edit_number: u64,
+    checking: Option<(u64, olo_kit::TimerId)>,
     /// Where the host keeps no person's own folds (older than `board_kept`): what a link or
     /// Find opened for the person, by pin and its part (`""`: the pin itself), open in this
     /// window alone till they fold it. To its host it would be opened for everyone.
@@ -837,8 +840,9 @@ pub enum PinsMsg {
     Fold(Vec<String>, Option<bool>),
     /// A `section` block of a pin folded (true) or opened: the pin, the section's id.
     FoldSection(String, String, bool),
-    /// What the daemon said refusing a fold, where it did.
-    Refused(Option<String>),
+    /// The answer to one change on the board.
+    Edited(u64, folds::Answer),
+    Checked(folds::Checked),
     /// A width of a pin drawn for its agent (its ask), or why it wasn't (`pin_draw`).
     DrawnForAgent(u64, Result<olo_armada_proto::PinDrawnPicture, String>),
     /// A width of a pin drawn for its agent (its ask, its column) at a scale above 1× was a
@@ -1167,8 +1171,8 @@ impl ArmadaApp {
                 cx.invalidate();
             }
             PinsMsg::GotIt(pin) => {
-                let Some(tree_id) = self.active_tree.clone() else { return };
-                self.run_daemon_action(Request::PinAttention { tree_id, name: pin, why: None }, String::new(), cx);
+                let Some(ask) = self.pins.iter().find(|p| p.name == pin).and_then(|p| p.attention.as_ref()) else { return };
+                self.edit_board(vec![pin], folds::Choice::GotIt(ask.ask_id.clone()), cx);
             }
             PinsMsg::Fold(names, fold) => {
                 if fold != Some(false) {
@@ -1217,42 +1221,14 @@ impl ArmadaApp {
                     cx.invalidate();
                     return;
                 }
-                let Some(tree_id) = self.active_tree.clone() else { return };
-                let mine = self.pins_board_kept();
-                let me = self.config.user.handle.clone();
-                if let Some(info) = self.pins.iter_mut().find(|p| p.name == pin) {
-                    let folds = if mine { info.person_folds.entry(me).or_default() } else { &mut info.folds };
-                    folds.insert(id.clone(), fold);
-                }
+                self.edit_board(vec![pin.clone()], folds::Choice::Fold { id, mine: self.pins_board_kept(), fold: Some(fold) }, cx);
                 self.part_folded(&pin);
-                cx.invalidate();
-                let Some(conn) = self.conn.clone() else { return };
-                let (messenger, from) = (cx.messenger(), Arc::downgrade(&conn));
-                let request = Request::PinFold { tree_id, names: vec![pin], fold: Some(fold), ids: vec![id], mine, bands: Vec::new() };
-                cx.work(
-                    move || match conn.call_reply(request) {
-                        Ok(reply) if reply.ok => None,
-                        Ok(reply) => Some(reply.error.unwrap_or_else(|| olo_kit::words::tr("daemon error").into())),
-                        Err(trouble) => {
-                            messenger.send(Msg::CallTrouble(from, trouble));
-                            None
-                        }
-                    },
-                    |refused| Msg::Pins(PinsMsg::Refused(refused)),
-                );
             }
             PinsMsg::DrawnForAgent(ask, picture) => self.pin_drawn_here(ask, picture, cx),
             PinsMsg::DrawnAgain(ask, column, at, bytes) => self.pin_draw_again(ask, column, at, bytes, cx),
-            PinsMsg::Refused(refused) => {
-                if let Some(why) = refused {
-                    self.say(why, true, cx);
-                }
-            }
-            PinsMsg::Place(pin, wide) => {
-                let Some(tree_id) = self.active_tree.clone() else { return };
-                let said = if wide { olo_kit::tr!("It sits across the whole tab now.") } else { olo_kit::tr!("It sits in the columns now.") };
-                self.run_daemon_action(Request::PinPlace { tree_id, name: pin, wide: Some(wide) }, said.to_owned(), cx);
-            }
+            PinsMsg::Edited(serial, answer) => self.board_answer(serial, answer, cx),
+            PinsMsg::Checked(check) => self.board_checked(check, cx),
+            PinsMsg::Place(pin, wide) => self.edit_board(vec![pin], folds::Choice::Width(wide), cx),
             PinsMsg::Fetched(sha256, got) => {
                 self.pins_pane.pictures.fetched(&sha256, got);
                 cx.invalidate();
@@ -1323,8 +1299,8 @@ impl ArmadaApp {
             PinsMsg::ShowComments(pin, write) => self.show_comments(pin, write, cx),
             PinsMsg::Thread(msg) => self.thread_message(msg, cx),
             PinsMsg::Resolve(pin, resolved) => {
-                let Some(tree_id) = self.active_tree.clone() else { return };
-                self.run_daemon_action(Request::PinResolve { tree_id, name: pin, resolved }, String::new(), cx);
+                let who = resolved.then(|| olo_armada_proto::pin_board::PinResolved { by: self.config.user.handle.clone(), at: olo_armada_proto::now_ms() });
+                self.edit_board(vec![pin], folds::Choice::Resolve(who), cx);
             }
             PinsMsg::CopyLink(pin) => {
                 let Some(shown) = self.pins.iter().find(|p| p.name == pin) else { return };
@@ -1529,11 +1505,16 @@ impl ArmadaApp {
     /// The pins as the daemon has them now, told by it or listed: [`Self::pins_replaced`],
     /// and a save whose pin is not among them says so (`pin_of_save_gone`).
     pub(crate) fn pins_came(&mut self, pins: Vec<PinInfo>, cx: &mut Cx<Self>) {
+        self.pins_read(pins, None, cx);
+    }
+
+    fn pins_read(&mut self, mut pins: Vec<PinInfo>, checked_through: Option<u64>, cx: &mut Cx<Self>) {
         // (One Find holds open, taken away: held no more. As the window comes back it has no
         // pins yet, and that one is still to come; after a listing whose pins couldn't be read
         // it has none either, and had those before.)
         let last = self.pins_pane.folds_of.as_ref().unwrap_or(&self.pins);
         let was_here = self.pins_pane.find_held_pin().is_some_and(|name| last.iter().any(|p| p.name == name));
+        self.board_arrived(&mut pins, checked_through, cx);
         self.pins_become(pins, true, cx);
         if was_here {
             self.find_held_kept();
@@ -1771,35 +1752,8 @@ impl ArmadaApp {
     /// Pins `names` (none: all) folded to their titles, opened, or let be as their agents
     /// have them, for the person: at once here, and kept for them by the host.
     fn fold_pins(&mut self, names: Vec<String>, fold: Option<bool>, cx: &mut Cx<Self>) {
-        let Some(tree_id) = self.active_tree.clone() else { return };
-        // (The person's own, where the host keeps each person's: at once here, as they
-        // asked; the daemon's word, when it comes, is what their apps show.)
-        let mine = self.pins_board_kept();
-        let me = self.config.user.handle.clone();
         self.pins_pane.opened_here.retain(|(pin, part)| !part.is_empty() || !(names.is_empty() || names.contains(pin)));
-        for pin in self.pins.iter_mut().filter(|p| names.is_empty() || names.contains(&p.name)) {
-            let folds = if mine { pin.person_folds.entry(me.clone()).or_default() } else { &mut pin.folds };
-            match fold {
-                Some(fold) => folds.insert(String::new(), fold),
-                None => folds.remove(""),
-            };
-        }
-        cx.invalidate();
-        // (Asked alone, with no snapshot after: the pins' own push brings what the
-        // daemon keeps. Refused, the refusal is said and the next push puts it back.)
-        let Some(conn) = self.conn.clone() else { return };
-        let (messenger, from) = (cx.messenger(), Arc::downgrade(&conn));
-        cx.work(
-            move || match conn.call_reply(Request::PinFold { tree_id, names, fold, ids: Vec::new(), mine, bands: Vec::new() }) {
-                Ok(reply) if reply.ok => None,
-                Ok(reply) => Some(reply.error.unwrap_or_else(|| olo_kit::words::tr("daemon error").into())),
-                Err(trouble) => {
-                    messenger.send(Msg::CallTrouble(from, trouble));
-                    None
-                }
-            },
-            |refused| Msg::Pins(PinsMsg::Refused(refused)),
-        );
+        self.edit_board(names, folds::Choice::Fold { id: String::new(), mine: self.pins_board_kept(), fold }, cx);
     }
 
     /// Whether pin `name` shows on the tab now: unfolded by this person, its band too (one
@@ -1956,6 +1910,7 @@ impl ArmadaApp {
         // (Drawn for this person: a pause of theirs is "by you".)
         self.pins_pane.keys.clear();
         self.pane_knows_host();
+        self.resume_board(cx);
         // (One default button to a window: a comment's while it is being written.)
         self.pins_pane.defaults_held = !self.page_default() || self.comment_written(cx);
         // (A first check of each recorded file, on a worker: a walk of the pins' files as
@@ -3713,7 +3668,12 @@ mod tests {
     const CODES: [&str; 4] = [COMMENT_CHANGED, "db_error", "busy", "daemon_unreachable"];
 
     /// [`pins_host`] with the test's own answers (`says`) to the requests it has one for.
-    pub(super) fn pins_host_saying(sock: &std::path::Path, items: Vec<(String, Vec<u8>)>, refuse: usize, says: HostSays) -> (mpsc::Receiver<Request>, mpsc::Receiver<String>) {
+    pub(super) fn pins_host_saying(
+        sock: &std::path::Path,
+        items: Vec<(String, Vec<u8>)>,
+        refuse: usize,
+        says: impl Fn(&Request) -> Option<Result<ResponseData, &'static str>> + Clone + Send + 'static,
+    ) -> (mpsc::Receiver<Request>, mpsc::Receiver<String>) {
         use std::io::{BufRead, Read as _, Write};
         let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
         let (tx, asked) = mpsc::channel();
@@ -3722,7 +3682,7 @@ mod tests {
         let refuse = Arc::new(std::sync::atomic::AtomicUsize::new(refuse));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (tx, got, items, refuse) = (tx.clone(), got.clone(), items.clone(), refuse.clone());
+                let (tx, got, items, refuse, says) = (tx.clone(), got.clone(), items.clone(), refuse.clone(), says.clone());
                 std::thread::spawn(move || {
                     let mut out = stream.try_clone().unwrap();
                     let mut reader = std::io::BufReader::new(stream);
@@ -5850,6 +5810,804 @@ mod tests {
     pub(super) fn click_node(window: &WindowHandle<ArmadaApp>, n: &UiNode) {
         let at = point(px(n.x + n.width / 2.0), px(n.y + n.height / 2.0));
         ask(window, move |_, cx| cx.headless_click(at));
+    }
+
+    mod board_edits {
+        use super::*;
+        use olo_armada_proto::pin_board::PinBand;
+
+        type Answer = mpsc::Sender<Result<ResponseData, &'static str>>;
+
+        /// Each call waits for its own answer. An independent second call can overtake it.
+        struct Board {
+            window: WindowHandle<ArmadaApp>,
+            calls: mpsc::Receiver<(Request, Answer)>,
+            _dir: crate::test_dir::TestDir,
+        }
+
+        impl Board {
+            fn new(pin: PinInfo, bands: Vec<PinBand>) -> Self {
+                let dir = host_dir("edits");
+                let sock = dir.join("d.sock");
+                let (tx, calls) = mpsc::channel();
+                pins_host_saying(&sock, Vec::new(), 0, move |request| {
+                    // Switching projects also loads Activity on this host.
+                    if matches!(request, Request::DeliveryList { .. }) {
+                        return Some(Ok(ResponseData::Deliveries(Vec::new())));
+                    }
+                    if !matches!(
+                        request,
+                        Request::PinList { .. } | Request::PinBands { .. } | Request::PinFold { .. } | Request::PinPlace { .. } | Request::PinAttention { .. } | Request::PinResolve { .. }
+                    ) {
+                        return None;
+                    }
+                    let (answer, rx) = mpsc::channel();
+                    tx.send((request.clone(), answer)).ok()?;
+                    rx.recv_timeout(WAIT).ok()
+                });
+                let conn = conn_to(&sock);
+                let window = olo_kit::open_window(WindowOptions::new("Olo Agent Armada", 1280.0, 800.0), move |cx| board_host(cx, vec![pin], bands, conn));
+                Self { window, calls, _dir: dir }
+            }
+
+            fn press(&self, msg: PinsMsg) {
+                ask(&self.window, move |app, cx| app.message(Msg::Pins(msg), cx));
+            }
+
+            fn next(&self) -> (Request, Answer) {
+                self.calls.recv_timeout(Duration::from_secs(5)).expect("the host receives the edit")
+            }
+
+            fn push(&self, pins: Vec<PinInfo>, bands: Vec<PinBand>) {
+                ask(&self.window, move |app, cx| {
+                    let from = Arc::downgrade(app.conn.as_ref().unwrap());
+                    app.message(Msg::Heard(from, Box::new(ServerPush::PinsUpdated { tree_id: "t".into(), pins, bands })), cx);
+                });
+            }
+        }
+
+        impl Drop for Board {
+            fn drop(&mut self) {
+                self.window.close();
+            }
+        }
+
+        mod refresh {
+            use super::*;
+
+            impl Board {
+                fn list(&self, asked: u64, pin: PinInfo) {
+                    ask(&self.window, move |app, cx| {
+                        let from = Arc::downgrade(app.conn.as_ref().unwrap());
+                        let list = ActionRefresh::Pins { tree_id: "t".into(), project_gen: app.project_generation, asked, pins: vec![pin] };
+                        app.message(Msg::ActionRefreshed(from, Box::new(list)), cx);
+                    });
+                }
+
+                // A third request reaching the host means the first two replies
+                // have reached the window. No push has confirmed either yet.
+                fn save_pair(&self, first: PinsMsg, last: PinsMsg) -> Answer {
+                    self.press(first);
+                    let (_, one) = self.next();
+                    self.press(last);
+                    one.send(Ok(ResponseData::Ok)).unwrap();
+                    let (_, two) = self.next();
+                    self.press(PinsMsg::Place("plan".into(), true));
+                    two.send(Ok(ResponseData::Ok)).unwrap();
+                    let (request, held) = self.next();
+                    assert!(matches!(request, Request::PinPlace { .. }));
+                    held
+                }
+
+                fn answer_check(&self, before: u64, pin: PinInfo) {
+                    let (request, answer) = self.next();
+                    assert!(matches!(request, Request::PinList { .. }));
+                    answer.send(Ok(ResponseData::Pins(vec![pin]))).unwrap();
+                    olo_kit::lint::until_drawn(&self.window, "the checked list", move |app, _| app.pushed.pins_since(before));
+                }
+            }
+
+            fn week(folded: bool) -> PinBand {
+                PinBand { name: "Week".into(), folded: false, folded_by: [("zoe".into(), folded)].into() }
+            }
+
+            fn open_plan() -> PinInfo {
+                let mut pin = plan();
+                pin.person_folds.insert("zoe".into(), [(String::new(), false)].into());
+                pin
+            }
+
+            #[test]
+            fn checking_resolve_keeps_the_open_queued_behind_the_band() {
+                let board = Board::new(plan(), vec![]);
+                let before = ask(&board.window, |app, _| app.pushed.count());
+                board.press(PinsMsg::Resolve("plan".into(), true));
+                let (_, resolve) = board.next();
+                board.press(PinsMsg::FoldBand(String::new(), false));
+                resolve.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, band) = board.next();
+                assert!(matches!(request, Request::PinFold { bands, .. } if bands == [""]));
+                board.press(fold(false));
+                let mut pin = plan();
+                pin.resolved = Some(olo_armada_proto::pin_board::PinResolved { by: "zoe".into(), at: 10 });
+                board.answer_check(before, pin);
+                assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "checking Resolve lost Open");
+                band.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinFold { names, fold: Some(false), .. } if names == ["plan"]));
+            }
+
+            #[test]
+            fn checking_the_exact_preview_replaces_the_rollback_state() {
+                let board = Board::new(plan(), vec![week(false)]);
+                let before = ask(&board.window, |app, _| app.pushed.count());
+                board.press(fold(false));
+                let (_, open) = board.next();
+                board.press(PinsMsg::FoldBand("Week".into(), true));
+                open.send(Ok(ResponseData::Ok)).unwrap();
+                let (_, band) = board.next();
+                board.answer_check(before, open_plan());
+                band.send(Err("Cannot close Week")).unwrap();
+                olo_kit::lint::until_drawn(&board.window, "the band refusal", |app, _| app.toast == Some(("Cannot close Week".into(), true)));
+                assert_eq!(ask(&board.window, |app, _| app.pins[0].clone()), open_plan(), "a band refusal undid a confirmed Open");
+            }
+
+            #[test]
+            fn an_older_list_cannot_confirm_reopen_or_revive_an_open_thread() {
+                let mut pin = open_plan();
+                pin.thread = Some(thread_of("plan", "Plan", &["Review complete"]).summary());
+                let board = Board::new(pin.clone(), vec![]);
+                let asked = ask(&board.window, |app, _| app.pushed.ask());
+                let _held = board.save_pair(PinsMsg::Resolve("plan".into(), true), PinsMsg::Resolve("plan".into(), false));
+                board.list(asked, pin.clone());
+                let kept = |app: &mut ArmadaApp, _: &mut Cx<ArmadaApp>| {
+                    let pin = &app.pins[0];
+                    pin.resolved.is_none() && !pin.thread.as_ref().unwrap().is_open() && !pin.person_folds.values().any(|f| f.contains_key(""))
+                };
+                assert!(ask(&board.window, kept), "the pre-click list undid the effects of Resolve");
+                board.push(vec![pin.clone()], vec![]);
+                assert!(ask(&board.window, kept), "a push with no sign of Resolve confirmed Reopen");
+                pin.person_folds.clear();
+                pin.resolved = Some(olo_armada_proto::pin_board::PinResolved { by: "zoe".into(), at: 10 });
+                pin.thread.as_mut().unwrap().resolved = pin.resolved.clone();
+                board.push(vec![pin], vec![]);
+                assert!(ask(&board.window, kept), "the delayed Resolve undid Reopen");
+            }
+
+            #[test]
+            fn an_older_list_with_new_text_cannot_confirm_the_last_open() {
+                let mut pin = open_plan();
+                let board = Board::new(pin.clone(), vec![]);
+                let asked = ask(&board.window, |app, _| app.pushed.ask());
+                let _held = board.save_pair(fold(true), fold(false));
+                pin.title = "Monday".into();
+                board.list(asked, pin.clone());
+                assert_eq!(ask(&board.window, |app, _| app.pins[0].title.clone()), "Monday");
+                pin.person_folds.get_mut("zoe").unwrap().insert(String::new(), true);
+                board.push(vec![pin], vec![]);
+                assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "the delayed Close hid the open pin");
+            }
+
+            #[test]
+            fn a_pin_list_cannot_confirm_a_band_from_the_cached_folds() {
+                let mut pin = plan();
+                pin.band = Some("Week".into());
+                let board = Board::new(pin.clone(), vec![week(false)]);
+                let asked = ask(&board.window, |app, _| app.pushed.ask());
+                let _held = board.save_pair(PinsMsg::FoldBand("Week".into(), true), PinsMsg::FoldBand("Week".into(), false));
+                pin.title = "Monday".into();
+                board.list(asked, pin.clone());
+                assert_eq!(ask(&board.window, |app, _| app.pins[0].title.clone()), "Monday");
+                board.push(vec![pin], vec![week(true)]);
+                assert!(!ask(&board.window, |app, _| app.band_folded("Week")), "the delayed Close hid the open band");
+            }
+
+            #[test]
+            fn a_push_from_before_close_cannot_confirm_open() {
+                let mut pin = open_plan();
+                let board = Board::new(pin.clone(), vec![]);
+                let _held = board.save_pair(fold(true), fold(false));
+                pin.title = "Monday".into();
+                pin.updated_at += 1;
+                board.push(vec![pin.clone()], vec![]);
+                assert_eq!(ask(&board.window, |app, _| app.pins[0].title.clone()), "Monday");
+                pin.person_folds.get_mut("zoe").unwrap().insert(String::new(), true);
+                board.push(vec![pin.clone()], vec![]);
+                assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "the delayed Close hid the open pin");
+                pin.person_folds.get_mut("zoe").unwrap().insert(String::new(), false);
+                board.push(vec![pin], vec![]);
+                assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])));
+            }
+
+            #[test]
+            fn a_delayed_first_open_cannot_confirm_the_third_click_before_its_reply() {
+                let board = Board::new(plan(), vec![]);
+                board.press(fold(false));
+                let (_, first) = board.next();
+                board.press(fold(true));
+                first.send(Ok(ResponseData::Ok)).unwrap();
+                let (_, second) = board.next();
+                board.press(fold(false));
+                second.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, third) = board.next();
+                assert!(matches!(request, Request::PinFold { fold: Some(false), .. }));
+                board.push(vec![open_plan()], vec![]);
+                board.press(PinsMsg::Place("plan".into(), true));
+                third.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinPlace { .. }));
+                let mut closed = open_plan();
+                closed.person_folds.get_mut("zoe").unwrap().insert(String::new(), true);
+                board.push(vec![closed.clone()], vec![]);
+                assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "the second echo undid the third click");
+                let before = ask(&board.window, |app, _| app.pushed.count());
+                board.answer_check(before, open_plan());
+                board.push(vec![closed], vec![]);
+                assert!(ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "a later change in another window was hidden");
+            }
+
+            #[test]
+            fn a_push_from_before_close_cannot_confirm_an_open_section() {
+                let mut pin = open_plan();
+                pin.person_folds.get_mut("zoe").unwrap().insert("dates".into(), false);
+                let board = Board::new(pin.clone(), vec![]);
+                let dates = |closed| PinsMsg::FoldSection("plan".into(), "dates".into(), closed);
+                let _held = board.save_pair(dates(true), dates(false));
+                pin.title = "Monday".into();
+                board.push(vec![pin.clone()], vec![]);
+                pin.person_folds.get_mut("zoe").unwrap().insert("dates".into(), true);
+                board.push(vec![pin], vec![]);
+                assert!(!ask(&board.window, |app, _| app.pins[0].person_folds["zoe"]["dates"]), "the delayed Close hid the open section");
+            }
+
+            #[test]
+            fn a_push_from_before_close_cannot_confirm_an_open_band() {
+                let mut pin = plan();
+                pin.band = Some("Week".into());
+                let board = Board::new(pin.clone(), vec![week(false)]);
+                let _held = board.save_pair(PinsMsg::FoldBand("Week".into(), true), PinsMsg::FoldBand("Week".into(), false));
+                pin.title = "Monday".into();
+                board.push(vec![pin.clone()], vec![week(false)]);
+                board.push(vec![pin], vec![week(true)]);
+                assert!(!ask(&board.window, |app, _| app.band_folded("Week")), "the delayed Close hid the open band");
+                let (request, answer) = board.next();
+                assert!(matches!(request, Request::PinBands { .. }));
+                answer.send(Ok(ResponseData::PinBands(vec![week(true)]))).unwrap();
+                olo_kit::lint::until_drawn(&board.window, "the other window closed Week", |app, _| app.band_folded("Week"));
+            }
+
+            fn away_after(first: PinsMsg) {
+                let board = Board::new(open_plan(), vec![]);
+                board.press(first);
+                let (_, held) = board.next();
+                board.press(fold(false));
+                board.press(PinsMsg::Place("plan".into(), true));
+                ask(&board.window, |app, cx| app.set_active_tree(Some("next".into()), cx));
+                let mut pin = open_plan();
+                pin.title = "Monday".into();
+                board.push(vec![pin], vec![]);
+                held.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, open) = board.next();
+                assert!(matches!(request, Request::PinFold { fold: Some(false), .. }));
+                open.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinPlace { .. }));
+                ask(&board.window, |app, cx| app.set_active_tree(Some("t".into()), cx));
+                assert_eq!(ask(&board.window, |app, _| app.pins[0].title.clone()), "Monday");
+                let mut closed = open_plan();
+                closed.person_folds.get_mut("zoe").unwrap().insert(String::new(), true);
+                board.push(vec![closed], vec![]);
+                assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "the cached push confirmed a later Open");
+            }
+
+            #[test]
+            fn a_push_while_away_predates_the_queued_open() {
+                away_after(fold(true));
+            }
+
+            #[test]
+            fn an_unrelated_section_reply_cannot_reuse_a_push_for_the_next_pin_edit() {
+                away_after(PinsMsg::FoldSection("plan".into(), "dates".into(), true));
+            }
+
+            fn resolved_open() -> Vec<PinBand> {
+                vec![PinBand { name: String::new(), ..week(false) }]
+            }
+
+            fn resolved_plan() -> PinInfo {
+                let mut pin = open_plan();
+                pin.resolved = Some(olo_armada_proto::pin_board::PinResolved { by: "kim".into(), at: 10 });
+                pin.person_folds.get_mut("zoe").unwrap().insert("dates".into(), true);
+                pin
+            }
+
+            fn resolve_again(after_push: bool) {
+                let mut pin = resolved_plan();
+                let board = Board::new(pin.clone(), resolved_open());
+                let _held = board.save_pair(PinsMsg::Resolve("plan".into(), false), PinsMsg::Resolve("plan".into(), true));
+                let folded = || {
+                    ask(&board.window, |app, _| {
+                        let pin = &app.pins[0];
+                        pin.resolved.is_some() && app.pins_pane.folded(pin) && !pin.person_folds["zoe"].contains_key("") && pin.person_folds["zoe"]["dates"]
+                    })
+                };
+                assert!(folded());
+                if after_push {
+                    pin.title = "Monday".into();
+                    board.push(vec![pin], resolved_open());
+                    assert_eq!(ask(&board.window, |app, _| app.pins[0].title.clone()), "Monday");
+                } else {
+                    board.press(PinsMsg::Place("plan".into(), false));
+                }
+                assert!(folded(), "the previous personal Open came back");
+            }
+
+            #[test]
+            fn a_title_push_cannot_undo_resolving_an_open_pin_again() {
+                resolve_again(true);
+            }
+
+            #[test]
+            fn a_width_click_cannot_undo_resolving_an_open_pin_again() {
+                resolve_again(false);
+            }
+
+            #[test]
+            fn only_the_reader_who_opens_after_resolving_an_open_pin_again_sees_it_open() {
+                let mut pin = resolved_plan();
+                pin.person_folds.insert("kim".into(), [(String::new(), false)].into());
+                let board = Board::new(pin.clone(), resolved_open());
+                board.press(PinsMsg::Resolve("plan".into(), false));
+                board.press(PinsMsg::Resolve("plan".into(), true));
+                board.press(fold(false));
+                board.press(PinsMsg::Place("plan".into(), true));
+                for _ in 0..3 {
+                    board.next().1.send(Ok(ResponseData::Ok)).unwrap();
+                }
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinPlace { .. }));
+                pin.title = "Monday".into();
+                board.push(vec![pin], resolved_open());
+                assert!(
+                    ask(&board.window, |app, _| {
+                        let pin = &app.pins[0];
+                        pin.resolved.is_some() && !app.pins_pane.folded(pin) && !pin.person_folds["zoe"][""] && pin.person_folds["zoe"]["dates"] && pin.is_folded_for(Some("kim"))
+                    }),
+                    "only the new Open should survive Resolve"
+                );
+            }
+
+            #[test]
+            fn an_empty_thread_and_no_folds_do_not_prove_reopen() {
+                let board = Board::new(plan(), vec![]);
+                let _held = board.save_pair(PinsMsg::Resolve("plan".into(), true), PinsMsg::Resolve("plan".into(), false));
+                board.push(vec![plan()], vec![]);
+                let mut pin = plan();
+                pin.resolved = Some(olo_armada_proto::pin_board::PinResolved { by: "zoe".into(), at: 10 });
+                board.push(vec![pin], vec![]);
+                assert!(ask(&board.window, |app, _| app.pins[0].resolved.is_none()), "the delayed Resolve undid Reopen");
+            }
+
+            fn stale_open(before_reply: bool) {
+                let mut pin = open_plan();
+                pin.thread = Some(thread_of("plan", "Plan", &["Check the dates"]).summary());
+                let board = Board::new(pin.clone(), resolved_open());
+                board.press(PinsMsg::Resolve("plan".into(), true));
+                let (_, resolve) = board.next();
+                board.press(fold(false));
+                resolve.send(Ok(ResponseData::Ok)).unwrap();
+                let (_, open) = board.next();
+                board.press(PinsMsg::Place("plan".into(), true));
+                pin.title = "Monday".into();
+                if before_reply {
+                    board.push(vec![pin.clone()], resolved_open());
+                }
+                open.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinPlace { .. }));
+                if !before_reply {
+                    board.push(vec![pin], resolved_open());
+                }
+                assert!(
+                    ask(&board.window, |app, _| {
+                        let pin = &app.pins[0];
+                        pin.title == "Monday" && pin.resolved.is_some() && !pin.thread.as_ref().unwrap().is_open() && !app.pins_pane.folded(pin)
+                    }),
+                    "replaying Resolve erased the later Open"
+                );
+            }
+
+            #[test]
+            fn the_old_fold_before_the_reply_does_not_confirm_open_after_resolve() {
+                stale_open(true);
+            }
+
+            #[test]
+            fn the_old_fold_after_the_reply_does_not_confirm_open_after_resolve() {
+                stale_open(false);
+            }
+
+            #[test]
+            fn one_combined_push_keeps_open_after_resolve_and_reopen() {
+                let mut pin = plan();
+                pin.thread = Some(thread_of("plan", "Plan", &["Check the dates"]).summary());
+                let board = Board::new(pin.clone(), vec![]);
+                board.press(PinsMsg::Resolve("plan".into(), true));
+                board.press(PinsMsg::Resolve("plan".into(), false));
+                board.press(fold(false));
+                board.press(PinsMsg::Place("plan".into(), true));
+                for _ in 0..3 {
+                    board.next().1.send(Ok(ResponseData::Ok)).unwrap();
+                }
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinPlace { .. }));
+                pin.thread.as_mut().unwrap().resolved = Some(olo_armada_proto::pin_board::PinResolved { by: "zoe".into(), at: 10 });
+                pin.person_folds = open_plan().person_folds;
+                board.push(vec![pin], vec![]);
+                assert!(
+                    ask(&board.window, |app, _| {
+                        let pin = &app.pins[0];
+                        pin.resolved.is_none() && !pin.thread.as_ref().unwrap().is_open() && !app.pins_pane.folded(pin)
+                    }),
+                    "the final board collapsed the reopened pin"
+                );
+            }
+
+            #[test]
+            fn checking_bands_drops_a_queued_fold_for_a_missing_band_but_keeps_resolved() {
+                let board = Board::new(plan(), vec![week(false), PinBand { name: "Month".into(), ..week(false) }]);
+                board.press(PinsMsg::FoldBand("Week".into(), true));
+                let (_, first) = board.next();
+                board.press(PinsMsg::Place("plan".into(), true));
+                first.send(Ok(ResponseData::Ok)).unwrap();
+                let (_, width) = board.next();
+                board.press(PinsMsg::FoldBand("Month".into(), true));
+                board.press(PinsMsg::FoldBand(String::new(), false));
+                let (request, answer) = board.next();
+                assert!(matches!(request, Request::PinBands { .. }));
+                answer.send(Ok(ResponseData::PinBands(vec![week(true)]))).unwrap();
+                olo_kit::lint::until_drawn(&board.window, "Month removed", |app, _| app.pin_bands.len() == 1);
+                width.send(Ok(ResponseData::Ok)).unwrap();
+                let (request, _held) = board.next();
+                assert!(matches!(request, Request::PinFold { bands, .. } if bands == [""]), "the host was asked to fold a missing band");
+            }
+
+            #[test]
+            fn a_resolution_push_before_the_answer_redraws_the_hosts_attribution() {
+                let board = Board::new(plan(), resolved_open());
+                board.press(PinsMsg::Resolve("plan".into(), true));
+                let (_, reply) = board.next();
+                let mut pin = plan();
+                pin.resolved = Some(olo_armada_proto::pin_board::PinResolved { by: "kim".into(), at: 1_000 });
+                board.push(vec![pin], resolved_open());
+                let title = || olo_kit::lint::drawn(&board.window, |cx| olo_kit::agent::tree(cx).nodes);
+                let pending = title();
+                assert!(says(&pending, "zoe ·") && !says(&pending, "kim ·"));
+                reply.send(Ok(ResponseData::Ok)).unwrap();
+                olo_kit::lint::until_drawn(&board.window, "the host's attribution", |app, _| app.pins[0].resolved.as_ref().is_some_and(|r| r.by == "kim"));
+                assert!(says(&title(), "kim ·"), "the folded title still shows the preview");
+            }
+
+            #[test]
+            fn a_late_width_answer_cannot_undo_a_disconnected_fold() {
+                let board = Board::new(plan(), vec![]);
+                board.press(PinsMsg::Place("plan".into(), true));
+                let (_, _held) = board.next();
+                let serial = ask(&board.window, |app, _| {
+                    app.conn = None;
+                    app.pane_knows_host();
+                    app.pins_pane.edit_number
+                });
+                board.press(fold(false));
+                assert!(!ask(&board.window, |app, _| app.pins[0].is_folded()));
+                board.press(PinsMsg::Edited(serial, folds::Answer::Saved(Some(true))));
+                assert!(!ask(&board.window, |app, _| app.pins[0].is_folded()), "the previous connection undid an offline Open");
+            }
+
+            #[test]
+            fn returning_to_the_same_pins_checks_the_band_saved_while_away() {
+                check_on_return(true);
+            }
+
+            #[test]
+            fn returning_without_a_listing_checks_the_band_saved_while_away() {
+                check_on_return(false);
+            }
+
+            fn check_on_return(listed: bool) {
+                let mut pin = plan();
+                pin.band = Some("Week".into());
+                let board = Board::new(pin, vec![week(true)]);
+                board.press(PinsMsg::FoldBand("Week".into(), false));
+                let (_, _held) = board.next();
+                let serial = ask(&board.window, |app, cx| {
+                    let serial = app.pins_pane.edit_number;
+                    app.set_active_tree(Some("next".into()), cx);
+                    serial
+                });
+                board.press(PinsMsg::Edited(serial, folds::Answer::Saved(None)));
+                ask(&board.window, move |app, cx| {
+                    app.set_active_tree(Some("t".into()), cx);
+                    if listed {
+                        app.pin_bands = vec![week(true)];
+                        app.pins_came(app.pins.clone(), cx);
+                    }
+                });
+                let (request, list) = board.next();
+                assert!(matches!(request, Request::PinBands { tree_id, .. } if tree_id == "t"));
+                list.send(Ok(ResponseData::PinBands(vec![week(true)]))).unwrap();
+                olo_kit::lint::until_drawn(&board.window, "the other window closed Week", |app, _| app.band_folded("Week"));
+            }
+        }
+
+        fn plan() -> PinInfo {
+            folded_pin("plan", "Plan", serde_json::json!([folded_section("dates", "Dates", text_block("Friday"))]), 1)
+        }
+
+        fn fold(folded: bool) -> PinsMsg {
+            PinsMsg::Fold(vec!["plan".into()], Some(folded))
+        }
+
+        #[test]
+        fn an_old_list_and_new_words_leave_the_pin_section_and_band_open() {
+            let mut pin = plan();
+            pin.band = Some("Week".into());
+            let band = PinBand { name: "Week".into(), folded: true, folded_by: Default::default() };
+            let board = Board::new(pin.clone(), vec![band.clone()]);
+            let asked = ask(&board.window, |app, _| app.pushed.ask());
+            board.press(PinsMsg::FoldBand("Week".into(), false));
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinFold { bands, .. } if bands == ["Week"]));
+            board.press(fold(false));
+            board.press(PinsMsg::FoldSection("plan".into(), "dates".into(), false));
+            let shown = |words: &str| says(&olo_kit::lint::nodes(&board.window), words);
+            assert!(shown("Friday"));
+            let listed = pin.clone();
+            ask(&board.window, move |app, cx| {
+                let from = Arc::downgrade(app.conn.as_ref().unwrap());
+                let list = ActionRefresh::Pins { tree_id: "t".into(), project_gen: app.project_generation, asked, pins: vec![listed] };
+                app.message(Msg::ActionRefreshed(from, Box::new(list)), cx);
+            });
+            let listed_open = shown("Friday");
+            pin.view["children"][0]["children"][0]["text"] = "Monday".into();
+            pin.updated_at += 1;
+            board.push(vec![pin.clone()], vec![band.clone()]);
+            assert_eq!((listed_open, shown("Monday")), (true, true), "a refresh closed the board over the new words");
+
+            // The band echoes after the reply, the section before its reply.
+            answer.send(Ok(ResponseData::Pins(vec![pin.clone()]))).unwrap();
+            let (_, answer) = board.next();
+            board.push(vec![pin.clone()], vec![band.clone()]);
+            assert!(shown("Monday"));
+            let mut open = band.clone();
+            open.folded_by.insert("zoe".into(), false);
+            pin.person_folds.entry("zoe".into()).or_default().insert(String::new(), false);
+            answer.send(Ok(ResponseData::Pins(vec![pin.clone()]))).unwrap();
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinFold { ids, .. } if ids == ["dates"]));
+            pin.person_folds.get_mut("zoe").unwrap().insert("dates".into(), false);
+            board.push(vec![pin.clone()], vec![open]);
+            answer.send(Ok(ResponseData::Pins(vec![pin.clone()]))).unwrap();
+            assert!(shown("Monday"));
+            board.press(PinsMsg::Place("plan".into(), true));
+            let (_, _held) = board.next();
+            pin.person_folds.clear();
+            board.push(vec![pin], vec![band]);
+            assert!(!shown("Monday"), "a change in another window could no longer fold the pin");
+            assert!(ask(&board.window, |app, _| app.band_folded("Week") && app.pins[0].person_folds.is_empty()));
+        }
+
+        #[test]
+        fn rapid_clicks_keep_the_last_choice_and_send_it_after_the_first() {
+            let board = Board::new(plan(), vec![]);
+            board.press(fold(false));
+            let (request, first) = board.next();
+            assert!(matches!(request, Request::PinFold { fold: Some(false), .. }));
+            for choice in [true, false, true] {
+                board.press(fold(choice));
+            }
+            board.press(PinsMsg::Place("plan".into(), true));
+            let mut opened = plan();
+            opened.person_folds.insert("zoe".into(), [(String::new(), false)].into());
+            board.push(vec![opened.clone()], vec![]);
+            assert!(ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])), "the first echo undid the last click");
+            assert!(board.calls.try_recv().is_err());
+            first.send(Ok(ResponseData::Pins(vec![opened.clone()]))).unwrap();
+            let (request, last) = board.next();
+            assert!(matches!(request, Request::PinFold { fold: Some(true), .. }));
+            opened.person_folds.get_mut("zoe").unwrap().insert(String::new(), true);
+            last.send(Ok(ResponseData::Pins(vec![opened.clone()]))).unwrap();
+            let (request, _held) = board.next();
+            assert!(matches!(request, Request::PinPlace { .. }), "sent redundant intermediate folds");
+            board.push(vec![plan()], vec![]);
+            assert!(ask(&board.window, |app, _| app.pins[0].person_folds["zoe"][""]));
+            board.push(vec![opened], vec![]);
+            assert!(ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])));
+        }
+
+        #[test]
+        fn resolve_reopen_width_and_got_it_show_before_the_host_answers() {
+            let mut pin = plan();
+            pin.attention = Some(olo_armada_proto::PinAttention { why: "Check the dates".into(), by: "sam".into(), since: 1, ask_id: "first".into() });
+            pin.person_folds.insert("zoe".into(), [(String::new(), false), ("dates".into(), false)].into());
+            pin.person_folds.insert("kim".into(), [(String::new(), false)].into());
+            let board = Board::new(pin.clone(), vec![]);
+            board.press(PinsMsg::Resolve("plan".into(), true));
+            let (_, answer) = board.next();
+            let resolved = ask(&board.window, |app, _| {
+                let p = &app.pins[0];
+                (p.resolved.is_some(), p.is_folded_for(Some("zoe")), p.is_folded_for(Some("kim")), p.person_folds["zoe"].get("dates").copied())
+            });
+            board.press(PinsMsg::Resolve("plan".into(), false));
+            board.press(PinsMsg::Place("plan".into(), true));
+            board.press(PinsMsg::GotIt("plan".into()));
+            let reopened = ask(&board.window, |app, _| {
+                let p = &app.pins[0];
+                (p.resolved.is_none(), p.is_wide(), p.attention.is_none())
+            });
+            assert_eq!((resolved, reopened), ((true, true, true, Some(false)), (true, true, true)));
+            pin.attention.as_mut().unwrap().ask_id = "next".into();
+            board.push(vec![pin], vec![]);
+            assert_eq!(ask(&board.window, |app, _| app.pins[0].attention.as_ref().unwrap().ask_id.clone()), "next");
+            answer.send(Err("Could not resolve")).unwrap();
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinResolve { resolved: false, .. }));
+            assert!(ask(&board.window, |app, _| app.pins[0].resolved.is_none() && app.pins[0].is_wide() && app.toast == Some(("Could not resolve".into(), true))));
+            answer.send(Ok(ResponseData::Ok)).unwrap();
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinPlace { .. }));
+            answer.send(Err("Could not move")).unwrap();
+            olo_kit::lint::until_drawn(&board.window, "the refused move", |app, _| app.toast == Some(("Could not move".into(), true)));
+            assert!(!ask(&board.window, |app, _| app.pins[0].is_wide()));
+            assert!(board.calls.try_recv().is_err(), "Got It could dismiss another question");
+
+            board.press(PinsMsg::GotIt("plan".into()));
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinAttention { why: None, .. }));
+            assert!(ask(&board.window, |app, _| app.pins[0].attention.is_none()));
+            answer.send(Err("Cannot dismiss")).unwrap();
+            olo_kit::lint::until_drawn(&board.window, "the refused dismissal", |app, _| app.toast == Some(("Cannot dismiss".into(), true)));
+            assert_eq!(ask(&board.window, |app, _| app.pins[0].attention.as_ref().unwrap().ask_id.clone()), "next");
+        }
+
+        #[test]
+        fn refusal_restores_the_last_board_and_a_disconnect_does_not_lose_a_later_click() {
+            let mut pin = plan();
+            pin.person_folds.insert("zoe".into(), [(String::new(), false)].into());
+            let board = Board::new(pin.clone(), vec![]);
+            board.press(PinsMsg::Resolve("plan".into(), true));
+            let (_, answer) = board.next();
+            ask(&board.window, |app, cx| app.pins_came(app.pins.clone(), cx));
+            answer.send(Err("Cannot resolve")).unwrap();
+            olo_kit::lint::until_drawn(&board.window, "the refusal", |app, _| app.toast == Some(("Cannot resolve".into(), true)));
+            assert_eq!(ask(&board.window, |app, _| app.pins[0].clone()), pin);
+            board.press(fold(true));
+            let (_, answer) = board.next();
+            board.press(fold(false));
+            board.press(fold(true));
+            answer.send(Err(HUNG_UP)).unwrap();
+            let (_, answer) = board.next();
+            assert!(ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0]) && app.call_trouble.is_some()));
+            answer.send(Err("Cannot fold")).unwrap();
+            olo_kit::lint::until_drawn(&board.window, "the fold refusal", |app, _| app.toast == Some(("Cannot fold".into(), true)));
+            assert_eq!(ask(&board.window, |app, _| app.pins[0].clone()), pin);
+        }
+
+        #[test]
+        fn queued_changes_belong_only_to_the_pin_and_connection_that_asked() {
+            let board = Board::new(plan(), vec![]);
+            board.press(fold(false));
+            let (_, held) = board.next();
+            board.press(PinsMsg::Place("plan".into(), true));
+            board.push(vec![], vec![]);
+            let other = PinInfo { created_at: 4, ..plan() };
+            board.push(vec![other.clone()], vec![]);
+            assert_eq!(ask(&board.window, |app, _| app.pins[0].clone()), other);
+            board.press(PinsMsg::FoldSection("plan".into(), "dates".into(), false));
+            held.send(Err("The old pin is gone")).unwrap();
+            let (request, old) = board.next();
+            assert!(matches!(request, Request::PinFold { ids, .. } if ids == ["dates"]), "asked to move a replacement pin");
+            ask(&board.window, |app, cx| {
+                app.set_active_tree(Some("next".into()), cx);
+                app.pins_came(vec![PinInfo { tree_id: "next".into(), ..plan() }], cx);
+            });
+            board.press(fold(false));
+            let (request, other_project) = board.next();
+            assert!(matches!(request, Request::PinFold { tree_id, .. } if tree_id == "next"));
+            let conn = conn_to(&board._dir.join("d.sock"));
+            ask(&board.window, move |app, cx| {
+                app.conn = Some(conn);
+                app.pins_came(vec![PinInfo { tree_id: "next".into(), ..plan() }], cx);
+            });
+            board.press(fold(false));
+            let (_, newest) = board.next();
+            old.send(Err("Previous project")).unwrap();
+            other_project.send(Err("Previous connection")).unwrap();
+            newest.send(Ok(ResponseData::Ok)).unwrap();
+            board.press(PinsMsg::Place("plan".into(), true));
+            let (_, _held) = board.next();
+            assert_eq!(ask(&board.window, |app, _| (app.toast.clone(), app.pins_pane.folded(&app.pins[0]))), (None, false));
+        }
+
+        #[test]
+        fn a_replacement_never_inherits_a_pending_edit_even_without_a_removal_push() {
+            let board = Board::new(plan(), vec![]);
+            board.press(fold(false));
+            let (_, first) = board.next();
+            board.press(PinsMsg::Place("plan".into(), true));
+            let other = PinInfo { created_at: 9, ..plan() };
+            board.push(vec![other.clone()], vec![]);
+            assert_eq!(ask(&board.window, |app, _| app.pins[0].clone()), other);
+            board.press(PinsMsg::Resolve("plan".into(), true));
+            first.send(Ok(ResponseData::Ok)).unwrap();
+            let (request, _held) = board.next();
+            assert!(matches!(request, Request::PinResolve { .. }));
+        }
+
+        #[test]
+        fn opening_a_pin_after_resolving_it_survives_the_resolution_push() {
+            let mut pin = plan();
+            pin.thread = Some(thread_of("plan", "Plan", &["Review complete"]).summary());
+            let board = Board::new(pin.clone(), vec![]);
+            board.press(PinsMsg::Resolve("plan".into(), true));
+            let (_, first) = board.next();
+            board.press(fold(false));
+            assert!(ask(&board.window, |app, _| !app.pins[0].thread.as_ref().unwrap().is_open()));
+            let resolved = olo_armada_proto::pin_board::PinResolved { by: "zoe".into(), at: 10 };
+            pin.resolved = Some(resolved.clone());
+            pin.thread.as_mut().unwrap().resolved = Some(resolved);
+            board.push(vec![pin], vec![]);
+            assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])));
+            first.send(Ok(ResponseData::Ok)).unwrap();
+            let (request, _held) = board.next();
+            assert!(matches!(request, Request::PinFold { fold: Some(false), .. }));
+        }
+
+        #[test]
+        fn a_combined_push_that_skips_the_echo_gets_one_fresh_read() {
+            let board = Board::new(plan(), vec![]);
+            board.press(fold(false));
+            let (_, answer) = board.next();
+            answer.send(Ok(ResponseData::Ok)).unwrap();
+            board.press(PinsMsg::Place("plan".into(), true));
+            let (_, _held) = board.next();
+            board.push(vec![plan()], vec![]);
+            assert!(!ask(&board.window, |app, _| app.pins_pane.folded(&app.pins[0])));
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinList { .. }));
+            answer.send(Ok(ResponseData::Pins(vec![plan()]))).unwrap();
+            olo_kit::lint::until_drawn(&board.window, "the other window folded the pin", |app, _| app.pins_pane.folded(&app.pins[0]));
+            assert!(ask(&board.window, |app, _| app.pins[0].is_wide()));
+        }
+
+        #[test]
+        fn a_fold_reaches_the_host_while_all_shared_workers_are_busy() {
+            if olo_kit::lint::own_program("pins::tests::board_edits::a_fold_reaches_the_host_while_all_shared_workers_are_busy").is_some() {
+                return;
+            }
+            let board = Board::new(plan(), vec![]);
+            let (busy, began) = mpsc::channel();
+            let mut releases = Vec::new();
+            for _ in 0..std::thread::available_parallelism().map_or(4, usize::from).max(2) {
+                let (release, held) = mpsc::channel::<()>();
+                releases.push(release);
+                let busy = busy.clone();
+                olo_interface::pool::run(move || {
+                    busy.send(()).unwrap();
+                    let _ = held.recv_timeout(WAIT);
+                })
+                .detach();
+                began.recv_timeout(WAIT).expect("a worker took the job");
+            }
+            board.press(fold(false));
+            let (request, answer) = board.next();
+            assert!(matches!(request, Request::PinFold { .. }));
+            answer.send(Ok(ResponseData::Ok)).unwrap();
+            board.press(PinsMsg::Place("plan".into(), true));
+            let (request, _answer) = board.next();
+            assert!(matches!(request, Request::PinPlace { .. }));
+            drop(releases);
+        }
     }
 
     /// The board as a person sees it: the pins in no band first, each band under its
