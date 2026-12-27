@@ -10,6 +10,7 @@ import contextlib
 import os
 from pathlib import Path
 import runpy
+import select
 import shutil
 import tempfile
 import time
@@ -50,7 +51,65 @@ def verify_kite(path, window, node):
             check(count >= 4, f"Missing kite color {color} in {path}.")
 
 
+def menu_padding(path, origin, item, scale):
+    """Measure the full ink of Change Game, including the descender in the g."""
+    x, y = (round((start + item[axis]) * scale) for start, axis in zip(origin, ("x", "y")))
+    width, height = (round(item[key] * scale) for key in ("width", "height"))
+    with Image.open(path) as image:
+        # The space between the label and the submenu arrow has no ink.
+        gap = x + 3 * width // 4
+        top = bottom = y + height // 2
+        pixels = image.load()
+        fill = pixels[gap, top][:3]
+        while top > 0 and pixels[gap, top - 1][:3] == fill:
+            top -= 1
+        while bottom + 1 < image.height and pixels[gap, bottom + 1][:3] == fill:
+            bottom += 1
+        check(abs(bottom - top + 1 - height) <= 1, f"Missing Change Game highlight in {path}.")
+
+        def ink(row):
+            return any(max(abs(a - b) for a, b in zip(pixels[col, row], fill)) > 64
+                       for col in range(x + width // 16, gap))
+
+        rows = [row for row in range(top, bottom + 1) if ink(row)]
+        check(rows, f"Missing Change Game text in {path}.")
+        above, below = rows[0] - top, bottom - rows[-1]
+        check(min(above, below) > 0 and abs(above - below) <= 1,
+              f"Change Game has {above} px above and {below} px below the text in {path}.")
+        return dict(above=above, below=below)
+
+
+def other_menu_findings(reviews, current, measured):
+    for review in reviews:
+        if review is current:
+            continue
+        for issue in review["findings"]:
+            if issue["level"] == "error":
+                continue
+            covered = (measured is not None and review["surface"] == measured
+                       and issue["kind"] == "off-centre" and issue["text"].startswith("“Change Game” "))
+            yield issue["text"], covered
+
+
+def check_shutdown(folder):
+    for name in ("otalk.log", "otalk-quiz.log"):
+        path = folder / name
+        leaks = path.read_bytes().count(b"Memory block wasn't deallocated")
+        check(not leaks, f"{name} reported {leaks} GPU allocations left on exit.")
+
+
 class Game(layouts["Layouts"]):
+    def close_window(self, pid, window):
+        # The compositor forgets a window before the app releases its GPU resources.
+        fd = os.pidfd_open(pid)
+        try:
+            wait = select.poll()
+            wait.register(fd, select.POLLIN)
+            self.ipc("close", id=window)
+            check(wait.poll(10000), f"Process {pid} did not exit after its window closed.")
+        finally:
+            os.close(fd)
+
     def game(self, what, test, *, focused=True, timeout=8):
         deadline = time.monotonic() + timeout
         tree = []
@@ -140,7 +199,7 @@ class Game(layouts["Layouts"]):
         pid = int(self.kit("run", quiz_host, "--profile", other, "demo", "quiz").split()[-1])
         self.game("a focus pause", lambda tree: control(tree, "Button", "Resume"), focused=False, timeout=20)
         quiz = next(w for w in self.ipc("list_windows")["windows"] if w["pid"] == pid and w["focused"])
-        self.ipc("close", id=quiz["id"])
+        self.close_window(pid, quiz["id"])
         self.ipc("activate", id=self.identity[0])
         self.button("Resume")
         self.picture("blur")
@@ -234,13 +293,17 @@ class Game(layouts["Layouts"]):
             label = f"{mode}-{self.scale:g}-{name}"
             save(folder / f"{label}.json", tree)
             save(folder / f"{label}.review.json", reviews)
-            self.ipc("screenshot", path=str(folder / f"{label}.png"), as_shown=True)
+            path = folder / f"{label}.png"
+            self.ipc("screenshot", path=str(path), as_shown=True)
             errors = [f["text"] for r in reviews for f in r["findings"] if f["level"] == "error"]
-            # Highlighting the parent row can lift the label by one pixel.
-            # Retain its advisories separately from the newly opened submenu.
-            other = [f["text"] for r in reviews if r is not review for f in r["findings"] if f["level"] != "error"]
+            # The generic review measures capitals. Keep its findings alongside
+            # the actual space above and below the highlighted label.
+            padding = menu_padding(path, (x, y), item, self.scale) if name == "commands" else None
+            other = list(other_menu_findings(reviews, review, parent if padding else None))
+            unresolved = sum(not covered for _, covered in other)
             self.summary.append(dict(app="title-tab", case=label, findings=len(review["findings"]),
-                                     other_advisories=other, errors=errors))
+                                     padding_px=padding, other_advisories=[text for text, _ in other],
+                                     unresolved_advisories=unresolved, errors=errors))
             save(self.root / "summary.json", self.summary)
             return [n.get("name") for n in tree["nodes"] if n["role"] == "MenuItem"]
 
@@ -259,6 +322,7 @@ class Game(layouts["Layouts"]):
         self.pid = pid
         try:
             tree, item = until("Change Game", lambda: popup("Change Game"))
+            parent = tree["surface"]
             labels = capture("parent", tree)
             check(labels.count("Change Game") == 1 and "Change App" not in labels, f"Unexpected game menu {labels}.")
             dx, dy = middle(item)
@@ -309,6 +373,8 @@ class Game(layouts["Layouts"]):
                         self.picture("layered", size=size, mode=mode)
                     if args.menus:
                         self.title_tab(mode)
+            self.close_window(self.pid, self.identity[0])
+            self.identity = None
         except Exception:
             with contextlib.suppress(OSError, RuntimeError):
                 self.kit("shot", self.root / "failure.png")
@@ -327,7 +393,8 @@ class Game(layouts["Layouts"]):
                 log = self.scratch / "desks" / self.name / name
                 if log.is_file():
                     shutil.copyfile(log, self.root / name)
-        count = sum(bool(r["errors"] or r["findings"]) for r in self.summary)
+        check_shutdown(self.root)
+        count = sum(bool(r["errors"] or r["findings"] or r.get("unresolved_advisories")) for r in self.summary)
         others = sum(len(r.get("other_advisories", [])) for r in self.summary)
         note = "advisory" if others == 1 else "advisories"
         print(f"{len(self.summary)} pictures, {count} with findings and {others} {note} on other surfaces. "

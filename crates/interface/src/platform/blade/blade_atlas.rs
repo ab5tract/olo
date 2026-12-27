@@ -18,6 +18,7 @@ struct PendingUpload {
 struct BladeAtlasState {
     gpu: Arc<gpu::Context>,
     upload_belt: BufferBelt,
+    last_frame: Option<gpu::SyncPoint>,
     storage: BladeAtlasStorage,
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
     initializations: Vec<AtlasTextureId>,
@@ -29,6 +30,23 @@ struct BladeAtlasState {
 
 #[cfg(gles)]
 unsafe impl Send for BladeAtlasState {}
+
+impl Drop for BladeAtlasState {
+    fn drop(&mut self) {
+        // Windows share the atlas. The last renderer normally waits for
+        // its frame. An offscreen read can time out with work still in flight.
+        if std::thread::panicking() || self.last_frame.as_ref().is_some_and(|sync| !self.gpu.wait_for(sync, 0)) {
+            return;
+        }
+        self.upload_belt.destroy(&self.gpu);
+        let BladeAtlasStorage { monochrome_textures, polychrome_textures, subpixel_textures, deep_textures } = &mut self.storage;
+        for list in [monochrome_textures, polychrome_textures, subpixel_textures, deep_textures] {
+            for mut texture in list.drain().flatten() {
+                texture.destroy(&self.gpu);
+            }
+        }
+    }
+}
 
 pub struct BladeTextureInfo {
     pub raw_view: gpu::TextureView,
@@ -43,6 +61,7 @@ impl BladeAtlas {
                 min_chunk_size: 0x10000,
                 alignment: 64, // Vulkan `optimalBufferCopyOffsetAlignment` on Intel XE
             }),
+            last_frame: None,
             storage: BladeAtlasStorage::default(),
             tiles_by_key: Default::default(),
             initializations: Vec::new(),
@@ -58,6 +77,7 @@ impl BladeAtlas {
 
     pub fn after_frame(&self, sync_point: &gpu::SyncPoint) {
         let mut lock = self.0.lock();
+        lock.last_frame = Some(sync_point.clone());
         // Olo: a window's looper puts glyphs in the atlas while the
         // display thread draws. What it put in since this frame took its
         // uploads (`before_frame`) is still to be copied, from the very
@@ -313,8 +333,8 @@ impl BladeAtlasTexture {
     }
 
     fn destroy(&mut self, gpu: &gpu::Context) {
-        gpu.destroy_texture(self.raw);
         gpu.destroy_texture_view(self.raw_view);
+        gpu.destroy_texture(self.raw);
     }
 
     fn bytes_per_pixel(&self) -> u8 {

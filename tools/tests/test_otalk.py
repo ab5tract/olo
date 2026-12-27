@@ -20,6 +20,60 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_game_review_checks_both_windows_after_shutdown(self):
+        shutdown = script("otalk-game")["check_shutdown"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sam, quiz = root / "otalk.log", root / "otalk-quiz.log"
+            sam.touch()
+            with self.assertRaises(FileNotFoundError):
+                shutdown(root)
+            quiz.touch()
+            for path in (sam, quiz):
+                path.write_bytes(b"Memory block wasn't deallocated\n" * 2)
+                with self.assertRaisesRegex(RuntimeError, f"{path.name} reported 2"):
+                    shutdown(root)
+                path.write_bytes(b"")
+            shutdown(root)
+
+    def test_game_menu_measures_the_descender_inside_the_highlight(self):
+        measure = script("otalk-game")["menu_padding"]
+        item = dict(x=0, y=20, width=200, height=20)
+
+        class Picture:
+            height = 120
+            bottom = 72
+
+            def __getitem__(self, point):
+                x, y = point
+                if (40 <= x < 100 and 48 <= y < 67) or (x == 96 and 67 <= y < self.bottom):
+                    return (255, 255, 255, 255)
+                if 40 <= y < 80:
+                    return (20, 100, 230, 255)
+                return (40, 50, 60, 255)
+
+        pixels = Picture()
+        with patch("PIL.Image.open") as opened:
+            image = opened.return_value.__enter__.return_value
+            image.load.return_value = pixels
+            image.height = pixels.height
+            self.assertEqual(measure("row", (0, 0), item, 2), dict(above=8, below=8))
+            pixels.bottom -= 1
+            self.assertEqual(measure("row", (0, 0), item, 2), dict(above=8, below=9))
+            pixels.bottom -= 1
+            with self.assertRaisesRegex(RuntimeError, "8 px above and 10 px below"):
+                measure("row", (0, 0), item, 2)
+
+    def test_menu_measurements_resolve_only_the_label_they_cover(self):
+        others = script("otalk-game")["other_menu_findings"]
+        label = dict(level="review", kind="off-centre", text="“Change Game” sits 1 px high")
+        current = dict(surface=1, findings=[label])
+        parent = dict(surface=2, findings=[label, dict(label, kind="overflow"), dict(label, text="“Hide” sits high")])
+        unrelated = dict(surface=3, findings=[label])
+        reviews = [current, parent, unrelated]
+        self.assertEqual([ok for _, ok in others(reviews, current, 2)], [True, False, False, False])
+        self.assertFalse(any(ok for _, ok in others(reviews, current, None)))
+
     def test_the_quiz_track_reaches_under_the_status(self):
         check = script("otalk-layouts")["track_errors"]
         area = dict(width=840, height=560)
