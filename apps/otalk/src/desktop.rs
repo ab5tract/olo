@@ -75,16 +75,16 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         });
     }
     let program = otalk_tools::compile(&registry, &draft)?;
+    let size = otalk_kit::opening_size(&program);
     let owner = Arc::new(Broker::acquire(&profile)?);
     let updates = offers::Updates::default();
     let build = {
-        let updates = updates.clone();
+        let windows = (!private && !safe).then(|| Arc::new(host::Windows::new(updates.clone(), draft.expected.as_deref(), program)));
         let id = id.to_owned();
         let owner = Arc::clone(&owner);
         let profile = profile.clone();
-        move |start| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, (!private && !safe).then(|| updates.clone()), start)
+        move |start| host::build(&profile, &owner, &id, safe, if private { host::Mode::Private } else { host::Mode::Window }, windows.as_deref(), start)
     };
-    let size = otalk_kit::opening_size(&program);
     let mut desktop = Desktop::with_start(&instance, &draft.base.manifest.name, build.clone()).size(size.0, size.1).subscribe(&owner.socket, id).open_files(files).private(private);
     if safe && !draft.base.manifest.assets.is_empty() {
         desktop = desktop.assets(draft.effective()?.assets);

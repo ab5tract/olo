@@ -1,6 +1,8 @@
 //! A VM gets one scoped data connection. The host supplies the clock,
 //! source of each operation, transaction and durable app identity.
 
+mod programs;
+
 use anyhow::{Context, Result, ensure};
 use olo_kit::notify::{Note, Notifier};
 use otalk_lang::{Span, access::Access};
@@ -45,12 +47,23 @@ fn matches_binding(parts: &otalk_store::Parts, title: &str, revision: &str, sour
         && source.settings.iter().all(|(name, value)| parts.settings.get(name) == Some(value))
 }
 
-pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mode, updates: Option<offers::Updates>, start: otalk_kit::WindowStart) -> Result<Runtime> {
+pub(crate) struct Windows {
+    updates: offers::Updates,
+    programs: programs::Programs,
+}
+
+impl Windows {
+    pub(crate) fn new(updates: offers::Updates, revision: Option<&str>, opening: Arc<otalk_lang::Program>) -> Self {
+        Self { updates, programs: programs::Programs::new(revision, opening) }
+    }
+}
+
+pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mode, windows: Option<&Windows>, start: otalk_kit::WindowStart) -> Result<Runtime> {
     let otalk_kit::WindowStart { cancel, pending, display } = start;
     let draft = broker::load(profile, id, safe)?;
     let source = draft.effective()?;
     let imports = otalk_tools::interfaces(&profile.registry(), &draft)?;
-    let program = Arc::new(source.compile(&imports)?);
+    let program = programs::compile(windows.map(|w| &w.programs), draft.expected.as_deref(), &source, &imports, &cancel)?;
     let bind = |compiled: &[otalk_lang::Interface]| -> Result<WindowBinding> {
         let revision = draft.expected.as_deref().context("Install the calling app first.")?;
         let mut data = broker.connect(&draft, safe)?;
@@ -84,7 +97,7 @@ pub fn build(profile: &Profile, broker: &Broker, id: &str, safe: bool, mode: Mod
             window_reads,
             owners,
             mode,
-            offers: offers::Client::new(&program, revision, updates),
+            offers: offers::Client::new(&program, revision, windows.map(|w| w.updates.clone())),
             notifier: None,
             profile: profile.clone(),
             id: id.into(),

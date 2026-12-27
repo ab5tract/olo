@@ -16,6 +16,7 @@ olo-protocol.workspace = true
 olo-rex-manage.workspace = true
 olo-watch.workspace = true
 olo-screen-pane.workspace = true
+olo-sync.workspace = true
 olo-xdg.workspace = true
 otalk-check = { path = "../../crates/otalk-check" }
 otalk-data = { path = "../../crates/otalk-data" }
