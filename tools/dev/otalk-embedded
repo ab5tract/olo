@@ -29,6 +29,8 @@ rex = SimpleNamespace(**runpy.run_path(str(ROOT / "tools/dev/otalk-rex")))
 WORK, OUT = rex.WORK, rex.OUT
 check, wait_for, report = rex.check, rex.wait_for, rex.save_report
 SOURCE, NEW = rex.SOURCE, rex.NEW
+SAM = "Sam and the O Rings"
+GAME_SOURCE = SAM + " · Source"
 MANAGE = WORK / "management.sock"
 LAYOUTS = ("360x320", "480x432", "719x480", "720x480", "1280x800")
 
@@ -293,10 +295,11 @@ class Embedded(rex.Desktop):
         text = field["value"]
         folder = rex.check_prompt(text, tab.pid, expected)
         check("tide chart" not in text, "A note from Hours reached the prompt.")
-        if title == SOURCE:
+        if title in (SOURCE, GAME_SOURCE):
             check(folder.parent == self.profile / "rex", "The agent opened outside the request folder.")
-            text = text.replace(rex.ASK, rex.ASK + " Keep the week total.")
-            self.fill("Prompt", title, text)
+            if title == SOURCE:
+                text = text.replace(rex.ASK, rex.ASK + " Keep the week total.")
+                self.fill("Prompt", title, text)
         else:
             check(str(self.profile) not in text, "The new app prompt points to the live profile.")
         self.snapshot(tab.name + "-prompt", title)
@@ -359,6 +362,77 @@ class Embedded(rex.Desktop):
         self.click("Refresh Review", SOURCE)
         self.button("Accept", SOURCE)
         self.snapshot("refreshed", SOURCE)
+
+    def game(self):
+        def client(operation, **values):
+            request = dict(op=operation, version=1, app="sam", id="game-" + operation, **values)
+            response = self.cli("client", data=json.dumps(request) + "\n")
+            report("game-" + operation, response)
+            check(response["ok"], f"Sam refused {operation}. {response.get('error')}")
+            return response["result"]
+
+        self.launch("open", "sam")
+        initial, _ = self.find("Start", SAM, role="Button")
+        menu = self.menu(menus_window=initial["surface"])["entries"]
+        check(any(e["path"] == ["Game"] and e["command"] == "otalk-ask" and e["enabled"] for e in menu),
+              "Sam did not offer Ask for a Change in Change Game.")
+        check(self.menu(invoke_window=dict(surface=initial["surface"], command="otalk-ask"))["ok"],
+              "Sam declined Ask for a Change.")
+        ask = "Add a fourth course called Kite Hollow. Draw lift kites and let Sam jump higher beside them."
+        self.fill("Requested change", GAME_SOURCE, ask)
+        self.choose(GAME_SOURCE)
+        [saved] = client("requests")["requests"]
+        check(saved["text"] == ask, "The saved request changed.")
+        self.click("Codex", GAME_SOURCE)
+        tab = Tab("codex")
+        self.original = tab.wid
+        self.attach(GAME_SOURCE, tab)
+        base = saved["base"]
+        self.insert(GAME_SOURCE, tab, (ask, "app sam", "guide games", str(self.profile), saved["id"], base))
+
+        # Build a reply through the client named in the prompt. The fake
+        # terminal records keystrokes and never contacts an agent provider.
+        layer = (ROOT / "data/otalk/layers/sam-trails.otalk").read_text()
+        expected = dict(rule="sam.kites", name="Both kites carry Sam across the wide gaps.",
+                        assertion='screen.has("Kite Hollow")')
+        change = client("batch", base=base, expect=[expected],
+                        edits=[dict(edit="write", path="layers/sam-trails.otalk", text=layer)])
+        check(change["valid"], "The fourth course failed its checks.")
+        draft = change["draft"]
+        preview = client("preview", base=base, draft=draft, steps=[dict(op="press", key="4")])
+
+        def walk(nodes):
+            for node in nodes:
+                yield node
+                yield from walk(node["children"])
+
+        for side, course in (("before", "Biscuit Bay"), ("after", "Kite Hollow")):
+            controls = {n["key"]: n["props"] for n in walk(preview[side]["view"]["nodes"])}
+            check(controls["level"]["label"] == course, f"Missing {course} in {side}.")
+            check(("kite-295" in controls) == (side == "after"), "Unexpected lift kite in the preview.")
+        reply = client("reply", base=base, request=saved["id"], draft=draft)
+        check(not reply["applied"] and reply["draft"] == draft, "The game changed before approval.")
+        self.button("Accept", GAME_SOURCE)
+        _, details = self.find("Details", GAME_SOURCE)
+        check("Kite Hollow" in details["value"] and "O ring × " in details["value"],
+              "The proposed course or the sprite count is missing from the review.")
+        self.snapshot("sam-offer", GAME_SOURCE)
+        check(self.cli("status", "sam")["revision"] == base, "Sam changed during review.")
+        self.click("Accept", GAME_SOURCE)
+        self.find("Installed source", GAME_SOURCE, role="Label")
+        installed = self.cli("status", "sam")
+        check(installed["previous"] == base and "sam-trails" in installed["layers"],
+              "The approved course is missing from the installed game.")
+        report("sam-installed", installed)
+        self.front(SAM)
+        self.kit("key", 5)  # 4 selects the new course.
+        window, _ = self.find("Lift kite", SAM, role="Image")
+        check(all(initial[k] == window[k] for k in ("id", "surface", "pid")), "Accept replaced the game window.")
+        self.find("Kite Hollow", SAM, role="Button")
+        self.snapshot("sam-accepted", SAM)
+        tab.unchanged()
+        check(not self.failures, f"Review the game layouts in {self.failures}.")
+        print("Checked Change Game, Rex prompt, course preview, approval and live play.")
 
     def ask(self):
         self.launch("open", "hours")
@@ -764,17 +838,192 @@ class Embedded(rex.Desktop):
                                 before=before, desktop=during, resumed=after))
 
 
+def desktop_menus(s):
+    """Use the visible File menu, title tab, Deskbar app button and O menu."""
+    ask, create = "Ask for a Change…", "New App…"
+    group = [ask, "Edit Source…", "Show Rules…", "Rule for Control", "Manage Layers…", "Review Access…"]
+    settings = s.ipc("get_settings")["settings"]
+    settings["deskbar"]["place"] = "top"
+    s.ipc("set_settings", settings=settings)
+    bar = int(s.kit("run", "olo-deskbar").split()[-1])
+    s.launch("open", "hours")
+    s.find("Note", "Hours", role="TextInput")
+    hours, entries = s.hours_menu()
+    for label, command, path in ((ask, "otalk-ask", "Source"), (create, "otalk-new-app", "File")):
+        check(any(e["label"] == label and e["command"] == command and e["path"] == [path] and e["enabled"] for e in entries),
+              f"Hours omitted the scoped command for {label}.")
+
+    def middle(rect):
+        return round(rect["x"] + rect["width"] / 2), round(rect["y"] + rect["height"] / 2)
+
+    def node(pid, role, names, selected=False):
+        s.pid = pid
+        for tree in s.menu(tree=True):
+            for n in tree["nodes"]:
+                if (n["role"] == role and n.get("name") in names and n["enabled"] and not n.get("offscreen")
+                        and (not selected or n.get("selected")) and s.menu(window_picture=tree["surface"]).get("ready")):
+                    return tree, n
+
+    def capture(filename, tree):
+        report(filename, tree)
+        reviews = s.menu(review_menus=True)
+        report(filename + ".review", reviews)
+        check(any(r.get("surface") == tree["surface"] and not r.get("resizing") for r in reviews),
+              f"No settled review for {filename}.")
+        for review in reviews:
+            for finding in review["findings"]:
+                print(f"{filename}, {review['title']} ({finding['level']}): {finding['text']}", flush=True)
+                # The parent popup was checked when it opened. Highlighting
+                # its submenu exposes the kit's optical label lift at some scales.
+                # Keep those advisories in the report. Fail any error and
+                # every finding on the surface under test.
+                if finding["level"] == "error" or review["surface"] == tree["surface"]:
+                    s.failures.append(filename)
+        s.kit("shot", OUT / (filename + ".png"))
+        if "night" in s.modes:
+            # The regular screenshot preserves the source colours. Capture
+            # the headless display signal too, including Night Light.
+            s.ipc("screenshot", path=str(OUT / (filename + "-display.png")), as_shown=True)
+
+    def popup(pid, label, filename):
+        tree, item = wait_for(filename, lambda: node(pid, "MenuItem", [label]))
+        capture(filename, tree)
+        names = [n.get("name") for n in tree["nodes"] if n["role"] == "MenuItem"]
+        if label == ask:
+            start = names.index(ask)
+            check(names[start:start + len(group)] == group and create not in names,
+                  f"Unexpected authoring group in {filename}. {names}")
+        return names, item
+
+    def pick(pid, item, x, top):
+        y = top + middle(item)[1]
+        s.kit("move", x, y)
+        # Confirm the highlight before clicking. Menus can move to fit
+        # the screen, and several other commands here close windows.
+        wait_for(item["name"], lambda: node(pid, "MenuItem", [item["name"]], selected=True))
+        s.kit("click", x, y)
+
+    def change_app(pid, filename, x, top):
+        labels, parent = popup(pid, "Change App", filename + "-parent")
+        check(labels.count("Change App") == 1 and not set(group + [create]).intersection(labels),
+              f"Authoring items leaked into the top level of {filename}. {labels}")
+        pointer_x = x if filename == "deskbar-app" else x + middle(parent)[0]
+        s.kit("move", pointer_x, top + middle(parent)[1])
+        wait_for("Change App", lambda: node(pid, "MenuItem", ["Change App"], selected=True))
+        s.kit("key", 106)  # Right opens the highlighted submenu.
+        contents, _ = popup(pid, ask, filename)
+        check(contents == group, f"Unexpected Change App commands in {filename}. {contents}")
+        if not node(pid, "MenuItem", [ask], selected=True):
+            s.kit("key", 108)  # Down selects the first command in a popup.
+        wait_for(ask, lambda: node(pid, "MenuItem", [ask], selected=True))
+        s.kit("key", 28)  # Return invokes only the confirmed selection.
+        return labels
+
+    def deskbar(name, filename):
+        tree, button = wait_for(filename, lambda: node(bar, "Button", [name]))
+        x, y = middle(button)
+        s.kit("click", x, y, *(["right"] if name == "Hours" else []))
+        if name == "Hours":
+            change_app(bar, filename, x, tree["height"])
+            return
+        labels, item = popup(bar, create, filename)
+        check(labels[-1] == create and labels.count(create) == 1, "New App should appear once at the bottom of the O menu.")
+        pick(bar, item, x, tree["height"])
+
+    def dismiss_request():
+        window, _ = s.find("Requested change", SOURCE, role="TextInput")
+        check(window["pid"] == hours["pid"], "The request opened in a different app.")
+        s.click("Cancel", SOURCE)
+        s.ipc("close", id=window["id"])
+        s.gone(SOURCE)
+
+    def new_app(filename, expected):
+        deskbar("Olo", filename)
+        window, _ = s.find("Name", NEW, role="TextInput")
+        process = Path(f"/proc/{window['pid']}")
+        argv = (process / "cmdline").read_bytes().decode().rstrip("\0").split("\0")
+        check((process / "exe").samefile(rex.DEV["PROGRAM"]) and argv[1:] == expected,
+              f"Wrong New App launch from {filename}. {argv}")
+        report(filename + ".launch", argv)
+        s.click("Cancel", NEW)
+        s.gone(NEW)
+
+    def layer(name):
+        pid = wait_for(name, lambda: next((pid for pid, ns in s.ipc("layer_clients")["clients"] if ns == name), None))
+        check(Path(f"/proc/{pid}/exe").samefile("/target/debug/olo-palette"), f"Unexpected {name} process.")
+        return pid
+
+    s.click("File", "Hours", "MenuBarItem")
+    labels, _ = popup(hours["pid"], "New Window", "file-menu")
+    check(create not in labels, "New App is still visible in the File menu.")
+    s.kit("key", 1)  # Escape closes the open File menu.
+    wait_for("the File menu to close", lambda: not s.front("Hours").get("popups"))
+    # Click Hours while Billing has the keyboard. Neither tab should
+    # cover the other on the smallest screen.
+    s.ipc("place", id=hours["id"], frame=dict(hours["frame"], x=47, y=62))
+    s.launch("open", "billing")
+    billing = s.front("Billing")
+    s.ipc("place", id=billing["id"], frame=dict(billing["frame"], x=491, y=149))
+    s.front("Billing")
+    windows = s.screen()
+    report("before-title-click", windows)
+    target = next(w for w in windows if w["id"] == hours["id"])
+    check(not target["focused"] and any(w["id"] == billing["id"] and w["focused"] for w in windows),
+          "Billing must have focus before the click on Hours.")
+    x, y = middle(target["tab_frame"])
+    s.kit("click", x, y, "right")
+    palette = layer("window-menu")
+    labels = change_app(palette, "title-tab", x, y)
+    suffix = hours["app_id"].rsplit(".", 1)[-1].lower()
+    check(any(label.startswith("Quit") for label in labels) and not any(suffix in label.lower() for label in labels),
+          f"The Hours menu must name the app without a generated ID. {labels}")
+    dismiss_request()
+    s.ipc("close", id=billing["id"])
+    s.gone("Billing")
+    s.front("Hours")
+    deskbar("Hours", "deskbar-app")
+    dismiss_request()
+
+    # Search still finds the command without opening either submenu.
+    s.front("Hours")
+    s.kit("run", "olo-palette", "--toggle")
+    palette = layer("palette")
+    wait_for("Command Palette search", lambda: node(palette, "TextInput", ["Search"]))
+    s.ipc("insert_text", text=ask.rstrip("…"))
+    tree, command = wait_for("Ask in Command Palette", lambda: node(palette, "Row", [ask.rstrip("…")]))
+    check("Source" in command.get("value", ""), "The palette lost the Source command path.")
+    capture("command-palette", tree)
+    s.kit("click", *middle(command))
+    dismiss_request()
+
+    s.front("Hours")
+    new_app("o-menu", ["--profile", str(s.profile), "new-app"])
+    s.ipc("close", id=hours["id"])
+    s.gone("Hours")
+    check(not any(w["app_id"].startswith("olo.otalk.") for w in s.screen()), "Expected no open otalk windows.")
+    new_app("o-menu-idle", ["new-app"])
+    check(not s.failures, f"Review the layout findings in {', '.join(s.failures)}.")
+    print("Checked Hours commands in File, the title tab, Deskbar and Command Palette, plus both New App launches.")
+
+
 def desktop(args):
     scratch = WORK / "desk"
     scratch.mkdir()
     s = Embedded(scratch, args)
     s.env.update(REX_SERVER_SOCKET=rex.ENDPOINT, OLO_REX_MANAGE_SOCK=str(MANAGE))
-    s.cli("init", "atlas")
+    if args.game:
+        s.cli("demo", "sam", "--no-open")
+    else:
+        s.cli("init", "atlas")
     try:
         screen = "2800x1800" if args.layout == "1280x800" else "2560x1600"
         s.kit("start", screen, "--owner", os.getpid(), "--scale", args.scale)
-        s.appearance(args.theme)
-        if args.rex_client:
+        s.modes[args.theme] = s.appearance(args.theme)
+        if args.game:
+            s.game()
+        elif args.desktop_menus:
+            desktop_menus(s)
+        elif args.rex_client:
             s.transfer()
         else:
             s.new_app(s.ask())
@@ -798,13 +1047,15 @@ def desktop(args):
         print("Review the layout findings listed in review-findings.json.")
     if args.rex_client:
         print("Checked Open in Rex and Resume without sending input.")
-    else:
+    elif not args.desktop_menus and not args.game:
         print("Checked embedded terminals, a saved Hours reply and an interactive New App preview.")
 
 def exercise():
     args = argparse.Namespace(**json.loads(os.environ.pop("OT_EMBEDDED_OPTIONS")))
     args.compact = False
     check(bool(shutil.which("olo-rex")) == args.rex_client, "Unexpected desktop Rex installation.")
+    if args.desktop_menus:
+        return desktop(args)
     rex.install_fakes()
     (WORK / "bin/pi").write_text("#!/work/libexec/pi -I\n" + REPLACE + rex.HARNESS)
     with (contextlib.nullcontext() if args.rex_client else no_management()), rex.server():
@@ -812,7 +1063,7 @@ def exercise():
             fixture()
         else:
             desktop(args)
-        if not args.rex_client:
+        if not args.rex_client and not args.game:
             check(not (WORK / "other.input").read_bytes(), "Input reached the replacement program.")
 
 
@@ -836,7 +1087,7 @@ def sandbox(scratch, out, args):
     for lib in ("lib", "lib64"):
         if Path("/usr", lib).is_dir():
             cmd += ["--symlink", f"usr/{lib}", "/" + lib]
-    for name in ("rex", "python3", "env", "bash", "sh", "false", "sleep"):
+    for name in ("python3", "env", "bash", "sh", "false", "sleep") + (() if args.desktop_menus else ("rex",)):
         path = Path("/usr/bin") / name
         cmd += ["--ro-bind", path.resolve(), path]
     for name in ("otalk-embedded", "otalk-rex", "otalk", "tsession", "tsession-paths"):
@@ -845,6 +1096,9 @@ def sandbox(scratch, out, args):
         directory = rex.DEV["PROGRAM"].parent
         binaries = {name: (args.desktop_dir or directory) / name for name in ("olo-app-server", "olo-bus", "olo-fakesound")}
         binaries["otalk"] = directory / "otalk"
+        if args.desktop_menus:
+            for name in ("olo-deskbar", "olo-palette"):
+                binaries[name] = (args.desktop_dir or directory) / name
         if args.rex_client:
             binaries["olo-rex"] = args.rex_client
         for name, binary in binaries.items():
@@ -873,7 +1127,9 @@ def sandbox(scratch, out, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", action="store_true", help="request, review and play a fourth course in Sam")
     parser.add_argument("--fixture-only", action="store_true", help="check the private server and second control client")
+    parser.add_argument("--desktop-menus", action="store_true", help="exercise the Hours title tab and Deskbar on the private desktop")
     parser.add_argument("--rex-client", type=Path, help="test Open in Rex and Resume with this olo-rex executable")
     parser.add_argument("--desktop-dir", type=Path, help="directory containing olo-app-server, olo-bus and olo-fakesound")
     parser.add_argument("--out", type=Path, help="new folder for reports and pictures")
@@ -885,6 +1141,10 @@ def main():
     parser.add_argument("--stale-review", action="store_true", help="interrupt a saved Hours reply while reviewing it")
     parser.add_argument("--replacement-key", action="store_true", help="press Tab after Pi changes foreground programs")
     args = parser.parse_args()
+    if args.game and (args.desktop_menus or args.fixture_only or args.rex_client or args.stale_review or args.replacement_key or args.layout):
+        parser.error("Run --game separately from other scenarios.")
+    if args.desktop_menus and (args.fixture_only or args.rex_client or args.stale_review or args.replacement_key or args.layout or args.pictures):
+        parser.error("Use --desktop-menus with --theme and --scale for one private screen.")
     if args.fractional and not args.pictures:
         parser.error("--fractional requires --pictures")
     if args.rex_client and args.fixture_only:

@@ -410,10 +410,18 @@ mod tests {
         let path = stage.root.join("source/app.otalk");
         let source = std::fs::read(&path)?;
         profile::replace(&path, b"app {")?;
-        lint::until_drawn(&window, "the failed rebuild", |app, _| app.error && app.live.outdated);
-        assert!(on(&window, move |app, cx| {
-            app.approval(cx).is_none() && app.live.frame.as_ref().map(|f| f.serial) == serial && app.summary.read(cx).text().contains('\n') && !app.status.contains(['\r', '\n'])
-        }));
+        // Replacing the source can wake the watcher twice. Read the
+        // diagnostic and approval in the same frame, before another
+        // “Checking…” can replace the diagnostic.
+        lint::until_drawn(&window, "the invalid source diagnostic", move |app, cx| {
+            if !app.error || !app.live.outdated || !app.summary.read(cx).text().contains('\n') {
+                return false;
+            }
+            assert!(app.approval(cx).is_none());
+            assert_eq!(app.live.frame.as_ref().map(|f| f.serial), serial);
+            assert!(!app.status.contains(['\r', '\n']));
+            true
+        });
 
         profile::replace(&path, &source)?;
         lint::until_drawn(&window, "the repaired example", |app, cx| app.approval(cx).is_some());

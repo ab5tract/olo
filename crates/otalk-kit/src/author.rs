@@ -312,7 +312,8 @@ impl Author {
                         .filter_map(|e| Some(Expectation { rule: e["rule"].as_str()?.into(), name: e["name"].as_str()?.into(), assertion: e["assertion"].as_str()?.into() }))
                         .collect();
                 }
-                self.results = describe(&result);
+                self.results = setting_changes(&self.info, &self.work.edits);
+                self.results.push_str(&describe(&result));
                 if !self.failed.is_empty() {
                     self.results.push_str("\n\nThese assertions failed on the installed version and passed on the draft.");
                     for e in &self.failed {
@@ -456,14 +457,25 @@ impl Author {
     fn rule(&self) -> String {
         let Some(id) = self.rules.get(self.choose[1]) else { return "This app has no rules.".into() };
         let rule = &self.info["rules"][id];
-        let status = self.info["reviews"]["replay"][id].as_str().unwrap_or("unchecked");
-        let revision = self.installed.as_deref().unwrap_or("").chars().take(12).collect::<String>();
+        let revision = self.installed.as_deref().unwrap_or("");
         let last = self.info["reviews"]["last_verified"][id].as_str();
-        let mut lines = vec![
-            self.info["text"][id].as_str().unwrap_or(id).to_owned(),
-            format!("Installed revision {revision}  ·  {status}"),
-            last.map_or_else(|| "No passing check recorded.".into(), |id| format!("Last verified at {}", id.chars().take(12).collect::<String>())),
-        ];
+        let mut lines = vec![self.info["text"][id].as_str().unwrap_or(id).to_owned(), format!("Installed revision {}", revision.chars().take(12).collect::<String>())];
+        // A provider or fixture can change while the source stays the
+        // same. A passing check with earlier inputs is still on record.
+        if let Some(status) = self.info["reviews"]["replay"][id].as_str() {
+            lines.push(format!("Latest check  ·  {}", status.replace('_', " ")));
+        } else if last.is_some() {
+            lines.push("No check has run with the current inputs.".into());
+        }
+        lines.push(last.map_or_else(|| "No passing check recorded.".into(), |id| format!("Last verified at {}", id.chars().take(12).collect::<String>())));
+        let definitions = items(&rule["definitions"]).filter_map(Value::as_str).collect::<std::collections::HashSet<_>>();
+        for d in items(&self.info["definitions"]).filter(|d| d["id"].as_str().is_some_and(|k| definitions.contains(k))) {
+            if let Some(name) = d["name"].as_str()
+                && let Some(current) = menu_setting(&self.info, name)
+            {
+                lines.push(format!("Revision › Change {name}  ·  {}", setting_value(current)));
+            }
+        }
         for review in items(&self.info["reviews"]["reports"]).filter(|review| review["rule"] == *id) {
             if let Some(note) = review["note"].as_str() {
                 lines.push(note.into());
@@ -695,6 +707,32 @@ fn target(at: &Value) -> Option<(String, usize, usize)> {
     Some((at["file"].as_str()?.into(), at["start"]["byte"].as_u64()? as usize, at["end"]["byte"].as_u64()? as usize))
 }
 
+// Describe settings with the same labels and choices as the Revision menu.
+fn menu_setting<'a>(info: &'a Value, name: &str) -> Option<&'a Value> {
+    let setting = &info["settings"][name];
+    setting["choices"].as_array()?.contains(&setting["value"]).then_some(&setting["value"])
+}
+
+fn setting_value(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+}
+
+fn setting_changes(info: &Value, edits: &[Edit]) -> String {
+    let mut text = String::new();
+    for edit in edits {
+        if let Edit::Setting { name, value } = edit
+            && let Some(current) = menu_setting(info, name)
+            && items(&info["settings"][name]["choices"]).any(|v| v == value)
+        {
+            text.push_str(&format!("Draft setting  ·  {name}    {} → {}\n", setting_value(current), setting_value(value)));
+        }
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
+}
+
 fn describe(result: &Value) -> String {
     let mut lines = vec![];
     for diagnostic in items(&result["diagnostics"]) {
@@ -802,19 +840,30 @@ type PreviewLines = [Option<Vec<String>>; 2];
 fn preview_lines(result: &Value) -> PreviewLines {
     ["before", "after"].map(|key| {
         let view = serde_json::from_value::<otalk_runtime::View>(result[key]["view"].clone()).ok()?;
-        Some(
-            preview_controls(&view)
-                .map(|(_, name, words)| {
-                    if name.is_empty() || name == words {
-                        words
-                    } else if words.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{name}    {words}")
-                    }
-                })
-                .collect(),
-        )
+        let mut controls = preview_controls(&view).peekable();
+        let mut lines = Vec::new();
+        while let Some((kind, name, words)) = controls.next() {
+            let mut line = if name.is_empty() || name == words {
+                words.clone()
+            } else if words.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}    {words}")
+            };
+            // A trail of matching rings needs one line in the review.
+            // The live tree still gives each sprite its own position.
+            if kind == "Sprite" {
+                let mut count = 1;
+                while controls.next_if(|(k, n, w)| *k == kind && *n == name && *w == words).is_some() {
+                    count += 1;
+                }
+                if count > 1 {
+                    line.push_str(&format!(" × {count}"));
+                }
+            }
+            lines.push(line);
+        }
+        Some(lines)
     })
 }
 
@@ -994,7 +1043,7 @@ impl View for Author {
                     }
                     let mut choices = Menu::new(format!("Change {name}"));
                     for (i, value) in items(&setting["choices"]).enumerate() {
-                        choices = choices.item(value.as_str().map_or_else(|| value.to_string(), str::to_owned), format!("setting:{name}:{i}")).checked(&setting["value"] == value).enabled(ready);
+                        choices = choices.item(setting_value(value), format!("setting:{name}:{i}")).checked(&setting["value"] == value).enabled(ready);
                     }
                     revision = revision.submenu(choices);
                     any = true;
@@ -1099,6 +1148,25 @@ mod tests {
     use otalk_package::{Package, Proof, Registry};
 
     #[test]
+    fn a_setting_draft_names_both_menu_choices() {
+        let info = serde_json::json!({"settings":{"grouping":{"value":"Project","choices":["Day","Project"]}}});
+        let draft = |choice: &str| setting_changes(&info, &[Edit::Setting { name: "grouping".into(), value: choice.into() }]);
+        assert_eq!(draft("Day").trim(), "Draft setting  ·  grouping    Project → Day");
+        assert!(draft("unknown").is_empty());
+    }
+
+    #[test]
+    fn a_review_counts_matching_sprites_without_collapsing_other_labels() {
+        use otalk_runtime::{Node, View};
+        let item = |kind: &str| Node { kind: kind.into(), props: [("name".into(), Value::from("Ring"))].into(), ..Default::default() };
+        let view = View { nodes: vec![item("Sprite"), item("Sprite"), item("Text"), item("Text"), item("Sprite")], revision: 1 };
+        assert_eq!(preview_controls(&view).count(), 5);
+        let [before, after] = preview_lines(&serde_json::json!({"before":{"view":view}}));
+        assert_eq!(before.unwrap(), ["Ring × 2", "Ring", "Ring", "Ring"]);
+        assert!(after.is_none());
+    }
+
+    #[test]
     fn a_personal_rule_opens_its_own_bullet_check_and_source() -> anyhow::Result<()> {
         use olo_kit::lint::{self, Lint};
         let _lint = Lint::new();
@@ -1172,6 +1240,9 @@ mod tests {
                 assert!(text.contains(&format!("Installed revision {}", &receipt.revision[..12])), "{text}");
                 assert!(text.contains(&format!("Last verified at {}", &receipt.revision[..12])), "{text}");
                 assert!(!text.contains("old draft"));
+                a.info["reviews"]["replay"] = Value::Null;
+                let text = a.rule();
+                assert!(text.contains("current inputs") && text.contains("Last verified at") && !text.contains("unchecked"));
                 a.work.base = base;
             })
             .unwrap()

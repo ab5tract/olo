@@ -327,13 +327,22 @@ class Desktop(DEV["Session"]):
         self.ipc("insert_text", text=text)
         self.find(name, title, role="TextInput", value=text)
 
-    def command(self, menu, label, name):
-        surface = self.front("Hours")["surface"]
-        items = self.menu(menus_window=surface)["entries"]
+    def hours_menu(self):
+        window = self.front("Hours")
+        self.find("File", "Hours", role="MenuBarItem")
+        tree = next(t for t in self.menu(tree=True) if t.get("surface") == window["surface"])
+        titles = [n.get("name") for n in tree["nodes"] if n["role"] == "MenuBarItem" and not n.get("offscreen")]
+        save_report("hours-bar", titles)
+        check("File" in titles and "Source" not in titles, f"Unexpected menu bar in Hours. {titles}")
+        items = self.menu(menus_window=window["surface"])["entries"]
         save_report("hours-menu", items)
+        return window, items
+
+    def command(self, menu, label, name):
+        window, items = self.hours_menu()
         check(any(entry["path"][-1:] == [menu] and entry["label"] == label and entry["command"] == name
                   and entry["enabled"] for entry in items), f"Missing {menu} > {label}")
-        check(self.menu(invoke_window=dict(surface=surface, command=name))["ok"], f"Hours declined {label}")
+        check(self.menu(invoke_window=dict(surface=window["surface"], command=name))["ok"], f"Hours declined {label}")
 
     def snapshot(self, label, title):
         if self.args.compact and title in (CHOOSER, REVIEW, SOURCE, NEW):
@@ -372,6 +381,9 @@ class Desktop(DEV["Session"]):
                 self.front(title)
                 window, nodes = wait_for("a settled " + title + " window", settled)
                 self.capture(name, window, nodes, scale, mode != "light")
+                if mode == "night":
+                    # A normal screenshot omits the display's night adjustment.
+                    self.ipc("screenshot", path=str(OUT / f"{name}-display.png"), as_shown=True)
         print("Checked", label, flush=True)
 
     def gone(self, title):
