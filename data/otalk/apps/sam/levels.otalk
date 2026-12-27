@@ -17,7 +17,14 @@ record Stage {
 
 let courses = levels()
 // To rename a course without starting over, give it its old title as its id.
-let courseKeys = courses.map(c => if c.id == "" { c.title } else { c.id })
+let courseIds = courses.map(c => if c.id == "" { c.title } else { c.id })
+let courseKeys = resumeKeys(courseIds)
+
+fn resumeKeys(keys: List<Text>) -> List<Text> for line sam.levels {
+    let groups = keys.group(by: key => key)
+    // An empty key keeps a shared ID from carrying a win to another course.
+    keys.map(key => if groups[key]?.count == 1 { key } else { "" })
+}
 
 // Decide what belongs on a course once, including after a layer changes it.
 record TrailDetails { cats: Bool, squirrels: Bool, crabTop: Num? }

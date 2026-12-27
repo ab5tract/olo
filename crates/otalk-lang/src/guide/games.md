@@ -249,7 +249,7 @@ Checking only the final height can let a fast fall skip a platform.
 For a moving hazard, use the same position function for drawing and
 collision. In Sam, `patrol(bird, tick)` supplies both. The `contact`
 action uses the previous height to distinguish a bounce from a side hit.
-In versions 7 through 10, a hit that uses a 1UP ends the step. Sam checks for
+In versions 7 through 11, a hit that uses a 1UP ends the step. Sam checks for
 toasters and pickups at his checkpoint on the next step. From version 8 on,
 he stops paddling as soon as he returns to the checkpoint. The spray
 finishes at the bowl.
@@ -289,39 +289,50 @@ height and reach. List safe bowl sites in `water`. Sam picks one of
 the first two and another later site on each run. A course with no
 sites gets a search for room on the dunes. Put `pizza` on an optional
 route. The finish needs room for Sam to slide and trot past the pole.
-In versions 3 through 10, `checkpoint` keeps Sam on the approach to the
-flag even if he landed moving left. Versions 4 through 10 start Sam on
+In versions 3 through 11, `checkpoint` keeps Sam on the approach to the
+flag even if he landed moving left. Versions 4 through 11 start Sam on
 the dune under x 62 even if `land` lists a shelf first. When you edit the
 height of a dune, Sam stays on top if he was standing there. A
 checkpoint on that dune moves with it.
 
-In versions 5 through 10, move the flag along the same dune during
+In versions 5 through 11, move the flag along the same dune during
 the finish and Sam moves with it. If he has already landed, resuming the
 run won’t replay the tune. Wait for the landing and his tail wag
 before checking the result.
 
-Sam 9 identifies a course by its title. Sam 10 uses the title unless
-you give the `Stage` a nonempty `id`. Keep that value unique across all
-courses. To rename Shell Row without losing the current run, use
-`id: "Shell Row", title: "Shell Lane"`. A layer that sets `id` needs
-Sam 10 or later.
+Send `definition` for `Stage` to see its fields in `result.effective`.
+Sam 9 identifies a course by its title. Sam 10 and 11 use the course’s
+`id` as its key, or its title if `id` is empty. Give each course a
+different key. An ID can also clash with a title used as a key.
+A layer that sets `id` needs Sam 10 or later.
 
-If a different course takes the place of one you remove during a run,
-Sam starts at its first dune. He keeps the rings from finished courses.
+If two courses share the active course’s key, Sam 11 can’t tell
+which one to resume. He starts at the first dune of the course now
+in the saved slot. He keeps the score from earlier levels. After a
+loss or a final win, or if the slot is gone, he starts a new run on
+the first course.
 
-Sam 9 and 10 remember the positions of rings and toast separately. You can
+When updating from Sam 9 or 10, reopen the game with both courses
+present before disabling either layer. Otherwise an old finish can
+transfer to the remaining course. Select it again to start fresh.
+
+If you remove a finished course with a unique key while **Next Level**
+is showing, Sam keeps its rings and starts its replacement at the
+first dune.
+
+Sam versions 9 through 11 remember rings and toast by position. You can
 insert a ring or reorder the list without awarding him the same ring
 twice. Moving a ring creates a new pickup. If a layer hides a ring
 Sam collected, undoing the edit restores its place in his score.
 Choosing the course again starts a fresh run.
 
-Here is a separate layer for Sam versions 1 through 10. Save it as
+Here is a separate layer for Sam versions 1 through 11. Save it as
 `$work/sandbar.otalk`. It appends a short course and changes the jump
 only there. Smaller vertical velocities lift Sam higher because the
 y axis points down.
 
 ```otalk-layer
-// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,10]}
+// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,11]}
 // @extend levels
 fn levels() -> List<Stage> for lines sam.levels, sam.sandbar {
     base().with(Stage(title: "Sandbar", finish: 820,
@@ -355,8 +366,18 @@ For other changes, `stride` controls acceleration, `gravity` changes
 falling speed, `reach` tests pickup distance and `player` draws Sam.
 An extension can use its explicit parameters. Keep private window
 state in the owning game. Use `// @after scenery` with the `course`
-parameter when adding decorations. If another layer adds a last level,
-review both finish checks together.
+parameter when adding decorations.
+
+To rename Sandbar on Sam 10 or 11 and keep the current run, set
+`"base":[10,11]` in this layer and use `id: "Sandbar", title: "Tide Path"`
+in `Stage`. In `leap`, test `course.id == "Sandbar"`. A comparison with
+the old title would lose the extra lift. Change `screen.has("Sandbar")`
+to `screen.has("Tide Path")` in the check and the request’s `expect` list.
+
+If Kite Hollow is already fourth, select Sandbar with 5 in the check
+and preview. In the `sam.kites` check, replace `screen.has("You won!")`
+with `screen.has("Next Level")`. Include that assertion in the request’s
+`expect` list too.
 
 ```sh
 "$otalk" --profile "$demo" preview sam "$work/sandbar.otalk"
@@ -371,22 +392,23 @@ level in this disposable profile, install the layer there and open Sam.
 "$otalk" --profile "$demo" open sam
 ```
 
-Choose **Sandbar** from the level menu or press **4**, then
-choose **Start**. Jump with **Space** and hold **Right**. The level
+Choose **Sandbar** from the level menu. The shortcut is **4** if it’s
+the fourth course or **5** if Kite Hollow is fourth. Choose **Start**,
+jump with **Space** and hold **Right**. The level
 menu starts a fresh run with three hearts and no collected rings.
 Use **Next Level** after a finish to carry your score forward.
-In versions 6 through 10, pressing **Space** or **Up** at **Next Level** or
+In versions 6 through 11, pressing **Space** or **Up** at **Next Level** or
 **Play Again** starts Sam with a jump. Press **Enter** to start on
 the ground.
 
 ## Change the controls, art and sound together
 
-On Sam versions 2 through 10, this layer gives X the same action as B,
+On Sam versions 2 through 11, this layer gives X the same action as B,
 adds an echo to the bark and changes the collar. The player’s mute setting
 still applies. Save the following as `$work/trail-call.otalk`.
 
 ```otalk-layer
-// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,10]}
+// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,11]}
 // @extend binding
 fn binding(key: Text) -> Text for lines sam.keys, sam.call {
     if key == "x" { "b" } else { base(key) }
@@ -434,6 +456,7 @@ JSON object per line. Here the installed game is `sam`.
 ```jsonl
 {"version":1,"id":"game","op":"discover","app":"sam"}
 {"version":1,"id":"question","op":"requests","app":"sam"}
+{"version":1,"id":"course-type","op":"definition","app":"sam","definition":"Stage"}
 {"version":1,"id":"courses","op":"definition","app":"sam","definition":"levels"}
 {"version":1,"id":"jump","op":"definition","app":"sam","definition":"leap"}
 ```
@@ -449,9 +472,12 @@ old game and pass on the draft.
 {"version":1,"id":"sandbar-edit","op":"batch","app":"sam","base":"$base","edits":[{"edit":"write","path":"layers/sandbar.otalk","text":"$layer"}],"expect":[{"rule":"sam.sandbar","name":"Cross Sandbar","assertion":"screen.has(\"Sandbar\")"}]}
 ```
 
-Check `ok` and `result.valid`. If validation fails, keep the draft,
-read the diagnostics and use `repair`. Use the latest valid
-`result.draft` for `$draft`. Preview the same inputs on both versions.
+Check `ok` and `result.valid`. If validation fails, keep the draft
+and read `result.diagnostics`. A failed check can leave that list empty.
+Find its assertion in `result.report.evidence`. The expected failure on
+the old game appears in `result.before.evidence`. Use `repair` and keep
+the latest valid `result.draft` for `$draft`. Preview the same inputs
+on both versions.
 The preview step `press` releases the key immediately. For continuous
 motion, use `{"op":"hold","key":"Right","millis":320}`. The preview
 advances the game clock by 320 ms before releasing Right, as
@@ -463,7 +489,7 @@ of milliseconds, zero or greater.
 ```
 
 Compare `result.before.view` and `result.after.view`. Find the
-`level` and `sam` nodes by key. On Sam versions 2 through 10, the original
+`level` and `sam` nodes by key. On Sam versions 2 through 11, the original
 game stays on Biscuit Bay and reports `62, 211` for Sam’s position after
 160 ms. The draft starts Sandbar and reports `62, 186`. His paws
 are 25 world units higher. Compare the proposed effects too.

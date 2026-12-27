@@ -2,7 +2,7 @@
   "format": 1,
   "id": "sam",
   "publisher": "olo",
-  "version": 10,
+  "version": 11,
   "assets": ["assets/sir-samwise.png"],
   "host": [1, 1],
   "entry": "app.otalk",

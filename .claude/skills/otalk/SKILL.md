@@ -141,12 +141,15 @@ When the current screen has no visible `Playfield`, choose
   `// @extend levels`, `// @extend leap` and `// @after scenery`.
   Check existing layers before appending a course. An earlier check
   may assume that a specific level is the last one.
-  In Sam 9 and 10, keep course titles unique and stable. In Sam 10,
-  you can set `Stage.id` to the old title when renaming a course.
-  Keep that ID on later edits. Sam remembers rings and toast by
-  position, so you can insert a new pickup without putting a
-  collected one back under his paws.
-* In Sam versions 2 through 10, `binding` maps keys, `prowl` and `scamper`
+  Keep course titles distinct. Sam 9 uses the title to resume a run.
+  In Sam 10 and 11, set `Stage.id` to the old title when renaming
+  a course that has no ID. Keep that ID on later edits. Check movement
+  and scenery code for the old title. Compare each ID with the other
+  IDs and the titles of courses without an ID. A duplicate can restart
+  the course on an update in Sam 11. Sam remembers rings and toast by
+  position so you can insert a new pickup without putting a collected
+  one back under his paws.
+* In Sam versions 2 through 11, `binding` maps keys, `prowl` and `scamper`
   move enemies and `labColors` sets Sam’s coat and collar. The game guide
   includes a checked layer that adds an echo and changes the collar and keys.
   If an edit needs a window’s private state, edit its owning module

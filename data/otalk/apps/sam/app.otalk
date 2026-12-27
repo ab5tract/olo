@@ -129,13 +129,17 @@ app Sam {
         // Older versions can start a new run without touching collected.
         // If they did, trust their current indices and course number.
         if expected != generation { collected = Collected(stopped: generation) }
-        if collected.slot == level && (level >= courses.count || courseKeys[level] != collected.course) {
-            if let index = courseKeys.index_of(collected.course) {
+        let ambiguous = level < courses.count && courseKeys[level] == ""
+        if ambiguous || (collected.slot == level && (level >= courses.count || courseKeys[level] != collected.course)) {
+            if collected.slot == level && collected.course != "" && let index = courseKeys.index_of(collected.course) {
                 level = index
                 collected.slot = index
             } else if level < courses.count {
-                // Only a completed course adds its rings to the total.
-                if mode == .cleared { total += rings.count }
+                // Bank a cleared course only if it left the game. A shared
+                // ID can restart the same course with its rings back in place.
+                if mode == .cleared && collected.course != "" && !courseIds.contains(collected.course) {
+                    total += rings.count
+                }
                 if mode == .lost || mode == .won { reset(0) }
                 else { enterCourse(level) }
                 mode = .ready

@@ -6,6 +6,22 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Willow keeps its first ring
+
+*11:57*
+
+Sam checks the IDs and titles before resuming. When two courses share a key, he starts at the first dune with the ring still ahead of him.
+
+![Willow keeps its first ring](2026-12-27/115724-willow-keeps-its-first-ring.png)
+
+### Two courses shared one name in Sam’s save
+
+*11:57*
+
+Clover Reach used Willow as its ID. Willow used its title. After we disabled Clover Reach, the game credited Willow with the finish and the ring from Clover Reach.
+
+![Two courses shared one name in Sam’s save](2026-12-27/115724-two-courses-shared-one-name-in-sam-s-save.png)
+
 ### Mixer returns to the last row
 
 *11:37*
