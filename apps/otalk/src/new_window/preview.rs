@@ -381,12 +381,26 @@ mod tests {
         profile::replace(&path, wide.as_bytes())?;
         new_app::submit(&editor, &stage.id)?;
         let review = new_app::review(&owner, &stage.id)?.unwrap();
-        lint::until_drawn(&window, "the checked replacement while hidden", move |app, _| app.live.opening.as_ref().is_some_and(|(_, v)| matches!(v, Ok(Some(c)) if c.digest == review.digest)));
-        assert!(on(&window, |app, cx| app.approval(cx).is_none() && app.pending.is_none()));
-        on(&window, |app, cx| app.message(Msg::Preview, cx));
-        lint::until_drawn(&window, "the narrow layout", |app, cx| app.error || app.approval(cx).is_some());
-        let (retained, reason) = on(&window, move |app, cx| (app.approval(cx).is_none() && app.live.outdated && app.live.frame.as_ref().is_some_and(|f| f.serial == previous), app.status.clone()));
-        assert!(retained && reason.contains("empty window"), "{reason}");
+        // The watcher can start another check between two window reads.
+        // Act on each verdict in the frame where we saw it.
+        lint::until_drawn(&window, "the checked replacement while hidden", move |app, cx| {
+            if !app.live.opening.as_ref().is_some_and(|(_, v)| matches!(v, Ok(Some(c)) if c.digest == review.digest)) {
+                return false;
+            }
+            assert!(app.approval(cx).is_none() && app.pending.is_none());
+            app.message(Msg::Preview, cx);
+            true
+        });
+        lint::until_drawn(&window, "the narrow layout", move |app, cx| {
+            assert!(app.approval(cx).is_none());
+            if !app.error {
+                return false;
+            }
+            assert!(app.status.contains("empty window"), "{}", app.status);
+            assert!(app.live.outdated);
+            assert_eq!(app.live.frame.as_ref().map(|f| f.serial), Some(previous));
+            true
+        });
         add_one(&window, "2");
         window.close();
         Ok(())
