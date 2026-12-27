@@ -601,11 +601,13 @@ mod tests {
         // would both be: only a play that says nothing else is.
         let named = super::rows(&[], &[cast("", "Den")]);
         assert_eq!(["cast:192.0.2.7", "cast:192.0.2.8", "0123abcd", ""].map(|id| on_any(&named, "Den", id)[0]), [false, false, false, true]);
-        // Two that are there can both be it: the display is shown on the
-        // one that's chosen, by the id it announces.
-        let two = [8009, 8010].map(|port| Receiver::of_a_test_cast("Den", ([192, 0, 2, 7], port).into()));
-        let shown = super::rows(&two, &[cast("", "Den")]).iter().map(|r| r.show_command().unwrap()).collect::<Vec<_>>();
-        assert_eq!(shown, two.map(|r| format!("olo-airplay show --notify --on 'cast:Den' --id '{}'", r.device_id)));
+        // Several that are there can be it: the display is shown on the
+        // one that's chosen, by the id it announces, or as the one that
+        // announces none.
+        let mut there = [8009, 8010, 8011].map(|port| Receiver::of_a_test_cast("Den", ([192, 0, 2, 7], port).into()));
+        there[2].device_id.clear();
+        let shown = super::rows(&there, &[cast("", "Den")]).iter().map(|r| r.show_command().unwrap()).collect::<Vec<_>>();
+        assert_eq!(shown, there.map(|r| format!("olo-airplay show --notify --on 'cast:Den' --id '{}'", r.device_id)));
         assert_eq!(named[0].show_command(), None);
     }
 }

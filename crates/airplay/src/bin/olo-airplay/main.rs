@@ -110,6 +110,8 @@ fn main() -> ExitCode {
     olo_crash::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
+        // (Which receiver is meant isn't passed over by what can't tell.)
+        Some(c) if !matches!(c, "play" | "show") && args.iter().any(|a| a == "--id") => Err(USAGE.into()),
         Some("list") => list(&args[1..]),
         Some("pair") => pair(&args[1..]),
         Some("check") => check(&args[1..]),
@@ -183,15 +185,40 @@ fn words_in(args: &[String]) -> Vec<&str> {
             continue;
         }
         if a.starts_with("--") {
-            skip = matches!(
-                a.as_str(),
-                "--code" | "--at" | "--wait" | "--from" | "--pid" | "--on" | "--id" | "--window" | "--display" | "--workspace" | "--screen" | "--title" | "--fps" | "--encoder" | "--lead"
-            );
+            skip = takes_value(a);
         } else {
             words.push(a.as_str());
         }
     }
     words
+}
+
+/// Whether what follows an option is its value.
+fn takes_value(option: &str) -> bool {
+    matches!(option, "--code" | "--at" | "--wait" | "--from" | "--pid" | "--on" | "--id" | "--window" | "--display" | "--workspace" | "--screen" | "--title" | "--fps" | "--encoder" | "--lead")
+}
+
+/// Which of those that a menu's key can be is meant (`--on KEY --id ID`;
+/// empty: the one that announces none). An error where it's there and
+/// can't be kept to: with no value, twice, with no key, or with an
+/// address, whose receiver says no id. (Another option's value can read
+/// "--id": a window's title.)
+fn id_in(args: &[String]) -> Result<Option<&str>, String> {
+    let (mut id, mut rest) = (None, args.iter());
+    while let Some(a) = rest.next() {
+        if a == "--id" {
+            match rest.next() {
+                Some(value) if id.is_none() && !value.starts_with("--") => id = Some(value.as_str()),
+                _ => return Err(USAGE.into()),
+            }
+        } else if takes_value(a) {
+            rest.next();
+        }
+    }
+    if id.is_some() && (option(args, "--on").is_none() || option(args, "--at").is_some()) {
+        return Err(USAGE.into());
+    }
+    Ok(id)
 }
 
 /// The receiver's name: the words that aren't options.
@@ -276,13 +303,8 @@ impl Found {
 /// ([`typed`]). (Those kept here are read once: all of what this decides
 /// is by one list.)
 fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
+    let id = id_in(args)?;
     let all = kept_here()?;
-    // (--id is one of those that a menu's key can be, and nothing else: it
-    // isn't passed over where it couldn't be kept to.)
-    let (on, id) = (option(args, "--on").is_some(), option(args, "--id"));
-    if id.is_some() && (!on || option(args, "--at").is_some()) {
-        return Err(USAGE.into());
-    }
     if let Some(at) = option(args, "--at") {
         let (speaks, host) = at.strip_prefix("cast:").map_or((Speaks::AirPlay, at), |host| (Speaks::Cast, host));
         let mut addrs = host.to_socket_addrs().ok();
@@ -302,7 +324,7 @@ fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
         let device_id = kept.as_ref().map(|k| k.device_id.clone()).unwrap_or_default();
         return Ok(Found { at: addr, device_id, name: name.to_owned(), speaks, blind: false, features: 0, version: String::new(), older: false, kept });
     }
-    let (r, kept) = if on { menus(&all, name, id).map(|(r, kept)| (r, Some(kept)))? } else { typed(&all, name, pairing)? };
+    let (r, kept) = if option(args, "--on").is_some() { menus(&all, name, id).map(|(r, kept)| (r, Some(kept)))? } else { typed(&all, name, pairing)? };
     let at = r.at().ok_or_else(|| format!("{} didn't say where it is", r.name))?;
     Ok(Found { at, blind: r.speaks == Speaks::Cast && !r.shows_screens, device_id: r.device_id, name: r.name, speaks: r.speaks, features: r.features, version: r.version, older: r.older, kept })
 }
@@ -779,6 +801,15 @@ fn playing(args: &[String]) -> Result<(), String> {
 /// Stop, pause or go on with the plays on a receiver (on every one, for
 /// no name): each play is a process of this program, told by a signal.
 fn tell_plays(args: &[String], signal: i32) -> Result<(), String> {
+    // (With no name and no --pid it's all of them. So what could be meant
+    // to say which is an error where it says nothing here: `--on Den`, a
+    // --pid or a name that came out empty.)
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if a.is_empty() || (a.starts_with("--") && (a != "--pid" || rest.next().is_none())) {
+            return Err(USAGE.into());
+        }
+    }
     let name = name_in(args);
     let mut plays = name.as_deref().map_or_else(airplay::all, airplay::on);
     // (One play exactly, by its process: Deskbar's menu.)

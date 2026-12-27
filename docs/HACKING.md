@@ -25057,17 +25057,18 @@ tray). A workspace that isn't the one showing is still to come
   that's kept here, or all of its name where it's kept without one. The
   key names what's kept under it at that moment (`kept::under`) or
   nothing. A name can be more than one that answers: `--id ID` after it
-  says which, and no other is taken. Preferences' Show Display gives
-  the id of the row that's chosen, since what's on the network can
-  change before the command asks. A name that's typed goes without
-  `--on`, also one of several words. `--at` says where it is without
-  asking the network. With it, what follows `--on` is only what the
-  receiver is called, so `--on NAME --at cast:HOST` goes to that
-  address though nothing is kept. The menus never give one. An address
-  doesn't say whose it is, so a name given with one doesn't either:
-  pairing keeps the receiver under the id it proves (`kept::id_of`, for
-  one kept by another), and a command for a kept AirPlay receiver asks
-  for its id where two have the name.
+  says which, and no other is taken (empty: the one that announces no
+  id). Preferences' Show Display gives the id of the row that's chosen,
+  since what's on the network can change before the command asks. An
+  `--id` that can't be kept to is an error (`id_in`). A name that's
+  typed goes without `--on`, also one of several words. `--at` says
+  where it is without asking the network. With it, what follows `--on`
+  is only what the receiver is called, so `--on NAME --at cast:HOST`
+  goes to that address though nothing is kept. The menus never give
+  one. An address doesn't say whose it is, so a name given with one
+  doesn't either: pairing keeps the receiver under the id it proves
+  (`kept::id_of`, for one kept by another), and a command for a kept
+  AirPlay receiver asks for its id where two have the name.
 - **Playing a film** (`play`): the receiver is told where the film is
   and fetches and plays it itself, so the picture and sound are the
   file's own (nothing is decoded or encoded here, and a play costs
@@ -25455,9 +25456,10 @@ environment to the whole session, so a session started with them has
 its Deskbar, its window menus and what they start keep to the test's
 receivers and folders; `tsession run` gives a program only what's
 said on its line. In `OLO_AIRPLAY_RECEIVERS` a Chromecast's address
-begins with `cast:`, and the features an AirPlay receiver announces can
-follow its address: `Den=127.0.0.1:7001 0x5A7FFFF7,0xE` is an older
-AirPlay. No test asks the network it happens to be on, and
+begins with `cast:`, and its id can follow
+(`Den=cast:127.0.0.1:8009 id=` announces none). So can the features an
+AirPlay receiver announces: `Den=127.0.0.1:7001 0x5A7FFFF7,0xE` is an
+older AirPlay. No test asks the network it happens to be on, and
 nothing is ever sent to a real receiver by a test: pairing with one
 and playing to one are the person's to do, at the receiver. Cast has
 been tried by hand with AirScreen on a phone: a film from the web

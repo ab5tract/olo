@@ -527,8 +527,9 @@ fn a_menus_receiver_is_that_one_or_none() {
 
 /// Two Chromecasts there have the name that one was added by, and
 /// Preferences lists both: the display is shown on the one that was
-/// chosen there. The other is sent nothing, also when the one that was
-/// chosen has gone since, or is forgotten.
+/// chosen there, by its id or as the one that says none. The other is
+/// sent nothing, also when the one that was chosen has gone since, or is
+/// forgotten.
 #[test]
 fn a_display_is_shown_on_the_one_that_was_chosen() {
     use olo_protocol::airplay::{Shown, show_command_by_id};
@@ -542,17 +543,20 @@ fn a_display_is_shown_on_the_one_that_was_chosen() {
     let _ = cast::fake::asked(&tvs[0]);
     let id = serde_json::from_str::<serde_json::Value>(&run_among(state, &there[0], &["list", "--json"]).1).unwrap()[0]["device_id"].as_str().unwrap().to_owned();
     // (As Preferences runs it, but for the notification.)
-    let line = show_command_by_id("cast:Den", &id, &Shown::Display { name: None, title: String::new() }).replace(" --notify", "");
-    let chosen: Vec<&str> = line.split(' ').skip(1).map(|a| a.trim_matches('\'')).collect();
+    let chosen = |id: &str| {
+        let line = show_command_by_id("cast:Den", id, &Shown::Display { name: None, title: String::new() }).replace(" --notify", "");
+        line.split(' ').skip(1).map(|a| a.trim_matches('\'').to_owned()).collect::<Vec<_>>()
+    };
     let socket = state.join("display");
     let _desk = desk::Desk::at(&socket, 130);
-    let show = |receivers: &str| {
+    let show = |id: &str, receivers: &str| {
         let mut show = command(state, receivers);
-        show.env("WAYLAND_DISPLAY", &socket).args(&chosen).args(["--encoder", "cpu", "--no-sound", "--json"]);
+        show.env("WAYLAND_DISPLAY", &socket).args(chosen(id)).args(["--encoder", "cpu", "--no-sound", "--json"]);
         show
     };
-    for receivers in [&both, &there[0]] {
-        let mut show = show(receivers).stdout(Stdio::piped()).spawn().unwrap();
+    let says_none = format!("{} id=", there[0]);
+    for (id, receivers) in [(&*id, &both), (&id, &there[0]), ("", &format!("{says_none};{}", there[1])), ("", &says_none)] {
+        let mut show = show(id, receivers).stdout(Stdio::piped()).spawn().unwrap();
         let mut out = BufReader::new(show.stdout.take().unwrap()).lines();
         assert!(out.any(|line| line.unwrap().contains("\"state\":\"showing\"")), "{receivers}");
         assert!(run(state, &["stop", "--pid", &show.id().to_string()]).0);
@@ -560,8 +564,8 @@ fn a_display_is_shown_on_the_one_that_was_chosen() {
         assert_eq!(cast::fake::asked(&tvs[0])[0], "LAUNCH 0F5096E8");
         assert!(tvs[1].lock().unwrap().asked.is_empty(), "{receivers}: the other was asked");
     }
-    let refused = |receivers: &str| {
-        let mut show = show(receivers).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let refused = |id: &str, receivers: &str| {
+        let mut show = show(id, receivers).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         // (One that isn't refused says that it shows, and goes on.)
         let shows = BufReader::new(show.stdout.take().unwrap()).lines().next();
         let _ = show.kill();
@@ -571,15 +575,29 @@ fn a_display_is_shown_on_the_one_that_was_chosen() {
         assert!(!out.status.success() && said.contains("Den didn't answer"), "{receivers}: {said}");
         assert!(tvs.iter().all(|tv| tv.lock().unwrap().asked.is_empty()), "{receivers}: one was asked");
     };
-    refused(&there[1]);
-    // An id that isn't kept to isn't passed over.
-    for more in [&["Den"][..], &["--on", "cast:Den", "--at", there[1].strip_prefix("Den=").unwrap()]] {
-        let args = [&["show"], more, &["--id", &id]].concat();
+    refused(&id, &there[1]);
+    refused("", &there[1]);
+    // An id that can't be kept to isn't passed over.
+    let (on, at) = (["--on", "cast:Den"], ["--at", there[1].strip_prefix("Den=").unwrap()]);
+    for more in [
+        &["Den", "--id", &id][..],
+        &[on[0], on[1], at[0], at[1], "--id", &id],
+        &[on[0], on[1], "--id"],
+        &["Den", at[0], at[1], "--id"],
+        &[on[0], on[1], "--id", "--json"],
+        &[on[0], on[1], "--id", &id, "--id", &id],
+    ] {
+        let args = [&["show"], more].concat();
         let (ok, said) = run_among(state, &there[1], &args);
         assert!(!ok && said.contains("usage:") && tvs[1].lock().unwrap().asked.is_empty(), "{args:?}: {said}");
     }
+    let (ok, said) = run(state, &["unpair", "Den", "--id", &id]);
+    assert!(!ok && said.contains("usage:") && run(state, &["paired"]).1.contains("Den"), "{said}");
+    // (A window can be called that.)
+    let (_, said) = run_among(state, &there[1], &["show", "--on", "cast:Den", "--title", "--id"]);
+    assert!(!said.contains("usage:"), "{said}");
     std::fs::write(&kept, "[]").unwrap();
-    refused(&both);
+    refused(&id, &both);
 }
 
 /// Two receivers of one name, each reached by its address: neither is
@@ -642,6 +660,14 @@ fn an_address_is_not_whose_name_it_is_given() {
     let playing: serde_json::Value = serde_json::from_str(&run(state, &["playing", "--json"]).1).unwrap();
     let of = |pid: u32| playing.as_array().unwrap().iter().find(|p| p["pid"] == pid).unwrap()["receiver_id"].as_str().unwrap_or_default().to_owned();
     assert_eq!((of(plays[0].0.id()), of(plays[1].0.id())), (first.clone(), at[1].clone()));
+    // Nothing is stopped by what doesn't say which: with no name or number
+    // it would be both.
+    for which in [&["--id", &first][..], &["--id"], &["--on", "cast:Den"], &["--at", &at[0]], &["--pid"], &[""]] {
+        for tell in ["stop", "pause", "resume"] {
+            let (ok, said) = run(state, &[&[tell], which].concat());
+            assert!(!ok && said.contains("usage:"), "{tell} {which:?}: {said}");
+        }
+    }
     for (play, _) in &mut plays {
         assert!(run(state, &["stop", "--pid", &play.id().to_string()]).0);
         assert!(play.wait().unwrap().success());

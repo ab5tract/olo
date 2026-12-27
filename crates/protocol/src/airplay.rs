@@ -351,10 +351,9 @@ pub fn show_command(receiver: &str, what: &Shown) -> String {
 
 /// The same on the one that announces `id`, of those that `receiver` can
 /// be: one that's kept by its name alone can be any that has that name.
-/// Empty: it announces none.
+/// An empty one is said too: it's the one that announces none.
 pub fn show_command_by_id(receiver: &str, id: &str, what: &Shown) -> String {
-    let command = show_command(receiver, what);
-    if id.is_empty() { command } else { format!("{command} --id {}", quoted(id)) }
+    format!("{} --id {}", show_command(receiver, what), quoted(id))
 }
 
 /// Start showing `what` on `receiver`: a process of its own, in Deskbar's

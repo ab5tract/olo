@@ -41,7 +41,8 @@ pub const SERVICE: &str = "_airplay._tcp";
 /// A test's own receivers, in place of the network's:
 /// "Front Room=127.0.0.1:7000;Den=cast:127.0.0.1:8009" (`cast:`, a
 /// Chromecast). The features an AirPlay one announces can follow its
-/// address, after a space ("Den=127.0.0.1:7001 0x5A7FFFF7,0xE"). With it
+/// address, after a space ("Den=127.0.0.1:7001 0x5A7FFFF7,0xE"), and a
+/// Chromecast's id ("Den=cast:127.0.0.1:8009 id=", one with none). With it
 /// set the network is never asked (a window looked at headless finds a
 /// receiver of the test's own, and nobody else's).
 pub const RECEIVERS_ENV: &str = "OLO_AIRPLAY_RECEIVERS";
@@ -78,7 +79,9 @@ fn of_a_test(given: &str) -> Vec<Receiver> {
         let said = said.trim();
         let (at, features) = said.split_once(char::is_whitespace).map_or((said, None), |(at, features)| (at, Some(features)));
         if let Some(at) = at.strip_prefix("cast:") {
-            return Some(Receiver::of_a_test_cast(name.trim(), at.to_socket_addrs().ok()?.next()?));
+            let r = Receiver::of_a_test_cast(name.trim(), at.to_socket_addrs().ok()?.next()?);
+            let Some(id) = features.and_then(|f| f.strip_prefix("id=")) else { return Some(r) };
+            return Some(Receiver { device_id: id.to_owned(), ..r });
         }
         let r = Receiver::of_a_test(name.trim(), at.to_socket_addrs().ok()?.next()?);
         let Some(features) = features else { return Some(r) };
