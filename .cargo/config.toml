@@ -9,7 +9,7 @@
 # `-- --include-ignored`: Preferences' lint tests are live ones (`#[ignore
 # = "live: …"]`), and this is the run that is for them. Without it they
 # were all skipped, quietly (2026-11-30 to 2026-12-02). An argument of
-# cargo's (--no-fail-fast) goes through tools/hooks/ui-lint, which puts
+# cargo's (--no-fail-fast) goes through tools/dev/panel-lint, which puts
 # it before the `--`.
 ui-lint = "test -p olo-kit -p olo-preferences -p olo-diskbackup-app --features olo-kit/lint --tests ui_lint -- --include-ignored"
 

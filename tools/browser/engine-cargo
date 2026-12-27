@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# Ladybird's license generator also calls Cargo to read the package graph.
-if command -v jato >/dev/null; then
-    exec jato cargo "$@"
+# The pinned release engine links libraries at the path CMake supplied.
+# Run its version and metadata queries directly with Cargo.
+set -eu
+if [[ ${1:-} == build ]] && command -v jato >/dev/null; then
+    for arg in "$@"; do
+        if [[ $arg == --release ]]; then
+            exec jato cargo "$@"
+        fi
+    done
+    exec jato dev "$@"
 fi
 exec cargo "$@"

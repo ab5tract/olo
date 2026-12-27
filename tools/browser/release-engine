@@ -35,7 +35,7 @@ else
     export OLO_BROWSER_SIGNING_PUBLIC=${BASH_REMATCH[1]}
 fi
 
-jato build --release "$@"
+jato cargo build --release "$@"
 TMPDIR=$(realpath "$work") tools/browser/stage-engine "$work/set"
 if [[ -n $private ]]; then
     openssl pkeyutl -sign -rawin -inkey "$private/key" -in "$work/set/Browser.json" -out "$work/set/Browser.sig"

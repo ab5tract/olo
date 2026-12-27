@@ -88,8 +88,8 @@ def build(source, target, tag, commit):
         for package in PACKAGES:
             args.extend(["-p", package])
         env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), OLO_RELEASE_TAG=tag,
-                   OLO_RELEASE_VERSION=version, JATO_DIRECT_EXEC="0", JATO_DIRECT_TEST="0")
-        subprocess.run(["jato", *args], cwd=root, env=env, check=True)
+                   OLO_RELEASE_VERSION=version)
+        subprocess.run(["jato", "cargo", *args], cwd=root, env=env, check=True)
         binary = target / "bin"
         binary.mkdir(parents=True)
         for name in PROGRAMS:

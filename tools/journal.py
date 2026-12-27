@@ -46,9 +46,9 @@ one side and changed on the other comes back; a file one side wrote in
 another form (the indented one before 2026-12-08) is there twice over,
 the two run together and no longer JSON. `check` finds each (entries.json
 not parsing, a picture or a title at its time named twice, a line not one
-entry, README.md not what `redo` writes; tools/dev/test-changed runs it
-for any change under docs/journal/, and the push's checks of the pushed
-commit alone, tools/hooks/prepush-checks). `redo` mends what needs no
+entry, README.md not what `redo` writes). tools/dev/test-changed checks
+journal changes. The lead can also check the exact commit with
+`tools/journal.py check REV`. `redo` mends what needs no
 choice: it reads every entry in the file however a join left it, drops exact
 repeats, and writes both files again; an entry there twice differently
 it names, for a person to keep one (edit entries.json, then `redo`).

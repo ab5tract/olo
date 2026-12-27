@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run the layout lint (`ui-lint` alias from .cargo/config.toml) through jato
-# when available (whole-build restore + test caching), else bare cargo.
+# when available. The lead invokes it for affected windows.
 # Extra arguments are passed through: cargo's (such as --no-fail-fast) go
 # before the alias's own `--`, and what follows a `--` of the caller's goes
 # to the test binaries, after the alias's.
@@ -45,10 +45,12 @@ if [ "$split" = 0 ]; then
     # shellcheck disable=SC2086
     set -- "$@" -- $test_args
 fi
-# The hooks need a fresh run with the project's own profile.
+# Keep the project profile for native windows.
 run_lint() {
     if command -v jato >/dev/null 2>&1; then
-        jato cargo "$@"
+        action=$1
+        shift
+        jato dev "$action" --cargo-profile "$@"
     else
         cargo "$@"
     fi
