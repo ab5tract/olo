@@ -147,7 +147,7 @@ impl ElementInstanceState {
             last_alpha: element.alpha(),
             last_z_index: z_index,
             last_is_framebuffer_effect: element.is_framebuffer_effect(),
-            last_covers_group: element.opacity_group().is_some_and(|g| g.opaque),
+            last_covers_group: element.covers_group(),
         }
     }
 }

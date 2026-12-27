@@ -20,7 +20,7 @@ use std::os::{
 use olo_protocol::{Event, EventKind, Frame, ImageFormat, Mode, OutputConfig, Reply, Request, SyntheticEvent, WindowId};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
-    protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface},
 };
 use wayland_protocols::ext::{
     image_capture_source::v1::client::{ext_image_capture_source_v1::ExtImageCaptureSourceV1 as Source, ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1 as Sources},
@@ -76,6 +76,7 @@ impl Server {
 #[derive(Default)]
 struct Client {
     compositor: Option<wl_compositor::WlCompositor>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     shm: Option<wl_shm::WlShm>,
     wm: Option<xdg_wm_base::XdgWmBase>,
     scales: Option<WpFractionalScaleManagerV1>,
@@ -105,6 +106,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
                 "wl_compositor" => c.compositor = Some(registry.bind(name, version.min(4), qh, ())),
+                "wl_subcompositor" => c.subcompositor = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => c.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => c.seat = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" => {
@@ -300,6 +302,9 @@ impl Dispatch<wl_callback::WlCallback, ()> for Client {
 
 delegate_noop!(Client: ignore xdg_toplevel::XdgToplevel);
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
+delegate_noop!(Client: ignore wl_region::WlRegion);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore wl_buffer::WlBuffer);
@@ -311,6 +316,7 @@ struct Window<Draw> {
     queue: EventQueue<Client>,
     client: Client,
     id: WindowId,
+    surface: wl_surface::WlSurface,
     draw: Draw,
 }
 
@@ -334,6 +340,7 @@ fn open_window(server: &Server, (w, h): (i32, i32)) -> Window<impl Fn()> {
     let file = tempfile::tempfile_in(server.dir.path()).unwrap();
     file.set_len((w * h * 4) as u64).unwrap();
     let pool = client.shm.as_ref().unwrap().create_pool(file.as_fd(), w * h * 4, &qh, ());
+    let parent = surface.clone();
     let draw = move || {
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &qh, ());
         surface.attach(Some(&buffer), 0, 0);
@@ -348,7 +355,7 @@ fn open_window(server: &Server, (w, h): (i32, i32)) -> Window<impl Fn()> {
     pump_until(server.deadline, &mut queue, &mut client, "the window to map", |c| c.synced > before);
     let Reply::Windows { windows } = server.request(&Request::ListWindows) else { panic!("no windows") };
     let id = windows.iter().find(|w| w.app_id == "olo.test.primary").expect("the window").id;
-    Window { conn, queue, client, id, draw }
+    Window { conn, queue, client, id, surface: parent, draw }
 }
 
 /// Two screens, the second at 2×: a window moved to the second is told
@@ -360,7 +367,7 @@ fn a_window_off_a_display_switched_off_follows_the_one_drawing_it() {
     // (Headless screens start at 2×.)
     server.configure("HEADLESS-1", OutputConfig { scale: Some(1.0), ..Default::default() });
     server.configure("HEADLESS-2", OutputConfig { scale: Some(2.0), ..Default::default() });
-    let Window { conn, mut queue, mut client, id, draw } = open_window(&server, (600, 400));
+    let Window { conn, mut queue, mut client, id, draw, .. } = open_window(&server, (600, 400));
     server.ask(Request::MoveToWorkspace { id, index: 0, output: Some("HEADLESS-2".into()) });
     let drawn = |client: &mut Client, queue: &mut EventQueue<Client>, want: u32, what: &str| {
         let deadline = server.deadline;
@@ -756,15 +763,11 @@ fn a_remote_display_takes_its_screenshots_while_connected() {
     drop(peer);
 }
 
-#[test]
-#[ignore = "live: headless mirror and the source's Painted events"]
-fn refitting_a_mirror_does_not_report_a_change_on_its_source() {
-    let server = Server::with_screens("1280x800,1280x800", &[("OLO_HEADLESS_RESIZE", "1")]);
-    server.configure("HEADLESS-2", OutputConfig { mirror: Some("HEADLESS-1".into()), ..Default::default() });
+fn watch_painted(server: &Server) -> impl FnMut() -> Vec<String> {
     let mut watch = server.ipc();
     watch.subscribe_to(&[EventKind::Painted]).unwrap();
     // A ping on the same connection marks the end of the events so far.
-    let mut painted = || {
+    move || {
         watch.send(&Request::Ping).unwrap();
         let mut outputs = Vec::new();
         loop {
@@ -774,7 +777,64 @@ fn refitting_a_mirror_does_not_report_a_change_on_its_source() {
                 other => panic!("unexpected reply {other:?}"),
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "live: a headless display with a Painted subscriber"]
+fn window_opacity_reports_each_hint_change_once() {
+    let server = Server::start();
+    let output = "HEADLESS-1";
+    server.configure(output, OutputConfig { scale: Some(1.0), ..Default::default() });
+    let Reply::Settings { mut settings } = server.request(&Request::GetSettings) else { panic!("no settings") };
+    settings.tiling.set_app_opacity("olo.test.primary", Some((60, 60)));
+    server.ask(Request::SetSettings { settings });
+    let mut painted = watch_painted(&server);
+    let Window { conn, mut queue, mut client, surface, .. } = open_window(&server, (320, 240));
+    let qh = queue.handle();
+    let compositor = client.compositor.as_ref().unwrap();
+    let page = compositor.create_surface(&qh, ());
+    let sub = client.subcompositor.as_ref().unwrap().get_subsurface(&page, &surface, &qh, ());
+    sub.set_position(61, 53);
+    let (w, h) = (121, 107);
+    let region = compositor.create_region(&qh, ());
+    region.add(0, 0, w, h);
+    let file = tempfile::tempfile_in(server.dir.path()).unwrap();
+    file.write_all_at(&0xff000000u32.to_ne_bytes().repeat((w * h) as usize), 0).unwrap();
+    let pool = client.shm.as_ref().unwrap().create_pool(file.as_fd(), w * h * 4, &qh, ());
+    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    page.attach(Some(&buffer), 0, 0);
+    page.damage_buffer(0, 0, w, h);
+
+    // Commit the same black page each time. Only its opaque hint changes.
+    let mut commit = |opaque: bool| {
+        page.set_opaque_region(opaque.then_some(&region));
+        page.commit();
+        surface.commit();
+        let before = client.synced;
+        conn.display().sync(&qh, ());
+        pump_until(server.deadline, &mut queue, &mut client, "page commit", |c| c.synced > before);
+        server.display_picture(output)
     };
+    let covered = commit(true);
+    assert!(painted().iter().any(|name| name == output));
+    let mut events = Vec::new();
+    for opaque in [false, true] {
+        let frame = commit(opaque);
+        assert_eq!(frame == covered, opaque);
+        events.push(painted());
+        assert!(server.display_picture(output) == frame);
+        assert!(painted().is_empty(), "unchanged frame reported");
+    }
+    assert_eq!(events, [vec![output], vec![output]]);
+}
+
+#[test]
+#[ignore = "live: headless mirror and the source's Painted events"]
+fn refitting_a_mirror_does_not_report_a_change_on_its_source() {
+    let server = Server::with_screens("1280x800,1280x800", &[("OLO_HEADLESS_RESIZE", "1")]);
+    server.configure("HEADLESS-2", OutputConfig { mirror: Some("HEADLESS-1".into()), ..Default::default() });
+    let mut painted = watch_painted(&server);
     let _window = open_window(&server, (48, 64));
     server.display_picture("HEADLESS-1");
     server.display_picture("HEADLESS-2");

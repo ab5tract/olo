@@ -918,9 +918,16 @@ where
     result
 }
 
-/// One element of a frame, as far as what it shows goes: which, its
-/// content's commit, where, how see-through.
-type Shown = (Id, CommitCounter, Rectangle<i32, Physical>, u32);
+/// What a watcher sees. An opaque hint can hide or reveal a faded
+/// window's background without changing the page's buffer.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    id: Id,
+    commit: CommitCounter,
+    geometry: Rectangle<i32, Physical>,
+    alpha: u32,
+    covers_group: bool,
+}
 
 thread_local! {
     /// Whether the frames drawn now are watched (`watch_content`).
@@ -951,7 +958,11 @@ fn note_content<E: Element>(output: &Output, elements: &[E]) {
     let scale = output.current_scale().fractional_scale();
     let name = output.name();
     let warm = WARM.with(|w| w.borrow().ids.get(&name).cloned());
-    let now: Vec<Shown> = elements.iter().filter(|e| Some(e.id()) != warm.as_ref()).map(|e| (e.id().clone(), e.current_commit(), e.geometry(scale.into()), e.alpha().to_bits())).collect();
+    let now: Vec<Shown> = elements
+        .iter()
+        .filter(|e| Some(e.id()) != warm.as_ref())
+        .map(|e| Shown { id: e.id().clone(), commit: e.current_commit(), geometry: e.geometry(scale.into()), alpha: e.alpha().to_bits(), covers_group: e.covers_group() })
+        .collect();
     let changed = CONTENT.with(|c| c.borrow_mut().insert(name, now.clone()).is_none_or(|last| last != now));
     CHANGED.with(|c| c.set(changed));
 }

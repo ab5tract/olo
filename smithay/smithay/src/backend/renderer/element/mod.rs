@@ -534,7 +534,7 @@ pub enum Kind {
 #[derive(Debug)]
 pub struct OpacityGroup {
     tree: Arc<()>,
-    pub(super) opaque: bool,
+    opaque: bool,
 }
 
 impl OpacityGroup {
@@ -591,6 +591,11 @@ pub trait Element {
     /// together through relocation, scaling and cropping.
     fn opacity_group(&self) -> Option<&OpacityGroup> {
         None
+    }
+    /// Whether this layer hides the window content underneath it before
+    /// the window fades. A change to the opaque hint alone can change this.
+    fn covers_group(&self) -> bool {
+        self.opacity_group().is_some_and(|group| group.opaque)
     }
     /// Returns an alpha value the element should be drawn with regardless of any
     /// already encoded alpha in it's underlying representation.
