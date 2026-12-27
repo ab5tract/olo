@@ -886,6 +886,7 @@ impl Checker<'_> {
             }
             if let Some(e) = self.out.types.enumeration(b) {
                 if &**n == "all" && self.out.types.enums[e as usize].cases.iter().all(|(c, _)| &**c != "all") {
+                    self.enum_reference(e, b.at.to(n.at));
                     let count = self.out.types.enums[e as usize].cases.len();
                     let items = (0..count as u16).filter(|c| self.out.types.enums[e as usize].cases[*c as usize].1.is_empty());
                     let items = items.map(|c| E { ty: Type::Enum(e), at, k: K::Case(e, c, Vec::new()) }).collect();

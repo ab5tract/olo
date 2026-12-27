@@ -1760,7 +1760,8 @@ impl Parser<'_> {
             }
             self.want(")")?;
         }
-        Ok(Pattern::Case(case, names))
+        let reference = at.to(case.at);
+        Ok(Pattern::Case(case, names, reference))
     }
 }
 

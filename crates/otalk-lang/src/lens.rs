@@ -414,7 +414,7 @@ impl Maker<'_> {
                 for arm in arms {
                     let from = match arm.pattern.as_slice() {
                         [Pattern::Value(e)] => self.constant(e),
-                        [Pattern::Case(n, b)] if b.is_empty() => Some(Const::Case(n.text.clone())),
+                        [Pattern::Case(n, b, _)] if b.is_empty() => Some(Const::Case(n.text.clone())),
                         _ => None,
                     };
                     let to = match arm.body.body.as_slice() {

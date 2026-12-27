@@ -161,8 +161,9 @@ pub struct Arm {
 
 #[derive(Clone, Debug)]
 pub enum Pattern {
-    /// Enum variant pattern `.over(score)` with bound payload names.
-    Case(Name, Vec<Name>),
+    /// Keep the qualifier in the reference span and the case name
+    /// separate so a spelling fix leaves the qualifier intact.
+    Case(Name, Vec<Name>, Span),
     Value(Expr),
     Else(Span),
     /// Wildcard binding pattern `n => ...`.

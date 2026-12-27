@@ -24,6 +24,8 @@ pub(crate) struct Local {
 #[derive(Clone, Debug)]
 pub(crate) struct Lookup {
     offsets: Offsets,
+    app_end: usize,
+    inline_checks: Vec<Span>,
     locals: Vec<(Span, Definition)>,
     expressions: Vec<(Span, usize)>,
     types: Vec<String>,
@@ -58,7 +60,18 @@ impl Lookup {
             });
             expressions.push((*at, i));
         }
-        Self { offsets: map.offsets(), locals, expressions, types }
+        let inline_checks = p.checks.iter().map(|check| check.at).filter(|at| (at.start as usize) < p.ends).collect();
+        Self { offsets: map.offsets(), app_end: p.ends, inline_checks, locals, expressions, types }
+    }
+
+    // App files and layers can both contain inline checks.
+    pub fn in_checks(&self, file: &str, byte: usize) -> bool {
+        if !file.starts_with("layers/") && crate::files::is_checks(file) {
+            return true;
+        }
+        // A caret can sit after the last byte of a check.
+        let pos = self.offsets.byte(file, byte).or_else(|| self.offsets.byte(file, byte.checked_sub(1)?));
+        pos.is_some_and(|p| p as usize > self.app_end || self.inline_checks.iter().any(|at| (at.start..at.end).contains(&p)))
     }
 
     // Definitions use editable file positions. Type and scope ranges use

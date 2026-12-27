@@ -4,6 +4,7 @@ use crate::ast::{self, Sort};
 use crate::check::{Checked, GlobalKind};
 use crate::{Problem, Span};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
@@ -212,6 +213,8 @@ pub struct SourceIndex {
     #[serde(skip)]
     lookup: crate::symbols::Lookup,
     #[serde(skip)]
+    enum_cases: BTreeMap<Arc<str>, Vec<Arc<str>>>,
+    #[serde(skip)]
     schema: u64,
     #[serde(skip)]
     uncertain: bool,
@@ -329,6 +332,13 @@ fn closure(start: impl IntoIterator<Item = String>, defs: &[Definition], ids: &B
     done.into_iter().collect()
 }
 
+#[derive(Clone, Copy)]
+enum Completion {
+    Catalog,
+    App,
+    Checks,
+}
+
 impl SourceIndex {
     pub fn new(program: &Program, map: &SourceMap<'_>) -> Self {
         let locate = |s: Span| map.locate(s);
@@ -342,12 +352,17 @@ impl SourceIndex {
         }
         let writers = writers(program);
         let mut definitions = Vec::new();
+        let mut enum_cases = BTreeMap::new();
         let mut uncertain = false;
         for d in &program.declarations {
             let mut todo = functions(program, d.target);
             let mut seen = BTreeSet::new();
             let mut direct = BTreeSet::new();
             match d.target {
+                Target::Enum(i) => {
+                    let ty = &program.types.enums[i as usize];
+                    enum_cases.insert(ty.name.clone(), ty.cases.iter().map(|(name, _)| name.clone()).collect());
+                }
                 Target::Record(i) => {
                     for field in &program.types.records[i as usize].fields {
                         dependencies(&field.ty, &mut direct);
@@ -476,7 +491,19 @@ impl SourceIndex {
             })
             .collect();
         let schema = fingerprint(definitions.iter().filter(|d| matches!(&*d.kind, "record" | "kind" | "lens" | "enum" | "extend" | "import")).map(|d| format!("{}:{}", d.id, d.fingerprint)));
-        Self { lookup: crate::symbols::Lookup::new(program, map), package: map.package.clone(), revision: map.revision.clone(), definitions, rules, checks, requests, settings, schema, uncertain }
+        Self {
+            enum_cases,
+            lookup: crate::symbols::Lookup::new(program, map),
+            package: map.package.clone(),
+            revision: map.revision.clone(),
+            definitions,
+            rules,
+            checks,
+            requests,
+            settings,
+            schema,
+            uncertain,
+        }
     }
 
     pub fn definition(&self, id: &str) -> Option<&Definition> {
@@ -508,7 +535,8 @@ impl SourceIndex {
     }
 
     pub fn complete_at(&self, file: &str, byte: usize, prefix: &str) -> Vec<String> {
-        let mut names = self.complete(prefix);
+        let scope = if self.lookup.in_checks(file, byte) { Completion::Checks } else { Completion::App };
+        let mut names = self.candidates(prefix, scope);
         names.extend(self.lookup.names(file, byte, prefix));
         names.sort();
         names.dedup();
@@ -516,16 +544,52 @@ impl SourceIndex {
     }
 
     pub fn complete(&self, prefix: &str) -> Vec<String> {
-        let mut names = self.definitions.iter().filter(|d| d.name.starts_with(prefix) && d.kind != "check").map(|d| d.name.clone()).collect::<BTreeSet<_>>();
-        names.extend(crate::guide::operations(prefix).into_iter().map(|o| o.name));
-        for ty in &crate::library::library().types.enums {
-            if ty.name.starts_with(prefix) {
-                names.insert(ty.name.to_string());
-            } else if let Some(member) = prefix.strip_prefix(ty.name.as_ref()).and_then(|tail| tail.strip_prefix('.'))
-                && !self.definitions.iter().any(|d| d.name == ty.name.as_ref() && matches!(d.kind.as_str(), "record" | "kind" | "enum"))
+        self.candidates(prefix, Completion::Catalog)
+    }
+
+    // The catalog uses `checks.logTime` and `check click` to distinguish
+    // checks from app functions. Authors call `logTime` and `click` in source.
+    fn candidates(&self, prefix: &str, scope: Completion) -> Vec<String> {
+        let mut names = self
+            .definitions
+            .iter()
+            .filter_map(|d| {
+                let name = match (scope, d.kind.as_str()) {
+                    (_, "check") | (Completion::App, "check helper") => return None,
+                    (Completion::Checks, "check helper") => d.name.strip_prefix("checks.")?,
+                    _ => &d.name,
+                };
+                name.starts_with(prefix).then(|| name.to_owned())
+            })
+            .collect::<BTreeSet<_>>();
+        names.extend(crate::guide::operations(prefix).into_iter().filter_map(|op| match (scope, op.context) {
+            (Completion::App, "check") => None,
+            (Completion::Checks, "check") => op.name.strip_prefix("check ").filter(|s| s.starts_with(prefix)).map(str::to_owned),
+            _ => Some(op.name),
+        }));
+        let library = &crate::library::library().types.enums;
+        if let Some((name, member)) = prefix.split_once('.') {
+            let mut add = |case: &str| {
+                if case.starts_with(member) {
+                    names.insert(format!("{name}.{case}"));
+                }
+            };
+            // The checker supplies .all unless the enum declares it.
+            if let Some(cases) = self.enum_cases.get(name) {
+                add("all");
+                for case in cases {
+                    add(case);
+                }
+            } else if let Some(ty) = library.iter().find(|ty| ty.name.as_ref() == name)
+                && !self.definitions.iter().any(|d| d.name == name && matches!(d.kind.as_str(), "record" | "kind"))
             {
-                names.extend(ty.cases.iter().filter(|(case, _)| case.starts_with(member)).map(|(case, _)| format!("{}.{case}", ty.name)));
+                add("all");
+                for (case, _) in &ty.cases {
+                    add(case);
+                }
             }
+        } else {
+            names.extend(library.iter().filter(|ty| ty.name.starts_with(prefix)).map(|ty| ty.name.to_string()));
         }
         names.into_iter().collect()
     }

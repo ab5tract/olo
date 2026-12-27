@@ -64,9 +64,13 @@ fn local_names_still_resolve_to_the_apps_types() {
         view { Panel(.regular) { Section(chapter.title) { Text("Page one") } } }
     }
     record Section { title: Text }
-    enum Density { light, heavy }"#,
+    enum Density { light, heavy }
+    record PaneBalance { label: Text }"#,
     );
+    assert!(idx.complete("PaneBalance.").is_empty());
     assert!(idx.complete("Density.reg").is_empty());
+    assert_eq!(idx.complete("Density.l"), ["Density.light"]);
+    assert_eq!(idx.complete("Density."), ["Density.all", "Density.heavy", "Density.light"]);
 }
 
 #[test]
@@ -84,4 +88,21 @@ fn a_label_names_direct_fields_and_editors_only() {
         let error = compile(Inputs { app: &source, ..Default::default() }).unwrap_err().show();
         assert!(error.contains(message), "{source}\n{error}");
     }
+}
+
+#[test]
+fn enum_completions_follow_the_apps_own_cases() {
+    let app = r#"app Survey {
+        state route: Route = Route.repeat("Heron")
+        state sizes = Density.all
+        view { Text("Birds") }
+    }
+    enum Route { all, open(index: Int), repeat(species: Text), remove }"#;
+    let idx = index(app);
+    assert_eq!(idx.complete("Route.re"), ["Route.remove", "Route.repeat"]);
+    assert_eq!(idx.complete_at("app.otalk", app.find("Route.repeat").unwrap(), "Route.re"), idx.complete("Route.re"));
+    assert_eq!(idx.complete("Route."), ["Route.all", "Route.open", "Route.remove", "Route.repeat"]);
+    assert_eq!(idx.complete("Density.com"), ["Density.compact"]);
+    assert_eq!(idx.complete("Density.a"), ["Density.all"]);
+    assert!(idx.complete("Missing.re").is_empty());
 }

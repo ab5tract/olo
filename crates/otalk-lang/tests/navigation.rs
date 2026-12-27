@@ -160,3 +160,97 @@ fn optional_bindings_begin_after_the_initializer_and_end_before_else() {
     assert_eq!(idx.type_at("app.otalk", value), Some("Text"));
     assert!(idx.complete_at("app.otalk", app.find("Missing").unwrap(), "curr").is_empty());
 }
+
+#[test]
+fn enum_cases_point_to_the_declaration_in_another_module() {
+    let app = r#"app Survey {
+        state route: Route = .home
+        state choices = Route.all
+        fn label(next: Route) -> Text {
+            match next {
+                Route.open(index) => "Visit {index}"
+                .home => "Présence"
+            }
+        }
+        view { Text(label(Route.open(3))) }
+    }
+//// survey.otalk
+enum Route { home, open(index: Int) }
+"#;
+    let idx = index(app);
+    for (text, offset, ty) in [
+        (".home", 1, "Route"),
+        ("Route.all", 6, "List<Route>"),
+        ("Route.open(index)", 0, "Route"),
+        (".open(index)", 1, "Route"),
+        (".home =>", 1, "Route"),
+        ("Route.open(3)", 0, "Route"),
+        ("Route.open(3)", 6, "Route"),
+    ] {
+        let byte = app.find(text).unwrap() + offset;
+        let def = idx.definition_at("app.otalk", byte).unwrap();
+        assert_eq!(def.id, "enum:Route", "{text}");
+        assert_eq!(def.at.file, "survey.otalk");
+        assert_eq!(idx.type_at("app.otalk", byte), Some(ty), "{text}");
+    }
+    assert_eq!(idx.definition("enum:Route").unwrap().references.len(), 5);
+    assert_eq!(idx.type_at("app.otalk", app.find('3').unwrap()), Some("Int"));
+    assert_eq!(idx.definition_at("app.otalk", app.find("3)").unwrap()).unwrap().kind, "view");
+}
+
+#[test]
+fn inline_checks_offer_steps_only_inside_the_check() {
+    let view = r#"Text("Birds")"#;
+    let step = r#"expect screen.has("Birds")"#;
+    let app = format!("app Survey {{ view {{ {view} }} }}\ncheck watch \"Open\" {{ {step} }}");
+    let layer = format!("{view}\n{step}");
+    let program = compile(Inputs { app: &app, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+    let mut map = SourceMap::new("survey", "revision", &program.source, program.ends);
+    for body in [view, step] {
+        let from = program.source.find(body).unwrap();
+        let raw = layer.find(body).unwrap();
+        map.set_editable(Span::new(from, from + body.len()), "title", &layer, raw..raw + body.len());
+    }
+    let idx = SourceIndex::new(&program, &map);
+    for (file, source) in [("app.otalk", app), ("layers/title.otalk", layer)] {
+        assert!(idx.complete_at(file, source.find(view).unwrap(), "screen.h").is_empty());
+        assert_eq!(idx.complete_at(file, source.find("screen.has").unwrap(), "screen.h"), ["screen.has"]);
+    }
+}
+
+#[test]
+fn check_completions_use_the_spelling_authors_can_call() {
+    let label = r#"Text("Birds")"#;
+    let app = format!("app Survey {{ view {{ {label} }} }}");
+    let test = r#"check watch "Open" {
+    startVisit()
+    expect screen.has("Birds")
+}"#;
+    let checks = format!("fn startVisit() {{ click(\"Open\") }}\n//// visits.checks.otalk\n{test}");
+    let layer = format!("// @after title\n{label}\n// @checks\n{test}");
+    let program = compile(Inputs { app: &app, checks: &checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+    let mut map = SourceMap::new("survey", "revision", &program.source, program.ends);
+    for body in [label, test] {
+        let from = program.source.find(body).unwrap();
+        let raw = layer.find(body).unwrap();
+        map.set_editable(Span::new(from, from + body.len()), "title", &layer, raw..raw + body.len());
+    }
+    let idx = SourceIndex::new(&program, &map);
+    for (file, source) in [("visits.checks.otalk", test), ("layers/title.otalk", layer.as_str())] {
+        let at = source.find("startVisit").unwrap();
+        assert_eq!(idx.definition_at(file, at).unwrap().id, "checks.startVisit");
+        assert_eq!(idx.complete_at(file, at, "startV"), ["startVisit"]);
+        assert_eq!(idx.complete_at(file, source.len(), "startV"), ["startVisit"], "{file}");
+        assert!(idx.complete_at(file, at, "checks.start").is_empty());
+        assert_eq!(idx.complete_at(file, at, "clic"), ["click"]);
+        assert_eq!(idx.complete_at(file, at, "screen.h"), ["screen.has"]);
+    }
+    for (file, source) in [("app.otalk", app.as_str()), ("layers/title.otalk", layer.as_str())] {
+        let at = source.find(label).unwrap();
+        for prefix in ["startV", "checks.start", "clic", "screen.h"] {
+            assert!(idx.complete_at(file, at, prefix).is_empty(), "{file} {prefix}");
+        }
+    }
+    assert_eq!(idx.complete("checks.start"), ["checks.startVisit"]);
+    assert_eq!(idx.complete("screen.h"), ["check screen.has"]);
+}

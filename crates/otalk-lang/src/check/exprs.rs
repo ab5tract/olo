@@ -371,6 +371,12 @@ impl Checker<'_> {
         self.case(*e, n, args, at)
     }
 
+    pub(super) fn enum_reference(&mut self, e: u16, at: Span) {
+        if !self.synthetic && !self.out.types.enums[e as usize].own {
+            self.cx().uses.references.push((crate::index::Target::Enum(e), at));
+        }
+    }
+
     pub(super) fn case(&mut self, e: u16, n: &Name, args: &[Arg], at: Span) -> E {
         let info = &self.out.types.enums[e as usize];
         let Some(c) = info.cases.iter().position(|(c, _)| *c == n.text) else {
@@ -383,6 +389,7 @@ impl Checker<'_> {
             return self.bad(at);
         };
         let fields = info.cases[c].1.clone();
+        self.enum_reference(e, Span { start: at.start, end: n.at.end });
         let params: Vec<_> = fields.iter().map(|f| (f.name.clone(), f.ty.clone(), None)).collect();
         let values = self.arguments(&params, args, at, &format!(".{}", &**n));
         E { ty: Type::Enum(e), at, k: K::Case(e, c as u16, values) }
@@ -947,7 +954,7 @@ impl Checker<'_> {
                         self.cx().scopes.last_mut().expect("a scope").push(v);
                         patterns.push(Pat::Else);
                     }
-                    Pattern::Case(n, binds) => {
+                    Pattern::Case(n, binds, reference) => {
                         let Type::Enum(e) = inner else {
                             if !inner.is_unknown() {
                                 let t = self.show(&inner);
@@ -961,6 +968,10 @@ impl Checker<'_> {
                             continue;
                         };
                         let fields = cases[c].1.clone();
+                        self.enum_reference(e, *reference);
+                        if !self.synthetic {
+                            self.out.symbols.expressions.push((*reference, Type::Enum(e)));
+                        }
                         if arm.when.is_none() {
                             seen.push(c);
                         }
