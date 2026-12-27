@@ -25,6 +25,13 @@ Each note: what to do, then why (what happened), then how to apply it.
     another left no program of the first. Whatever starts a built
     program, or keeps the checkout's path
     (`env!("CARGO_MANIFEST_DIR")`), needs `jato cargo`.
+  - The path that `jato dev test --no-run` prints is gone when Jato
+    ends, because only that command sees the checkout there. To run a
+    test program by itself (under another umask, or on one busy
+    processor), copy it from `current/target/jato-dev/build/PKG/HASH/out`
+    in your `.jato-managed-ID` folder. Another checkout can hold the
+    same HASH. Yours is the folder whose `current` changed as your build
+    began.
   - Where Jato can't verify file cloning, both modes warn and run plain
     Cargo, by Jato's own help and skill. A `jato dev` command then
     writes `target` as Cargo does.

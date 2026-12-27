@@ -457,6 +457,10 @@ impl Step {
 
     /// Run the step and report progress.
     pub fn run_with(&self, progress: &mut dyn FnMut(String)) -> Result<(), String> {
+        // (`run_recorded` checks for the package services itself.)
+        if matches!(self, Step::InstallPackages { .. } | Step::RemovePackages { .. }) {
+            return self.run_recorded(progress, &|| false).map(|_| ());
+        }
         let mut said = |p| progress(package_progress(p));
         if matches!(self, Step::InstallRepository { .. } | Step::UpdatePackages { .. }) && olo_system::packages::arch::here() {
             return Err("On Arch, update the whole system in OS Updates.".into());
@@ -464,7 +468,6 @@ impl Step {
         self.package_services(&mut said)?;
         match self {
             Step::InstallPackageServices => Ok(()),
-            Step::InstallPackages { .. } | Step::RemovePackages { .. } => self.run_recorded(progress, &|| false).map(|_| ()),
             Step::UpdatePackages { names } => {
                 let waiting = olo_system::packages::updates().map_err(|e| format!("{}: {e}", self.describe()))?;
                 let ids: Vec<String> = waiting.into_iter().filter(|p| names.iter().any(|n| n == p.name())).map(|p| p.id).collect();

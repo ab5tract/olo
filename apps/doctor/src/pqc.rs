@@ -887,8 +887,8 @@ mod tests {
         // 05-olo-pqc.conf (RequiredRSASize 3072), Doctor detects both Problems
         // and offers to switch back to DEFAULT + remove the blocking drop-ins.
         std::fs::write(dir.join("etc/crypto-policies/config"), "FUTURE\n").unwrap();
-        std::fs::write(dir.join("etc/ssh/ssh_config.d/05-olo-pqc.conf"), ssh::legacy(false)).unwrap();
-        std::fs::write(dir.join("etc/ssh/sshd_config.d/05-olo-pqc.conf"), ssh::legacy(true)).unwrap();
+        ssh::tests::settings(&dir.join("etc/ssh/ssh_config.d/05-olo-pqc.conf"), ssh::legacy(false));
+        ssh::tests::settings(&dir.join("etc/ssh/sshd_config.d/05-olo-pqc.conf"), ssh::legacy(true));
         let strict = audit(&roots);
         let fut = strict.os_upgrades.iter().find(|u| u.id == "pqc:crypto-policy-future").expect("FUTURE flagged for fix-forward");
         assert_eq!(fut.severity, Severity::Problem);
