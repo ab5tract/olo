@@ -30362,6 +30362,19 @@ comma, a quote or a space at an end stands in quotes there, a quote in it
 doubled (`"build,all.py"`), so what Activity Monitor added is read back
 whole.
 
+When a scan reaches its 1.5-second limit, `sample::Looker` remembers the
+first PID still to read. The next scan starts there or at the next higher
+PID, then wraps to the lowest. Supervisor skips reads that are still
+blocked. With `OLO_SUPERVISOR_ONLY_UNDER`, it scans only the test's own
+process tree.
+
+On a short scan Supervisor checks missing parent links in `/proc`
+before lowering a job that might belong to the active window. It
+checks zombie counts when it sees the parent, including children from
+other scans whose start ticks and parent still match. A missed process
+keeps its finding and the time it was first seen until the process ends
+or Supervisor checks it again. Only a fresh check can raise an alert.
+
 Turned on, every two seconds (about 4 ms on its own thread; each command
 line read once a process) it looks at the person's own processes in
 /proc (`sample.rs`: told apart by their folders' owner, a `stat`, not
@@ -30793,8 +30806,14 @@ file in one read) and:
   zombies) ask once a process and kind in an alert (`olo.supervisor`,
   named "Performance"): Ignore This Process (into the settings'
   `ignored`, by name or command), Show in Activity Monitor (`--inspect`),
-  Stop Process (TERM, then KILL after 3 s). Not asked again after an
-  upgrade.
+  Stop Process (TERM, then KILL after 3 s). The `asked` list in
+  `olo-supervisor.json` records which alerts Supervisor sent. Supervisor
+  writes the list even when it is empty. Each entry pairs the PID and
+  start tick with the finding kind. The entry stays until the process
+  ends, even if the finding clears. A finding saved with alerts off can
+  still trigger its first alert after a restart. Older files lack
+  `asked`. If alerts are on at upgrade, Supervisor uses the urgent
+  findings in those files to avoid repeating alerts.
   - **Stop Process goes by more than the process's number** (`stop.rs`,
     on `olo_system::process`). The alert can be open for hours, and the
     kernel gives the number of a process that has ended to another one. So
