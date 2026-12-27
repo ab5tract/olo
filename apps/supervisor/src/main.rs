@@ -422,10 +422,7 @@ struct Supervisor {
     zombies: HashMap<(i32, u64), f64>,
     /// Findings by process and kind, and those already asked about.
     findings: HashMap<(i32, FindingKind), Finding>,
-    asked: HashSet<(i32, Option<u64>, FindingKind)>,
-    /// What the supervisor before this one already asked about: not asked
-    /// again after an upgrade.
-    asked_before: Vec<Finding>,
+    asked: HashSet<(Id, FindingKind)>,
     log: VecDeque<LogEntry>,
     swapped: (u64, f64),
     published: Option<SupervisorState>,
@@ -490,7 +487,6 @@ impl Supervisor {
             zombies: HashMap::new(),
             findings: HashMap::new(),
             asked: HashSet::new(),
-            asked_before: Vec::new(),
             log: VecDeque::new(),
             swapped: (0, 0.0),
             published: None,
@@ -1734,10 +1730,8 @@ impl Supervisor {
             if self.findings.get(key).is_none_or(|was| was.start != f.start) {
                 self.note(format!("{}: {} ({}), {:.0}% sure", f.kind.title(), f.name, f.pid, f.confidence * 100.0));
             }
-            // (One from before findings had a start is the same process by
-            // its number and name.)
-            let before = self.asked_before.iter().any(|was| (was.pid, was.kind) == (f.pid, f.kind) && if was.start.is_some() { was.start == f.start } else { was.name == f.name });
-            if f.urgent && settings.alerts && !self.olo_pid(f.pid) && self.asked.insert((f.pid, f.start, f.kind)) && !before {
+            let process = Id { pid: f.pid, start: f.start };
+            if f.urgent && settings.alerts && !self.olo_pid(f.pid) && self.asked.insert((process, f.kind)) {
                 (self.urgent)(f.clone());
             }
         }
@@ -1753,7 +1747,18 @@ impl Supervisor {
         let settings = self.settings.lock().unwrap().clone();
         let keep = settings.enabled && settings.priorities;
         self.log = before.log.into_iter().rev().take(LOG_KEPT).rev().collect();
-        self.asked_before = before.findings.into_iter().filter(|f| f.urgent).collect();
+        for f in before.findings.into_iter().filter(|f| f.urgent) {
+            // Older findings have no start time. Match the name once at
+            // upgrade so a later process with the same name gets its own alert.
+            let start = match f.start {
+                Some(start) => start,
+                None => match called(f.pid) {
+                    Ok(Some((name, start))) if name == f.name => start,
+                    _ => continue,
+                },
+            };
+            self.asked.insert((Id::new(f.pid, start), f.kind));
+        }
         {
             let there = |seen: Vec<(i32, u64)>| seen.into_iter().filter(|&(pid, start)| now(pid, start) != Now::Ended).collect::<Vec<_>>();
             let had = there(before.had_window);
@@ -2808,6 +2813,40 @@ mod look_tests {
             observed.push((live.start, live.fine.len(), live.coarse.len(), sup.findings.contains_key(&(12440, FindingKind::Zombies))));
         }
         assert_eq!(observed, [(8, 1, 1, false), (9, 1, 1, false), (9, 2, 2, true)]);
+    }
+
+    #[test]
+    fn a_legacy_alert_does_not_silence_the_next_process_with_the_same_name() {
+        let dir = fixtures::scratch("olo-supervisor-alert-");
+        let setup = |child: &mut std::process::Command| {
+            child.env("XDG_RUNTIME_DIR", dir.path()).env_remove("OLO_REAL_SESSION");
+        };
+        if olo_kit::lint::own_program_with("look_tests::a_legacy_alert_does_not_silence_the_next_process_with_the_same_name", setup).is_some() {
+            return;
+        }
+        let state = dir.path().join("state.json");
+        let pid = std::process::id() as i32;
+        let (name, start) = called(pid).unwrap().unwrap();
+        let mut settings = PerformanceSettings { watchdog: true, priorities: false, alerts: true, ..Default::default() };
+        let th = &mut settings.thresholds;
+        (th.memory_share, th.memory_available, th.memory_stall) = (0.0, 100.0, 0.0);
+        let sample = |sup: &mut Supervisor, start| {
+            let p = sample::Proc { pid, ppid: 1, start, name: name.clone(), state: 'S', runs: Default::default(), sample: Default::default() };
+            sup.take_look(&settings, &sample::Look { procs: vec![p], ..Default::default() }, 1.0);
+        };
+        sample(&mut supervisor_under(pid, "", &state), start);
+        let mut legacy = SupervisorState::read_from(&state);
+        legacy.findings[0].start = None;
+        legacy.save_to(&state).unwrap();
+
+        let mut sup = supervisor_under(pid, "", &state);
+        let (send, alerts) = std::sync::mpsc::channel();
+        sup.urgent = Box::new(move |f| send.send(f.start).unwrap());
+        sup.adopt();
+        for began in [start, start + 1, start + 1] {
+            sample(&mut sup, began);
+        }
+        assert_eq!(alerts.try_iter().collect::<Vec<_>>(), [Some(start + 1)]);
     }
 
     /// A program called `name`, this one again, that starts a thread each

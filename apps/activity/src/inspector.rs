@@ -166,12 +166,10 @@ impl Inspector {
         self.seen = seen;
     }
 
-    /// Whether its process has quit, or had before this opened. From then
-    /// on nothing is asked about it or done to it: another process may have
-    /// its number. (One that the last sample lists is there, though its
-    /// details couldn't be read this time.)
+    /// A failed details read says nothing about whether the process
+    /// exited, even if it arrives before the first process list.
     fn gone(&self) -> bool {
-        self.process.start.is_none() || (self.seen.proc.is_none() && (self.seen.listed || matches!(self.details, Some(Err(_)))))
+        self.process.start.is_none() || (self.seen.listed && self.seen.proc.is_none())
     }
 
     /// The inspected process, where `id` is its number alone: that means it
@@ -770,8 +768,8 @@ impl View for Inspector {
             let nices: Vec<i32> = v.seen.proc.iter().map(|p| p.nice).collect();
             let procs: Vec<&Proc> = v.seen.proc.iter().collect();
             let background = Background::of(&procs, crate::uid(), &v.shared.background, &v.shared.supervisor);
-            let ids = if v.gone() { vec![] } else { vec![v.process] };
-            crate::menus(&v.shared.settings, &v.shared.sections, v.shared.access, &ids, &nices, background, true)
+            let process = v.seen.proc.is_some().then_some(v.process);
+            crate::menus(&v.shared.settings, &v.shared.sections, v.shared.access, process.as_slice(), &nices, background, true)
         });
         let height = f32::from(cx.viewport_size().height);
         let show_head = height >= 480.0;
@@ -947,6 +945,34 @@ mod tests {
         assert_eq!(rates[..2], [0.0, 0.0]);
         assert!(rates[2] > 0.0);
         assert_eq!(rates[3..], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_unreadable_status_before_the_first_sample_is_not_an_exit() {
+        let _lint = lint::Lint::new();
+        let window = olo_kit::open_window(WindowOptions::new("Example", 950.0, 620.0), |cx| {
+            let mut v = inspector(cx);
+            v.seen = Seen::default();
+            v
+        });
+        let controls = || {
+            lint::drawn(&window, |cx| {
+                let tree = agent::tree(cx);
+                let button = tree.nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(tr("Quit"))).unwrap();
+                assert!(menu::open_menu_by_key(cx, tr("Process")));
+                let menus = menu::open_menus(cx);
+                let item = menus.iter().find_map(|m| m.find_action("quit-process")).unwrap();
+                menu::put_away(cx);
+                (button.enabled, item.enabled, tree.nodes)
+            })
+        };
+        let (button, item, _) = controls();
+        window.update(|v, cx| v.message(Msg::Details(Err("Permission denied".into())), cx));
+        let (after, menu, nodes) = controls();
+        window.close();
+        assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Permission denied")));
+        assert!(!nodes.iter().any(|n| n.name.as_deref() == Some(&olo_kit::tr!("Process {} has quit", 42))));
+        assert_eq!((button, after), (item, menu));
     }
 
     #[test]
