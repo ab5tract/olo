@@ -6,9 +6,10 @@
 //! dmabuf (what Olo's portal gives) is drawn straight into it on the GPU
 //! and told ready once the GPU is done, with nothing read back on the
 //! loop. A shared-memory frame is drawn into the session's own texture
-//! and read back as BGRA rows. That fallback waits on the GPU and copies
-//! on the loop. When the client returns the last buffer, read only the
-//! bounds of what changed and what the client damaged. Outside
+//! and read back as BGRA rows. The software renderer can put them straight
+//! into a pool sealed against shrinking. Otherwise we map and copy them.
+//! When the client returns the last buffer, read only the bounds of
+//! what changed and what the client damaged. Outside
 //! programs never see the protocol (wlproxy hides it); Olo's portal reaches
 //! it on the direct socket. A source is a screen, a window, or (Olo's own
 //! protocol, `protocol`) one of a screen's workspaces, live though the
@@ -975,6 +976,12 @@ where
         };
         let drawn = tracker.render_output(renderer, &mut fb, 1, elements, clear).map_err(|e| other(&e))?;
         let region = if !new_target && previous.as_ref() == Some(&buffer.id()) { read_region(full, drawn.damage.map_or(&[], Vec::as_slice), damage, frame.damage()) } else { full };
+        // The software renderer can put the BGRA rows straight into
+        // a fixed-size pool. On any failure overwrite the same region.
+        if renderer.copy_framebuffer_to_shm(&fb, region, &buffer) {
+            cast.last_shm = Some(buffer.id());
+            return Ok(None);
+        }
         // BGRA as it is in memory, where the GPU can give it (no swizzle).
         let mut read = |area| match renderer.copy_framebuffer(&fb, area, Fourcc::Argb8888) {
             Ok(m) => Ok((m, false)),

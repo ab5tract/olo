@@ -22897,7 +22897,12 @@ olo-portal doesn't wait for it then.
   fence signals (`Captures::finish`), so app_server's loop spends 0.26 ms
   median, 0.57 ms p95 a frame at 5120×2880 with the pointer moving; a
   shared-memory frame is drawn into the session's own texture and read
-  back as BGRA rows. When the client returns the last buffer, one read
+  back as BGRA rows. On software GLES 3 the renderer can write those
+  rows straight into the viewer's pool, using its offset and stride.
+  The file must be sealed against shrinking (`olo_capture` does this)
+  because a driver's worker threads sit outside the pool's thread-local
+  fault handler. Other pools and failed reads take the mapped copy path.
+  When the client returns the last buffer, one read
   covers the bounds of the redraw, the damage reported to the client and
   the repairs it asks for with `damage_buffer`. A new texture or buffer
   gets a full copy, as does the next frame after a failed read, and a
