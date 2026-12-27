@@ -36,6 +36,8 @@ const NONCE: &str = "a-nonce-of-the-test";
 pub struct Tv {
     /// Answer requests for this path with HTTP 500.
     pub refuse: Option<&'static str>,
+    /// Close the control connection instead of sending this reply.
+    pub lose_reply: Option<&'static str>,
     /// The code it shows.
     pub code: String,
     signing: SigningKey,
@@ -88,6 +90,7 @@ impl Tv {
             speed: 1.0,
             leaves: false,
             refuse: None,
+            lose_reply: None,
             asked: Vec::new(),
             fetched: Vec::new(),
             list: String::new(),
@@ -191,11 +194,24 @@ fn connection(mut stream: TcpStream, tv: &Arc<Mutex<Tv>>) {
                 answer(&mut tv, &mut proof, &path, &body)
             }
         };
+        let lose = tv.lock().unwrap().lose_reply == Some(path.as_str());
         // (Fetched and played from here on, while it's asked other things.)
         if path == "/play" && status == 200 && tv.lock().unwrap().fetches {
             let address = pl::read(&body).and_then(|b| pl::text(&b, &["Content-Location"]).map(str::to_owned)).unwrap_or_default();
+            if lose {
+                // Read the first playlist before losing the reply. The
+                // test decides when the player comes for the next one.
+                let list = String::from_utf8(get(&address).unwrap()).unwrap();
+                let mut tv = tv.lock().unwrap();
+                tv.list = list;
+                tv.playing = true;
+                return;
+            }
             let tv = tv.clone();
             std::thread::spawn(move || play(&tv, &address));
+        }
+        if lose {
+            return;
         }
         if path == "/pair-setup-pin" && tv.lock().unwrap().close_key_reply && pl::read(&body).is_some_and(|v| pl::at(&v, &["epk"]).is_some()) {
             let _ = stream.write_all(format!("HTTP/1.1 {status} It\r\nConnection: close\r\n\r\n").as_bytes());

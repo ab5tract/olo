@@ -570,16 +570,16 @@ impl Drop for Live {
             self.closer.close();
         }
         drop(listed);
-        let Some(mut link) = self.begins.take().and_then(|worker| worker.join().ok().flatten()) else { return };
+        let link = self.begins.take().and_then(|worker| worker.join().ok().flatten());
 
-        // A local failure still leaves a player at the receiver. Keep the
-        // server alive for one last fetch, even if it hasn't fetched yet.
+        // The receiver can fetch the playlist before answering /play.
+        // Even if that answer never comes, it needs the final playlist.
         let listed = self.shared.listed.lock().unwrap();
-        if matches!(listed.over, Some(End::Stopped(_))) {
-            // The receiver already left. It may be playing something else.
+        if matches!(listed.over, Some(End::Stopped(_))) || (link.is_none() && listed.came.is_none()) {
             return;
         }
         let (listed, _) = self.shared.changed.wait_timeout_while(listed, LEARNS, |l| !l.told).unwrap();
+        let Some(mut link) = link else { return };
         let told = listed.told;
         drop(listed);
         link.wait(Duration::from_secs(2));
@@ -707,22 +707,41 @@ mod tests {
         let live = Live::begin(at, &credentials, &Options { trace, ..options(false) }).unwrap();
         shown(&live, 3, false);
         heard.recv_timeout(HANG).unwrap();
-        let url = live._served.url.clone();
-        let shared = live.shared.clone();
         if !first {
-            let list = String::from_utf8(fake::get(&url).unwrap()).unwrap();
+            let list = String::from_utf8(fake::get(&live._served.url).unwrap()).unwrap();
             assert!(!list.contains("#EXT-X-ENDLIST"));
             live.shared.end(End::Failed("sound encoding stopped: AAC error".into()));
         }
+        finish(live, &tv);
+        assert_eq!(tv.lock().unwrap().asked.last().map(String::as_str), Some("POST /stop"));
+    }
+
+    fn finish(live: Live, tv: &Mutex<fake::Tv>) {
+        let url = live._served.url.clone();
+        let shared = live.shared.clone();
         let stopping = std::thread::spawn(move || drop(live));
         let (listed, _) = shared.changed.wait_timeout_while(shared.listed.lock().unwrap(), HANG, |l| !l.ended).unwrap();
         assert!(listed.ended);
         drop(listed);
-        fake::play(&tv, &url);
+        fake::play(tv, &url);
         stopping.join().unwrap();
         let tv = tv.lock().unwrap();
         assert!(!tv.playing && tv.list.ends_with("#EXT-X-ENDLIST\n"), "{:?}", tv.asked);
-        assert_eq!(tv.asked.last().map(String::as_str), Some("POST /stop"));
+    }
+
+    #[test]
+    fn a_lost_play_reply_after_the_first_fetch_still_ends_the_list() {
+        let (tv, at, credentials) = fake::paired("1234");
+        tv.lock().unwrap().lose_reply = Some("/play");
+        let live = Live::begin(at, &credentials, &options(false)).unwrap();
+        shown(&live, 3, false);
+        let shared = &live.shared;
+        let (listed, _) = shared.changed.wait_timeout_while(shared.listed.lock().unwrap(), HANG, |l| l.over.is_none()).unwrap();
+        assert!(matches!(listed.over, Some(End::Failed(_))) && listed.came.is_some() && !listed.told);
+        drop(listed);
+        assert!(tv.lock().unwrap().playing);
+        finish(live, &tv);
+        assert!(!tv.lock().unwrap().asked.iter().any(|a| a == "POST /stop"));
     }
 
     #[test]
