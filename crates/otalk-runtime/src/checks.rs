@@ -2,6 +2,9 @@
 //! callback table and event handlers that the window worker uses.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
 
 use otalk_lang::{Program, bindings::CheckOperation as Step, library::library, types::Type};
 use serde_json::{Value as J, json};
@@ -100,7 +103,7 @@ enum Hit<'a> {
 }
 
 fn hit<'a>(parent: Option<Hit<'a>>, n: &'a Node) -> Option<Hit<'a>> {
-    if n.kind == "Breakdown" && (n.callbacks.contains_key("select") || n.callbacks.contains_key("select_key")) {
+    if n.keyboard_list() || (n.kind == "Breakdown" && (n.callbacks.contains_key("select") || n.callbacks.contains_key("select_key"))) {
         return Some(Hit::Item(n));
     }
     if n.kind == "Stepper" {
@@ -238,7 +241,11 @@ impl Runtime {
     }
 
     fn refresh_check(&mut self) -> Res<()> {
-        self.render_shared(self.vm.size.0, self.vm.size.1, |_, _| Ok(()))?;
+        loop {
+            self.render_shared(self.vm.size.0, self.vm.size.1, |_, _| Ok(()))?;
+            let Some((key, rows)) = self.focus.next_slice(&self.vm.screen) else { break };
+            self.set_visible(&key, rows, 0..1);
+        }
         if self.focus.counts.is_empty() {
             self.focus.update(&self.vm.screen);
         } else {
@@ -354,7 +361,7 @@ impl Runtime {
                             action.callback = None;
                         }
                     }
-                    let refresh = index + 1 < count && (action.callback.is_some() || repeated_tab);
+                    let refresh = index + 1 < count && (action.callback.is_some() || action.rows.is_some() || repeated_tab);
                     if self.perform(action)?.event.is_some() {
                         self.key(first, false)?;
                     }
@@ -419,11 +426,17 @@ impl Runtime {
             self.focus = focus;
             result?;
         }
+        if let Some((key, rows)) = &action.rows {
+            self.set_visible(key, rows.clone(), 0..1);
+        }
         if let Some((event, value)) = &action.event {
             self.event(event, std::slice::from_ref(value))?;
         }
         if let Some((id, args)) = &action.callback {
             self.invoke(*id, args)?;
+            if let Some(next) = action.after_press(|| self.render(self.vm.size.0, self.vm.size.1))? {
+                self.invoke(next, &[])?;
+            }
         }
         Ok(action)
     }
@@ -450,6 +463,7 @@ impl Runtime {
 #[derive(Default)]
 pub struct InputFocus {
     target: Option<FocusTarget>,
+    focused_item: Option<Arc<ListTarget>>,
     menu: Option<Box<ChoiceMenu>>,
     requests: BTreeSet<FieldKey>,
     counts: BTreeMap<FieldKey, CountDraft>,
@@ -496,12 +510,132 @@ impl FocusTarget {
     }
 }
 
-// A grouped list keeps its own cursor while the keyboard visits
-// other controls. The app owns the selection, even after a sort.
+// A different list expression can reuse the same ID. Check its kind
+// and source before keeping focus, a cursor or a pending action.
+#[derive(Clone, Copy, PartialEq)]
+struct ListSource {
+    span: (u32, u32),
+    virtual_rows: bool,
+}
+
+impl ListSource {
+    fn of(list: &Node) -> Self {
+        Self { span: (list.start, list.end), virtual_rows: list.kind == "Rows" }
+    }
+}
+
+// Each list keeps a keyboard cursor independent of its app selection.
+#[derive(Default)]
 struct ListCursor {
+    source: Option<ListSource>,
     row: String,
+    generated: Option<u64>,
     selected: Option<String>,
     present: bool,
+    index: usize,
+    moving: Option<(usize, bool)>,
+    entry: Option<ListEntry>,
+}
+
+// Tab can reach a page with only disabled rows. Keep its original
+// bounds so the search can turn once and restore that page if empty.
+struct ListEntry {
+    page: Range<usize>,
+    count: usize,
+}
+
+impl ListEntry {
+    fn read(list: &Node) -> Option<Self> {
+        if list.kind != "Rows" {
+            return None;
+        }
+        let first = list.children.first()?.props.get("row")?.as_u64()? as usize;
+        let count = list.props.get("count")?.as_u64()? as usize;
+        Some(Self { page: first..first + list.children.len(), count })
+    }
+}
+
+impl ListCursor {
+    fn place(&mut self, (index, item): (usize, &Node)) {
+        self.index = index;
+        self.row.clone_from(&item.key);
+        self.generated = item.field_origin().map(|_| item.list_signature());
+    }
+
+    fn follows(&self, item: &Node) -> bool {
+        self.row == item.key && self.generated == item.field_origin().map(|_| item.list_signature())
+    }
+
+    // Rows publishes a slice. Move that slice only when a key goes past
+    // its end. The next render supplies the new rows and their callbacks.
+    fn request(&mut self, list: &Node, command: &str, local: bool) -> Option<InputAction> {
+        let ListEntry { page, count: total, .. } = ListEntry::read(list)?;
+        let (first, end, length) = (page.start, page.end, page.len());
+        let (index, forward) = match command {
+            "Home" if first > 0 => (0, true),
+            "End" if end < total => (total - 1, false),
+            "Up" | "up" if !local && first > 0 => (first - 1, false),
+            "Down" | "down" if !local && end < total => (end, true),
+            _ => return None,
+        };
+        let start = if forward { index.min(total.saturating_sub(length)) } else { (index + 1).saturating_sub(length) };
+        self.moving = Some((index, forward));
+        Some(InputAction { rows: Some((list.key.clone(), start..start + length)), ..Default::default() })
+    }
+
+    fn enter(&mut self, list: &Node) -> Option<(String, Range<usize>)> {
+        if !self.row.is_empty() {
+            return None;
+        }
+        let action = self.request(list, "Down", false).or_else(|| self.request(list, "Up", false))?;
+        self.entry = ListEntry::read(list);
+        action.rows
+    }
+
+    fn sync_items(&mut self, list: &Node) {
+        self.entry = None;
+        self.present = true;
+        let mut more = false;
+        if self.row.is_empty()
+            && self.moving.is_none()
+            && let Some(entry) = ListEntry::read(list)
+        {
+            let bring = list.props.get("bring").and_then(J::as_u64).map(|i| i as usize);
+            self.index = bring.filter(|i| entry.page.contains(i)).unwrap_or(entry.page.start);
+            more = entry.page.end < entry.count;
+        }
+        let selected = list.items().find(|(_, row)| row.props.get("selected") == Some(&J::Bool(true)));
+        let key = selected.map(|(_, item)| &item.key);
+        let current = if let Some((index, forward)) = self.moving.take() {
+            self.index = index;
+            if forward { list.items().find(|(i, _)| *i >= index) } else { list.items().rfind(|(i, _)| *i <= index) }
+        } else if key.is_some() && (self.selected.as_ref() != key || self.row.is_empty()) {
+            selected
+        } else {
+            list.items().find(|(_, n)| self.follows(n))
+        };
+        let partial = ListEntry::read(list).filter(|entry| entry.page.len() < entry.count);
+        if key.is_some() || partial.is_none() {
+            self.selected = key.cloned();
+        }
+        // A sort can move the cursor's job outside the published page.
+        // Keep the key. If the list shrinks, only the starting position
+        // for the next arrow moves back to the end.
+        if current.is_none()
+            && !self.row.is_empty()
+            && let Some(entry) = partial
+        {
+            self.index = self.index.min(entry.count - 1);
+            return;
+        }
+        // On entry, search beyond a disabled bring target before turning back.
+        let next = current.or_else(|| list.items().find(|(i, _)| *i >= self.index)).or_else(|| if more { None } else { list.items().next_back() });
+        if let Some(item) = next {
+            self.place(item);
+        } else {
+            self.row.clear();
+        }
+    }
 }
 
 fn selected_row(list: &Node) -> Option<&Node> {
@@ -509,15 +643,63 @@ fn selected_row(list: &Node) -> Option<&Node> {
 }
 
 impl InputFocus {
+    fn active_list(&self) -> Option<&str> {
+        if let Some(FocusTarget::List(key)) = &self.target { Some(key) } else { None }
+    }
+
+    /// A whole slice can contain only headings and disabled rows. Keep
+    /// looking until a row can take focus or the search reaches the end.
+    pub fn next_slice(&mut self, view: &View) -> Option<(String, Range<usize>)> {
+        let FocusTarget::List(key) = self.target.as_ref()? else { return None };
+        let cursor = self.lists.get_mut(key)?;
+        let (index, forward) = cursor.moving?;
+        let list = view.visible_nodes().find(|n| n.key == *key && n.kind == "Rows" && !n.unavailable())?;
+        let ListEntry { page: shown, count } = ListEntry::read(list)?;
+        let length = shown.len();
+        if cursor.source != Some(ListSource::of(list)) || !shown.contains(&index) || cursor.entry.as_ref().is_some_and(|entry| entry.count != count) {
+            cursor.moving = None;
+            return None;
+        }
+        // Only advance from the requested slice. Each turn checks the
+        // same cancellation flag and deadline as an ordinary render.
+        if list.items().any(|(i, _)| if forward { i >= index } else { i <= index }) {
+            return None;
+        }
+        // A newly discovered control needs its own place in the Tab order.
+        if !list.plain_items() {
+            return None;
+        }
+        if let Some(action) = cursor.request(list, if forward { "Down" } else { "Up" }, false) {
+            return action.rows;
+        }
+        if let Some(entry) = &cursor.entry {
+            let before = if entry.page.contains(&cursor.index) { cursor.index } else { entry.page.start };
+            if forward && before > 0 {
+                cursor.moving = Some((before - 1, false));
+                return Some((key.clone(), before.saturating_sub(length)..before));
+            }
+            cursor.moving = None;
+            return (shown != entry.page).then(|| (key.clone(), entry.page.clone()));
+        }
+        // No available row in that direction. Restore the original cursor.
+        cursor.moving = None;
+        if shown.contains(&cursor.index) || cursor.index >= count {
+            return None;
+        }
+        let start = cursor.index.min(count.saturating_sub(length));
+        Some((key.clone(), start..start + length))
+    }
+
     fn sync_list(&mut self, node: &Node) {
         let selected = selected_row(node);
         if let Some(cursor) = self.lists.get_mut(&node.key)
+            && cursor.source.is_none()
             && cursor.selected.as_ref() == selected.map(|n| &n.key)
             && node.children.iter().any(|n| n.key == cursor.row)
         {
             cursor.present = true;
         } else if let Some(item) = selected.or_else(|| node.children.iter().find(|n| n.kind == "ListItem")) {
-            let cursor = ListCursor { row: item.key.clone(), selected: selected.map(|n| n.key.clone()), present: true };
+            let cursor = ListCursor { row: item.key.clone(), selected: selected.map(|n| n.key.clone()), present: true, ..ListCursor::default() };
             self.lists.insert(node.key.clone(), cursor);
         }
     }
@@ -601,7 +783,8 @@ impl InputFocus {
         let mut requests = BTreeSet::new();
         let mut next = None;
         let mut found = false;
-        for node in view.tab_stops() {
+        let active = self.active_list().map(str::to_owned);
+        for node in view.tab_stops_from(active.as_deref()) {
             if matches!(node.kind.as_str(), "Field" | "Editor" | "Stepper") {
                 if node.props.get("focus") == Some(&J::Bool(true)) {
                     let key = node.field_key();
@@ -612,13 +795,47 @@ impl InputFocus {
                 }
                 found |= matches!(&self.target, Some(FocusTarget::Field(key)) if node.matches_field(key))
                     || matches!(&self.target, Some(FocusTarget::Clear(key)) if node.matches_field(key) && node.can_clear());
+            } else if matches!(node.kind.as_str(), "ItemList" | "Rows") && (node.callbacks.is_empty() || active.as_deref() == Some(&node.key)) {
+                let cursor = self.lists.entry(node.key.clone()).or_default();
+                let source = Some(ListSource::of(node));
+                let same = cursor.source == source;
+                if !same {
+                    *cursor = ListCursor { source, ..Default::default() };
+                }
+                cursor.sync_items(node);
+                let focused = same && active.as_deref() == Some(&node.key);
+                found |= focused;
+                // Tab and arrows can move the cursor without sending an
+                // action. Remember the row once the requested page arrives.
+                if focused
+                    && self.focused_item.as_ref().is_none_or(|row| row.row != cursor.row)
+                    && node.keyboard_list()
+                    && let Some((_, item)) = node.items().find(|(_, item)| cursor.follows(item))
+                {
+                    self.focused_item = Some(Arc::new(ListTarget::new(node, item)));
+                }
+                // A sibling can change which control holds the Tab stop.
+                // Transfer focus only if the original row and list remain.
+                if let Some(row) = &self.focused_item
+                    && let Some((index, item)) = row.find(node)
+                {
+                    if matches!(&self.target, Some(FocusTarget::Control { key, kind }) if *key == row.row && kind == "ListItem") && node.keyboard_list() {
+                        cursor.place((index, item));
+                        self.target = Some(FocusTarget::List(node.key.clone()));
+                        found = true;
+                    } else if focused && !node.keyboard_list() && cursor.follows(item) {
+                        self.target = Some(FocusTarget::Control { key: item.key.clone(), kind: item.kind.clone() });
+                    }
+                }
             } else if node.kind == "Breakdown" {
+                found |= active.as_deref() == Some(&node.key) && self.lists.get(&node.key).is_none_or(|cursor| cursor.source.is_none());
                 if !node.children.is_empty() {
                     self.sync_list(node);
                 }
-                found |= matches!(&self.target, Some(FocusTarget::List(key)) if *key == node.key);
             } else if let Some(FocusTarget::Control { key, kind }) = &self.target {
-                found |= *key == node.key && *kind == node.kind;
+                found |= *key == node.key
+                    && *kind == node.kind
+                    && (kind != "ListItem" || self.focused_item.as_ref().is_none_or(|row| view.item_list(node).is_some_and(|parent| row.find(parent).is_some())));
             }
         }
         self.lists.retain(|_, cursor| std::mem::take(&mut cursor.present));
@@ -635,7 +852,49 @@ pub struct InputAction {
     /// Window listeners see an unclaimed key before the default button does.
     pub event: Option<(&'static str, J)>,
     pub callback: Option<(u64, Vec<J>)>,
+    /// A navigation key can request another slice of an on-demand list.
+    pub rows: Option<(String, Range<usize>)>,
+    follow_up: Option<Arc<ListTarget>>,
     commit: Commit,
+}
+
+struct ListTarget {
+    list: String,
+    source: ListSource,
+    explicit: bool,
+    nested: bool,
+    row: String,
+    signature: u64,
+}
+
+impl ListTarget {
+    fn new(list: &Node, item: &Node) -> Self {
+        Self {
+            list: list.key.clone(),
+            source: ListSource::of(list),
+            explicit: item.field_origin().is_none(),
+            nested: item.children.iter().any(Node::nested_control),
+            row: item.key.clone(),
+            signature: item.list_signature(),
+        }
+    }
+
+    fn find<'a>(&self, list: &'a Node) -> Option<(usize, &'a Node)> {
+        if list.key != self.list || !matches!(list.kind.as_str(), "Rows" | "ItemList") || ListSource::of(list) != self.source || list.unavailable() {
+            return None;
+        }
+        list.items().find(|(_, row)| {
+            row.key == self.row && row.field_origin().is_none() == self.explicit && row.list_signature() == self.signature && self.nested == row.children.iter().any(Node::nested_control)
+        })
+    }
+
+    // A sibling can move the Tab stop between this item and its list
+    // after a count commits or after the first half of Return.
+    fn eligible<'a>(&self, view: &'a View) -> Option<&'a Node> {
+        let list = view.visible_nodes().find(|n| n.key == self.list)?;
+        let (_, item) = self.find(list)?;
+        view.tab_stops().any(|n| std::ptr::eq(n, item) || std::ptr::eq(n, list) && list.keyboard_list()).then_some(item)
+    }
 }
 
 #[derive(Default)]
@@ -650,6 +909,14 @@ impl InputAction {
     /// Resolve a direct preview command against the current callback table.
     pub fn invoke(id: u64, args: Vec<J>) -> Self {
         Self { callback: Some((id, args)), ..Self::default() }
+    }
+
+    /// Return can send both actions of a list item. Only the first one
+    /// uses the old view. Recheck the row before sending double_press.
+    pub fn after_press(&self, render: impl FnOnce() -> Res<View>) -> Res<Option<u64>> {
+        let Some(target) = &self.follow_up else { return Ok(None) };
+        let view = render()?;
+        Ok(target.eligible(&view).filter(|n| n.callbacks.contains_key("press")).and_then(|item| item.callbacks.get("double_press").copied()))
     }
 
     /// A new range can make a rejected spelling valid. Submit that edit
@@ -706,6 +973,10 @@ impl InputAction {
         if let (Some(view), Some((node, name, hit)), Some((id, args))) = (latest, source, &mut self.callback) {
             let current = match hit {
                 Some(Hit::Menu(parent)) if node.kind == "Button" && matches!(name.as_str(), "press" | "double_press") => parent.menu_item(&view, node, name),
+                _ if node.kind == "ListItem" && matches!(name.as_str(), "press" | "double_press") => match before.item_list(node) {
+                    Some(list) => ListTarget::new(list, node).eligible(&view),
+                    None => node.in_view(&view).filter(|n| view.item_list(n).is_none()),
+                },
                 _ => node.in_view(&view),
             };
             if let Some(current) = current.filter(|n| node.keeps_pick(n, name, args)).and_then(|n| n.callbacks.get(name)) {
@@ -742,7 +1013,7 @@ impl View {
                     "DataTable" | "Breakdown" | "Choices" => n.callbacks.contains_key(press),
                     "Field" | "Editor" | "Stepper" => n.callbacks.contains_key("change"),
                     "Text" if matches!(hit, Some(Hit::Cell { .. })) => true,
-                    "ListItem" if matches!(hit, Some(Hit::Item(_))) => true,
+                    "ListItem" if matches!(hit, Some(Hit::Item(list)) if list.kind == "Breakdown") => true,
                     _ => !n.callbacks.is_empty() || steps.contains_key(&n.key),
                 };
                 // Each matching option occupies a click position before
@@ -761,6 +1032,18 @@ impl View {
         }
         if !n.live_count() {
             focus.finish_count();
+        }
+        if let Some(Hit::Item(list)) = hit
+            && list.kind != "Breakdown"
+            && n.kind == "ListItem"
+        {
+            if let Some(cursor) = focus.lists.get_mut(&list.key)
+                && let Some(item) = list.items().find(|(_, item)| item.key == n.key)
+            {
+                cursor.place(item);
+                focus.focused_item = Some(Arc::new(ListTarget::new(list, n)));
+                focus.target = Some(FocusTarget::List(list.key.clone()));
+            }
         }
         if let Some(Hit::Item(list)) = hit
             && let Some((event, argument)) = list.breakdown_pick(n)
@@ -827,17 +1110,42 @@ impl View {
     }
 
     fn tab_stops(&self) -> impl Iterator<Item = &Node> {
-        // A count owns its two step buttons. Popup commands and generated
-        // list rows also share their parent's place in the Tab order.
-        visible_with(self, None, |parent, n| parent.or_else(|| matches!(n.kind.as_str(), "Stepper" | "Commands" | "CommandMenu" | "Breakdown").then_some(n)))
-            .filter_map(|(n, owner)| (owner.is_none_or(|o| o.key == n.key) && n.tab_stop()).then_some(n))
+        self.tab_stops_from(None)
     }
 
-    fn tab(&self, focus: &mut InputFocus, back: bool) {
+    fn tab_stops_from(&self, active: Option<&str>) -> impl Iterator<Item = &Node> {
+        // A count owns its step buttons. A menu and a simple list each
+        // have one stop. Keep an empty list in the order until Tab leaves it.
+        visible_with(self, None, |owner, node| {
+            owner.or_else(|| {
+                let list = node.keyboard_list();
+                let disabled = node.props.get("disabled") == Some(&J::Bool(true));
+                (disabled || list || matches!(node.kind.as_str(), "Stepper" | "Commands" | "CommandMenu" | "Breakdown")).then_some((node, list))
+            })
+        })
+        .filter_map(move |(n, owner)| {
+            // Keep the list's place if its own action disabled the group.
+            // Tab can still leave it for the next enabled control.
+            if matches!(n.kind.as_str(), "ItemList" | "Rows") && active == Some(&n.key) {
+                return Some(n);
+            }
+            if let Some((parent, list)) = owner {
+                if parent.key != n.key {
+                    return None;
+                }
+                if list {
+                    return Some(n);
+                }
+            }
+            n.tab_stop().then_some(n)
+        })
+    }
+
+    fn tab(&self, focus: &mut InputFocus, back: bool) -> Option<(String, Range<usize>)> {
         // Clear belongs to the field but has its own place in the Tab order.
-        let stops: Vec<_> = self.tab_stops().flat_map(|n| std::iter::once((n, false)).chain(n.can_clear().then_some((n, true)))).collect();
+        let stops: Vec<_> = self.tab_stops_from(focus.active_list()).flat_map(|n| std::iter::once((n, false)).chain(n.can_clear().then_some((n, true)))).collect();
         if stops.is_empty() {
-            return;
+            return None;
         }
         let current = focus.target.as_ref().and_then(|target| stops.iter().position(|(n, clear)| n.key == target.key() && *clear == matches!(target, FocusTarget::Clear(_))));
         let (next, clear) = stops[match (current, back) {
@@ -847,15 +1155,18 @@ impl View {
             (None, true) => stops.len() - 1,
         }];
         if current.is_some() && stops.len() == 1 {
-            return;
+            return None;
         }
         focus.finish_count();
         focus.target = Some(match next.kind.as_str() {
             "Field" if clear => FocusTarget::Clear(next.field_key()),
             "Field" | "Editor" | "Stepper" => FocusTarget::Field(next.field_key()),
             "Breakdown" => FocusTarget::List(next.key.clone()),
+            "ItemList" | "Rows" if next.keyboard_list() => FocusTarget::List(next.key.clone()),
             _ => FocusTarget::Control { key: next.key.clone(), kind: next.kind.clone() },
         });
+        focus.focused_item = if next.kind == "ListItem" { self.item_list(next).map(|list| Arc::new(ListTarget::new(list, next))) } else { None };
+        focus.lists.get_mut(&next.key)?.enter(next)
     }
 
     // An open menu takes the keyboard before the window and its default
@@ -910,9 +1221,24 @@ impl View {
         Some((n.arrow(key)?, n))
     }
 
+    fn item_list(&self, item: &Node) -> Option<&Node> {
+        self.visible_nodes().find(|list| matches!(list.kind.as_str(), "ItemList" | "Rows") && list.items().any(|(_, row)| std::ptr::eq(item, row)))
+    }
+
     fn list_key(&self, focus: &mut InputFocus, command: &str, modifiers: &[&str]) -> Option<(InputAction, &Node)> {
         let FocusTarget::List(key) = focus.target.as_ref()? else { return None };
-        let list = self.visible_nodes().find(|n| n.key == *key && n.kind == "Breakdown")?;
+        let list = self.visible_nodes().find(|n| n.key == *key)?;
+        if matches!(list.kind.as_str(), "ItemList" | "Rows") {
+            if !modifiers.is_empty() {
+                return None;
+            }
+            let (action, item) = list.item_key(focus.lists.get_mut(key)?, command)?;
+            focus.focused_item = action.follow_up.clone().or_else(|| (item.kind == "ListItem").then(|| Arc::new(ListTarget::new(list, item))));
+            return Some((action, item));
+        }
+        if list.kind != "Breakdown" {
+            return None;
+        }
         let compact = !list.props.contains_key("sum");
         if !modifiers.iter().all(|m| m.eq_ignore_ascii_case("shift") || (compact && m.eq_ignore_ascii_case("ctrl"))) {
             return None;
@@ -993,16 +1319,17 @@ impl View {
         {
             return (action, Some(item));
         }
+        let mut rows = None;
         if down && !captured && parts.iter().all(|part| part.eq_ignore_ascii_case("shift")) {
             if key == "Tab" {
                 // The window also receives Tab before the kit moves focus.
-                self.tab(focus, !parts.is_empty());
+                rows = self.tab(focus, !parts.is_empty());
             }
             if parts.is_empty()
                 && matches!(key, "Enter" | "Space")
                 && let Some(FocusTarget::Control { key: id, kind }) = &focus.target
                 && let Some(node) = self.tab_stops().find(|n| n.key == *id && n.kind == *kind)
-                && let Some(action) = node.activation(key)
+                && let Some(action) = node.activation(key, self)
             {
                 return (action, Some(node));
             }
@@ -1061,7 +1388,7 @@ impl View {
         // An entry suppresses releases for presses the window never saw.
         let event = if down && editing && !listens() { None } else { Some((if down { "key" } else { "key_up" }, args)) };
         let commit = if shortcut { Commit::Shortcut } else { Commit::Callback };
-        (InputAction { event, callback, commit }, target)
+        (InputAction { event, callback, commit, rows, ..InputAction::default() }, target)
     }
 
     fn default_button(&self) -> Option<&Node> {
@@ -1168,6 +1495,7 @@ impl Node {
                 args.first().is_some_and(|key| key.is_string() && [self, current].iter().all(|node| node.props.get("keys").and_then(J::as_array).is_some_and(|keys| keys.contains(key))))
             }
             ("Breakdown", "select") => index().is_some_and(|i| at("labels", i).is_some() && ["labels", "amounts", "groups", "keys"].iter().all(|name| unchanged(name, i))),
+            ("ListItem", "press" | "double_press") => self.list_signature() == current.list_signature(),
             ("DataTable", "pick") => self.props.get("order_revision").is_some_and(|revision| revision.is_u64() && current.props.get("order_revision") == Some(revision)),
             (_, "choose") => index().is_some_and(|i| at("context", i).is_some_and(J::is_string) && unchanged("context", i)),
             _ => true,
@@ -1180,6 +1508,122 @@ impl Node {
 
     fn same_control(&self, n: &Node) -> bool {
         n.key == self.key && n.kind == self.kind && n.start == self.start && n.end == self.end
+    }
+
+    fn item_key(&self, cursor: &mut ListCursor, command: &str) -> Option<(InputAction, &Node)> {
+        let i = cursor.index;
+        let destination = match command {
+            "up" | "Up" => self.items().rfind(|(index, _)| *index < i),
+            "down" | "Down" => self.items().find(|(index, _)| *index > i),
+            "Home" => self.items().next(),
+            "End" => self.items().next_back(),
+            "Enter" | "Space" => {
+                let Some((_, item)) = self.items().find(|(_, row)| cursor.follows(row)) else {
+                    return Some((InputAction::default(), self));
+                };
+                if !self.keyboard_list() {
+                    return Some((InputAction::default(), self));
+                }
+                return Some((item.item_action(self, command)?, item));
+            }
+            _ => return None,
+        };
+        // A new slice can reveal an embedded control. Leave it in view
+        // until Tab moves focus into that control.
+        if !self.keyboard_list() {
+            return Some((InputAction::default(), self));
+        }
+        if let Some(action) = cursor.request(self, command, destination.is_some()) {
+            return Some((action, self));
+        }
+        if let Some(item) = destination {
+            cursor.place(item);
+        }
+        Some((InputAction::default(), self))
+    }
+
+    fn item_row<'a>(&self, child: &'a Node) -> &'a Node {
+        if self.kind == "Rows"
+            && let [row] = child.children.as_slice()
+        {
+            row
+        } else {
+            child
+        }
+    }
+
+    fn items(&self) -> impl DoubleEndedIterator<Item = (usize, &Node)> {
+        self.children.iter().enumerate().filter_map(move |(i, child)| {
+            let row = self.item_row(child);
+            let i = if self.kind == "Rows" { child.props.get("row")?.as_u64()? as usize } else { i };
+            (row.kind == "ListItem" && row.press_action().is_some() && !row.unavailable()).then_some((i, row))
+        })
+    }
+
+    fn unavailable(&self) -> bool {
+        ["hidden", "away", "disabled", "secret"].iter().any(|&key| self.props.get(key) == Some(&J::Bool(true)))
+    }
+
+    fn nested_control(&self) -> bool {
+        self.props.get("away") != Some(&J::Bool(true))
+            && self.props.get("hidden") != Some(&J::Bool(true))
+            && !matches!(self.kind.as_str(), "Title" | "Commands")
+            && (!self.callbacks.is_empty()
+                || self.props.contains_key("drag")
+                || matches!(
+                    self.kind.as_str(),
+                    "Button" | "Check" | "Switch" | "Field" | "Editor" | "Stepper" | "Choices" | "Slider" | "CommandMenu" | "Rows" | "ItemList" | "Breakdown" | "DataTable" | "Table"
+                )
+                || self.children.iter().any(Self::nested_control))
+    }
+
+    fn keyboard_list(&self) -> bool {
+        if !matches!(self.kind.as_str(), "ItemList" | "Rows") || self.unavailable() || !self.callbacks.is_empty() {
+            return false;
+        }
+        // Disabled rows have no callback, but inactive_row records that
+        // they would have one. A read-only list should not capture Tab.
+        let unloaded = || {
+            ListEntry::read(self).is_some_and(|entry| entry.count > entry.page.len())
+                && self.children.iter().any(|child| {
+                    let row = self.item_row(child);
+                    row.kind == "ListItem" && row.props.get("inactive_row") == Some(&J::Bool(true)) && !["away", "hidden", "secret"].iter().any(|&k| row.props.get(k) == Some(&J::Bool(true)))
+                })
+        };
+        (self.items().next().is_some() || unloaded()) && self.plain_items()
+    }
+
+    fn plain_items(&self) -> bool {
+        self.children.iter().all(|child| {
+            let row = self.item_row(child);
+            if row.props.get("away") == Some(&J::Bool(true)) || row.props.get("hidden") == Some(&J::Bool(true)) {
+                true
+            } else if row.kind == "ListItem" {
+                !row.children.iter().any(Self::nested_control) && (row.press_action().is_some() || !row.nested_control())
+            } else {
+                !row.nested_control()
+            }
+        })
+    }
+
+    // A generated key can name a different row after a press. Match the
+    // source and visible caption as well as the key.
+    fn list_signature(&self) -> u64 {
+        fn describe(n: &Node, hash: &mut DefaultHasher) {
+            (n.start, n.end, &n.kind, n.label(), n.text(), n.props.get("identity").and_then(J::as_str)).hash(hash);
+            for child in &n.children {
+                if !child.unavailable() {
+                    describe(child, hash);
+                }
+            }
+        }
+        let mut hash = DefaultHasher::new();
+        if self.field_origin().is_none() && !self.label().is_empty() {
+            (self.start, self.end, self.label(), self.props.get("identity").and_then(J::as_str)).hash(&mut hash);
+        } else {
+            describe(self, &mut hash);
+        }
+        hash.finish()
     }
 
     fn tab_stop(&self) -> bool {
@@ -1198,13 +1642,26 @@ impl Node {
         self.callbacks.get("press").or_else(|| self.callbacks.get("double_press")).copied()
     }
 
-    fn activation(&self, key: &str) -> Option<InputAction> {
+    fn item_action(&self, list: &Node, key: &str) -> Option<InputAction> {
+        let mut action = InputAction::invoke(self.press_action()?, vec![]);
+        if key == "Enter" && self.callbacks.contains_key("press") && self.callbacks.contains_key("double_press") {
+            action.follow_up = Some(Arc::new(ListTarget::new(list, self)));
+        }
+        Some(action)
+    }
+
+    fn activation(&self, key: &str, view: &View) -> Option<InputAction> {
         // Space clicks the focused kit control. Enter reaches the window
         // default unless a row or another custom control takes it first.
         match self.kind.as_str() {
             "Button" | "Check" | "Switch" | "CommandMenu" if key == "Enter" => return None,
             "Check" | "Switch" => return Some(InputAction::invoke(self.callbacks["change"], vec![J::Bool(self.props.get("on") != Some(&J::Bool(true)))])),
             "CommandMenu" => return Some(InputAction::default()),
+            "ListItem" if key == "Enter" && self.callbacks.contains_key("press") && self.callbacks.contains_key("double_press") => {
+                if let Some(list) = view.item_list(self) {
+                    return self.item_action(list, key);
+                }
+            }
             _ => {}
         }
         let action = if key == "Enter" { self.callbacks.get("double_press").copied().or_else(|| self.press_action()) } else { self.press_action() };

@@ -142,11 +142,17 @@ fn perform(app: &mut Runtime, fixture: &Fixture, view: &View, mut action: InputA
         app.invoke(id, &[value.into()])?;
         app.render(fixture.width, fixture.height)
     })?;
+    if let Some((key, rows)) = &action.rows {
+        app.set_visible(key, rows.clone(), 0..1);
+    }
     if let Some((event, value)) = &action.event {
         app.event(event, std::slice::from_ref(value))?;
     }
     if let Some((id, args)) = &action.callback {
         app.invoke(*id, args)?;
+        if let Some(next) = action.after_press(|| app.render(fixture.width, fixture.height))? {
+            app.invoke(next, &[])?;
+        }
     }
     Ok(action)
 }
@@ -220,7 +226,11 @@ pub fn preview_with(program: Arc<Program>, fixture: &Fixture, steps: &[Step], ot
                 continue;
             }
         }
-        view = app.render(fixture.width, fixture.height)?;
+        loop {
+            view = app.render(fixture.width, fixture.height)?;
+            let Some((key, rows)) = focus.next_slice(&view) else { break };
+            app.set_visible(&key, rows, 0..1);
+        }
         prepare_controls(&mut view.nodes, false);
         focus.replay(&mut view);
     }

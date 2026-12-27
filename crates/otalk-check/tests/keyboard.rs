@@ -452,3 +452,655 @@ fn save_needs_every_pending_count_to_succeed_in_view_order() {
         );
     }
 }
+
+fn jobs(list: &str, other: usize) -> String {
+    r#"app Jobs {
+        state selection = 1
+        state pending = -1
+        state reversed = false
+        state saved = 0
+        fn position(i: Int) -> Int {
+            if reversed && (i == 4 || i == OTHER) { 4 + OTHER - i } else { i }
+        }
+        view job(index: Int) {
+            let i = position(index)
+            if i == 0 || i == 2 {
+                Text("Group {i}", style:.heading)
+            } else {
+                ListItem(id:"job-{i}", name:"Open {i}", disabled:i == 3, selected:i == selection, press:()=>pending=i) {
+                    Text("Job {i}")
+                }
+            }
+        }
+        view { Panel {
+            LIST
+            Button("Save", kind:.main, press:()=>saved+=1)
+            Commands("Jobs") {
+                Button("Reorder", id:"reorder", press:()=>reversed=!reversed)
+                Button("Choose", id:"choose", press:()=>selection=6)
+            }
+            Text("{pending}/{saved}", id:"events")
+        } }
+    }"#
+    .replace("LIST", list)
+    .replace("OTHER", &other.to_string())
+}
+
+#[test]
+fn a_list_is_one_stop_and_its_cursor_follows_the_key_until_selection_changes() {
+    for list in [r#"ItemList(id:"jobs") { for i in 0..<7 { job(i) } }"#, r#"Rows(7, height:26, id:"jobs", bring:position(selection), row:i=>job(i))"#] {
+        replay(
+            &jobs(list, 5),
+            &[
+                press("Tab"),
+                press("Down"),
+                expect("events", "-1/0"),
+                Step::Click { key: "reorder".into() },
+                press("Enter"),
+                expect("events", "4/0"),
+                press("Tab"),
+                press("Space"),
+                expect("events", "4/1"),
+                press("Shift+Tab"),
+                press("Up"),
+                press("Space"),
+                expect("events", "5/1"),
+                Step::Click { key: "choose".into() },
+                press("Enter"),
+                expect("events", "6/1"),
+                Step::Click { key: "job-1".into() },
+                press("Down"),
+                press("Enter"),
+                expect("events", "5/1"),
+                press("End"),
+                press("Down"),
+                press("Space"),
+                expect("events", "6/1"),
+                press("Home"),
+                press("Up"),
+                press("Enter"),
+                expect("events", "1/1"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn moving_a_job_out_of_the_page_does_not_open_its_replacement() {
+    let app = jobs(r#"Rows(240,height:26,id:"jobs",bring:position(selection),row:i=>job(i))"#, 180);
+    let reorder = || Step::Click { key: "reorder".into() };
+    let steps = [press("Tab"), press("Down"), reorder(), press("Enter"), expect("events", "-1/0"), press("Space"), expect("events", "-1/0")];
+    replay(&app, &steps);
+    let program = Arc::new(compile(Inputs { app: &app, ..Default::default() }).unwrap());
+    let frame = preview(program, &Fixture::default(), &steps).unwrap();
+    assert!(frame.view.walk().any(|n| n.key == "job-180"));
+    assert!(!frame.view.walk().any(|n| n.key == "job-4"));
+    for (move_focus, expected) in [(reorder(), "4/0"), (press("Up"), "1/0"), (press("Down"), "5/0"), (Step::Click { key: "choose".into() }, "6/0")] {
+        replay(&app, &[press("Tab"), press("Down"), reorder(), move_focus, press("Enter"), expect("events", expected)]);
+    }
+}
+
+#[test]
+fn a_generated_position_does_not_identify_the_new_job_at_that_index() {
+    let app = jobs(r#"Rows(240,height:26,id:"jobs",bring:position(selection),row:i=>job(i))"#, 180).replace(r#"id:"job-{i}", "#, "");
+    replay(&app, &[press("Tab"), press("Down"), Step::Click { key: "reorder".into() }, press("Enter"), expect("events", "-1/0"), press("Down"), press("Space"), expect("events", "5/0")]);
+}
+
+#[test]
+fn return_runs_both_list_actions_unless_the_first_replaced_the_item() {
+    let app = r#"app Actions {
+        state log = ""
+        state changed = false
+        view { Column {
+            ItemList {
+                ListItem(id:"shared", name:if changed { "Other" } else { "Original" },
+                    press:()=>{ log+="p"; changed=REPLACE }, double_press:()=>log+="d") { Text("Open") }
+                ListItem(id:"single", double_press:()=>log+="s") { Text("Only") }
+            }
+            Button("Save", kind:.main, press:()=>log+="x")
+            Text(log, id:"events")
+        } }
+    }"#;
+    for (replacement, result) in [("false", "ppdss"), ("!changed", "ppss")] {
+        replay(
+            &app.replace("REPLACE", replacement),
+            &[press("Tab"), press("Space"), Step::Hold { key: "Enter".into(), millis: 20 }, press("Down"), press("Space"), press("Enter"), expect("events", result)],
+        );
+    }
+}
+
+#[test]
+fn a_removed_item_leaves_the_next_row_focused_and_an_empty_list_keeps_return() {
+    replay(
+        r#"app Jobs {
+            state first = true
+            state second = true
+            state log = ""
+            view { Column {
+                ItemList {
+                    if first { ListItem(id:"one",press:()=>{log+="1";first=false},double_press:()=>log+="wrong") { Text("A") } }
+                    if second { ListItem(id:"two",press:()=>{log+="2";second=false}) { Text("B") } }
+                }
+                Button("Save", kind:.main, press:()=>log+="x")
+                Text(log,id:"events")
+            } }
+        }"#,
+        &[press("Tab"), press("Enter"), expect("events", "1"), press("Enter"), press("Enter"), expect("events", "12"), press("Tab"), press("Enter"), expect("events", "12x")],
+    );
+}
+
+#[test]
+fn a_list_with_nested_controls_keeps_each_tab_stop() {
+    replay(
+        r#"app Pantry {
+            state log = ""
+            view { Column {
+                ItemList {
+                    ListItem(press:()=>log+="a",double_press:()=>log+="d") { Text("First") }
+                    ListItem(press:()=>log+="b") { Button("Reset",press:()=>log+="c") }
+                }
+                Text(log, id:"events")
+            } }
+        }"#,
+        &[press("Tab"), press("Enter"), expect("events", "ad"), press("Space"), press("Tab"), press("Space"), press("Tab"), press("Space"), expect("events", "adabc")],
+    );
+}
+
+#[test]
+fn return_in_a_mixed_list_rechecks_the_row_before_opening() {
+    let app = r#"app Jobs {
+        state log = ""
+        state touched = false
+        view job(i:Int) {
+            if i == 0 {
+                ListItem(id:"job",name:if REPLACED { "Other" } else { "First" },disabled:DISABLED,
+                    press:()=>{log+="a";touched=true},double_press:()=>log+="d") { Text("Job") }
+            } else {
+                ListItem {Button("Reset",press:()=>log+="r")}
+            }
+        }
+        view { Panel {
+            LIST
+            Text(log,id:"events")
+        } }
+    }"#;
+    for list in [r#"ItemList { job(0); job(1) }"#, r#"Rows(2,height:30,id:"jobs",row:i=>job(i))"#] {
+        for (rename, disable, want) in [("false", "false", "ad"), ("touched", "false", "a"), ("false", "touched", "a")] {
+            let source = app.replace("LIST", list).replace("REPLACED", rename).replace("DISABLED", disable);
+            replay(&source, &[press("Tab"), press("Enter"), expect("events", want)]);
+        }
+    }
+}
+
+#[test]
+fn moving_the_same_item_to_another_list_cancels_the_second_action() {
+    let app = r#"app Jobs {
+            state log = ""
+            state moved = false
+            view tools() {
+                ListItem(id:"same", name:"Open", press:()=>{log+="a"; moved=true}, double_press:()=>log+="d") {
+                    Button("Reset",press:()=>log+="r")
+                }
+            }
+            view { Panel {
+                if moved { ItemList(id:"new") { tools() } } else { ItemList(id:"old") { tools() } }
+                Text(log,id:"events")
+            } }
+        }"#;
+    // A second list at a different source can reuse the old list ID.
+    for target in ["new", "old"] {
+        let source = app.replace(r#"id:"new""#, &format!(r#"id:"{target}""#));
+        for body in [r#"Button("Reset",press:()=>log+="r")"#, r#"Text("Open")"#] {
+            let app = source.replace(r#"Button("Reset",press:()=>log+="r")"#, body);
+            replay(&app, &[press("Tab"), press("Enter"), expect("events", "a"), press("Space"), expect("events", "a")]);
+        }
+    }
+}
+
+#[test]
+fn a_replacement_list_starts_with_its_own_cursor() {
+    let app = r#"app Jobs {
+        state moved = false
+        state log = ""
+        view job(i:Int) {
+            ListItem(id:"job-{i}", name:"Open {i}", press:()=>log+="{i}") { Text("Job {i}") }
+        }
+        view { Panel {
+            CONTENT
+            Commands("Jobs") { Button("Switch",id:"switch",press:()=>moved=true) }
+            Button("Save",kind:.main,press:()=>log+="s")
+            Text(log,id:"events")
+        } }
+    }"#;
+    let switch = || Step::Click { key: "switch".into() };
+    let lists = [r#"ItemList(id:"jobs") { job(0); job(1) }"#, r#"Rows(2,height:28,id:"jobs",row:i=>job(i))"#];
+    for first in lists {
+        let changed_id = first.replace(r#"id:"jobs""#, r#"id:if moved { "new" } else { "jobs" }"#);
+        for content in [changed_id, format!("if moved {{ {} }} else {{ {first} }}", lists[0]), format!("if moved {{ {} }} else {{ {first} }}", lists[1])] {
+            let app = app.replace("CONTENT", &content);
+            replay(&app, &[press("Tab"), press("Down"), switch(), press("Space"), expect("events", ""), press("Tab"), press("Space"), expect("events", "0")]);
+            replay(&app, &[press("Tab"), press("Down"), press("Tab"), switch(), press("Shift+Tab"), press("Space"), expect("events", "0")]);
+        }
+        // A new frame from the original list keeps the active job.
+        replay(&app.replace("CONTENT", first), &[press("Tab"), press("Down"), switch(), press("Space"), expect("events", "1")]);
+    }
+}
+
+#[test]
+fn a_commit_cannot_dispatch_a_mixed_row_to_a_different_list() {
+    let app = WIDEN.replace("to:limit", "to:limit, hidden:limit>9").replace(
+        r#"Button("Save", id:"save", press:save)"#,
+        r#"ItemList(id:if count==3 { "original" } else { "replacement" }) {
+            ListItem(id:"send",name:"Send",press:()=>saved=1,double_press:()=>saved=2) { Text("Send") }
+            ListItem { Button("Reset",press:()=>saved=3) }
+        }"#,
+    );
+    for key in ["Space", "Enter"] {
+        replay(&app, &[Step::Fill { key: "birds".into(), text: "12".into() }, Step::Click { key: "widen".into() }, press("Tab"), press("Tab"), press(key), expect("stored", "12/0/1")]);
+    }
+}
+
+#[test]
+fn a_count_commit_can_move_the_tab_stop_without_replacing_send() {
+    let app = WIDEN.replace("to:limit", "to:limit, hidden:limit>9").replace(
+        r#"Button("Save", id:"save", press:save)"#,
+        r#"ItemList(id:"jobs") {
+            ListItem(id:"send",name:"Send",press:()=>saved=1,double_press:()=>saved=2) { Text("Send") }
+            if SHOW { ListItem { Button("Reset",press:()=>saved=3) } }
+        }"#,
+    );
+    for show in ["count==3", "count!=3"] {
+        for (key, expected) in [("Space", "12/1/1"), ("Enter", "12/2/1")] {
+            replay(
+                &app.replace("SHOW", show),
+                &[Step::Fill { key: "birds".into(), text: "12".into() }, Step::Click { key: "widen".into() }, press("Tab"), press("Tab"), press(key), expect("stored", expected)],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shorter_page_clamps_the_anchor_without_choosing_a_new_job() {
+    let app = r#"app Shorter {
+        state count = 240
+        state chosen = -1
+        view job(i:Int) {
+            ListItem(id:"job-{i}",name:"Job {i}",press:()=>chosen=i) { Text("Job {i}") }
+        }
+        view { Panel {
+            Rows(count,height:26,id:"jobs",row:i=>job(i))
+            Commands("Jobs") { Button("Shorten",id:"shorten",press:()=>count=180) }
+            Text("{chosen}",id:"events")
+        } }
+    }"#;
+    replay(
+        app,
+        &[
+            press("Tab"),
+            press("End"),
+            Step::Click { key: "shorten".into() },
+            press("Enter"),
+            press("Space"),
+            expect("events", "-1"),
+            press("Up"),
+            press("Enter"),
+            expect("events", "178"),
+            press("Down"),
+            press("Space"),
+            expect("events", "179"),
+        ],
+    );
+}
+
+#[test]
+fn changing_a_sibling_control_does_not_replace_the_job() {
+    let app = r#"app Shorter {
+        state log = ""
+        view { Panel {
+            ItemList {
+                ListItem(id:"job", name:"Open", press:()=>log+="a", double_press:()=>log+="d") { Text("Job") }
+                if SHOW { ListItem { Button("Reset", press:()=>log+="r") } }
+            }
+            Text(log,id:"events")
+        } }
+    }"#;
+    for show in ["log.is_empty", "!log.is_empty"] {
+        replay(&app.replace("SHOW", show), &[press("Tab"), press("Enter"), expect("events", "ad")]);
+    }
+}
+
+#[test]
+fn return_stays_with_the_job_when_a_sibling_leaves_the_tab_order() {
+    let app = r#"app Jobs {
+        state log = ""
+        view { Panel {
+            ItemList(id:"jobs") {
+                ListItem(id:"first",press:()=>log+="wrong") {Text("First")}
+                ListItem(id:"second",press:()=>log+="a",double_press:()=>log+="d") {Text("Second")}
+                if log.is_empty { ListItem {Button("Reset",press:()=>log+="r")} }
+            }
+            Button("Save",kind:.main,press:()=>log+="s")
+            Text(log,id:"events")
+        } }
+    }"#;
+    replay(app, &[press("Tab"), press("Tab"), press("Enter"), expect("events", "ad"), press("Enter"), expect("events", "adad"), press("Tab"), press("Space"), expect("events", "adads")]);
+    let changed = app.replace(r#"id:"jobs""#, r#"id:if log.is_empty { "old" } else { "new" }"#);
+    // A new parent does not inherit the departed row's keyboard focus.
+    replay(&changed, &[press("Tab"), press("Tab"), press("Enter"), press("Space"), expect("events", "a")]);
+}
+
+#[test]
+fn return_stays_with_the_job_when_a_sibling_gains_a_button() {
+    let app = r#"app Jobs {
+        state log = ""
+        view { Panel {
+            ItemList(id:"jobs") {
+                ListItem(id:"first",press:()=>log+="wrong") {Text("First")}
+                ListItem(id:"second",press:()=>log+="a",double_press:()=>log+="d") {Text("Second")}
+                if !log.is_empty { ListItem {Button("Reset",press:()=>log+="r")} }
+            }
+            Button("Save",kind:.main,press:()=>log+="s")
+            Text(log,id:"events")
+        } }
+    }"#;
+    replay(app, &[press("Tab"), press("Down"), press("Enter"), expect("events", "ad"), press("Enter"), expect("events", "adad"), press("Tab"), press("Space"), expect("events", "adadr")]);
+    replay(app, &[Step::Click { key: "second".into() }, press("Enter"), expect("events", "aad")]);
+}
+
+#[test]
+fn a_command_can_add_a_button_after_the_initial_cursor_or_an_arrow() {
+    let app = r#"app Jobs {
+        state log = ""
+        state show = false
+        view { Panel {
+            ItemList(id:"jobs") {
+                ListItem(id:"first",press:()=>log+="f") {Text("First")}
+                ListItem(id:"second",press:()=>log+="a",double_press:()=>log+="d") {Text("Second")}
+                if show { ListItem {Button("Reset",press:()=>log+="r")} }
+            }
+            Commands("Jobs") { Button("Show",id:"show",press:()=>show=true) }
+            Button("Save",kind:.main,press:()=>log+="s")
+            Text(log,id:"events")
+        } }
+    }"#;
+    let show = || Step::Click { key: "show".into() };
+    replay(app, &[press("Tab"), press("Down"), show(), press("Enter"), expect("events", "ad")]);
+    replay(app, &[press("Tab"), show(), press("Enter"), expect("events", "f")]);
+    let replaced = app.replace(r#"id:"second""#, r#"id:if show { "replacement" } else { "second" }"#);
+    replay(&replaced, &[press("Tab"), press("Down"), show(), press("Space"), expect("events", "")]);
+}
+
+#[test]
+fn rows_fetches_the_requested_slice_before_activation() {
+    let app = r#"app Rounds {
+        state chosen = 1
+        state picks = 0
+        state saves = 0
+        view job(i:Int) {
+            if i == 0 || i == 198 {
+                Text("Group {i}",style:.heading)
+            } else {
+                ListItem(id:"job-{i}", name:"Open {i}", selected:i == chosen, disabled:i == 199,
+                    press:()=>{ chosen=i; picks+=1 }) { Text("Job {i}") }
+            }
+        }
+        view { Panel {
+            Rows(200, id:"jobs", height:26, bring:chosen, row:i=>job(i))
+            Button("Save",kind:.main,press:()=>saves+=1)
+            Text("{chosen}/{picks}/{saves}",id:"events")
+        } }
+    }"#;
+    replay(app, &[press("Tab"), press("End"), expect("events", "1/0/0"), press("Enter"), expect("events", "197/1/0"), press("Home"), press("Space"), expect("events", "1/2/0")]);
+    let checks = r#"check rows "Walk past the initial slice" {
+        press("Tab")
+        press("Down",times:50)
+        press("Space")
+        expect screen.text("events") == "51/1/0"
+        press("Up",times:40)
+        press("Enter")
+        expect screen.text("events") == "11/2/0"
+    }"#;
+    let program = Arc::new(compile(Inputs { app, checks, ..Default::default() }).unwrap());
+    Runtime::new(program).unwrap().run_check(0).unwrap();
+}
+
+#[test]
+fn rows_skip_disabled_slices_on_the_way_to_an_available_item() {
+    let source = r#"app Rounds {
+        state chosen = 1
+        state saves = 0
+        state picks = 0
+        view job(i:Int) {
+            ListItem(id:"job-{i}", selected:i==chosen, disabled:i > 1 && i < 160 || i > 163,
+                press:()=>{ chosen=i; picks+=1 }) { Text("Job {i}") }
+        }
+        view { Panel {
+            Rows(200, id:"jobs", height:26, bring:chosen, row:i=>job(i))
+            Button("Save", kind:.main, press:()=>saves+=1)
+            Text("{chosen}/{picks}/{saves}",id:"events")
+        } }
+    }"#;
+    replay(
+        source,
+        &[
+            press("Tab"),
+            press("Down"),
+            press("Enter"),
+            expect("events", "160/1/0"),
+            press("Up"),
+            press("Space"),
+            expect("events", "1/2/0"),
+            press("End"),
+            press("Enter"),
+            expect("events", "163/3/0"),
+            press("Down"),
+            press("Space"),
+            expect("events", "163/4/0"),
+        ],
+    );
+}
+
+#[test]
+fn a_newly_loaded_nested_button_keeps_its_tab_stop_between_disabled_rows() {
+    replay(
+        r#"app Rounds {
+            state chosen = 1
+            state resets = 0
+            state saves = 0
+            view job(i:Int) {
+                if i == 35 {
+                    ListItem { Button("Reset",press:()=>resets+=1) }
+                } else {
+                    ListItem(id:"job-{i}", selected:i==chosen, disabled:i > 1 && i < 160,
+                        press:()=>chosen=i) { Text("Job {i}") }
+                }
+            }
+            view { Panel {
+                Rows(200, id:"jobs", height:26, bring:chosen, row:i=>job(i))
+                Button("Save", kind:.main, press:()=>saves+=1)
+                Text("{chosen}/{resets}/{saves}",id:"events")
+            } }
+        }"#,
+        &[press("Tab"), press("Down"), press("Home"), press("Enter"), press("Tab"), press("Space"), expect("events", "1/1/0")],
+    );
+}
+
+#[test]
+fn tab_from_a_list_reaches_the_next_button_past_disabled_groups() {
+    replay(
+        r#"app Departures {
+            state log = ""
+            view { Column {
+                Button("Back",id:"back",press:()=>log+="b")
+                ItemList(id:"trips") {
+                    Text("Local",style:.heading)
+                    ListItem(id:"first",press:()=>log+="1") { Text("Pier") }
+                    ListItem(id:"private",hidden:true,press:()=>log+="x") { Text("Private") }
+                    Text("Express",style:.heading)
+                    ListItem(id:"off",disabled:true,press:()=>log+="x") { Text("Closed") }
+                    ListItem(id:"second",press:()=>log+="2") { Text("Harbor") }
+                }
+                Column(disabled:true) {
+                    ItemList {
+                        ListItem(press:()=>log+="x") { Text("Unavailable") }
+                    }
+                    Breakdown(["Waiting"],[1],unit:"trips")
+                    Button("Remove",press:()=>log+="x")
+                }
+                Button("Next",id:"next",press:()=>log+="n")
+                Text(log,id:"events")
+            } }
+        }"#,
+        &[
+            press("Tab"),
+            press("Space"),
+            press("Tab"),
+            press("Down"),
+            press("Space"),
+            press("Tab"),
+            press("Space"),
+            expect("events", "b2n"),
+            press("Shift+Tab"),
+            press("Enter"),
+            press("Shift+Tab"),
+            press("Space"),
+            Step::Click { key: "next".into() },
+            expect("events", "b2n2bn"),
+        ],
+    );
+}
+
+#[test]
+fn a_group_with_a_checkbox_and_a_count_keeps_the_footer_in_tab_order() {
+    replay(
+        r#"app Pantry {
+            state count = 2
+            state done = false
+            state log = ""
+            view { Column {
+                ItemList {
+                    Text("Dry goods",style:.heading)
+                    ListItem(press:()=>log+="a") { Text("Rice") }
+                    Text("Produce",style:.heading)
+                    ListItem {
+                        Check(done,label:"Bought",change:v=>{done=v;log+="b"})
+                        Stepper(count,name:"Onions",from:1,to:9,change:n=>count=n)
+                    }
+                }
+                Button("Save",press:()=>log+="{count}")
+                Text(log,id:"events")
+            } }
+        }"#,
+        &[press("Tab"), press("Space"), press("Tab"), press("Space"), press("Tab"), press("Up"), press("Tab"), press("Space"), expect("events", "ab3")],
+    );
+}
+
+#[test]
+fn tab_can_leave_a_list_that_disabled_its_own_group() {
+    replay(
+        r#"app Jobs {
+            state locked = false
+            state log = ""
+            view { Column {
+                Button("Back",press:()=>log+="b")
+                Column(disabled:locked) {
+                    ItemList(id:"jobs") {
+                        ListItem(press:()=>{log+="o";locked=true}) { Text("Order") }
+                    }
+                }
+                Button("Next",kind:.main,press:()=>log+="n")
+                Text(log,id:"events")
+            } }
+        }"#,
+        &[press("Tab"), press("Tab"), press("Space"), press("Enter"), expect("events", "o"), press("Tab"), press("Space"), expect("events", "on")],
+    );
+}
+
+#[test]
+fn a_pending_row_action_needs_the_same_label_after_a_hidden_count_commits() {
+    let app = WIDEN.replace("to:limit", "to:limit, hidden:limit>9").replace(
+        r#"Button("Save", id:"save", press:save)"#,
+        r#"ItemList(id:"reports") {
+            ListItem(id:"send",name:"Send {count}",press:()=>saved=1,double_press:()=>saved=2) {
+                Text("Send {count}")
+            }
+        }"#,
+    );
+    replay(&app, &[Step::Fill { key: "birds".into(), text: "12".into() }, Step::Click { key: "widen".into() }, press("Tab"), press("Tab"), press("Enter"), expect("stored", "12/0/1")]);
+}
+
+fn rounds(count: usize, bring: usize, closed: &str) -> String {
+    r#"app Rounds {
+        state chosen = -1
+        state saves = 0
+        view job(i: Int) {
+            ListItem(id:"job-{i}", disabled:CLOSED, press:()=>chosen=i) { Text("Job {i}") }
+        }
+        view { Panel {
+            Rows(COUNT, height:30, id:"jobs", bring:BRING, row:i=>job(i))
+            Button("Save", kind:.main, press:()=>saves+=1)
+            Text("{chosen}/{saves}", id:"events")
+        } }
+    }"#
+    .replace("COUNT", &count.to_string())
+    .replace("BRING", &bring.to_string())
+    .replace("CLOSED", closed)
+}
+
+#[test]
+fn tab_finds_the_first_job_past_an_entirely_disabled_page() {
+    let app = rounds(240, 0, "i < 160");
+    let program = Arc::new(compile(Inputs { app: &app, ..Default::default() }).unwrap());
+    let opening = preview(program, &Fixture::default(), &[]).unwrap();
+    assert!(opening.view.walk().any(|n| n.key == "job-0"));
+    assert!(!opening.view.walk().any(|n| n.key == "job-160"));
+    replay(&app, &[press("Tab"), press("Space"), expect("events", "160/0"), press("Tab"), press("Space"), expect("events", "160/1")]);
+    replay(&app, &[press("Shift+Tab"), press("Shift+Tab"), press("Enter"), expect("events", "160/0")]);
+}
+
+#[test]
+fn entering_rows_starts_at_bring_and_turns_back_if_the_tail_is_disabled() {
+    for (closed, expected) in [("false", "200/0"), ("i == 200", "201/0"), ("i >= 200", "199/0"), ("i < 214", "214/0"), ("i > 120", "120/0")] {
+        replay(&rounds(240, 200, closed), &[press("Tab"), press("Enter"), expect("events", expected)]);
+    }
+}
+
+#[test]
+fn an_exhausted_search_keeps_space_and_return_until_tab_leaves_the_list() {
+    replay(&rounds(240, 0, "true"), &[press("Tab"), press("Enter"), press("Space"), expect("events", "-1/0"), press("Tab"), press("Space"), expect("events", "-1/1")]);
+    // The entire short list is already visible. There is nothing to search.
+    replay(&rounds(4, 0, "true"), &[press("Tab"), press("Space"), expect("events", "-1/1")]);
+}
+
+#[test]
+fn finding_an_editor_during_initial_tab_keeps_its_tab_stop() {
+    let app = r#"app Repairs {
+        state log = ""
+        view job(i: Int) {
+            if i == 50 { ListItem { Button("Reset", press:()=>log+="reset") } }
+            else { ListItem(disabled:i<160,press:()=>log+="opened") { Text("Job {i}") } }
+        }
+        view { Panel {
+            Rows(240, height:30, id:"jobs", row:i=>job(i))
+            Button("Save",kind:.main,press:()=>log+="saved")
+            Text(log,id:"events")
+        } }
+    }"#;
+    replay(app, &[press("Tab"), press("Enter"), press("Home"), press("Tab"), press("Space"), expect("events", "reset")]);
+}
+
+#[test]
+fn a_read_only_rows_view_and_a_disabled_parent_do_not_capture_tab() {
+    let app = r#"app Repairs {
+        state saves = 0
+        view job(i: Int) { ListItem { Text("Job {i}") } }
+        view closed(i: Int) { ListItem(press:()=>saves+=10) { Text("Job {i}") } }
+        view { Panel {
+            Rows(240, height:30, id:"lines", row:i=>job(i))
+            Column(disabled:true) { Rows(240, height:30, id:"closed", row:i=>closed(i)) }
+            Button("Save",kind:.main,press:()=>saves+=1)
+            Text("{saves}",id:"events")
+        } }
+    }"#;
+    replay(app, &[press("Tab"), press("Space"), expect("events", "1")]);
+}
