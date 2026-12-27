@@ -49,7 +49,8 @@ app Sam {
     state fled: List<Flight> = []
     state goal = Goal()
 
-    on open for line sam.water {
+    on open for lines sam.water, sam.levels {
+        settle(courses[level])
         if bowls.is_empty { fillBowls(courses[level]) }
     }
 
@@ -127,6 +128,7 @@ app Sam {
         wasRunning = false
         if level >= courses.count { reset(0); mode = .ready }
         let course = courses[level]
+        settle(course)
         let sites = bowlSites(course)
         if bowls.is_empty || bowls.any(point => !sites.contains(point)) { fillBowls(course) }
         if goal.time > 0 && goal.ground != (course.land.find(p => !p.floating && course.finish >= p.x && course.finish <= p.x + p.width)?.top ?? goal.ground) {

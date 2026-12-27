@@ -16,6 +16,24 @@ record Stage {
 
 let courses = levels()
 
+// Decide what belongs on a course once, including after a layer changes it.
+record TrailDetails { cats: Bool, squirrels: Bool, crabTop: Num? }
+let trails = courses.map(course => trailDetails(course))
+
+// @id trail-details
+fn trailDetails(course: Stage) -> TrailDetails for line sam.levels {
+    let cats = course.critters.any(c => c.kind == .cat)
+    let squirrels = course.critters.any(c => c.kind == .squirrel)
+    var crabTop: Num? = none
+    if (!course.critters.is_empty || !course.patrols.is_empty) && let ground = course.land.find(p => !p.floating && p.x <= 152 && p.x + p.width >= 186) {
+        if !course.rings.any(point => abs(point.x - 169) < 30 && abs(point.y - ground.top + 9) < 22) {
+            crabTop = ground.top
+        }
+    }
+    TrailDetails(cats: cats, squirrels: squirrels, crabTop: crabTop)
+}
+// @end
+
 // @id dune
 fn dune(x: Num, top: Num, width: Num) -> Ledge { Ledge(x: x, top: top, width: width) }
 // @end

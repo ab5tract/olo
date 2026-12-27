@@ -19,10 +19,13 @@ view score(course: Stage) for lines sam.levels, sam.pickups, sam.hearts, sam.cho
             else if reward > 0 && bonus == .full { Text("Pizza! Hearts full.", id: "healed", align: .center) }
             else if reward > 0 && bonus == .used { Text("1UP used. Back to checkpoint.", id: "saved", align: .center) }
             else if reward > 0 && bonus == .water { Text("Splash! Half a heart.", id: "splash", align: .center) }
-            else if course.scene == 1 { Text("Cats crouch before they pounce.", id: "hint-cat", align: .center) }
-            else if course.scene == 2 { Text("Squirrels lift an acorn before a toss.", id: "hint-nut", align: .center) }
-            else if course.critters.is_empty { Text("Bounce on toasters. Toast heals Sam.", id: "hint", align: .center) }
-            else { Text("Bark at cats and squirrels. Toast heals Sam.", id: "hint-bark", align: .center) }
+            else if trails[level].cats && (course.scene == 1 || !trails[level].squirrels) { Text("Cats crouch before they pounce.", id: "hint-cat", align: .center) }
+            else if trails[level].squirrels && (course.scene == 2 || !trails[level].cats || course.toast.is_empty) { Text("Squirrels lift an acorn before a toss.", id: "hint-nut", align: .center) }
+            else if !course.critters.is_empty { Text("Bark at cats and squirrels. Toast heals Sam.", id: "hint-bark", align: .center) }
+            else if !course.patrols.is_empty && !course.toast.is_empty { Text("Bounce on toasters. Toast heals Sam.", id: "hint", align: .center) }
+            else if !course.patrols.is_empty { Text("Bounce on toasters.", id: "hint-toaster", align: .center) }
+            else if !course.toast.is_empty { Text("Toast heals Sam.", id: "hint-toast", align: .center) }
+            else { Text("Run to the flag.", id: "hint-flag", align: .center) }
         }
         if !window.narrow { Text("O Rings", id: "ring-label", align: .end) }
         Text("{rings.count}/{course.rings.count}", name: "Rings", id: "rings", digits: true, value: "{rings.count}")
@@ -41,7 +44,11 @@ view trail(course: Stage) for lines sam.levels, sam.pickups, sam.toasters {
         for i, p in course.land {
             if visible(p.x, p.width, start) { sand(i, p, course.scene) }
         }
-        if visible(152, 34, start) { crab(152, course.land[0].top) }
+        if visible(152, 34, start) && let ground = trails[level].crabTop {
+            if !bowls.any(point => abs(point.x - 169) < 36 && abs(point.y - ground) < 24) {
+                crab(152, ground)
+            }
+        }
         if visible(course.finish, 46, start) && let last = course.land.find(p => !p.floating && p.x <= course.finish && p.x + p.width >= course.finish) {
             finishPole(course.finish + 8, last.top, goal.lift, floor(tick / 14) % 2)
         }

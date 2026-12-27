@@ -285,17 +285,20 @@ height and reach. List safe bowl sites in `water`. Sam picks one of
 the first two and another later site on each run. A course with no
 sites gets a search for room on the dunes. Put `pizza` on an optional
 route. The finish needs room for Sam to slide and trot past the pole.
-Version 3 calls `checkpoint` on landing and after a hit. It keeps Sam
-on the approach to the flag even if he landed moving left.
+In versions 3 and 4, `checkpoint` keeps Sam on the approach to the flag
+even if he landed moving left. Version 4 starts Sam on the dune under
+x 62 even if `land` lists a shelf first. When you edit the height of a
+dune, Sam stays on top if he was standing there. A checkpoint on that
+dune moves with it.
 Wait for the landing and his tail wag before checking the result.
 
-Here is a separate layer for Sam versions 1 through 3. Save it as
+Here is a separate layer for Sam versions 1 through 4. Save it as
 `$work/sandbar.otalk`. It appends a short course and changes the jump
 only there. Smaller vertical velocities lift Sam higher because the
 y axis points down.
 
 ```otalk-layer
-// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,3]}
+// @layer {"id":"sandbar","name":"Sandbar","app":"sam","origin":"local","version":1,"host":[1,1],"base":[1,4]}
 // @extend levels
 fn levels() -> List<Stage> for lines sam.levels, sam.sandbar {
     base().with(Stage(title: "Sandbar", finish: 820,
@@ -352,12 +355,12 @@ Use **Next Level** after a finish to carry your score forward.
 
 ## Change the controls, art and sound together
 
-On Sam versions 2 and 3 this layer gives X the same action as B, adds an
-echo to the bark and changes the collar. The player’s mute setting
+On Sam versions 2 through 4, this layer gives X the same action as B,
+adds an echo to the bark and changes the collar. The player’s mute setting
 still applies. Save the following as `$work/trail-call.otalk`.
 
 ```otalk-layer
-// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,3]}
+// @layer {"id":"trail-call","name":"Sam’s trail call","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,4]}
 // @extend binding
 fn binding(key: Text) -> Text for lines sam.keys, sam.call {
     if key == "x" { "b" } else { base(key) }
@@ -431,8 +434,8 @@ continuous motion.
 ```
 
 Compare `result.before.view` and `result.after.view`. Find the
-`level` and `sam` nodes by key. On Sam versions 2 and 3 the original game
-stays on Biscuit Bay and reports `62, 211` for Sam’s position after
+`level` and `sam` nodes by key. On Sam versions 2 through 4, the original
+game stays on Biscuit Bay and reports `62, 211` for Sam’s position after
 160 ms. The draft starts Sandbar and reports `62, 186`. His paws
 are 25 world units higher. Compare the proposed effects too.
 

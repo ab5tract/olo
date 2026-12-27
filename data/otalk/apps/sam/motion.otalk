@@ -17,6 +17,32 @@ action pause() for line sam.pause {
 }
 // @end
 
+// @id ground-at
+fn groundAt(course: Stage, x: Num) -> Ledge? for line sam.levels {
+    course.land.find(p => !p.floating && p.x <= x && x <= p.x + p.width)
+}
+// @end
+
+// @id start-spot
+fn startSpot(course: Stage) -> Spot for line sam.levels {
+    at(62, groundAt(course, 62)?.top ?? course.land[0].top)
+}
+// @end
+
+// @id settle
+action settle(course: Stage) for lines sam.levels, sam.hearts {
+    let atHome = dog.x == home.x && dog.y == home.y
+    if let dune = groundAt(course, home.x) { home.y = dune.top }
+    else { home = startSpot(course) }
+    if !dog.grounded || goal.time > 0 { return }
+    if !atHome && course.land.any(p => p.top == dog.y && dog.x >= p.x - 10 && dog.x <= p.x + p.width + 10) { return }
+    // Use the same paw clearance as land() at the edge of a dune.
+    if let dune = groundAt(course, dog.x) { dog.y = dune.top }
+    else if let edge = course.land.find(p => !p.floating && dog.x >= p.x - 10 && dog.x <= p.x + p.width + 10) { dog.y = edge.top }
+    else { dog = Dog(x: home.x, y: home.y) }
+}
+// @end
+
 // @id reset
 action reset(index: Int) for line sam.levels {
     stopMoving()
@@ -33,7 +59,7 @@ action reset(index: Int) for line sam.levels {
     flinch = 0
     look = 224
     facingFor = 0
-    home = at(62, courses[index].land[0].top)
+    home = startSpot(courses[index])
     dog = Dog(y: home.y)
     safe = 0
     tick = 0
@@ -171,7 +197,7 @@ fn checkpoint(course: Stage, point: Spot) -> Spot for line sam.hearts {
     if let last = course.land.find(p => !p.floating && p.x < pole && p.x + p.width >= pole) {
         return at(min(last.x + 52, (last.x + pole) / 2), last.top)
     }
-    at(62, course.land[0].top)
+    startSpot(course)
 }
 // @end
 

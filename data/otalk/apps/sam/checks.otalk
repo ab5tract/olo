@@ -624,3 +624,31 @@ check sam.hearts "A fall on Sunset Run keeps Sam in play." {
     expect screen.has("Pause")
     expect !screen.has("You won!")
 }
+
+check sam.hearts "Raising a dune lifts Sam and his checkpoint with it." {
+    given home = at(1012, 334)
+    given dog = Dog(x: 988, y: 334)
+    given rings = [0, 10]
+    given bowls = [at(338, 298), at(1310, 302)]
+    click("Start")
+    wait(1s)
+    expect screen.text("Hearts") == "3"
+    expect screen.text("Sam") == "988, 302"
+    hold("Left", 800ms)
+    wait(1s)
+    expect screen.text("Hearts") == "2"
+    expect screen.text("Sam") == "1012, 302"
+    expect screen.text("Rings") == "2"
+}
+
+check sam.hearts "When a dune disappears, Sam can still use the previous checkpoint." {
+    given home = at(1012, 302)
+    given dog = Dog(x: 1415, y: 306)
+    given rings = [0, 10]
+    given bowls = [at(338, 298), at(1310, 302)]
+    click("Start")
+    wait(1s)
+    expect screen.text("Hearts") == "3"
+    expect screen.text("Sam") == "1012, 302"
+    expect screen.text("Rings") == "2"
+}

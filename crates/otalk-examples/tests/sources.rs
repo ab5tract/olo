@@ -96,6 +96,78 @@ fn sam_and_kite_hollow_paint_their_packaged_art_in_the_same_window() -> Result<(
 }
 
 #[test]
+fn raising_a_dune_lifts_sam_and_his_checkpoint_in_the_restored_window() -> Result<()> {
+    let sam = demo("sam")?;
+    let mut game = otalk_runtime::Runtime::new(Arc::new(sam.effective(&[])?.compile(&[])?))?;
+    game.open()?;
+    game.key("Right", true)?;
+    game.advance(320)?;
+
+    let layer = Layer::parse(
+        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,4]}
+// @extend dune
+fn dune(x: Num, top: Num, width: Num) -> Ledge {
+    base(x, if x == -20 { 240 } else { top }, width)
+}
+"#,
+    )?;
+    let program = Arc::new(sam.effective(&[layer])?.compile(&[])?);
+    let mut raised = otalk_runtime::Runtime::new(program.clone())?;
+    raised.restore_window(&game.window_state())?;
+    let paused = raised.render(640., 360.)?;
+    assert!(paused.walk().any(|n| n.key == "resume"));
+    assert!(paused.walk().any(|n| n.key == "sam" && n.text() == "134, 240"));
+    assert!(paused.walk().any(|n| n.key == "rings" && n.text() == "1"));
+
+    raised.key("Right", true)?;
+    raised.advance(2000)?;
+    let landed = raised.render(640., 360.)?;
+    assert!(landed.walk().any(|n| n.key == "sam" && n.text() == "62, 240"));
+    assert!(landed.walk().any(|n| n.key == "hearts" && n.text() == "2"));
+
+    // His front paws can be past the edge while his back paws still
+    // touch the dune. Raising it should keep him there.
+    game.advance(1120)?;
+    let edge = game.render(640., 360.)?;
+    assert!(edge.walk().any(|n| n.key == "sam" && n.text() == "414, 298"));
+    let mut raised = otalk_runtime::Runtime::new(program)?;
+    raised.restore_window(&game.window_state())?;
+    let paused = raised.render(640., 360.)?;
+    assert!(paused.walk().any(|n| n.key == "sam" && n.text() == "414, 240"));
+    Ok(())
+}
+
+#[test]
+fn a_custom_course_uses_the_ground_under_the_crab_and_names_only_things_on_the_course() -> Result<()> {
+    let sam = demo("sam")?;
+    for (width, extras, hint, crab) in [
+        (450, "", "Run to the flag.", false),
+        (450, ", toast:[at(310,215)]", "Toast heals Sam.", false),
+        (170, ", patrols:[flyer(460,170,12)]", "Bounce on toasters.", false),
+        (450, ", patrols:[flyer(460,170,12)], toast:[at(310,215)]", "Bounce on toasters. Toast heals Sam.", true),
+    ] {
+        let layer = Layer::parse(&format!(
+            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,4]}}
+// @extend levels
+fn levels() -> List<Stage> {{
+    base().with(Stage(title:"Cove", finish:850, scene:1, water:[at(310,240)],
+        land:[shelf(498,144,112), dune(-20,240,{width}), dune(510,298,440)]{extras}))
+}}
+"#
+        ))?;
+        let mut game = otalk_runtime::Runtime::new(Arc::new(sam.effective(&[layer])?.compile(&[])?))?;
+        game.open()?;
+        game.key("4", true)?;
+        let view = game.render(840., 560.)?;
+        assert!(view.walk().any(|n| n.key == "sam" && n.text() == "62, 240"));
+        let sprite = view.walk().find(|n| n.key == "crab");
+        assert_eq!(sprite.map(|n| n.props["y"].as_f64()), crab.then_some(Some(222.)), "{hint}");
+        assert!(view.walk().any(|n| n.text() == hint), "{hint}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_game_layer_adds_art_levels_and_movement_without_host_changes() -> Result<()> {
     let sam = demo("sam")?;
     let guide = include_str!("../../otalk-lang/src/guide/games.md");
@@ -137,7 +209,7 @@ fn each_sam_layer_target_contains_one_whole_declaration() -> Result<()> {
         }
     }
     let extension = Layer::parse(
-        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,3]}
+        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,4]}
 // @extend opponent
 fn opponent(c: Critter, clock: Int) -> Animal { base(c, clock) }
 "#,
