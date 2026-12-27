@@ -317,10 +317,12 @@ impl Found {
 /// is by one list.)
 fn find(name: &str, target: &Target<'_>, pairing: bool) -> Result<Found, String> {
     let mut all = kept_here()?;
-    if target.at.is_none_or(|at| !at.starts_with("older:")) {
-        all.retain(|k| !k.address_only());
-    }
+    // A name saved for use by address still rules out a different
+    // receiver answering to that name or its prefix in typed().
     if let Some(at) = target.at {
+        if !at.starts_with("older:") {
+            all.retain(|k| !k.address_only());
+        }
         let (speaks, host) = at.strip_prefix("cast:").map_or((Speaks::AirPlay, at), |host| (Speaks::Cast, host));
         let (older, host) = host.strip_prefix("older:").map_or((false, host), |host| (true, host));
         let mut addrs = host.to_socket_addrs().ok();

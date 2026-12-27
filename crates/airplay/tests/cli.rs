@@ -1006,7 +1006,60 @@ fn an_older_pairing_without_a_key_or_id_needs_an_explicit_address() {
     assert!(!run(state, &["check", "Den", "--at", &at.to_string()]).0);
     assert!(!run_among(state, &found, &["play", "--on", "Den", "http://127.0.0.1:9/film.mp4"]).0);
     assert!(tv.lock().unwrap().asked.is_empty());
+
+    // The saved name still protects a film or screen from going to a
+    // Chromecast that happens to answer to the same name.
+    let other = Arc::new(Mutex::new(cast::fake::Tv::default()));
+    let only = format!("Den=cast:{}", cast::fake::serve(other.clone()));
+    let film = state.join("film.mp4");
+    std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
+    let film = film.to_str().unwrap();
+    for name in ["Den", "de"] {
+        for args in [&["play", name, film][..], &["show", name]] {
+            let (ok, said) = run_among(state, &only, args);
+            assert!(!ok && said.contains("Den didn't answer") && said.contains("a Chromecast"), "{said}");
+            assert!(other.lock().unwrap().asked.is_empty());
+        }
+    }
+    let listed: serde_json::Value = serde_json::from_str(&run_among(state, &only, &["list", "--json"]).1).unwrap();
+    for selected in ["cast:Den", listed[0]["device_id"].as_str().unwrap()] {
+        let (ok, said) = run_among(state, &only, &["play", selected, film]);
+        assert!(ok, "{said}");
+        assert_eq!(cast::fake::asked(&other), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
+    }
+    assert!(run_among(state, &only, &["check", "Den", "--at", &address]).0);
     assert!(run(state, &["unpair", "Den"]).0);
+}
+
+#[test]
+fn an_address_only_pairing_needs_a_name_of_its_own() {
+    use olo_airplay::older::fake;
+    let dir = own_dir();
+    let state = dir.path();
+    let path = state.join("olo/airplay/pairings.json");
+    let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
+    tv.lock().unwrap().gives_its_key = false;
+    let at = fake::serve(tv);
+    let found = format!("Den={at} 0x5A7FFFF7,0xE");
+    assert!(run_among(state, &found, &["pair", "Den", "--code", "0451"]).0);
+    let saved = std::fs::read(&path).unwrap();
+    let address = format!("older:{at}");
+    let pair = |name| run(state, &["pair", name, "--code", "0451", "--at", &address]);
+    let rows: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    for name in ["Den", "DEN", "D\ten", "cast:Den", rows[0]["device_id"].as_str().unwrap()] {
+        let (ok, said) = pair(name);
+        assert!(!ok && said.contains("another name"), "{said}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+    assert!(pair("Projector").0);
+    let both = std::fs::read(&path).unwrap();
+    let renamed = format!("Projector={at} 0x5A7FFFF7,0xE");
+    assert!(!run_among(state, &renamed, &["pair", "Projector", "--code", "0451"]).0);
+    assert_eq!(std::fs::read(&path).unwrap(), both);
+    assert!(run(state, &["check", "Projector", "--at", &address]).0);
+    assert!(run(state, &["unpair", "Projector"]).0);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert!(run_among(state, &found, &["check", "Den"]).0);
 }
 
 #[test]

@@ -178,6 +178,24 @@ pub fn id_of(new: &Proof) -> Option<String> {
 pub fn keep(new: Kept) -> io::Result<()> {
     let _alone = alone()?;
     let mut all = written()?;
+    // An address-only pairing has no other selector for --at or
+    // unpair. Check names and IDs under the same lock as the write.
+    let by_address = new.address_only();
+    // Reading a saved name strips control characters. Reject an alias
+    // that would change on disk or select a Chromecast instead.
+    let name = legible(&new.name);
+    let invalid = by_address && (name != new.name || name.trim().is_empty() || name.starts_with(CAST_NAME));
+    let lower = name.to_lowercase();
+    let conflicts = all.iter().any(|old| {
+        if by_address {
+            name.eq_ignore_ascii_case(&old.device_id) || lower == old.name.to_lowercase()
+        } else {
+            old.address_only() && (old.name.eq_ignore_ascii_case(&new.device_id) || old.name.to_lowercase() == lower)
+        }
+    });
+    if invalid || conflicts {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "choose another name for the receiver paired by address"));
+    }
     all.retain(|k| !replaces(&new, k));
     all.push(new);
     write(&all)
