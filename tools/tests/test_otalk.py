@@ -447,26 +447,35 @@ else:
             child = spawn.return_value
             child.stdout = os.fdopen(reader, "rb")
             watcher = cost["Watcher"](session)
-            self.assertEqual(spawn.call_args.args[0][-3:], ["watch", "hours", "--apply"])
             try:
+                self.assertEqual(spawn.call_args.args[0][-4:], ["watch", "hours", "--apply", "--timings"])
+                times = {"compile_us": 23, "check_us": 65, "save_overlap_us": 14, "activation_us": 82}
+                receipt = {"id": "hours", "previous": "base", "revision": "next"}
                 with os.fdopen(writer, "w") as stream:
                     for message in [{"active": "base", "changed": False}] * 2 + [
-                        {"id": "hours", "previous": "base", "revision": "next"},
-                        {"id": "hours", "previous": "base", "revision": "stale"},
-                        {"id": "hours", "previous": "next", "revision": "next"},
-                        {"id": "other", "previous": "next", "revision": "elsewhere"},
+                        {"receipt": receipt},
+                        {"receipt": receipt, "times": dict(times, save_overlap_us=66)},
+                        {"receipt": receipt, "times": times},
+                        {"receipt": dict(receipt, revision="stale"), "times": times},
+                        {"receipt": dict(receipt, previous="next"), "times": times},
+                        {"receipt": dict(receipt, id="other", previous="next"), "times": times},
+                        {"receipt": dict(receipt, previous="next", revision="another"), "times": dict(times, check_us=True)},
                         {"ok": False, "error": "Check failed"},
                     ]:
                         print(json.dumps(message), file=stream)
                 watcher.ready("base")
+                for _ in range(2):
+                    edit.write_text("Missing or impossible timings")
+                    with self.assertRaisesRegex(RuntimeError, "timings"):
+                        watcher.save(edit)
                 edit.write_text("New behavior")
                 typed = Mock()
                 start, reply = watcher.save(edit, typed)
-                self.assertEqual(reply["receipt"]["revision"], "next")
+                self.assertEqual(reply, {"receipt": receipt, "times": times})
                 typed.assert_called_once()
                 self.assertFalse(edit.exists())
                 self.assertEqual(destination.read_text(), "New behavior")
-                for error in ["stale", "stale", "unrelated", "Check failed", "Watcher stopped"]:
+                for error in ["stale", "stale", "unrelated", "timings", "Check failed", "Watcher stopped"]:
                     edit.write_text("Another edit")
                     with self.assertRaisesRegex(RuntimeError, error):
                         watcher.save(edit)

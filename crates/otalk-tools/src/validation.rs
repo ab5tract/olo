@@ -213,8 +213,19 @@ pub fn activate(registry: &Registry, draft: &Draft, actor: &str) -> Result<Recei
 /// Apply a draft from Registry::read_layers. The registry compares the
 /// editor files after checking the draft and again before publication.
 pub fn activate_watched(registry: &Registry, draft: &Draft) -> Result<Receipt> {
-    ensure!(draft.is_editor_save(), "Read the current layer files before applying an editor save.");
+    require_editor_save(draft)?;
     activate(registry, draft, "editor")
+}
+
+fn require_editor_save(draft: &Draft) -> Result<()> {
+    ensure!(draft.is_editor_save(), "Read the current layer files before applying an editor save.");
+    Ok(())
+}
+
+/// Time the same guarded editor save as `activate_watched`.
+pub fn activate_watched_measured(registry: &Registry, draft: &Draft) -> Result<(Receipt, Measurements)> {
+    require_editor_save(draft)?;
+    activate_measured(registry, draft, "editor")
 }
 
 /// Check a local approval against the prepared candidate before publication.
@@ -223,7 +234,7 @@ pub fn activate_reviewed(registry: &Registry, draft: &Draft, actor: &str, review
     activate_local(registry, draft, actor, None, Some(&review), || Ok(()))
 }
 
-/// Use only for pilot measurements. Only this entry point measures the stages of the switch.
+/// Time compilation, checks and activation for the pilot's edit measurements.
 pub fn activate_measured(registry: &Registry, draft: &Draft, actor: &str) -> Result<(Receipt, Measurements)> {
     let mut elapsed = Elapsed::default();
     let start = Instant::now();
@@ -364,6 +375,7 @@ fn the_watcher_refuses_reopened_drafts_and_ordinary_edits() -> Result<()> {
     let history = registry.history("notes")?;
     for draft in [registry.edit("notes")?, registry.load("notes", &watched.id)?] {
         assert!(activate_watched(&registry, &draft).unwrap_err().to_string().contains("current layer files"));
+        assert!(activate_watched_measured(&registry, &draft).unwrap_err().to_string().contains("current layer files"));
         assert_eq!(registry.history("notes")?, history);
     }
     Ok(())

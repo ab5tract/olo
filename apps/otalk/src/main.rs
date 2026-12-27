@@ -54,7 +54,8 @@ otalk [--profile /absolute/path] COMMAND
   adopt-feature APP FILE SHA256 | apply-feature APP DRAFT BASE
   inspect PATH | pack DIR FILE | install PATH | update PATH [CHOICES_JSON]
   measure APP LAYER           Time the checked activation of a layer
-  watch APP [--apply]         Check editor saves, optionally activate passing drafts
+  watch APP [--apply [--timings]]
+                              Check saves, apply passing drafts and optionally report times
   check APP | check-source PATH | preview APP [LAYER_PATH]
   compare APP DRAFT | effects SCREEN | stop-preview SCREEN
   preview-selected APP DRAFT FILE    Review selected fields in a private preview
@@ -269,7 +270,9 @@ fn run(args: Vec<String>) -> Result<()> {
         ["effects", name] => output(&preview::effects(&profile, name)?),
         ["stop-preview", name] => output(&preview::stop(&profile, name)?),
         ["list"] => output(&reg.list()?),
-        ["watch", id] | ["watch", id, "--apply"] => watch(&profile, id, args.len() == 3),
+        ["watch", id] => watch(&profile, id, Save::Check),
+        ["watch", id, "--apply"] => watch(&profile, id, Save::Apply),
+        ["watch", id, "--apply", "--timings"] => watch(&profile, id, Save::Measure),
         ["status", id] => output(&reg.status(id)?),
         ["history", id] => output(&reg.history(id)?),
         ["acknowledge-start", id, serial] => {
@@ -467,11 +470,29 @@ fn client(api: otalk_tools::Client) -> Result<()> {
     })
 }
 
-fn apply_watched(reg: &otalk_package::Registry, draft: &Draft) -> Result<Value> {
-    Ok(serde_json::to_value(otalk_tools::activate_watched(reg, draft)?)?)
+#[derive(Clone, Copy)]
+enum Save {
+    Check,
+    Apply,
+    Measure,
 }
 
-fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
+fn watched(reg: &otalk_package::Registry, draft: &Draft, save: Save) -> Result<Value> {
+    match save {
+        Save::Check => {
+            reg.save(draft, "editor")?;
+            let checked = otalk_tools::validate(reg, draft)?;
+            Ok(json!({"draft":draft.id,"report":checked.report}))
+        }
+        Save::Apply => Ok(serde_json::to_value(otalk_tools::activate_watched(reg, draft)?)?),
+        Save::Measure => {
+            let (receipt, times) = otalk_tools::activate_watched_measured(reg, draft)?;
+            Ok(json!({"receipt":receipt,"times":times}))
+        }
+    }
+}
+
+fn watch(profile: &Profile, id: &str, save: Save) -> Result<()> {
     let reg = profile.registry();
     let check = || -> Result<Value> {
         let draft = reg.read_layers(id)?;
@@ -480,13 +501,7 @@ fn watch(profile: &Profile, id: &str, apply: bool) -> Result<()> {
         if live.layers == draft.layers {
             return Ok(json!({"active":live.expected,"changed":false}));
         }
-        if apply {
-            // Activation saves the exact source and the checking event together.
-            return apply_watched(&reg, &draft);
-        }
-        reg.save(&draft, "editor")?;
-        let checked = otalk_tools::validate(&reg, &draft)?;
-        Ok(json!({"draft":draft.id,"report":checked.report}))
+        watched(&reg, &draft, save)
     };
     reg.follow_layers(id, || match check() {
         Ok(reply) => output(&reply),
@@ -514,23 +529,33 @@ Text("First")
         let old = reg.read_layers("notes")?;
         let newer = first.replace("First", "Second");
         std::fs::write(&path, &newer)?;
-        assert!(apply_watched(&reg, &old).unwrap_err().to_string().contains("Another save"));
+        assert!(watched(&reg, &old, Save::Measure).unwrap_err().to_string().contains("Another save"));
         assert_eq!(reg.history("notes")?.last().unwrap().phase, Phase::Cancelled);
         assert_eq!(std::fs::read_to_string(&path)?, newer);
         assert_eq!(reg.status("notes")?, original);
 
         std::fs::write(&path, first.replace("Text(", "Unknown("))?;
         let broken = reg.read_layers("notes")?;
-        assert!(apply_watched(&reg, &broken).is_err());
+        assert!(watched(&reg, &broken, Save::Apply).is_err());
         assert_eq!(reg.history("notes")?.last().unwrap().phase, Phase::Rejected);
         assert_eq!(reg.load("notes", &broken.id)?, broken);
         assert_eq!(reg.status("notes")?, original);
 
         std::fs::write(&path, newer)?;
         let fixed = reg.read_layers("notes")?;
-        let applied = apply_watched(&reg, &fixed)?;
+        let applied = watched(&reg, &fixed, Save::Apply)?;
         assert_eq!(applied["revision"], reg.status("notes")?.revision);
         assert!(reg.launch("notes", false)?.source.contains("Second"));
+        std::fs::write(&path, first)?;
+        let timed = watched(&reg, &reg.read_layers("notes")?, Save::Measure)?;
+        assert_eq!(timed["receipt"]["previous"], applied["revision"]);
+        assert_eq!(timed["receipt"]["revision"], reg.status("notes")?.revision);
+        let times = &timed["times"];
+        for key in ["compile_us", "check_us", "activation_us", "save_overlap_us"] {
+            assert!(times[key].is_u64());
+        }
+        assert!(times["save_overlap_us"].as_u64() <= times["check_us"].as_u64());
+        assert!(reg.launch("notes", false)?.source.contains("First"));
         Ok(())
     }
 

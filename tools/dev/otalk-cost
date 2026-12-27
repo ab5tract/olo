@@ -130,7 +130,7 @@ class Watcher:
         self.buffer = bytearray()
         self.seen = set()
         self.revision = None
-        self.child = subprocess.Popen([dev["PROGRAM"], "--profile", session.profile, "watch", "hours", "--apply"],
+        self.child = subprocess.Popen([dev["PROGRAM"], "--profile", session.profile, "watch", "hours", "--apply", "--timings"],
                                       cwd=ROOT, env=session.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 
     def close(self):
@@ -180,12 +180,20 @@ class Watcher:
         start = clock()
         edit.replace(self.path)
         result = self.reply(type_key)
-        revision = result.get("revision")
-        if result.get("id") != "hours" or result.get("previous") != self.revision or not revision or revision in self.seen:
+        receipt = result.get("receipt")
+        times = result.get("times")
+        fields = {"compile_us", "check_us", "activation_us", "save_overlap_us"}
+        if (not isinstance(times, dict) or set(times) != fields
+                or any(type(t) is not int or t < 0 for t in times.values())
+                or times["save_overlap_us"] > times["check_us"]):
+            raise RuntimeError("Missing or invalid activation timings. Build the matching release host.")
+        revision = receipt.get("revision") if isinstance(receipt, dict) else None
+        if (not isinstance(revision, str) or not revision or revision in self.seen
+                or receipt.get("id") != "hours" or receipt.get("previous") != self.revision):
             raise RuntimeError("Watcher returned an unrelated or stale revision.")
         self.revision = revision
         self.seen.add(revision)
-        return start, {"receipt": result, "times": {}}
+        return start, result
 
 
 def measure(session, edit, typing, watcher=None):
