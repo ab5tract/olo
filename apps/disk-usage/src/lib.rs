@@ -558,7 +558,7 @@ impl DiskUsage {
             self.folder = id;
             self.keep_current_folder();
             self.select_item(None);
-            self.list.state_mut().selected.clear();
+            self.clear_row();
         }
     }
 
@@ -570,7 +570,7 @@ impl DiskUsage {
         let from = self.folder;
         self.folder = scan.tree.read().unwrap().nodes[from as usize].parent;
         self.select_item(Some(from));
-        self.list.state_mut().selected.clear();
+        self.clear_row();
     }
 
     /// Opens a file with its application, or goes into a folder.
@@ -745,9 +745,7 @@ impl DiskUsage {
             return;
         }
         let mut tree = scan.tree.write().unwrap();
-        for &id in gone {
-            tree.remove(id);
-        }
+        tree.remove(gone);
         if permanent && (self.history.can_undo() || self.history.can_redo()) {
             Step::forget(&mut self.history, &tree, gone.iter().copied().collect(), false);
         }
@@ -763,7 +761,7 @@ impl DiskUsage {
         }
         if selection_gone {
             self.select_item(None);
-            self.list.state_mut().selected.clear();
+            self.clear_row();
         }
         self.pointer = Pointer::default();
     }
@@ -784,10 +782,10 @@ impl DiskUsage {
                     if let Some(name) = to.file_name() {
                         t.set_name(*id, name);
                     }
-                    t.put_back(*id);
                     ids.push(*id);
                 }
             }
+            t.put_back(&ids);
             if !renamed.is_empty() {
                 Step::forget(&mut self.history, &t, renamed, true);
             }
@@ -889,7 +887,7 @@ impl DiskUsage {
                     self.show_review(index);
                 }
                 self.pointer = Pointer::default();
-                self.list.state_mut().selected.clear();
+                self.clear_row();
                 let rows = self.rows();
                 if let Some(row) = self.selected.and_then(|id| rows.iter().position(|&i| i == id)) {
                     self.list.select_row(row);
@@ -1107,8 +1105,31 @@ impl DiskUsage {
                 rows.reverse();
             }
         }
+        if rows != self.rows.3 {
+            // A held click or drag still names a row in the old order.
+            self.list.cancel_row_press();
+        }
         self.rows = (key.0, key.1, key.2, rows.clone());
         rows
+    }
+
+    fn clear_row(&self) {
+        let mut state = self.list.state_mut();
+        state.selected.clear();
+        state.anchor = None;
+        state.cursor = None;
+        state.roving = false;
+    }
+
+    fn sync_row(&self, rows: &[NodeId]) {
+        let Some(row) = self.selected.and_then(|id| rows.iter().position(|&r| r == id)) else {
+            self.clear_row();
+            return;
+        };
+        let mut state = self.list.state_mut();
+        if state.single() != Some(row) || state.cursor() != Some(row) {
+            state.select(row);
+        }
     }
 
     /// Back to where things were before a reload, once the scan has got
@@ -1412,13 +1433,7 @@ impl DiskUsage {
         // The name takes what the others leave (inside the list's border and
         // scroll bar), the last filling to the edge.
         let columns = list_columns(list_w - 2.0 - SCROLL_BAR);
-        let want: Vec<usize> = self.selected.and_then(|s| rows.iter().position(|&r| r == s)).into_iter().collect();
-        {
-            let mut state = self.list.state_mut();
-            if state.selected.iter().copied().collect::<Vec<_>>() != want {
-                state.selected = want.into_iter().collect();
-            }
-        }
+        self.sync_row(&rows);
         // Each row's bar in its slice's colour, tying the list to the
         // rings.
         let hues: HashMap<NodeId, Hsla> = self.slices.iter().filter(|s| s.ring == 1).map(|s| (s.node, s.color)).collect();

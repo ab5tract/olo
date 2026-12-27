@@ -346,6 +346,7 @@ impl FolderWin {
 
     pub(crate) fn begin_active_selection(&mut self) -> (&mut Vec<Entry>, &mut ListState) {
         if self.view != crate::ViewMode::Columns {
+            self.cancel_restored_selection();
             return self.current_mut();
         }
         if self.active_pane().is_none() {

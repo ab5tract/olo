@@ -420,6 +420,15 @@ impl ListModel {
         }
     }
 
+    /// Drop a held row or selection band when the row order changes.
+    /// A press on a column title or divider still belongs to that column.
+    pub fn cancel_row_press(&self) {
+        let mut model = self.0.borrow_mut();
+        if matches!(model.drag, Some(Drag::Press { .. })) {
+            model.drag = None;
+        }
+    }
+
     /// The list’s scroll position. Use set_offset_once_laid_out to
     /// restore a visit after replacing the rows.
     pub fn scroll(&self) -> ScrollHandle {
@@ -2373,6 +2382,25 @@ fn divider_at(x: Pixels, b: Bounds<Pixels>) -> Bounds<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_rows_cancels_a_held_row_but_leaves_the_header_alone() {
+        let list = ListModel::new(false);
+        for (row, band, open) in [(Some(1), false, true), (Some(1), false, false), (None, true, false)] {
+            let base = list.state().band(Mods::default());
+            list.0.borrow_mut().drag = Some(Drag::Press { from: Point::default(), at: Point::default(), row, base, band, now: Point::default(), defer: row.is_some(), open });
+            list.cancel_row_press();
+            assert!(list.0.borrow().drag.is_none());
+        }
+        let revision = list.0.borrow().rows_revision;
+        list.0.borrow_mut().drag = Some(Drag::Title { column: 0, x: px(6.), moved: false });
+        list.cancel_row_press();
+        assert!(matches!(list.0.borrow().drag, Some(Drag::Title { column: 0, .. })));
+        list.0.borrow_mut().drag = Some(Drag::Divider { column: 1, x: px(86.), width: 80. });
+        list.cancel_row_press();
+        assert!(matches!(list.0.borrow().drag, Some(Drag::Divider { column: 1, .. })));
+        assert_eq!(list.0.borrow().rows_revision, revision);
+    }
 
     #[test]
     fn a_cell_is_where_its_column_is_shown() {

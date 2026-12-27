@@ -440,6 +440,28 @@ impl From<&Entry> for EntryIdentity {
     }
 }
 
+/// The hosted window records the identity from the original listing.
+/// Checking a saved selection never needs a second filesystem lookup.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedIdentity {
+    directory: bool,
+    link: bool,
+    kind: String,
+    ident: (u64, u64),
+}
+
+impl SavedIdentity {
+    fn of(entry: &Entry) -> Option<Self> {
+        let EntryIdentity { directory, link, kind, ident } = EntryIdentity::from(entry);
+        Some(Self { directory, link, kind: kind.name().to_owned(), ident: ident? })
+    }
+
+    pub(super) fn matches(&self, entry: &Entry) -> bool {
+        let id = EntryIdentity::from(entry);
+        id.ident == Some(self.ident) && id.directory == self.directory && id.link == self.link && id.kind.name() == self.kind
+    }
+}
+
 pub struct FolderWin {
     pub path: PathBuf,
     hosted: Option<Hosted>,
@@ -1899,6 +1921,7 @@ impl FolderWin {
             },
         };
         let Some(to) = to else { return k.key_char.is_some() };
+        self.cancel_restored_selection();
         self.list.move_to(to, extend);
         self.reveal_icon(to, 0.0, cx);
         cx.invalidate();
@@ -2024,6 +2047,7 @@ impl FolderWin {
     // ---- the icon views ----------------------------------------------------
 
     fn icon_press(&mut self, e: &MouseDownEvent, cx: &mut Cx<Self>) {
+        self.cancel_restored_selection();
         if self.editing.is_some() {
             self.end_rename(true, cx);
         }
@@ -2362,6 +2386,7 @@ impl FolderWin {
         .row_key(|f: &FolderWin, row| f.entries.get(row).map_or(0, |e| style::key((dated_row_key(e), f.editing.as_ref().is_some_and(|r| r.path == e.path)))))
         .type_select(move |_, i| names.get(i).cloned().unwrap_or_default())
         .on_select(cx.listener(|f: &mut FolderWin, _: &(), cx| {
+            f.cancel_restored_selection();
             let s = f.list_model.state().clone();
             f.list.selected = s.selected;
             f.list.anchor = s.anchor;
@@ -2399,6 +2424,7 @@ impl FolderWin {
         // (Past its rows, the folder's own menu, as on an icon view's background.)
         .on_context_past_rows(cx.listener(|f: &mut FolderWin, at: &Point<Pixels>, cx| {
             f.end_path_edit(cx);
+            f.cancel_restored_selection();
             f.list.selected.clear();
             f.context_menu(false, *at, cx);
             cx.invalidate();

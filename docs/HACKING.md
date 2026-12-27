@@ -5791,6 +5791,10 @@ it.
   selected row, or on a name, that moves three points calls `on_drag`
   with the row (for the app to carry it: DiskUsage's Collector). Columns
   wider together than the view scroll sideways under a horizontal bar.
+  When the rows change order during a click or drag, call
+  `ListModel::cancel_row_press()` to cancel the press or selection band.
+  DiskUsage does this when Undo moves a file to another row. The user
+  can still finish sorting or resizing a column by its header.
   `ListModel::focus(cx)` gives a list the keyboard (a tab shown whose
   list is what it is for). `ListModel::reveal(row)` scrolls a row
   selected in code into the middle (olo-kit: `reveal(cx, row)`, once

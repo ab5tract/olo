@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Reopen the same file selection in OTalk Tracker
+
+*09:16*
+
+Read me.txt stays selected when Tracker reopens its folder. If a different file takes its place, Tracker leaves the new file unselected.
+
+![Reopen the same file selection in OTalk Tracker](2026-12-27/091612-reopen-the-same-file-selection-in-otalk-tracker.png)
+
 ### Sam remembers the rings he fetched
 
 *09:01*

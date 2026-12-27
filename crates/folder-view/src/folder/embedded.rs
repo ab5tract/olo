@@ -25,6 +25,8 @@ struct Kept {
     #[serde(flatten)]
     folder: SavedFolder,
     navigator: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    selected_identities: Vec<Option<SavedIdentity>>,
 }
 
 fn mode(name: &str) -> Option<ViewMode> {
@@ -67,13 +69,22 @@ impl FolderWin {
         crate::holder().register(id, cx.messenger());
         let mut window = Self::new(id, path, view, crate::hidden(), cx);
         window.hosted = Some(Hosted { id, navigator, restored: saved.is_some(), requested: None });
-        if let Some(Kept { folder: saved, .. }) = saved {
-            if saved.own_sort {
-                window.sort = Some(saved.sort);
-            }
-            window.restore_columns(saved.location_path().as_deref(), &saved.selected_paths());
+        if let Some(saved) = saved {
+            window.restore_kept(saved);
         }
         window
+    }
+
+    fn restore_kept(&mut self, saved: Kept) {
+        let folder = saved.folder;
+        if folder.own_sort {
+            self.sort = Some(folder.sort);
+        }
+        let paths = folder.selected_paths();
+        // Older windows kept the folder and paths but no file identities.
+        let location = folder.location_path().or_else(|| paths.first().and_then(|p| fs::parent_of(p)));
+        self.restore_columns(location.as_deref(), &[]);
+        self.restore_selection(paths, saved.selected_identities);
     }
 
     /// An unrelated redraw can arrive before the view change reaches
@@ -145,14 +156,30 @@ impl FolderWin {
             selected: Vec::new(),
             selected_bytes: Vec::new(),
         };
-        if let Ok(saved) = serde_json::to_string(&Kept { folder: state, navigator: self.navigator_visible() }) {
+        if let Ok(saved) = serde_json::to_string(&Kept { folder: state, navigator: self.navigator_visible(), selected_identities: Vec::new() }) {
             cx.emit(NewFolderWindow(saved));
         }
     }
 
+    fn kept(&self) -> Kept {
+        let navigator = self.navigator_visible();
+        // Another reload may arrive before the listing. Keep its original
+        // identities until the worker supplies the current entries.
+        let dir = self.current_dir();
+        if let Some((_, PendingSelection::Restored(paths, ids))) = self.pending_select.iter().find(|(d, _)| *d == dir) {
+            return Kept { folder: self.saved_folder(paths.clone()), navigator, selected_identities: ids.clone() };
+        }
+        let folder = self.state_for_restore();
+        let (entries, list) = self.current();
+        let selected: std::collections::HashMap<_, _> = list.selected.iter().filter_map(|&i| entries.get(i)).map(|e| (&e.path, e)).collect();
+        // SavedFolder groups UTF-8 names before the raw Unix names.
+        let selected_identities = folder.selected_paths().iter().map(|p| SavedIdentity::of(selected.get(p)?)).collect();
+        Kept { folder, navigator, selected_identities }
+    }
+
     pub fn opaque_state(&self) -> Option<String> {
         self.hosted.as_ref()?;
-        serde_json::to_string(&Kept { folder: self.state_for_restore(), navigator: self.navigator_visible() }).ok()
+        serde_json::to_string(&self.kept()).ok()
     }
 }
 
@@ -195,6 +222,88 @@ pub(super) fn paint_location(g: &mut Painter, cavity: Bounds<Pixels>, baseline: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_restore_reopens_the_folder_and_selects_only_the_same_entries() {
+        crate::test_language::in_language("en", || {
+            let scratch = crate::test_dir::new("folder-restore-");
+            let root = scratch.path();
+            let old = root.join("Invoice");
+            let same = root.join("Receipt");
+            for path in [&old, &same] {
+                std::fs::write(path, b"sample").unwrap();
+            }
+            let legacy = serde_json::json!({
+                "path": root, "size": [720, 480], "view": "List", "sort": ["Size", false],
+                "own_sort": true, "navigator": false, "selected": [&old, &same]
+            });
+            let reopen = |snapshot: String, replace: bool| {
+                let (send, recv) = std::sync::mpsc::channel();
+                let root = root.to_owned();
+                let paths = [old.clone(), same.clone()];
+                let mut entries = paths.iter().map(|p| fs::entry(p).unwrap()).collect::<Vec<_>>();
+                if replace {
+                    entries[0].ident = entries[1].ident;
+                }
+                let window_root = root.clone();
+                let mut lint = olo_kit::lint::Lint::new();
+                lint.tree_after(
+                    &olo_kit::WindowOptions::new("Files", 720., 480.),
+                    move |cx| FolderWin::new(1, window_root.clone(), ViewMode::List, false, cx),
+                    move |_, cx| {
+                        if replace {
+                            // A watcher can report both rows before the
+                            // first directory listing finishes.
+                            let early = cx.new_view(|cx| FolderWin::restored(&snapshot, cx));
+                            early.update(cx, |view, _| {
+                                view.sort = Some((SortKey::Name, true));
+                                view.entries = entries.clone();
+                                view.select_pending(0, false);
+                                assert!(view.selected_paths().is_empty());
+                                assert_eq!(view.step_selection(1).unwrap().path, paths[0]);
+                                let saved: Kept = serde_json::from_str(&view.opaque_state().unwrap()).unwrap();
+                                assert_eq!(saved.folder.selected_paths(), paths[..1]);
+                                view.listed(&root, view.root_generation, Ok(entries.clone()), None, None, None);
+                                assert_eq!(view.selected_paths(), paths[..1]);
+                            });
+                        }
+                        let child = cx.new_view(|cx| FolderWin::restored(&snapshot, cx));
+                        child.update(cx, |view, _| {
+                            let early = view.opaque_state().unwrap();
+                            view.dirty = replace;
+                            view.listed(&root, view.root_generation, Ok(entries.clone()), None, None, None);
+                            assert_eq!(view.current_dir(), root);
+                            assert_eq!(view.sort, Some((SortKey::Size, false)));
+                            assert!(!view.navigator_visible());
+                            let restored = view.selected_paths();
+                            if replace {
+                                assert!(view.loading);
+                                view.sort = Some((SortKey::Name, true));
+                                view.resort();
+                                assert_eq!(view.step_selection(-1).unwrap().path, paths[0]);
+                                view.listed(&root, view.root_generation, Ok(entries), None, None, None);
+                                assert_eq!(view.selected_paths(), paths[..1]);
+                                view.sort = Some((SortKey::Size, false));
+                                view.resort();
+                            }
+                            view.select_paths(&paths);
+                            let explicit = view.selected_paths();
+                            send.send((early, restored, explicit, view.opaque_state().unwrap())).unwrap();
+                        });
+                    },
+                );
+                recv.try_recv().unwrap()
+            };
+            let (_, unverified, selected, saved) = reopen(legacy.to_string(), false);
+            assert!(unverified.is_empty());
+            assert_eq!(selected.len(), 2);
+            let (waiting, unchanged, _, _) = reopen(saved, false);
+            assert_eq!(unchanged, selected);
+            let (_, restored, explicit, _) = reopen(waiting, true);
+            assert_eq!(restored, [same]);
+            assert_eq!(explicit, selected);
+        });
+    }
 
     #[test]
     fn the_folder_icon_gives_way_before_the_location_is_shortened() {

@@ -13,7 +13,7 @@ use olo_kit_base::list::{ListState, matching_rows};
 
 use crate::{
     ViewMode,
-    folder::{EntryIdentity, FolderMsg, FolderWin},
+    folder::{EntryIdentity, FolderMsg, FolderWin, SavedIdentity},
     fs,
     fs::Entry,
     watch,
@@ -26,13 +26,14 @@ pub enum PendingSelection {
     History(PathBuf),
     Folder(PathBuf),
     Items(Vec<PathBuf>),
+    Restored(Vec<PathBuf>, Vec<Option<SavedIdentity>>),
 }
 
 impl PendingSelection {
     fn as_slice(&self) -> &[PathBuf] {
         match self {
             Self::History(path) | Self::Folder(path) => std::slice::from_ref(path),
-            Self::Items(paths) => paths,
+            Self::Items(paths) | Self::Restored(paths, _) => paths,
         }
     }
 }
@@ -632,6 +633,22 @@ impl FolderWin {
         self.request_selection(k, dir, PendingSelection::Items(paths));
     }
 
+    // A watch event can show a row before the listing arrives. A new
+    // choice there supersedes the selection saved with the old window.
+    pub(super) fn cancel_restored_selection(&mut self) {
+        self.pending_select.retain(|(_, request)| !matches!(request, PendingSelection::Restored(..)));
+    }
+
+    pub(super) fn restore_selection(&mut self, paths: Vec<PathBuf>, identities: Vec<Option<SavedIdentity>>) {
+        let Some(dir) = paths.first().and_then(|p| fs::parent_of(p)) else { return };
+        if identities.len() != paths.len() {
+            return;
+        }
+        let Some(k) = self.column_of(&dir) else { return };
+        self.active = k;
+        self.request_selection(k, dir, PendingSelection::Restored(paths, identities));
+    }
+
     fn request_selection(&mut self, k: usize, dir: PathBuf, selection: PendingSelection) {
         self.pending_select.retain(|(d, _)| *d != dir);
         if !self.select_in(k, &selection) {
@@ -644,6 +661,11 @@ impl FolderWin {
     pub(crate) fn select_pending(&mut self, k: usize, landed: bool) {
         let dir = self.column_at(k).0.to_owned();
         let Some((_, selection)) = self.pending_select.iter().find(|(d, _)| *d == dir).cloned() else { return };
+        // Apply the saved selection once, on the complete listing. A
+        // partial selection could grow while a double click is held.
+        if !landed && matches!(selection, PendingSelection::Restored(..)) {
+            return;
+        }
         if let PendingSelection::History(path) | PendingSelection::Folder(path) = &selection
             && self.known_file(k, path)
         {
@@ -658,7 +680,9 @@ impl FolderWin {
             self.active = self.panes.len();
         }
         let loading = if k == 0 { self.loading } else { self.panes[k - 1].loading };
-        if all || (landed && !loading) {
+        // After the first complete listing, a refresh reconciles the
+        // current selection with the new entries by identity.
+        if all || (landed && (!loading || matches!(selection, PendingSelection::Restored(..)))) {
             self.pending_select.retain(|(d, _)| *d != dir);
         }
     }
@@ -667,9 +691,14 @@ impl FolderWin {
     /// true if the column lists them all.
     fn select_in(&mut self, k: usize, selection: &PendingSelection) -> bool {
         let paths = selection.as_slice();
-        let folders_only = !matches!(selection, PendingSelection::Items(_));
         let (_, entries, list) = self.column_at(k);
-        let rows: Vec<usize> = matching_rows(paths.iter().map(PathBuf::as_path), entries.iter().map(|e| e.path.as_path())).filter(|&i| !folders_only || entries[i].is_dir).collect();
+        let rows: Vec<usize> = if let PendingSelection::Restored(_, identities) = selection {
+            let expected: HashMap<_, _> = paths.iter().zip(identities).collect();
+            entries.iter().enumerate().filter_map(|(i, e)| expected.get(&e.path)?.as_ref()?.matches(e).then_some(i)).collect()
+        } else {
+            let folders_only = !matches!(selection, PendingSelection::Items(_));
+            matching_rows(paths.iter().map(PathBuf::as_path), entries.iter().map(|e| e.path.as_path())).filter(|&i| !folders_only || entries[i].is_dir).collect()
+        };
         let Some(&first) = rows.first() else { return paths.is_empty() };
         list.select(first);
         list.selected.extend(rows.iter().copied());
