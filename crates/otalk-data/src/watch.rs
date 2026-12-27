@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use otalk_lang::access::Access;
-use otalk_store::{Door, Find, Seen, data::Subscription};
+use otalk_store::{Door, Find, Seen, Store, Touched, data::Subscription};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, timerfd_create, timerfd_settime};
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,10 @@ impl Stream {
     }
 
     pub fn next(&mut self, door: &mut Door, socket: &UnixStream) -> Result<Batch> {
+        self.next_with(door, socket, Store::touched_since)
+    }
+
+    fn next_with(&mut self, door: &mut Door, socket: &UnixStream, mut load: impl FnMut(&Store, i64) -> Result<Vec<Touched>>) -> Result<Batch> {
         loop {
             if self.invalid(door) || (!self.window && self.gap(door)?) {
                 self.reset(door)?;
@@ -198,7 +202,8 @@ impl Stream {
             let latest = if self.window { self.sequence } else { door.store.newest()? };
             if self.sequence < latest {
                 let mut changes = Vec::new();
-                let page = door.store.touched_since(self.sequence)?;
+                let since = self.sequence;
+                let page = load(&door.store, since)?;
                 for t in &page {
                     for query in &self.queries {
                         let (before, after) = door.project_change(query, t, now())?;
@@ -216,6 +221,12 @@ impl Stream {
                     if changes.len() >= 256 {
                         break;
                     }
+                }
+                // A legacy import can replace an occurrence after the gap
+                // check. Refresh the snapshot even if a filter hides its new owner.
+                if page.iter().any(|t| t.id.contains('@')) && since < door.store.oldest_cursor()? {
+                    self.reset(door)?;
+                    continue;
                 }
                 if page.is_empty() {
                     self.sequence = latest
@@ -247,5 +258,46 @@ impl Stream {
                 self.reset(door)?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otalk_store::{Archive, Archived, Edit, Long, Parts, Who, repeat};
+    use serde_json::json;
+
+    #[test]
+    fn a_literal_imported_after_the_gap_check_replaces_the_watch_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let db = Store::open(dir.path())?;
+        let code = r#"app Hours {
+            needs Event read because "Show the next meeting"
+            view { for e in Event.all() { Text(e.title) } }
+        }"#;
+        let ready = db.bind("hours", Parts { title: "Hours".into(), code: code.into(), ..Default::default() }, 0)?;
+        db.grant(&ready, &Access::Read("Event".into()), Long::Always, 0)?;
+        let mut door = Door::new(&db, ready);
+        let who = Who::default();
+        let series = "atlas@work";
+        let id = format!("{series}@{}", repeat::local(0, &db.zone()).0);
+        let body = json!({"title":"Weekly","start":0,"end":3_600_000,"repeat":{"every":"week"}});
+        db.edit(&[Edit::Add { kind: "Event".into(), id: series.into(), body }], &who)?;
+        let find = Find { kind: "Event".into(), between: Some((0, 3_600_000)), ..Default::default() };
+        let mut stream = Stream::new(&mut door, Some(find), None, None, false)?;
+        let (socket, _keep) = UnixStream::pair()?;
+        let first = stream.next(&mut door, &socket)?;
+        assert_eq!(first.changes[0].id.as_ref(), id);
+        db.edit(&[Edit::Add { kind: "Task".into(), id: "other".into(), body: json!({"text":"Other work"}) }], &who)?;
+        let next = stream.next_with(&mut door, &socket, |db, since| {
+            let body = json!({"title":"Imported","start":0,"end":3_600_000});
+            let old = Archived { kind: "Event".into(), id: id.as_str().into(), revision: 1, body: Arc::new(body) };
+            db.import(&Archive { format: 1, records: vec![old], excluded: vec![], retained_by_source: vec![] }, &who)?;
+            db.touched_since(since)
+        })?;
+        assert!(next.initial);
+        assert_eq!(next.changes.len(), 1);
+        assert_eq!(next.changes[0].row.as_ref().unwrap().body["title"], "Imported");
+        Ok(())
     }
 }

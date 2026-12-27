@@ -81,7 +81,7 @@ pub(crate) fn apply(door: &Door, request: Request, edits: Vec<Mutation>, preview
 
 fn stale(door: &Door, kind: &Arc<str>, id: &Arc<str>, expected: i64) -> Result<Option<Stale>> {
     let source = &door.ready.vias[kind].kind;
-    let current = door.store.revision(source, otalk_store::repeat::split_id(id).0)?;
+    let current = door.store.revision(source, id)?;
     Ok((current != expected).then(|| Stale { kind: kind.clone(), id: id.clone(), expected, current }))
 }
 

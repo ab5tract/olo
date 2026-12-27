@@ -1,10 +1,11 @@
 //! Versioned storage for your data. Writes append new versions instead of overwriting, and copies
 //! store only deltas over a base snapshot.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, params, params_from_iter};
@@ -107,8 +108,40 @@ pub enum Edit {
 /// Reserve the final date suffix even when the new ID contains an earlier “@”.
 /// Older archives can already contain literal IDs with that spelling.
 pub(crate) fn check_new_id(id: &str) -> Result<()> {
-    anyhow::ensure!(!id.rsplit_once('@').is_some_and(|(_, suffix)| suffix.parse::<jiff::civil::Date>().is_ok()), "A new record ID cannot end in “@” followed by a date.");
+    anyhow::ensure!(dated(id).is_none(), "A new record ID cannot end in “@” followed by a date.");
     Ok(())
+}
+
+pub(crate) fn dated(id: &str) -> Option<(&str, Date)> {
+    let (base, suffix) = id.rsplit_once('@')?;
+    Some((base, suffix.parse().ok()?))
+}
+
+// Before the final date suffix was reserved, an ID with two @ signs
+// could name a stored record. Keep the name through deletion and undo.
+fn resolve<'a>(id: &'a str, literal: impl FnOnce() -> Result<bool>) -> Result<(&'a str, Option<Date>)> {
+    let Some((base, day)) = dated(id) else { return Ok((id, None)) };
+    // Date parsing also accepts timestamps. Resolve an ambiguous name
+    // only if it matches the ID that a range query would generate.
+    if base.contains('@') && (id != format!("{base}@{day}") || literal()?) {
+        return Ok((id, None));
+    }
+    Ok((base, Some(day)))
+}
+
+pub(crate) fn target<'a>(c: &Connection, space: Space, kind: &str, id: &'a str) -> Result<(&'a str, Option<Date>)> {
+    resolve(id, || Ok(revision(c, space, kind, id)? != 0))
+}
+
+// Include deleted and filtered records. A range query must not generate
+// an ID that a literal record already owns in this snapshot.
+pub(crate) fn reserved(c: &Connection, space: Space, kind: &str, base: &str) -> Result<BTreeSet<String>> {
+    let prefix = format!("{base}@");
+    // In the binary ID index, 'A' immediately follows '@'.
+    let limit = format!("{base}A");
+    let mut q = c.prepare_cached("select id from things where kind=?1 and id>=?2 and id<?3 and seq<=?4 and (next is null or next>?4)")?;
+    let rows = q.query_map(params![kind, prefix, limit, space.base], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 impl Edit {
@@ -123,15 +156,20 @@ impl Edit {
         }
     }
 
-    /// Applies this edit to `body` and returns the resulting JSON, handling `@YYYY-MM-DD`
-    /// occurrence IDs for repeating records.
+    /// Applies this edit to a supplied body. Only a store can distinguish a
+    /// generated occurrence from an older literal ID with several @ signs.
+    /// Without that lookup, such IDs keep their original literal meaning.
     pub fn apply(&self, body: Option<&J>, zone: &TimeZone) -> Result<Option<J>> {
+        self.apply_on(body, zone, repeat::split_id(self.id()).1)
+    }
+
+    pub(crate) fn apply_on(&self, body: Option<&J>, zone: &TimeZone, day: Option<Date>) -> Result<Option<J>> {
         match self {
             Edit::Add { id, body, .. } => {
                 check_new_id(id)?;
                 Ok(Some(body.clone()))
             }
-            Edit::Delete { id, .. } => match (repeat::split_id(id).1, body) {
+            Edit::Delete { .. } => match (day, body) {
                 (Some(day), Some(b)) => {
                     let mut b = b.clone();
                     if repeat::on_day(&b, day, zone).is_some() {
@@ -141,9 +179,9 @@ impl Edit {
                 }
                 _ => Ok(None),
             },
-            Edit::Change { id, fields, .. } => {
+            Edit::Change { fields, .. } => {
                 let body = body.ok_or_else(|| anyhow!("That no longer exists."))?;
-                let once = match repeat::split_id(id).1 {
+                let once = match day {
                     Some(day) => Some(repeat::on_day(body, day, zone).ok_or_else(|| anyhow!("That occurrence no longer exists."))?),
                     None => None,
                 };
@@ -278,7 +316,7 @@ pub(crate) fn select(c: &Connection, space: Space, find: &Find) -> Result<Vec<Ro
     let mut args = vec![Sql::Text(find.kind.to_string())];
     let (mut near, mut far) = (" and far = 0".to_string(), " and far = 1".to_string());
     let occurrences = if let Some(id) = &find.id {
-        let (base, day) = repeat::split_id(id);
+        let (base, day) = target(c, space, &find.kind, id)?;
         args.push(Sql::Text(base.to_string()));
         for t in [&mut near, &mut far] {
             t.push_str(&format!(" and id = ?{}", args.len()));
@@ -479,14 +517,36 @@ impl Store {
         })
     }
 
+    // Resolving a name or expanding a series can require a second query
+    // to tell whether an older record owns the generated ID. A preview
+    // already holds its writer lock and reads from a fixed base.
+    pub(crate) fn read_records<T>(&self, id: Option<&str>, expand: bool, query: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let multiple = id.map_or(expand, |id| id.rsplit_once('@').is_some_and(|(base, _)| base.contains('@')));
+        if !multiple || !self.is_live() {
+            return self.read(query);
+        }
+        self.read(|c| {
+            let t = c.unchecked_transaction()?;
+            let out = query(&t)?;
+            t.commit()?;
+            Ok(out)
+        })
+    }
+
     /// Queries records matching `find`, ordered by creation time (`born`).
     pub fn find(&self, find: &Find) -> Result<Vec<Row>> {
-        self.read(|c| select(c, self.space(), find))
+        self.read_records(find.id.as_deref(), false, |c| select(c, self.space(), find))
+    }
+
+    pub(crate) fn target<'a>(&self, kind: &str, id: &'a str) -> Result<(&'a str, Option<Date>)> {
+        resolve(id, || self.read(|c| Ok(revision(c, self.space(), kind, id)? != 0)))
     }
 
     pub fn get(&self, kind: &str, id: &str) -> Result<Option<J>> {
-        let (id, day) = repeat::split_id(id);
-        let body = self.read(|c| one(c, self.space(), kind, id))?.flatten();
+        let (body, day) = self.read_records(Some(id), false, |c| {
+            let (base, day) = target(c, self.space(), kind, id)?;
+            Ok((one(c, self.space(), kind, base)?.flatten(), day))
+        })?;
         Ok(match (body, day) {
             (Some(b), Some(day)) => repeat::on_day(&b, day, &self.zone()).map(|o| repeat::as_once(&b, &o)),
             (b, _) => b,
@@ -557,8 +617,13 @@ impl Store {
         });
     }
 
+    /// An occurrence shares its series revision. An older record whose
+    /// literal ID ends in a date retains its own revision through deletion.
     pub fn revision(&self, kind: &str, id: &str) -> Result<i64> {
-        self.read(|c| revision(c, self.space(), kind, id))
+        self.read_records(Some(id), false, |c| {
+            let base = if kind.starts_with("keep ") { id } else { target(c, self.space(), kind, id)?.0 };
+            revision(c, self.space(), kind, base)
+        })
     }
 
     /// Returns a monotonic generation counter incremented whenever `kind` changes.
@@ -638,13 +703,13 @@ impl Store {
 pub(crate) fn edit_in(t: &Connection, space: Space, edits: &[Edit], who: &Who, zone: &TimeZone) -> Result<()> {
     let mut rules: HashMap<Arc<str>, Vec<otalk_lang::rules::Rule>> = HashMap::new();
     for e in edits {
-        let id = repeat::split_id(e.id()).0;
+        let (id, day) = target(t, space, e.kind(), e.id())?;
         let old = one(t, space, e.kind(), id)?.flatten();
         anyhow::ensure!(!matches!(e, Edit::Add { .. }) || old.is_none(), "A record already has this ID.");
         if matches!(e, Edit::Delete { .. }) && old.is_none() {
             continue;
         }
-        let new = e.apply(old.as_ref(), zone)?;
+        let new = e.apply_on(old.as_ref(), zone, day)?;
         // Skip no-op edits that leave the record unchanged.
         if matches!((&old, &new), (Some(a), Some(b)) if same(a, b)) {
             continue;
@@ -654,7 +719,7 @@ pub(crate) fn edit_in(t: &Connection, space: Space, edits: &[Edit], who: &Who, z
                 rules.insert(e.kind().clone(), crate::rules::rules_of(t, e.kind())?);
             }
             let both = (old.as_ref(), new);
-            if let Some(broken) = crate::rules::check(t, space, (e.kind(), e.id()), &rules[e.kind()], both, zone, &[])? {
+            if let Some(broken) = crate::rules::check(t, space, (e.kind(), id, day), &rules[e.kind()], both, zone, &[])? {
                 return Err(broken.into());
             }
         }

@@ -398,7 +398,7 @@ impl Store {
 fn restore(t: &Connection, kind: &str, id: &str, current: Option<&J>, target: Option<&J>, who: &Who, zone: &jiff::tz::TimeZone) -> Result<()> {
     if let Some(body) = target {
         let rules = crate::rules::rules_of(t, kind)?;
-        if let Some(fault) = crate::rules::check(t, Space::LIVE, (kind, id), &rules, (current, body), zone, &[])? {
+        if let Some(fault) = crate::rules::check(t, Space::LIVE, (kind, id, None), &rules, (current, body), zone, &[])? {
             return Err(fault.into());
         }
     }

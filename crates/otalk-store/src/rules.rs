@@ -179,8 +179,15 @@ pub(crate) fn keep(t: &Connection, app: i64, kind: &str, record: &Record) -> Res
 
 /// Returns the first rule newly violated by `new` (compared to `old`), checking `@date` occurrences
 /// and cross-record uniqueness against both stored records and staged `open` edits.
-pub(crate) fn check(c: &Connection, space: Space, (kind, id): (&str, &str), rules: &[Rule], (old, new): (Option<&J>, &J), zone: &TimeZone, open: &[(Arc<str>, J)]) -> Result<Option<Broken>> {
-    let (base, day) = repeat::split_id(id);
+pub(crate) fn check(
+    c: &Connection,
+    space: Space,
+    (kind, base, day): (&str, &str, Option<jiff::civil::Date>),
+    rules: &[Rule],
+    (old, new): (Option<&J>, &J),
+    zone: &TimeZone,
+    open: &[(Arc<str>, J)],
+) -> Result<Option<Broken>> {
     let was = |r: &Rule| old.is_some_and(|o| broken_by(std::slice::from_ref(r), o).next().is_some());
     if let Some(r) = broken_by(rules, new).find(|r| !was(r)) {
         return Ok(Some(Broken(r.because.clone())));
@@ -278,12 +285,12 @@ impl Store {
 
     /// Dry-runs `edit` against active rules and returns the first violation, if any.
     pub fn would_break(&self, edit: &crate::data::Edit) -> Result<Option<Broken>> {
-        self.read(|c| {
-            let id = edit.id();
-            let old = crate::data::one(c, self.space(), edit.kind(), repeat::split_id(id).0)?.flatten();
-            let Some(new) = edit.apply(old.as_ref(), &self.zone())? else { return Ok(None) };
+        self.read_records(Some(edit.id()), false, |c| {
+            let (base, day) = crate::data::target(c, self.space(), edit.kind(), edit.id())?;
+            let old = crate::data::one(c, self.space(), edit.kind(), base)?.flatten();
+            let Some(new) = edit.apply_on(old.as_ref(), &self.zone(), day)? else { return Ok(None) };
             let rules = rules_of(c, edit.kind())?;
-            check(c, self.space(), (edit.kind(), id), &rules, (old.as_ref(), &new), &self.zone(), &[])
+            check(c, self.space(), (edit.kind(), base, day), &rules, (old.as_ref(), &new), &self.zone(), &[])
         })
     }
 }

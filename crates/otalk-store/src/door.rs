@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use crate::gate::Purpose;
 use anyhow::Result;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use otalk_lang::access::Access;
 use otalk_lang::check::Need;
 use otalk_lang::rules::Rule;
+use rusqlite::Connection;
 use serde_json::{Map, Value as J, json};
 
 use crate::apps::{Ready, Via, keeps};
@@ -52,6 +54,8 @@ fn gone(kind: &str) -> String {
 
 struct Pending {
     edit: Edit,
+    base: Arc<str>,
+    day: Option<Date>,
     access: Access,
     scope: Scope,
     reason: Said,
@@ -104,6 +108,12 @@ pub struct Door {
     /// Rule violation that caused the last edit to fail, if any.
     pub broken: Option<Broken>,
     observed: BTreeMap<(Arc<str>, Arc<str>), i64>,
+    // If a literal takes a generated name, the revision seen under its
+    // old meaning still guards that name. Siblings share the series revision.
+    occurrences: BTreeMap<(Arc<str>, Arc<str>), i64>,
+    // A series with an @ in its ID and each of its occurrences share a
+    // revision. Preserve the link until the app receives the selected page.
+    sources: BTreeMap<i64, Arc<str>>,
     pub scope: Scope,
     pub waits: bool,
     request: Option<crate::Request>,
@@ -112,7 +122,21 @@ pub struct Door {
 impl Door {
     pub fn new(store: &Store, ready: Arc<Ready>) -> Door {
         let (zone, space) = (store.zone(), store.space());
-        Door { store: store.clone(), ready, space, zone, open: Vec::new(), count: 0, broken: None, observed: BTreeMap::new(), scope: Scope::default(), waits: false, request: None }
+        Door {
+            store: store.clone(),
+            ready,
+            space,
+            zone,
+            open: Vec::new(),
+            count: 0,
+            broken: None,
+            observed: BTreeMap::new(),
+            occurrences: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            scope: Scope::default(),
+            waits: false,
+            request: None,
+        }
     }
 
     pub fn refresh_zone(&mut self) {
@@ -171,7 +195,9 @@ impl Door {
             let count = self.store.how_many(&via.kind)?;
             return Ok(if self.dispatch(&access, now)? == May::Yes { count } else { 0 });
         }
-        Ok(self.unobserved(find, now)?.len())
+        let count = self.unobserved(find, now)?.len();
+        self.sources.clear();
+        Ok(count)
     }
     pub fn things(&mut self, find: &Find, now: i64) -> Result<Vec<Seen>> {
         let rows = self.unobserved(find, now)?;
@@ -182,6 +208,10 @@ impl Door {
     /// A filter, count or page can inspect rows that never reach the app.
     /// Only the caller knows which revisions the app actually saw.
     pub fn unobserved(&mut self, find: &Find, now: i64) -> Result<Vec<Seen>> {
+        self.read_with(find, now, Self::rows)
+    }
+
+    fn read_with(&mut self, find: &Find, now: i64, load: impl FnOnce(&Self, &Connection, &Via, &Find) -> Result<Vec<(Row, bool)>>) -> Result<Vec<Seen>> {
         self.refresh_binding()?;
         self.waits = false;
         let generation = self.store.gate_count();
@@ -193,10 +223,17 @@ impl Door {
         }
         let via = self.readable(&find.kind)?;
         let Some(f) = self.translated(&via, find)? else { return Ok(vec![]) };
-        let rows = self.rows(&via, &f)?;
-        let out = self.show(&via, find, &f, &rows, now);
+        let (rows, out) = self.store.read_records(f.id.as_deref(), f.between.is_some() || f.each, |c| {
+            let rows = load(self, c, &via, &f)?;
+            let out = self.show(&via, find, &f, &rows, now, Some(c))?;
+            Ok((rows, out))
+        })?;
         if generation != self.store.gate_count() || self.store.permission(&self.ready, &access, &self.scope, now, Purpose::Dispatch)? != May::Yes {
             return Ok(vec![]);
+        }
+        self.sources.clear();
+        if f.between.is_some() || f.each || f.id.is_some() {
+            self.sources.extend(rows.into_iter().filter_map(|(row, _)| (row.id.contains('@') && repeat::repeats(&row.body)).then_some((row.revision, row.id))));
         }
         Ok(out)
     }
@@ -204,8 +241,20 @@ impl Door {
     pub fn delivered(&mut self, alias: &str, rows: &[Seen]) {
         let Some(kind) = self.ready.vias.get(alias).map(|via| &via.kind) else { return };
         for row in rows {
-            self.observed.insert((kind.clone(), split_id(&row.id).0.into()), row.revision);
+            if let Some(base) = self.sources.get(&row.revision)
+                && base != &row.id
+            {
+                let alias = (kind.clone(), row.id.clone());
+                self.observed.remove(&alias);
+                self.occurrences.insert(alias, row.revision);
+                self.observed.insert((kind.clone(), base.clone()), row.revision);
+            } else {
+                let key = (kind.clone(), split_id(&row.id).0.into());
+                self.occurrences.remove(&key);
+                self.observed.insert(key, row.revision);
+            }
         }
+        self.sources.clear();
     }
 
     fn translated(&self, via: &Via, find: &Find) -> Result<Option<Find>> {
@@ -279,7 +328,7 @@ impl Door {
             let mut out = vec![];
             for (via, find, f) in &reads {
                 let rows = crate::data::select(&t, self.space, f)?.into_iter().map(|r| (r, false)).collect::<Vec<_>>();
-                out.extend(self.show(via, find, f, &rows, now).into_iter().map(|row| (find.kind.clone(), row)));
+                out.extend(self.show(via, find, f, &rows, now, Some(&t))?.into_iter().map(|row| (find.kind.clone(), row)));
             }
             t.commit()?;
             Ok((seq, out))
@@ -296,18 +345,22 @@ impl Door {
     pub fn project_change(&self, find: &Find, change: &Touched, now: i64) -> Result<(Vec<Seen>, Vec<Seen>)> {
         let none = (vec![], vec![]);
         let Some(via) = self.ready.vias.get(&find.kind) else { return Ok(none) };
-        if via.kind != change.kind || find.id.as_ref().is_some_and(|id| split_id(id).0 != &*change.id) || !self.may_observe(&find.kind, now)? {
+        if via.kind != change.kind || !self.may_observe(&find.kind, now)? {
+            return Ok(none);
+        }
+        if let Some(id) = &find.id
+            && self.store.target(&via.kind, id)?.0 != &*change.id
+        {
             return Ok(none);
         }
         let via = self.readable(&find.kind)?;
         let Some(f) = self.translated(&via, find)? else { return Ok(none) };
         let side = |body: &Option<Arc<J>>| {
-            body.as_ref().map_or(vec![], |body| {
-                let row = Row { id: change.id.clone(), body: body.clone(), revision: change.seq, born: 0 };
-                self.show(&via, find, &f, &[(row, false)], now)
-            })
+            let Some(body) = body else { return Ok(vec![]) };
+            let row = Row { id: change.id.clone(), body: body.clone(), revision: change.seq, born: 0 };
+            self.show(&via, find, &f, &[(row, false)], now, None)
         };
-        Ok((side(&change.before), side(&change.after)))
+        Ok((side(&change.before)?, side(&change.after)?))
     }
 
     /// Apply the same projection to a change as to an initial query.
@@ -331,55 +384,55 @@ impl Door {
     }
 
     /// Reads include this turn's staged changes.
-    fn rows(&self, via: &Via, f: &Find) -> Result<Vec<(Row, bool)>> {
-        let mut rows: Vec<(Row, bool)> = self.store.find(f)?.into_iter().map(|r| (r, false)).collect();
-        let over = self.over(&via.kind)?;
+    fn rows(&self, c: &Connection, via: &Via, f: &Find) -> Result<Vec<(Row, bool)>> {
+        let mut rows: Vec<(Row, bool)> = crate::data::select(c, self.space, f)?.into_iter().map(|r| (r, false)).collect();
+        let over = self.over(c, &via.kind)?;
         if over.is_empty() {
             return Ok(rows);
         }
         rows.retain(|(r, _)| !over.contains_key(&r.id));
-        let id = f.id.as_deref().map(|i| split_id(i).0);
+        let id = f.id.as_deref().map(|i| crate::data::target(c, self.space, &via.kind, i)).transpose()?.map(|(base, _)| base);
         for (i, (born, body, waiting)) in over {
             if let Some(b) = body
                 && id.is_none_or(|id| *id == *i)
             {
-                rows.push((Row { revision: self.store.revision(&via.kind, &i)?, id: i, body: Arc::new(b), born }, waiting));
+                rows.push((Row { revision: crate::data::revision(c, self.space, &via.kind, &i)?, id: i, body: Arc::new(b), born }, waiting));
             }
         }
         rows.sort_by_key(|(r, _)| r.born);
         Ok(rows)
     }
 
-    fn over(&self, kind: &str) -> Result<Overlay> {
+    fn over(&self, c: &Connection, kind: &str) -> Result<Overlay> {
         let mut out: BTreeMap<Arc<str>, (i64, Option<J>, bool)> = BTreeMap::new();
         for pending in &self.open {
             let e = &pending.edit;
             if **e.kind() != *kind {
                 continue;
             }
-            let id: Arc<str> = split_id(e.id()).0.into();
+            let id = pending.base.clone();
             if !out.contains_key(&id) {
-                let now = self.store.read(|c| crate::data::born(c, self.space, kind, &id))?;
+                let now = crate::data::born(c, self.space, kind, &id)?;
                 let (born, body) = now.unwrap_or((i64::MAX, None));
                 out.insert(id.clone(), (born, body, false));
             }
             let entry = out.get_mut(&id).expect("just added");
             // If an overlaid edit targets a record that was already deleted, omit it.
-            entry.1 = e.apply(entry.1.as_ref(), &self.zone).unwrap_or(None);
+            entry.1 = e.apply_on(entry.1.as_ref(), &self.zone, pending.day).unwrap_or(None);
         }
         Ok(out)
     }
 
-    fn show(&self, via: &Via, asked: &Find, f: &Find, rows: &[(Row, bool)], now: i64) -> Vec<Seen> {
+    fn show(&self, via: &Via, asked: &Find, f: &Find, rows: &[(Row, bool)], now: i64, snapshot: Option<&Connection>) -> Result<Vec<Seen>> {
         let one_by_one = via.lenses.iter().any(|l| l.one_by_one);
         let touches = |b: &J, (from, to): (i64, i64)| match (b["start"].as_i64(), b["end"].as_i64()) {
             (Some(s), Some(e)) => s < to && (e > from || (s == e && s >= from)),
             _ => false,
         };
-        let day = f.id.as_deref().and_then(|i| split_id(i).1);
+        let named = f.id.as_deref().and_then(crate::data::dated);
         // A named occurrence bypasses range expansion. A lens can also
         // postpone the range check until it computes the displayed times.
-        let check_range = if day.is_some() || f.between.is_none() { asked.between } else { None };
+        let check_range = if named.is_some() || f.between.is_none() { asked.between } else { None };
         let mut out = Vec::new();
         for (r, waiting) in rows {
             let mut add = |id: Arc<str>, body: &Arc<J>| {
@@ -389,14 +442,29 @@ impl Door {
                 }
                 out.push(Seen { revision: r.revision, id, waiting: *waiting, body });
             };
-            if let Some(day) = day {
+            if let Some((base, day)) = named
+                && base == &*r.id
+            {
                 if let Some(o) = repeat::on_day(&r.body, day, &self.zone) {
                     add(f.id.as_deref().unwrap_or(&r.id).into(), &Arc::new(repeat::as_once(&r.body, &o)));
                 }
             } else if repeat::repeats(&r.body) && f.id.is_none() && (f.between.is_some() || one_by_one) {
                 let (from, to) = f.between.unwrap_or_else(|| stretch(f, &r.body, now));
-                for o in repeat::times(&r.body, from, to, &self.zone) {
-                    add(format!("{}@{}", r.id, o.day).into(), &Arc::new(repeat::as_once(&r.body, &o)));
+                let times = repeat::times(&r.body, from, to, &self.zone);
+                if times.is_empty() {
+                    continue;
+                }
+                let reserved = if r.id.contains('@') {
+                    let names = |c: &Connection| crate::data::reserved(c, self.space, &via.kind, &r.id);
+                    if let Some(c) = snapshot { names(c)? } else { self.store.read(names)? }
+                } else {
+                    Default::default()
+                };
+                for o in times {
+                    let id = format!("{}@{}", r.id, o.day);
+                    if !reserved.contains(&id) {
+                        add(id.into(), &Arc::new(repeat::as_once(&r.body, &o)));
+                    }
                 }
             } else if f.between.is_none_or(|b| touches(&r.body, b)) {
                 add(r.id.clone(), &r.body);
@@ -406,7 +474,7 @@ impl Door {
         if f.between.is_some() {
             out.sort_by_key(|s| s.body["start"].as_i64());
         }
-        out
+        Ok(out)
     }
 
     /// Projects a stored record through the lens chain and strips fields outside `via.fields`.
@@ -487,8 +555,27 @@ impl Door {
     pub fn expect_revision(&mut self, kind: &str, id: &str, expected: i64) -> Result<()> {
         let via = self.ready.vias.get(kind).ok_or_else(|| anyhow::anyhow!("Unknown kind."))?;
         let key = (via.kind.clone(), split_id(id).0.into());
+        self.occurrences.remove(&key);
         self.observed.insert(key, expected);
         Ok(())
+    }
+
+    fn edit_target(&mut self, kind: &Arc<str>, id: &Arc<str>) -> Result<(Arc<str>, Option<Date>, i64)> {
+        let (base, day) = self.store.target(kind, id)?;
+        let base: Arc<str> = if day.is_some() { base.into() } else { id.clone() };
+        let key = (kind.clone(), base.clone());
+        // An import or a permanent removal may have changed which record
+        // owns this name since the app read it. Prefer that original revision.
+        let alias = (kind.clone(), id.clone());
+        let seen = self.observed.get(&alias).or_else(|| self.observed.get(&key)).or_else(|| if day.is_none() { self.occurrences.get(&alias) } else { None });
+        let expected = if let Some(&revision) = seen {
+            revision
+        } else {
+            let revision = self.store.read(|c| crate::data::revision(c, self.space, kind, &base))?;
+            self.observed.insert(key, revision);
+            revision
+        };
+        Ok((base, day, expected))
     }
 
     pub fn edit(&mut self, what: Do, said: Said) -> std::result::Result<Arc<str>, String> {
@@ -514,19 +601,11 @@ impl Door {
         } {
             return Err("The app cannot write that field.".into());
         }
-        if let Do::Change { id, .. } | Do::Delete { id, .. } = &what {
-            let base: Arc<str> = split_id(id).0.into();
-            let key = (via.kind.clone(), base.clone());
-            if !self.observed.contains_key(&key) {
-                let revision = self.store.revision(&via.kind, &base).map_err(|e| e.to_string())?;
-                self.observed.insert(key, revision);
-            }
-        }
         self.broken = None;
         // Validation rules declared by the app on its own kind.
         let types = &self.ready.program.types;
         let own = types.record(&kind).map_or(vec![], |r| types.records[r as usize].rules.clone());
-        let edit = match what {
+        let (edit, base, day, expected) = match what {
             Do::Add { body, .. } => {
                 let mut body = body;
                 self.keeps_to(&own, None, &body)?;
@@ -538,15 +617,17 @@ impl Door {
                     Some(request) => self.added_id(request, self.open.len()).map_err(|e| e.to_string())?,
                     None => self.store.new_id(),
                 };
-                Edit::Add { kind: via.kind.clone(), id, body }
+                (Edit::Add { kind: via.kind.clone(), id: id.clone(), body }, id, None, 0)
             }
             Do::Delete { id, .. } => {
-                let stored = self.stored(&via, &id).map_err(|e| e.to_string())?.ok_or_else(|| gone(&kind))?;
+                let (base, day, expected) = self.edit_target(&via.kind, &id).map_err(|e| e.to_string())?;
+                let stored = self.stored(&via, &base, day).map_err(|e| e.to_string())?.ok_or_else(|| gone(&kind))?;
                 self.through(&kind, &via, &Arc::new(stored)).ok_or_else(|| gone(&kind))?;
-                Edit::Delete { kind: via.kind.clone(), id }
+                (Edit::Delete { kind: via.kind.clone(), id }, base, day, expected)
             }
             Do::Change { id, fields, .. } => {
-                let stored = self.stored(&via, &id).map_err(|e| e.to_string())?.ok_or_else(|| gone(&kind))?;
+                let (base, day, expected) = self.edit_target(&via.kind, &id).map_err(|e| e.to_string())?;
+                let stored = self.stored(&via, &base, day).map_err(|e| e.to_string())?.ok_or_else(|| gone(&kind))?;
                 if let Some((f, _)) = fields.iter().find(|(f, _)| only.as_ref().is_some_and(|o| !o.contains(f))) {
                     return Err(format!("The app never declared that it changes `{f}`."));
                 }
@@ -569,14 +650,13 @@ impl Door {
                     fields = changed(below, &new);
                 }
                 let fields = fields.into_iter().filter(|(f, v)| !same(&stages[0][f.as_str()], v)).collect();
-                Edit::Change { kind: via.kind.clone(), id, fields }
+                (Edit::Change { kind: via.kind.clone(), id, fields }, base, day, expected)
             }
         };
         // Validate the post-edit record against data rules (deletions skip rule checks).
         let id = edit.id().clone();
-        let base = split_id(&id).0.to_string();
         if !matches!(edit, Edit::Delete { .. }) {
-            let found = self.breaks(&via, &own, &base, &edit).map_err(|e| e.to_string())?;
+            let found = self.breaks(&via, &own, &base, day, &edit).map_err(|e| e.to_string())?;
             if let Some(b) = found {
                 let says = b.to_string();
                 self.broken = Some(b);
@@ -584,8 +664,7 @@ impl Door {
             }
         }
         self.count += 1;
-        let expected = self.observed.get(&(edit.kind().clone(), base.as_str().into())).copied().unwrap_or(0);
-        self.open.push(Pending { edit, access, expected, scope: self.scope.clone(), reason: said, digest });
+        self.open.push(Pending { edit, base, day, access, expected, scope: self.scope.clone(), reason: said, digest });
         Ok(id)
     }
 
@@ -602,10 +681,10 @@ impl Door {
 
     /// Checks whether `edit` breaks any rule on the stored kind, taking other staged edits in this
     /// batch into account.
-    fn breaks(&self, via: &Via, own: &[Rule], base: &str, edit: &Edit) -> Result<Option<Broken>> {
-        let mut over = self.over(&via.kind)?;
-        let mine = over.remove(base).map(|(_, b, _)| b);
+    fn breaks(&self, via: &Via, own: &[Rule], base: &str, day: Option<Date>, edit: &Edit) -> Result<Option<Broken>> {
         self.store.read(|c| {
+            let mut over = self.over(c, &via.kind)?;
+            let mine = over.remove(base).map(|(_, b, _)| b);
             let mut rules = rules_of(c, &via.kind)?;
             // Include the app's own rules directly when testing an uncommitted version whose rules
             // are not in the DB yet.
@@ -616,20 +695,19 @@ impl Door {
                 Some(b) => b,
                 None => one(c, self.space, &via.kind, base)?.flatten(),
             };
-            let Some(new) = edit.apply(old.as_ref(), &self.zone)? else { return Ok(None) };
+            let Some(new) = edit.apply_on(old.as_ref(), &self.zone, day)? else { return Ok(None) };
             let open: Vec<(Arc<str>, J)> = over.into_iter().filter_map(|(id, (_, b, _))| Some((id.to_string().into(), b?))).collect();
-            crate::rules::check(c, self.space, (&via.kind, edit.id()), &rules, (old.as_ref(), &new), &self.zone, &open)
+            crate::rules::check(c, self.space, (&via.kind, base, day), &rules, (old.as_ref(), &new), &self.zone, &open)
         })
     }
 
     /// Fetches the current stored body (including staged edits), expanding an `@date`
     /// occurrence ID if present.
-    fn stored(&self, via: &Via, id: &str) -> Result<Option<J>> {
-        let (base, day) = split_id(id);
-        let body = match self.over(&via.kind)?.remove(base) {
-            Some((_, b, _)) => b,
-            None => self.store.read(|c| one(c, self.space, &via.kind, base))?.flatten(),
-        };
+    fn stored(&self, via: &Via, base: &str, day: Option<Date>) -> Result<Option<J>> {
+        let body = self.store.read(|c| match self.over(c, &via.kind)?.remove(base) {
+            Some((_, b, _)) => Ok(b),
+            None => Ok(one(c, self.space, &via.kind, base)?.flatten()),
+        })?;
         Ok(match (body, day) {
             (Some(b), Some(d)) => repeat::on_day(&b, d, &self.zone).map(|o| repeat::as_once(&b, &o)),
             (b, _) => b,
@@ -684,6 +762,7 @@ impl Door {
             String::new()
         };
         let mut saved = vec![];
+        let mut revisions = vec![];
         let result = self.store.step(|t| {
             if !self.store.active(&self.ready)? {
                 return Ok(May::No);
@@ -698,15 +777,16 @@ impl Door {
                 return Ok(May::Yes);
             }
             let mut operations = std::collections::BTreeSet::new();
-            for Pending { edit: e, access, scope, expected, .. } in &open {
+            for Pending { edit: e, base, day, access, scope, expected, .. } in &open {
                 if operations.insert((access, scope)) {
                     let may = self.store.permission(&self.ready, access, scope, now, Purpose::Check)?;
                     if may != May::Yes {
                         return Ok(may);
                     }
                 }
-                let actual = crate::data::revision(t, self.space, e.kind(), split_id(e.id()).0)?;
-                if actual != *expected {
+                let target = crate::data::target(t, self.space, e.kind(), e.id())?;
+                let actual = crate::data::revision(t, self.space, e.kind(), target.0)?;
+                if actual != *expected || target != (base.as_ref(), *day) {
                     // Report the alias and occurrence the app edited. The underlying record can include other fields.
                     let kind = match access {
                         Access::Add(kind) | Access::Change(kind) | Access::Delete(kind) => kind.to_string(),
@@ -726,7 +806,7 @@ impl Door {
             let mut who = Who { app: format!("app {}", self.ready.app), action, at, ..Default::default() };
             let mut prev = crate::batch::cursor(t)?;
             let first = prev;
-            for Pending { edit: e, access: a, reason: said, scope, .. } in &open {
+            for Pending { edit: e, base, access: a, reason: said, scope, .. } in &open {
                 who.why = said.as_ref().map(|(s, _)| s.to_string()).or_else(|| self.need(a).map(|n| n.because.to_string())).unwrap_or_default();
                 crate::data::edit_in(t, self.space, std::slice::from_ref(e), &who, &self.zone)?;
                 if self.space.is_live() {
@@ -736,7 +816,15 @@ impl Door {
                         origin.actor = scope.caller.clone()
                     }
                     crate::batch::attribute(t, &origin, prev)?;
-                    prev = crate::batch::cursor(t)?;
+                    let next = crate::batch::cursor(t)?;
+                    // A no-op leaves the previous observation in place. Each
+                    // write gets its own revision even if more edits follow.
+                    if next != prev {
+                        revisions.push(((e.kind().clone(), base.clone()), next));
+                    }
+                    prev = next;
+                } else if base.contains('@') {
+                    revisions.push(((e.kind().clone(), base.clone()), crate::data::revision(t, self.space, e.kind(), base)?));
                 }
             }
             self.store_kept(t, &mut saved, action, at)?;
@@ -750,8 +838,18 @@ impl Door {
         })?;
         if result == May::Yes {
             self.remember(saved);
-            for Pending { edit: e, .. } in &open {
-                self.observed.remove(&(e.kind().clone(), split_id(e.id()).0.into()));
+            self.observed.extend(revisions);
+            for Pending { edit, base, expected, .. } in &open {
+                if base.contains('@') && edit.id() != base {
+                    // The app may have learned this ID from a watch and the
+                    // edit result without ever reading it through this door.
+                    let revision = *self.observed.entry((edit.kind().clone(), base.clone())).or_insert(*expected);
+                    let alias = (edit.kind().clone(), edit.id().clone());
+                    self.observed.remove(&alias);
+                    self.occurrences.insert(alias, revision);
+                } else if !self.space.is_live() && !base.contains('@') {
+                    self.observed.remove(&(edit.kind().clone(), base.clone()));
+                }
             }
             self.store.changed(open.iter().map(|p| p.edit.kind().clone()));
         }
@@ -1051,4 +1149,103 @@ fn stretch(f: &Find, body: &J, now: i64) -> (i64, i64) {
         }
     }
     (from, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Archive, Archived, Long, Parts};
+
+    #[test]
+    fn an_import_between_reading_a_series_and_expanding_it_keeps_one_snapshot() -> Result<()> {
+        for exact in [false, true] {
+            let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+            let db = Store::open(dir.path())?;
+            let code = r#"app Hours {
+                needs Event read because "Show the next event"
+                view { for e in Event.all() { Text(e.title) } }
+            }"#;
+            let ready = db.bind("hours", Parts { title: "Hours".into(), code: code.into(), ..Default::default() }, 0)?;
+            db.grant(&ready, &Access::Read("Event".into()), Long::Always, 0)?;
+            let mut app = Door::new(&db, ready);
+            let series = "atlas@work";
+            let id = format!("{series}@{}", repeat::local(0, &db.zone()).0);
+            let who = Who::default();
+            let weekly = json!({"title":"Weekly","start":0,"end":3_600_000,"repeat":{"every":"week"}});
+            db.edit(&[Edit::Add { kind: "Event".into(), id: series.into(), body: weekly }], &who)?;
+            let rev = db.revision("Event", &id)?;
+            let find = Find { kind: "Event".into(), id: exact.then(|| id.clone()), between: (!exact).then_some((0, 3_600_000)), ..Default::default() };
+            let access = db.access_revision();
+            let shown = app.read_with(&find, 0, |app, c, via, query| {
+                let (base, _) = crate::data::target(c, Space::LIVE, "Event", &id)?;
+                let rows = app.rows(c, via, query)?;
+
+                // After the import, the series title can change without ever
+                // appearing under the ID the imported record has taken.
+                let body = json!({"title":"Imported","start":0,"end":3_600_000});
+                let old = Archived { kind: "Event".into(), id: id.as_str().into(), revision: 1, body: Arc::new(body) };
+                db.import(&Archive { format: 1, records: vec![old], excluded: vec![], retained_by_source: vec![] }, &who)?;
+                let fields = [("title".into(), json!("New series title"))].into_iter().collect();
+                db.edit(&[Edit::Change { kind: "Event".into(), id: series.into(), fields }], &who)?;
+                assert_eq!(one(c, Space::LIVE, "Event", base)?.flatten().unwrap()["title"], "Weekly");
+                assert_eq!(crate::data::revision(c, Space::LIVE, "Event", base)?, rev);
+                Ok(rows)
+            })?;
+            assert_eq!(shown.len(), 1);
+            assert_eq!(db.access_revision(), access);
+            assert_eq!(shown[0].body["title"], "Weekly");
+            assert_eq!(app.things(&find, 0)?[0].body["title"], "Imported");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_turn_remembers_each_revision_through_delete_add_and_a_second_save() -> Result<()> {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let db = Store::open(dir.path())?;
+        let code = r#"app Tasks {
+            needs Task read, add, change, delete because "Replace and rename tasks"
+            view {
+                Button("New", press: () => { add Task(text: "New") })
+                for t in Task.all() {
+                    Button(t.text, press: () => { change t { text = "Renamed" } })
+                    Button("Remove", press: () => { delete t })
+                }
+            }
+        }"#;
+        let ready = db.bind("tasks", Parts { title: "Tasks".into(), code: code.into(), ..Default::default() }, 0)?;
+        for need in &ready.program.needs {
+            db.grant(&ready, &need.access, Long::Always, 0)?;
+        }
+        let mut app = Door::new(&db, ready);
+        let kind: Arc<str> = "Task".into();
+        let first: Arc<str> = "first".into();
+        let stage = |app: &mut Door, edit| app.edit(edit, None).map_err(anyhow::Error::msg);
+        let seen = |app: &Door, id: &Arc<str>| app.observed.get(&(kind.clone(), id.clone())).copied();
+        db.edit(&[Edit::Add { kind: kind.clone(), id: first.clone(), body: json!({"text":"First"}) }], &Who::default())?;
+        app.things(&Find { kind: kind.clone(), ..Default::default() }, 0)?;
+        app.begin();
+        stage(&mut app, Do::Delete { kind: kind.clone(), id: first.clone() })?;
+        let next = stage(&mut app, Do::Add { kind: kind.clone(), body: json!({"text":"Next"}) })?;
+        assert_eq!(app.commit(1, 0)?, May::Yes);
+        let deleted = db.revision(&kind, &first)?;
+        let added = db.revision(&kind, &next)?;
+        assert!(deleted < added);
+        assert_eq!(seen(&app, &first), Some(deleted));
+        assert_eq!(seen(&app, &next), Some(added));
+
+        let change = |text: &str| Do::Change { kind: kind.clone(), id: next.clone(), fields: vec![("text".into(), json!(text))] };
+        app.begin();
+        stage(&mut app, change("Renamed"))?;
+        stage(&mut app, change("Renamed"))?;
+        assert_eq!(app.commit(2, 0)?, May::Yes);
+        assert_eq!(seen(&app, &next), Some(db.revision(&kind, &next)?));
+        let fields = [("text".into(), json!("Elsewhere"))].into_iter().collect();
+        db.edit(&[Edit::Change { kind: kind.clone(), id: next.clone(), fields }], &Who::default())?;
+        app.begin();
+        stage(&mut app, change("Stale"))?;
+        assert!(app.commit(3, 0).is_err());
+        assert_eq!(db.get(&kind, &next)?.unwrap()["text"], "Elsewhere");
+        Ok(())
+    }
 }

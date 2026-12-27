@@ -79,6 +79,7 @@ impl Store {
     fn add_group(&self, edits: &[Edit], who: &Who) -> Result<()> {
         let space = self.space();
         let zone = self.zone();
+        let claims_date = self.is_live() && edits.iter().any(|e| crate::data::dated(e.id()).is_some());
         self.step(|t| {
             // Stage the full set of IDs so two records may reference one another.
             let mut pending = BTreeSet::new();
@@ -90,10 +91,15 @@ impl Store {
                 let Edit::Add { kind, id, body } = edit else { anyhow::bail!("An import can only add records.") };
                 crate::schema::validate_group(t, space, kind, id, Some(body), Some(&pending))?;
                 let rules = crate::rules::rules_of(t, kind)?;
-                if let Some(b) = crate::rules::check(t, space, (kind, id), &rules, (None, body), &zone, &[])? {
+                if let Some(b) = crate::rules::check(t, space, (kind, id, None), &rules, (None, body), &zone, &[])? {
                     return Err(b.into());
                 }
                 crate::data::put(t, space, kind, id, Some(body), who)?;
+            }
+            if claims_date {
+                // Replaying an addition cannot tell an offline consumer that
+                // a stored ID has replaced a previously generated occurrence.
+                t.execute("update retention set floor=max(floor,?)", [crate::batch::cursor(t)?])?;
             }
             Ok(())
         })?;
@@ -116,9 +122,13 @@ impl Store {
             ensure!(!t.prepare_cached("select 1 from copies")?.exists([])?, "Close previews before removing records.");
             let key = params![reviewed.kind, reviewed.id];
             ensure!(crate::data::revision(t, Space::LIVE, &reviewed.kind, &reviewed.id)? == reviewed.revision, "The record has changed.");
+            // Freeing this name can put an occurrence back on the first page.
+            // Give that change its own cursor. The deletion below removes the
+            // extra tombstone along with every other version in this transaction.
+            let floor = if crate::data::dated(&reviewed.id).is_some() { crate::data::put(t, Space::LIVE, &reviewed.kind, &reviewed.id, None, &Who::default())? } else { reviewed.revision };
             t.execute("delete from attribution where seq in (select seq from things where kind=? and id=?)", key)?;
             t.execute("delete from things where kind=? and id=?", key)?;
-            t.execute("update retention set floor=max(floor,?)", [reviewed.revision])?;
+            t.execute("update retention set floor=max(floor,?)", [floor])?;
             Ok(())
         })?;
         self.invalidate();

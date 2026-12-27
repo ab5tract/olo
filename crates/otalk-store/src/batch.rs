@@ -113,12 +113,12 @@ impl Store {
             let mut seen = BTreeSet::new();
             for w in writes {
                 let e = &w.edit;
-                let id = crate::repeat::split_id(e.id()).0;
+                let (id, day) = crate::data::target(t, Space::LIVE, e.kind(), e.id())?;
                 ensure!(!e.kind().starts_with("keep ") && seen.insert((e.kind(), id)), "Choose each shared record once.");
                 let actual = revision(t, Space::LIVE, e.kind(), id)?;
                 if actual != w.expected {
                     let current = one(t, Space::LIVE, e.kind(), id)?.flatten();
-                    let proposal = e.apply(current.as_ref(), &zone).ok().flatten();
+                    let proposal = e.apply_on(current.as_ref(), &zone, day).ok().flatten();
                     return Err(Conflict { kind: e.kind().to_string(), id: id.into(), expected: w.expected, actual, current, proposal }.into());
                 }
             }
