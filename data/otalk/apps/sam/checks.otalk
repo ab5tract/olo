@@ -675,3 +675,41 @@ check sam.keys "Up starts a new run with a jump after the last heart." {
     expect screen.text("Rings") == "0"
     expect screen.text("Sam") == "62, 211"
 }
+
+check sam.pizza "A 1UP returns Sam to the dune even when a toaster is overhead." {
+    given level = 2
+    given hearts = 1
+    given oneUp = true
+    given home = at(1243, 273)
+    given dog = Dog(x: 1243, y: 273)
+    given tick = 360
+    given bowls = [at(211, 298), at(1814, 278)]
+    hold("Left", 576ms)
+    press("Space")
+    hold("Left", 592ms)
+    expect screen.text("Hearts") == "3"
+    expect !screen.has("Extra life")
+    expect screen.has("Safe")
+    expect screen.text("Sam") == "1243, 273"
+    wait(160ms)
+    expect screen.text("Sam") == "1243, 273"
+}
+
+check sam.pizza "A side hit spends the 1UP before Sam collects a ring at the checkpoint." {
+    given level = 1
+    given oneUp = true
+    given atePizza = true
+    given hearts = 1
+    given halfHeart = true
+    given rings = [0, 1]
+    given home = at(1067, 266)
+    given dog = Dog(x: 1249, y: 266)
+    click("Start")
+    wait(16ms)
+    expect screen.text("Sam") == "1067, 266"
+    expect screen.text("Hearts") == "3"
+    expect !screen.has("Extra life")
+    expect screen.text("Rings") == "2"
+    wait(16ms)
+    expect screen.text("Rings") == "3"
+}

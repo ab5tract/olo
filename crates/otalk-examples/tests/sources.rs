@@ -104,7 +104,7 @@ fn raising_a_dune_lifts_sam_and_his_checkpoint_in_the_restored_window() -> Resul
     game.advance(320)?;
 
     let layer = Layer::parse(
-        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,6]}
+        r#"// @layer {"id":"high-tide","name":"High tide","app":"sam","origin":"local","version":1,"host":[1,1],"base":[3,7]}
 // @extend dune
 fn dune(x: Num, top: Num, width: Num) -> Ledge {
     base(x, if x == -20 { 240 } else { top }, width)
@@ -145,7 +145,7 @@ fn moving_the_flag_keeps_sam_at_the_pole_without_replaying_the_tune() -> Result<
     let sam = demo("sam")?;
     let beach = |finish: i32| -> Result<Arc<Program>> {
         let layer = Layer::parse(&format!(
-            r#"// @layer {{"id":"beach","name":"High Beach","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,6]}}
+            r#"// @layer {{"id":"beach","name":"High Beach","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,7]}}
 // @extend levels
 fn levels() -> List<Stage> {{
     base().with(Stage(title:"High Beach", finish:{finish}, land:[dune(-20,298,1090)], rings:[at(128,273)], water:[at(1000,298)]))
@@ -210,7 +210,7 @@ fn a_custom_course_uses_the_ground_under_the_crab_and_names_only_things_on_the_c
         (450, ", patrols:[flyer(460,170,12)], toast:[at(310,215)]", "Bounce on toasters. Toast heals Sam.", true),
     ] {
         let layer = Layer::parse(&format!(
-            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,6]}}
+            r#"// @layer {{"id":"cove","name":"Cove","app":"sam","origin":"local","version":1,"host":[1,1],"base":[4,7]}}
 // @extend levels
 fn levels() -> List<Stage> {{
     base().with(Stage(title:"Cove", finish:850, scene:1, water:[at(310,240)],
@@ -272,7 +272,7 @@ fn each_sam_layer_target_contains_one_whole_declaration() -> Result<()> {
         }
     }
     let extension = Layer::parse(
-        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,6]}
+        r#"// @layer {"id":"shadow","name":"Opponent","app":"sam","origin":"local","version":1,"host":[1,1],"base":[2,7]}
 // @extend opponent
 fn opponent(c: Critter, clock: Int) -> Animal { base(c, clock) }
 "#,

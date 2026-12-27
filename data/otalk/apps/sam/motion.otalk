@@ -171,16 +171,18 @@ action step(course: Stage) for lines sam.move, sam.jump, sam.levels, sam.bark, s
         return
     }
     speak(course)
+    // A 1UP moves Sam home. End the step before testing oldY there.
+    let hadLife = oneUp
     for i, c in course.critters {
         if abs(dog.x - c.x) < c.reach + 136 {
             encounter(i, c, oldY)
-            if mode == .lost { return }
+            if mode == .lost || (hadLife && !oneUp) { return }
         }
     }
     for i, bird in course.patrols {
         if abs(dog.x - bird.x) <= bird.reach + 42 {
             contact(bird, oldY)
-            if mode == .lost { return }
+            if mode == .lost || (hadLife && !oneUp) { return }
         }
     }
     gather(course)
