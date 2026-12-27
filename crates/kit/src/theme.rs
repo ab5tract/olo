@@ -93,7 +93,7 @@ fn apply_usable(areas: Vec<UsableArea>) {
 }
 
 // A cold palette can set the language for the whole test process. Only
-// the theme and glance tests that start a private server use its settings.
+// tests with private servers should read desktop settings or OLO_LANGUAGE.
 #[cfg(test)]
 fn has_test_server() -> bool {
     std::env::var_os("OLO_TEST_THEME_WATCH").is_some() || std::env::var_os("OLO_TEST_GLANCE_CLOCK").is_some()
@@ -146,6 +146,10 @@ pub(crate) fn set_palette(palette: Arc<Palette>) -> bool {
 /// Services and glance providers refresh the clock and the language
 /// together. Keep both if the server is between runs.
 pub(crate) fn choose_language() {
+    #[cfg(test)]
+    if !has_test_server() {
+        return;
+    }
     let setting = desktop_settings().map(|s| {
         crate::when::set_twenty_four_hour(s.clock.twenty_four_hour);
         s.language
@@ -155,11 +159,15 @@ pub(crate) fn choose_language() {
     }
 }
 
-fn startup_words(startup: StartupLanguage, settings: Option<&Settings>) -> PreparedLanguage {
-    startup.prepare(settings.map_or("", |s| s.language.as_str()))
+fn startup_words(startup: StartupLanguage, settings: Option<&Settings>) -> Option<PreparedLanguage> {
+    #[cfg(test)]
+    if !has_test_server() {
+        return None;
+    }
+    Some(startup.prepare(settings.map_or("", |s| s.language.as_str())))
 }
 
-fn initial(settings: Option<Settings>, language: PreparedLanguage) -> Appearance {
+fn initial(settings: Option<Settings>, language: Option<PreparedLanguage>) -> Appearance {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     if let Some(s) = &settings {
         set_keys(&s.keyboard);
@@ -169,7 +177,9 @@ fn initial(settings: Option<Settings>, language: PreparedLanguage) -> Appearance
         crate::widgets::strip::set_dot_fade(s.unread_dot_fade());
     }
     // (The words' language with the look: before any window is made.)
-    language.apply();
+    if let Some(language) = language {
+        language.apply();
+    }
     // (Outside Olo, for tests and screenshots: `$OLO_LOOK` names the theme.)
     let mut a = settings.map(|s| s.appearance).unwrap_or_else(|| Appearance { look: env("OLO_LOOK").unwrap_or_else(|| olo_theme::looks::DEFAULT.into()), ..Appearance::default() });
     if let Some(mode) = env("OLO_THEME") {
@@ -371,10 +381,10 @@ mod tests {
     const TEST_GUARD: Duration = Duration::from_secs(30);
 
     fn in_private_session(cases: &[&str], body: impl FnOnce(&str, PathBuf)) {
-        in_session("OLO_TEST_THEME_WATCH", cases, body);
+        in_session("OLO_TEST_THEME_WATCH", cases, &[], body);
     }
 
-    fn in_session(marker: &str, cases: &[&str], body: impl FnOnce(&str, PathBuf)) {
+    fn in_session(marker: &str, cases: &[&str], environment: &[(&str, &str)], body: impl FnOnce(&str, PathBuf)) {
         let Ok(case) = std::env::var(marker) else {
             for case in cases {
                 let dir = tempfile::tempdir().unwrap();
@@ -382,6 +392,7 @@ mod tests {
                     .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                     .current_dir(dir.path())
                     .env_clear()
+                    .envs(environment.iter().copied())
                     .env(marker, case)
                     .env("HOME", dir.path())
                     .env("TMPDIR", dir.path())
@@ -474,7 +485,8 @@ mod tests {
 
     #[test]
     fn kit_tests_ignore_the_desktop_they_inherit() {
-        in_session("OLO_TEST_INHERITED_DESKTOP", &["German desktop"], |_, socket| {
+        let german = [("OLO_LANGUAGE", "de"), ("LC_ALL", "de_DE.UTF-8")];
+        in_session("OLO_TEST_INHERITED_DESKTOP", &["German desktop"], &german, |_, socket| {
             let listener = UnixListener::bind(&socket).unwrap();
             let server = std::thread::spawn(move || {
                 let mut client = connect(&listener);
@@ -489,6 +501,7 @@ mod tests {
             choose_language();
             assert_eq!(words::current().code, "en");
             init();
+            assert_eq!(words::current().code, "en");
             // An empty connection ends the server if the kit left it alone.
             drop(UnixStream::connect(socket).unwrap());
             assert_eq!(server.join().unwrap(), "");
