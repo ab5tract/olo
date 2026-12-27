@@ -23,12 +23,30 @@ use crate::{
     window::WindowCore,
 };
 
+// Hit the center of the device pixel under the pointer. Reversing a
+// scroll can move an exact edge a fraction into the preceding row.
+// The event still carries the original coordinates.
+fn hit_coordinate(at: Pixels, scale: f32) -> Pixels {
+    // At 1.75×, (31 / scale) * scale is below 31. Compare in
+    // points so the edge and its immediate predecessor stay distinct.
+    let edge = (at.0 * scale).round();
+    let half = if at.0 < edge / scale { -0.5 } else { 0.5 };
+    Pixels((edge + half) / scale)
+}
+
+// The edge between adjoining controls belongs to the one starting
+// there. An inclusive end would also hit a row above the scroll clip.
+fn under_pointer(bounds: &Bounds<Pixels>, at: Point<Pixels>) -> bool {
+    at.x >= bounds.left() && at.x < bounds.right() && at.y >= bounds.top() && at.y < bounds.bottom()
+}
+
 impl WindowCore {
     /// What's under a point: every node that takes the pointer there,
     /// topmost first, down to the first that takes it all.
     fn nodes_at(&self, at: Point<Pixels>) -> Vec<NodeId> {
         let mut found = Vec::new();
         if let Some(root) = self.root {
+            let at = at.map(|v| hit_coordinate(v, self.gfx.scale_factor));
             let window = Bounds { origin: Point::default(), size: self.size };
             // (What's raised is over the rest: gathered after it.)
             let mut raised = Vec::new();
@@ -56,8 +74,8 @@ impl WindowCore {
             raised.push((id, at));
             return;
         }
-        if node.bounds.contains(&at)
-            && clip.contains(&at)
+        if under_pointer(&node.bounds, at)
+            && under_pointer(&clip, at)
             && (node.style.mouse_cursor.is_some() || node.inter.as_ref().is_some_and(|i| i.takes_pointer()) || node.notes.as_ref().is_some_and(|n| !n.cursors.is_empty()))
             && !node.inter.as_ref().is_some_and(|i| i.disabled)
         {
@@ -70,7 +88,7 @@ impl WindowCore {
             Some(mask) => clip.intersect(&mask.bounds),
             None => clip,
         };
-        if !inner.contains(&at) {
+        if !under_pointer(&inner, at) {
             // (Nothing it holds shows there.)
             return;
         }
@@ -78,7 +96,7 @@ impl WindowCore {
         // it's scrolled to: the pointer is over what's that far on.
         let (at, inner) = match &node.scroll {
             Some(handle) => {
-                let shown = handle.0.shown.get();
+                let shown = handle.drawn_offset(self.gfx.scale_factor);
                 (crate::point(at.x - shown.x, at.y - shown.y), Bounds { origin: crate::point(crate::px(-1.0e7), crate::px(-1.0e7)), size: crate::size(crate::px(2.0e7), crate::px(2.0e7)) })
             }
             None => (at, inner),
@@ -1122,6 +1140,20 @@ fn shape_said(pointer_in: bool, said: Option<crate::CursorStyle>, wanted: crate:
 mod shape_tests {
     use super::shape_said;
     use crate::CursorStyle::{Arrow, IBeam};
+
+    #[test]
+    fn an_exact_edge_and_the_point_before_it_hit_different_pixels() {
+        use crate::px;
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for pixel in -32..=4096 {
+                let edge = pixel as f32 / scale;
+                let hit = |at| super::hit_coordinate(px(at), scale);
+                assert_eq!(hit(edge.next_down()), px((pixel as f32 - 0.5) / scale));
+                assert_eq!(hit(edge), px((pixel as f32 + 0.5) / scale));
+                assert_eq!(hit(edge.next_up()), hit(edge));
+            }
+        }
+    }
 
     /// A window opened under a still pointer, as it went wrong: it works
     /// out the pointer's shape as it first draws, the pointer not yet in

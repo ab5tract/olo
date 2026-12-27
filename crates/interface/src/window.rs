@@ -1387,7 +1387,7 @@ impl WindowCore {
             None => clip,
         };
         let shift = match &node.scroll {
-            Some(handle) => shift + handle.0.shown.get(),
+            Some(handle) => shift + handle.drawn_offset(self.gfx.scale_factor),
             None => shift,
         };
         for child in &node.children {
@@ -1436,7 +1436,7 @@ impl WindowCore {
             for (b, full, if_cut) in &notes.cuts {
                 let b = Bounds { origin: b.origin + moved, size: b.size };
                 let seen = b.intersect(&clip);
-                if seen.size.width <= px(0.) || seen.size.height <= px(0.) {
+                if !seen.has_device_pixels(self.gfx.scale_factor) {
                     continue;
                 }
                 // (A pixel's grace: a label flush against its clip
@@ -1453,7 +1453,7 @@ impl WindowCore {
             None => clip,
         };
         let shift = match &node.scroll {
-            Some(handle) => shift + handle.0.shown.get(),
+            Some(handle) => shift + handle.drawn_offset(self.gfx.scale_factor),
             None => shift,
         };
         for child in &node.children {
