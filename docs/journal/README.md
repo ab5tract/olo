@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### AirPlay & Chromecast: a Chromecast in the same menus
+
+*18:57* — Preferences ▸ AirPlay & Chromecast. A Chromecast is listed beside the AirPlay receivers and added without a code. A window is then shown on it from Show on TV, and a film plays on it from Play On, with Pause and Stop in Deskbar's tray. While one is chosen, Preferences says to use it only on a network you trust, because a Chromecast has no pairing to prove which device answers.
+
+![AirPlay & Chromecast: a Chromecast in the same menus](2026-12-26/185701-airplay-chromecast-a-chromecast-in-the-same-menu.png)
+
 ### Screenshot says why it can't record
 
 *16:54* — Record Active Window with no other window active used to record the whole screen, and choosing Record Screen ended a recording that had begun since the menu was opened. Screenshot now says why it can't record and leaves the other recording going.
@@ -29,11 +35,6 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *11:52* — On a computer whose login also asks for a verification code, the lock screen took the password alone and couldn’t be unlocked. It now asks each question in the same field, with the question under it. Escape goes back to the password. The lock and login screens also keep a password typed while the last one is checked.
 
 ![The lock screen asks for a code too](2026-12-26/115252-the-lock-screen-asks-for-a-code-too.png)
-### AirPlay & Chromecast: a Chromecast in the same menus
-
-*18:57* — Preferences ▸ AirPlay & Chromecast. A Chromecast is listed beside the AirPlay receivers and added without a code. A window is then shown on it from Show on TV, and a film plays on it from Play On, with Pause and Stop in Deskbar's tray. While one is chosen, Preferences says to use it only on a network you trust, because a Chromecast has no pairing to prove which device answers.
-
-![AirPlay & Chromecast: a Chromecast in the same menus](2026-12-26/185701-airplay-chromecast-a-chromecast-in-the-same-menu.png)
 
 ### Olo Rescue: End keeps to the process you chose
 
