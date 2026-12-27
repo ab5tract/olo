@@ -12841,9 +12841,6 @@ Offline (Everything Lost)
 Offset
 オフセット
 
-Older AirPlay
-旧版のAirPlay
-
 Older Versions…
 以前のバージョン…
 
@@ -36820,8 +36817,8 @@ The accent colour of “{}” wasn’t changed: {}
 {} on {}, {}
 {}（{}）、{}
 
-{} only has an older AirPlay, which Olo can't send to.
-{}は旧版のAirPlayにしか対応していないため、Oloから送信できません。
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{}のAirPlayは古いバージョンです。表示される画面は数秒遅れ、送信した内容をネットワーク上のほかの人に見られる可能性があります。
 
 Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
 「{}」は信頼できるネットワークでのみ使用してください。同じネットワークの別の機器が代わりに応答し、再生または表示する内容を受け取る可能性があります。

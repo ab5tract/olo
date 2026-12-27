@@ -178,7 +178,10 @@ pub fn olo_builtin_layers() -> Vec<ProtectedLayer> {
 /// Third-party / hardware-fixed standards documented transparently in the audit.
 pub fn external_standard_notes() -> Vec<ProtectedLayer> {
     vec![
-        ProtectedLayer { name: "Apple AirPlay & AirPods BLE".into(), detail: "Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file).".into() },
+        ProtectedLayer {
+            name: "Apple AirPlay & AirPods BLE".into(),
+            detail: "Fixed by Apple hardware protocols (HomeKit HAP X25519/Ed25519 and AES-128 RPA, no encryption for a film file). A receiver from before AirPlay 2 has no encryption for a live screen either: others on the network could see what is played or shown on it.".into(),
+        },
         ProtectedLayer {
             name: "Google Cast (Chromecast)".into(),
             detail: "Fixed by Google's Cast protocol (TLS with a certificate the receiver signs itself, AES-128-CTR for a live screen, no encryption for a film file). Use a Chromecast only on a network you trust. Another device there could answer in its place and get what you play or show.".into(),

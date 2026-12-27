@@ -119,26 +119,95 @@ fn paired_checked_listed_and_forgotten() {
     assert!(!run(&state, &["pair"]).0);
 }
 
-/// A receiver from before AirPlay 2, by the features one announces, is
-/// listed as that, and `pair` says so without asking it: it never
-/// answers.
+/// A receiver with only the AirPlay from before AirPlay 2: listed as one,
+/// paired with by the code it shows, a film played on it and stopped.
 #[test]
-fn an_older_airplay_is_listed_as_one_and_not_asked_to_pair() {
+fn an_older_airplay_is_listed_as_one_paired_with_and_played_on() {
+    use olo_airplay::older::fake as old;
     let dir = own_dir();
     let state = dir.path().to_owned();
-    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let receivers = format!("Front Room=127.0.0.1:9 0x4A7FDFD5,0x3C177FDE;Projector={} 0x5A7FFFF7, 0xE", old.local_addr().unwrap());
+    let tv = Arc::new(Mutex::new(old::Tv::new("0451")));
+    let at = old::serve(tv.clone());
+    let receivers = format!("Front Room=127.0.0.1:9 0x4A7FDFD5,0x3C177FDE;Projector={at} 0x5A7FFFF7, 0xE");
 
     let (ok, said) = run_among(&state, &receivers, &["list"]);
-    let ends = said.lines().map(|l| l.rsplit("; ").next().unwrap()).collect::<Vec<_>>();
-    assert!(ok && ends == ["pairs first", "an older AirPlay, which Olo can't send to"], "{said}");
+    let ends = said.lines().map(|l| l.split("; ").skip(1).collect::<Vec<_>>().join("; ")).collect::<Vec<_>>();
+    assert!(ok && ends[0].ends_with("pairs first") && !ends[0].contains("older") && ends[1].ends_with("an older AirPlay; pairs first"), "{said}");
     let listed: serde_json::Value = serde_json::from_str(&run_among(&state, &receivers, &["list", "--json"]).1).unwrap();
     assert_eq!((&listed[0]["older"], &listed[1]["older"]), (&false.into(), &true.into()));
 
     let (ok, said) = run_among(&state, &receivers, &["pair", "Projector", "--code", "1234"]);
-    assert!(!ok && said.contains("Projector only has an older AirPlay"), "{said}");
-    old.set_nonblocking(true).unwrap();
-    assert_eq!(old.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "it was asked");
+    assert!(!ok && said.contains("that isn't the code it shows"), "{said}");
+    let (ok, said) = run_among(&state, &receivers, &["pair", "Projector", "--code", "0451"]);
+    assert!(ok && said.starts_with("Paired with Projector.\n") && said.contains("few seconds behind"), "{said}");
+    assert_eq!(tv.lock().unwrap().paired.len(), 1);
+    assert_eq!(run_among(&state, &receivers, &["check", "Projector"]), (true, "Projector knows this computer.\n".into()));
+
+    let film = state.join("film.mp4");
+    std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
+    tv.lock().unwrap().film = 90.0;
+    let lasts = |more: Duration| tv.lock().unwrap().speed = if more.is_zero() { 1e6 } else { 1.0 };
+    let (ok, said) = played_through(&state, &receivers, &["play", "Projector", film.to_str().unwrap()], lasts);
+    assert!(ok && said.contains("Playing on Projector") && said.contains("(it is 1:30 long).\nIt played to its end.\n"), "{said}");
+    assert_eq!(tv.lock().unwrap().fetched.len(), 1);
+}
+
+/// Receivers from before AirPlay 2 found by their address, or by a name
+/// that another has too. One paired with again by its address is the one
+/// that's kept, by its key. What's kept for one that kept its key to
+/// itself doesn't go to another of its name, which it couldn't be told
+/// from, and a play on it by an address says that address.
+#[test]
+fn older_receivers_told_apart() {
+    use olo_airplay::older::fake as old;
+    let dir = own_dir();
+    let state = dir.path();
+    let kept = state.join("olo/airplay/pairings.json");
+    let ids = || -> Vec<String> {
+        let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+        all.as_array().unwrap().iter().map(|k| k["device_id"].as_str().unwrap().to_owned()).collect()
+    };
+    // (One of a test's own announces an id made of its name. Kept by
+    // another, what's kept is for another of its name.)
+    let there = |at: std::net::SocketAddr| format!("Den={at} 0x5A7FFFF7,0xE");
+    let of_another = || std::fs::write(&kept, std::fs::read_to_string(&kept).unwrap().replace(&ids()[0], "0A:0B")).unwrap();
+    let tvs = [(); 2].map(|()| Arc::new(Mutex::new(old::Tv::new("0451"))));
+    let at = tvs.each_ref().map(|tv| old::serve(tv.clone()));
+    let older = at.map(|at| format!("older:{at}"));
+
+    let (ok, said) = run_among(state, &there(at[0]), &["pair", "Den", "--code", "0451"]);
+    assert!(ok, "{said}");
+    let first = ids();
+    assert!(first.len() == 1 && !first[0].is_empty(), "{first:?}");
+    assert!(run(state, &["pair", "Den", "--code", "0451", "--at", &older[0]]).0);
+    assert_eq!(ids(), first);
+    assert_eq!(run(state, &["check", "Den", "--at", &older[0]]), (true, "Den knows this computer.\n".into()));
+    // It gave its key, so another of its name is asked, and found out.
+    of_another();
+    let (ok, said) = run_among(state, &there(at[1]), &["check", "Den"]);
+    assert!(!ok && said.contains("isn't the receiver that was paired with"), "{said}");
+
+    std::fs::remove_file(&kept).unwrap();
+    tvs[0].lock().unwrap().gives_its_key = false;
+    let (ok, said) = run_among(state, &there(at[0]), &["pair", "Den", "--code", "0451"]);
+    assert!(ok && said.contains("It gave no key of its own"), "{said}");
+    assert!(run_among(state, &there(at[0]), &["check", "Den"]).0);
+    of_another();
+    tvs[1].lock().unwrap().asked.clear();
+    let (ok, said) = run_among(state, &there(at[1]), &["check", "Den"]);
+    assert!(!ok && said.contains("Den didn't answer") && tvs[1].lock().unwrap().asked.is_empty(), "{said}");
+
+    let mut play = command(state, "").args(["play", "Den", "http://127.0.0.1:9/film.mp4", "--at", &older[0]]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    // (Nothing is there to fetch: its film begins when the test says.)
+    let id = play.id();
+    let playing = || -> serde_json::Value { serde_json::from_str(&run(state, &["playing", "--json"]).1).unwrap_or_default() };
+    cast::fake::until("it says that it plays", || {
+        tvs[0].lock().unwrap().begin();
+        playing().as_array().is_some_and(|all| all.iter().any(|p| p["pid"] == id))
+    });
+    assert_eq!(playing()[0]["receiver_id"], older[0].as_str());
+    assert!(run(state, &["stop", "--pid", &id.to_string()]).0);
+    assert!(play.wait().unwrap().success());
 }
 
 /// A film played from the command line: paired with, asked, fetched by

@@ -17,7 +17,16 @@ use std::{io, path::PathBuf};
 use olo_protocol::airplay::{CAST_NAME, Speaks, Written, key_of, legible};
 use serde::{Deserialize, Serialize};
 
-use crate::pairing::Credentials;
+use crate::{older, pairing::Credentials};
+
+/// What proves this computer to an AirPlay receiver it's paired with, by
+/// how they were paired.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Proof {
+    HomeKit(Credentials),
+    /// One from before AirPlay 2.
+    Older(older::Credentials),
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Written", into = "Written")]
@@ -26,9 +35,9 @@ pub struct Kept {
     pub device_id: String,
     /// Its name when it was paired with (it may have been renamed).
     pub name: String,
-    /// [`Credentials::to_line`]; nothing for a Chromecast, nor for an
-    /// AirPlay receiver whose keys the file has lost, which is to be
-    /// paired with again.
+    /// [`Credentials::to_line`], or [`older::Credentials::to_line`];
+    /// nothing for a Chromecast, nor for an AirPlay receiver whose keys
+    /// the file has lost, which is to be paired with again.
     pub credentials: String,
     pub speaks: Speaks,
 }
@@ -49,8 +58,17 @@ impl From<Kept> for Written {
 }
 
 impl Kept {
-    pub fn credentials(&self) -> Option<Credentials> {
-        Credentials::from_line(&self.credentials)
+    pub fn proof(&self) -> Option<Proof> {
+        let older = || older::Credentials::from_line(&self.credentials).map(Proof::Older);
+        Credentials::from_line(&self.credentials).map(Proof::HomeKit).or_else(older)
+    }
+
+    /// Whether one that answers has to prove it's this one. A Chromecast
+    /// never does, nor does a receiver from before AirPlay 2 that kept its
+    /// key to itself as it was paired with: any other could be let in for
+    /// it.
+    pub fn proves(&self) -> bool {
+        self.speaks.is_airplay() && !matches!(self.proof(), Some(Proof::Older(older::Credentials { receiver_key: None, .. })))
     }
 }
 
@@ -122,9 +140,9 @@ pub fn beginning(mut all: Vec<Kept>, which: &str) -> Vec<Kept> {
 
 /// The receiver of this id that's kept, or (it announced none) of this
 /// name, among those that speak `speaks`. (An AirPlay receiver of the
-/// name and another id is tried: it has to prove who it is. A Chromecast
-/// proves nothing: one of another id, or that says none where one is
-/// kept, is another.)
+/// name and another id is tried: it has to prove who it is. One that
+/// proves nothing ([`Kept::proves`]), as a Chromecast, isn't: of another
+/// id, or saying none where one is kept, it's another.)
 pub fn of(speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
     known(all(), speaks, device_id, name)
 }
@@ -132,14 +150,21 @@ pub fn of(speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
 /// The same among `all`.
 pub fn known(mut all: Vec<Kept>, speaks: Speaks, device_id: &str, name: &str) -> Option<Kept> {
     all.retain(|k| k.speaks == speaks);
-    let by_name = |k: &&Kept| k.name == name && (speaks.is_airplay() || k.device_id.is_empty());
+    let by_name = |k: &&Kept| k.name == name && (k.device_id.is_empty() || k.proves());
     all.iter().find(|k| !device_id.is_empty() && k.device_id.eq_ignore_ascii_case(device_id)).or_else(|| all.iter().find(by_name)).cloned()
 }
 
-/// The id kept for the AirPlay receiver that calls itself `proved` as it
-/// pairs, whatever it's named and wherever it is.
-pub fn id_of(proved: &[u8]) -> Option<String> {
-    all().into_iter().find(|k| k.speaks.is_airplay() && k.credentials().is_some_and(|c| c.receiver_id == proved)).map(|k| k.device_id)
+/// The id kept for the AirPlay receiver that has just proved itself with
+/// `new` as it paired, whatever it's named and wherever it is: the one
+/// that called itself the same, or (from before AirPlay 2) gave the same
+/// key.
+pub fn id_of(new: &Proof) -> Option<String> {
+    let same = |old: Proof| match (new, &old) {
+        (Proof::HomeKit(new), Proof::HomeKit(old)) => new.receiver_id == old.receiver_id,
+        (Proof::Older(new), Proof::Older(old)) => new.receiver_key.is_some() && new.receiver_key == old.receiver_key,
+        _ => false,
+    };
+    all().into_iter().find(|k| k.speaks.is_airplay() && k.proof().is_some_and(same)).map(|k| k.device_id)
 }
 
 /// Keep a pairing, in place of any with the same receiver ([`replaces`]).
@@ -257,6 +282,16 @@ mod tests {
         assert_eq!(of(Speaks::Cast, "0123ABCD", "Renamed"), Some(all[1].clone()));
         assert_eq!((of(Speaks::Cast, "99", "Den"), of(Speaks::Cast, "", "Den"), of(Speaks::Cast, "aa:bb", "Den")), (None, None, None));
         assert_eq!((of(Speaks::Cast, "99", "Attic"), of(Speaks::Cast, "", "Attic")), (Some(all[2].clone()), Some(all[2].clone())));
+        // One from before AirPlay 2 that gave its key proves who it is, as
+        // any AirPlay receiver does; one that kept it to itself can't, so
+        // of its name another isn't it.
+        let old = |receiver_key| older::Credentials { receiver_key, our_secret: [9; 32], code: "0042".into() }.to_line();
+        for (key, proves) in [(Some([7; 32]), true), (None, false)] {
+            let one = Kept { credentials: old(key), ..kept("AA:BB", "Den") };
+            assert_eq!(one.proves(), proves);
+            let of = |id: &str, name: &str| known(vec![one.clone()], Speaks::AirPlay, id, name).is_some();
+            assert_eq!((of("aa:bb", "Renamed"), of("cc:dd", "Den"), of("", "Den")), (true, proves, proves));
+        }
         let begun = |which: &str| beginning(all.clone(), which);
         assert_eq!((begun("D"), begun("attics")), (all[..2].to_vec(), vec![]));
     }

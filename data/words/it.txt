@@ -12911,9 +12911,6 @@ Offline (perdita totale)
 Offset
 Scostamento
 
-Older AirPlay
-Vecchio AirPlay
-
 Older Versions…
 Versioni precedenti…
 
@@ -37177,8 +37174,8 @@ Il colore di risalto di «{}» non è stato cambiato: {}
 {} on {}, {}
 {} su {}, {}
 
-{} only has an older AirPlay, which Olo can't send to.
-{} ha solo un vecchio AirPlay, a cui Olo non può inviare nulla.
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{} ha un AirPlay meno recente: uno schermo mostrato lì è in ritardo di qualche secondo, e altri sulla rete potrebbero vedere ciò che gli viene inviato.
 
 Use “{}” only on a network you trust. Another device there could answer in its place and get what you play or show.
 Usa “{}” solo su una rete di cui ti fidi. Un altro dispositivo su quella rete potrebbe rispondere al suo posto e ricevere ciò che riproduci o mostri.
