@@ -5,12 +5,117 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The [r9 checks](#ninth-pilot-checks) cover Sam, game controls,
-sound, and pictures. The [r8 checks](#eighth-pilot-checks) cover private windows, editor
-timings and shutdown. The [r7 checks](#seventh-pilot-checks) cover the desktop menus, embedded
-Rex and automatic layout. The [r5 archive](#fifth-pilot-archive) and
+The [r10 checks](#tenth-pilot-checks) cover the renderer, the desktop
+examples and existing profiles. The [r9 checks](#ninth-pilot-checks)
+cover Sam, game controls, sound and pictures. The [r8 checks](#eighth-pilot-checks)
+cover private windows, editor timings and shutdown. The [r7 checks](#seventh-pilot-checks)
+cover the desktop menus, embedded Rex and automatic layout. The [r5 archive](#fifth-pilot-archive) and
 [build record](#fifth-pilot-build) document the earlier release-profile
 measurements. These results do not replace the opt-in user trials.
+
+## Tenth pilot checks
+
+The [Linux x86_64 pilot](PILOT.md#explore-other-layouts) has archive
+SHA-256 `34553402b26604b1bd7a6f02b24a07a7e56a48c41d80d8bd2bdd7c6431bcaa38`.
+Its `bin/otalk` has SHA-256
+`2760772a7d29a7f0cecfce278ff71c7c955f59796e4056b132ac2ff4de698e8a`.
+We checked every one of the 212 file hashes after extraction. The host
+and its Activity and Screenshot helpers matched the release build.
+The [packaging tool](../../tools/dev/otalk-pilot) checked 15 workspace
+packages and probed 13 apps from an empty home. In another disposable
+home we registered Hours, checked that its launcher used the bundled
+clock drawing and removed the entry. The five desktop alternatives
+passed 26 app checks from the extracted pilot.
+
+### What the renderer decides
+
+The [layout guide](../../crates/otalk-lang/src/guide/layout.md) and
+[agent skill](../../.claude/skills/otalk/SKILL.md) show how to name
+a subject, identify a project and describe an item’s state. The
+[opening size](../../crates/otalk-kit/src/opening.rs) follows the
+controls in the main view and the other views it calls. The host can
+read those instructions without running the app twice. A saved window
+keeps its size.
+
+- In [Hours](../journal/2026-12-26/210504-a-week-in-hours.png), the
+  weekday labels, day strips and totals form three columns. A strip
+  with an action moves below the label in a narrow row. Decorative
+  strips can give up their space. A hidden level stays out of the
+  control tree.
+- In [Mixer](../journal/2026-12-26/210559-mixer-at-94-percent.png),
+  the channel group fits at launch. We caught a scrollbar at the
+  first proposed height and a four-point inset on the status label.
+  The layout test now checks both. The same progress control puts
+  both captions above Quiz’s full-width track.
+- In Calculator the plain blue operators passed the palette check.
+  After night light, the lowest contrast we measured was 3.04 to 1.
+  We brightened the ink for arithmetic keys on dark backgrounds.
+  [The driver](../../tools/dev/otalk-layouts) now checks rendered
+  pixels for all four operators, in both keypads. The lowest measured
+  contrast rose to 5.39 to 1 at the default night setting.
+- In [DiskUsage](../journal/2026-12-26/210559-diskusage-in-night-mode.png),
+  the number of visible rings sets the size of the center. A scan
+  could turn a click on a folder into a click on the center as it grew.
+  A click now has to end on the same target where it began. In
+  [Activity](../journal/2026-12-26/210504-two-kinds-of-memory-in-activity.png)
+  we added Graphics memory to a graph with Memory. The plot and
+  legend now use the same distinct colors. We also checked repeated
+  sources from two disks and two network interfaces.
+
+### Upgrades and access
+
+The [upgrade driver](../../tools/dev/otalk-upgrade) passed all six
+cases, including an open window, a closed profile, an installed
+layer and an update that failed. We also took four Atlas profiles
+from r9 through the [manual update](PILOT.md#update-an-older-sample-profile).
+Adopting the installed sample layers first preserved their names,
+order, disabled states and settings. Changing a base package requires
+a new access review. The manual request for Billing to call Hours can
+include fields beyond the start time and deletion flag in a new Atlas
+profile. No new grant was issued in this test.
+
+The [Hours test](../../crates/otalk-examples/tests/hours_four.rs) compiles
+a summary layer that reads a start time and rejects one that reads a note.
+We also ran three previews on a fresh Atlas profile with the extracted
+pilot. Reading `start` showed 09:00, reading `end` showed 11:00 and the
+compiler rejected `note` as an unknown field on `EntryTimes`.
+The [Departures tests](../../crates/otalk-examples/tests/departures.rs)
+cover both live and saved windows. A108 goes from “On time” to “Cancelled”
+and back. Rolling a fresh version 2 window back to version 1 originally
+left the timetable empty. Both rollback paths now restore all 216 rows
+and keep the query, sort order and selection.
+
+### Test runs
+
+- [Window checks](../../tools/dev/otalk-layouts) ran with `--matrix
+  --tiles --small --all-sizes`. We checked 3,003 cases in 15 apps in
+  English. Repeating Hours and Billing with `--language de` added
+  362 cases. No layout findings remained. The tiling checks covered
+  six shapes at five scales in each of three themes. DeskCalc floats,
+  so its checks used basic, scientific and display-only modes instead.
+  We also exercised dragging a file in Tracker, copying a screenshot
+  before saving it and opening a subfolder from the disk map.
+- [Sam](../../tools/dev/otalk-game) passed 408 cases with `--tiles
+  --scenes --menus`. All six advisories concerned the Change Game
+  menu. The measured top and bottom gaps matched in all six images.
+- [Embedded Rex](../../tools/dev/otalk-embedded) ran with
+  `--stale-review --replacement-key` and again with `--game --pictures
+  --fractional`. The first run covered a saved reply, a change while a
+  review was open and the New App preview. The second installed Kite
+  Hollow after approval. The game kept its window and process. Both
+  runs used a local test server and stand-ins for the agents.
+- Fresh runs passed 661 tests across ten otalk packages, 484 library
+  tests across the kit and desktop apps, and 35 Python tests. The
+  private desktop also passed Screenshot’s camera bubble test. The
+  library run left the timing tests out and the commit hook ran the
+  kit’s layout tests separately.
+- The eight otalk packages in the Clippy run passed with warnings
+  treated as errors. Adding the five desktop packages exposed 49
+  existing warnings in the kit library and stopped that run. The
+  broader run with warnings enabled finished. No warning pointed to
+  an edited line. All 40 edited Rust files passed rustfmt. Checking
+  whole packages also reported formatting differences in 21 other
+  files. We left those files alone.
 
 ## Ninth pilot checks
 
