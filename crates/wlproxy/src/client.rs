@@ -726,14 +726,13 @@ impl Client {
             }
             ("wl_shm_pool", "resize") => {
                 let new_size = msg.int(0);
-                if new_size <= 0 {
+                let Some(Extra::Pool { size }) = self.objs.get_mut(&msg.id).map(|o| &mut o.x) else { return true };
+                if new_size <= 0 || new_size < *size {
                     // Let app_server report the protocol error. Keep the
                     // previous size for replaying the pool and its buffers.
                     return true;
                 }
-                if let Some(Extra::Pool { size }) = self.objs.get_mut(&msg.id).map(|o| &mut o.x) {
-                    *size = new_size;
-                }
+                *size = new_size;
             }
             ("zwp_linux_buffer_params_v1", "add") => {
                 if let (Ok(m), Some(Extra::Params { adds, .. })) = (msg.dup(), self.objs.get_mut(&msg.id).map(|o| &mut o.x)) {
@@ -2750,7 +2749,7 @@ mod tests {
 
     #[test]
     fn a_shm_pool_replays_only_its_last_valid_size() {
-        for bad in [0, -1] {
+        for bad in [0, -1, 6144] {
             let (client, down, up, disp, reg) = setup_live_with_registry();
             let mut p = Input { client, down, up, kinds: HashMap::from([(1, disp), (2, reg)]), heard: Vec::new() };
             p.bind(b"wl_shm", 1, 3);

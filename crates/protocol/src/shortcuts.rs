@@ -169,18 +169,27 @@ impl Chord {
         KEYS.iter().any(|(k, ..)| *k == key) || letters::current().has(key)
     }
 
+    fn key_label(&self) -> (Option<char>, bool) {
+        #[cfg(test)]
+        LABEL_LOOKUPS.set(LABEL_LOOKUPS.get() + 1);
+        letters::current().label(*self)
+    }
+
     /// As `platform` writes it: on a Mac "⌃⌥⇧⌘←"; on Windows
     /// "Win+Ctrl+Alt+Shift+←" (the Super key is the Windows key); on BeOS
     /// "Ctrl+Alt+Opt+Shift+←" (Haiku's names; the Super key is Option).
     /// The key is the one to press on the keyboard's layout: ⌘[ is "⌘Ö"
     /// on a German keyboard, and ⌘/ is "⇧⌘7".
     pub fn label(&self, platform: Platform) -> String {
+        self.plain_label(platform, self.key_label())
+    }
+
+    fn plain_label(&self, platform: Platform, (typed, shift): (Option<char>, bool)) -> String {
         let mods: &[(bool, &str)] = match platform {
-            Platform::Mac => return self.symbols(),
+            Platform::Mac => return self.mac_label(typed, shift),
             Platform::Windows => &[(self.cmd, "Win"), (self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift")],
             Platform::Beos => &[(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.cmd, "Opt"), (self.shift, "Shift")],
         };
-        let (typed, shift) = letters::current().label(*self);
         let mut s = String::new();
         for (on, name) in mods {
             if *on || (*name == "Shift" && shift) {
@@ -202,13 +211,9 @@ impl Chord {
     /// German keyboard is "✦⇧7", and "✦7" where Shift is among them.
     pub fn label_in(&self, profile: &KeyboardProfile) -> String {
         let hyper = profile.hyper;
-        // (Most labels: [`Chord::label`] looks at the layout itself.)
-        if hyper.key == HyperKey::Off || !(self.ctrl && self.alt && self.cmd) {
-            return self.label(profile.platform);
-        }
-        let (typed, shift) = letters::current().label(*self);
-        if hyper.shift && !shift {
-            return self.label(profile.platform);
+        let (typed, shift) = self.key_label();
+        if hyper.key == HyperKey::Off || !(self.ctrl && self.alt && self.cmd) || (hyper.shift && !shift) {
+            return self.plain_label(profile.platform, (typed, shift));
         }
         let shift = shift && !hyper.shift;
         let mac = profile.platform == Platform::Mac;
@@ -227,7 +232,10 @@ impl Chord {
 
     /// As on a Mac menu: "⌃⌥⇧⌘←".
     pub fn symbols(&self) -> String {
-        let (typed, shift) = letters::current().label(*self);
+        self.label(Platform::Mac)
+    }
+
+    fn mac_label(&self, typed: Option<char>, shift: bool) -> String {
         let mut s = String::new();
         for (on, sym) in [(self.ctrl, "⌃"), (self.alt, "⌥"), (shift, "⇧"), (self.cmd, "⌘")] {
             if on {
@@ -2014,6 +2022,7 @@ fn two_names<'a>(profile: &KeyboardProfile, commands: impl Iterator<Item = &'a C
 thread_local! {
     /// How often this thread has weighed every shortcut.
     static WEIGHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LABEL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The shortcuts in `profile` and the `commands` (each with its place in the
@@ -3262,6 +3271,19 @@ mod tests {
         assert_eq!(serde_json::from_value::<KeyboardProfile>(plain).unwrap(), KeyboardProfile::builtin(Platform::Mac));
         // A tap only for a key that can have one.
         assert_eq!((set.hyper.tap_code(), Hyper { key: HyperKey::RightSuper, ..set.hyper }.tap_code()), (Some(1), None));
+    }
+
+    #[test]
+    fn an_unshifted_chord_with_shift_in_hyper_reads_the_layout_once() {
+        let keys: Keys = "Ctrl+Alt+Cmd+H".parse().unwrap();
+        for platform in Platform::ALL {
+            let mut profile = KeyboardProfile::builtin(platform);
+            profile.hyper = Hyper { key: HyperKey::CapsLock, shift: true, ..Default::default() };
+            let plain = keys.label(platform);
+            LABEL_LOOKUPS.set(0);
+            assert_eq!(keys.label_in(&profile), plain);
+            assert_eq!(LABEL_LOOKUPS.get(), 1, "{platform:?}");
+        }
     }
 
     /// A label with ✦ written out is the label the keys have with no Hyper

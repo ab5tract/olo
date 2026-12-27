@@ -3543,7 +3543,7 @@ pub(crate) mod tests {
         }))
     }
 
-    /// Whether a test's host holds the searches it is asked, till the test lets them go.
+    /// Whether the test host delays a reply until the test lets it go.
     pub(crate) type Held = Arc<(Mutex<bool>, std::sync::Condvar)>;
 
     pub(crate) fn hold(held: &Held, holds: bool) {
@@ -3562,11 +3562,11 @@ pub(crate) mod tests {
         drop(held.1.wait_while(held.0.lock().unwrap(), |holds| *holds).unwrap());
     }
 
-    /// [`marking_window`], a search answered from the items as they are once `held` lets it go.
+    /// [`marking_window`] with a way to delay searches and Mark as Read.
     fn marking_window_held(name: &str, items: Vec<ActivityItem>, held: Held) -> (olo_kit::WindowHandle<ArmadaApp>, std::sync::mpsc::Receiver<Request>, crate::test_dir::TestDir) {
         let host = Mutex::new(items);
         window_on_host(name, move |request| {
-            if matches!(request, Request::ActivitySearch { .. }) {
+            if matches!(request, Request::ActivitySearch { .. } | Request::ActivityMark { unread: Some(false), archived: None, .. }) {
                 let_go(&held);
             }
             Ok(activity_answer(request, &mut host.lock().unwrap()).unwrap_or(ResponseData::Ok))
@@ -3843,7 +3843,7 @@ pub(crate) mod tests {
         ask(&window, |_, cx| cx.headless_active(true));
         assert_eq!(next_mark(&asked), (vec![5, 4, 3], Some(true), None));
         hold(&held, false);
-        assert_eq!(rows_new(&window, "the answer asked for before the look"), new);
+        assert_eq!(rows_settled(&window, "the answer asked for before the look"), new);
         ask(&window, |app, cx| app.activity_ask(false, cx));
         assert_eq!(rows_new(&window, "the list asked again"), new);
         for seen in ["is:seen", "-is:new"] {
@@ -3852,14 +3852,18 @@ pub(crate) mod tests {
         }
         ask(&window, |app, cx| app.activity_search_for("is:new".into(), cx));
         assert_eq!(rows_new(&window, "what is new, after another search"), new);
+        // Ask again while the window still awaits the reply to Mark as Read.
+        hold(&held, true);
         ask(&window, |app, cx| {
             app.activity_select(4, cx);
             app.command("activity.read", cx);
         });
-        assert_eq!(next_mark(&asked), (vec![4], Some(true), Some(false)));
-        assert_eq!(rows_new(&window, "the row read"), vec![(5, true), (4, false), (3, true), (2, true)]);
+        let read = rows_new(&window, "the row read");
         ask(&window, |app, cx| app.activity_ask(false, cx));
-        assert_eq!(rows_new(&window, "the list without it"), vec![(5, true), (3, true), (2, true)]);
+        hold(&held, false);
+        assert_eq!(next_mark(&asked), (vec![4], Some(true), Some(false)));
+        assert_eq!(read, vec![(5, true), (4, false), (3, true), (2, true)]);
+        assert_eq!(rows_settled(&window, "the list without it"), vec![(5, true), (3, true), (2, true)]);
         for tab in [MainTab::Board, MainTab::Activity] {
             ask(&window, move |app, cx| app.message(Msg::SelectTab(tab.index()), cx));
         }
