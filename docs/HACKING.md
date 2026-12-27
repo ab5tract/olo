@@ -10020,7 +10020,8 @@ for a day.
 A viewer whose window changes size can start `olo-app-server --headless`
 with `OLO_HEADLESS_RESIZE=1`. Its usual `ConfigureOutput` request can
 then give any of the startup screens an exact size in physical pixels
-at 60 or 120 Hz (`refresh` is 60000 or 120000 in millihertz). The width
+and a refresh rate from 60 to 240 Hz. Give `refresh` in millihertz
+(143980 for 143.98 Hz, 240000 for 240 Hz). The width
 can be 320 to 6144, the height 240 to 6144, with at most 16,777,216
 pixels. The original modes stay available, plus the current size while
 it differs. Without the variable only the original modes are accepted.
@@ -10029,8 +10030,9 @@ fails, the viewer keeps the previous mode and picture. A resize keeps
 neighbouring displays together and refits windows even when the request
 also sets `enabled` to true on a display that's already on.
 
-Each headless screen draws at its mode's rate (60 or 120 Hz), on time:
-check anything that moves at 120 Hz too. Every kit app's `{"frames":true}`
+The startup modes still offer 60 and 120 Hz. The limit on an agent's
+screen stays at 30 frames a second. Check anything that moves at 120 Hz
+too. Every kit app's `{"frames":true}`
 (on its `olo-menus-PID.sock`) answers with each frame it drew since the
 last ask, the last 1200 (`FrameMark`): when it began to be drawn
 (CLOCK_MONOTONIC µs, app_server's clock), how long it took, its parts

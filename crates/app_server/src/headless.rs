@@ -1,5 +1,5 @@
 //! A headless backend: renders offscreen on a GPU render node with no
-//! window or display, driven by a 60 Hz timer. Input comes only from the
+//! window or display, at 60 Hz by default. Input comes only from the
 //! IPC `Synthetic` request, and screenshots work as on the other backends.
 //! Used for automated UI testing without touching the user's screen:
 //!
@@ -10,7 +10,7 @@
 //! Each size is a screen (HEADLESS-1, HEADLESS-2, …), offering that size
 //! and a few smaller modes so Preferences ▸ Display can be tested.
 //! With `OLO_HEADLESS_RESIZE=1`, ConfigureOutput can also give a screen
-//! the size of the window showing it.
+//! the size of the window showing it and a refresh rate from 60 to 240 Hz.
 
 use std::{fs::OpenOptions, sync::atomic::Ordering, time::Duration};
 
@@ -126,8 +126,8 @@ fn gpu_priority(as_the_persons: bool) -> smithay::backend::egl::context::Context
 /// desktop on the same GPU) costs a quarter of what it did.
 const UNATTENDED_MHZ: i32 = 30_000;
 
-/// How long a frame of `output` lasts, at its mode's rate (60 or 120 Hz;
-/// an agent's screen: thirty at the most).
+/// How long a frame of `output` lasts, at its mode's rate. An agent's
+/// screen draws at most thirty times a second.
 fn frame_time(output: &Output) -> Duration {
     frame_time_at(output.current_mode().map_or(60_000, |m| m.refresh), crate::power::unattended())
 }
@@ -331,7 +331,7 @@ impl Backend for HeadlessData {
         }
         // At most 64 MiB per RGBA buffer. Check both sides before multiplying.
         let (w, h) = (mode.size.w, mode.size.h);
-        (320..=6144).contains(&w) && (240..=6144).contains(&h) && w * h <= 16_777_216 && matches!(mode.refresh, 60_000 | 120_000)
+        (320..=6144).contains(&w) && (240..=6144).contains(&h) && w * h <= 16_777_216 && (60_000..=240_000).contains(&mode.refresh)
     }
 
     fn set_mode(&mut self, output: &Output, mode: Mode) -> Result<(), String> {
@@ -1380,11 +1380,12 @@ mod frame_time_tests {
     use super::*;
 
     /// A screen nobody sits at is drawn thirty times a second at the
-    /// most, at 60 and at 120 Hz; the person's own at its mode's rate.
+    /// most. The person's screen draws at its mode's rate.
     #[test]
     fn an_agents_screen_is_never_drawn_faster_than_thirty() {
         let ms = |mhz, unattended| frame_time_at(mhz, unattended).as_micros();
         assert_eq!((ms(60_000, true), ms(120_000, true), ms(24_000, true)), (33_333, 33_333, 41_666));
         assert_eq!((ms(60_000, false), ms(120_000, false)), (16_666, 8_333));
+        assert_eq!((ms(240_000, true), ms(240_000, false)), (33_333, 4_166));
     }
 }
