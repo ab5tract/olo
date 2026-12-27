@@ -191,8 +191,8 @@ impl Edit {
                     // Edits to a single occurrence (`id@date`) apply only to that day; `repeat`
                     // updates the whole series.
                     match (&once, f.as_str()) {
-                        (Some(_), "start") => start = v.as_i64(),
-                        (Some(_), "end") => end = v.as_i64(),
+                        (Some(_), "start") => start = Some(v.as_i64().ok_or_else(|| anyhow!("Check the type of `start`."))?),
+                        (Some(_), "end") => end = Some(v.as_i64().ok_or_else(|| anyhow!("Check the type of `end`."))?),
                         (Some(_), f) if f != "repeat" => drop(own.insert(f.into(), v.clone())),
                         _ => {
                             b[f.as_str()] = v.clone();
@@ -723,7 +723,11 @@ pub(crate) fn edit_in(t: &Connection, space: Space, edits: &[Edit], who: &Who, z
                 return Err(broken.into());
             }
         }
-        crate::schema::validate(t, space, e.kind(), id, new.as_ref())?;
+        let overrides = match (day, e) {
+            (Some(_), Edit::Change { fields, .. }) => Some(fields),
+            _ => None,
+        };
+        crate::schema::validate_edit(t, space, e.kind(), id, new.as_ref(), overrides)?;
         put(t, space, e.kind(), id, new.as_ref(), who)?;
     }
     Ok(())
@@ -860,6 +864,27 @@ mod tests {
         s.edit(&[Edit::Delete { kind: "Event".into(), id: "yoga@2026-12-15".into() }], &who("you")).expect("left out");
         assert_eq!(s.get("Event", "yoga@2026-12-15").expect("asked"), None);
         assert!(s.get("Event", "yoga@2026-12-22").expect("asked").is_some());
+    }
+
+    #[test]
+    fn an_invalid_occurrence_field_rejects_the_whole_edit() -> Result<()> {
+        let (_dir, db) = store();
+        let start = repeat::moment("2026-12-01".parse()?, jiff::civil::Time::constant(18, 0, 0, 0), &db.zone());
+        let body = json!({"title":"Planning","start":start,"end":start+3_600_000,"repeat":{"every":"week"}});
+        db.edit(&[Edit::Add { kind: "Event".into(), id: "weekly".into(), body: body.clone() }], &who("you"))?;
+        let expected = db.revision("Event", "weekly")?;
+        for fields in
+            [json!({"title":false}), json!({"people":["Ada", 5]}), json!({"title":"Partial","start":"10:00"}), json!({"title":"Partial","end":null}), json!({"start":false}), json!({"end":i64::MAX})]
+        {
+            for id in ["weekly", "weekly@2026-12-01"] {
+                let edit = change("Event", id, fields.clone());
+                let result = db.apply(&[crate::Proposed { expected, edit }], &who("you"), &crate::Request::new("person"));
+                assert!(result.is_err(), "Accepted {fields} for {id}");
+                assert_eq!(db.revision("Event", id)?, expected);
+                assert_eq!(db.get("Event", "weekly")?.as_ref(), Some(&body));
+            }
+        }
+        Ok(())
     }
 
     #[test]

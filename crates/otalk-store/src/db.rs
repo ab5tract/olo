@@ -634,4 +634,51 @@ mod tests {
         assert_eq!(store.get("Note", "new")?.unwrap()["title"], "Newer");
         Ok(())
     }
+
+    #[test]
+    fn old_occurrence_overrides_can_be_repaired_one_field_at_a_time() -> Result<()> {
+        use serde_json::Value;
+        for step in 1..=SCHEMA_VERSION {
+            let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+            let start = "2026-12-24T15:00:00Z".parse::<jiff::Timestamp>()?.as_millisecond();
+            let end = start + 3_600_000;
+            let old = Connection::open(dir.path().join("records.sqlite3"))?;
+            for schema in &STEPS[..step] {
+                old.execute_batch(schema)?;
+            }
+            old.pragma_update(None, "user_version", step as i64)?;
+            let body = json!({
+                "title":"Schedule", "place":"Studio", "start":start, "end":end, "repeat":{"every":"week"},
+                "@moved":{"2026-12-24":[start,end,{"title":false,"place":12}]}
+            });
+            old.execute(
+                "insert into things(seq,kind,id,body,t0,t1,far,at,app,why,action,born) values (1,'Event','weekly',?1,?2,?3,1,0,'owner','appointment',1,1)",
+                params![body.to_string(), start, end],
+            )?;
+            drop(old);
+            let db = Store::open(dir.path())?;
+            db.set_zone(TimeZone::UTC);
+            let event = "weekly@2026-12-24";
+            assert_eq!(db.get("Event", "weekly")?, Some(body.clone()));
+            assert_eq!(db.get("Event", event)?.unwrap()["title"], false);
+            let change = |id: &str, name: &str, value: Value| {
+                let edit = Edit::Change { kind: "Event".into(), id: id.into(), fields: [(name.into(), value)].into_iter().collect() };
+                db.edit(&[edit], &Who::default())
+            };
+            change("weekly", "title", json!("Review"))?;
+            change(event, "title", json!("Kickoff"))?;
+            let partial = db.get("Event", event)?.unwrap();
+            assert_eq!(partial["title"], "Kickoff");
+            assert_eq!(partial["place"], 12);
+            change(event, "place", json!("Office"))?;
+            assert_eq!(db.versions("Event", "weekly")?[0].body, Some(body));
+            drop(db);
+            let db = Store::open(dir.path())?;
+            db.set_zone(TimeZone::UTC);
+            assert_eq!(db.get("Event", event)?.unwrap()["title"], "Kickoff");
+            assert_eq!(db.get("Event", event)?.unwrap()["place"], "Office");
+            assert_eq!(db.get("Event", "weekly")?.unwrap()["title"], "Review");
+        }
+        Ok(())
+    }
 }

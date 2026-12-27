@@ -11,7 +11,7 @@ use otalk_lang::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     Find, Space, Store,
@@ -268,12 +268,29 @@ pub(crate) fn validate(c: &Connection, space: Space, kind: &str, id: &str, body:
 
 type RecordIds = BTreeSet<(std::sync::Arc<str>, std::sync::Arc<str>)>;
 pub(crate) fn validate_group(c: &Connection, space: Space, kind: &str, id: &str, body: Option<&Value>, pending: Option<&RecordIds>) -> Result<()> {
+    validate_write(c, space, kind, id, body, pending, None)
+}
+
+pub(crate) fn validate_edit(c: &Connection, space: Space, kind: &str, id: &str, body: Option<&Value>, overrides: Option<&Map<String, Value>>) -> Result<()> {
+    validate_write(c, space, kind, id, body, None, overrides)
+}
+
+fn validate_write(c: &Connection, space: Space, kind: &str, id: &str, body: Option<&Value>, pending: Option<&RecordIds>, overrides: Option<&Map<String, Value>>) -> Result<()> {
     ensure!(!id.is_empty() && id.len() <= 512 && !kind.is_empty(), "Invalid record identity.");
     let mut refs = BTreeSet::new();
     if let Some(body) = body {
         ensure!(body.is_object(), "Expected a record.");
         if let Some(schema) = load(c, kind)? {
-            schema.check(&schema.fields, body, &mut refs)?
+            schema.check(&schema.fields, body, &mut refs)?;
+            // Older stores can contain invalid overrides. Check only the submitted
+            // fields so the owner can repair one field without fixing every meeting.
+            if let Some(overrides) = overrides {
+                for field in &schema.fields {
+                    if let Some(value) = overrides.get(&field.name) {
+                        ensure!(schema.accepts(&field.shape, value, &mut BTreeSet::new())?, "Check the type of `{}`.", field.name);
+                    }
+                }
+            }
         }
         for (k, item) in &refs {
             ensure!(
