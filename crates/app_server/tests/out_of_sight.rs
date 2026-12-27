@@ -866,6 +866,42 @@ fn asking_twice_for_a_cursors_share_ends_only_that_client() {
     other.sync();
 }
 
+fn rejected_pool_resize(size: i32) {
+    let server = Server::start();
+    let mut other = App::connect(&server, 6);
+    let mut app = App::connect(&server, 6);
+    app.pool.resize(size);
+    assert!(app.queue.roundtrip(&mut app.client).is_err());
+    other.queue.roundtrip(&mut other.client).unwrap_or_else(|e| {
+        let log = std::fs::read_to_string(server.dir.path().join("app_server.log")).unwrap_or_default();
+        panic!("another client lost app_server after a pool resize to {size}: {e}\n{log}");
+    });
+    let error = app.conn.protocol_error().expect("a protocol error for the pool");
+    assert_eq!((error.object_interface.as_str(), error.code), ("wl_shm_pool", wl_shm::Error::InvalidFd as u32));
+}
+
+#[test]
+fn a_zero_shm_pool_size_ends_only_that_client() {
+    rejected_pool_resize(0);
+}
+
+#[test]
+fn a_negative_shm_pool_size_ends_only_that_client() {
+    rejected_pool_resize(-1);
+}
+
+#[test]
+fn a_growing_shm_pool_can_hold_a_buffer_in_the_added_space() {
+    let server = Server::start();
+    let mut app = App::connect(&server, 6);
+    let end = (POOL * 2) as i32;
+    app.file.set_len((end + 4) as u64).unwrap();
+    app.pool.resize(end + 4);
+    let buffer = app.pool.create_buffer(end, 1, 1, 4, wl_shm::Format::Xrgb8888, &app.queue.handle(), ());
+    app.sync();
+    buffer.destroy();
+}
+
 /// Nothing is drawn on a hidden, bare workspace, so only its colour can
 /// change in a share of it.
 #[test]

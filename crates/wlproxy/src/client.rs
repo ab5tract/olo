@@ -725,8 +725,14 @@ impl Client {
                 }
             }
             ("wl_shm_pool", "resize") => {
+                let new_size = msg.int(0);
+                if new_size <= 0 {
+                    // Let app_server report the protocol error. Keep the
+                    // previous size for replaying the pool and its buffers.
+                    return true;
+                }
                 if let Some(Extra::Pool { size }) = self.objs.get_mut(&msg.id).map(|o| &mut o.x) {
-                    *size = msg.int(0);
+                    *size = new_size;
                 }
             }
             ("zwp_linux_buffer_params_v1", "add") => {
@@ -2739,6 +2745,34 @@ mod tests {
 
         fn delete_id(&self, id: u32) -> Msg {
             self.ev(1, "delete_id", vec![Arg::Uint(id)])
+        }
+    }
+
+    #[test]
+    fn a_shm_pool_replays_only_its_last_valid_size() {
+        for bad in [0, -1] {
+            let (client, down, up, disp, reg) = setup_live_with_registry();
+            let mut p = Input { client, down, up, kinds: HashMap::from([(1, disp), (2, reg)]), heard: Vec::new() };
+            p.bind(b"wl_shm", 1, 3);
+            let (fd, _) = UnixStream::pair().unwrap();
+            p.program(vec![p.req(3, "create_pool", vec![Arg::NewId(4), Arg::Fd(fd.into()), Arg::Int(4096)])]);
+            p.program(vec![
+                p.req(4, "resize", vec![Arg::Int(8192)]),
+                p.req(4, "resize", vec![Arg::Int(bad)]),
+                p.req(4, "create_buffer", vec![Arg::NewId(5), Arg::Int(4096), Arg::Int(1), Arg::Int(1), Arg::Int(4), Arg::Uint(1)]),
+            ]);
+            let pool = p.kinds[&4];
+            let resizes = |msgs: &[Msg]| msgs.iter().filter(|m| m.id == 4 && m.op == request(pool, "resize")).map(|m| m.int(0)).collect::<Vec<_>>();
+            p.client.up.as_mut().unwrap().flush().unwrap();
+            let live = drain_messages(&mut p.up, |id| p.kinds[&id]);
+            assert_eq!(resizes(&live), [8192, bad]);
+
+            // Restart before the client hears the error. The buffer gets
+            // a temporary pool of its own when the proxy recreates it.
+            let mut next = restart_with_globals(&mut p.client, 102, disp, reg, &[(3, b"wl_shm", 1)]);
+            let replay = drain_messages(&mut next, |id| p.kinds.get(&id).copied().unwrap_or(pool));
+            let sizes = replay.iter().filter(|m| m.id == 3 && m.op == request(p.kinds[&3], "create_pool")).map(|m| m.int(2)).collect::<Vec<_>>();
+            assert_eq!((sizes, resizes(&replay)), (vec![4096, 8192], vec![8192]));
         }
     }
 

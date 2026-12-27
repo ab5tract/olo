@@ -32,6 +32,11 @@ What Olo changed, so far (see "Every frame on time" in
   frees the output for another lock window. When app_server publishes
   a panel again after the lid opens, the locker can cover the new
   global while its previous window closes.
+- A zero or negative size in `wl_shm_pool.resize` ends only the
+  requesting client's connection. Smithay used to report the error
+  and then try to resize the pool anyway. A size of zero aborted
+  app_server. The `out_of_sight` tests check that a second client
+  stays connected and that a pool can grow to fit a new buffer.
 - When a client destroys a window icon's buffer before the icon,
   upstream sends the fatal `no_buffer` error. Olo drops that buffer,
   keeps the icon's name and other sizes, and warns once per icon.
