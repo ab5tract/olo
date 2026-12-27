@@ -215,6 +215,79 @@ fn undoing_a_rename_keeps_fields_removed_by_a_later_restore() -> Result<()> {
 }
 
 #[test]
+fn undo_keeps_later_edits_to_other_dates_and_blocks_the_same_meeting() -> Result<()> {
+    let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+    let db = Store::open(dir.path())?;
+    db.set_zone(jiff::tz::TimeZone::UTC);
+    let body = json!({"title":"Planning","start":0,"end":3_600_000,"repeat":{"every":"week"}});
+    db.edit(&[Edit::Add { kind: "Event".into(), id: "weekly".into(), body }], &who())?;
+    let first = "weekly@1970-01-01";
+    let second = "weekly@1970-01-08";
+    let rename = |id: &str, title: &str| {
+        let fields = [("title".into(), json!(title))].into_iter().collect();
+        db.edit(&[Edit::Change { kind: "Event".into(), id: id.into(), fields }], &who())
+    };
+    rename(first, "Kickoff")?;
+    let chosen = db.newest()?;
+    rename(second, "Retrospective")?;
+    let plan = db.plan_inverse(chosen)?;
+    assert!(plan.changes[0].conflicts.is_empty());
+    let redo = db.apply_inverse(&plan, 10)?;
+    assert_eq!(db.get("Event", first)?.unwrap()["title"], "Planning");
+    assert_eq!(db.get("Event", second)?.unwrap()["title"], "Retrospective");
+    let redone = db.apply_inverse(&db.plan_inverse(redo)?, 11)?;
+    assert_eq!(db.get("Event", first)?.unwrap()["title"], "Kickoff");
+    assert_eq!(db.get("Event", second)?.unwrap()["title"], "Retrospective");
+    rename(second, "Wrap up")?;
+    let plan = db.plan_inverse(redone)?;
+    assert!(plan.changes[0].conflicts.is_empty());
+    rename(first, "New title")?;
+    let conflict = db.plan_inverse(redone)?;
+    assert_eq!(conflict.changes[0].conflicts.len(), 1);
+    assert_eq!(conflict.changes[0].conflicts[0].sequence, db.newest()?);
+    assert!(db.apply_inverse(&conflict, 12).is_err());
+    Ok(())
+}
+
+#[test]
+fn redo_merges_dates_even_when_the_undo_removed_the_last_override() -> Result<()> {
+    for undo_second_first in [false, true] {
+        let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into()))?;
+        let db = Store::open(dir.path())?;
+        db.set_zone(jiff::tz::TimeZone::UTC);
+        let body = json!({"title":"Planning","start":0,"end":3_600_000,"repeat":{"every":"week"}});
+        db.edit(&[Edit::Add { kind: "Event".into(), id: "weekly".into(), body: body.clone() }], &who())?;
+        let first = "weekly@1970-01-01";
+        let second = "weekly@1970-01-08";
+        let rename = |id: &str, title: &str| {
+            let fields = [("title".into(), json!(title))].into_iter().collect();
+            db.edit(&[Edit::Change { kind: "Event".into(), id: id.into(), fields }], &who())
+        };
+        rename(first, "Kickoff")?;
+        let redo = db.apply_inverse(&db.plan_inverse(db.newest()?)?, 10)?;
+        assert_eq!(db.get("Event", "weekly")?, Some(body.clone()));
+        rename(second, "Retrospective")?;
+        let second_edit = db.newest()?;
+        if undo_second_first {
+            db.apply_inverse(&db.plan_inverse(second_edit)?, 11)?;
+        }
+        let plan = db.plan_inverse(redo)?;
+        assert!(plan.changes[0].conflicts.is_empty());
+        let redone = db.apply_inverse(&plan, 12)?;
+        assert_eq!(db.get("Event", first)?.unwrap()["title"], "Kickoff");
+        if undo_second_first {
+            assert_eq!(db.get("Event", second)?.unwrap()["title"], "Planning");
+        } else {
+            assert_eq!(db.get("Event", second)?.unwrap()["title"], "Retrospective");
+            db.apply_inverse(&db.plan_inverse(second_edit)?, 13)?;
+        }
+        db.apply_inverse(&db.plan_inverse(redone)?, 14)?;
+        assert_eq!(db.get("Event", "weekly")?, Some(body));
+    }
+    Ok(())
+}
+
+#[test]
 fn approved_rows_survive_an_export_without_grants_or_caches() -> Result<()> {
     let dir = tempfile::tempdir_in("/var/tmp")?;
     let db = Store::open(&dir.path().join("one"))?;

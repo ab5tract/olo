@@ -9,6 +9,7 @@ use serde_json::{Value as J, json};
 use crate::apps::{Change, Entry, Parts, Step, Stop, Switched, To, keeps};
 use crate::data::{Space, Version, Who, put, same, versions_of};
 use crate::db::Store;
+use crate::repeat::{self, MOVED};
 
 /// Preview of the side effects of undoing or rolling back to an earlier change.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -243,6 +244,59 @@ fn differences(before: &Option<J>, after: &Option<J>) -> BTreeSet<String> {
     fields
 }
 
+// Each override uses the meeting's original date even after a reschedule.
+// A changed entry with an unfamiliar shape keeps the whole-field conflict.
+fn changed_days(before: &Option<J>, after: &Option<J>) -> Option<BTreeSet<String>> {
+    let (a, b) = (before.as_ref()?, after.as_ref()?);
+    if [a, b].iter().any(|body| !repeat::repeats(body) || !body["start"].is_i64() || !body["end"].is_i64()) {
+        return None;
+    }
+    let empty = serde_json::Map::new();
+    let old = a.get(MOVED).map_or(Some(&empty), J::as_object)?;
+    let new = b.get(MOVED).map_or(Some(&empty), J::as_object)?;
+    let mut dates = BTreeSet::new();
+    for key in old.keys().chain(new.keys().filter(|key| !old.contains_key(*key))) {
+        let (left, right) = (old.get(key), new.get(key));
+        if left == right {
+            continue;
+        }
+        let day = key.parse::<jiff::civil::Date>().ok()?.to_string();
+        if *key != day {
+            return None;
+        }
+        for entry in [left, right].into_iter().flatten() {
+            if !entry[0].is_i64() || !entry[1].is_i64() || !matches!(entry.as_array()?.len(), 2 | 3) || entry.get(2).is_some_and(|v| !v.is_object()) {
+                return None;
+            }
+        }
+        dates.insert(day);
+    }
+    (!dates.is_empty()).then_some(dates)
+}
+
+// Undo can remove the last override and redo can put it back. In either
+// direction, replay only the dates changed by the later edit.
+fn replay_days(on: &mut Option<J>, before: &Option<J>, after: &Option<J>, selected: &BTreeSet<String>) -> Option<()> {
+    let days = changed_days(before, after)?;
+    if !selected.is_disjoint(&days) {
+        return None;
+    }
+    let new = &after.as_ref()?[MOVED];
+    let body = on.as_mut()?.as_object_mut()?;
+    let moves = body.entry(MOVED).or_insert_with(|| json!({})).as_object_mut()?;
+    for day in days {
+        if let Some(entry) = new.get(&day) {
+            moves.insert(day, entry.clone());
+        } else {
+            moves.remove(&day);
+        }
+    }
+    if moves.is_empty() {
+        body.remove(MOVED);
+    }
+    Some(())
+}
+
 fn inverse(c: &Connection, sequence: i64) -> Result<Inverse> {
     let (kind, id, cause) = c
         .query_row("select kind,id,cause from things left join attribution using(seq) where seq=?", [sequence], |r| {
@@ -288,6 +342,7 @@ fn inverse(c: &Connection, sequence: i64) -> Result<Inverse> {
         let mut app = String::new();
         let mut expected = 0;
         let mut chosen = BTreeMap::new();
+        let mut chosen_dates = Some(BTreeSet::new());
         for v in versions_of(c, &kind, &id)? {
             if v.seq < first {
                 proposed = v.body.clone();
@@ -297,10 +352,24 @@ fn inverse(c: &Connection, sequence: i64) -> Result<Inverse> {
             let changed = differences(&current, &v.body);
             if sequences.contains(&v.seq) {
                 app = v.app.clone();
+                if changed.contains(MOVED) {
+                    chosen_dates = chosen_dates.and_then(|mut days| {
+                        days.extend(changed_days(&current, &v.body)?);
+                        Some(days)
+                    });
+                }
                 for f in &changed {
                     chosen.insert(f.clone(), v.body.as_ref().and_then(|b| b.get(f)).cloned().unwrap_or(J::Null));
                 }
                 fields.extend(changed);
+            } else if fields.len() == 1
+                && fields.contains(MOVED)
+                && changed.len() == 1
+                && changed.contains(MOVED)
+                && let Some(selected) = &chosen_dates
+                && replay_days(&mut proposed, &current, &v.body, selected).is_some()
+            {
+                later.push(v.seq);
             } else {
                 if !fields.is_empty() {
                     later.push(v.seq);
