@@ -13904,10 +13904,23 @@ The server first looks for the app id and the window's restore key
 empty title. Older servers still expect a string there. A window
 without a key keeps its title in the file so the server can tell
 windows of the same app apart. If no key matches, the server looks
-for the newest unkeyed place with the same app id and title. If the
-title changed, a reconnecting process can take the app's newest
-eligible unkeyed place, which may belong to another window. A new
-process needs the key or a matching title.
+for an unkeyed place with the same app id and title. If the title
+changed, a reconnecting process can take another unkeyed place for
+that app. A new process needs the key or a matching title.
+
+For each kind of match, app_server first checks windows that closed
+since it started, newest first. In the saved layout it checks windows
+that were open at the save, then the rest, searching each set from
+the end. Older files have no flag, so app_server searches the whole
+file from the end as before.
+
+Each save marks closed windows and places still unclaimed from an
+earlier reload with `"closed": true`. If another reload arrives before
+the app reconnects, app_server keeps the same search order among
+those places. After Cmd+W, reopening a window on the same connection
+can leave both places in the file. A reload restores the reopened
+window's position and tab group. A tile saved by app id and title
+also takes the open window's place first.
 
 Terminal keys each window by a number of its own (`TermWin::key`,
 `new_window_key`, kept in its saved state, whatever its tabs since);
