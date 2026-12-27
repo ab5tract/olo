@@ -20192,8 +20192,8 @@ Tres dedos
 Three months
 Tres meses
 
-Three touches type a code
-Tres toques escriben un código
+Three touches in a row
+Tres toques seguidos
 
 Throttled
 Limitado
@@ -34629,8 +34629,17 @@ Inicio de sesión, bloqueo y contraseñas
 Sync, clipboard and the op command
 Sincronización, portapapeles y comando op
 
-Three touches type the key’s one-time code into the active app.
-Tres toques escriben el código de un solo uso de la llave en la app activa.
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+El código va a la app activa o a la pantalla de bloqueo. No guardes una contraseña completa en la llave: quien encuentre la llave podría escribirla.
+
+One touch
+Un toque
+
+Two touches in a row
+Dos toques seguidos
+
+Type the key’s code after:
+Escribir el código de la llave tras:
 
 Use for
 Uso

@@ -317,7 +317,7 @@ pub const PREFERENCE_SETTINGS: &[Setting] = &[
     Setting { panel: "security", tab: "Sign In", group: "Face Unlock", name: "Forget…", role: "Button" },
     Setting { panel: "security", tab: "Sign In", group: "Face Unlock", name: "Set Up Again…", role: "Button" },
     Setting { panel: "security", tab: "Sign In", group: "Security Keys", name: "Remove", role: "Button" },
-    Setting { panel: "security", tab: "Sign In", group: "Security Keys", name: "Three touches type a code", role: "CheckBox" },
+    Setting { panel: "security", tab: "Sign In", group: "Security Keys", name: "Type the key’s code after", role: "ComboBox" },
     Setting { panel: "security", tab: "Screen Lock", group: "Automatic Locking", name: "Lock on sleep and follow the settings below", role: "RadioButton" },
     Setting { panel: "security", tab: "Screen Lock", group: "Automatic Locking", name: "Never lock by itself", role: "RadioButton" },
     Setting { panel: "security", tab: "Screen Lock", group: "Screen Saver", name: "Screen Saver…", role: "Button" },

@@ -20092,8 +20092,8 @@ Three fingers
 Three months
 3か月
 
-Three touches type a code
-3回触れてコードを入力
+Three touches in a row
+3回続けて触れたとき
 
 Throttled
 速度制限中
@@ -34306,8 +34306,17 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 同期、クリップボード、op コマンド
 
-Three touches type the key’s one-time code into the active app.
-3回触れると、使用中のアプリにキーのワンタイムコードを入力します。
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+コードは使用中のアプリかロック画面に入力されます。パスワード全体をキーに保存しないでください。キーを拾った人が入力できてしまいます。
+
+One touch
+1回触れたとき
+
+Two touches in a row
+2回続けて触れたとき
+
+Type the key’s code after:
+キーのコードの入力:
 
 Use for
 用途

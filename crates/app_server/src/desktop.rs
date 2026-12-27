@@ -1554,6 +1554,9 @@ fn pointer_theme_id(id: &str) -> &str {
 
 fn normalize_loaded_settings(settings: &mut Settings) {
     settings.security.never_lock_by_itself.get_or_insert(false);
+    // A file from before the touches could be chosen: three or never, said,
+    // so that Preferences' Revert resets to it.
+    settings.security.keys.set_touches(settings.security.keys.touches());
     settings.browser.page_limit_mib.get_or_insert(0);
     settings.browser.auto_dark.get_or_insert(true);
     settings.terminal.tint_chosen_tab.get_or_insert(true);
@@ -1828,6 +1831,7 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     if settings.security.never_lock_by_itself.is_none() {
         settings.security.never_lock_by_itself = current.security.never_lock_by_itself;
     }
+    settings.security.keys.keep_touches(&current.security.keys);
     let passwords = &mut settings.security.passwords;
     if passwords.manager_omitted.0 {
         passwords.manager = current.security.passwords.manager;
@@ -6243,6 +6247,37 @@ mod settings_tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn an_older_client_keeps_the_touches_unless_it_turns_typing_on_or_off() {
+        let mut current = Settings::default();
+        current.security.keys.set_touches(1);
+        let sent = |current: &Settings, change: fn(&mut serde_json::Value)| {
+            let mut old = serde_json::to_value(current).unwrap();
+            old["security"]["keys"].as_object_mut().unwrap().remove("touches");
+            change(&mut old["security"]);
+            let mut settings: Settings = serde_json::from_value(old).unwrap();
+            keep_omitted_rex_settings(&mut settings, current);
+            let keys = settings.security.keys;
+            assert_eq!(keys.touches, Some(keys.touches()));
+            assert_eq!(keys.three_touches_type, keys.touches() > 0, "an older Olo reads it otherwise");
+            keys.touches()
+        };
+        assert_eq!(sent(&current, |_| {}), 1);
+        assert_eq!(sent(&current, |s| _ = s.as_object_mut().unwrap().remove("keys")), 1);
+        assert_eq!(sent(&current, |s| s["keys"]["three_touches_type"] = false.into()), 0);
+        current.security.keys.set_touches(0);
+        assert_eq!(sent(&current, |_| {}), 0);
+        assert_eq!(sent(&current, |s| s["keys"]["three_touches_type"] = true.into()), 3);
+        // A settings file from before the touches could be chosen.
+        for (file, touches) in
+            [("{}", 3), (r#"{"security":{"keys":{"three_touches_type":true}}}"#, 3), (r#"{"security":{"keys":{"three_touches_type":false}}}"#, 0), (r#"{"security":{"keys":{"touches":9}}}"#, 3)]
+        {
+            let mut loaded: Settings = serde_json::from_str(file).unwrap();
+            normalize_loaded_settings(&mut loaded);
+            assert_eq!(loaded.security.keys.touches, Some(touches), "{file}");
+        }
     }
 
     /// Olo gives a display it hasn't used the scale its size calls for,

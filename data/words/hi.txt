@@ -20192,8 +20192,8 @@ Three fingers
 Three months
 तीन महीने
 
-Three touches type a code
-तीन बार छूकर कोड भरें
+Three touches in a row
+लगातार तीन बार छूने पर
 
 Throttled
 गति सीमित हुई
@@ -34625,8 +34625,17 @@ Sign-in, screen lock and password prompts
 Sync, clipboard and the op command
 सिंक, क्लिपबोर्ड और op कमांड
 
-Three touches type the key’s one-time code into the active app.
-तीन बार छूने पर कुंजी का एक बार इस्तेमाल होने वाला कोड सक्रिय ऐप में दर्ज होता है।
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+कोड सक्रिय ऐप या लॉक स्क्रीन में दर्ज होता है। कुंजी में पूरा पासवर्ड न रखें: जिसे कुंजी मिले, वह उसे दर्ज कर सकता है।
+
+One touch
+एक बार छूने पर
+
+Two touches in a row
+लगातार दो बार छूने पर
+
+Type the key’s code after:
+कुंजी का कोड दर्ज करें:
 
 Use for
 इस्तेमाल

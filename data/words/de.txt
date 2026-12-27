@@ -20192,8 +20192,8 @@ Drei Finger
 Three months
 Drei Monate
 
-Three touches type a code
-Drei Berührungen tippen einen Code
+Three touches in a row
+Drei Berührungen in Folge
 
 Throttled
 Gedrosselt
@@ -34624,8 +34624,17 @@ Anmeldung, Bildschirmsperre und Passwortabfragen
 Sync, clipboard and the op command
 Synchronisierung, Zwischenablage und der Befehl op
 
-Three touches type the key’s one-time code into the active app.
-Drei Berührungen geben den Einmalcode des Schlüssels in die aktive App ein.
+The code goes to the active app or the lock screen. Don’t keep a whole password on the key: anyone who finds the key could type it.
+Der Code geht an die aktive App oder den Sperrbildschirm. Bewahren Sie kein ganzes Passwort auf dem Schlüssel auf: Wer den Schlüssel findet, könnte es eingeben.
+
+One touch
+Einer Berührung
+
+Two touches in a row
+Zwei Berührungen in Folge
+
+Type the key’s code after:
+Code des Schlüssels eingeben nach:
 
 Use for
 Verwendung
