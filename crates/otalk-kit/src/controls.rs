@@ -321,10 +321,13 @@ impl Controls {
             }
             Control::Button => {
                 let full = if n.string("label").is_empty() { n.label() } else { n.string("label") };
-                let label = if flow.shorten && !n.string("short").trim().is_empty() { n.string("short") } else { full };
+                let label = if flow.shorten { components::short_label(n) } else { full };
                 let mut button = Button::new(label.to_owned()).id(key.clone()).enabled(presses || twice || gestures::enabled(n)).default(n.string("kind") == "main");
                 if n.props.contains_key("selected") {
                     button = if flow.document { button.document_tab(n.flag("selected")) } else { button.pushed(n.flag("selected")) };
+                }
+                if flow.small_button {
+                    button = button.small().height(m::CONTROL_HEIGHT);
                 }
                 if let Some(min) = flow.button_min {
                     button = button.min_width(min);

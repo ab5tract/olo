@@ -6,6 +6,8 @@
 mod breakdown;
 #[path = "automatic_layout/item_list.rs"]
 mod item_list;
+#[path = "automatic_layout/toolbar.rs"]
+mod toolbar;
 
 use super::*;
 use olo_kit::{

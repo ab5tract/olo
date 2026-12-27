@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Keep toolbar commands within reach
+
+*04:00*
+
+In a short otalk window, the toolbar can move trailing commands into More. The menu keeps their full names, checkmarks and disabled states.
+
+![Keep toolbar commands within reach](2026-12-27/040039-keep-toolbar-commands-within-reach.png)
+
 ### Count birds by species in Fieldbook
 
 *01:07*

@@ -112,6 +112,13 @@ that specify `selected`. `ActionBar` puts actions at the end. Use one
 `.main` button for the usual action. Put `Space()` between groups if
 you need a separate action on the left. Buttons can wrap to another row.
 
+Give a long button a `short` caption if one is clear. A toolbar of
+buttons measures the translated labels, then tries short captions and
+smaller text at the same button height. A short window can move trailing
+commands into **More**. The menu keeps the full names, checkmarks and
+disabled states. Keep fields, primary actions and destructive buttons
+in view. Those toolbars wrap when necessary.
+
 ## Browse a table
 
 ```otalk

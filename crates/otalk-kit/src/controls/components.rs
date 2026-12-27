@@ -85,10 +85,106 @@ impl Command {
     }
 }
 
+/// A toolbar of ordinary commands can use the kit's smaller labels
+/// without shrinking the hit targets. Keep fields and custom gestures
+/// in the row where their own layout rules apply.
+#[derive(Clone, Copy)]
+pub(super) enum Compact {
+    Labels,
+    Small,
+    More(usize),
+}
+
+// Use the same precedence as dimensions() and padding(). A Space still
+// reserves its margins when its flexible width reaches zero.
+fn horizontal(n: &Node, all: &str, both: &str, left: &str, right: &str) -> (f32, f32) {
+    let x = n.number(both).or_else(|| n.number(all)).unwrap_or(0.);
+    (n.number(left).unwrap_or(x), n.number(right).unwrap_or(x))
+}
+
+pub(super) fn margins(n: &Node) -> (f32, f32) {
+    horizontal(n, "margin", "margin_x", "margin_left", "margin_right")
+}
+
+pub(super) fn inset(n: &Node) -> f32 {
+    let (left, right) = horizontal(n, "pad", "pad_x", "pad_left", "pad_right");
+    let border = if n.color("border").is_some() { n.number("border_width").unwrap_or(1.) } else { 0. };
+    left + right + 2. * border
+}
+
+pub(super) fn compact_toolbar(n: &Node, width: f32, gap: f32, short: bool) -> Option<Compact> {
+    if n.kind != "Toolbar" || n.flag("hidden") || n.flag("secret") {
+        return None;
+    }
+    let mut full = 0.;
+    let mut small = 0.;
+    let mut count = 0;
+    let mut kept = 0;
+    let mut overflow = short;
+    let more = Button::new("More").menu().natural_width();
+    for child in n.children.iter().filter(|child| !child.flag("away") && !matches!(child.kind.as_str(), "Title" | "Commands")) {
+        if ["width", "min_width", "max_width", "fill_width", "grow", "shrink"].iter().any(|key| child.props.contains_key(*key)) || inset(child) > 0. {
+            return None;
+        }
+        let (left, right) = margins(child);
+        full += left + right;
+        small += left + right;
+        if child.kind == "Space" {
+            full += gap;
+            continue;
+        }
+        if child.kind != "Button" {
+            return None;
+        }
+        let text = short_label(child);
+        let button = Button::new(text.to_owned()).min_width(compact_minimum(text));
+        let before = if count == 0 { 0. } else { gap };
+        count += 1;
+        full += before + button.natural_width();
+        small += before + button.small().natural_width();
+        if full + gap + more <= width {
+            kept = count;
+        }
+        overflow &= !matches!(child.string("kind"), "main" | "destructive")
+            && !child.flag("hidden")
+            && !child.flag("secret")
+            && !child.flag("focus")
+            && !child.callbacks.contains_key("double_press")
+            && !super::gestures::enabled(child);
+    }
+    if count < 2 {
+        return None;
+    }
+    if full <= width {
+        return Some(Compact::Labels);
+    }
+    if small <= width {
+        return Some(Compact::Small);
+    }
+    (overflow && more <= width).then_some(Compact::More(kept))
+}
+
+pub(super) fn short_label(n: &Node) -> &str {
+    let short = n.string("short");
+    if short.trim().is_empty() { label(n) } else { short }
+}
+
+pub(super) fn compact_minimum(label: &str) -> f32 {
+    if label.chars().take(2).count() == 1 { m::CONTROL_HEIGHT } else { 2. * m::CONTROL_HEIGHT }
+}
+
 pub(super) fn menu(n: &Node, room: f32, cx: &mut Cx<Window>) -> Element {
+    popup(n, "CommandMenu", 0, available(n, room), cx)
+}
+
+pub(super) fn remaining(n: &Node, kept: usize, room: f32, cx: &mut Cx<Window>) -> Element {
+    popup(n, "Toolbar", kept, room, cx)
+}
+
+fn popup(n: &Node, kind: &'static str, kept: usize, room: f32, cx: &mut Cx<Window>) -> Element {
     let key = n.key.clone();
-    let title = label(n).to_owned();
-    let room = available(n, room);
+    let caption = label(n).to_owned();
+    let title = if kind == "Toolbar" { olo_kit::words::tr("More").to_owned() } else { caption.clone() };
     // The kit fits a plain button's caption. A disclosure button needs
     // room for the entire caption and its triangle.
     let mut button = Button::new(title.clone()).menu();
@@ -97,27 +193,28 @@ pub(super) fn menu(n: &Node, room: f32, cx: &mut Cx<Window>) -> Element {
     }
     button
         .id(n.key.clone())
-        .enabled(buttons(n).any(|item| action(item).is_some()))
+        // A folded toolbar still shows which disabled choice is checked.
+        .enabled(if kind == "Toolbar" { !n.flag("disabled") } else { buttons(n).any(|item| action(item).is_some()) })
         .on_click(cx.listener(move |w: &mut Window, e: &ClickEvent, cx| {
             if !e.standard_click() {
                 return;
             }
             cx.stop_propagation();
-            let Some(node) = w.component_node(&key).filter(|node| node.kind == "CommandMenu" && label(node) == title) else { return };
-            let entries: Vec<_> = buttons(node).map(Command::new).collect();
+            let Some(node) = w.component_node(&key).filter(|node| node.kind == kind && label(node) == caption) else { return };
+            let entries: Vec<_> = buttons(node).skip(kept).map(Command::new).collect();
             let mut popup = Menu::new(title.clone());
             for item in &entries {
                 popup = popup.item(item.label.clone(), format!("otalk:{}", item.key)).checked(item.selected).enabled(item.event.is_some());
             }
             let parent = key.clone();
-            let caption = title.clone();
+            let caption = caption.clone();
             let revision = w.revision_id();
             let choose = cx.listener(move |w: &mut Window, command: &str, cx| {
                 if w.revision_id() == revision
                     && let Some(key) = command.strip_prefix("otalk:")
                     && let Some(item) = entries.iter().find(|item| item.key == key)
                 {
-                    item.invoke(w, &parent, "CommandMenu", &caption, None, cx);
+                    item.invoke(w, &parent, kind, &caption, None, cx);
                 }
             });
             let bounds = cx.listener_bounds();

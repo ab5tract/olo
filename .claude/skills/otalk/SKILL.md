@@ -39,7 +39,9 @@ layout, keep its structure and the IDs of controls the person uses.
   handler receives `none`. See Pantry and Fieldbook.
 * Put commands in a `Toolbar` or `CommandMenu`, document tabs in
   `TabBar` and final actions in `ActionBar`. Mark the primary button
-  `.main` and deletion `.destructive`. Use `Confirmation` before a
+  `.main` and deletion `.destructive`. Give a long button a `short`
+  caption if a shorter label would be clear. The toolbar can move
+  trailing commands to **More** in a short window. Use `Confirmation` before a
   destructive action. Give long tasks a cancellable `Progress`.
 * Use `DataTable` for in-memory records. Supply headings and rows.
   Set `query` from a field with `search: true`. Use stable keys if rows

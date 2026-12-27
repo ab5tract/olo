@@ -123,6 +123,7 @@ pub(super) struct Flow<'a> {
     pub(super) limit: Option<f32>,
     pub(super) button_min: Option<f32>,
     pub(super) shorten: bool,
+    pub(super) small_button: bool,
     pub(super) flexible: bool,
     pub(super) right: bool,
     pub(super) center: bool,
@@ -567,6 +568,9 @@ impl Controls {
                 let mut inside = flow.inside(width);
                 inside.wrap = n.kind == "Confirmation";
                 if matches!(kind, "Panel" | "Workspace") {
+                    // Give the list room for whole rows beneath its toolbar.
+                    let commands = shallow && children(n).next().is_some_and(|first| first.kind == "Toolbar") && children(n).any(fills);
+                    let inset = if commands { m::SPACING } else { inset };
                     if n.number("pad").is_none() {
                         root = root.p(px(inset));
                     }
@@ -800,10 +804,18 @@ impl Controls {
                 }
             }
             "Toolbar" | "ActionBar" | "TabBar" => {
+                use components::Compact;
                 let actions = kind == "ActionBar";
                 let tabs = kind == "TabBar";
                 let gaps = count.saturating_sub(1) as f32;
-                let natural_width: f32 = children(n).map(natural).sum();
+                let toolbar = n.kind == "Toolbar";
+                let width = if toolbar { (width - components::inset(n)).max(1.) } else { width };
+                let natural_width: f32 = children(n)
+                    .map(|child| {
+                        let (left, right) = if toolbar { components::margins(child) } else { (0., 0.) };
+                        natural(child) + left + right
+                    })
+                    .sum();
                 let image = if tabs && flow.document && selector.is_none() {
                     Some(("styled-edit", 20.))
                 } else if !actions && !tabs {
@@ -824,6 +836,8 @@ impl Controls {
                 let pitch = m::BUTTON_MIN_WIDTH + m::TIGHT;
                 let reserve: f32 = children(n).filter(|c| c.kind == "Button").map(|c| (pitch - natural(c)).max(0.)).sum();
                 let short_labels = compact && natural_width + gaps * space > width;
+                let fitted = if short_labels { components::compact_toolbar(n, width, space, short) } else { None };
+                let mut commands = 0;
                 let minimum = if short_labels && !tabs {
                     Some(2. * m::CONTROL_HEIGHT)
                 } else if !actions && !tabs && natural_width + gaps * space + reserve <= width {
@@ -831,7 +845,10 @@ impl Controls {
                 } else {
                     None
                 };
-                root = root.gap(px(space)).items_center().flex_wrap().flex_shrink_0();
+                // A flexible spacer shares the gap between button groups
+                // in a compact row. Leave any spare width in the spacer.
+                let compact_row = matches!(fitted, Some(Compact::Small));
+                root = root.gap(px(if compact_row { 0. } else { space })).items_center().flex_wrap().flex_shrink_0();
                 if flow.solo {
                     root = root.justify_center();
                 } else if actions {
@@ -854,6 +871,13 @@ impl Controls {
                 let mut apart = false;
                 let separate = actions && n.string("position").is_empty() && !children(n).any(|c| c.kind == "Space");
                 for c in children(n) {
+                    if matches!(fitted, Some(Compact::More(kept)) if kept == commands) {
+                        root = root.child(components::remaining(n, commands, width, cx));
+                        break;
+                    }
+                    if c.kind == "Button" {
+                        commands += 1;
+                    }
                     if folded && tab(c) {
                         if let Some(selector) = selector.take() {
                             root = root.child(stretch(selector, 1.));
@@ -874,6 +898,10 @@ impl Controls {
                     cell.document = flow.document && tab(c);
                     cell.button_min = minimum;
                     cell.shorten = short_labels;
+                    if fitted.is_some() && c.kind == "Button" {
+                        cell.small_button = compact_row;
+                        cell.button_min = Some(components::compact_minimum(components::short_label(c)));
+                    }
                     cell.beside_plain = c.string("style") == "caption" && c.number("size").is_none();
                     if !short && !actions && !tabs && c.string("style") == "figure" && c.number("size").is_none() {
                         let enlarged = words(c.string("content"), style::LEAD_SIZE, true, true);
@@ -882,7 +910,10 @@ impl Controls {
                     cell.flexible = remaining && (matches!(c.kind.as_str(), "Field" | "Slider" | "Bar") || (c.kind == "Text" && !numeric(c))) && c.number("width").is_none();
                     cell.center = cell.flexible && count == 3 && children(n).next().is_some_and(|c| c.kind == "Button") && children(n).last().is_some_and(|c| c.kind == "Button");
                     remaining &= !cell.flexible;
-                    let mut item = draw(c, true, cell);
+                    let mut item = self.element(c, true, selected, gestures, cell, cx);
+                    if compact_row && c.kind == "Button" && commands > 1 {
+                        item = item.ml(px(space + components::margins(c).0));
+                    }
                     if cell.flexible && c.number("grow").is_none() {
                         let min = if c.kind == "Text" { natural(c).min(m::BUTTON_MIN_WIDTH) } else { m::BUTTON_MIN_WIDTH };
                         item = stretch(item, 1.).min_w(px(min.min(width)));
