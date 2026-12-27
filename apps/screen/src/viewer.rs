@@ -36,7 +36,7 @@ use olo_screen_pane::{
     pane::{self, paint_status_dot, paint_status_ring, tertiary_ink},
     paths,
     rex_sock::{self, HostScreenState, MAX_HOSTS, MAX_RESPONSE_LINE_BYTES, MAX_TOTAL_SCREENS, RexFollowLine, RexHost, RexHostConn, RexScreen, RexSockRequest},
-    screens::{self, Screen, proc_start_ticks},
+    screens::{self, PidfdOpen, Screen, open_pidfd, proc_start_ticks},
     shares,
 };
 use serde::{Deserialize, Serialize};
@@ -211,34 +211,6 @@ fn listed() -> Vec<Screen> {
     screens::list().into_iter().filter(|s| own.as_deref() != Some(s.name.as_str())).collect()
 }
 
-/// Result of opening a Linux `pidfd` for a running screen compositor.
-enum PidfdOpen {
-    Opened(OwnedFd),
-    /// Process already exited before `pidfd_open` (`ESRCH`, or `EINVAL` while
-    /// its process group still has something in it).
-    Exited,
-    /// Non-exit error (e.g. `EMFILE`/`ENOSYS`).
-    Unavailable,
-}
-
-/// Open a Linux `pidfd` for `pid` so the sidebar watcher wakes immediately when
-/// a running screen compositor exits, with zero timer polling.
-fn open_pidfd(pid: i32) -> PidfdOpen {
-    if pid <= 0 {
-        return PidfdOpen::Exited;
-    }
-    // SAFETY: `SYS_pidfd_open` takes `(pid_t, unsigned int)` and returns a new
-    // close-on-exec file descriptor or `-1` on error.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0 as libc::c_uint) as i32 };
-    if fd >= 0 {
-        PidfdOpen::Opened(unsafe { OwnedFd::from_raw_fd(fd) })
-    } else if matches!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) {
-        PidfdOpen::Exited
-    } else {
-        PidfdOpen::Unavailable
-    }
-}
-
 /// Open an `eventfd` used to wake a `poll` loop immediately on filesystem
 /// events, explicit refreshes, or shutdown.
 fn open_eventfd() -> Option<OwnedFd> {
@@ -375,11 +347,23 @@ fn drop_signalled_pidfds(pidfds: &mut HashMap<(i32, u64), OwnedFd>, polled_keys:
     }
 }
 
-/// Watch the screens runtime folder (`screens::dir()`) and actual history root
-/// (`history::root()`, Finding 20) plus retained `pidfd`s keyed by
-/// `(pid, proc_start_ticks)` for every running screen (dropping readable pidfds
-/// before reconciling — B.11 / Astra #21, reconciling `ESRCH` before `poll`),
-/// stamping `list_seq` BEFORE each scan (Finding 22), with 0 wakeups/s at rest.
+/// A session can end between listing it and opening its pidfd. Reconcile
+/// before sleeping in poll if it ended or another process took its number.
+fn exited_before_poll(pidfds: &mut HashMap<(i32, u64), OwnedFd>, key: (i32, u64), open: impl FnOnce(i32) -> PidfdOpen) -> bool {
+    let std::collections::hash_map::Entry::Vacant(slot) = pidfds.entry(key) else { return false };
+    let (pid, ticks) = key;
+    match open(pid) {
+        PidfdOpen::Opened(fd) if proc_start_ticks(pid) == Some(ticks) => {
+            slot.insert(fd);
+            false
+        }
+        PidfdOpen::Opened(_) | PidfdOpen::Exited => true,
+        PidfdOpen::Unavailable => false,
+    }
+}
+
+/// Watch the runtime and history folders and each running session. Stamp
+/// each scan before listing and discard readable pidfds before rescanning.
 fn watch_list(proxy: Proxy, list_seq: Arc<AtomicU64>) -> ListWatcher {
     let runtime_dir = screens::dir();
     let state_dir = history::root();
@@ -441,35 +425,19 @@ fn watch_list(proxy: Proxy, list_seq: Arc<AtomicU64>) -> ListWatcher {
             // B.11 (#21): key retained pidfds by `(pid, proc_start_ticks)` so
             // PID reuse never keeps an exited pidfd alive across iterations.
             let mut live_keys: HashSet<(i32, u64)> = HashSet::with_capacity(last_screens.len());
-            let mut exited_before_poll = false;
+            let mut rescan = false;
             for s in &last_screens {
                 let Some(ticks) = proc_start_ticks(s.pid) else {
-                    exited_before_poll = true;
+                    rescan = true;
                     continue;
                 };
                 let key = (s.pid, ticks);
                 live_keys.insert(key);
-                if let std::collections::hash_map::Entry::Vacant(slot) = pidfds.entry(key) {
-                    match open_pidfd(s.pid) {
-                        PidfdOpen::Opened(fd) => {
-                            // Re-verify start_ticks after opening pidfd in case
-                            // the PID recycled between stat and pidfd_open.
-                            if proc_start_ticks(s.pid) == Some(ticks) {
-                                slot.insert(fd);
-                            } else {
-                                exited_before_poll = true;
-                            }
-                        }
-                        PidfdOpen::Exited => {
-                            exited_before_poll = true;
-                        }
-                        PidfdOpen::Unavailable => {}
-                    }
-                }
+                rescan |= exited_before_poll(&mut pidfds, key, open_pidfd);
             }
             pidfds.retain(|key, _| live_keys.contains(key));
 
-            if !exited_before_poll {
+            if !rescan {
                 let mut fds = Vec::with_capacity(1 + pidfds.len());
                 let mut polled_keys = Vec::with_capacity(pidfds.len());
                 fds.push(libc::pollfd { fd: wake_bg.as_raw_fd(), events: libc::POLLIN, revents: 0 });
@@ -495,8 +463,6 @@ fn watch_list(proxy: Proxy, list_seq: Arc<AtomicU64>) -> ListWatcher {
                     drain_eventfd(&wake_bg);
                 }
             } else {
-                // Reconcile immediately after an `ESRCH` during `pidfd_open`
-                // without sleeping in `poll` (Finding 21).
                 drain_eventfd(&wake_bg);
             }
 
@@ -4974,18 +4940,44 @@ mod tests {
     }
 
     #[test]
-    fn review2_f52_pidfd_wakes_immediately_on_process_exit_and_detects_esrch() {
-        let mut child = std::process::Command::new("/usr/bin/sleep").arg("60").spawn().expect("spawn sleep");
-        let pid = child.id() as i32;
-        let PidfdOpen::Opened(pfd) = open_pidfd(pid) else { panic!("expected pidfd_open to succeed") };
-        let mut p = libc::pollfd { fd: pfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        assert_eq!(unsafe { libc::poll(&mut p, 1, 0) }, 0);
-        let _ = child.kill();
-        let _ = child.wait();
-        let rc = unsafe { libc::poll(&mut p, 1, 500) };
-        assert!(rc > 0 && (p.revents & libc::POLLIN) != 0, "pidfd must wake immediately on exit: rc={rc} revents={}", p.revents);
-        // Finding 21: opening pidfd for an already-reaped PID returns `Exited` (ESRCH).
-        assert!(matches!(open_pidfd(pid), PidfdOpen::Exited));
+    fn pidfd_exit_before_poll_rescans_while_the_group_survives() {
+        use std::{os::unix::process::CommandExt as _, process::Stdio};
+        struct Process(std::process::Child);
+        impl Drop for Process {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let start = |group| {
+            let mut cmd = std::process::Command::new("/usr/bin/cat");
+            Process(cmd.env_clear().process_group(group).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+        };
+        let mut leader = start(0);
+        let pid = leader.0.id() as i32;
+        let mut member = start(pid);
+        let key = (pid, proc_start_ticks(pid).unwrap());
+        let mut watched = HashMap::new();
+        assert!(!exited_before_poll(&mut watched, key, |_| PidfdOpen::Unavailable));
+        assert!(exited_before_poll(&mut watched, (pid, key.1 + 1), open_pidfd));
+        assert!(watched.is_empty());
+        assert!(!exited_before_poll(&mut watched, key, open_pidfd));
+        let existing = watched.remove(&key).unwrap();
+        let mut poll = libc::pollfd { fd: existing.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: poll has one live entry and the pidfd stays open.
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 0) }, 0);
+        drop(leader.0.stdin.take());
+        // The child exits on EOF. It remains a zombie until we wait.
+        // SAFETY: the same entry and descriptor are still live.
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 75_000) }, 1);
+        assert_ne!(poll.revents & libc::POLLIN, 0);
+        assert!(matches!(open_pidfd(pid), PidfdOpen::Opened(_)));
+        assert!(exited_before_poll(&mut watched, key, |pid| {
+            leader.0.wait().unwrap();
+            open_pidfd(pid)
+        }));
+        assert!(watched.is_empty());
+        assert!(member.0.try_wait().unwrap().is_none());
     }
 
     #[test]

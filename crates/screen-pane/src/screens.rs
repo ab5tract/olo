@@ -2502,17 +2502,16 @@ fn remove_unlocked_control_marker(rt_dir: &Path, name: &str) {
     }
 }
 
-/// Outcome of opening a Linux pidfd for a session PID so `ESRCH` (already exited)
-/// is distinguished from `EMFILE`/`ENOSYS` (`Unavailable`).
-enum PidfdOpen {
+/// A watcher should rescan immediately only on a confirmed exit.
+pub enum PidfdOpen {
     Opened(std::os::fd::OwnedFd),
     Exited,
     Unavailable,
 }
 
-/// Open a Linux pidfd pinning `pid` so subsequent signals reach ONLY that
-/// exact process instance (never a recycled PID — Final pass B.5 / Agy-review R1 #5).
-fn open_pidfd(pid: i32) -> PidfdOpen {
+/// Pin a screen process for signalling or watching. Verify the session
+/// identity after opening, since the number may have been reused.
+pub fn open_pidfd(pid: i32) -> PidfdOpen {
     use std::os::fd::FromRawFd as _;
     if pid <= 0 {
         return PidfdOpen::Exited;
@@ -2522,13 +2521,18 @@ fn open_pidfd(pid: i32) -> PidfdOpen {
     if fd >= 0 {
         // SAFETY: `fd >= 0` is a freshly opened pidfd.
         PidfdOpen::Opened(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
-    } else if matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) {
-        // EINVAL: the process has ended, but its number is still that of a
-        // process group or session with something left in it (a screen's
-        // recorder is in its session's group).
-        PidfdOpen::Exited
     } else {
-        PidfdOpen::Unavailable
+        pidfd_error(pid, std::io::Error::last_os_error())
+    }
+}
+
+fn pidfd_error(pid: i32, error: std::io::Error) -> PidfdOpen {
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => PidfdOpen::Exited,
+        // A recorder can keep its reaped leader's number in use as a
+        // process group. Older kernels give EINVAL for a live thread too.
+        Some(libc::EINVAL) if read_process_field(pid, "stat").is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))) => PidfdOpen::Exited,
+        _ => PidfdOpen::Unavailable,
     }
 }
 
@@ -3014,7 +3018,10 @@ mod tests {
     }
 
     fn safety_fixture(test: &str) -> bool {
-        if crate::private_test_process(test, "screen-safety-") {
+        if crate::private_test_process_with(test, "screen-safety-", |cmd| {
+            // Keep the Trash under the fixture's private HOME as well.
+            cmd.env_remove("XDG_DATA_HOME");
+        }) {
             return true;
         }
         // An absolute folder, with a name no other test's has. `start` looks for a
@@ -4144,14 +4151,31 @@ mod tests {
         assert_eq!(binding.presence(), SessionPresence::Gone);
     }
 
-    /// As a screen's recorder is: in the process group of its session, whose
-    /// number the kernel keeps in use until the recorder has ended too.
+    #[test]
+    fn pidfd_open_errors_need_evidence_of_exit() {
+        let pid = std::process::id() as i32;
+        let failed = |pid, code| pidfd_error(pid, std::io::Error::from_raw_os_error(code));
+        for invalid in [-1, 0] {
+            assert!(matches!(open_pidfd(invalid), PidfdOpen::Exited));
+        }
+        for code in [libc::EPERM, libc::ENOSYS, libc::EMFILE, libc::EINVAL] {
+            assert!(matches!(failed(pid, code), PidfdOpen::Unavailable), "errno {code}");
+        }
+        assert!(matches!(failed(pid, libc::ESRCH), PidfdOpen::Exited));
+        let missing = i32::MAX;
+        UNREADABLE_PROCESS.with(|slot| slot.replace(Some(missing)));
+        let denied = failed(missing, libc::EINVAL);
+        UNREADABLE_PROCESS.with(|slot| slot.replace(None));
+        assert!(matches!(denied, PidfdOpen::Unavailable));
+        assert!(matches!(failed(missing, libc::EINVAL), PidfdOpen::Exited));
+    }
+
     #[test]
     fn a_session_has_ended_while_its_recorder_is_still_in_its_group() {
         if safety_fixture(concat!(module_path!(), "::a_session_has_ended_while_its_recorder_is_still_in_its_group")) {
             return;
         }
-        use std::os::unix::process::CommandExt as _;
+        use std::os::{fd::AsFd as _, unix::process::CommandExt as _};
         let in_group = |arg0: &str, group: i32| {
             let mut command = Command::new("/usr/bin/tail");
             SafetySession::while_testing(command.arg0(arg0)).env_clear().env("OLO_SCREEN", "qa").env("XDG_RUNTIME_DIR", runtime_dir()).process_group(group);
@@ -4159,13 +4183,41 @@ mod tests {
         };
         let session = in_group("olo-session", 0);
         session.wait_running(&dir(), "qa");
-        session.publish("qa");
-        let _recorder = in_group("olo-screen", session.pid());
+        let descriptor = session.publish("qa");
+        let pid = session.pid();
+        let mut recorder = in_group("olo-screen", pid);
         let binding = RecorderBinding::open("qa").unwrap();
+        let state = crate::history::root_dir();
+        let delete = || delete_if_stopped_expected_in(&dir(), &state, "qa", Some(0), None);
+        for name in ["qa", "other"] {
+            std::fs::create_dir_all(state.join(name)).unwrap();
+            std::fs::write(state.join(name).join("screen.json"), "{}").unwrap();
+        }
         assert_eq!(binding.presence(), SessionPresence::Running);
+        assert!(delete().is_err());
+        UNREADABLE_PROCESS.with(|slot| slot.replace(Some(pid)));
+        assert_eq!(binding.presence(), SessionPresence::Unverified);
+        assert!(delete().is_err());
+        UNREADABLE_PROCESS.with(|slot| slot.replace(None));
+
+        let screen = crate::history::open_screen_dir_fd(&state, "qa").unwrap();
+        let lock = olo_screen_codec::history_files::lock_recorder(screen.as_fd()).unwrap();
         drop(session);
         assert_eq!(binding.presence(), SessionPresence::Gone, "the recorder would wait for itself");
-        assert!(matches!(inspect_screen_in(&dir(), "qa"), InspectScreen::Stopped), "the screen couldn't be started, stopped or deleted");
+        assert!(matches!(pidfd_error(pid, std::io::Error::from_raw_os_error(libc::EINVAL)), PidfdOpen::Exited));
+        assert!(matches!(inspect_screen_in(&dir(), "qa"), InspectScreen::Stopped));
+        assert!(delete().is_err(), "the recorder still holds the history lock");
+        drop(lock);
+        let replacement = SafetySession::new("qa");
+        replacement.publish("qa");
+        assert!(delete().is_err());
+        drop(replacement);
+        std::fs::write(dir().join("qa.json"), descriptor).unwrap();
+        assert!(state.join("qa/screen.json").is_file());
+        delete().unwrap();
+        assert!(!state.join("qa").exists());
+        assert!(state.join("other/screen.json").is_file());
+        assert!(recorder.0.try_wait().unwrap().is_none());
     }
 
     #[test]
