@@ -242,7 +242,9 @@ pub fn until_drawn<V: View>(window: &WindowHandle<V>, what: &str, ready: impl Fn
     let (tx, rx) = mpsc::channel();
     let waiting = Arc::new(AtomicBool::new(true));
     let asked = waiting.clone();
-    window.with(move |cx| ask(Box::new(ready), tx, asked, cx));
+    // The worker may already have updated the view while the window
+    // still shows the previous frame. Wait for that first draw too.
+    window.with(move |cx| cx.flush_then(move |cx| ask(Box::new(ready), tx, asked, cx)));
     if let Err(e) = rx.recv_timeout(DRAWN_GUARD) {
         waiting.store(false, Ordering::Relaxed);
         match e {
@@ -853,6 +855,40 @@ pub fn assert_clean(what: &str, found: &[Found]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_drawn_reads_the_frame_for_the_latest_change() {
+        struct Notice {
+            failed: bool,
+            drawn: bool,
+        }
+        impl View for Notice {
+            type Message = ();
+
+            fn body(&mut self, _: &mut Cx<Self>) -> olo_interface::Element {
+                self.drawn = self.failed;
+                olo_interface::div()
+            }
+        }
+
+        let _lint = Lint::new();
+        let w = crate::open_window(WindowOptions::new("Fare", 320., 240.), |_| Notice { failed: false, drawn: false });
+        drawn(&w, |_| ());
+        let (send, receive) = mpsc::channel();
+        w.update(|view, cx| {
+            view.failed = true;
+            cx.invalidate();
+        });
+        until_drawn(&w, "the error", move |view, _| {
+            if !view.failed {
+                return false;
+            }
+            let _ = send.send(view.drawn);
+            true
+        });
+        w.close();
+        assert!(receive.try_recv().unwrap(), "The view reported the error before its frame changed");
+    }
 
     #[test]
     #[should_panic(expected = "the window did not finish the test change")]
