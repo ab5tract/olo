@@ -41583,10 +41583,22 @@ what becomes of the draft:
 - The form's text fields follow the draft by row (`Slot`,
   `EditForm::follow`): the one being typed in keeps its caret, its undo
   and its place on the screen when a question opens above it.
+- Where New, Import… and Show would leave their field too little room, they
+  go under it. Each is as wide as its label needs, with an equal share of
+  what is left, and the last ends with the field's − (`button_rows`). Where
+  they don't fit under the value, the row starts at the label's left edge.
+  A button that doesn't fit there goes on a second row, no wider than it
+  needs.
 
 The person drops a draft with Cancel, or when asked: "Discard the changes
 to “Bank”?" (or "Discard the new item?"), whose default is Keep Editing.
-Return, Escape and the close box all keep the draft. An editor whose Save
+Return, Escape and the close box all keep the draft. Discard doesn't stop
+a Save. Until a new item's Add is answered, the question is still about
+the new item, because the Add can fail. Once the item is added, the
+question names it, also when it is already up (`discard_question`). While
+the person is on their way out of the editor, a double click in the list
+opens no website: the item selected is still the one they are leaving
+(`on_the_way`). An editor whose Save
 is on its way, or that waits for a key, isn't left in silence either
 (`Editor::unfinished`). With only a Save to wait for, nothing is
 asked yet (`leave_editor`): the person goes on to the last place they

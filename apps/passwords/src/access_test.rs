@@ -65,6 +65,7 @@ fn passwords_questions_and_lock() {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child
             .env_clear()
+            .envs(test_app::checkout())
             .env(CASE, case)
             .env("HOME", &*dir)
             .env("TMPDIR", &*dir)

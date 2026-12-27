@@ -1154,9 +1154,15 @@ impl MainView {
         }))
         .on_open(cx.listener(|v: &mut MainView, &row: &usize, _| {
             if v.one {
-                v.open_row(row);
-            } else {
-                app().open_website();
+                return v.open_row(row);
+            }
+            // (Not of the item left, still the one selected after the first
+            // click of two on another, also if a Save refused since keeps the
+            // person there.)
+            let mut a = app();
+            let selected = v.rows.get(row).is_some_and(|i| a.selected.as_ref() == Some(&i.id));
+            if selected && !a.on_the_way() {
+                a.open_website();
             }
         }))
         .on_context(cx.listener(|v: &mut MainView, &(row, at): &(usize, Point<Pixels>), cx| {

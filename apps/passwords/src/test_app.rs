@@ -36,6 +36,12 @@ pub fn unlock(a: &mut Passwords) {
     a.open_verified(olo_login_key::vault_key(b"ana", [5; 16]), OpenSource::Prompt);
 }
 
+/// What tells a test's own program, given no other environment, where the
+/// checkout's words and faces are: beside a build outside it there are none.
+pub fn checkout() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    ["OLO_DATA", "CARGO_MANIFEST_DIR"].into_iter().filter_map(|key| Some((key, std::env::var_os(key)?)))
+}
+
 fn start_on(screen: Option<&str>, test: &str, size: [u32; 2], open: fn(&mut Passwords)) -> Option<WindowHandle<view::MainView>> {
     let dir = TestDir::new("pw-app");
     let home = dir.to_path_buf();
@@ -44,6 +50,7 @@ fn start_on(screen: Option<&str>, test: &str, size: [u32; 2], open: fn(&mut Pass
         for key in ["HOME", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
             c.env(key, &home);
         }
+        c.envs(checkout());
         c.env("OLO_HEADLESS", "1").envs(screen.map(|s| ("OLO_SCREEN", s))).env("OLO_SOCKET", home.join("display"));
         c.env("OLO_PASSWORDS_KEYFILE", home.join("key")).env("OLO_1PASSWORD_SOCKET", home.join("absent"));
         for bus in ["DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS"] {

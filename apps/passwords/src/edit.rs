@@ -744,8 +744,10 @@ impl Editor {
         if !title.is_empty() {
             return title.into();
         }
-        if let Some(host) = self.out_websites().first().and_then(|w| url::Url::parse(&w.url).ok()?.host_str().map(String::from)) {
-            return host.trim_start_matches("www.").to_string();
+        // (“www.” alone, typed so far, is a host with no name in it.)
+        let host = self.out_websites().first().and_then(|w| Some(url::Url::parse(&w.url).ok()?.host_str()?.trim_start_matches("www.").to_string()));
+        if let Some(host) = host.filter(|h| !h.is_empty()) {
+            return host;
         }
         format!("Untitled {}", self.category.label())
     }
@@ -1757,6 +1759,30 @@ impl Drawn {
     }
 }
 
+/// The widths of buttons `own` wide, in rows of `room`: as many to a row as
+/// fit. Those in the first share what is left of it equally, so it ends where
+/// the room does.
+fn button_rows(own: &[f32], room: f32) -> Vec<Vec<f32>> {
+    let across = |row: &[f32]| row.iter().map(|w| w + m::TIGHT).sum::<f32>() - m::TIGHT;
+    let mut rows: Vec<Vec<f32>> = Vec::new();
+    for w in own {
+        match rows.last_mut() {
+            Some(row) if across(row) + m::TIGHT + w <= room => row.push(*w),
+            _ => rows.push(vec![*w]),
+        }
+    }
+    if let Some(row) = rows.first_mut() {
+        let left = (room - across(row)).max(0.0);
+        // (On the two-point grid of every button's width: the last takes what
+        // is over.)
+        let share = (left / row.len() as f32 / 2.0).floor() * 2.0;
+        let over = left - share * row.len() as f32;
+        row.iter_mut().for_each(|w| *w += share);
+        row.iter_mut().last().into_iter().for_each(|w| *w += over);
+    }
+    rows
+}
+
 /// Which of the two values of a [`Clash`] a button keeps.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Keep {
@@ -1889,7 +1915,7 @@ pub fn view(e: &Editor, form: &EditForm, rev: u64, vaults: &[VaultOverview], wid
             let f = &e.fields[i];
             let row_id = f.row;
             let made = &form.rows[i];
-            // A secret's Show and New beside it, or under it when they would
+            // A secret's New and Show beside it, or under it when they would
             // leave too little of the value column to type in.
             let mut secret_buttons: Vec<Button> = Vec::new();
             if f.kind == ItemFieldType::Concealed {
@@ -1928,15 +1954,19 @@ pub fn view(e: &Editor, form: &EditForm, rev: u64, vaults: &[VaultOverview], wid
                 // (Nothing to show while it's empty, and no other value is
                 // asked about.)
                 let other = e.clashes.iter().any(|c| matches!(c, Clash::Field(id) if *id == f.id));
+                // (As wide as the wider of its two labels, so nothing moves
+                // when it is pressed.)
+                let own = ["Show", "Hide"].map(|label| Button::new(label).min_width(56.0).natural_width());
                 secret_buttons.push(
                     Button::new(if f.reveal { "Hide" } else { "Show" })
                         .id(format!("edit-show-{row_id}"))
-                        .min_width(56.0)
+                        .min_width(own[0].max(own[1]))
                         .enabled((!f.value.is_empty() || other) && !key_busy)
                         .on_click(move |_: &ClickEvent, _| drawn.press(|a| a.toggle_edit_reveal(row_id))),
                 );
             }
-            let buttons = secret_buttons.len() as f32 * (56.0 + m::TIGHT) + if f.kind == ItemFieldType::SshKey { olo_kit::widgets::MENU_MARK_ROOM } else { 0.0 };
+            let own: Vec<f32> = secret_buttons.iter().map(Button::natural_width).collect();
+            let buttons = own.iter().map(|w| w + m::TIGHT).sum::<f32>();
             let below = buttons > 0.0 && width - label_w - minus - 2.0 * m::TIGHT - buttons < 96.0;
             let asking = f.kind == ItemFieldType::SshKey && e.key_import.as_ref().is_some_and(|k| k.field == f.id);
             let remove = Button::new("−").id(format!("edit-remove-{row_id}")).min_width(minus).enabled(!asking).on_click(move |_: &ClickEvent, _| drawn.press(|a| a.remove_edit_field(row_id)));
@@ -1948,18 +1978,19 @@ pub fn view(e: &Editor, form: &EditForm, rev: u64, vaults: &[VaultOverview], wid
                 // (Not while a key file asks its passphrase: what's under
                 // it is the one thing to do, and its room is the prompt's.)
             } else if below {
-                // (From the value's edge to the row's end, as wide as the
-                // value and its − together, the buttons of one width: set
-                // to the row's end, a row wider than the field stuck out
-                // past it, under the label; then it ended at no edge at
-                // all. Opus's looks, 2026-11-24.)
-                let room = width - label_w - m::TIGHT;
-                let n = secret_buttons.len().max(1) as f32;
-                let each = ((room - (n - 1.0) * m::TIGHT) / n / 2.0).floor() * 2.0;
-                let last = room - (n - 1.0) * (each + m::TIGHT);
-                let count = secret_buttons.len();
-                let sized: Vec<Button> = secret_buttons.into_iter().enumerate().map(|(k, b)| b.min_width(if k + 1 == count { last } else { each })).collect();
-                under = Some(row().child(div().w(px(label_w)).flex_shrink_0()).children(sized));
+                // (From the value's left edge to the right one of its −; from
+                // the label's left edge where they don't all fit there.)
+                let mut left = label_w + m::TIGHT;
+                let mut rows = button_rows(&own, width - left);
+                if rows.len() > 1 || own.iter().any(|w| *w > width - left) {
+                    left = 0.0;
+                    rows = button_rows(&own, width);
+                }
+                let mut buttons = secret_buttons.into_iter();
+                // (2 between the rows, and 2 over and under the buttons in
+                // each: 6 from button to button.)
+                let rows = rows.into_iter().map(|widths| row().children(widths.into_iter().zip(buttons.by_ref()).map(|(w, b)| b.min_width(w)).collect::<Vec<_>>()));
+                under = Some(div().flex().flex_col().gap(px(2.0)).pl(px(left)).children(rows.collect::<Vec<_>>()));
             } else {
                 line = line.children(secret_buttons);
             }

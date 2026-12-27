@@ -393,3 +393,78 @@ fn a_public_key_is_whole_beside_the_scroll_bar_and_without_it() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// (Fault: the buttons under a secret's field shared the value's width equally,
+/// whatever their labels need: an SSH key's Show ended past its − and the
+/// window's edge, in English too.)
+#[test]
+fn the_buttons_under_a_secret_fit_their_labels_and_end_with_its_field() {
+    const NAME: &str = "panes_test::the_buttons_under_a_secret_fit_their_labels_and_end_with_its_field";
+    let Some(main) = start(NAME, [1000, 560]) else { return };
+    let mut wrong = Vec::new();
+    // How many buttons are in each row, and whether they start under the value
+    // or, for want of room, under the label.
+    let (key, password) = ((ItemCategory::SshKey, vec!["New", "Import…", "Show"]), (ItemCategory::Password, vec!["New", "Show"]));
+    let (value, label) = (true, false);
+    for (language, width, (category, buttons), from, rows) in [
+        ("en", 420.0, &key, value, vec![3]),
+        ("en", MIN_WIDTH, &key, label, vec![3]),
+        ("de", 420.0, &key, label, vec![3]),
+        ("de", MIN_WIDTH, &key, label, vec![3]),
+        ("ru", MIN_WIDTH, &key, label, vec![2, 1]),
+        ("en", MIN_WIDTH, &password, value, vec![2]),
+        ("fr", MIN_WIDTH, &password, label, vec![2]),
+    ] {
+        olo_kit::words::set(language);
+        resize(&main, width);
+        app().open_editor(Editor::new_item(*category, "v".into(), None));
+        app().editor.as_mut().unwrap().fields[0].value = "typed".into();
+        let show = |shown: bool| {
+            let mut a = app();
+            a.editor.as_mut().unwrap().fields[0].reveal = shown;
+            a.rebuild_form();
+        };
+        let drawn_at = |show: &'static str| {
+            let labels: Vec<&'static str> = buttons.iter().map(|&b| if b == "Show" { show } else { b }).collect();
+            let all = nodes(&main, |n| matches!(n.role.as_str(), "Button" | "TextInput"));
+            let of = |name: &'static str| all.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr(name))).cloned().unwrap_or_else(|| panic!("no {name}"));
+            let remove = of("−");
+            let mut line: Vec<f32> = all.iter().filter(|n| n.role == "TextInput" && (n.y - remove.y).abs() < 12.0).map(|n| n.x).collect();
+            line.sort_by(f32::total_cmp);
+            // (A field's text starts as far in from its edge as the label's
+            // does from the form's, which Add Field… starts at.)
+            let form = of("Add Field…").x;
+            let edges = (form, line[1] - (line[0] - form), remove.x + remove.width);
+            (edges, labels.iter().map(|&b| (b, of(b))).collect::<Vec<_>>())
+        };
+        let ((form, value_x, end), at) = drawn_at("Show");
+        let mut found: Vec<Vec<&UiNode>> = Vec::new();
+        for (_, n) in &at {
+            match found.last_mut() {
+                Some(row) if row[0].y == n.y => row.push(n),
+                _ => found.push(vec![n]),
+            }
+        }
+        let counts: Vec<usize> = found.iter().map(Vec::len).collect();
+        let start = if from == value { value_x } else { form };
+        let aligned = found.iter().all(|row| row[0].x == start && row.windows(2).all(|w| w[1].x == w[0].x + w[0].width + 6.0)) && found[0].last().is_some_and(|n| n.x + n.width == end);
+        let apart = found.windows(2).all(|w| w[1][0].y == w[0][0].y + w[0][0].height + 6.0);
+        show(true);
+        let (_, hidden) = drawn_at("Hide");
+        let needs = |label: &'static str| {
+            let button = olo_kit::widgets::Button::new(label).min_width(0.0);
+            // (An SSH key's New opens a menu, and has its mark.)
+            if label == "New" && *category == ItemCategory::SshKey { button.menu() } else { button }.natural_width()
+        };
+        let fit = at.iter().chain(&hidden).all(|(label, n)| n.width >= needs(label));
+        let still = at.iter().zip(&hidden).all(|((_, a), (_, b))| (a.x, a.y, a.width) == (b.x, b.y, b.width));
+        if (&counts, aligned, apart, fit, still) != (&rows, true, true, true, true) {
+            let places: Vec<_> = at.iter().map(|(label, n)| format!("{label} {}+{} at {}", n.x, n.width, n.y)).collect();
+            wrong.push(format!(
+                "{language}, {category:?}, {width} wide: rows of {counts:?}, from {start} to {end}: {aligned}; 6 apart: {apart}; room for their labels: {fit}; still when shown: {still}; {places:?}"
+            ));
+        }
+        app().cancel_editor();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

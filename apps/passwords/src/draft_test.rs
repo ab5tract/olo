@@ -96,7 +96,7 @@ impl Held {
     fn refuses(&self) {
         let mut a = app();
         for (_, job) in self.asked.try_iter() {
-            if let Job::Put { editor: Some(editor), .. } = job {
+            if let Job::Put { editor: Some(editor), .. } | Job::Create { editor: Some(editor), .. } = job {
                 a.apply_reply(Reply::NotSaved { editor, message: "The disk is full.".into() });
             }
         }
@@ -1459,6 +1459,138 @@ fn no_key_discards_a_draft_and_the_question_names_it() {
     click_everywhere(named("Button", "Discard"));
     until(&main, "the new item given up", |a| a.editor.is_none() && a.discarding.is_none());
     assert_eq!(app().selected.as_ref(), Some(&one));
+}
+
+/// (Faults: a question that was up when a new item was added still said
+/// "Discard the new item?", though only what was typed after Add would go; and
+/// one asked before the Add was answered named the item as if it were added,
+/// though the Add can fail and Discard closes the only editor that has it.)
+#[test]
+fn the_question_is_about_what_discard_would_lose_by_then() {
+    const NAME: &str = "draft_test::the_question_is_about_what_discard_would_lose_by_then";
+    let Some(main) = start_own(NAME, [1000, 700]) else { return };
+    let other = new_login(&main, "other", "first");
+    let held = Held::new();
+    let leave = || app().select(Some(other.clone()));
+    // A new item, Add pressed on it as `title` and more typed after that.
+    let add = |title: &str| {
+        draft(&mut app(), |e| (e.title, e.notes) = (title.into(), String::new()));
+        app().save_editor();
+        draft(&mut app(), |e| (e.title, e.notes) = ("later".into(), "later".into()));
+        leave();
+    };
+    app().command("new:Login");
+    draft(&mut app(), |e| e.title = "fresh".into());
+    leave();
+    node_everywhere(&main, "Discard the new item?");
+    press_question(&main, "enter");
+    add("fresh");
+    node_everywhere(&main, "Discard the new item?");
+    // It couldn't be added: the question that is up is still about all of it,
+    // and all of it is still there.
+    held.refuses();
+    drawn(&main, |_| ());
+    node_everywhere(&main, "Discard the new item?");
+    press_question(&main, "enter");
+    assert_eq!(app().editor.as_ref().map(|e| (e.title.clone(), e.notes.clone())), Some(("later".into(), "later".into())));
+    // Added with the question up: Discard takes back what came after.
+    add("fresh");
+    held.go_on(&main, "it added", |a| a.items.iter().any(|i| i.title == "fresh"));
+    node_everywhere(&main, "Discard the changes to “fresh”?");
+    click_everywhere(named("Button", "Discard"));
+    until(&main, "the changes given up", |a| a.editor.is_none() && a.discarding.is_none());
+    {
+        let a = app();
+        let fresh = a.items.iter().find(|i| i.title == "fresh").map(|i| i.id.clone()).unwrap();
+        assert_eq!((stored(&a, &fresh).1.as_str(), a.selected.as_ref()), ("", Some(&other)));
+    }
+    // Added with no title and only the start of an address: it has a name.
+    app().command("new:Login");
+    draft(&mut app(), |e| e.websites[0].url = "www.".into());
+    add("");
+    held.go_on(&main, "it added", |a| a.editor.as_ref().is_some_and(|e| e.saved_title().is_some()));
+    node_everywhere(&main, "Discard the changes to “Untitled Login”?");
+    press_question(&main, "enter");
+    app().cancel_editor();
+    // Nothing typed after Add, but no answer in time.
+    app().command("new:Login");
+    draft(&mut app(), |e| e.title = "slow".into());
+    app().save_editor();
+    leave();
+    let due = app().going.as_ref().unwrap().1;
+    app().tick_at(due);
+    node_everywhere(&main, "Discard the new item?");
+    // Discarded before the answer, and added after all: as it was at Add, with
+    // the person where they were going.
+    press_question(&main, "enter");
+    draft(&mut app(), |e| e.notes = "later".into());
+    leave();
+    node_everywhere(&main, "Discard the new item?");
+    click_everywhere(named("Button", "Discard"));
+    until(&main, "the editor closed", |a| a.editor.is_none() && a.discarding.is_none());
+    held.go_on(&main, "it added", |a| a.items.iter().any(|i| i.title == "slow"));
+    let a = app();
+    let slow = a.items.iter().find(|i| i.title == "slow").map(|i| i.id.clone()).unwrap();
+    assert_eq!((stored(&a, &slow).1.as_str(), a.selected.as_ref(), a.editor.is_none()), ("", Some(&other), true));
+}
+
+/// (Fault: a double click on another item's row asked about the changes, or
+/// waited for their Save, at its first click, and opened the website of the item
+/// being left at its second.)
+#[test]
+fn a_double_click_on_another_item_opens_no_website_of_the_one_being_left() {
+    const NAME: &str = "draft_test::a_double_click_on_another_item_opens_no_website_of_the_one_being_left";
+    let Some(main) = start_own(NAME, [1000, 700]) else { return };
+    // (What opens a website here does nothing.)
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    std::fs::create_dir_all(home.join("applications")).unwrap();
+    std::fs::write(home.join("applications/nothing.desktop"), "[Desktop Entry]\nType=Application\nName=Nothing\nExec=/usr/bin/true %u\nMimeType=x-scheme-handler/https;\n").unwrap();
+    std::fs::write(home.join("mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=nothing.desktop\n").unwrap();
+    let (one, other) = (new_login(&main, "one", "first"), new_login(&main, "other", "first"));
+    // What the status line says is opened by a double click on the row of
+    // `title`, `meanwhile` coming before the button is let go the second time.
+    let double_with = |title: &'static str, meanwhile: &dyn Fn()| {
+        app().status.clear();
+        let row = node(&main, "the row", move |n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with(title)));
+        let at = middle(&row);
+        for (down, clicks) in [(true, 1), (false, 1), (true, 2), (false, 2)] {
+            if (down, clicks) == (false, 2) {
+                meanwhile();
+                drawn(&main, |_| ());
+            }
+            drawn(&main, move |cx| cx.headless_clicks(at, MouseButton::Left, down, Modifiers::default(), clicks)).recv_timeout(lint::DRAWN_GUARD).unwrap();
+            drawn(&main, |_| ());
+        }
+        Some(status(&app())).filter(|s| s.starts_with("Opening")).unwrap_or_default()
+    };
+    let double = |title: &'static str| double_with(title, &|| ());
+    app().select(Some(one.clone()));
+    assert_eq!(double("other"), "Opening other.example");
+    // Asked about an item's changes, or a new item beside its own row.
+    edit(&mut app(), &one, |e| e.notes = "typed".into());
+    assert_eq!(double("other"), "", "with the question about its changes up");
+    press_question(&main, "enter");
+    app().cancel_editor();
+    app().command("new:Login");
+    draft(&mut app(), |e| e.title = "typed".into());
+    assert_eq!(double("one"), "", "with the question about a new item up");
+    press_question(&main, "enter");
+    app().cancel_editor();
+    // Its Save waited for: then the other one is there, and has its own.
+    let held = Held::new();
+    edit(&mut app(), &one, |e| e.notes = "typed".into());
+    app().save_editor();
+    assert_eq!(double("other"), "", "while its Save is waited for");
+    held.go_on(&main, "it saved", |a| a.editor.is_none());
+    assert_eq!(app().selected.as_ref(), Some(&other));
+    assert_eq!(double("other"), "Opening other.example");
+    // The Save refused while the button is down the second time: they stay
+    // with the item, to choose which notes to keep.
+    app().select(Some(one.clone()));
+    edit(&mut app(), &one, |e| e.notes = "typed again".into());
+    app().save_editor();
+    assert_eq!(double_with("other", &|| held.sends_back(|i| i.notes = "elsewhere".into())), "", "with its Save refused before the button is let go");
+    assert!(app().editor.is_some() && !app().on_the_way());
 }
 
 /// (Fault: an editor knew its vault by its place in the list: once a sync

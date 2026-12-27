@@ -216,7 +216,11 @@ thread_local! {
     static STOP: std::cell::Cell<Option<(&'static str, bool)>> = const { std::cell::Cell::new(None) };
 }
 
+/// A migration in this thread has come to `point`: it stops here where [`STOP`]
+/// says so. (Each is a step for the hang guard: a case has some 30 fsyncs, and
+/// one case took 69 s on a busy disk.)
 pub(super) fn checkpoint(point: &str, path: &Path) -> std::io::Result<()> {
+    begin(format!("{point} of {}", path.display()));
     let Some((at, corrupt)) = STOP.get() else { return Ok(()) };
     if at != point {
         return Ok(());
@@ -350,6 +354,7 @@ fn a_sealed_vault_opens_while_cleanup_waits() {
         let blob = olo_login_key::vault_key(b"kim", [3; 16]);
         let next = olo_login_key::vault_key(b"ana", [3; 16]);
         for case in ["missing", "offline", "refused", "unverified", "saving"] {
+            begin(format!("a cleanup that waits: {case}"));
             let file = old_store(&dir.join(case), state);
             let old = file.with_file_name("passwords-files/ana");
             let original = fs::read(&old).unwrap();
@@ -466,6 +471,7 @@ fn a_save_waiting_for_rename_needs_confirmation() {
         use super::migrate::Problem;
         let blob = olo_login_key::vault_key(b"kim", [6; 16]);
         for case in ["complete", "cut", "older", "interrupted", "rename"] {
+            begin(format!("a save waiting for its rename: {case}"));
             let file = old_store(&dir.join(case), state);
             let mut older = Vault::open_at(file.clone(), None).unwrap();
             let committed = fs::read(&file).unwrap();

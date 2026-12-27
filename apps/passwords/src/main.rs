@@ -889,6 +889,11 @@ impl Passwords {
         if let Some(w) = &self.merge_window {
             w.messenger().send(());
         }
+        // (Once a new item is added, Discard would lose only what came after.)
+        if let Some(up) = &self.discarding {
+            let says = self.discard_question();
+            up.window.update(move |alert, cx| alert.set_message(says, cx));
+        }
         if !SCHEDULING.swap(true, Ordering::AcqRel) {
             self.proxy.send(Tell::Schedule);
         }
@@ -1290,7 +1295,7 @@ impl Passwords {
     /// The person stays in the editor: its item is the one selected. (One just
     /// added isn't while they are on their way to another.)
     fn show_edited(&mut self) {
-        if self.going.is_some() || self.discarding.is_some() {
+        if self.on_the_way() {
             return;
         }
         if let Some(id) = self.editor.as_ref().and_then(|e| e.item_id()).filter(|id| self.selected_ids != [*id]).map(str::to_owned) {
@@ -3280,6 +3285,13 @@ impl Passwords {
         }
     }
 
+    /// Whether the person is on their way out of the editor: its Save is
+    /// waited for, or they are asked about its changes. What is selected is
+    /// still what they are leaving.
+    pub fn on_the_way(&self) -> bool {
+        self.going.is_some() || self.discarding.is_some()
+    }
+
     /// Where the person goes once the editor is done with.
     fn ahead(&mut self) -> impl Iterator<Item = &mut Then> {
         self.going.iter_mut().map(|(then, _)| then).chain(self.discarding.iter_mut().map(|up| &mut up.then))
@@ -3296,10 +3308,7 @@ impl Passwords {
             olo_kit::raise(Some(&up.window));
             return;
         }
-        let message = match self.editor.as_ref().and_then(|e| e.saved_title()) {
-            Some(title) => olo_kit::tr!("Discard the changes to “{}”?", title),
-            None => olo_kit::words::tr("Discard the new item?").into(),
-        };
+        let message = self.discard_question();
         // (Return, Escape and the close box all keep the draft.)
         let (question, window) = self.alert_escaping("Passwords", "warning", message, &["Discard", "Keep Editing"], Some(1), |a, choice| {
             let up = a.discarding.take();
@@ -3316,6 +3325,16 @@ impl Passwords {
             }
         });
         self.discarding = Some(Discarding { then, question, window });
+    }
+
+    /// Asks about what Discard could lose: an item's changes, or a new item
+    /// whole. (One whose Add has no answer yet is still a new item: it may not
+    /// be added, and nothing else has it.)
+    fn discard_question(&self) -> String {
+        match self.editor.as_ref().and_then(|e| e.saved_title()) {
+            Some(title) => olo_kit::tr!("Discard the changes to “{}”?", title),
+            None => olo_kit::words::tr("Discard the new item?").into(),
+        }
     }
 
     fn show_error(&mut self, message: String) {
@@ -3853,7 +3872,7 @@ impl Passwords {
                 self.list_item(*item, state);
                 // (Someone editing another item, or going to one, stays with
                 // that one.)
-                let goes_on = goes.is_some() || self.going.is_some() || self.discarding.is_some();
+                let goes_on = goes.is_some() || self.on_the_way();
                 if !left && !goes_on && self.editor.as_ref().is_none_or(|e| e.item_id() == Some(id.as_str())) {
                     // (One added is shown once the person stays with it, which
                     // may be at a later Save's answer.)
