@@ -22999,9 +22999,9 @@ olo-portal doesn't wait for it then.
   since its own last frame. A repair counts only for the buffer it was
   asked for. A fourth buffer pushes out the one unused longest. A buffer
   that app_server doesn't remember gets a full copy, as does one that
-  another session has drawn into since. A new texture or a failed read
-  makes it forget them all. A frame the client destroys while it waits
-  is not drawn (`Captures::take_back`).
+  another session has drawn into since. A new texture or a frame that
+  can't be copied makes it forget them all. A frame the client destroys
+  while it waits is not drawn (`Captures::take_back`).
   A session's first frame, and the one after a failed draw, comes at
   once and reports the whole picture as damage. A session stays until
   the client has destroyed it and its last frame has come or gone
