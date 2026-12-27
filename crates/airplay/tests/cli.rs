@@ -1011,6 +1011,7 @@ fn an_older_pairing_without_a_key_or_id_needs_an_explicit_address() {
     // Chromecast that happens to answer to the same name.
     let other = Arc::new(Mutex::new(cast::fake::Tv::default()));
     let only = format!("Den=cast:{}", cast::fake::serve(other.clone()));
+    let collision = format!("{only} id=Den");
     let film = state.join("film.mp4");
     std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
     let film = film.to_str().unwrap();
@@ -1021,13 +1022,20 @@ fn an_older_pairing_without_a_key_or_id_needs_an_explicit_address() {
             assert!(other.lock().unwrap().asked.is_empty());
         }
     }
+    for name in ["Den", "dEN"] {
+        for args in [&["play", name, film][..], &["show", name]] {
+            let (ok, said) = run_among(state, &collision, args);
+            assert!(other.lock().unwrap().asked.is_empty(), "{said}");
+            assert!(!ok && said.contains("Den") && said.contains("--at"), "{said}");
+        }
+    }
     let listed: serde_json::Value = serde_json::from_str(&run_among(state, &only, &["list", "--json"]).1).unwrap();
-    for selected in ["cast:Den", listed[0]["device_id"].as_str().unwrap()] {
-        let (ok, said) = run_among(state, &only, &["play", selected, film]);
+    for (there, selected) in [(&collision, "cast:Den"), (&only, listed[0]["device_id"].as_str().unwrap())] {
+        let (ok, said) = run_among(state, there, &["play", selected, film]);
         assert!(ok, "{said}");
         assert_eq!(cast::fake::asked(&other), ["LAUNCH CC1AD845", "LOAD", "CLOSE"]);
     }
-    assert!(run_among(state, &only, &["check", "Den", "--at", &address]).0);
+    assert!(run_among(state, &collision, &["check", "Den", "--at", &address]).0);
     assert!(run(state, &["unpair", "Den"]).0);
 }
 

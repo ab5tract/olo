@@ -475,7 +475,13 @@ fn answered(all: &[Kept], name: &str) -> Result<(Receiver, By), String> {
     };
     let (exact, begins) = (meant(&exact), meant(&begins));
     let r = match (by_id.as_slice(), exact.as_slice(), begins.as_slice()) {
-        ([one], ..) => return Ok(((*one).clone(), By::Id)),
+        ([one], ..) => {
+            // A discovered ID must not take the name reserved for an address-only pairing.
+            if let Some(saved) = all.iter().find(|k| k.address_only() && k.name.to_lowercase() == wanted) {
+                return Err(format!("{} is paired by address. Use --at older:HOST:PORT to reach it.", saved.name));
+            }
+            return Ok(((*one).clone(), By::Id));
+        }
         ([], [one], _) | ([], [], [one]) => one.clone(),
         ([], [a, b], _) | ([], [], [a, b]) if a.speaks != b.speaks && a.name == b.name => {
             let (airplay, cast) = if a.speaks == Speaks::AirPlay { (a, b) } else { (b, a) };
