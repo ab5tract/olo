@@ -23,7 +23,7 @@ and testing; `docs/OLO-BOOK.md` says how the kits work.
    and its tools. What you learn that the code and docs don't say goes
    there, in the commit of the work that taught it.
 4. `~/.claude/skills/jato/SKILL.md`: every build, check, test, clippy,
-   bench and run goes through `jato dev` or `jato cargo`.
+   bench and run goes through `jato dev`, including checks before READY.
 
 ## How we work
 
@@ -97,9 +97,9 @@ and change no file until your commit is made.
   that's expected.
 - Test headless with `tools/dev/tsession` (never a window on the
   person's display: your environment has no `WAYLAND_DISPLAY`); build
-  the programs it runs in the dev profile (`jato cargo build -p`),
-  measure on release builds of what you measure (`jato cargo build
-  --release -p`), and leave the workspace's release build to the push.
+  the programs it runs with `tools/dev/dev-build -p PKG`. This keeps the
+  executables from `jato dev build`. Measure with `--profile release`.
+  The push hook uses dev builds.
 - Scratch under `/var/tmp/olo-pair/builder/`, never `/tmp` (it is RAM).
   Stop every `tsession` you start (`tools/dev/tsession list` shows
   none of yours at `READY`).
@@ -143,7 +143,7 @@ person's name, email and hostnames out of commits.
 
 ## Before you send READY
 
-1. `jato cargo check -p PKG --all-targets` and `jato cargo clippy -p PKG
+1. `jato dev check -p PKG --all-targets` and `jato dev clippy -p PKG
    --all-targets` for each package you changed pass; `cargo fmt -p PKG`.
    Tests **always focused** (Ben, 2026-11-30): the fast tests of the
    packages you changed, and live tests (real servers, processes,
@@ -151,8 +151,9 @@ person's name, email and hostnames out of commits.
    (`tools/dev/test-changed`); never the whole workspace's suite for an
    item (`tools/dev/test-budget` is for before a release).
 2. Every new test failed before your fix: keep its failing output for
-   the report (one `jato cargo test -p PKG TESTNAME` on the old code,
-   which runs it live). A deterministic test runs once; repeat a run
+   the report. Run `jato dev test -p PKG TESTNAME` on the old code.
+   If Jato skips it, use the test executable from
+   `jato dev test -p PKG --no-run --message-format=json`. A deterministic test runs once; repeat a run
    only to chase a flake you saw, and then only that test. Race tests
    run only on request (HACKING, Testing) and only when your item
    touches what they guard. And every new test earns its keep

@@ -3,6 +3,8 @@
 //! settings again when it gets the backup's, and is started once more after
 //! that. Live: it needs `olo-app-server` built beside `olo-preferences`.
 
+#[path = "../../../tools/dev/test_bin.rs"]
+mod test_bin;
 #[path = "../../../tools/dev/test_child.rs"]
 mod test_child;
 #[allow(dead_code)] // (Only the folder with a short name is used.)
@@ -28,9 +30,9 @@ const OLD: &str = r#"{"keyboard":{"layout":"de","layout_from_computer":false,"co
 
 /// app_server's program. None, and that is said: it isn't there.
 fn app_server() -> Option<PathBuf> {
-    let app_server = Path::new(env!("CARGO_BIN_EXE_olo-preferences")).with_file_name("olo-app-server");
+    let app_server = test_bin::program(env!("CARGO_BIN_EXE_olo-preferences")).with_file_name("olo-app-server");
     if !app_server.is_file() {
-        println!("not tried: olo-app-server is missing beside olo-preferences. Run jato cargo build -p app_server");
+        println!("not tried: olo-app-server is missing. Run tools/dev/test-changed with a base that includes this test in the diff.");
         return None;
     }
     Some(app_server)

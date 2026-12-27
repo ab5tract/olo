@@ -2,9 +2,9 @@
 # Push this branch to its upstream, with the pre-push checks
 # (tools/hooks/prepush-checks) run first, before git connects to the
 # remote: the hook then finds the commit checked and does only Git LFS's
-# step. The checks take minutes on a busy computer (a release build, the
-# live lint waiting for room), and run inside the hook they hold the
-# remote's connection idle meanwhile: GitHub closed it twice on
+# step. Keep OLO_PREPUSH_TREE stable so the next push can update the
+# detached checkout in place. Running the build and live lint after
+# connecting leaves the connection idle. GitHub closed it twice on
 # 2026-11-24 ("Connection to github.com closed by remote host", exit 141,
 # nothing pushed though the checks passed). Run it in the background and
 # read its last line: "push: pushed SHA" or what stopped it.

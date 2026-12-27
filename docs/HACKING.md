@@ -1590,7 +1590,41 @@ after a burst it says a change).
 | `data/session` | `olo.desktop` for the login screen (installed by `tools/install-session.sh`). |
 | `tools/` | `install-session.sh` (release build → `~/.local`, session entry → `/usr/share/wayland-sessions`, an atomic system's `/usr/local/share/wayland-sessions`), `dev/tsession` (headless UI testing), `genicon.py`/`genicons.sh`/`mkicons.py`/`iconsheet.py` (icons, see [ICONS.md](ICONS.md)), `mkbrand.py` (the brand's pictures, see [BRAND.md](BRAND.md)), `dev/readme-shots` (the README's and website's 4K screenshots, on an Agent Screen). |
 
-Build: `jato cargo build -p olo-<app>` (plus `jato cargo build --bin olo-app-server` once, for headless testing). It uses Olo's own profiles and puts the programs in `target/debug`, where `tsession`, the live lint and the live tests look for them. While you edit, `jato dev check -p olo-<app>` checks the types (add `--tests` when editing tests, or `--all-targets` for every target of the package), and `jato dev clippy -p` and `jato dev test -p` lint and test. `jato dev` compiles without optimization in a private folder of the checkout's, puts nothing in `target`, keeps only what its last command built, and skips a test program that passed before with the same inputs. (On a file system where Jato can't verify file cloning, both modes warn and run plain Cargo, which writes `target` and runs every test.) Use `jato cargo check -p`, `jato cargo test -p` (every test live) and `jato cargo clippy -p` for the final checks, and plain `cargo` for every other command (`cargo fmt`, `cargo metadata`, `cargo clean`) or where `jato` isn't installed. The rules are in CLAUDE.md, “Build with Jato when available”.
+Use `jato dev` for development, tests, review and pushes. Reserve
+`jato cargo` for validating and shipping releases. Use `cargo fmt`,
+`cargo metadata` and `cargo clean` directly. Where Jato is absent,
+use Cargo for builds and tests too.
+
+For one app, run `jato dev check -p olo-<app>`, `jato dev test -p
+olo-<app>` or `jato dev clippy -p olo-<app> --all-targets`. A cached
+pass can skip a test. For a fresh result, run the test program
+that `jato dev test --no-run --message-format=json` reports in
+`executable` on a `compiler-artifact` with `profile.test` true.
+
+For the Passwords migration tests, run `jato dev test --cargo-profile
+-p olo-passwords --bin olo-passwords migration_tests`. Jato's default
+dev profile leaves dependencies unoptimized. On a busy host, repeated
+Argon2 calls can exceed the tests' 75-second limit. `--cargo-profile`
+uses the workspace's dev settings, including optimization level 3 for
+dependencies. `tools/dev/stay-home` and `tools/dev/test-changed` select
+that profile when the test build includes Passwords or Preferences.
+The Preferences backup tests also use Argon2. Use the same flag for
+CPU-intensive codec tests.
+
+For headless work, run `tools/dev/dev-build -p app_server -p olo-bus
+-p olo-fakesound -p olo-<app>`. This calls `jato dev build` and keeps
+the programs under `target/jato-dev` before another Jato command can
+replace them. `CARGO_TARGET_DIR` moves that folder's parent. Plain
+Cargo leaves its programs under `target/debug`. After a successful
+build, `dev-build` prints the directory and records the profile in
+`.olo-dev-profile` under the target directory. This lets `tsession`
+and `ui-lint --dev` follow a switch between Jato and Cargo.
+To use a managed build directly, read `executable` from
+`jato dev build --message-format=json`.
+For a path like `…/target/jato-dev/olo-deskcalc`, set `TSESSION_TARGET`
+to that `…/target` directory and `TSESSION_PROFILE` to `jato-dev`.
+`tsession`, `ui-lint --dev` and `rest-check` use those settings.
+
 How long a release build takes after a change (ThinkPad, 16 threads,
 2026-11-05, the whole workspace): the kit (then olo-ui) 92 s, app_server 47
 s, a leaf app 2.8 s. A kit change is bound by CPU, not by any one step:
@@ -1601,9 +1635,11 @@ s, half of it local ThinLTO). Tried and not kept: `incremental = true`
 the linker is mold (`.cargo/config.toml`) and builds go through `jato`
 (which restores a whole build whose inputs are as they were, and shares
 each crate it compiled between checkouts). While
-working on one app, build just it (`jato cargo build -p olo-<app>`, or
-`jato cargo build --release -p olo-<app>` when measuring), and the workspace
-once at the end, for the session's upgrade.
+working on one app, build only it and its helpers. For a measurement,
+`tools/dev/dev-build --profile release -p olo-<app>` keeps optimized
+programs in `target/dev-opt`. Jato builds in its private target. The
+Cargo fallback builds in `target/dev-opt-target` so it cannot trigger
+an upgrade offer from `target/release`.
 Previously builds went through [kache](https://github.com/kunobi-ninja/kache) (`kache doctor`, `olo-kache`); `tools/setup.sh` still checks `kache`'s login service independently if installed.
 **The toolchain** is a nightly, pinned to a date in `rust-toolchain.toml`
 (Ben, 2026-11-15: "just switch to nightly"): for cargo's workspace-wide
@@ -9730,8 +9766,8 @@ crates, and before saying a change is done.
 
 A test stays because it would catch a fault a person or another
 program would meet, and proves it by failing without the fix (run it on
-the code before with `jato cargo test -p PKG TESTNAME`, which runs it
-live, and keep the output). It drives what the code
+the code before with `jato dev test -p PKG TESTNAME` and keep the
+output. If Jato skips the run, run the binary directly). It drives what the code
 is for — a window someone uses (through `tsession`), a command, a
 protocol another program speaks (a socket, a frame, a file an older build
 reads), a file on disk, a format something else parses, an API another
@@ -9796,7 +9832,7 @@ run, its name saying what it guards:
 ```
 
 and `tools/dev/race-tests [PACKAGE…]` runs the marked ones — each through
-`jato cargo test -p PACKAGE NAME -- --ignored`, so a failure names its test as
+the test executable with `--ignored NAME`, so a failure names its test as
 usual. They run when the item touches that code and its reviewer asks,
 never as a loop and never before every commit (Ben, 2026-11-30: "make the
 race test part of a race test group or something that only runs when
@@ -9879,12 +9915,13 @@ packages and modules (a vendored crate's change, out of the workspace,
 to the workspace's packages that use it: `cargo test -p taffy` is
 refused, and vendor/README.md puts each patch's test in olo-interface),
 runs those packages' fast tests, and the live tests
-of the modules that changed, saying what it ran and why: **each in one
-run per workspace** (built with `jato cargo test --no-run -p A -p B …`,
-then run with plain `cargo test --no-fail-fast -p A -p B …`, outside
-Jato's observer), never a run a package (each builds with its own features, so what they
-share was compiled fourteen times over, one after another: Ben,
-2026-12-01, "it should do all in parallel"). The tool runs changes in
+of the modules that changed. It builds each workspace's tests together
+with `jato dev test --no-run --message-format=json -p A -p B …`.
+It runs the emitted executables from their package folders, outside
+Jato's observer. This avoids a second build and keeps rootless Podman
+available to the tests. After those tests finish, the tool runs
+`jato dev test --doc` for the affected libraries. Cargo leaves their
+examples out of `--no-run`. The tool runs changes in
 `tools/armada-elevation` separately with
 `--manifest-path tools/armada-elevation/Cargo.toml` and keeps testing
 other workspaces if one fails. `tools/dev/test-changed --self-test`
@@ -9908,13 +9945,17 @@ of the package's default run.
 If a live test needs a program from another package, list its module
 path and the program’s package and binary in `live_helpers` in
 `tools/dev/test-changed`. Deskbar’s return test needs `olo-app-server`
-and `olo-bus`, for example. After the fast tests, one `jato cargo build` per
-workspace builds the selected helpers in the same dev target. Where
-none are needed, the tool skips that build. If the build fails, the
-tool reports failure, skips that workspace’s live tests and continues
-with the next workspace.
+and `olo-bus`, for example. When needed, `jato dev build` builds those
+helpers first. The tool keeps them in a temporary target while Jato
+builds the tests. It copies the programs and tests into that target
+and sets `OLO_TEST_BIN_DIR` for the live run. A test that needs a
+helper beside its own program can use `tools/dev/test_bin.rs`. Direct
+runs still use the path Cargo supplied. If a helper fails to build,
+the tool reports the failure and skips that workspace's live tests.
+It still runs the fast tests.
 
-`jato cargo test -p PACKAGE` runs the fast tests alone (Ben, the same evening:
+`jato dev test -p PACKAGE` runs the fast tests alone.
+`test-changed` limits live tests to changed modules (as requested that evening,
 "we shouldn't be doing a full suite of live tests each time, we should
 only run live tests for the changed area -- always focused"). A live
 test that can't be tried where it runs returns early, passing, with a
@@ -9978,7 +10019,7 @@ $T start mine --light          # unique session name per developer/agent
 $T start mine --session [--shell]   # under olo-session (with Deskbar + desktop)
 $T start mine --session --home /var/tmp/olo-dev/mine-home   # sandbox HOME
 $T reload mine                 # in-place reload (test upgrades: rebuild, then reload)
-$T run mine olo-myapp       # binaries from target/debug (log in /var/tmp/olo-dev/mine/)
+$T run mine olo-myapp       # run the program saved by tools/dev/dev-build
 $T start two 2560x1600,1920x1080   # two screens, HEADLESS-1 and -2 (each offers a few modes)
 $T shot mine /tmp/x.png        # full screenshot (device pixels) of the pointer's screen
 $T shot two /tmp/y.png --output HEADLESS-2
@@ -11461,7 +11502,7 @@ a list too narrow for its columns keeps what matters side by side
 (kache's crate and result, the project after them) and narrows them
 there, the rest scrolling sideways.
 
-`tools/dev/ui-lint --tiles` tiles each window that tiles into each
+`tools/dev/ui-lint --dev --tiles` tiles each window that tiles into each
 layout in turn, as a person's tiling puts it (`Arrange`), and reviews
 it there, every tab, at the session's first scale: a least size more
 than a layout's tile is an error, and so is everything the review
@@ -11620,7 +11661,7 @@ instead (`agent::tree`, 1× light), as it opens and with each of its
 tabs clicked: for indexes made from what windows show (Preferences'
 settings).
 
-**Every app, live** (`tools/dev/ui-lint [APP…] [--review] [--scales …]
+**Every app, live** (`tools/dev/ui-lint --dev [APP…] [--review] [--scales …]
 [--screen WxH | --screens WxH@S,…] [--jobs N] [--no-cache] [--tiles
 [--shots DIR]]`; for `--tiles`, "Tiling layouts" above): every app at
 once (on each of `--screens` in turn, each at its own scale), each in a
@@ -11641,7 +11682,8 @@ then once had Disk Usage reviewed at its least (`first-frame-check`,
 above). `tsession review` asks again the same way. An app
 whose build and lint are as when it last came out clean isn't run
 again (`~/.cache/olo-dev/ui-lint.json`: its binary's, app_server's and
-the fake sound server's size, time and inode, and of what runs beside it
+the fake sound server's identity (the file contents for managed dev builds,
+size, time and inode otherwise) and what runs beside it
 (`BESIDE`: Armada's daemon and `oa`, the profile's and the static ones
 a release carries, and the seed's scripts), the lint's scripts, the
 screen, scales and --review; one entry for each app and way of running
@@ -11650,29 +11692,23 @@ one with errors always is. **Only the tree's own builds are linted**: an
 entry whose program, or what the lint runs beside it (app_server, the
 fake sound server, OS Updates' `dnf-fake`, Armada's daemon and `oa`),
 isn't built in `TARGET/PROFILE` fails at once in words that name it and
-the `jato cargo build -p …` that builds it, counted as an error, with nothing
+the `tools/dev/dev-build -p …` that builds it, counted as an error, with nothing
 started for it, and is never "unchanged since it was clean"; and
 tsession, given `TSESSION_TREE_ONLY` by the lint, runs no program from
 the PATH. (On 2026-12-08 a `--dev` lint of every app, in a tree that had
 built only Armada's packages, ran the installed desktop's programs from
-the PATH and said "0 errors" of all of them.) The pre-push's release
-build is the whole workspace, of which every entry's program is a
-binary. `ui-lint --self-test` holds it. Each Olo app
+the PATH and said "0 errors" of all of them.) `ui-lint --self-test`
+checks that a missing program fails the run. Each Olo app
 with a window opened in a headless session of its own (a MacBook's screen, 3024 × 1964 at 2×, or `--screen`'s:
 run it at the screen you're on too, and at 2560 × 1600, 1280 × 800
 points), a made-up home from `fixture-home`, its own D-Bus,
 demo data where the app has it), every window and every tab of its tab
 views reviewed at 1, 1.5 and 2×, light and dark, through its socket:
 the same checks on the real app. Errors fail it; `--review` lists the
-review findings too. An app named picks its other looks with it
-(`armada`: "Armada", "Armada's Hosts" and the rest), as the pre-push
-names an app by its folder. A name no entry has fails the run, named,
-before anything starts (one of several was dropped without a word, and
-the run passed on the rest: builders 2 and 8, 2026-12-09); the pre-push
-passes on only the folders an entry is named by (and "OS Updates" for
-`updates`, "Token Manager" and "Token Manager on a host" for `pool`, which
-it never linted). Release builds (`cargo build --release
---workspace` first). Preferences' panels run one by one
+review findings too. Naming an app also selects its other windows.
+For example, `armada` includes "Armada's Hosts". With `--exact`, use
+the entry names from `--list`. An unknown entry fails the check before
+any session starts. Omit `--dev` to check a release build. Preferences' panels run one by one
 (`prefs:touchpad`), and so does each section of each app's pane
 (`prefs:rex`, its first; `prefs:rex:appearance`: `PANES` there, which a
 test of Preferences' holds to `Panel::sections`, since a sidebar's rows
@@ -11695,23 +11731,32 @@ again, and, when something the lint builds is staged (the packages
 `tools/hooks/ui-lint` tests and every package of ours they depend on, as
 cargo says: `tools/hooks/lint-covers`; an app it doesn't draw, a daemon
 or the docs waits for nothing), runs `tools/hooks/ui-lint` (the
-`ui-lint` alias's arguments given to `jato cargo test`, or to plain
+`ui-lint` alias's arguments given to `jato dev test`, or to plain
 `cargo` where Jato isn't installed) on what is committed: in place, or, where the working tree holds more of what the
 lint builds than is staged (a subagent mid-edit in a crate it builds),
 in a checkout of HEAD with what is staged applied
 (`/var/tmp/olo-precommit/tree`, `tools/hooks/checkout-at`, its builds
-kept); the pre-push hook runs `tools/dev/ui-lint` on the apps the push changed
-(all of them when the kits, or what they're built on, did), after a release build of the
-workspace, then again tiled (`--tiles`) on the smallest screen and the
-person's, and neither when none of them has a window the lint opens.
-They read the commit pushed, in a checkout of its own
-(`tools/hooks/checkout-at`), so work goes on in the tree meanwhile.
+kept). The pre-push hook reads the pushed commit in its own checkout.
+`tools/dev/prepush` asks `jato dev build` for the packages that supply
+the selected windows, their helpers and any programs for `rest-check`.
+The live checks use the paths Cargo reports. They skip the cross-built
+host helpers. Changes to carried builds still run `carried-build-check`.
+
+The hook runs `tools/dev/ui-lint --dev` in parallel, including tiles
+on the smallest screen and on the user's screens. It starts the
+sessions at idle priority without waiting for an idle machine.
+If only one public kit helper changed and its callers are apps, the
+hook checks those callers. For broader kit changes it adds Deskbar,
+Terminal, Tracker, StyledEdit, Armada, Display preferences and DeskCalc
+to the affected apps.
+Release validation keeps the full sweep.
 
 `tools/hooks/ui-lint` also checks every Preferences panel in German,
 including its Reset state. Before a push, the live lint checks the same
 affected entries in German on a 1920 × 1200 screen at 1.5×, with all six
-tiles available to windows that tile. A change to the German catalog
-checks every entry in that language.
+tiles available to windows that tile. The hook also compares the
+German catalog at both ends of the push and checks apps using the
+changed keys, including the old callers of deleted keys.
 
 The German run passes `--check-words`. The kit's existing review
 records visible text and checks it against the catalog. English copy
@@ -11723,30 +11768,28 @@ Text without a catalog match is reported for review, since
 it can be a device name or other data. The unit lint checks every
 Preferences window title.
 
-The checks are `tools/hooks/prepush-checks SHA BASE`, and **push with
-`tools/dev/push`** (in the background), which runs them before git
-connects to the remote and then pushes the commit checked: git runs a
-pre-push hook with the remote's connection open, and checks that take
-minutes on a busy computer (a release build, the lint waiting for
-room) left it idle until GitHub closed it, losing two pushes whose
-checks passed ("Connection to github.com closed by remote host", exit
-141, 2026-11-24). A commit that passes is written down with where it
-parts from the remote's and the checks' own hash
-(`.git/olo-prepush-passed`), and the hook passes it at once; a plain
-`git push` checks in the hook, as before. One run at a time uses a
-checkout. The script resolves `OLO_PREPUSH_TREE` from the repository root
+**Push with `tools/dev/push`** in the background. It runs
+`tools/hooks/prepush-checks SHA BASE` before opening the push connection,
+so GitHub doesn't close it while the checks run. The hook recognizes a
+pass for the same commit, base and script hash in `.git/olo-prepush-passed`.
+A plain `git push` runs the checks with the connection open.
+
+Keep the same `OLO_PREPUSH_TREE` across pushes. Git creates this
+detached worktree once. Later pushes update it in place, discard local
+edits and keep the build files. The script resolves the path from the repository root
 and holds an exclusive lock on the sibling file `TREE.in-use` through
 checkout, build, and lint. The lock releases when the checks exit and
 the file stays in place for the next run. Choose a checkout separate
 from the repository's other worktrees. A new checkout can go inside
 the invoking worktree if it is separate from any others. If another
 run holds the lock, wait for it to finish or give the second run a
-checkout of its own. Then, when what keeps a desktop at rest is
-among what's pushed (the kits, Terminal, Deskbar, the widgets'
-providers), `tools/dev/rest-check` on those release builds: a spinner
-in a tab's title and what waits in an app changing, each ten times a
-second, and the desktop must stay at rest but for who shows it ("A
-change is news only to who shows it", under Fast and light; 45 s). Each
+checkout of its own.
+
+Changes to the kits, Terminal, Deskbar or widget providers also run
+`tools/dev/rest-check` on the dev binaries. It waits at most 15 seconds
+for spare CPU time across both samples. A spinner in a tab's title and
+an app's notification change ten times a second. Only the programs
+showing them should wake up (see "Fast and light"). Each
 run's desktop is its own (`restcheck-UID-RANDOM`), and its folders are
 new for the run. Its scratch home goes under `TSESSION_DIR`, or else an
 absolute `TMPDIR` outside `/tmp`, or else `/var/tmp`. tsession keeps the
@@ -11756,17 +11799,11 @@ measure nothing (its desktop didn't start), it says what stopped it in
 `tsession`'s words and exits 2, and the push says it couldn't run,
 never that the desktop didn't stay at rest. A finding stops it
 (`OLO_SKIP_UI_LINT=1` to push regardless, saying why). Each says how
-long its parts took. With everything built, the commit's lint takes
-8 s and a push 4 s: what's waited for beyond that is compiling. The
-lint's tests are built on the dev profile (incremental, sharing what
-everyday builds make): under a minute after a change to
-olo-kit-base, which everything is built on, where the release build
-they used to be took seven. Preferences, 32 s alone in a release
-build, is the longest of each. A layout problem
+long its parts took. A layout problem
 found by looking that the lint missed is a missing check: add it, and
 show it fires on the old layout.
 
-`tools/hooks/ui-lint` runs every `ui_lint` test (via `jato cargo test`,
+`tools/hooks/ui-lint` runs every `ui_lint` test (via `jato dev test`,
 or plain `cargo` when `jato` is absent), the ones marked live too
 (`-- --include-ignored`, the end of the `ui-lint` alias: Preferences'
 are `#[ignore = "live: rendering, headless windows"]`, out of the
@@ -18408,7 +18445,7 @@ Chrome, GTK 4.16 text), and how Olo does it:
   five runs each; `rounding_cost`). The 4-point grid above still holds
   for what is *drawn* from a size (a divider at a column's edge): this
   is only where nodes are put.
-  `tools/dev/ui-lint --review --scales 1,1.25,1.5,1.75,2` checks every
+  `tools/dev/ui-lint --dev --review --scales 1,1.25,1.5,1.75,2` checks every
   app at all five.
 - **Clients draw at the device size.** The Interface Kit asks app_server for
   wp-fractional-scale-v1 and wp-viewporter on every surface, draws into
@@ -18624,7 +18661,7 @@ as Haiku's CursorManager does: 22 logical pixels, the icon's top-left
 cursor-shape-v1 requests) to them, caches each name per scale and look,
 and hands the backend a buffer whose pixels land one-to-one on the
 screen. Clients that set a cursor surface still get theirs. To see every
-cursor: `OLO_CURSOR_SHEET="$TMPDIR/c.png" jato cargo test -p olo-hvif sheet`.
+cursor: `OLO_CURSOR_SHEET="$TMPDIR/c.png" jato dev test -p olo-hvif sheet`.
 
 **A cursor theme instead.** Preferences ▸ Appearance ▸ Pointer lists
 Olo and the Xcursor themes installed on the computer, such as Adwaita.
@@ -19744,7 +19781,7 @@ protocol 2 or 1, MakeCredential, GetAssertion with `hmac-secret`).
   the PAM stand-in (`OLO_PAM_CONFDIR`/`OLO_PAM_SERVICE`, given to
   `tsession run` itself: it doesn't pass them on), `OLO_SUDO_REAL` and
   `OLO_POLKIT_HELPER` (with the polkit agent's `--self-test`), the
-  windows run headless. `jato cargo run -p olo-fido --example soft-set-up
+  windows run headless. `jato dev run -p olo-fido --example soft-set-up
   [PASSWORD]` (with `OLO_FIDO_SOFT` and
   the session's `XDG_CONFIG_HOME`) sets the soft key up as Preferences
   does, sealing PASSWORD ("test"), for a window to wait on it.
@@ -21014,7 +21051,7 @@ a value already in whole lux. Other sensors use their reported scale.
 
 ### Checking a convertible
 
-`jato cargo test -p app_server --test convertible` starts headless displays
+`jato dev test -p app_server --test convertible` starts headless displays
 and real Wayland clients. It checks window restoration, HDR brightness,
 settings from an older client and two built-in panels. The power and
 sensor tests in the library also exercise sleep, unfolding, closing
@@ -25636,7 +25673,7 @@ no-break spaces inside « », as French sets them) have every one
 of Olo's words: those the same as in English (names, paths) as
 themselves, so coverage says all. Each is clean in the layout lint and
 the live one in its language (`OLO_LANGUAGE=es tools/hooks/ui-lint
---no-fail-fast`, `tools/dev/ui-lint --language es`: the apps and
+--no-fail-fast`, `tools/dev/ui-lint --dev --language es`: the apps and
 Armada's seed in that language, every line saying "in es", its results
 kept apart from English's; the caller's `OLO_LANGUAGE` is no language
 of the live lint's, which is English without `--language`): where a
@@ -30954,7 +30991,7 @@ deleting run on a thread too; the tree drops what went
 (`Tree::remove`). `on_upgrade` keeps the scanned folder, the folder
 shown and the Collector; after a re-exec it scans again and goes back.
 Test against a fixture home (`fallocate` files under /var/tmp) with
-`tsession run NAME HOME=… target/debug/olo-disk-usage DIR`.
+`tsession run NAME HOME=… olo-disk-usage DIR`.
 
 The freedesktop Trash helpers Tracker, DiskUsage, To-Do and Agent
 Screens share are `olo_xdg::trash`. **A place in the Trash is reserved,
@@ -34795,7 +34832,7 @@ focusing the view as a whole, whose first element is its root: given
 there, the list never had it (request 89, path-click: Armada's file
 managers showed their selection in the colour of a list without the
 keyboard, and the arrows went nowhere). Its tests run in the
-crate they test (`jato cargo test -p olo-folder-view`). Both Tracker and
+crate they test (`jato dev test -p olo-folder-view`). Both Tracker and
 Folder View use `tools/dev/test_dir.rs` for private test folders.
 `tools/dev/words` gathers Folder View's words as it does for an app.
 
@@ -35939,7 +35976,7 @@ pair flow (`~/src/shiftup-v2`, `scripts/pair.py`), adapted:
 - `tools/dev/pair qa land [--at COMMIT] TEXT` moves the QA tree
   (`/var/tmp/olo-pair/qa-tree`, a detached worktree made the first
   time, refused if anyone changed a file in it) to the landed commit,
-  builds it as `tsession` runs it (`jato cargo build --workspace`), and only
+  builds it as `tsession` runs it (`tools/dev/dev-build --workspace`), and only
   then tells the QA agent `LANDED: HASH — TEXT`.
 - `tools/dev/follow --once --timeout SECS` is the lead's watch: `olo
   agent watch --all --follow`, each event of the lead's own children
@@ -40696,7 +40733,7 @@ actions". Why it's built as it is: docs/MAIL-STUDY.md. The crate began
 as the one-time codes' reader (the phone service's `Watch`, Preferences'
 `check`: above, "The phone"); Mail's engine is beside that, native
 throughout (rustls with the system's certificates, nothing shelled
-out to), each part tested by itself (`jato cargo test -p olo-mail`):
+out to), each part tested by itself (`jato dev test -p olo-mail`):
 
 - **`imap`**: the rest of IMAP on `Session`: `list_all` (every
   mailbox, its delimiter and special-use flags), `open_box` (EXAMINE to
@@ -41036,7 +41073,7 @@ list grows first, to 420 points (`LIST_MOST`), and the reader centres
 its column, its buttons on the column's edges. With no account yet, the window is the
 panel's ground with Mail's envelope at 64 points, a line, a sentence and
 Add an Account… (the default), a third of the way down.
-`tools/dev/ui-lint --tiles Mail`: 0 errors and nothing to look at in
+`tools/dev/ui-lint --dev --tiles Mail`: 0 errors and nothing to look at in
 every layout, light and dark.
 
 - **Reading** (`reader.rs`, `body.rs`): its buttons (Reply, Reply All,
@@ -42172,7 +42209,7 @@ with `olo-polkit-agent --keyring-test` on the guest login bus.
 
 `PROGRAMS` contains the stripped dev programs named in the script and
 the `olo-passwords` test executable as `olo-guest-fixture`. Build the
-latter with `jato cargo test --locked -p olo-passwords --bin olo-passwords
+latter with `jato dev test --locked -p olo-passwords --bin olo-passwords
 --no-run`. Its ignored `guest_fixture` makes a version 1 vault for sam
 only in the new guest. Never run the guest script on the build machine.
 Use a separate Cargo target for each checkout. The driver checks the
@@ -45634,9 +45671,9 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
   Other runs report these tests as ignored.
 
   ```sh
-  jato cargo test -p olo-system --lib -- --ignored undo_only_removes_what_doctor_installed
-  jato cargo test -p olo-pacman --lib -- --ignored what_is_reviewed_is_what_is_committed pacman_applies_the_requested_sandbox_options a_rebuild_past_its_replacement_is_replaced a_conflict_or_a_hold_does_not_offer_to_replace_a_rebuild incoming_packages_claim_the_same_file
-  jato cargo test -p olo-updates --bin olo-updates -- --ignored the_preview_lists_what_is_replaced changes_wait_for_the_review
+  jato dev test -p olo-system --lib -- --ignored undo_only_removes_what_doctor_installed
+  jato dev test -p olo-pacman --lib -- --ignored what_is_reviewed_is_what_is_committed pacman_applies_the_requested_sandbox_options a_rebuild_past_its_replacement_is_replaced a_conflict_or_a_hold_does_not_offer_to_replace_a_rebuild incoming_packages_claim_the_same_file
+  jato dev test -p olo-updates --bin olo-updates -- --ignored the_preview_lists_what_is_replaced changes_wait_for_the_review
   ```
 
 ## Speed Test (apps/speedtest; olo_net::tcp_info)
@@ -48289,7 +48326,7 @@ Rex server, as every Rex client offers its own
     `OLO_AGENT_CONTEXT_TEST_AUTH_DIR` to a private absolute directory
     inside test scratch, with private `claude.json`, `codex.json` and
     `agy-unified.json` (or `agy-legacy.json`) from dedicated test
-    accounts. Use `OLO_AGENT_CONTEXT_LIVE=claude,codex,agy jato cargo test
+    accounts. Use `OLO_AGENT_CONTEXT_LIVE=claude,codex,agy jato dev test
     -p olo-agent-context --test live -- --ignored` or select a subset.
     Each CLI gets a private copy of its test sign-in, a disposable home
     and a cleared session environment. The default integration tests
@@ -49450,7 +49487,7 @@ connected to, is off). The port a pane's program listens on and
   redundant Bash JSON input is omitted). What says when and how a
   thing went stands beside the thing: a turn's time after its name
   ("You  14:52:10", "Claude Code  claude-opus-5-5 · 14:52:12"), a tool's
-  result after its preview ("jato cargo test -p olo-rex  ✓ 2s"), the same 13
+  result after its preview ("jato dev test -p olo-rex  ✓ 2s"), the same 13
   points of ground between their ink at every scale; a preview too long
   for its row is cut and its result still shows (`summary_width`: its
   characters at the monospace's one advance, not a line laid out for
@@ -50781,7 +50818,7 @@ agents through the night, could not move to it.
     with a prompt that loads, is asked the folder's trust and stands at
     its empty prompt is told at rest by none of them, and its turn's
     end answers the start (with the rule as it was, the test fails on
-    the first). The suite is behind a feature: `jato cargo test -p
+    the first). The suite is behind a feature: `jato dev test -p
     olo-rex-link --features agents --test agents`, whole, after any
     change to the service (without the feature it isn't built, and an
     assertion in it stood stale for a commit). `agents_live.rs`
@@ -51267,7 +51304,7 @@ so the app says how things stand and Preferences draws it:
   app isn't running; the app back, the page fills in by itself and the
   server's window does not come back. It prints each step, keeps a
   picture of each (`/var/tmp/olo-rex-pane-check`, or the folder named),
-  and ends 0 on `PASS`. About 90 s; needs `jato cargo build -p olo-rex -p
+  and ends 0 on `PASS`. About 90 s; needs `tools/dev/dev-build -p olo-rex -p
   olo-preferences -p app_server`. Run it after any change to the manage
   socket, `rex_live`, or what either program does with a host's page
   (and no `jato` or `cargo` command in the checkout while it runs:
@@ -56269,7 +56306,7 @@ refused in words, never said listed short; the app throws away what
 came of it.
 
 Tests: the stream's scope, links, bounds, pipes and the follow
-(`jato cargo test -p olo-armada-core home_files`; a stream let go leaves no
+(`jato dev test -p olo-armada-core home_files`; a stream let go leaves no
 inotify watch, read from `/proc/self/fdinfo`), `relative_to_home`
 (`olo-armada-proto`), and in the app a file manager back after a reload
 as it was (a link out said as one), one whose host connects again, a
@@ -56818,15 +56855,15 @@ a File Manager went to another folder, it is only said. A panel that
 shows another folder by then says nothing: the reason is about "this
 folder".
 
-Tests: `jato cargo test -p olo-armada-core --lib -- home_files` (each act's
+Tests: `jato dev test -p olo-armada-core --lib -- home_files` (each act's
 scope, a link never followed, a swap for a link during an act,
 conflicts, Undo's identities, the Trash's records, downloads and Find);
-in the app, `jato cargo test -p olo-armada --bin olo-armada home_download` (a
+in the app, `jato dev test -p olo-armada --bin olo-armada home_download` (a
 hostile manifest writes nothing outside the destination, a file arriving
 in sight, what a crash left) and `home_ops` (a File Manager's changes
 against a daemon that is really there, with what passes between them
 held, changed or cut off at a chosen point); and the promise's own
-(`jato cargo test -p olo-kit-base promise`).
+(`jato dev test -p olo-kit-base promise`).
 
 ### A mark that turns (ARMADA-HOST-13, 2026-12-08)
 
@@ -57817,9 +57854,9 @@ isn't done until it has run against the real one:
   bundle adds its own; the lead runs a bundle's before its commit, and
   all of them before a release.
 - **On the static daemon a release carries, too: `run --carried`**
-  (the tree's `target/armadad/ARCH-unknown-linux-musl/…/release`, as
-  `jato cargo build -p olo-armada` makes it; refused in words where it isn't
-  built). A run's own build is glibc's; a host runs the static, musl
+  uses `target/armadad/ARCH-unknown-linux-musl/…/release` from a release
+  build. Use `run --bin DIR` for a separate build. A local run builds
+  the glibc version. A host runs the static, musl
   one, whose library differs where libc does (`Metadata::created()` is
   never a time there: v2026.12.08.2 recorded no Codex or Antigravity
   conversation, every case having passed on glibc). Before a release,
@@ -58432,11 +58469,16 @@ in it is a fixture, a demo or a painted stand-in):
   remove-the-account script's real `loginctl disable-linger` turned off
   the lingering of the account the tests ran as, the fleet's own, at
   every run of the app's tests).
-  Its live tests (`host_setup::tests`, ignored but by name: `jato cargo
-  test -p olo-armada --no-run`, then `cargo test -p olo-armada --
-  --ignored --test-threads=3 host_setup::tests::`, because rootless
-  podman's `newuidmap` gets no privileges under Jato's observer) run
-  against hosts in containers, Fedora
+  When `host_setup.rs` changes, `tools/dev/test-changed BASE` builds
+  the daemon and runs the live tests. To run them by hand, first run
+  `tools/dev/dev-build -p olo-armadad`. Then use `jato dev test
+  -p olo-armada --no-run --message-format=json` and copy the test
+  executable reported for `olo-armada` with `profile.test` true into
+  the directory that `dev-build` printed, beside `olo-armadad`.
+  From `apps/armada`, run that copy with
+  `--ignored --test-threads=3 host_setup::tests::`. Rootless Podman's
+  `newuidmap` needs privileges it can't get under Jato's observer.
+  These tests run against hosts in containers, Fedora
   (`tools/dev/armada-host/Containerfile`, let mount a `/proc` of their
   own) and Debian 12, whose C library is older than this computer's
   (`Containerfile.debian`); or, with
@@ -63180,8 +63222,9 @@ name: …"), and counts no error. Armada's own name for the account it
 sets up and for its skill (olo-agent-armada, whose folder the seed
 writes) is no word of the seed's. The self-test asks as "sam" and as a
 name nothing holds, and runs Armada as the tree built it with a person
-of the account's name on its lead and its board: `jato cargo build -p
-olo-armada -p app_server -p olo-fakesound -p olo-armadad`, then
+of the account's name on its lead and its board: `tools/dev/dev-build -p
+olo-armada -p app_server -p olo-fakesound -p olo-armadad -p olo-bus
+-p olo-screen -p olo-speedtest -p olo-deskcalc`, then
 `tools/dev/ui-lint --dev --self-test` (where Armada isn't built in the
 profile asked, that case fails in words, with the line that builds it).
 That run, ended, leaves no process in its folder: a case of its own.
@@ -63206,8 +63249,8 @@ without `--tiles` and for a layout it hasn't, the run's
 rule through the cache (a whole Armada with a tab nobody looked at: an
 error in the exit, and its dialog's by design naming Armada; a part of
 it: said, no error; the whole beside an entry not built: judged the
-same), and on Armada as built: a dialog over its window's
-tabs with its entry alone (tiled in a quarter alone), a seed whose
+same). The live checks cover both tabs of Manage Hosts in light
+and dark mode with `--tiles`, a seed whose
 daemon is held in the kernel at its start (a stand-in whose vfork waits
 on a pipe nobody writes: the entry not linted, its line saying where,
 and that it was held past the ceiling),

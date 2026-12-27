@@ -61,9 +61,10 @@ Shells in a session keep their history in its bash_history, not yours.
 `stop` ends the recorded process trees and detached clients that carry
 the desktop ID. It sends SIGKILL to survivors after 3 s, waits for
 them to exit and clears the session's files in the runtime directory.
-Runs as the repo owner when invoked as root. Programs come from
-target/debug; TSESSION_PROFILE=release runs target/release's (measuring
-speed: tools/dev/bench).
+Runs as the repo owner when invoked as root. Use tools/dev/dev-build to
+keep the programs from jato dev build, or set TSESSION_TARGET to the
+target directory from its JSON output and TSESSION_PROFILE to jato-dev.
+Set TSESSION_PROFILE=release to test installed release builds.
 """
 import fcntl, glob, json, math, os, pwd, re, runpy, select, shlex, shutil, signal, socket, stat, subprocess, sys, time
 from contextlib import ExitStack, contextmanager, suppress
@@ -84,10 +85,8 @@ BASE, RUNTIME = PATHS["paths"](OWNER.pw_uid)
 # Where sessions lived before (in /tmp; before the rename, Tabula's): ones
 # still running there are found too.
 OLD_BASES = [] if PATHS["PRIVATE"] else ["/tmp/olo-dev", "/tmp/tabula-dev"]
-TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
-# Which build sessions and `run` use: debug, or release to measure speed
-# (tools/dev/bench).
-PROFILE = os.environ.get("TSESSION_PROFILE", "debug")
+BINS = runpy.run_path(os.path.join(ROOT, "tools/dev/dev-build"))["bin_dir"]()
+TARGET, PROFILE = str(BINS.parent), BINS.name
 DESKTOP_ID = "OLO_TEST_DESKTOP_ID"
 START_HANG_GUARD = 75
 KILL_HANG_GUARD = 75
@@ -95,7 +94,8 @@ KILL_HANG_GUARD = 75
 # busd`): without one, programs fall back to $XDG_RUNTIME_DIR/bus, the
 # user's real session bus (their notifications, keyring, portals).
 BUSD = os.environ.get("TSESSION_BUSD") or next(
-    (b for b in [*(os.path.join(OWNER.pw_dir, f".cache/{d}/busd-lenient/busd-0.5.0/target/release/busd") for d in ("olo-dev", "tabula-dev")),
+    (b for b in [os.path.join(OWNER.pw_dir, ".cache/olo-dev/busd-lenient/busd"),
+                 *(os.path.join(OWNER.pw_dir, f".cache/{d}/busd-lenient/busd-0.5.0/target/release/busd") for d in ("olo-dev", "tabula-dev")),
                  os.path.join(OWNER.pw_dir, ".cargo/bin/busd")] if os.path.exists(b)),
     None)
 
@@ -347,6 +347,8 @@ def start(name, args):
         if os.getuid() == 0:
             os.chown(folder, OWNER.pw_uid, OWNER.pw_gid)
     env.update(own)
+    if PROFILE == "jato-dev":
+        env.setdefault("OLO_DATA", os.path.join(ROOT, "data"))
     # A test session and what runs in it draw in software, on the
     # processors (Mesa's llvmpipe for app_server and GL programs,
     # lavapipe for the kit's Vulkan, two of its threads each): nothing a
@@ -417,7 +419,7 @@ def start(name, args):
     # (Said at once: given to `env`, a missing one was half a minute's wait for a session
     # that never came.)
     if not os.path.isfile(exe[0]):
-        sys.exit(f"tsession: no {os.path.basename(exe[0])} in {os.path.dirname(exe[0])} (built? jato cargo build -p {'olo-session' if session else 'app_server'}{' --release' if PROFILE == 'release' else ''})")
+        sys.exit(f"tsession: no {os.path.basename(exe[0])} in {os.path.dirname(exe[0])} (build {'olo-session' if session else 'app_server'} in the {PROFILE} profile)")
     if os.environ.get("OLO_UPGRADE_FROM"):
         exe = ["env", "OLO_UPGRADE_FROM=" + os.environ["OLO_UPGRADE_FROM"]] + exe
     p = subprocess.Popen(as_owner(exe, child_env=env), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -1063,14 +1065,16 @@ def run(name, cmd):
             # build, a system tool, runs from the PATH as ever.)
             if os.environ.get("TSESSION_TREE_ONLY"):
                 sys.exit(f"tsession: {exe} isn't built in {os.path.join(TARGET, PROFILE)}, so it isn't run (TSESSION_TREE_ONLY: never from the PATH)")
+    if PROFILE == "jato-dev":
+        env.setdefault("OLO_DATA", os.path.join(ROOT, "data"))
     env["PATH"] = os.path.join(TARGET, PROFILE) + ":" + env.get("PATH", "")
     # (Said, where there is no such program: `env` saying so into the
     # session's log while this printed "started" was a round of pictures
     # of whatever window the state before had left, 2026-12-02. A program
     # that is there can be older than the sources: a check or a test build
-    # after an edit leaves the one `jato cargo build` made last.)
+    # after an edit leaves the last program built.)
     if "/" not in exe and not shutil.which(exe, path=env["PATH"]):
-        sys.exit(f"tsession: no {exe} in {os.path.join(TARGET, PROFILE)} (built? jato cargo build -p …) nor on the PATH")
+        sys.exit(f"tsession: no {exe} in {os.path.join(TARGET, PROFILE)} (build it with tools/dev/dev-build) nor on the PATH")
     base = os.path.basename(exe)
     log = open(os.path.join(sdir(name), base + ".log"), "w")
     argv = (["env"] + assigns if assigns else []) + [exe] + cmd[1:]

@@ -214,8 +214,8 @@ worth is what you put into it:
    GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0='url.https://github.com/.insteadOf' GIT_CONFIG_VALUE_0='git@github.com:' \
      GIT_CONFIG_KEY_1='credential.helper' GIT_CONFIG_VALUE_1='!gh auth git-credential' tools/dev/push
    ```
-   (the pre-push hook builds the release workspace: run it in the
-   background and hand over the next item meanwhile). Where the item
+   Run the push in the background. The hook builds the affected apps
+   and helpers with `jato dev`. Where the item
    has a GitHub issue, move it on: `olo: on main` and a comment naming
    the commit once its `Fixes #N` has closed it, or a comment on the
    stage that landed (`Ref #N`) while more stages are to come. An issue
@@ -230,7 +230,7 @@ worth is what you put into it:
    - *Legacy `tools/dev/pair` flow (outside Armada):* Run
      `tools/dev/pair qa land "WHAT LANDED, IN A LINE OR TWO: WHAT TO
      TRY"` in the background to update `/var/tmp/olo-pair/qa-tree`,
-     build with `jato cargo build --workspace` (dev profile; log
+     build with `tools/dev/dev-build --workspace` (log
      `/var/tmp/olo-pair/qa-build.log`), and tell the single QA agent
      `LANDED: HASH — …`. More than two lines to say: write a file and
      `tools/dev/pair tell qa FILE` after. QA ends its pass with `QA

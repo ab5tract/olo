@@ -13,12 +13,12 @@ code, and its reviewer asks. A deterministic sibling — the same race
 forced by channels, a barrier, a held callback — stays in the default
 run, and a hang is fixed, never moved here.
 
-Each marked test is run through `jato cargo test -p PACKAGE NAME --
---ignored`, so a failure names its test as usual (the names are long and
-are what tells which code each guards). Nothing else ignored is run: the
+Build the test programs once. Run each marked test directly so a previous
+pass cannot stand in for a new run. Only the named races run. The
 measurements stay in `docs/IGNORED-TESTS.md`.
 """
 import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -54,11 +54,27 @@ if not found:
     sys.exit("race-tests: no test is marked race: here" + (f" in {', '.join(sorted(wanted))}" if wanted else ""))
 
 print(f"race-tests: {len(found)} marked", flush=True)
+build = runpy.run_path(repo / "tools/dev/dev-build")
+packages = sorted({entry[0] for entry in found})
+args = ["test", "--no-run", *[arg for p in packages for arg in ("-p", p)]]
+tests = [m for m in build["artifacts"](args) if m["profile"]["test"]]
 failed = []
 for package, name, why, path in found:
     print(f"  {package} {name}  ({why})", flush=True)
-    began = subprocess.run(["jato", "cargo", "test", "-p", package, name, "--", "--ignored"], cwd=repo)
-    if began.returncode:
+    seen = False
+    for test in tests:
+        folder = Path(test["manifest_path"]).parent
+        if not (repo / path).is_relative_to(folder):
+            continue
+        result = subprocess.run([test["executable"], "--ignored", name], cwd=folder, stdout=subprocess.PIPE, text=True)
+        print(result.stdout, end="", flush=True)
+        if result.returncode:
+            failed.append((package, name, path))
+            seen = True
+            break
+        if re.search(r"^running [1-9]", result.stdout, re.M):
+            seen = True
+    if not seen:
         failed.append((package, name, path))
 if failed:
     print("\nrace-tests: failed:", flush=True)

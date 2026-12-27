@@ -46,7 +46,7 @@ tree for review and the Codex reviewer for a complex item.
                                       background: it returns when written)
   pair qa land [--at COMMIT] TEXT...  the QA tree (/var/tmp/olo-pair/qa-tree, a
                                       checkout of its own) moved to COMMIT (main's
-                                      HEAD) and built (`jato cargo build --workspace`),
+                                      HEAD) and built (`tools/dev/dev-build --workspace`),
                                       then the QA agent told "LANDED: HASH TEXT";
                                       run it in the background
   pair self-test                      what the launcher starts, checked
@@ -766,8 +766,8 @@ def qa_tree_at(commit):
 
 def qa_land(text, commit=None):
     """A landing for the QA agent: the QA tree at the landed commit (main's
-    HEAD unless given), built in the dev profile as tsession runs it (`jato
-    cargo build --workspace`), then "LANDED: HASH TEXT" to the QA agent. Nothing
+    HEAD unless given), built in the dev profile as tsession runs it (`tools/dev/dev-build
+    --workspace`), then "LANDED: HASH TEXT" to the QA agent. Nothing
     is said when the build fails: that is the builder's next item."""
     refuse_nested()
     tab("qa")
@@ -775,7 +775,7 @@ def qa_land(text, commit=None):
     log = os.path.join(HOME, "qa-build.log")
     print(f"pair: the QA tree is at {full[:9]}; building it (log: {log})", flush=True)
     with open(log, "w") as f:
-        r = subprocess.run(["jato", "cargo", "build", "--workspace"], cwd=QA_TREE, stdout=f, stderr=subprocess.STDOUT,
+        r = subprocess.run(["tools/dev/dev-build", "--workspace"], cwd=QA_TREE, stdout=f, stderr=subprocess.STDOUT,
                            env={**os.environ, "PATH": clean_path()})
     if r.returncode:
         sys.exit(f"pair: the QA tree's build failed (exit {r.returncode}; {log}): the QA agent was told nothing")
@@ -870,7 +870,7 @@ def self_test():
     check("QA can't read the QA tree", has(q, "--add-dir", QA_TREE))
     check("QA's board isn't in the pair folder", has(q, "--env", f"OLO_AGENTS_DIR={HOME}"))
     check("QA may not run its test sessions", not any(re.search(rx, f"Bash: {QA_TREE}/tools/dev/tsession start qa-1 1440x900 --session --shell") for rx in leave_list()))
-    check("QA may build", any(re.search(rx, "Bash: jato cargo build --workspace") for rx in leave_list()))
+    check("QA may build", any(re.search(rx, "Bash: jato dev build --workspace") for rx in leave_list()))
     words = 'Bash: olo agent escalate "FINDING 009 (annoying): the dialog doesn\'t make it clear, kill the git commit view? rm -ing it, su"'
     check("a finding's words are held as commands", not any(re.search(rx, words) for rx in leave_list()))
     check("a removal, a sudo or a build after ; isn't held", all(any(re.search(rx, c) for rx in leave_list()) for c in (

@@ -148,8 +148,8 @@ with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="olo-agents-settings-") 
     for rewrite in ("cargo fmt -p olo-demo", "rustfmt src/main.rs", "jato dev clippy -p olo-demo --fix", "jato cargo clippy --fix"):
         assert claude_matches(ibs["permissions"]["deny"], rewrite), f"an investigator must not run {rewrite!r} in the working tree"
         assert not claude_matches(ibs["permissions"]["allow"], rewrite) or "clippy" in rewrite, rewrite
-    for lint in ("jato dev clippy -p olo-demo", "jato cargo clippy -p olo-demo"):
-        assert claude_matches(ibs["permissions"]["allow"], lint) and not claude_matches(ibs["permissions"]["deny"], lint), lint
+    lint = "jato dev clippy -p olo-demo"
+    assert claude_matches(ibs["permissions"]["allow"], lint) and not claude_matches(ibs["permissions"]["deny"], lint), lint
     for avail in (True, False):
         told = agents.render_approvals(jato_available=avail, fmt=False)
         assert "fmt -p" not in told and "clippy --fix" in told, told
@@ -170,6 +170,7 @@ with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="olo-agents-settings-") 
     never_unasked = (
         kit, f"{kit} --uninstall",
         "jato dev", "jato dev run --bin olo-demo", "jato cargo run --bin olo-demo", "cargo run --bin olo-demo",
+        *(f"jato cargo {action} -p olo-demo" for action in ("check", "clippy", "build", "test", "bench")),
         "jato dev --release", "jato cargo", "cargo fix", "cargo fmt", "cargo clean",
     )
     for which in (ms, cbs):
@@ -178,7 +179,7 @@ with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="olo-agents-settings-") 
         assert claude_matches(cbs["permissions"]["deny"], cmd), f"Claude builder deny missed {cmd!r}"
 
     allowed_unasked = (
-        *(f"jato {mode} {action} -p olo-demo" for mode in ("dev", "cargo") for action in ("build", "check", "test", "clippy", "bench")),
+        *(f"jato dev {action} -p olo-demo" for action in ("build", "check", "test", "clippy", "bench")),
         "jato --version", "jato -V",
         "cargo fmt -p olo-demo", "cargo metadata --no-deps", "cargo tree -p olo-demo", "cargo doc -p olo-demo",
         "tools/hooks/ui-lint", "./tools/hooks/ui-lint", f"{agents.ROOT}/tools/hooks/ui-lint", "sh tools/hooks/ui-lint",
@@ -200,7 +201,7 @@ with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="olo-agents-settings-") 
     assert "Bash(cargo ui-lint:*)" not in cbs_nojato["permissions"]["allow"], "cargo ui-lint should route via tools/hooks/ui-lint"
 
     # What each kind of agent is told goes ahead, with Jato, without it, and where there is no crate:
-    assert "jato dev build/check/test/clippy/bench, jato cargo build/check/test/clippy/bench" in agents.render_approvals(jato_available=True)
+    assert "jato dev build/check/test/clippy/bench" in agents.render_approvals(jato_available=True)
     assert "jato dev" not in agents.render_approvals(jato_available=False).split("git status")[0]
     assert "cargo build/check/test/clippy/bench" in agents.render_approvals(jato_available=False)
     for avail in (True, False):
@@ -216,7 +217,7 @@ with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="olo-agents-settings-") 
             with open(stub, "w") as f:
                 f.write("#!/bin/sh\nexit 2\n")
             os.chmod(stub, 0o755)
-            assert "cargo build" not in agents.allow() and "jato cargo test -p olo-demo" in agents.render_rules("/repo", "apps/demo", "olo-demo", "b1", minder_dir)
+            assert "cargo build" not in agents.allow() and "jato dev test -p olo-demo" in agents.render_rules("/repo", "apps/demo", "olo-demo", "b1", minder_dir)
     finally:
         agents.clean_path = saved_clean_path
 
@@ -228,10 +229,11 @@ with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="olo-agents-settings-") 
     brief_jato = agents.render_rules("/repo", "apps/demo", "olo-demo", "b1", minder_dir, jato_available=True)
     before_approvals = brief_jato.split("Asking leave")[0]
     for example in ("jato dev check -p olo-demo", "jato dev clippy -p olo-demo", "jato dev test -p olo-demo",
-                    "jato cargo check -p olo-demo --all-targets", "jato cargo clippy -p olo-demo --all-targets", "jato cargo test -p olo-demo", "jato cargo build -p olo-demo",
-                    "jato cargo test -p olo-demo --no-run", "cargo test -p olo-demo",  # (a timed or setuid test: built, then run outside Jato's observer)
+                    "jato dev check -p olo-demo --all-targets", "jato dev clippy -p olo-demo --all-targets", "jato dev build -p olo-demo",
+                    "jato dev test -p olo-demo --no-run --message-format=json",
                     "cargo fmt -p olo-demo", "tools/hooks/ui-lint"):
         assert f"`{example}`" in before_approvals, f"the brief doesn't name {example!r}"
+    assert "jato cargo" not in before_approvals
     assert "dev run" not in before_approvals and "cargo run" not in before_approvals
     for told in (brief_jato, agents.HELP_RULES, agents.APPROVALS):
         for cmd in gone:

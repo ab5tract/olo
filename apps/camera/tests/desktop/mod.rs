@@ -6,6 +6,9 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../../tools/dev/test_bin.rs"]
+mod test_bin;
+
 use std::{
     io::{BufRead as _, BufReader, Write as _},
     os::unix::fs::PermissionsExt as _,
@@ -19,7 +22,7 @@ use olo_protocol::{Client, Event, EventKind, Reply, Request, SyntheticEvent, Win
 
 /// A program built beside `olo-camera`, in the same profile.
 pub fn built(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_olo-camera")).with_file_name(name);
+    let path = test_bin::program(env!("CARGO_BIN_EXE_olo-camera")).with_file_name(name);
     assert!(path.is_file(), "build {name} beside olo-camera before running the live tests");
     path
 }

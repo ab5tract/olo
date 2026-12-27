@@ -1365,8 +1365,8 @@ fn a_late_quit_never_ends_another_program_of_the_same_app() {
 #[test]
 #[ignore = "live: olo-lock on a headless app_server"]
 fn a_program_app_server_started_itself_is_never_offered_to_quit() {
-    let lock = std::path::Path::new(env!("CARGO_BIN_EXE_olo-app-server")).with_file_name("olo-lock");
-    assert!(lock.is_file(), "missing olo-lock, run jato cargo build -p olo-lock");
+    let lock = headless::app_server().with_file_name("olo-lock");
+    assert!(lock.is_file(), "missing olo-lock beside the test's app_server");
     let server = Server::start();
     let mut acts = Acts::follow(&server);
     server.ask(Request::Lock);

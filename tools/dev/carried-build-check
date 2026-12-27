@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -28,8 +29,9 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as sc
     for folder, package, _ in scripts:
         manifest += f'[[bin]]\nname="{package}"\npath={json.dumps(str(repo / folder / "build.rs"))}\n'
     (work / "Cargo.toml").write_text(manifest)
-    subprocess.run(["jato", "cargo", "build", "--manifest-path", work / "Cargo.toml", "--target-dir", work / "target"],
-                   cwd=repo, env=dict(os.environ, JATO_CACHE_DIR=str(work / "scripts-cache")), check=True)
+    (work / "rust-toolchain.toml").symlink_to(repo / "rust-toolchain.toml")
+    build = runpy.run_path(repo / "tools/dev/dev-build")
+    programs = {m["target"]["name"]: m["executable"] for m in build["artifacts"](["build"], cwd=work)}
 
     (work / "zig").write_text("#!/bin/sh\nexit 0\n")
     nested = work / "nested"
@@ -72,7 +74,7 @@ if os.environ["CASE"] == "built":
         seen.write_text("")
         env = dict(os.environ, PATH=str(work), CARGO=str(nested), OUT_DIR=str(out), CASE=case, XDG_CACHE_HOME=str(cache), ZIG_SEEN=str(seen))
         env.pop(prefix + "_SKIP", None)
-        result = subprocess.run([work / "target/debug" / package], env=env, cwd=work, capture_output=True, text=True)
+        result = subprocess.run([programs[package]], env=env, cwd=work, capture_output=True, text=True)
         builds = [json.loads(line) for line in seen.read_text().splitlines()]
         found = set()
         for build in builds:
@@ -116,7 +118,6 @@ if os.environ["CASE"] == "built":
     package = work / "check/diskbackup-host"
     package.mkdir(parents=True)
     (work / "crates").symlink_to(repo / "crates")
-    (work / "rust-toolchain.toml").symlink_to(repo / "rust-toolchain.toml")
     source = repo / "crates/diskbackup-host"
     (package / "Cargo.toml").write_text(
         '[workspace]\n[package]\nname="check-diskbackup"\nversion="0.0.0"\nedition="2024"\n'

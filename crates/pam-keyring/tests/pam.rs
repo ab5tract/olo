@@ -40,11 +40,17 @@ fn session_key(name: &str) -> Option<Vec<u8>> {
 
 #[test]
 fn the_login_password_s_key_reaches_the_session_keyring() {
-    let module = std::env::current_exe().unwrap().parent().unwrap().join("libpam_olo_keyring.so");
-    if !module.exists() {
-        eprintln!("no {}: built with the library", module.display());
-        return;
-    }
+    let module = match std::env::var_os("OLO_TEST_CDYLIB") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            let path = std::env::current_exe().unwrap().with_file_name("libpam_olo_keyring.so");
+            if !path.exists() {
+                eprintln!("no {}: built with the library", path.display());
+                return;
+            }
+            path
+        }
+    };
     // SAFETY: KEYCTL_JOIN_SESSION_KEYRING with no name: a new anonymous one.
     assert!(unsafe { libc::syscall(libc::SYS_keyctl, 1 as libc::c_long, std::ptr::null::<libc::c_char>()) } > 0);
     let folder = test_dir::new("pam-");

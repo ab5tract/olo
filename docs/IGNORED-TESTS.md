@@ -61,7 +61,7 @@ In a test guest, load the `vkms` module and identify its card under
 which enables Olo's lock tracing.
 
 ```sh
-OLO_TEST_DRM_CARD=/dev/dri/card1 jato cargo test -p smithay --features backend_drm \
+OLO_TEST_DRM_CARD=/dev/dri/card1 jato dev test -p smithay --features backend_drm \
     --test drm_atomic -- --ignored --exact atomic_modeset_can_flip_and_clear
 ```
 

@@ -17,6 +17,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+#[path = "../../../tools/dev/test_bin.rs"]
+mod test_bin;
 #[path = "../../../tools/dev/test_dir.rs"]
 pub mod test_dir;
 
@@ -35,7 +37,7 @@ fn test_bus() -> Option<String> {
 }
 
 fn phone_standin(phone: &Path) -> Option<PathBuf> {
-    let path = phone.with_file_name("phone-standin");
+    let path = test_bin::program(phone).with_file_name("phone-standin");
     if !path.is_file() {
         eprintln!("not tried: {} is missing", path.display());
         return None;

@@ -61,7 +61,7 @@ def members():
 
 def lints(crates):
     pick = [a for c in crates for a in ("-p", c)]
-    builder = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
+    builder = ["jato", "dev"] if shutil.which("jato") else ["cargo"]
     cmd = [*builder, "clippy", *(pick or ["--workspace"]), "--all-targets", "--no-deps", "--",
            "-A", "clippy::all", *[a for l in LINTS for a in ("-W", l)]]
     print("+", " ".join(cmd), flush=True)

@@ -6,6 +6,8 @@
 //! daemon asks for a password and hears what was typed. Live: it needs
 //! `olo-app-server` built beside `olo-greeter`.
 
+#[path = "../../../tools/dev/test_bin.rs"]
+mod test_bin;
 #[path = "../../../tools/dev/test_child.rs"]
 mod test_child;
 
@@ -32,9 +34,9 @@ const SECOND: (&str, u64) = ("HEADLESS-2", 1440);
 #[test]
 #[ignore = "live: the greeter on two headless displays, with app_server built"]
 fn the_password_box_and_the_keyboard_go_to_the_main_display() {
-    let app_server = Path::new(env!("CARGO_BIN_EXE_olo-greeter")).with_file_name("olo-app-server");
+    let app_server = test_bin::program(env!("CARGO_BIN_EXE_olo-greeter")).with_file_name("olo-app-server");
     if !app_server.is_file() {
-        println!("not tried: olo-app-server is missing beside olo-greeter. Run jato cargo build -p app_server");
+        println!("not tried: olo-app-server is missing. Run tools/dev/test-changed with a base that includes this test in the diff.");
         return;
     }
     let deadline = Instant::now() + HANG;

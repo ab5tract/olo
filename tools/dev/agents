@@ -184,20 +184,16 @@ READING_RO = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "sort", "
         "sed -n", "awk", "id", "uname", "nproc", "free", "uptime", "cd", "sleep"]
 READING = READING_RO + ["mkdir", "touch"]
 CARGO_TOOLS = ["cargo --version", "cargo -V", "rustc --version", "rustc -V", "rustc --print", "rustup show"]
-# (`run` is intentionally NOT pre-allowed on `jato dev`, `jato cargo` or `cargo`:
+# (`run` is intentionally NOT pre-allowed on `jato dev` or `cargo`:
 # arbitrary workspace binaries can mutate the person's desktop settings even with a
 # private CARGO_TARGET_DIR. The layout lint runs via `tools/hooks/ui-lint`: Jato runs
 # no Cargo aliases.)
-# (Allowed unasked only where there is no Jato. With it, a builder asks leave for plain
-# `cargo test` or `cargo bench`: for a test that is timed or needs setuid, which Jato's
-# observer would change.)
+# Only allow these builds when Jato is absent.
 CARGO_BARE = ["cargo build", "cargo check", "cargo test", "cargo clippy", "cargo bench"]
 # (What Jato doesn't run: plain Cargo's, with Jato or without it.)
 CARGO_PLAIN = ["cargo fmt -p", "cargo metadata", "cargo tree", "cargo doc"]
-# (Jato, which every build, check, test, clippy and bench here goes through: `jato dev`
-# while editing, `jato cargo` for the checks before the work is handed in. Each action
-# is named, since bare `jato dev` would allow `jato dev run` too.)
-CARGO_JATO = [f"jato {mode} {action}" for mode in ("dev", "cargo") for action in ("build", "check", "test", "clippy", "bench")] + ["jato --version", "jato -V"]
+# Name each dev action. A blanket rule would also allow running programs.
+CARGO_JATO = [f"jato dev {action}" for action in ("build", "check", "test", "clippy", "bench")] + ["jato --version", "jato -V"]
 CARGO = CARGO_TOOLS + CARGO_JATO + CARGO_PLAIN
 GIT = ["git status", "git diff", "git log", "git show", "git blame", "git ls-files", "git grep", "git rev-parse", "git merge-base", "git describe", "git cat-file",
        "git branch --show-current", "git worktree list"]
@@ -1105,7 +1101,7 @@ APPROVALS_TEMPLATE = """Asking leave
   ahead without anyone's leave: ls,
   cat, head, tail, grep, find, sed -n, wc, {build_commands},
   git status/diff/log/show, tools/dev/tsession and the like, alone or
-  piped together. (`jato dev run`, `jato cargo run` and `cargo run` ask
+  piped together. (`jato dev run` and `cargo run` ask
   leave each time, so that no program changes the person's desktop
   settings unasked.)
   Important or blocked prompts stop and ask, and are answered within
@@ -1139,10 +1135,7 @@ def render_approvals(jato_available=None, include_rust=True, fmt=True):
         build_commands = "read-only repo/doc tools (this target is not a Rust crate; run only the checks your task names)"
     elif jato_available:
         build_commands = (
-            "jato dev build/check/test/clippy/bench, jato cargo build/check/test/clippy/bench, "
-            "cargo fmt -p, cargo metadata/tree/doc, tools/hooks/ui-lint "
-            "(plain `cargo test` and `cargo bench` ask leave: they are for a test "
-            "that Jato's observer would change)"
+            "jato dev build/check/test/clippy/bench, cargo fmt -p, cargo metadata/tree/doc, tools/hooks/ui-lint"
         )
     else:
         build_commands = (
@@ -1272,30 +1265,21 @@ def render_rules(root, crate, package, name, d, jato_available=None, is_crate=Tr
             f"While editing, use `jato dev check -p {pkg}`, `jato dev clippy -p {pkg}` and "
             f"`jato dev test -p {pkg}`. The last one skips a test program that passed before "
             "with the same code and inputs: report it as skipped. "
-            f"`jato cargo check -p {pkg} --all-targets` checks with Olo's own profiles. "
-            f"Before you finish, run `jato cargo clippy -p {pkg} --all-targets` and "
-            f"`jato cargo test -p {pkg}`, which runs every test. "
-            "Jato watches each program it runs, which slows its file calls and leaves a "
-            "setuid program without its privileges. So a test that is timed, or that needs "
-            f"setuid or a seccomp filter of its own, is built with `jato cargo test -p {pkg} --no-run` "
-            f"and then run with `cargo test -p {pkg}` and the same options (`bench` in both for a "
-            "benchmark). The second command asks leave: say this is why. "
+            f"Before you finish, run `jato dev check -p {pkg} --all-targets` and "
+            f"`jato dev clippy -p {pkg} --all-targets`. Use `tools/dev/test-changed` for a fresh test run. "
+            f"To run a test outside Jato's observer, use `jato dev test -p {pkg} --no-run --message-format=json` "
+            "and run the reported test executable in the package folder. This matters for timing, setuid and podman. "
             "Jato runs only `build`, `check`, `test`, `clippy`, `bench` and `run`. Use plain "
             "`cargo` for `metadata`, `tree`, `doc` and `fmt`, and `tools/hooks/ui-lint` for "
             "layout lints. "
             f"Format your crate only: `cargo fmt -p {pkg}`, never a bare `cargo fmt`."
         )
         build_test_rule = (
-            "Your `jato cargo` builds go in a target folder of your own\n"
-            "  (CARGO_TARGET_DIR is set for you: leave it). `jato dev` builds in a\n"
-            "  private folder beside Jato's cache. Where Jato can't clone files, both\n"
-            "  warn and run plain Cargo in your target folder, with every test live:\n"
-            "  the command has already run, so read its exit status before you repeat\n"
-            "  it. A tool that looks for a built program in the target folder needs\n"
-            f"  `jato cargo build -p {pkg}`. Debug builds; run the tests of what you\n"
-            "  change and keep them passing; run layout lints via\n"
-            "  `tools/hooks/ui-lint`; add tests for what you add, as the code around\n"
-            "  it does."
+            f"Build with `jato dev build -p {pkg}`. Leave CARGO_TARGET_DIR as set.\n"
+            "  Jato keeps builds in a private folder. If it cannot clone files, it\n"
+            "  reports the fallback and runs Cargo in your target folder. Read the\n"
+            "  exit status before repeating the command. Add tests for your changes\n"
+            "  and check the layout with `tools/hooks/ui-lint`."
         )
     else:
         build_scope_rule = (

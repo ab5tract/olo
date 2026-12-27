@@ -16,15 +16,12 @@ of packages whose tests use the catalogs. Any change under apps/ or
 crates/ selects olo-crash. Its every_program test reads both trees to
 check that programs install the crash reporter first.
 
-Build the test programs with `jato cargo test --no-run -p A -p B …`, then
-run the fast tests with plain `cargo test --no-fail-fast -p A -p B …`, which
-finds that build current. `jato cargo test` would run them under Jato's
-observer, a seccomp filter that sets NoNewPrivs: rootless podman can't start
-a container there, and a test that a run may gain privileges would pass with
-the fault back. If the test programs don't build, none of that workspace's
-tests run. If the selected live tests need programs from other packages,
-build them together with `jato cargo build`. Run those tests with the fast
-tests' command followed by `-- --ignored --show-output NAME…`.
+Build live helpers and test programs once per workspace with jato dev.
+Run each test executable from Cargo's JSON output in its package folder.
+This keeps the tests outside Jato's observer, which sets NoNewPrivs and
+prevents rootless podman from starting containers. Live tests run on
+the same programs with `--ignored --show-output NAME…`. Run library
+examples separately with `jato dev test --doc` after the live tests.
 Use this marker on a live test.
 
     #[ignore = "live: AREA …"]
@@ -54,8 +51,10 @@ whole suite (`tools/dev/test-budget`) runs before a release, not per item.
 """
 import os
 import re
+import runpy
 import subprocess
 import sys
+import tempfile
 import tomllib
 from functools import cache
 from pathlib import Path
@@ -73,6 +72,7 @@ live_helpers = {
     "apps/deskbar/src/bluetooth_test.rs": [("olo-bus", "olo-bus")],
     "apps/deskbar/src/glances/provider_test.rs": [("olo-weather", "olo-weather"), ("olo-rex-client", "olo-rex-glance")],
     "apps/deskbar/src/power_test.rs": [("olo-bus", "olo-bus")],
+    "apps/deskbar/tests/log_out.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus"), ("olo-notifications", "olo-notifications"), ("olo-styled-edit", "olo-styled-edit")],
     "apps/deskbar/tests/main_display.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus"), ("olo-deskcalc", "olo-deskcalc")],
     "apps/deskbar/tests/tray_place.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/deskbar/src/return_test.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
@@ -87,14 +87,15 @@ live_helpers = {
     "apps/screenshot/src/bubble.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/screenshot/tests/recording_control.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/screenshot/tests/to_path.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
+    "apps/tracker/tests/desktop_quit.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus"), ("olo-session", "olo-session")],
     "apps/tracker/tests/reveal_several.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/tracker/tests/trash_from_others.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
+    "crates/app_server/tests/session_end.rs": [("olo-lock", "olo-lock")],
 }
 
 def self_test():
     """Check which builds and tests run in a small tree with stand-in commands."""
     import shutil
-    import tempfile
 
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp") as folder:
         root = Path(folder)
@@ -113,11 +114,67 @@ def self_test():
             (root / path / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n{extra}\n')
             (root / path / "lib.rs").write_text(f'#[ignore = "live: fixture"]\nfn check_{name}() {{}}\n')
             changed.append(path + "/lib.rs")
-        jato = """echo "jato $*"
-[ "$CARGO_TARGET_DIR" = "$PWD/dev" ] || exit 2
-[ "$2" != "$FAIL" ]"""
-        cargo = """echo "cargo $*"
-[ "$CARGO_TARGET_DIR" = "$PWD/dev" ]"""
+        shutil.copyfile(Path(__file__).with_name("dev-build"), tool.with_name("dev-build"))
+        jato = r'''import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[0] == "dev" and (args[-1] == "--message-format=json" or "--doc" in args)
+assert Path(os.environ["CARGO_TARGET_DIR"]) == Path.cwd() / "dev"
+with open("record", "a") as out:
+    print("jato", *args, file=out)
+if args[1] == os.environ["FAIL"]:
+    sys.exit(2)
+if "--doc" in args:
+    sys.exit(int(os.environ["FAIL"] == "doc"))
+folder = Path.cwd() / "private" / "target" / "jato-dev"
+folder.mkdir(parents=True, exist_ok=True)
+for old in folder.iterdir():
+    old.unlink()
+test = args[1] == "test"
+manifest = str(Path.cwd() / "apps/one/Cargo.toml")
+if test:
+    (folder / "phone-standin").write_text("stale")
+    # Some Cargo versions give the library a separate output directory.
+    (folder / "libpam_olo_keyring.so").touch()
+    library = folder.parent / "libpam_olo_keyring.so"
+    library.unlink(missing_ok=True)
+    if "phone" in args:
+        library.touch()
+        print(json.dumps(dict(reason="compiler-artifact", executable=None, filenames=[str(library)],
+                              manifest_path=manifest, target=dict(kind=["cdylib", "rlib"]), profile=dict(test=False))))
+names = ["suite"] if test else [args[i+1] for i, a in enumerate(args) if a == "--bin"]
+for name in names:
+    binary = folder / name
+    binary.write_text("""#!/bin/sh
+[ "$PWD" = "$CARGO_MANIFEST_DIR" ] || exit 5
+if [ "$#" = 0 ]; then
+    [ "$0" -ef ../../private/target/jato-dev/suite ] && [ -f "${0%/*}/libpam_olo_keyring.so" ] || {
+        echo "fast test missing its sibling library at $0" >&2
+        exit 11
+    }
+fi
+if [ -e ../../private/target/libpam_olo_keyring.so ]; then
+    [ "$OLO_TEST_CDYLIB" -ef ../../private/target/libpam_olo_keyring.so ] || {
+        echo "test missing Cargo's cdylib path: $*" >&2
+        exit 12
+    }
+elif [ "${OLO_TEST_CDYLIB+x}" ]; then
+    echo "test inherited a stale library" >&2
+    exit 13
+fi
+if [ "$1" = "--ignored" ] && [ "$3" = another ]; then
+    [ -x "$CARGO_TARGET_DIR/debug/olo-bus" ] || exit 6
+    [ -x "$OLO_TEST_BIN_DIR/phone-standin" ] || exit 7
+    [ "${0%/*}" = "$OLO_TEST_BIN_DIR/deps" ] || exit 8
+    [ ! -x "../../private/target/jato-dev/phone-standin" ] || exit 9
+    [ ! -e "../../private/target/jato-dev/olo-bus" ] || exit 10
+fi
+echo "suite $*" >> ../../record
+""")
+    binary.chmod(0o700)
+    print(json.dumps(dict(reason="compiler-artifact", executable=str(binary), manifest_path=manifest,
+                          target=dict(name=name), profile=dict(test=test))))'''
+        cargo = "exit 77"
         # git as it lists paths: with -z whole, each ended by a NUL;
         # without, one a line, a name with bytes past ASCII quoted and
         # each such byte in octal ("r\303\251s.rs").
@@ -132,32 +189,34 @@ else:
     print("\\n".join(quoted(os.fsencode(p)) for p in paths))"""
         for program, command in [("git", git), ("jato", jato), ("cargo", cargo)]:
             stub = root / program
-            shell = "#!/usr/bin/python3\n" if program == "git" else "#!/bin/sh\n"
+            shell = "#!/usr/bin/python3\n" if program in ("git", "jato") else "#!/bin/sh\n"
             stub.write_text(shell + command + "\n")
             stub.chmod(0o700)
 
         tool.with_name("stay-home").write_text('import sys\nprint("stay-home", *sys.argv[1:])\n')
 
         def check(expected, fail="", extra=False):
-            env = {"PATH": folder, "CHANGED": "\n".join(changed), "UNTRACKED": "\n".join(untracked), "FAIL": fail, "CARGO_TARGET_DIR": "dev"}
+            env = {"PATH": folder, "TMPDIR": folder, "CHANGED": "\n".join(changed), "UNTRACKED": "\n".join(untracked), "FAIL": fail, "CARGO_TARGET_DIR": "dev"}
+            env["OLO_TEST_CDYLIB"] = str(root / "stale.so")
             args = ["--populated-home"] if extra else []
+            record = root / "record"
+            record.write_text("")
             run = subprocess.run([sys.executable, tool, *args], cwd=root, env=env, capture_output=True, text=True)
-            commands = [line for line in run.stdout.splitlines() if line.startswith(("jato ", "cargo ", "stay-home "))]
+            commands = [line.strip() for line in record.read_text().splitlines()]
+            commands.extend(line for line in run.stdout.splitlines() if line.startswith("stay-home "))
             print(*commands, sep="\n")
             if run.returncode != int(bool(fail)) or commands != expected or ("apps/alone/lib.rs" in changed and "apps/alone/lib.rs" not in run.stdout):
                 sys.exit(f"test-changed self-test: wrong workspace, build or test\n{run.stdout}{run.stderr}")
 
-        # Jato builds the test programs and plain Cargo runs them, the live
-        # ones after the programs they need from other packages.
         def steps(selection, live="", helpers=()):
-            run = f"cargo test --no-fail-fast {selection}"
-            return [f"jato cargo test --no-run {selection}", run, *helpers, *([f"{run} -- --ignored --show-output {live}"] if live else [])]
+            return [*helpers, f"jato dev test --no-run {selection} --message-format=json", "suite",
+                    *([f"suite --ignored --show-output {live}"] if live else [])]
 
         plugin = "--manifest-path tools/helper/Cargo.toml -p helper -p plugin"
         other = steps(plugin, "check_helper check_plugin")
         check([*steps("-p olo-crash -p one", "check_one"), *other])
         # Tests that don't build are run by nobody, and fail the run.
-        check(["jato cargo test --no-run -p olo-crash -p one", f"jato cargo test --no-run {plugin}"], fail="test")
+        check(["jato dev test --no-run -p olo-crash -p one --message-format=json", f"jato dev test --no-run {plugin} --message-format=json"], fail="test")
         check(["stay-home --populated olo-crash one",
                "stay-home --populated --manifest-path tools/helper/Cargo.toml helper plugin"], extra=True)
         (root / "apps/one/lib.rs").write_text("#[test]\nfn fast() {}\n")
@@ -173,7 +232,7 @@ else:
         with (root / "apps/armada/src/host_setup.rs").open("a") as f:
             f.write('#[ignore = "live: another host"]\nfn another() {}\n')
         tests = "-p armada -p deskbar -p olo-crash -p one -p phone"
-        build = "jato cargo build -p app_server -p olo-armadad -p olo-bus -p olo-system --bin olo-app-server --bin olo-armadad --bin olo-bus --bin phone-standin"
+        build = "jato dev build -p app_server -p olo-armadad -p olo-bus -p olo-system --bin olo-app-server --bin olo-armadad --bin olo-bus --bin phone-standin --message-format=json"
         check([*steps(tests, "another check_armada check_deskbar check_phone", [build]), *other])
         check([*steps(tests, helpers=[build]), *other], fail="build")
         # A removed program has no package to select by its file.
@@ -212,6 +271,28 @@ else:
         (root / "apps/one/résumé.rs").write_text('#[ignore = "live: fixture"]\nfn check_résumé() {}\n')
         (root / "apps/one/naïve.rs").write_text('#[ignore = "live: fixture"]\nfn check_naive() {}\n')
         check(steps("-p olo-crash -p one", "check_naive check_résumé"))
+        # --no-run doesn't emit the doctests. A failing example must fail the run.
+        with (root / "apps/one/Cargo.toml").open("a") as file:
+            file.write('[lib]\npath = "lib.rs"\n')
+        docs = [*steps("-p olo-crash -p one", "check_naive check_résumé"), "jato dev test --doc -p one"]
+        check(docs)
+        check(docs, fail="doc")
+        # Each module should get its helpers even on a fresh checkout.
+        for module, bins in [
+            ("apps/tracker/tests/desktop_quit.rs", ["olo-app-server", "olo-bus", "olo-session"]),
+            ("apps/deskbar/tests/log_out.rs", ["olo-app-server", "olo-bus", "olo-notifications", "olo-styled-edit"]),
+            ("crates/app_server/tests/session_end.rs", ["olo-lock"]),
+        ]:
+            package_dir = root / Path(module).parents[1]
+            name = package_dir.name
+            (root / module).parent.mkdir(exist_ok=True, parents=True)
+            (root / module).write_text('#[ignore = "live: private desktop"]\nfn desktop() {}\n')
+            (package_dir / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n')
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["apps/*", "crates/*"]\n')
+            changed[:], untracked[:] = [module], []
+            required = sorted("app_server" if b == "olo-app-server" else b for b in bins)
+            command = "jato dev build" + "".join(" -p " + p for p in required) + "".join(" --bin " + b for b in bins)
+            check(steps(" ".join("-p " + p for p in sorted([name, "olo-crash"])), "desktop", [command + " --message-format=json"]))
         print("test-changed self-test: PASS")
 
 if base == "--self-test":
@@ -371,6 +452,90 @@ selected: set[tuple[Path, str]] = set()
 if target := os.environ.get("CARGO_TARGET_DIR"):
     os.environ["CARGO_TARGET_DIR"] = str(repo / target)
 
+def build_helpers(workspace, helpers, target):
+    """Preserve helpers before the next dev command replaces its private target."""
+    if not helpers:
+        return
+    args = ["build", *workspace]
+    for package in sorted({package for package, _ in helpers}):
+        args.extend(["-p", package])
+    names = sorted({binary for _, binary in helpers})
+    for name in names:
+        args.extend(["--bin", name])
+    built = {m["target"]["name"]: m["executable"] for m in build["artifacts"](args)}
+    for name in names:
+        if name not in built:
+            raise ValueError(f"no executable for {name}")
+        # The live tests look under CARGO_TARGET_DIR/debug, even for a private build.
+        build["keep"](Path(built[name]), target / "debug" / name)
+
+
+def stage_programs(artifacts, target):
+    """Return copies for the live pass, with their programs and helpers beside them."""
+    local = target / "debug"
+    programs = []
+    for m in artifacts:
+        exe = Path(m["executable"])
+        if m["profile"]["test"]:
+            staged = local / "deps" / exe.name
+            build["keep"](exe, staged)
+            programs.append(dict(m, executable=str(staged)))
+        elif "bin" in m["target"]["kind"]:
+            build["keep"](exe, local / exe.name)
+    return programs
+
+
+def doctests(root, packages):
+    """Select libraries even if they disable the unit test harness."""
+    for folder in members(root) | {root}:
+        cargo = manifest(folder)
+        package = cargo.get("package", {})
+        if package.get("name") not in packages:
+            continue
+        if "lib" in cargo or (package.get("autolib", True) and (folder / "src/lib.rs").is_file()):
+            if cargo.get("lib", {}).get("doctest", True):
+                yield package["name"]
+
+
+def run_tests(programs, relative, names=(), target=None):
+    """Run the test harnesses outside Jato's observer, in their package folders."""
+    ok = True
+    for m in programs:
+        folder = Path(m["manifest_path"]).parent
+        env = dict(os.environ, CARGO_MANIFEST_DIR=str(folder))
+        env.pop("OLO_TEST_BIN_DIR", None)
+        env.pop("OLO_TEST_CDYLIB", None)
+        if library := m["cdylib"]:
+            env["OLO_TEST_CDYLIB"] = library
+        if target:
+            env.update(CARGO_TARGET_DIR=str(target), TSESSION_PROFILE="debug", OLO_TEST_BIN_DIR=str(target / "debug"))
+            env.pop("TSESSION_TARGET", None)
+        command = [m["executable"]]
+        print(f"     Running {m['target']['name']} ({folder.relative_to(repo)})", flush=True)
+        if not names:
+            if subprocess.run(command, cwd=folder, env=env).returncode:
+                ok = False
+            continue
+        run = subprocess.Popen([*command, "--ignored", "--show-output", *names], cwd=folder, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        # Each test's output follows "---- NAME stdout ----" in libtest's
+        # list of successes, its standard error with it.
+        whose = None
+        for line in run.stdout:
+            print(line, end="", flush=True)
+            if m := re.match(r'^---- (\S+) std(?:out|err) ----$', line):
+                whose = m.group(1).rsplit("::", 1)[-1]
+            elif re.match(r'^(successes|failures):$', line):
+                whose = None
+            elif whose and line.startswith("not tried:"):
+                untried.setdefault((relative, whose), line.removeprefix("not tried:").strip())
+        if run.wait():
+            ok = False
+    return ok
+
+
+build = runpy.run_path(repo / "tools/dev/dev-build")
+
 for root, packages in sorted(workspaces.items()):
     relative = (root / "Cargo.toml").relative_to(repo)
     print(f"\n== workspace: {relative}")
@@ -392,47 +557,44 @@ for root, packages in sorted(workspaces.items()):
     selection = [*workspace]
     for package in sorted(packages):
         selection.extend(["-p", package])
-    print(f"\n== test programs: {', '.join(sorted(packages))}", flush=True)
-    if subprocess.run(["jato", "cargo", "test", "--no-run", *selection], cwd=repo).returncode:
-        failed.append(f"{relative} test programs (they don't build, above; none of its tests ran)")
-        continue
-    # (Plain Cargo, not `jato cargo test`, whose observer sets NoNewPrivs: see the top.)
-    command = ["cargo", "test", "--no-fail-fast", *selection]
-    print(f"\n== fast tests: {', '.join(sorted(packages))}", flush=True)
-    if subprocess.run(command, cwd=repo).returncode:
-        failed.append(f"{relative} fast tests (which, above: cargo names each failing test and target)")
-    if live:
-        helpers = {pair for _, _, _, rel in live for pair in live_helpers.get(rel, ())}
-        if helpers:
-            build = ["jato", "cargo", "build", *workspace]
-            for package in sorted({package for package, _ in helpers}):
-                build.extend(["-p", package])
-            for binary in sorted({binary for _, binary in helpers}):
-                build.extend(["--bin", binary])
-            print(f"\n== live helpers: {' '.join(build)}", flush=True)
-            if subprocess.run(build, cwd=repo).returncode:
-                failed.append(f"{relative} live helpers (live tests skipped)")
-                continue
-        names = sorted({name for _, name, _, _ in live})
-        print(f"\n== live: {', '.join(names)}", flush=True)
-        run = subprocess.Popen(
-            [*command, "--", "--ignored", "--show-output", *names],
-            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-        )
-        # Each test's output follows "---- NAME stdout ----" in libtest's
-        # list of successes, its standard error with it.
-        whose = None
-        assert run.stdout is not None
-        for line in run.stdout:
-            print(line, end="", flush=True)
-            if m := re.match(r'^---- (\S+) std(?:out|err) ----$', line):
-                whose = m.group(1).rsplit("::", 1)[-1]
-            elif re.match(r'^(successes|failures):$', line):
-                whose = None
-            elif whose and line.startswith("not tried:"):
-                untried.setdefault((relative, whose), line.removeprefix("not tried:").strip())
-        if run.wait():
-            failed.append(f"{relative} live tests (which, above)")
+    helpers = {pair for _, _, _, rel in live for pair in live_helpers.get(rel, ())}
+    libraries = sorted(doctests(root, packages))
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp") as scratch:
+        helper_target = Path(scratch) if helpers else None
+        try:
+            build_helpers(workspace, helpers, helper_target)
+        except (subprocess.CalledProcessError, OSError, ValueError) as error:
+            failed.append(f"{relative} live helpers ({error}, live tests skipped)")
+            live = []
+        print(f"\n== test programs: {', '.join(sorted(packages))}", flush=True)
+        try:
+            artifacts = build["test_artifacts"](selection)
+            programs = [m for m in artifacts if m["profile"]["test"]]
+            if not programs and not libraries:
+                raise ValueError("no test programs returned")
+        except (subprocess.CalledProcessError, OSError, ValueError) as error:
+            failed.append(f"{relative} test programs ({error}, none of its tests ran)")
+            continue
+        # Some fast tests load a shared library from Cargo's output directory.
+        print(f"\n== fast tests: {', '.join(sorted(packages))}", flush=True)
+        if not run_tests(programs, relative):
+            failed.append(f"{relative} fast tests")
+        if live:
+            names = sorted({name for _, name, _, _ in live})
+            print(f"\n== live: {', '.join(names)}", flush=True)
+            try:
+                live_programs = stage_programs(artifacts, helper_target) if helper_target else programs
+            except OSError as error:
+                failed.append(f"{relative} staging live tests ({error})")
+            else:
+                if not run_tests(live_programs, relative, names, helper_target):
+                    failed.append(f"{relative} live tests")
+        if libraries:
+            # A new Jato invocation can replace the target the tests above use.
+            cmd = build["command"](["test", "--doc", *workspace, *(arg for name in libraries for arg in ("-p", name))])
+            print("\n== doctests:", *cmd, flush=True)
+            if subprocess.run(cmd, cwd=repo).returncode:
+                failed.append(f"{relative} doctests")
 
 if untried:
     print(f"\ntest-changed: {len(untried)} live test(s) not tried (passed only by returning early):")

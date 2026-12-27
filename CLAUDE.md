@@ -71,7 +71,7 @@ are universal and non-negotiable:
   scrolls, nothing else does. What doesn't fit 1280 × 800 is laid out
   again (side by side, in tabs), not scrolled. The layout lint checks
   every window against that screen; run the live lint at your screen's
-  size too (`tools/dev/ui-lint --screen WxH`). See "Windows fit what
+  size too (`tools/dev/ui-lint --dev --screen WxH`). See "Windows fit what
   they show" in HACKING.md.
 - **Every tiling layout, out of the box.** Every window that tiles (all
   but the floating-only: alerts, dialogs, a window with a parent, one
@@ -81,7 +81,7 @@ are universal and non-negotiable:
   nothing overlapping, cut or crowded, the essentials there (a side
   panel gives way, a toolbar folds), and its least size fits each of
   them. Review each app you change in every layout
-  (`tools/dev/ui-lint --tiles`, which tiles each window into each and
+  (`tools/dev/ui-lint --dev --tiles`, which tiles each window into each and
   reviews it there; picture the ones it changes), and improve the kit
   where an app needs help to adapt (Ben, 2026-11-19: Calendar broke in a
   quarter). See "Tiling layouts" in HACKING.md.
@@ -361,47 +361,33 @@ are universal and non-negotiable:
   Please put it back now … Tell us in this file whenever the service
   here is about to be replaced, before it is." AGENT-NOTES has what
   met and what closed it.)
-- **Build with Jato when available (2026-12-14; Jato 0.23.0's two modes
-  since 2026-12-26).** When `jato` is installed on the machine (such as
-  on the Armada host), every build, check, test, clippy, bench and run
-  goes through `jato dev` or `jato cargo`, and plain `cargo` does the
-  rest (Ben, 2026-11-24 & 2026-11-28: "for builds moving forward please
-  use jato"; "double check that everything is using jato for everything
-  jato supports").
-  - **`jato dev` while you edit**, in the main checkout and in every
-    worktree: `jato dev check -p PKG` (add `--tests` when editing tests,
-    `--all-targets` for every target of the package), `jato dev clippy
-    -p PKG`, and `jato dev test -p PKG --lib FILTER` for a focused test.
-    It compiles without optimization, so that the build is quick, in a
-    private folder beside Jato's cache. It puts nothing in `target`, and
-    each command replaces what the one before it built. `jato dev test`
-    skips a test program that passed before with the same inputs
-    (`jato: skipped NAME (previously passed)`). Report it as skipped,
-    not as passed.
-  - **Where Jato can't clone files, `jato dev` writes `target` too.** If
-    the checkout, the cache or the target is on a file system where Jato
-    can't verify cloning, `jato dev` and `jato cargo` both warn and run
-    plain Cargo, with Cargo's own profile and every test live. The
-    command has already run when you read the warning, so check its exit
-    status before you run it again.
-  - **`jato cargo` for a result or a program that counts.** It uses
-    Olo's own profiles and `target`, and `jato cargo test` runs every
-    test you select live. Use it for the checks before `READY`, a new
-    test's failing run, live tests, benchmarks and releases, except as
-    the next point says. `tsession`, `tools/dev/ui-lint` and the live
-    tests run the programs in `target/debug` or `target/release`: build
-    those with `jato cargo build -p PKG` or `jato cargo build --release
-    -p PKG`.
-  - **A test or benchmark that Jato's observer disturbs** is built with
-    Jato and run without it: `jato cargo test -p PKG --no-run`, then the
-    same `cargo test -p PKG` (or `bench` for both). Jato watches every
-    program it runs. That slows the program's file calls, and sets
-    `NoNewPrivs`, so that setuid programs and file capabilities give no
-    privileges. It disturbs a test that is timed, needs setuid, rootless
-    podman or a seccomp filter of its own, or checks the `NoNewPrivs` a
-    program inherits, which is always 1 there (olo-armada-pty has one).
-    `tools/dev/test-budget` and `tools/dev/test-changed` run their tests
-    this way.
+- **Build with Jato when available.** Use `jato dev` for development,
+  tests, checks before `READY` and pushes to `main`. Only the release
+  tools use `jato cargo` to validate and ship a release.
+  - Use `jato dev build -p PKG`, `jato dev check -p PKG` and
+    `jato dev clippy -p PKG --all-targets`. Add `--tests` to check
+    tests. Use `jato dev run` or `jato dev bench` for a program or
+    benchmark. Build only the packages you need.
+  - `jato dev test -p PKG --lib FILTER` can reuse a passing result.
+    Report a skipped run as skipped. For a fresh run, build with
+    `jato dev test -p PKG --no-run --message-format=json` and run
+    the test program from its package folder. Look for `executable`
+    on a `compiler-artifact` with `profile.test` true.
+    `tools/dev/stay-home` and `tools/dev/test-changed` do this.
+    Running the binary directly also keeps Jato's observer out of
+    timings and lets rootless Podman work. The observer sets
+    `NoNewPrivs` on its children.
+  - For tests that spend most of their time in a codec or password
+    hash, use `jato dev test --cargo-profile -p PKG`. Olo's Cargo dev
+    profile optimizes dependencies. Without it, repeated Argon2 calls
+    can take longer than the Passwords migration tests allow.
+    `stay-home` and `test-changed` select it for Passwords and Preferences.
+  - Jato uses a private target that the next build can replace.
+    `tools/dev/dev-build -p PKG` runs `jato dev build` and keeps the
+    programs in `target/jato-dev` for `tsession`. If Jato cannot
+    clone files, it warns and runs ordinary Cargo. Check the exit
+    status before repeating a command. The tools read Cargo's
+    artifact paths in either case.
   - **Plain `cargo` for every other command**: `cargo fmt -p PKG`,
     `cargo metadata`, `cargo tree`, `cargo doc`, `cargo clean`, `cargo
     install`.
@@ -466,20 +452,14 @@ are universal and non-negotiable:
   It holds from the first release whose ARM64 install, screen start
   and upgrade checks have passed. Until then releases stay x86_64,
   and no release is held for it.
-- **Build what you change, in dev, while you work.** While editing,
-  build and test only the packages you change: `jato dev check -p` and
-  `jato dev test -p` between edits, then `jato cargo build -p` and `jato
-  cargo test -p` in Olo's dev profile (optimized too), pictures from
-  those dev builds (`tsession`'s default), the live lint with `--dev`
-  (with `jato cargo build -p app_server -p olo-preview -p olo-fakesound`
-  beside what it lints). The release build of the workspace is for work
-  that's ready: build it once, when you finish, so the person's session
-  offers the upgrade (the pre-push hook builds it too). Measure on
-  release builds of the packages measured (`jato cargo build --release
-  -p`). Release builds were 49.1 of the 52 compiler-hours kache spent on
-  misses (measured, 2026-11-19): a change to olo-kit-base rebuilds every
-  app. (A word in a catalog no longer does: the catalogs are data,
-  `data/words`, 2026-11-20.)
+- **Build what you change.** Before taking pictures, build your app
+  and the helpers it needs together. For example, run
+  `tools/dev/dev-build -p olo-deskcalc -p app_server -p olo-bus -p olo-fakesound`,
+  then `tools/dev/ui-lint --dev DeskCalc`. The push hook builds
+  the selected apps and helpers with `jato dev` in a separate checkout.
+  It leaves the release workspace and the full layout sweep to release
+  checks. To measure a program use `tools/dev/dev-build --profile release
+  -p PKG` and run it from the folder the command prints.
 - **Wayland only, no X11.** Olo runs Wayland programs and nothing
   else: no Xwayland, no X11 window management, no `DISPLAY`, no code or
   dependencies for X11-only programs. Programs that support both
@@ -612,8 +592,8 @@ are universal and non-negotiable:
     for every package edited so far checks their types and links
     nothing. A build here waits behind every other build on this
     computer, so one a fix cost more than the fixes did.
-  - **When the whole bundle is coded, once for all of it:** `jato cargo
-    clippy` and the tests of every package it changed (still focused:
+  - **Check the whole bundle once.** Run `jato dev clippy` and the
+    tests of every package it changed (still focused:
     `tools/dev/test-changed`, the changed packages' fast tests and the
     live tests of the areas changed, never the whole workspace's suite),
     one round of pictures of every window and state it touched, the
@@ -1004,8 +984,8 @@ are universal and non-negotiable:
     - *The first command* is the check needed next. For types in a
       cold folder, `jato dev check -p PKG`. For behaviour, the focused
       test itself (`jato dev test -p PKG --test TARGET FILTER`, or
-      `--lib FILTER`; `jato cargo test` where the test runs a program
-      in `target`). No warm-up build and no workspace check before it,
+      `--lib FILTER`). Build helpers with `tools/dev/dev-build`.
+      Skip warm-up builds and workspace checks before it,
       and no separate `test --no-run` before a single focused test (a
       harness that pins the exact binaries and environment may build
       once for several shards, and a test that Jato's observer disturbs
@@ -1014,10 +994,9 @@ are universal and non-negotiable:
       `jato dev clippy -p PKG`), or the language's own quick check.
     - *Before READY*, the required checks for what changed, once for
       each revision, one after another, each scope with the same command
-      every time; after a fix, the affected ones again. They run with
-      `jato cargo`, so that no test is skipped, or are built with it and
-      run with plain `cargo test` where Jato's observer disturbs them.
-      The full `jato cargo clippy -p PKG --all-targets` runs here, once,
+      every time. After a fix, repeat the affected checks. Use `jato dev`
+      and run compiled tests directly when you need fresh results.
+      Run `jato dev clippy -p PKG --all-targets` here once,
       never after each edit, and never at the same time as a full test
       build in the same folder. A required check is never narrowed to
       save time.
@@ -1223,8 +1202,8 @@ are universal and non-negotiable:
        agent what landed (`tools/dev/pair qa land "WHAT LANDED"`, in the
        background), and, once every request in hand is done and pushed,
        one release published in the background (above).
-  - **What the builder checks before `READY`:** `jato cargo check` and
-    `jato cargo clippy` for each package it changed, and its tests
+  - **What the builder checks before `READY`:** `jato dev check` and
+    `jato dev clippy` for each package it changed, and its tests
     **focused on what it changed** (Ben, 2026-11-30: "we shouldn't be
     doing a full suite of live tests each time, we should only run live
     tests for the changed area -- always focused"): the fast tests of

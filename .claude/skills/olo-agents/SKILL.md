@@ -110,6 +110,6 @@ tools/dev/agents ensure-boards
 
 When the minder escalates that a builder's work has passed review and is ready:
 1. Read the builder's report, the reviews under `/var/tmp/olo-reviews` (and screenshot reviews if visual), and inspect the diff (`git diff -- CRATE`).
-2. Run the crate's tests and lints yourself (`jato cargo test -p …`, `jato cargo clippy`, and for visual changes `tsession review` / `ui-lint --tiles` and visually inspect the screenshots).
+2. Run the crate's tests and lints yourself (`jato dev test -p …`, `jato dev clippy`, and for visual changes `tsession review` / `ui-lint --dev --tiles` and visually inspect the screenshots).
 3. Commit cleanly (staging by path, never `-A`; recording what each reviewer found and what was done; checking no machine hostname or account leaks into the diff or message).
 4. Have the minder stop (and once committed, `forget`) any finished builders no longer needed.

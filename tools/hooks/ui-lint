@@ -1,7 +1,6 @@
 #!/bin/sh
 # Run the layout lint (`ui-lint` alias from .cargo/config.toml) through
-# `jato cargo` when Jato is available, else plain cargo. Both run every test
-# of the lint each time.
+# `jato dev` when Jato is available, else plain cargo. Jato can reuse a previous pass.
 # Extra arguments are passed through: cargo's (such as --no-fail-fast) go
 # before the alias's own `--`, and what follows a `--` of the caller's goes
 # to the test binaries, after the alias's.
@@ -47,8 +46,11 @@ if [ "$split" = 0 ]; then
     set -- "$@" -- $test_args
 fi
 runner=cargo
+# The lint opens local windows. It needs none of the programs that a
+# release builds for a remote host.
+export OLO_ARMADAD_SKIP=1 OLO_DISKBACKUP_HOST_SKIP=1 OLO_POOL_HOST_SKIP=1 OLO_REX_LINK_SKIP=1
 if command -v jato >/dev/null 2>&1; then
-    runner="jato cargo"
+    runner="jato dev"
 fi
 # With the default language and no test filter, also draw every
 # Preferences panel in German. An explicit language runs the suite in

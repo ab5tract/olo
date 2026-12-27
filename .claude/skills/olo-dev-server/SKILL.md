@@ -53,7 +53,7 @@ it there. Beside that list:
   is one since 2026-11-29.)
 
 Then, in the clone: `tools/hooks/install` (the pre-commit layout lint
-and the pre-push release build and lints, through Jato), and check a
+and the pre-push dev build and lints, through Jato), and check a
 test desktop draws: `/usr/bin/python3 tools/dev/tsession start
 NAME`, `tsession run NAME …`, `tsession shot NAME out.png`, `tsession
 stop NAME`.
@@ -63,14 +63,12 @@ Scratch goes in `/var/tmp` (a directory of your own), never `/tmp`:
 
 ## Builds and tests
 
-As anywhere (CLAUDE.md): `jato dev check -p PKG` and `jato dev test -p
-PKG` while you edit; `jato cargo build -p PKG` and `jato cargo test -p
-PKG` for the programs and the results that count; `jato cargo build
---release -p PKG` only to measure; the workspace's release build is the
-pre-push hook's. The hook builds and lints the pushed commit in a
-checkout of its own (`/var/tmp/olo-prepush/tree`), so work goes on in
-the tree meanwhile; its release build there is a ready "before" for
-measuring the next change (`target/release` in it).
+Use `jato dev check -p PKG`, `jato dev test -p PKG` and
+`jato dev clippy -p PKG --all-targets` through review and push.
+For headless tests, `tools/dev/dev-build -p PKG -p app_server -p olo-bus`
+keeps the programs from `jato dev build` for `tsession`. The push hook
+builds only the apps it checks and their helpers in a separate checkout.
+Only the tools that validate and ship releases use `jato cargo`.
 
 **Counting instructions**: where `kernel.perf_event_paranoid` is above
 2 (Ubuntu's 4), `perf stat` counts only under sudo: `sudo -n perf stat
@@ -93,20 +91,21 @@ and take advantage of the hardware". Headless sessions are cheap here:
   (`concurrent.futures.ProcessPoolExecutor`), not a loop.
 - **Checks with several cases run them at once** (`try.py agents`: the
   three agents' stand-ins in 25 s, from about 90).
-- `tools/dev/ui-lint --jobs N` and `tsession review` per scale run side
+- `tools/dev/ui-lint --dev --jobs N` and `tsession review` per scale run side
   by side; the test suites are already parallel.
 
 ## The README's and the site's pictures
 
-`tools/dev/readme-shots [SCENE…]` takes them on an Agent Screen of its
-own (a whole desktop at 3840 × 2160, drawn in software where there is
-no GPU), from a release's own build rather than a second workspace
-build:
+`tools/dev/readme-shots [SCENE…]` uses its own Agent Screen at 3840 × 2160.
+To picture a single change, point `RELEASE` at an existing release build
+and copy the changed program into a scratch copy of that build.
 
-    mkdir /var/tmp/YOURS-build
-    (cd /var/tmp/olo-release/target/release && for f in *; do [ -f "$f" ] && [ -x "$f" ] && cp --reflink=always "$f" /var/tmp/YOURS-build/; done)
-    cp target/debug/olo-WHAT-YOU-CHANGED /var/tmp/YOURS-build/     # dev builds laid over
-    OLO_SHOTS_BUILD=/var/tmp/YOURS-build OLO_SHOTS_OUT=/var/tmp/YOURS-out /usr/bin/python3 tools/dev/readme-shots desktop
+    shots=$(mktemp -d "$TMPDIR/shots.XXXXXXXX")
+    mkdir "$shots/bin"
+    for f in "$RELEASE"/*; do [ -f "$f" ] && [ -x "$f" ] && cp --reflink=auto "$f" "$shots/bin/"; done
+    built=$(tools/dev/dev-build -p olo-WHAT-YOU-CHANGED)
+    cp "$built/olo-WHAT-YOU-CHANGED" "$shots/bin/"
+    OLO_SHOTS_BUILD="$shots/bin" OLO_SHOTS_OUT="$shots/out" /usr/bin/python3 tools/dev/readme-shots desktop
 
 Look at each picture in `OLO_SHOTS_OUT` before it replaces one in
 `docs/img`. The tool keeps the computer's name off the desktop

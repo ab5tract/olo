@@ -1,5 +1,8 @@
 //! Private software displays for Wayland tests.
 
+#[path = "../../../../tools/dev/test_bin.rs"]
+mod test_bin;
+
 use std::{
     fs::File,
     io::{BufRead, BufReader, Write},
@@ -18,6 +21,10 @@ use wayland_client::EventQueue;
 use super::{Client, test_dir};
 
 pub const HANG_GUARD: Duration = Duration::from_secs(75);
+
+pub fn app_server() -> PathBuf {
+    test_bin::program(env!("CARGO_BIN_EXE_olo-app-server"))
+}
 
 pub struct Server {
     pub deadline: Instant,
@@ -67,7 +74,7 @@ impl Server {
         std::fs::write(config.join("app_server.json"), r#"{"wallpaper":null}"#).unwrap();
         let log = dir.path().join("app_server.log");
         let mut log_file = File::create(&log).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_olo-app-server"));
+        let mut cmd = Command::new(app_server());
         cmd.args(["--headless", screens])
             .env_clear()
             .env("TMPDIR", dir.path())

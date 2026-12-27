@@ -1,7 +1,10 @@
-"""Exercise pre-push checkout locking with a small repository and no build."""
+"""Check pre-push selection, dev builds and checkout locking without compiling."""
 
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
+from unittest.mock import patch
+import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -62,6 +65,242 @@ tree=$(tools/hooks/checkout-at "$1" "$prepush_tree")
 cd "$tree"
 /usr/bin/python3 tools/dev/carried-build-check
 """
+
+
+class SelectionTests(unittest.TestCase):
+    def test_preferences_checks_every_pane_that_uses_the_changed_module(self):
+        push = runpy.run_path(HOOKS.parent / "dev/prepush")
+        specs = push["LINT"]["apps"]("")
+        panes = {s[0] for s in specs if s[0].startswith("prefs:")}
+
+        def selected(file):
+            return push["windows"](["apps/preferences/src/" + file], specs, {})
+
+        for file in ("panel.rs", "form.rs", "main.rs", "lib.rs", "unmapped.rs"):
+            with self.subTest(file=file):
+                self.assertEqual(selected(file), panes)
+        for file, expected in [
+            ("security_keys.rs", {"prefs:security"}),
+            ("ai.rs", {"prefs:ai", "prefs:mail:assistant", "prefs:calendar:assistant", "prefs:weather", "prefs:pool", "prefs:screens"}),
+            ("default_apps.rs", {"prefs:tracker:default-apps", "prefs:styled-edit:default-apps", "prefs:viewer", "prefs:chrome:default-apps"}),
+            ("power.rs", {"prefs:power", "prefs:gpus", "prefs:doctor:power"}),
+            ("workspaces.rs", {"prefs:workspaces", "prefs:backgrounds"}),
+            ("integrations/buttons.rs", {"prefs:mail", "prefs:calendar", "prefs:security", "prefs:terminal:github"}),
+            ("screensaver.rs", {"prefs:screensaver"}),
+        ]:
+            with self.subTest(file=file):
+                self.assertLessEqual(expected, selected(file))
+                self.assertLess(selected(file), panes)
+
+    def test_a_changed_helper_invalidates_only_entries_that_run_it(self):
+        lint = runpy.run_path(HOOKS.parent / "dev/ui-lint")
+        specs = lint["apps"]("")
+        signature = lint["signature"]
+        changed = set()
+        signature.__globals__["stamp"] = lambda path: "new" if Path(path).name in changed else "old"
+
+        def signed(spec):
+            return signature(spec, "1280x800", "1", False)
+
+        deskcalc = next(s for s in specs if s[0] == "DeskCalc")
+        unchanged = signed(deskcalc)
+        for helper, name in [("dnf-fake", "OS Updates"), ("olo-screen", "Armada's Screens")]:
+            spec = next(s for s in specs if s[0] == name)
+            self.assertIn(helper, lint["programs_for"](spec))
+            old = signed(spec)
+            changed.add(helper)
+            self.assertNotEqual(old, signed(spec))
+            self.assertEqual(unchanged, signed(deskcalc))
+
+    def test_shared_changes_add_the_smoke_set_and_keep_the_changed_apps(self):
+        push = runpy.run_path(HOOKS.parent / "dev/prepush")
+        specs = push["LINT"]["apps"]("")
+        owners = push["BUILD"]["owners"]()
+        expected = {"Deskbar", "Terminal", "Tracker", "StyledEdit", "Armada", "prefs:display", "DeskCalc"}
+        selected = push["windows"](["crates/kit/src/menu.rs", "apps/weather/src/main.rs"], specs, owners)
+        self.assertEqual(selected, expected | {"Weather"})
+        for spec in specs:
+            for program in push["LINT"]["programs_for"](spec):
+                self.assertIn(program, owners)
+        self.assertLessEqual(push["REST"], owners.keys())
+        armada = next(s for s in specs if s[0] == "Armada")
+        self.assertLessEqual({"oa", "olo-armadad"}, set(push["LINT"]["programs_for"](armada)))
+        terminal = next(s for s in specs if s[0] == "Terminal")
+        self.assertIn("olo-termd", push["LINT"]["programs_for"](terminal))
+        self.assertIn("olo-termd", push["REST"])
+
+    def test_the_rest_samples_share_one_short_wait(self):
+        wait = runpy.run_path(HOOKS.parent / "dev/rest-check")["wait_for_room"]
+        wait.__globals__["processors_short"] = lambda: 100
+        with patch("time.sleep") as sleep:
+            wait("title")
+            wait("widget")
+        self.assertLessEqual(sum(c.args[0] for c in sleep.call_args_list), 15)
+
+    def test_cargo_is_the_fallback_when_jato_is_absent(self):
+        build = runpy.run_path(HOOKS.parent / "dev/dev-build")
+        artifact = dict(reason="compiler-artifact", executable="/build/example")
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(artifact))
+        with patch("shutil.which", return_value=None), patch("subprocess.run", return_value=result) as run:
+            self.assertEqual(build["artifacts"](["test", "--no-run"]), [artifact])
+        self.assertEqual(run.call_args.args[0], ["cargo", "test", "--no-run", "--message-format=json"])
+
+    def test_passwords_and_preferences_tests_use_optimized_dependencies(self):
+        build = runpy.run_path(HOOKS.parent / "dev/dev-build")
+        result = subprocess.CompletedProcess([], 0, stdout="")
+        for jato, args, needed in [
+            ("jato", ["test", "--no-run", "-p", "olo-passwords"], True),
+            ("jato", ["test", "--no-run", "-p", "olo-preferences"], True),
+            ("jato", ["test", "--no-run", "--workspace"], True),
+            ("jato", ["test", "--no-run", "--workspace", "--manifest-path", "Cargo.toml"], True),
+            ("jato", ["test", "--no-run", "--workspace", "--manifest-path=tools/helper/Cargo.toml"], False),
+            ("jato", ["test", "--no-run", "--package=olo-passwords"], True),
+            ("jato", ["test", "--no-run", "--package=olo-preferences"], True),
+            ("jato", ["test", "--no-run", "-p", "olo-crash"], False),
+            ("jato", ["build", "-p", "olo-passwords"], False),
+            (None, ["test", "--no-run", "-p", "olo-passwords"], False),
+        ]:
+            with patch("shutil.which", return_value=jato), patch("subprocess.run", return_value=result) as run:
+                build["artifacts"](args)
+            with self.subTest(args=args, jato=jato):
+                self.assertEqual("--cargo-profile" in run.call_args.args[0], needed)
+
+
+class DevBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "target"
+        self.enterContext(patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.target)}, clear=True))
+        self.build = runpy.run_path(HOOKS.parent / "dev/dev-build")
+
+    def compile(self, jato, profile, *args):
+        def compiler(cmd, cwd, env, **kwargs):
+            self.assertEqual(cmd[:2] if jato else cmd[:1], ["jato", "dev"] if jato else ["cargo"])
+            self.assertNotIn("--target-dir", cmd)
+            target = Path((env or os.environ)["CARGO_TARGET_DIR"])
+            if profile == "release":
+                self.assertEqual(target, self.target / "dev-opt-target")
+            folder = self.root / "managed" if profile == "jato-dev" else target
+            exe = folder / profile / "demo"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.write_text(profile)
+            exe.chmod(0o755)
+            artifact = dict(reason="compiler-artifact", executable=str(exe), target=dict(kind=["bin"]))
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(artifact))
+
+        with patch("shutil.which", return_value=jato), patch("subprocess.run", side_effect=compiler), \
+                patch("sys.argv", ["dev-build", "-p", "demo", *args]), patch("builtins.print") as output:
+            self.build["main"]()
+        return Path(output.call_args.args[0])
+
+    def test_switching_builder_selects_the_last_successful_profile(self):
+        for jato, profile in [("jato", "jato-dev"), (None, "debug"), ("jato", "jato-dev"), ("jato", "debug")]:
+            with self.subTest(jato=jato, profile=profile):
+                self.assertEqual(self.compile(jato, profile), self.target / profile)
+                self.assertEqual(self.build["bin_dir"](), self.target / profile)
+                self.assertEqual(runpy.run_path(HOOKS.parent / "dev/tsession")["PROFILE"], profile)
+                with patch("sys.argv", ["ui-lint", "--dev"]):
+                    self.assertEqual(runpy.run_path(HOOKS.parent / "dev/ui-lint")["PROFILE"], profile)
+        with patch.dict(os.environ, {"TSESSION_PROFILE": "jato-dev"}):
+            self.assertEqual(self.build["bin_dir"](), self.target / "jato-dev")
+
+    def test_armada_runs_the_daemon_from_its_own_build(self):
+        live = runpy.run_path(HOOKS.parent / "dev/armada-live")
+        new = self.root / "fresh build"
+        old = self.target / "jato-dev"
+        for folder in (new, old):
+            folder.mkdir(parents=True)
+            for name in ("oa", "olo-armadad"):
+                (folder / name).write_text(folder.name)
+        run = live["Run"]("trial", root=self.root)
+        stub = self.root / "tools/dev/dev-build"
+        stub.parent.mkdir(parents=True)
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD/fresh build"\n')
+        stub.chmod(0o755)
+        with patch.dict(run.build.__globals__, REPO=self.root, tree_now=lambda _: ("abc", 0), dev_bin=lambda: old):
+            run.build(None, False)
+        self.assertEqual((run.bin / "olo-armadad").read_text(), new.name)
+
+    def test_optimized_build_never_writes_the_desktops_release_folder(self):
+        for jato, flags in [(None, ("--profile", "release")), ("jato", ("--profile=release",)), (None, ("--release",)),
+                            (None, ("-r",)), (None, ("-qr",)), (None, ("--profile", "bench")), ("jato", ("--profile=bench",)),
+                            ("jato", ("--target-dir", str(self.target), "--profile", "release"))]:
+            with self.subTest(jato=jato, flags=flags):
+                self.assertEqual(self.compile(jato, "release", *flags), self.target / "dev-opt")
+                self.assertFalse((self.target / "release").exists())
+                self.assertEqual((self.target / "dev-opt/demo").read_text(), "release")
+
+    def test_an_unexpected_release_artifact_stays_out_of_the_watched_folder(self):
+        program = self.root / "managed/release/demo"
+        program.parent.mkdir(parents=True)
+        program.write_text("optimized")
+        artifact = dict(executable=str(program), target=dict(kind=["bin"]))
+        with patch.dict(self.build["main"].__globals__, artifacts=lambda *a, **kw: [artifact]), \
+                patch("sys.argv", ["dev-build", "-p", "demo"]), patch("builtins.print") as output:
+            self.build["main"]()
+        self.assertFalse((self.target / "release").exists())
+        self.assertEqual(Path(output.call_args.args[0]), self.target / "dev-opt")
+
+    def test_short_option_values_and_arguments_after_double_dash_are_not_flags(self):
+        for args in [("-pserver",), ("-Ftrace",), ("--", "-qr"), ("--", "--profile", "bench")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.compile(None, "debug", *args), self.target / "debug")
+
+    def test_a_kept_executable_has_its_own_timestamp(self):
+        src, dest = self.root / "program", self.target / "program"
+        src.touch(mode=0o755)
+        before = src.stat().st_mtime_ns
+        self.build["keep"](src, dest)
+        os.utime(dest, (1, 1))
+        self.assertFalse(src.samefile(dest))
+        self.assertEqual(src.stat().st_mtime_ns, before)
+        self.assertTrue(os.access(dest, os.X_OK))
+
+
+class StayHomeTests(unittest.TestCase):
+    def test_each_program_gets_only_its_own_shared_library(self):
+        stay = runpy.run_path(HOOKS.parent / "dev/stay-home")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "checkout"
+        (repo / "tools/dev").mkdir(parents=True)
+        shutil.copyfile(HOOKS.parent / "dev/dev-build", repo / "tools/dev/dev-build")
+        library = root / "libraries/libmodule.so"
+        library.parent.mkdir()
+        library.write_text("module")
+        # The library is outside both the checkout and the test's target.
+        output = root / "target/jato-dev/build/tests/out"
+        output.mkdir(parents=True)
+        messages = []
+        for name in ("module", "other"):
+            folder = repo / name
+            folder.mkdir()
+            exe = output / name
+            exe.write_text('''#!/usr/bin/python3 -I
+import os
+from pathlib import Path
+if Path.cwd().name == "module":
+    lib = Path(os.environ["OLO_TEST_CDYLIB"])
+    assert lib.read_text() == "module"
+    if Path("/usr/bin/bwrap").exists():
+        assert os.statvfs(lib).f_flag & os.ST_RDONLY
+else:
+    assert "OLO_TEST_CDYLIB" not in os.environ
+''')
+            exe.chmod(0o700)
+            messages.append(dict(reason="compiler-artifact", manifest_path=str(folder / "Cargo.toml"),
+                                 target=dict(kind=["test"], name=name), profile=dict(test=True), executable=str(exe)))
+        messages.append(dict(reason="compiler-artifact", manifest_path=str(repo / "module/Cargo.toml"),
+                             target=dict(kind=["cdylib", "rlib"]), profile=dict(test=False), executable=None, filenames=[str(library)]))
+        result = subprocess.CompletedProcess([], 0, stdout="\n".join(map(json.dumps, messages)))
+        with patch.dict(os.environ, OLO_TEST_CDYLIB=str(root / "stale.so")):
+            with patch("subprocess.run", return_value=result):
+                found = stay["programs"](["module", "other"], repo)
+            self.assertEqual(len(found), 2)
+            for populated in (False, True):
+                with self.subTest(populated=populated):
+                    if populated and not Path("/usr/bin/bwrap").exists():
+                        self.skipTest("populated homes need bwrap")
+                    self.assertEqual(stay["check"](found, repo=repo if populated else None), ({}, [], []))
 
 
 class PrepushChecksTests(unittest.TestCase):
@@ -167,6 +406,157 @@ class PrepushChecksTests(unittest.TestCase):
             self.assertIn("another run", self.assert_refused(second_path))
             self.assertEqual(self.git("-C", str(self.tree), "rev-parse", "HEAD"), self.first)
 
+    def test_a_single_kit_helper_has_an_app_caller(self):
+        path = "crates/kit/src/helper.rs"
+        file = self.repo / path
+        file.parent.mkdir(parents=True)
+        file.write_text("pub fn sample() -> bool {\n    true\n}\n")
+        owner = self.repo / "apps/one/src/main.rs"
+        owner.parent.mkdir(parents=True)
+        owner.write_text("fn main() { sample(); }\n")
+        base = self.commit("Helper")
+        file.write_text("pub fn sample() -> bool {\n    false\n}\n")
+        tip = self.commit("Change only the body")
+        helper = runpy.run_path(HOOKS.parent / "dev/prepush")["helper_users"]
+        with chdir(self.repo):
+            self.assertEqual(helper(base, tip, [path]), {"apps/one/src/main.rs"})
+        (file.parent / "other.rs").write_text("fn other() { sample(); }\n")
+        shared = self.commit("A shared caller")
+        with chdir(self.repo):
+            self.assertFalse(helper(base, shared, [path]))
+
+    def test_catalog_escapes_match_rust_literals_and_unknown_keys_get_smoke_coverage(self):
+        push = runpy.run_path(HOOKS.parent / "dev/prepush")
+        words = self.repo / "data/words/de.txt"
+        words.parent.mkdir(parents=True)
+        source = self.repo / "apps/preferences/src/screensaver.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text(r'fn pane() { tr("Fade now when\nmouse is here"); }' + "\n")
+        other = source.with_name("keyboard.rs")
+        other.write_text(r'fn pane() { tr("The \"key\" is \\"); }' + "\n")
+        words.write_text('Fade now when\\nmouse is here\nAlt\n\nThe "key" is \\\nAlt\n')
+        base = self.commit("Escapes")
+        words.write_text(words.read_text().replace("Alt", "Neu"))
+        changed = self.commit("Two new translations")
+        with chdir(self.repo):
+            paths, missing = push["translated"](base, changed)
+            self.assertFalse(missing)
+            self.assertIn("apps/preferences/src/screensaver.rs", paths)
+            self.assertIn("apps/preferences/src/keyboard.rs", paths)
+
+    def test_the_push_builds_only_changed_windows_and_catalog_users(self):
+        dev = self.repo / "tools/dev"
+        for name in ("dev-build", "prepush"):
+            source = HOOKS.parent / "dev" / name
+            shutil.copy2(source, dev)
+        (self.repo / "Cargo.toml").write_text('[workspace]\nmembers = ["apps/*", "crates/*"]\n')
+        (dev / "ui-lint").write_text("""\
+import json, os, sys
+
+def apps(home):
+    return [("DeskCalc" if i == 2 else f"App{i}", [f"app{i}"], {}, False) for i in range(106)]
+
+def programs_for(spec):
+    return [spec[1][0], "olo-app-server", "olo-fakesound"]
+
+if __name__ == "__main__":
+    if "--list" in sys.argv:
+        print(*(s[0] for s in apps("")), sep="\\n")
+    elif "--person-screens" not in sys.argv:
+        assert os.environ["TSESSION_PROFILE"] == "jato-dev"
+        assert os.environ["TSESSION_TARGET"].endswith("/private/target")
+        assert not os.environ.get("WAYLAND_DISPLAY")
+        with open(os.environ["CHECK_CONTROL"] + "/runs", "a") as log:
+            print(json.dumps(sys.argv[1:]), file=log)
+""")
+        for folder, program in [("crates/server", "olo-app-server"), ("crates/sound", "olo-fakesound"),
+                                ("crates/bus", "olo-bus"), *((f"apps/app{i}", f"app{i}") for i in range(3))]:
+            path = self.repo / folder
+            (path / "src").mkdir(parents=True)
+            (path / "Cargo.toml").write_text(f'[package]\nname = "{program}"\n')
+            (path / "src/main.rs").write_text(f'fn main() {{ tr("Word {program}"); }}\n')
+        words = self.repo / "data/words/de.txt"
+        words.parent.mkdir(parents=True)
+        words.write_text("Word app1\nEins\n\nWord app2\nZwei\n")
+        self.base = self.commit("Catalog")
+        (self.repo / "apps/app0/src/main.rs").write_text("fn main() {}\n")
+        words.write_text("Word app1\nEinmal\n\nWord app2\nZwei\n")
+        tip = self.commit("Change an app and a different app's translation")
+        stub = self.control / "jato"
+        stub.write_text("""\
+#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+for key in ("OLO_ARMADAD_SKIP", "OLO_DISKBACKUP_HOST_SKIP", "OLO_POOL_HOST_SKIP", "OLO_REX_LINK_SKIP"):
+    assert os.environ[key] == "1"
+Path(os.environ["CHECK_CONTROL"], "build").write_text(" ".join(args))
+for i, arg in enumerate(args):
+    if arg == "--bin":
+        name = args[i + 1]
+        path = Path.cwd() / "private/target/jato-dev" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o755)
+        print(json.dumps(dict(reason="compiler-artifact", executable=str(path),
+                              profile=dict(test=False), target=dict(name=name, kind=["bin"]))))
+""")
+        stub.chmod(0o755)
+        self.env["PATH"] = str(self.control) + ":" + self.env["PATH"]
+        result = self.run_check(self.tree, tip)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build = (self.control / "build").read_text()
+        runs = [json.loads(line) for line in (self.control / "runs").read_text().splitlines()]
+        print(build, runs, flush=True)
+        self.assertEqual(len(runs), 4)
+        for run in reversed(runs):
+            wanted = {"app0", "app1"} if "de" in run else {"app0"}
+            picked = {a.lower() for a in run if a.lower().startswith("app")}
+            self.assertEqual(picked, wanted, f"{build}, {run} (an empty selection runs all 106)")
+            self.assertIn("--dev", run)
+            self.assertIn("--jobs", run)
+            self.assertIn("--no-room-wait", run)
+        self.assertTrue(build.startswith("dev build "), build)
+        self.assertNotIn("--workspace", build)
+        self.assertNotIn("--release", build)
+        self.assertEqual({a for a in build.split() if a.startswith("app")}, {"app0", "app1"})
+        self.assertEqual(build.split().count("-p"), 5)
+        self.assertEqual(build.split().count("--bin"), 5)
+
+        # A catalog comment beside an app change adds no windows. A change
+        # with no caller or app of its own still gets a German smoke run.
+        words.write_text("# German\nWord app1\nEins\n\nWord app2\nZwei\n")
+        self.assertEqual(self.run_check(self.tree, self.commit("App and catalog comment")).returncode, 0)
+        self.assertNotIn("app2", (self.control / "build").read_text())
+        self.base = self.git("rev-parse", "HEAD")
+        words.write_text(words.read_text() + "\nDynamic\nDynamisch\n")
+        (self.control / "runs").write_text("")
+        self.assertEqual(self.run_check(self.tree, self.commit("Catalog only")).returncode, 0)
+        german, = (self.control / "runs").read_text().splitlines()
+        self.assertIn("DeskCalc", json.loads(german))
+        self.assertIn("de", json.loads(german))
+
+        self.base = self.git("rev-parse", "HEAD")
+        words.write_text(words.read_text().replace("Eins", "Einmal").replace("Dynamisch", "Anders"))
+        (self.control / "runs").write_text("")
+        self.assertEqual(self.run_check(self.tree, self.commit("Literal and dynamic keys")).returncode, 0)
+        german, = (self.control / "runs").read_text().splitlines()
+        self.assertIn("App1", json.loads(german))
+        self.assertIn("DeskCalc", json.loads(german))
+
+        self.base = self.git("rev-parse", "HEAD")
+        words.rename(words.with_name("moved.txt"))
+        (self.control / "runs").write_text("")
+        self.assertEqual(self.run_check(self.tree, self.commit("Move the catalog")).returncode, 0)
+        german, = (self.control / "runs").read_text().splitlines()
+        self.assertIn("App1", json.loads(german))
+
+    def test_a_busy_machine_cannot_hold_the_lint_for_minutes(self):
+        lint = runpy.run_path(HOOKS.parent / "dev/ui-lint")
+        waits = []
+        for _ in range(3):
+            lint["wait_for_room"]("test", short=lambda: 100, sleep=waits.append)
+        self.assertLessEqual(sum(waits), 15)
+
     def test_checkout_clean_cannot_unlock_a_run_using_trailing_slashes(self):
         path = f"{self.tree}///"
         self.assert_exclusive(path, path)
@@ -183,12 +573,17 @@ class PrepushChecksTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertTrue(lock.is_file(), "The lock disappeared when the check ended")
         inode = lock.stat().st_ino
+        unchanged = self.tree / "tools/hooks/checkout-at"
+        original = unchanged.stat()
         failed = self.run_check(self.tree, action="fail")
         self.assertEqual(failed.returncode, 42, failed.stderr)
         self.assertEqual(lock.stat().st_ino, inode)
         again = self.run_check(self.tree, self.second)
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(lock.stat().st_ino, inode)
+        self.assertEqual(self.git("-C", str(self.tree), "rev-parse", "HEAD"), self.second)
+        self.assertTrue(os.path.samestat(unchanged.stat(), original))
+        self.assertEqual(unchanged.stat().st_mtime_ns, original.st_mtime_ns)
 
     def test_rejecting_an_attached_checkout_preserves_lock_file_bytes(self):
         for hard_link in (False, True):

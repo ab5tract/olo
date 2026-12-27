@@ -27,5 +27,5 @@ export CXXFLAGS_x86_64_unknown_linux_gnu="--target=x86_64-linux-gnu $CXX_INC -is
 export BINDGEN_EXTRA_CLANG_ARGS_x86_64_unknown_linux_gnu="--target=x86_64-linux-gnu $CXX_INC -isystem $I"
 export CARGO_TARGET_DIR=$CACHE/x86-check
 BUILD=(cargo)
-command -v jato >/dev/null 2>&1 && BUILD=(jato cargo)
+command -v jato >/dev/null 2>&1 && BUILD=(jato dev)
 exec "${BUILD[@]}" check --workspace --all-targets --target x86_64-unknown-linux-gnu "$@"

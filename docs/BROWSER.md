@@ -178,11 +178,11 @@ window, the worker and the package tool. From the Olo checkout, use
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/target"
-jato cargo build -p olo-browser -p olo-browser-engine
-jato cargo test -p olo-browser -p olo-browser-engine
+built=$(tools/dev/dev-build -p olo-browser -p olo-browser-engine)
+jato dev test -p olo-browser -p olo-browser-engine
 ```
 
-Use `cargo` in place of `jato cargo` on a system without Jato. Set
+Use `cargo` in place of `jato dev` on a system without Jato. Set
 `TMPDIR` to your own directory on disk before building Ladybird or running the
 desktop checks. On Armada use the directory it gives you. Run builds
 one at a time in the project's build slot.
@@ -201,7 +201,7 @@ Check the call paths in the Ladybird checkout with the same
 `CARGO_TARGET_DIR`.
 
 ```sh
-jato cargo test --locked --offline -p webrtc --lib -- \
+jato dev test --locked --offline -p webrtc --lib -- \
     olo_incoming video_packet_timestamps_follow_the_capture_clock
 ```
 
@@ -233,17 +233,19 @@ elsewhere, export `OLO_LADYBIRD_SRC` as an absolute path.
 tools/browser/build-engine
 tools/browser/build-fixtures "$TMPDIR/browser-fixtures"
 export OLO_BROWSER_ENGINE="$(mktemp -d "$TMPDIR/set.XXXXXX")/Browser"
-tools/browser/stage-engine --profile debug --develop "$OLO_BROWSER_ENGINE" > "$TMPDIR/browser-set.log"
+stage=$(mktemp -d "$TMPDIR/browser-stage.XXXXXX")
+ln -s "$built" "$stage/debug"
+CARGO_TARGET_DIR="$stage" tools/browser/stage-engine --profile debug --develop "$OLO_BROWSER_ENGINE" > "$TMPDIR/browser-set.log"
 export OLO_BROWSER_ENGINE_DEV_KEY="$(sed -n 's/^OLO_BROWSER_ENGINE_DEV_KEY=//p' "$TMPDIR/browser-set.log")"
-target/debug/olo-browser-package verify "$OLO_BROWSER_ENGINE"
+"$built/olo-browser-package" verify "$OLO_BROWSER_ENGINE"
 ```
 
 Use a fresh directory for each set. The development signer creates a
 key in memory, writes the detached signature and prints the public key.
 Keep that public key with the matching test run. A normal release build
 ignores the development key. To measure a development set with release
-optimizations, build both packages with `--release --features development`
-and stage with `--profile release --develop`. Keep these builds out of
+optimizations, pass `--profile release --features development` to
+`tools/dev/dev-build`, link its output as `$stage/release` and stage with `--profile release --develop`. Keep these builds out of
 the distribution channel.
 
 ## Check a private desktop
@@ -253,7 +255,7 @@ private session bus. They start the copy of `olo-browser` in the staged
 set. Build the desktop programs used by the selected checks in the same
 profile. Run the Python programs with the system interpreter.
 
-Run `jato cargo test -p olo-browser --lib profiles_on_one_site -- --ignored`
+Run `jato dev test -p olo-browser --lib profiles_on_one_site -- --ignored`
 to check two profiles at one origin, including private windows, site
 data, bookmarks and erasure. It also holds a download open in each
 profile and reads the counts Browser tells Deskbar to show on its
@@ -261,7 +263,7 @@ badge. They are one download, then two, then one when either
 finishes, then none. It then finishes 100 more downloads in one
 profile and chooses Show in Tracker on the other profile's notice.
 That step runs Olo's own Notifications on the test desktop's bus, so
-build it first with `jato cargo build -p olo-notifications`.
+build it first with `tools/dev/dev-build -p olo-notifications`.
 Next it turns on Show Downloads when a transfer starts, starts a
 download and waits for Downloads to open in that window. It closes
 that profile's last window with the download under way and opens a
@@ -1227,7 +1229,7 @@ file before a resume and interrupts another transfer.
 The check also covers a finished download's notice. It runs Olo's
 own Notifications on the test desktop's bus, with a recorder named
 `olo-tracker` beside it, so build Notifications first with
-`jato cargo build -p olo-notifications`. The check downloads a file, opens a
+`tools/dev/dev-build -p olo-notifications`. The check downloads a file, opens a
 private window and closes the ordinary one. It then chooses Show in
 Tracker on the notice as an agent does and expects Notifications to
 ask Tracker for the file. It chooses the action again after Browser
