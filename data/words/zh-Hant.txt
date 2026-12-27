@@ -33685,6 +33685,18 @@ Between windows
 Choose Current workspace to remove only the workspace rule.
 選取「目前的工作區」可只移除工作區規則。
 
+Opacity
+不透明度
+
+When active
+使用中時
+
+When not active
+非使用中時
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+適用於所選 App。全螢幕視窗以及單一視窗的圖片和錄製內容保持不透明。
+
 Current workspace
 目前的工作區
 

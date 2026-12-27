@@ -15441,12 +15441,25 @@ going there (`place_on_app_workspace`, as a new window first shows); a
 window coming back where it was, a dialog or an alert stays as it would.
 The window menu's Always Open App on Workspace N sets it to the window's
 workspace (checked there; chosen again, cleared), and Preferences ▸
-Windows ▸ App Rules shows both rules for each app. Choose Current
+Windows ▸ App Rules shows an app's rules together. Choose Current
 workspace to clear the assignment while keeping Always float. Remove Rule
-clears both for the selected app. Reset Floating clears only the floating
-list. Add App shows installed apps. Both lists match the name or app ID.
-The Layout tab shows the preview beside the tiling settings. Placement &
-Dragging controls where windows open and how to move them.
+clears them all for the selected app. Reset Floating clears only the
+floating list. Add App shows installed apps. Both lists match the name or
+app ID. The Layout tab shows the preview beside the tiling settings.
+Placement & Dragging controls where windows open and how to move them.
+
+An app's opacity (`TilingSettings::app_opacity`, by app id) is the third
+rule there: a percentage for its active window and one for its others,
+from 20 (`MIN_OPACITY`) to 100. Drawing asks each window
+(`WindowElement::opacity`) and gives it to `render_parts`, so the tab and
+border have it too. Its menus stay opaque, as `menu_elements` draws them
+apart. A window that fills a display is opaque, as are a screenshot, a
+recording or a share of one window alone (`window_picture`,
+`screenshot::capture_window`), and Overview's pictures. A picture of a
+display or a workspace shows windows as the screen does. Nothing blurs
+what is behind a window. The part of a window where one of its surfaces
+covers another is a little more opaque than the rest, as each is drawn
+over what's there.
 
 Reshaping, as bspwm's rotate, flip and balance, i3's and Hyprland's
 toggled split and their gap keys (`shell/reshape.rs`, functions of the

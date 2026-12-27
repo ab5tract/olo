@@ -11227,6 +11227,10 @@ Banners and Deskbar
 Bell count colour:
 Between windows
 Choose Current workspace to remove only the workspace rule.
+Opacity
+When active
+When not active
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
 Current workspace
 Drag inside windows:
 Dragging

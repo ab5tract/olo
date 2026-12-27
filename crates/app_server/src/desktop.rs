@@ -1582,6 +1582,8 @@ fn normalize_loaded_settings(settings: &mut Settings) {
     // A file from before windows could snap at the screen's edges: off,
     // said, for the same reason.
     settings.tiling.edge_snap = Some(settings.tiling.edge_snap());
+    // A file from before windows could be see-through: none are.
+    settings.tiling.app_opacity.get_or_insert_default();
     settings.keyboard.command_keys.clear();
 }
 
@@ -1873,6 +1875,11 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     // Snapping at the screen's edges, from a client built before it.
     if settings.tiling.edge_snap.is_none() {
         settings.tiling.edge_snap = Some(current.tiling.edge_snap());
+    }
+    // The apps whose windows are see-through, from a client built before
+    // they could be chosen.
+    if settings.tiling.app_opacity.is_none() {
+        settings.tiling.app_opacity = Some(current.tiling.app_opacities().to_vec());
     }
     // Deskbar's place, from a client built before it could move.
     if settings.deskbar.place.is_none() {
@@ -5207,6 +5214,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         settings.appearance.night_light_active = self.settings.appearance.night_light_active;
         // Tabs are laid out and drawn again (their cache keys on the cut title).
         crate::shell::deco::set_title_chars(settings.tab_title_chars);
+        crate::shell::set_app_opacity(settings.tiling.app_opacities());
         set_unread_fade(settings.unread_dot_fade());
         // Twitcher looks its icons up again, in the new icon set; other
         // programs' icon theme is written in it (below: `update_appearance`).
@@ -6025,6 +6033,40 @@ mod settings_tests {
             assert_eq!(loaded.tiling.edge_snap, None);
             normalize_loaded_settings(&mut loaded);
             assert_eq!(loaded.tiling.edge_snap, Some(false));
+        }
+    }
+
+    /// The apps' opacities stay as chosen when a client from before them
+    /// saves the settings, and a settings file from before them loads with
+    /// none.
+    #[test]
+    fn app_opacity_survives_a_client_that_predates_it() {
+        let mut current = Settings::default();
+        current.tiling.set_app_opacity("olo.mail", Some((100, 80)));
+        let set = |wire: serde_json::Value| {
+            let mut s: Settings = serde_json::from_value(wire).unwrap();
+            keep_omitted_rex_settings(&mut s, &current);
+            s.tiling.app_opacity.expect("said")
+        };
+        // An older Preferences changing the gap sends its settings without them.
+        let mut old = serde_json::to_value(&current).unwrap();
+        old["tiling"].as_object_mut().unwrap().remove("app_opacity");
+        old["tiling"]["gap"] = serde_json::json!(12);
+        assert_eq!(set(old), current.tiling.app_opacities());
+        // One that sends no tiling settings at all.
+        let mut none = serde_json::to_value(&current).unwrap();
+        none.as_object_mut().unwrap().remove("tiling");
+        assert_eq!(set(none), current.tiling.app_opacities());
+        // A newer one taking the last away.
+        let mut cleared = serde_json::to_value(&current).unwrap();
+        cleared["tiling"]["app_opacity"] = serde_json::json!([]);
+        assert_eq!(set(cleared), []);
+        // A settings file from before them: none, said, so Revert goes back to it.
+        for file in [r#"{"tiling":{"gap":4}}"#, "{}"] {
+            let mut loaded: Settings = serde_json::from_str(file).unwrap();
+            assert_eq!(loaded.tiling.app_opacity, None);
+            normalize_loaded_settings(&mut loaded);
+            assert_eq!(loaded.tiling.app_opacity, Some(Vec::new()));
         }
     }
 

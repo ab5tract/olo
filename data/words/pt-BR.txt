@@ -34007,6 +34007,18 @@ Entre janelas
 Choose Current workspace to remove only the workspace rule.
 Escolha “Espaço de trabalho atual” para remover só a regra do espaço de trabalho.
 
+Opacity
+Opacidade
+
+When active
+Quando ativa
+
+When not active
+Quando não ativa
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+Para o aplicativo selecionado. Janelas em tela cheia e imagens e gravações de uma única janela continuam opacas.
+
 Current workspace
 Espaço de trabalho atual
 

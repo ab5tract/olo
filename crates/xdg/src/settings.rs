@@ -421,6 +421,8 @@ pub const PREFERENCE_SETTINGS: &[Setting] = &[
     Setting { panel: "windows", tab: "App Rules", group: "", name: "Add App…", role: "Button" },
     Setting { panel: "windows", tab: "App Rules", group: "", name: "Remove Rule", role: "Button" },
     Setting { panel: "windows", tab: "App Rules", group: "", name: "Reset Floating", role: "Button" },
+    Setting { panel: "windows", tab: "App Rules", group: "", name: "When active", role: "Slider" },
+    Setting { panel: "windows", tab: "App Rules", group: "", name: "When not active", role: "Slider" },
     Setting { panel: "workspaces", tab: "", group: "", name: "Workspaces", role: "Slider" },
     Setting { panel: "browser", tab: "General", group: "Address Bar", name: "Search provider", role: "ComboBox" },
     Setting { panel: "browser", tab: "General", group: "Address Bar", name: "Suggest tabs, bookmarks and history as I type", role: "CheckBox" },

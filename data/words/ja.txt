@@ -33685,6 +33685,18 @@ Between windows
 Choose Current workspace to remove only the workspace rule.
 「現在のワークスペース」を選ぶとワークスペースのルールだけが削除されます。
 
+Opacity
+不透明度
+
+When active
+アクティブなとき
+
+When not active
+アクティブでないとき
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+選択したアプリに適用されます。フルスクリーンのウインドウと、1つのウインドウだけの画像や収録は不透明のままです。
+
 Current workspace
 現在のワークスペース
 

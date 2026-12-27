@@ -926,6 +926,7 @@ impl Panel {
                 settings.tiling.floating_apps = from.tiling.floating_apps.clone();
                 settings.tiling.new_window_place = Some(from.tiling.new_window_place());
                 settings.tiling.edge_snap = Some(from.tiling.edge_snap());
+                settings.tiling.app_opacity = Some(from.tiling.app_opacities().to_vec());
             }
             Panel::Touchpad => {
                 settings.touchpad = from.touchpad.clone();
@@ -1345,6 +1346,7 @@ mod tests {
         t.snap = !t.snap;
         t.edge_snap = Some(!t.edge_snap());
         t.app_workspaces.push(olo_protocol::AppWorkspace { app_id: "olo.mail".into(), workspace: 2 });
+        t.set_app_opacity("olo.mail", Some((100, 80)));
         let mut now = opened.clone();
         let defaults = Settings::default();
         Page::Whole(Panel::Windows).reset(&mut now, &defaults, true);

@@ -34003,6 +34003,18 @@ Between windows
 Choose Current workspace to remove only the workspace rule.
 सिर्फ़ कार्यक्षेत्र का नियम हटाने के लिए “मौजूदा कार्यक्षेत्र” चुनें।
 
+Opacity
+अपारदर्शिता
+
+When active
+सक्रिय होने पर
+
+When not active
+सक्रिय न होने पर
+
+For the selected app. Full-screen windows, and pictures and recordings of a single window, stay opaque.
+चुने गए ऐप के लिए। पूरी स्क्रीन वाली विंडो, और किसी एक विंडो की तस्वीरें और रिकॉर्डिंग, अपारदर्शी रहती हैं।
+
 Current workspace
 मौजूदा कार्यक्षेत्र
 

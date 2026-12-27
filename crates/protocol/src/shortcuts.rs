@@ -2588,6 +2588,12 @@ pub struct TilingSettings {
     /// current setting.
     #[serde(default = "omitted_edge_snap", skip_serializing_if = "Option::is_none")]
     pub edge_snap: Option<bool>,
+    /// Apps whose windows are drawn see-through (Preferences ▸ Windows ▸
+    /// App Rules). Read and changed with [`TilingSettings::app_opacity`]
+    /// and [`TilingSettings::set_app_opacity`]. When an older client omits
+    /// this field, app_server keeps the current setting.
+    #[serde(default = "omitted_app_opacity", skip_serializing_if = "Option::is_none")]
+    pub app_opacity: Option<Vec<AppOpacity>>,
 }
 
 fn omitted_new_window_place() -> Option<NewWindowPlace> {
@@ -2595,6 +2601,10 @@ fn omitted_new_window_place() -> Option<NewWindowPlace> {
 }
 
 fn omitted_edge_snap() -> Option<bool> {
+    None
+}
+
+fn omitted_app_opacity() -> Option<Vec<AppOpacity>> {
     None
 }
 
@@ -2625,6 +2635,7 @@ impl Default for TilingSettings {
             snap: true,
             new_window_place: Some(NewWindowPlace::Cascade),
             edge_snap: Some(false),
+            app_opacity: Some(Vec::new()),
         }
     }
 }
@@ -2695,6 +2706,26 @@ pub struct AppPin {
 pub struct AppWorkspace {
     pub app_id: String,
     pub workspace: u32,
+}
+
+/// How opaque an app's windows are ([`TilingSettings::app_opacity`]), in
+/// percent: the active one, and the others.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppOpacity {
+    pub app_id: String,
+    pub focused: u8,
+    pub unfocused: u8,
+}
+
+/// The least opaque an app's windows can be, in percent: any less and one
+/// is lost over what's behind it.
+pub const MIN_OPACITY: u8 = 20;
+
+impl AppOpacity {
+    /// How opaque the app's active window is, or one of the others.
+    pub fn percent(&self, focused: bool) -> u8 {
+        (if focused { self.focused } else { self.unfocused }).clamp(MIN_OPACITY, 100)
+    }
 }
 
 /// Where a new window goes among the tiles ([`TilingSettings::new_windows`]).
@@ -2792,10 +2823,10 @@ impl TilingSettings {
     /// What [`Settings::tiling`](crate::Settings::tiling) is when a client
     /// leaves it out altogether: the defaults, but with the settings an
     /// older client leaves out when it sends the rest (`new_window_place`,
-    /// `edge_snap`) left out too, so app_server keeps the ones it has, as
-    /// it does when only they are missing.
+    /// `edge_snap`, `app_opacity`) left out too, so app_server keeps the
+    /// ones it has, as it does when only they are missing.
     pub(crate) fn deserialized_omitted() -> Self {
-        Self { new_window_place: None, edge_snap: None, ..Self::default() }
+        Self { new_window_place: None, edge_snap: None, app_opacity: None, ..Self::default() }
     }
 
     /// Where a new window of its own size opens: cascaded from the top
@@ -2808,6 +2839,27 @@ impl TilingSettings {
     /// that edge's place: off unless turned on.
     pub fn edge_snap(&self) -> bool {
         self.edge_snap.unwrap_or(false)
+    }
+
+    /// The apps with an opacity of their own.
+    pub fn app_opacities(&self) -> &[AppOpacity] {
+        self.app_opacity.as_deref().unwrap_or_default()
+    }
+
+    /// How opaque `app_id`'s windows are, in percent: the active one, and
+    /// the others. All opaque unless chosen.
+    pub fn app_opacity(&self, app_id: &str) -> (u8, u8) {
+        self.app_opacities().iter().find(|a| a.app_id == app_id).map_or((100, 100), |a| (a.percent(true), a.percent(false)))
+    }
+
+    /// Give `app_id`'s windows an opacity of their own, or (None) none.
+    pub fn set_app_opacity(&mut self, app_id: &str, opacity: Option<(u8, u8)>) {
+        let apps = self.app_opacity.get_or_insert_default();
+        match (apps.iter_mut().find(|a| a.app_id == app_id), opacity) {
+            (Some(app), Some((focused, unfocused))) => (app.focused, app.unfocused) = (focused, unfocused),
+            (None, Some((focused, unfocused))) => apps.push(AppOpacity { app_id: app_id.to_owned(), focused, unfocused }),
+            (_, None) => apps.retain(|a| a.app_id != app_id),
+        }
     }
 
     /// Settings from before windowing modes: auto-tiling's ons and offs
@@ -3397,6 +3449,26 @@ mod tests {
         // Read from settings written before there were any.
         let old: TilingSettings = serde_json::from_str(r#"{"gap": 4}"#).unwrap();
         assert!(old.app_workspaces.is_empty());
+    }
+
+    #[test]
+    fn apps_own_opacity() {
+        let mut t = TilingSettings::default();
+        assert_eq!(t.app_opacity("olo.logs"), (100, 100));
+        t.set_app_opacity("olo.logs", Some((95, 80)));
+        t.set_app_opacity("olo.mail", Some((100, 60)));
+        t.set_app_opacity("olo.logs", Some((90, 70)));
+        assert_eq!((t.app_opacity("olo.logs"), t.app_opacity("olo.mail")), ((90, 70), (100, 60)));
+        assert_eq!(t.app_opacities().len(), 2, "one each");
+        t.set_app_opacity("olo.logs", None);
+        assert_eq!((t.app_opacity("olo.logs"), t.app_opacity("olo.mail")), ((100, 100), (100, 60)));
+        // A file changed by hand: never so little that the window is lost,
+        // nor more than opaque.
+        t.set_app_opacity("olo.logs", Some((0, 250)));
+        assert_eq!(t.app_opacity("olo.logs"), (MIN_OPACITY, 100));
+        // Read from settings written before there were any.
+        let old: TilingSettings = serde_json::from_str(r#"{"gap": 4}"#).unwrap();
+        assert_eq!((old.app_opacities(), old.app_opacity("olo.logs")), ([].as_slice(), (100, 100)));
     }
 
     #[test]

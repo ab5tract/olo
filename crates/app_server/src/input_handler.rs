@@ -3591,6 +3591,10 @@ mod places_input_tests;
 mod press_drag_tests;
 
 #[cfg(all(test, feature = "udev"))]
+#[path = "opacity_tests.rs"]
+mod opacity_tests;
+
+#[cfg(all(test, feature = "udev"))]
 #[path = "places_ask_tests.rs"]
 mod places_ask_tests;
 
