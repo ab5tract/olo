@@ -187,6 +187,9 @@ pub fn keep(new: Kept) -> io::Result<()> {
     let invalid = by_address && (name != new.name || name.trim().is_empty() || name.starts_with(CAST_NAME));
     let lower = name.to_lowercase();
     let conflicts = all.iter().any(|old| {
+        if by_address && old.address_only() && replaces(&new, old) {
+            return false;
+        }
         if by_address {
             name.eq_ignore_ascii_case(&old.device_id) || lower == old.name.to_lowercase()
         } else {

@@ -1063,6 +1063,41 @@ fn an_address_only_pairing_needs_a_name_of_its_own() {
 }
 
 #[test]
+fn an_address_only_pairing_can_renew_its_code() {
+    use olo_airplay::older::fake;
+    let dir = own_dir();
+    let state = dir.path();
+    let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
+    tv.lock().unwrap().gives_its_key = false;
+    let address = format!("older:{}", fake::serve(tv.clone()));
+    let pair = |name, code| run(state, &["pair", name, "--code", code, "--at", &address]);
+    let check = || run(state, &["check", "Projector", "--at", &address]);
+    assert!(pair("Projector", "0451").0);
+    assert!(check().0);
+    tv.lock().unwrap().code = "1234".into();
+    let (ok, said) = check();
+    assert!(!ok && said.contains("another code"), "{said}");
+    let (ok, said) = pair("Projector", "1234");
+    assert!(ok, "{said}");
+    assert!(check().0);
+
+    let path = state.join("olo/airplay/pairings.json");
+    let saved = std::fs::read(&path).unwrap();
+    let (ok, said) = pair("PROJECTOR", "1234");
+    assert!(!ok && said.contains("another name"), "{said}");
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+    tv.lock().unwrap().gives_its_key = true;
+    assert!(!pair("Projector", "1234").0);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert!(pair("Screen", "1234").0);
+    let both = std::fs::read(&path).unwrap();
+    tv.lock().unwrap().gives_its_key = false;
+    assert!(!pair("Screen", "1234").0);
+    assert_eq!(std::fs::read(&path).unwrap(), both);
+}
+
+#[test]
 fn a_changed_code_prevents_playback_before_the_initial_seek() {
     use olo_airplay::older::fake;
     let dir = own_dir();
