@@ -1322,7 +1322,13 @@ pub(crate) fn pidfd_open_result(pid: i32) -> io::Result<OwnedFd> {
     }
     // SAFETY: Linux `pidfd_open(pid, 0)` returns a new fd or -1.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) as i32 };
-    if fd >= 0 { Ok(OwnedFd::new(fd)) } else { Err(io::Error::last_os_error()) }
+    if fd >= 0 {
+        return Ok(OwnedFd::new(fd));
+    }
+    let error = io::Error::last_os_error();
+    // The kernel says EINVAL for a process that has ended while its number is
+    // still that of a process group or session with something left in it.
+    Err(if error.raw_os_error() == Some(libc::EINVAL) { io::Error::from_raw_os_error(libc::ESRCH) } else { error })
 }
 
 /// Open a `pidfd` for `pid`, or `None` if it has already exited.
@@ -4433,6 +4439,20 @@ mod tests {
             assert!(Instant::now() < until, "fixture didn't report its PIDs at {path:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_process_that_left_its_group_behind_has_exited() {
+        use std::os::unix::process::CommandExt as _;
+        let mut leader = Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        let pid = leader.id() as i32;
+        let mut member = Command::new("/bin/sleep").arg("30").process_group(pid).spawn().unwrap();
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        let pinned = pin_live_pid(pid, |_| true);
+        member.kill().unwrap();
+        member.wait().unwrap();
+        assert!(matches!(pinned, PinResult::Exited));
     }
 
     #[test]

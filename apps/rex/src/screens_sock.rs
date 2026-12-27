@@ -1686,7 +1686,8 @@ fn open_screen_pidfd(pid: i32) -> PidfdOpen {
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, libc::PIDFD_NONBLOCK as libc::c_uint) };
     if raw < 0 {
         return match io::Error::last_os_error().raw_os_error() {
-            Some(libc::ESRCH) => PidfdOpen::Exited,
+            // (EINVAL: ended, with something left in its process group.)
+            Some(libc::ESRCH | libc::EINVAL) => PidfdOpen::Exited,
             _ => PidfdOpen::Unavailable,
         };
     }
