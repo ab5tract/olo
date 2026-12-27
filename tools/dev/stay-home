@@ -13,12 +13,12 @@ The default mode works as follows.
 
 Each test must make and remove its own folder. Anything it writes to
 the account's home, its XDG folders (config, cache, data, state) or its
-runtime folder reaches the person's files under `jato test -p PKG`. Two of
+runtime folder reaches the person's files under `jato cargo test -p PKG`. Two of
 Rex's tests replaced the account's palette index with an empty one
 (found-8, 2026-12-09).
 
-So the packages' test programs are built (`jato test --no-run`), and then
-each is run alone, in its package's folder as cargo runs it, with HOME,
+Build the test programs with `jato cargo test --no-run`, or `cargo test
+--no-run` without Jato. Run each program in its package folder with HOME,
 XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME and
 XDG_RUNTIME_DIR set to empty folders under TMPDIR (default /var/tmp).
 Allow up to 56 bytes for TMPDIR. Linux has 107 bytes for a Unix socket
@@ -75,7 +75,8 @@ MAX_TMPDIR_BYTES = 107 - 15 - 36
 
 def programs(packages, repo, manifest=None, workspace=False):
     """(label, package folder, executable) of each test program of `packages`."""
-    args = ["jato", "test", "--no-run", "--message-format=json"]
+    runner = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
+    args = [*runner, "test", "--no-run", "--message-format=json"]
     if manifest:
         args.extend(["--manifest-path", manifest])
     if workspace:

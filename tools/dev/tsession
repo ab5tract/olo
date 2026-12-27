@@ -91,6 +91,14 @@ PROFILE = os.environ.get("TSESSION_PROFILE", "debug")
 DESKTOP_ID = "OLO_TEST_DESKTOP_ID"
 START_HANG_GUARD = 75
 KILL_HANG_GUARD = 75
+
+def build_command(package):
+    # The program must land in the target directory tsession reads.
+    runner = "jato cargo" if shutil.which("jato") else "cargo"
+    release = " --release" if PROFILE == "release" else ""
+    return f"{runner} build{release} -p {package}"
+
+
 # A D-Bus daemon for each session's own session bus (busd, `cargo install
 # busd`): without one, programs fall back to $XDG_RUNTIME_DIR/bus, the
 # user's real session bus (their notifications, keyring, portals).
@@ -307,6 +315,19 @@ def start(name, args):
     size = next((a for a in args if re.fullmatch(r"\d+x\d+(,\d+x\d+)*", a)), "2560x1600")
     theme = "dark" if "--dark" in args else "light"
     scale = float(args[args.index("--scale") + 1]) if "--scale" in args else 2.0
+    session = "--session" in args
+    if session:
+        # TSESSION_SESSION_EXE: an installed olo-session instead (upgrade tests).
+        exe = [os.environ.get("TSESSION_SESSION_EXE", os.path.join(TARGET, PROFILE, "olo-session")), "--headless", size] + ([] if "--shell" in args else ["--no-shell"])
+    else:
+        exe = [os.path.join(TARGET, PROFILE, "olo-app-server"), "--headless", size]
+    # (Said at once: given to `env`, a missing one was half a minute's wait for a session
+    # that never came.)
+    if not os.path.isfile(exe[0]):
+        if session and "TSESSION_SESSION_EXE" in os.environ:
+            sys.exit(f"tsession: TSESSION_SESSION_EXE points to a missing file ({exe[0]}). Correct the path or unset TSESSION_SESSION_EXE.")
+        package = "olo-session" if session else "app_server"
+        sys.exit(f"tsession: {exe[0]} is missing. Build it with {build_command(package)}.")
     d = sdir(name)
     if os.path.exists(os.path.join(d, "env.json")):
         stop(name)
@@ -408,16 +429,6 @@ def start(name, args):
     # may be one of theirs.)
     tidy(quiet=True)
     log = open(os.path.join(d, "app_server.log"), "w")
-    session = "--session" in args
-    if session:
-        # TSESSION_SESSION_EXE: an installed olo-session instead (upgrade tests).
-        exe = [os.environ.get("TSESSION_SESSION_EXE", os.path.join(TARGET, PROFILE, "olo-session")), "--headless", size] + ([] if "--shell" in args else ["--no-shell"])
-    else:
-        exe = [os.path.join(TARGET, PROFILE, "olo-app-server"), "--headless", size]
-    # (Said at once: given to `env`, a missing one was half a minute's wait for a session
-    # that never came.)
-    if not os.path.isfile(exe[0]):
-        sys.exit(f"tsession: no {os.path.basename(exe[0])} in {os.path.dirname(exe[0])} (built? jato build -p {'olo-session' if session else 'app_server'}{' --release' if PROFILE == 'release' else ''})")
     if os.environ.get("OLO_UPGRADE_FROM"):
         exe = ["env", "OLO_UPGRADE_FROM=" + os.environ["OLO_UPGRADE_FROM"]] + exe
     p = subprocess.Popen(as_owner(exe, child_env=env), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -1078,7 +1089,7 @@ def run(name, cmd):
     # binary goes when its package is checked or built again after an
     # edit: Jato unlinks what is stale in the target.)
     if "/" not in exe and not shutil.which(exe, path=env["PATH"]):
-        sys.exit(f"tsession: no {exe} in {os.path.join(TARGET, PROFILE)} (built? jato build -p …; a check of its package after an edit removes it) nor on the PATH")
+        sys.exit(f"tsession: {exe} is missing from {os.path.join(TARGET, PROFILE)} and PATH. Rebuild its package with {build_command('PACKAGE')}.")
     base = os.path.basename(exe)
     log = open(os.path.join(sdir(name), base + ".log"), "w")
     argv = (["env"] + assigns if assigns else []) + [exe] + cmd[1:]

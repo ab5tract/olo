@@ -16,11 +16,12 @@ of packages whose tests use the catalogs. Any change under apps/ or
 crates/ selects olo-crash. Its every_program test reads both trees to
 check that programs install the crash reporter first.
 
-Run the fast tests first with `jato test --no-fail-fast -p A -p B …`.
+Run the fast tests first with `jato cargo test --no-fail-fast -p A -p B …`.
 If the selected live tests need programs from other packages, build
-them together with `jato build`. Run those tests with the fast tests'
-command followed by `-- --ignored --show-output NAME…`.
-Use this marker on a live test.
+them together with `jato cargo build`. Without Jato, use Cargo directly.
+The helper build and the tests must share the project's target directory.
+Append `-- --ignored --show-output NAME…` to run the selected live tests.
+Use this marker on each live test.
 
     #[ignore = "live: AREA …"]
 
@@ -49,6 +50,7 @@ whole suite (`tools/dev/test-budget`) runs before a release, not per item.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -85,7 +87,6 @@ live_helpers = {
 
 def self_test():
     """Check which builds and tests run in a small tree with stand-in commands."""
-    import shutil
     import tempfile
 
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp") as folder:
@@ -105,7 +106,11 @@ def self_test():
             (root / path / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n{extra}\n')
             (root / path / "lib.rs").write_text(f'#[ignore = "live: fixture"]\nfn check_{name}() {{}}\n')
             changed.append(path + "/lib.rs")
-        jato = """echo "jato $*"
+        driver = """echo "${0##*/} $*"
+if [ "${0##*/}" = jato ]; then
+    [ "$1" = cargo ] || exit 3
+    shift
+fi
 [ "$CARGO_TARGET_DIR" = "$PWD/dev" ] || exit 2
 if [ "$1" = build ] && [ "$FAIL" = yes ]; then exit 1; fi"""
         # git as it lists paths: with -z whole, each ended by a NUL;
@@ -120,7 +125,7 @@ if "-z" in sys.argv:
     sys.stdout.buffer.write(b"".join(os.fsencode(p) + b"\\0" for p in paths))
 else:
     print("\\n".join(quoted(os.fsencode(p)) for p in paths))"""
-        for program, command in [("git", git), ("jato", jato)]:
+        for program, command in [("git", git), ("jato", driver), ("cargo", driver)]:
             stub = root / program
             shell = "#!/usr/bin/python3\n" if program == "git" else "#!/bin/sh\n"
             stub.write_text(shell + command + "\n")
@@ -132,13 +137,13 @@ else:
             env = {"PATH": folder, "CHANGED": "\n".join(changed), "UNTRACKED": "\n".join(untracked), "FAIL": "yes" if fail else "no", "CARGO_TARGET_DIR": "dev"}
             args = ["--populated-home"] if extra else []
             run = subprocess.run([sys.executable, tool, *args], cwd=root, env=env, capture_output=True, text=True)
-            commands = [line for line in run.stdout.splitlines() if line.startswith(("jato ", "stay-home "))]
+            commands = [line for line in run.stdout.splitlines() if line.startswith(("jato ", "cargo ", "stay-home "))]
             print(*commands, sep="\n")
             if run.returncode != int(fail) or commands != expected or ("apps/alone/lib.rs" in changed and "apps/alone/lib.rs" not in run.stdout):
                 sys.exit(f"test-changed self-test: wrong workspace, build or test\n{run.stdout}{run.stderr}")
 
-        main = "jato test --no-fail-fast -p olo-crash -p one"
-        helper = "jato test --no-fail-fast --manifest-path tools/helper/Cargo.toml -p helper -p plugin"
+        main = "jato cargo test --no-fail-fast -p olo-crash -p one"
+        helper = "jato cargo test --no-fail-fast --manifest-path tools/helper/Cargo.toml -p helper -p plugin"
         live = " -- --ignored --show-output "
         other = [helper, helper + live + "check_helper check_plugin"]
         check([main, main + live + "check_one", *other])
@@ -152,29 +157,34 @@ else:
             changed.append(str(module.relative_to(root)))
             if name == "deskbar":
                 module.write_text("#[test]\nfn fast() {}\n")
-                check(["jato test --no-fail-fast -p deskbar -p olo-crash -p one", *other])
+                check(["jato cargo test --no-fail-fast -p deskbar -p olo-crash -p one", *other])
             module.write_text(f'#[ignore = "live: fixture"]\nfn check_{name}() {{}}\n')
         with (root / "apps/armada/src/host_setup.rs").open("a") as f:
             f.write('#[ignore = "live: another host"]\nfn another() {}\n')
-        tests = "jato test --no-fail-fast -p armada -p deskbar -p olo-crash -p one -p phone"
-        build = "jato build -p app_server -p olo-armadad -p olo-bus -p olo-system --bin olo-app-server --bin olo-armadad --bin olo-bus --bin phone-standin"
-        check([tests, build, tests + live + "another check_armada check_deskbar check_phone", *other])
+        tests = "jato cargo test --no-fail-fast -p armada -p deskbar -p olo-crash -p one -p phone"
+        build = "jato cargo build -p app_server -p olo-armadad -p olo-bus -p olo-system --bin olo-app-server --bin olo-armadad --bin olo-bus --bin phone-standin"
+        selections = [tests, build, tests + live + "another check_armada check_deskbar check_phone", *other]
+        check(selections)
+        (root / "jato").chmod(0o600)
+        check([s.removeprefix("jato ") for s in selections])
+        check([s.removeprefix("jato ") for s in [tests, build, *other]], fail=True)
+        (root / "jato").chmod(0o700)
         check([tests, build, *other], fail=True)
         # A removed program has no package to select by its file.
         changed[:] = ["crates/gone/src/main.rs"]
-        check(["jato test --no-fail-fast -p olo-crash"])
+        check(["jato cargo test --no-fail-fast -p olo-crash"])
         changed[:] = [".claude/skills/otalk/SKILL.md"]
-        check(["jato test --no-fail-fast -p olo-armada-core -p olo-armadad -p olo-otalk -p olo-session -p otalk-examples -p otalk-package -p otalk-tools"])
+        check(["jato cargo test --no-fail-fast -p olo-armada-core -p olo-armadad -p olo-otalk -p olo-session -p otalk-examples -p otalk-package -p otalk-tools"])
         for path in ("apps/hours/app.otalk", "apps/hours/spec.md", "apps/hours/catalogs/de.txt",
                      "layers/weekly-totals.otalk", "fixtures/entries.json"):
             changed[:] = ["data/otalk/" + path]
-            check(["jato test --no-fail-fast -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
+            check(["jato cargo test --no-fail-fast -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
         changed[:] = ["crates/otalk-runtime/src/host.rs"]
-        check(["jato test --no-fail-fast -p olo-crash -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
+        check(["jato cargo test --no-fail-fast -p olo-crash -p olo-otalk -p otalk-examples -p otalk-package -p otalk-tools"])
         # A Ghostty rebuild can change the linked code without a Rust edit.
         for path in ["vendor/ghostty-vt/lib/x86_64-linux-gnu/libghostty-vt.a", "tools/build-ghostty-vt.sh"]:
             changed[:] = [path]
-            check(["jato test --no-fail-fast -p olo-armada -p olo-armada-pty -p olo-rex -p olo-rex-vt"])
+            check(["jato cargo test --no-fail-fast -p olo-armada -p olo-armada-pty -p olo-rex -p olo-rex-vt"])
         # A translation alone can push a button past the edge of a window.
         # Select readers in both kinds of tests, without the live host cases.
         changed[:] = ["data/words/ru.txt"]
@@ -187,24 +197,24 @@ else:
             f.write('#[cfg(test)]\nmod tests {\n    fn footer() { olo_kit::words::set("ru"); }\n}\n')
         (root / "apps/phone/src").mkdir()
         (root / "apps/phone/src/main.rs").write_text('#[test] fn label() { child.env("OLO_LANGUAGE", "de"); }\n')
-        gate = "jato test --no-fail-fast -p armada -p olo-kit-base -p one -p phone"
+        gate = "jato cargo test --no-fail-fast -p armada -p olo-kit-base -p one -p phone"
         check([gate])
         (root / "apps/deskbar/src/tests.rs").write_text('fn german() { olo_kit::words::set("de"); }\n')
         (root / changed[0]).unlink()
-        check(["jato test --no-fail-fast -p armada -p deskbar -p olo-kit-base -p one -p phone"])
+        check(["jato cargo test --no-fail-fast -p armada -p deskbar -p olo-kit-base -p one -p phone"])
         # A new file git doesn't track yet is changed too: its live test
         # runs (a new test file was left out of the run it was written for).
         changed[:] = []
         untracked[:] = ["apps/one/lib.rs"]
         (root / "apps/one/lib.rs").write_text('#[ignore = "live: fixture"]\nfn check_new() {}\n')
-        check(["jato test --no-fail-fast -p olo-crash -p one", "jato test --no-fail-fast -p olo-crash -p one -- --ignored --show-output check_new"])
+        check(["jato cargo test --no-fail-fast -p olo-crash -p one", "jato cargo test --no-fail-fast -p olo-crash -p one -- --ignored --show-output check_new"])
         # A name past ASCII, changed or new, is read whole (git quotes it
         # on a line of its own, and the quoted name is in no package).
         changed[:] = ["apps/one/résumé.rs"]
         untracked[:] = ["apps/one/naïve.rs"]
         (root / "apps/one/résumé.rs").write_text('#[ignore = "live: fixture"]\nfn check_résumé() {}\n')
         (root / "apps/one/naïve.rs").write_text('#[ignore = "live: fixture"]\nfn check_naive() {}\n')
-        check(["jato test --no-fail-fast -p olo-crash -p one", "jato test --no-fail-fast -p olo-crash -p one -- --ignored --show-output check_naive check_résumé"])
+        check(["jato cargo test --no-fail-fast -p olo-crash -p one", "jato cargo test --no-fail-fast -p olo-crash -p one -- --ignored --show-output check_naive check_résumé"])
         print("test-changed self-test: PASS")
 
 if base == "--self-test":
@@ -374,6 +384,8 @@ selected: set[tuple[Path, str]] = set()
 if target := os.environ.get("CARGO_TARGET_DIR"):
     os.environ["CARGO_TARGET_DIR"] = str(repo / target)
 
+runner = ["jato", "cargo"] if shutil.which("jato") else ["cargo"]
+
 for root, packages in sorted(workspaces.items()):
     relative = (root / "Cargo.toml").relative_to(repo)
     print(f"\n== workspace: {relative}")
@@ -392,7 +404,7 @@ for root, packages in sorted(workspaces.items()):
         if subprocess.run(command, cwd=repo).returncode:
             failed.append(f"{relative} populated home")
         continue
-    command = ["jato", "test", "--no-fail-fast", *workspace]
+    command = [*runner, "test", "--no-fail-fast", *workspace]
     for package in sorted(packages):
         command.extend(["-p", package])
     print(f"\n== fast tests: {', '.join(sorted(packages))}", flush=True)
@@ -401,7 +413,7 @@ for root, packages in sorted(workspaces.items()):
     if live:
         helpers = {pair for _, _, _, rel in live for pair in live_helpers.get(rel, ())}
         if helpers:
-            build = ["jato", "build", *workspace]
+            build = [*runner, "build", *workspace]
             for package in sorted({package for package, _ in helpers}):
                 build.extend(["-p", package])
             for binary in sorted({binary for _, binary in helpers}):
