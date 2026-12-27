@@ -588,7 +588,15 @@ impl Play {
         self.served.as_ref().map(Served::sent)
     }
 
-    /// Stop it: the receiver leaves the film.
+    /// Stop and return the last playback report. If an older AirPlay
+    /// receiver fails to confirm the stop, an active play ends in Failed.
+    pub fn finish(self) -> Now {
+        let shared = self.shared.clone();
+        drop(self);
+        shared.now()
+    }
+
+    /// Stop and discard the final report.
     pub fn stop(self) {}
 }
 

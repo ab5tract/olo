@@ -594,6 +594,10 @@ fn thousandths(seconds: f64) -> f64 {
 /// reading what this prints). It waits while the notification shows, at
 /// most half a minute: the note goes with the program that showed it.
 fn tell(receiver: &str, title: &str, why: &str) {
+    note(format!("{receiver} didn’t play {title}"), why);
+}
+
+fn note(summary: String, why: &str) {
     use olo_kit_base::notify::{Note, NoteEvent, Notifier};
     let (tx, rx) = std::sync::mpsc::channel();
     let notes = Notifier::with_events(olo_protocol::notifications::AIRPLAY_SENDER, "olo-preferences", move |e| {
@@ -603,8 +607,13 @@ fn tell(receiver: &str, title: &str, why: &str) {
     if let Some(first) = why.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    notes.show(None, Note::new(format!("{receiver} didn’t play {title}")).body(format!("{}.", why.trim_end_matches('.'))).icon("airplay").action("default", "Preferences"));
-    while let Ok(event) = rx.recv_timeout(Duration::from_secs(30)) {
+    let wait = Duration::from_secs(30);
+    let start = std::time::Instant::now();
+    notes.show(None, Note::new(summary).body(format!("{}.", why.trim_end_matches('.'))).icon("airplay").action("default", "Preferences"));
+    if !notes.sync(wait) {
+        return;
+    }
+    while let Ok(event) = rx.recv_timeout(wait.saturating_sub(start.elapsed())) {
         match event {
             NoteEvent::Action { .. } => {
                 let _ = olo_xdg::spawn_detached("olo-preferences airplay");
@@ -621,21 +630,41 @@ fn tracer() -> Trace {
     Arc::new(|line| eprintln!("  {}", legible(line)))
 }
 
+enum PlayError {
+    Playback(String),
+    Stop { receiver: String, why: String },
+}
+
+impl From<String> for PlayError {
+    fn from(why: String) -> Self {
+        Self::Playback(why)
+    }
+}
+
 fn play(args: &[String]) -> Result<(), String> {
+    let notify = flag(args, "--notify");
+    let why = match play_asked(args) {
+        Ok(()) => return Ok(()),
+        Err(PlayError::Stop { receiver, why }) => {
+            if notify {
+                note(format!("{receiver} may still be playing the film"), &why);
+            }
+            return Err(why);
+        }
+        Err(PlayError::Playback(why)) => why,
+    };
     // (What is to play, for telling the person of anything that keeps it
     // from being asked for at all.)
-    let notify = flag(args, "--notify");
-    let asked = play_asked(args);
-    if notify && let Err(why) = &asked {
+    if notify {
         let words = words_in(args);
         let what = words.last().map_or("it", |w| w.rsplit('/').next().unwrap_or(w));
         let receiver = option(args, "--on").map(|on| called(&kept::all(), on));
-        tell(receiver.as_deref().unwrap_or("The receiver"), what, why);
+        tell(receiver.as_deref().unwrap_or("The receiver"), what, &why);
     }
-    asked
+    Err(why)
 }
 
-fn play_asked(args: &[String]) -> Result<(), String> {
+fn play_asked(args: &[String]) -> Result<(), PlayError> {
     let (json, trace, notify) = (flag(args, "--json"), flag(args, "--trace"), flag(args, "--notify"));
     let from = match option(args, "--from") {
         Some(text) => seconds_of(text).ok_or_else(|| format!("{text} isn't a time (seconds, or 1:02:03)"))?,
@@ -651,7 +680,7 @@ fn play_asked(args: &[String]) -> Result<(), String> {
             let what = words.pop().unwrap_or_default().to_owned();
             (words.join(" "), what)
         }
-        _ => return Err(USAGE.into()),
+        _ => return Err(USAGE.to_owned().into()),
     };
     let what = what.as_str();
     let found = find(&receiver, &target, false)?;
@@ -786,15 +815,22 @@ fn play_asked(args: &[String]) -> Result<(), String> {
         }
         now = next;
     }
-    let stopped = !now.state.over();
     let _ = std::fs::remove_file(airplay::path_of(pid));
-    drop(play);
+    let last = play.finish();
+    if !now.state.over() && last.state.over() {
+        said(&last);
+        if last.state == State::Failed {
+            let why = last.why.unwrap_or_else(|| "the receiver didn't confirm the stop".into());
+            return Err(PlayError::Stop { receiver: name, why });
+        }
+        now = last;
+    }
     // (Left before it had played a moment of it: it didn't play, as far
     // as the person who asked can tell.)
     if notify && now.state == State::Left && now.position_now().unwrap_or(0.0) < from + 2.0 {
         tell(&name, &title, now.why.as_deref().unwrap_or("the receiver went on to something else"));
     }
-    if stopped {
+    if !now.state.over() {
         if json {
             println!("{}", serde_json::json!({ "state": "stopped", "position": now.position_now().map(thousandths), "duration": now.duration, "rate": 0.0, "why": null }));
         } else {
@@ -802,7 +838,7 @@ fn play_asked(args: &[String]) -> Result<(), String> {
         }
     }
     match now.state {
-        State::Failed => Err(now.why.unwrap_or_else(|| "it didn't play".into())),
+        State::Failed => Err(now.why.unwrap_or_else(|| "it didn't play".into()).into()),
         _ => Ok(()),
     }
 }

@@ -1121,6 +1121,75 @@ fn a_changed_code_prevents_playback_before_the_initial_seek() {
 }
 
 #[test]
+fn a_refused_film_stop_fails_the_owning_command() {
+    stop_film(Some("/stop"), None);
+}
+
+#[test]
+fn a_lost_film_stop_reply_fails_the_owning_command() {
+    stop_film(None, Some("/stop"));
+}
+
+#[test]
+fn a_confirmed_film_stop_is_quiet() {
+    stop_film(None, None);
+}
+
+fn stop_film(refuse: Option<&'static str>, lose_reply: Option<&'static str>) {
+    use olo_airplay::older::fake;
+    let dir = test_dir::with_limit("ap-stop-", 107 - "/bus".len());
+    let state = dir.path();
+    let tv = Arc::new(Mutex::new(fake::Tv::new("0451")));
+    let address = format!("older:{}", fake::serve(tv.clone()));
+    assert!(run(state, &["pair", "Den", "--code", "0451", "--at", &address]).0);
+    let film = state.join("film.mp4");
+    std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
+    // Only the test's socket can hear a notification attempt.
+    let socket = state.join("bus");
+    let bus = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    bus.set_nonblocking(true).unwrap();
+    let mut child = command(state, "")
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", socket.display()))
+        .args(["play", "Den", film.to_str().unwrap(), "--at", &address, "--json", "--notify"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let next = |line: std::io::Result<String>| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap();
+    let playing = lines.by_ref().map(next).find(|v| v["state"] != "loading").unwrap();
+    assert_eq!(playing["state"], "playing");
+    {
+        let mut tv = tv.lock().unwrap();
+        tv.refuse = refuse;
+        tv.lose_reply = lose_reply;
+    }
+    assert!(run(state, &["stop", "--pid", &child.id().to_string()]).0);
+    let mut notified = false;
+    cast::fake::until("the play command ended", || {
+        notified |= bus.accept().is_ok();
+        child.try_wait().unwrap().is_some()
+    });
+    let output = child.wait_with_output().unwrap();
+    let last = lines.map(next).collect::<Vec<_>>();
+    assert_eq!(last.len(), 1, "{last:?}");
+    let tv = tv.lock().unwrap();
+    assert_eq!(tv.asked.iter().filter(|a| *a == "POST /stop").count(), 1);
+    assert_eq!(tv.playing, refuse.is_some());
+    if refuse.is_some() || lose_reply.is_some() {
+        assert!(!output.status.success(), "{last:?}");
+        assert_eq!(last[0]["state"], "failed");
+        let why = last[0]["why"].as_str().unwrap();
+        assert!(why.contains("stop") && (refuse.is_none() || why.contains("500")), "{why}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(why));
+        assert!(notified);
+    } else {
+        assert!(output.status.success() && !notified);
+        assert_eq!(last[0]["state"], "stopped");
+    }
+}
+
+#[test]
 fn a_receiver_refusing_the_live_screen_fails_the_command() {
     use olo_airplay::older::fake;
     let dir = own_dir();

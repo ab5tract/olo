@@ -59,23 +59,29 @@ pub(super) const NEVER_CAME: &str = "the receiver took it and never came for it 
 const GOODBYE: Duration = Duration::from_secs(2);
 
 struct Session {
-    closer: Option<Closer>,
+    shared: Arc<Shared>,
+    closer: Closer,
     keep: Option<JoinHandle<()>>,
-    /// Hears that the receiver has been told to stop.
-    said: Receiver<()>,
+    stopped: Receiver<Result<u16, pairing::Error>>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // (Said by who asks how it goes, once it has its answer; one
-        // that doesn't come isn't waited for.)
-        let _ = self.said.recv_timeout(GOODBYE);
-        if let Some(closer) = &self.closer {
-            closer.close();
-        }
+        // The pending poll and /stop share one deadline. Closing the
+        // socket wakes the worker if either answer is missing.
+        let result = self.stopped.recv_timeout(GOODBYE);
+        self.closer.close();
         if let Some(keep) = self.keep.take() {
             let _ = keep.join();
         }
+        // Shared::over preserves a film's own ending or earlier failure.
+        let why = match result {
+            Ok(Ok(200..=299)) => return,
+            Ok(Ok(status)) => Error::Refused("to stop", status).to_string(),
+            Ok(Err(e)) => format!("the receiver didn't confirm the stop ({e})"),
+            Err(_) => "the receiver didn't confirm the stop".into(),
+        };
+        self.shared.over(State::Failed, Some(why));
     }
 }
 
@@ -101,26 +107,26 @@ pub fn play(at: SocketAddr, credentials: &Credentials, what: &What, options: &Op
         (None, What::Address(a)) => (a.clone(), None),
         (None, What::File(_)) => unreachable!("a file has its kind"),
     };
+    let closer = link.closer().ok_or(Error::Unexpected("the playback connection cannot be interrupted"))?;
     ask_to_play(&mut link, &address, |delay| {
         std::thread::sleep(delay);
         true
     })?;
     shared.say(|| "POST /play: taken".to_owned());
-    let closer = link.closer();
     let link = Arc::new(Mutex::new(link));
-    let (says, said) = channel();
-    let mut session = Session { closer, keep: None, said };
+    let (says, stopped) = channel();
     let came = served.as_ref().map(|s| Box::new(s.came()) as Box<dyn Fn() -> bool + Send>);
     let (theirs, with, options) = (shared.clone(), link.clone(), options.clone());
     let keeping = move || {
         keep(&theirs, &with, &options, came);
         let mut link = with.lock().unwrap();
         link.wait(GOODBYE);
-        let answer = link.ask("POST", "/stop", "", &[]);
-        theirs.say(|| format!("POST /stop: {}", answer.map_or_else(|e| e.to_string(), |a| a.status.to_string())));
-        let _ = says.send(());
+        let status = link.ask("POST", "/stop", "", &[]).map(|a| a.status);
+        theirs.say(|| format!("POST /stop: {}", status.as_ref().map_or_else(|e| e.to_string(), u16::to_string)));
+        let _ = says.send(status);
     };
-    session.keep = Some(std::thread::Builder::new().name("airplay-keep".into()).spawn(keeping).map_err(|e| Error::Receiver(pairing::Error::Io(e.to_string())))?);
+    let keep = std::thread::Builder::new().name("airplay-keep".into()).spawn(keeping).map_err(|e| Error::Receiver(pairing::Error::Io(e.to_string())))?;
+    let session = Session { shared: shared.clone(), closer, keep: Some(keep), stopped };
     Ok(Play::of(shared, link, Box::new(session), served))
 }
 
@@ -255,10 +261,12 @@ mod tests {
     fn a_refused_initial_seek_does_not_start_at_the_beginning() {
         let (tv, at, credentials) = fake::paired("1234");
         tv.lock().unwrap().refuse = Some("/scrub");
+        tv.lock().unwrap().lose_reply = Some("/stop");
         let (_dir, path, _) = film();
         let play = play(at, &credentials, &What::File(path), &Options { from: 90.0, ..quick() }).unwrap();
         let now = until(&play, |n| n.state.over() || n.state == State::Playing);
         assert_eq!(now.state, State::Failed);
+        assert_eq!(play.finish(), now);
         assert!(now.why.unwrap().contains("500"));
     }
 
@@ -270,9 +278,10 @@ mod tests {
         let play = play(at, &credentials, &What::File(path), &quick()).unwrap();
         let playing = until(&play, |n| n.state == State::Playing);
         assert_eq!(playing.duration, Some(100.0));
+        tv.lock().unwrap().refuse = Some("/stop");
         tv.lock().unwrap().speed = 1e6;
         assert_eq!(until(&play, |n| n.state.over()).state, State::Ended);
-        drop(play);
+        assert_eq!(play.finish().state, State::Ended);
         let tv = tv.lock().unwrap();
         assert_eq!((tv.fetched[0].0.as_str(), &tv.fetched[0].1), ("film.mp4", &bytes));
         assert_eq!(tv.asked.last().map(String::as_str), Some("POST /stop"));
@@ -326,11 +335,13 @@ mod tests {
     #[test]
     fn stopped_at_the_receiver() {
         let (tv, at, credentials) = fake::paired("1234");
+        tv.lock().unwrap().refuse = Some("/stop");
         let (_dir, path, _) = film();
         let play = play(at, &credentials, &What::File(path), &quick()).unwrap();
         until(&play, |n| n.state == State::Playing);
         tv.lock().unwrap().close();
         let over = until(&play, |n| n.state.over());
         assert_eq!((over.state, over.why.as_deref()), (State::Left, Some("it was stopped at the receiver")));
+        assert_eq!(play.finish(), over);
     }
 }
