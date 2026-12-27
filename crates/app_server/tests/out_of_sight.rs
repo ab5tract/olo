@@ -16,13 +16,17 @@ use std::{
     time::Instant,
 };
 
-use olo_protocol::{Event, EventKind, Frame, ImageFormat, OutputConfig, Reply, Request, SyntheticEvent, WindowId};
+use olo_protocol::{Event, EventKind, Frame, ImageFormat, OutputConfig, Reply, Request, SyntheticEvent, WindowId, recording::CONTROLS_NAMESPACE};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
     protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols::xdg::toplevel_icon::v1::client::{xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+};
 
 use wayland_protocols::ext::{
     foreign_toplevel_list::v1::client::{ext_foreign_toplevel_handle_v1 as handle, ext_foreign_toplevel_list_v1 as list},
@@ -64,6 +68,21 @@ impl Server {
         windows.into_iter().find(|w| w.app_id == app_id).unwrap_or_else(|| panic!("no window {app_id}")).id
     }
 
+    /// Put window `id` in the middle of the display.
+    fn centre_window(&self, id: WindowId) {
+        let Reply::Windows { windows } = self.request(&Request::ListWindows) else { panic!("no windows") };
+        let frame = windows.into_iter().find(|w| w.id == id).and_then(|w| w.frame).expect("the window's frame");
+        self.ask(Request::Place { id, frame: Frame { x: (1280 / self.scale() - frame.width) / 2, y: (800 / self.scale() - frame.height) / 2, ..frame } });
+    }
+
+    /// How many pictures app_server has drawn since the last call.
+    fn draws(&self) -> u32 {
+        // (The end of a turn of its loop counts what the turn before drew.)
+        self.request(&Request::Ping);
+        let Reply::Timings { timings } = self.request(&Request::Timings { quiet: true }) else { panic!("no timings") };
+        timings.phases.iter().find(|p| p.name == "draws").map_or(0, |p| p.count)
+    }
+
     fn scale(&self) -> i32 {
         let Reply::Outputs { outputs } = self.request(&Request::Outputs) else { panic!("no outputs") };
         let scale = outputs.first().expect("a display").scale;
@@ -95,6 +114,8 @@ struct Client {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     icons: Option<XdgToplevelIconManagerV1>,
+    layers: Option<ZwlrLayerShellV1>,
+    layer_configured: bool,
     wm: Option<xdg_wm_base::XdgWmBase>,
     /// Each window's states as its last configure said them: whether it
     /// is out of sight.
@@ -120,6 +141,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "xdg_toplevel_icon_manager_v1" => c.icons = Some(registry.bind(name, 1, qh, ())),
                 "ext_output_image_capture_source_manager_v1" => c.displays = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => c.seat = Some(registry.bind(name, 1, qh, ())),
+                "zwlr_layer_shell_v1" => c.layers = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => c.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => {
                     assert!(version >= 6, "app_server offers xdg_wm_base version {version}, without `suspended`");
@@ -210,6 +232,15 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for Client {
     }
 }
 
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for Client {
+    fn event(c: &mut Self, layer: &ZwlrLayerSurfaceV1, event: zwlr_layer_surface_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            layer.ack_configure(serial);
+            c.layer_configured = true;
+        }
+    }
+}
+
 struct NextFrame;
 impl Dispatch<wl_callback::WlCallback, NextFrame> for Client {
     fn event(c: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &NextFrame, _: &Connection, _: &QueueHandle<Self>) {
@@ -227,6 +258,7 @@ impl Dispatch<wl_callback::WlCallback, ()> for Client {
 
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_shm::WlShm);
+delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore XdgToplevelIconManagerV1);
 delegate_noop!(Client: ignore XdgToplevelIconV1);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
@@ -303,6 +335,27 @@ impl App {
         self.windows.push(window);
         self.sync();
         n
+    }
+
+    /// Show a recording's controls, grey, in the middle of the display.
+    fn recording_controls(&mut self, server: &Server) -> (wl_surface::WlSurface, ZwlrLayerSurfaceV1) {
+        let qh = self.queue.handle();
+        let (w, h) = (SIZE.0 / 2, SIZE.1 / 2);
+        let surface = self.client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let layer = self.client.layers.as_ref().unwrap().get_layer_surface(&surface, None, Layer::Overlay, CONTROLS_NAMESPACE.into(), &qh, ());
+        layer.set_size(w as u32, h as u32);
+        surface.set_buffer_scale(self.scale);
+        surface.commit();
+        self.client.layer_configured = false;
+        self.pump_until("the controls' configure", |c| c.layer_configured);
+        let (w, h) = (w * self.scale, h * self.scale);
+        let (buffer, file) = self.buffer(server, w, h);
+        file.write_all_at(&vec![0x80; (w * h * 4) as usize], 0).unwrap();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        buffer.destroy();
+        self.sync();
+        (surface, layer)
     }
 
     fn share(&mut self, source: Source) -> session::ExtImageCopyCaptureSessionV1 {
@@ -502,9 +555,7 @@ fn a_workspace_share_keeps_to_its_workspace_while_the_display_slides() {
     let mut app = App::connect(&server, 6);
     app.open("olo.test.next");
     let id = server.id("olo.test.next");
-    let Reply::Windows { windows } = server.request(&Request::ListWindows) else { panic!("no windows") };
-    let frame = windows.into_iter().find(|w| w.id == id).and_then(|w| w.frame).expect("the window's frame");
-    server.ask(Request::Place { id, frame: Frame { x: (1280 / server.scale() - frame.width) / 2, y: (800 / server.scale() - frame.height) / 2, ..frame } });
+    server.centre_window(id);
     server.move_to(id, 1);
     app.sync();
 
@@ -581,17 +632,60 @@ fn a_screen_share_follows_the_latest_commit() {
     app.capture_into(&share, &buffer, None);
     let mut pixels = vec![0; (w * h * 4) as usize];
     file.read_exact_at(&mut pixels, 0).unwrap();
-    for (got, shown) in pixels.chunks_exact(4).zip(picture[8..].chunks_exact(4)) {
+    for (got, shown) in pixels.as_chunks::<4>().0.iter().zip(picture[8..].as_chunks::<4>().0) {
         assert_eq!([got[2], got[1], got[0]], shown[..3]);
     }
     app.paint(window, true);
     app.capture_into(&share, &buffer, None);
     let mut changed = vec![0; pixels.len()];
     file.read_exact_at(&mut changed, 0).unwrap();
-    let white = pixels.chunks_exact(4).zip(changed.chunks_exact(4)).filter(|(old, new)| old[..3] == [0; 3] && new[..3] == [255; 3]).count();
+    let white = pixels.as_chunks::<4>().0.iter().zip(changed.as_chunks::<4>().0).filter(|(old, new)| old[..3] == [0; 3] && new[..3] == [255; 3]).count();
     assert!(white >= (SIZE.0 * SIZE.1 / 2) as usize);
     share.destroy();
     buffer.destroy();
+}
+
+/// A recording's controls show on the screen and never in a share of it.
+/// Here they come and go over a window while one share keeps filling the
+/// same buffer. Without them the share reads what the display has drawn
+/// and draws nothing. With them it draws a picture of its own, over one
+/// from before the frames it read from the display.
+#[test]
+fn a_screen_share_leaves_out_a_recordings_controls_as_they_come_and_go() {
+    // (On an agent's screen nothing changes by itself. The others change
+    // a pixel every second, to keep the GPU's memory.)
+    let server = Server::start_with(&[("OLO_SCREEN", "test")]);
+    let mut app = App::connect(&server, 6);
+    let window = app.open("olo.test.output");
+    server.centre_window(server.id("olo.test.output"));
+    let source = app.client.displays.as_ref().unwrap().create_source(app.client.output.as_ref().unwrap(), &app.queue.handle(), ());
+    let share = app.share(source);
+    let (w, h) = app.client.size.unwrap();
+    let (buffer, file) = app.buffer(&server, w, h);
+    let paint = |app: &mut App, white| {
+        app.paint(window, white);
+        app.sync();
+        server.display_picture("HEADLESS-1")
+    };
+    let [black, white] = [false, true].map(|white| paint(&mut app, white));
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    for (turn, (is_white, controls)) in [(false, false), (true, true), (false, false), (true, false), (false, true), (true, false)].into_iter().enumerate() {
+        let shown = controls.then(|| app.recording_controls(&server));
+        let display = paint(&mut app, is_white);
+        let wanted = if is_white { &white } else { &black };
+        assert_eq!(display != *wanted, controls, "turn {turn}: the controls on the display");
+        server.draws();
+        app.capture_into(&share, &buffer, None);
+        let drawn = server.draws();
+        file.read_exact_at(&mut pixels, 0).unwrap();
+        let same = pixels.as_chunks::<4>().0.iter().zip(wanted[8..].as_chunks::<4>().0).all(|(got, want)| [got[2], got[1], got[0]] == want[..3]);
+        assert!(same, "turn {turn}: the share shows something else");
+        assert_eq!(drawn, u32::from(controls), "turn {turn}: what the share drew");
+        if let Some((surface, layer)) = shown {
+            layer.destroy();
+            surface.destroy();
+        }
+    }
 }
 
 /// The viewer keeps a padded buffer. A small update near the top

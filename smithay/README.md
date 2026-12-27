@@ -199,3 +199,9 @@ What Olo changed, so far (see "Every frame on time" in
   for an offscreen texture, if the pool is ordinary shared memory sealed
   against shrinking (`Pool::sealed_len`). Everything else answers false,
   and the caller copies the rows (HACKING, "Capture").
+- `OutputDamageTracker::shows_picture` says whether what one tracker last
+  drew is the picture another describes: the same visible elements, with
+  the same commits, placement and opacity, at the same size and scale,
+  over the same background. An element that reads what is behind it never
+  matches. app_server asks before it reads a headless screen share from
+  the display's texture (HACKING, "Capture").

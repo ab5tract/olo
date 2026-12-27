@@ -540,6 +540,8 @@ fn headless_display() -> Result<(EGLDisplay, Option<std::path::PathBuf>), String
 }
 
 pub fn run_headless(size_arg: Option<&str>, running: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    // The timings count each picture drawn, a display's or a share's.
+    let _ = smithay::backend::renderer::PHASE_HOOK.set(crate::render::add_part);
     let sizes = parse_sizes(size_arg);
     if let Ok(name) = std::env::var("OLO_INTERNAL_OUTPUT")
         && !name.is_empty()

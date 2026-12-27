@@ -23058,6 +23058,11 @@ olo-portal doesn't wait for it then.
   must match the last successful draw. Recording controls left out of
   the picture, for example, force a separate draw. Rotated, mirrored,
   locked and colour-managed displays keep the session's own texture too.
+  The display has to have drawn the change first: a viewer whose request
+  is already waiting when a window commits gets a picture of its own,
+  drawn before the display's next frame. On a headless display `timings`
+  counts each picture drawn as a `draws` phase, so a share read from the
+  display adds none.
   Constraints follow the screen's rotation and are sent again when
   it changes size. The pointer is drawn in when the session asks
   (`paint_cursors`).
