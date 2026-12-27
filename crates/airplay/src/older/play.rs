@@ -91,7 +91,7 @@ pub fn play(at: SocketAddr, credentials: &Credentials, what: &What, options: &Op
     };
     let shared = Shared::new(options);
     let mut link = Link::proved(at, credentials, options.wait)?;
-    shared.say(|| "connected, and each side proved".to_owned());
+    shared.say(|| credentials.connected());
     let (address, served) = match (file, what) {
         (Some((path, kind)), _) => {
             let here = link.local().ok_or(Error::Unexpected("a connection without its ends"))?;
@@ -156,7 +156,7 @@ fn keep(shared: &Shared, link: &Mutex<Link>, options: &Options, came: Option<Box
 /// plays.)
 fn how(shared: &Shared, link: &mut Link, from: &mut Option<f64>) -> Result<Option<(State, Option<String>)>, pairing::Error> {
     let answer = link.ask("GET", "/playback-info", "", &[])?;
-    if answer.status >= 300 {
+    if !(200..300).contains(&answer.status) {
         return Ok(Some((State::Failed, Some(format!("the receiver doesn't say how the play goes ({})", answer.status)))));
     }
     let info = pl::read(&answer.body);
@@ -172,8 +172,12 @@ fn how(shared: &Shared, link: &mut Link, from: &mut Option<f64>) -> Result<Optio
         let ended = near_its_end(shared);
         return Ok(Some((if ended { State::Ended } else { State::Left }, (!ended).then(|| "it was stopped at the receiver".to_owned()))));
     };
-    if let Some(at) = from.take() {
-        link.ask("POST", &format!("/scrub?position={at:.6}"), "", &[])?;
+    if let Some(at) = *from {
+        let status = link.ask("POST", &format!("/scrub?position={at:.6}"), "", &[])?.status;
+        if !(200..300).contains(&status) {
+            return Ok(Some((State::Failed, Some(format!("the receiver refused to seek ({status})")))));
+        }
+        *from = None;
         return Ok(None);
     }
     shared.started.store(true, Relaxed);
@@ -219,6 +223,24 @@ mod tests {
             now = next;
         }
         now
+    }
+
+    #[test]
+    fn a_refused_playback_check_is_reported() {
+        let (tv, at, credentials) = fake::paired("1234");
+        tv.lock().unwrap().refuse = Some("/playback-info");
+        assert!(matches!(super::super::check(at, &credentials, HANG), Err(pairing::Error::Status(500))));
+    }
+
+    #[test]
+    fn a_refused_initial_seek_does_not_start_at_the_beginning() {
+        let (tv, at, credentials) = fake::paired("1234");
+        tv.lock().unwrap().refuse = Some("/scrub");
+        let (_dir, path, _) = film();
+        let play = play(at, &credentials, &What::File(path), &Options { from: 90.0, ..quick() }).unwrap();
+        let now = until(&play, |n| n.state.over() || n.state == State::Playing);
+        assert_eq!(now.state, State::Failed);
+        assert!(now.why.unwrap().contains("500"));
     }
 
     #[test]

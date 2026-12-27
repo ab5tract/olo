@@ -34,6 +34,8 @@ use crate::{
 const NONCE: &str = "a-nonce-of-the-test";
 
 pub struct Tv {
+    /// Answer requests for this path with HTTP 500.
+    pub refuse: Option<&'static str>,
     /// The code it shows.
     pub code: String,
     signing: SigningKey,
@@ -41,6 +43,8 @@ pub struct Tv {
     pub paired: Vec<[u8; 32]>,
     /// It gives its own key in pairing (not every one may).
     pub gives_its_key: bool,
+    /// Substitute a test reply for the last step of pairing.
+    pub key_reply: Option<Vec<u8>>,
     /// It proves that it knows the code it shows (one that took another's
     /// place can't).
     pub proves: bool,
@@ -73,12 +77,14 @@ impl Tv {
             signing: SigningKey::from_bytes(&random::<32>()),
             paired: Vec::new(),
             gives_its_key: true,
+            key_reply: None,
             proves: true,
             password: true,
             fetches: true,
             film: 600.0,
             speed: 1.0,
             leaves: false,
+            refuse: None,
             asked: Vec::new(),
             fetched: Vec::new(),
             list: String::new(),
@@ -194,6 +200,9 @@ fn connection(mut stream: TcpStream, tv: &Arc<Mutex<Tv>>) {
 }
 
 fn answer(tv: &mut Tv, proof: &mut Proof, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    if tv.refuse == path.split('?').next() {
+        return (500, Vec::new());
+    }
     let ok = |v: Value| (200, pl::write(&v));
     match path.split('?').next().unwrap_or_default() {
         "/pair-pin-start" => (200, Vec::new()),
@@ -218,6 +227,9 @@ fn answer(tv: &mut Tv, proof: &mut Proof, path: &str, body: &[u8]) -> (u16, Vec<
             let (open, iv) = sealing(&proof.key, 1);
             let Some(theirs) = open.decrypt(&iv.into(), &[sealed, tag].concat()[..]).ok().and_then(|k| <[u8; 32]>::try_from(k).ok()) else { return (470, Vec::new()) };
             tv.paired.push(theirs);
+            if let Some(reply) = tv.key_reply.take() {
+                return (200, reply);
+            }
             if !tv.gives_its_key {
                 return (200, Vec::new());
             }

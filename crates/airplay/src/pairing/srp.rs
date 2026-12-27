@@ -238,6 +238,20 @@ mod tests {
         assert_eq!(strip(&[0, 0]), &[] as &[u8]);
     }
 
+    /// Compare both public values, both proofs and the session key with
+    /// the HomeKit implementation from before Olo added older receivers.
+    /// A round trip alone would miss a change shared by both sides.
+    #[test]
+    fn homekit_keeps_the_same_exchange_with_leading_zeros() {
+        let salt = [0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7];
+        let server = Server::new(&HOMEKIT, NAME, &[9; 32], &salt, "0000");
+        let client = Client::new(&HOMEKIT, NAME, &[3; 32], &salt, &server.public, "0000").unwrap();
+        let (key, answer) = server.check(&client.public, &client.proof).unwrap();
+        let bytes = sha512(&[&server.public, &client.public, &client.proof, &key, &answer]);
+        let digest = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(digest, "805e91a84825a5258110b5c82977b2b41625973e39cfc2b218a4c48278bd19c920858c47b9efaa8e1f62198866a2218dfd640c9df4f00e0286e68aec6a93b7dd");
+    }
+
     /// The two hashes that are the same for every pairing begin with no
     /// zero byte: whether an implementation drops leading zeros of them
     /// or not (they differ in that), the proof is the same.

@@ -140,16 +140,31 @@ impl Answer {
 /// A whole answer at the start of `came`, if it's all there, and how
 /// many bytes it was.
 fn whole(came: &[u8]) -> Result<Option<(Answer, usize)>, Error> {
-    let Some(head_end) = came.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return if came.len() > 16384 { Err(Error::Unexpected("no end to its answer's head")) } else { Ok(None) };
+    const HEADER: usize = 16 * 1024;
+    const BODY: usize = 8 * 1024 * 1024;
+    let Some(head_end) = came[..came.len().min(HEADER)].windows(4).position(|w| w == b"\r\n\r\n") else {
+        return if came.len() >= HEADER { Err(Error::Unexpected("no end to its answer's head")) } else { Ok(None) };
     };
     let text = String::from_utf8_lossy(&came[..head_end]);
     let mut lines = text.split("\r\n");
     // ("HTTP/1.1 200 OK"; AirPlay also answers as RTSP.)
     let status = lines.next().and_then(|l| l.split(' ').nth(1)).and_then(|c| c.parse::<u16>().ok()).ok_or(Error::Unexpected("not HTTP"))?;
     let head: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned())).collect();
-    let length = head.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(0);
-    let (from, to) = (head_end + 4, head_end + 4 + length);
+    let mut length = None;
+    for (name, value) in &head {
+        match name.as_str() {
+            "content-length" => {
+                if length.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Error::Unexpected("invalid content length"));
+                }
+                length = Some(value.parse::<usize>().map_err(|_| Error::Unexpected("invalid content length"))?);
+            }
+            "transfer-encoding" => return Err(Error::Unexpected("unsupported transfer encoding")),
+            _ => {}
+        }
+    }
+    let from = head_end + 4;
+    let to = from.checked_add(length.unwrap_or(0)).filter(|&end| end - from <= BODY).ok_or(Error::Unexpected("answer too long"))?;
     Ok(came.get(from..to).map(|body| (Answer { status, head, body: body.to_vec() }, to)))
 }
 
@@ -165,6 +180,16 @@ impl Post for Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_answers_have_separate_header_and_body_limits() {
+        let answer = |length: &str| whole(format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes());
+        assert_eq!(answer("65536").unwrap(), None);
+        for length in ["x", "-1", "1\r\nContent-Length: 0", "8388609", &usize::MAX.to_string()] {
+            assert!(answer(length).is_err(), "{length}");
+        }
+        assert!(whole(format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "a".repeat(16384)).as_bytes()).is_err());
+    }
 
     #[test]
     fn an_answer_is_whole_when_its_body_is() {

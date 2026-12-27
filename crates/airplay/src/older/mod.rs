@@ -72,6 +72,10 @@ impl Drop for Credentials {
 const LINE: &str = "older:";
 
 impl Credentials {
+    fn connected(&self) -> String {
+        if self.receiver_key.is_some() { "connected, both keys verified" } else { "connected, the receiver supplied no key at pairing" }.to_owned()
+    }
+
     /// In a line, to keep: the receiver's key (nothing for none), ours,
     /// and the code, in hexadecimal with colons between.
     pub fn to_line(&self) -> String {
@@ -104,8 +108,7 @@ impl Link {
         Ok(Link { http: Http::connect(at, wait)?, host: at.to_string(), session, code: String::new(), asks: None })
     }
 
-    /// Connected, and each side has proved it's the one that was paired
-    /// with.
+    /// Prove our key and verify the receiver's key if it gave us one.
     pub fn proved(at: SocketAddr, credentials: &Credentials, wait: Duration) -> Result<Link, Error> {
         let mut link = Link::connect(at, wait)?;
         pairing::verify(&mut link, credentials)?;
@@ -162,10 +165,11 @@ impl Drop for Link {
     }
 }
 
-/// Whether the receiver at `at` still knows this computer, is the one
-/// that was paired with, and shows the code it did.
+/// Check the pairing and ask for playback status. Only a receiver
+/// that gave its key at pairing can prove its identity.
 pub fn check(at: SocketAddr, credentials: &Credentials, wait: Duration) -> Result<(), Error> {
-    Link::proved(at, credentials, wait)?.ask("GET", "/playback-info", "", &[]).map(drop)
+    let status = Link::proved(at, credentials, wait)?.ask("GET", "/playback-info", "", &[])?.status;
+    if (200..300).contains(&status) { Ok(()) } else { Err(Error::Status(status)) }
 }
 
 /// The realm and the nonce of a "Digest" asked for; None: it asks for

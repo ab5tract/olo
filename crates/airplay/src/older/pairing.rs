@@ -72,8 +72,9 @@ fn step(link: &mut Link, said: &Value) -> Result<Option<Value>, Error> {
     match answer.status {
         // (What it says to a proof that isn't of its code.)
         401 | 470 => Err(Error::WrongCode),
-        status if status >= 300 => Err(Error::Status(status)),
-        _ => Ok(pl::read(&answer.body)),
+        status if !(200..300).contains(&status) => Err(Error::Status(status)),
+        _ if answer.body.is_empty() => Ok(None),
+        _ => pl::read(&answer.body).map(Some).ok_or(Error::Unexpected("not a property list")),
     }
 }
 
@@ -105,18 +106,24 @@ impl Setup {
         }
         // Our long-term key, under the session's; then its own the same
         // way.
-        let our_secret = random::<32>();
+        let our_secret = zeroize::Zeroizing::new(random::<32>());
         let ours = SigningKey::from_bytes(&our_secret).verifying_key().to_bytes();
         let (seal, iv) = sealing(&client.key, 1);
         let mut sealed = seal.encrypt(&iv.into(), &ours[..]).expect("sealing a key");
         let tag = sealed.split_off(ours.len());
         let theirs = step(&mut self.link, &pl::dict([("epk", Value::Data(sealed)), ("authTag", Value::Data(tag))]))?;
-        let receiver_key = theirs.and_then(|t| {
-            let sealed = [bytes(&t, "epk")?, bytes(&t, "authTag")?].concat();
+        // Only an empty reply means the receiver offers no key. A
+        // nonempty reply must contain a complete, authenticated key.
+        let receiver_key = if let Some(t) = theirs {
+            let key = bytes(&t, "epk").filter(|k| k.len() == 32).ok_or(Error::Unexpected("missing or incomplete receiver key"))?;
+            let tag = bytes(&t, "authTag").filter(|t| t.len() == 16).ok_or(Error::Unexpected("missing or incomplete key tag"))?;
             let (open, iv) = sealing(&client.key, 2);
-            <[u8; 32]>::try_from(open.decrypt(&iv.into(), &sealed[..]).ok()?).ok()
-        });
-        Ok(Paired { signed: receiver_key.is_some(), credentials: Credentials { receiver_key, our_secret, code: code.to_owned() } })
+            let key = open.decrypt(&iv.into(), &[key, tag].concat()[..]).map_err(|_| Error::Imposter)?;
+            Some(key.try_into().map_err(|_| Error::Unexpected("wrong receiver key length"))?)
+        } else {
+            None
+        };
+        Ok(Paired { signed: receiver_key.is_some(), credentials: Credentials { receiver_key, our_secret: *our_secret, code: code.to_owned() } })
     }
 }
 
@@ -208,6 +215,18 @@ mod tests {
         let paired = pair(at, "1111").unwrap();
         assert!(!paired.signed && paired.credentials.receiver_key.is_none());
         assert_eq!(super::super::check(at, &paired.credentials, WAIT), Ok(()));
+    }
+
+    #[test]
+    fn a_broken_key_reply_is_not_an_offer_to_pair_without_a_key() {
+        let tv = Arc::new(Mutex::new(fake::Tv::new("1111")));
+        let at = fake::serve(tv.clone());
+        let missing = pl::dict([("epk", Value::Data(vec![0; 32]))]);
+        let invalid = pl::dict([("epk", Value::Data(vec![0; 32])), ("authTag", Value::Data(vec![0; 16]))]);
+        for reply in [b"incomplete".to_vec(), pl::write(&missing), pl::write(&invalid)] {
+            tv.lock().unwrap().key_reply = Some(reply);
+            assert!(pair(at, "1111").is_err());
+        }
     }
 
     /// What can have changed since: it has forgotten this computer, it's
