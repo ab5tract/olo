@@ -4,7 +4,7 @@ use super::*;
 use olo_kit::file_panel::{self, FilePanel, PanelResult};
 use olo_kit::widgets::{CheckBox, Column, ColumnListView, ListModel, MenuField, Slider};
 use olo_kit::{Cx, words::of_text};
-use otalk::{Kind, SETTINGS, Setting};
+use otalk::{Kind, SETTINGS, Setting, agents};
 use std::sync::Mutex;
 
 mod navigation;
@@ -68,7 +68,7 @@ pub(crate) fn open(focus: Option<&str>) -> Result<(), String> {
         }),
         Box::new(|_| {}),
     )?;
-    panel.window = Some(olo_kit::open_window(options(&layout), move |cx| Panel::new(layout, focus, cx)));
+    panel.window = Some(crate::ui::open_tool_window(options(&layout), move |cx| Panel::new(layout, focus, cx)));
     Ok(())
 }
 
@@ -86,7 +86,7 @@ enum Event {
     Review(Result<Box<otalk::ThemeImport>, String>),
     Accept(Box<otalk::ThemeImport>),
     Imported(Result<Value, String>),
-    Finished(&'static str, Result<Value, String>),
+    Finished(&'static str, Option<&'static str>, Result<Value, String>),
 }
 
 #[derive(Clone, Copy)]
@@ -107,7 +107,8 @@ impl Scope {
 
     fn enabled(self, layout: &Layout, index: usize, model: &SettingsModel) -> (bool, bool) {
         let mut rows = self.targets(layout, index).iter().map(|e| e.setting).filter(|s| otalk::supported(s.id));
-        (rows.clone().any(|s| !model.at_default(s)), rows.any(|s| model.changed(s.id)))
+        let sockets = if rows.clone().any(|s| s.id == agents::SOCKET) && rows.clone().any(|s| s.id == agents::AGENT) { model.socket_buttons(None) } else { (false, false) };
+        (sockets.0 || rows.clone().any(|s| !model.at_default(s)), sockets.1 || rows.any(|s| model.changed(s.id)))
     }
 
     fn edit(self, layout: &Layout, index: usize, revert: bool) -> Edit {
@@ -156,6 +157,7 @@ struct Panel {
     rows: Vec<usize>,
     selected: Option<usize>,
     scope: Scope,
+    socket_for: Option<&'static str>,
     importing: Option<&'static str>,
     import_problem: Option<String>,
     draft: Option<String>,
@@ -163,6 +165,9 @@ struct Panel {
 }
 
 fn choice_label(token: &str) -> olo_kit::SharedString {
+    if let Some(name) = agents::label(token) {
+        return name.into();
+    }
     of_text(&token.replace('_', " "))
 }
 
@@ -238,6 +243,7 @@ impl Panel {
             rows: Vec::new(),
             selected: None,
             scope: Scope::Setting,
+            socket_for: None,
             importing: None,
             import_problem: None,
             draft: None,
@@ -308,6 +314,7 @@ impl Panel {
             // An Undo or a late paste from the old setting must not reach the new one.
             self.field.update(cx, |field, cx| field.clear_secret(cx));
             self.selected = next;
+            self.socket_for = None;
             self.problem = None;
             self.import_problem = None;
             self.draft = None;
@@ -318,12 +325,30 @@ impl Panel {
         self.sync(cx);
     }
 
+    fn select_socket(&mut self, index: usize, cx: &mut Cx<Self>) {
+        if index > agents::PROVIDERS.len() || !self.selected.is_some_and(|i| self.layout.entries[i].setting.id == agents::SOCKET) {
+            return;
+        }
+        let next = if index == 0 { None } else { Some(agents::PROVIDERS[index - 1].0) };
+        if self.socket_for != next {
+            self.field.update(cx, |field, cx| field.clear_secret(cx));
+            self.socket_for = next;
+            self.problem = None;
+            self.draft = None;
+            self.sync(cx);
+        }
+    }
+
     fn sync(&mut self, cx: &mut Cx<Self>) {
         if let Some(index) = self.selected
             && matches!(self.layout.item(index).editor, Editor::Text | Editor::Palette)
         {
-            let value = otalk::current().read(self.layout.entries[index].setting.id).unwrap();
-            let text = value.as_str().unwrap_or_default();
+            let model = otalk::current();
+            let id = self.layout.entries[index].setting.id;
+            let text = match (id, self.socket_for) {
+                (agents::SOCKET, Some(key)) => model.provider_socket(key),
+                _ => model.text(id),
+            };
             let label = of_text(&self.layout.item(index).label);
             let editing = self.draft.is_some();
             self.field.update(cx, |field, cx| {
@@ -341,7 +366,11 @@ impl Panel {
             let s = self.layout.entries[index].setting;
             if matches!(self.layout.item(index).editor, Editor::Text | Editor::Palette) {
                 let value = self.field.read(cx).text().to_owned();
-                self.send(s.id, json!({"value":value}), cx);
+                if let (agents::SOCKET, Some(token)) = (s.id, self.socket_for) {
+                    self.submit(s.id, Ok(Box::new(move |model| Ok((model.save_socket(token, &value)?, Value::String(value))))), cx);
+                } else {
+                    self.send(s.id, json!({"value":value}), cx);
+                }
             }
         }
     }
@@ -352,12 +381,13 @@ impl Panel {
 
     fn submit(&mut self, source: &'static str, edit: Result<Edit, String>, cx: &mut Cx<Self>) {
         let to = cx.messenger();
+        let socket_for = self.socket_for;
         self.problem = edit
             .and_then(|edit| {
                 enqueue(
                     edit,
                     Box::new(move |result| {
-                        to.send(Event::Finished(source, result));
+                        to.send(Event::Finished(source, socket_for, result));
                     }),
                 )
             })
@@ -385,7 +415,7 @@ impl Panel {
         cx.invalidate();
     }
 
-    fn editor(&self, index: usize, value: &Value, cx: &mut Cx<Self>) -> Element {
+    fn editor(&self, model: &SettingsModel, index: usize, value: &Value, cx: &mut Cx<Self>) -> Element {
         let s = self.layout.entries[index].setting;
         let item = self.layout.item(index);
         let label = of_text(&item.label);
@@ -397,7 +427,7 @@ impl Panel {
         match item.editor {
             Editor::Switch => row.child(CheckBox::new(label, value == true).on_toggle(cx.listener(move |v: &mut Self, on: &bool, cx| v.send(id, json!({"value":on}), cx)))),
             Editor::Choice => {
-                let options = s.choices();
+                let options = model.choices_for(s);
                 let labels = options.iter().map(|s| choice_label(s)).collect();
                 let selected = options.iter().position(|o| value == *o).unwrap_or(0);
                 row.child(MenuField::new(id, labels, selected).name(label).on_change(cx.listener(move |v: &mut Self, index: &usize, cx| {
@@ -413,12 +443,20 @@ impl Panel {
                 let slider = Slider::new(id, n as f32, min as f32..=max as f32)
                     .name(label)
                     .step(step as f32)
-                    .value_text(reading.clone())
+                    .external_value_text(reading.clone())
                     .on_change(cx.listener(move |v: &mut Self, n: &f32, cx| v.send(id, json!({"value":n}), cx)));
                 row.child(div().flex_1().child(slider)).child(StringView::new(reading))
             }
             Editor::Text | Editor::Palette => {
-                let mut row = row
+                let mut row = row;
+                if id == agents::SOCKET {
+                    let mut names = vec![of_text("Custom")];
+                    names.extend(agents::PROVIDERS.iter().map(|&(_, name)| olo_kit::SharedString::from(name)));
+                    let selected = agents::PROVIDERS.iter().position(|&(token, _)| Some(token) == self.socket_for).map_or(0, |i| i + 1);
+                    let picker = MenuField::new("socket-for", names, selected).name("Socket for").on_change(cx.listener(|v: &mut Self, i: &usize, cx| v.select_socket(*i, cx)));
+                    row = row.child(picker);
+                }
+                row = row
                     .child(div().min_w_0().flex_1().child(TextControl::new(cx, &self.field).error(self.problem.is_some())))
                     .child(Button::new("Apply").enabled(self.draft.is_some()).on_click(cx.listener(|v: &mut Self, _, cx| v.accept(cx))));
                 if item.editor == Editor::Palette {
@@ -517,7 +555,7 @@ impl View for Panel {
                 let Some(index) = self.layout.position(id) else { return };
                 self.visit(self.section, Some(index), cx);
             }
-            Event::Finished(id, result) if self.selected.is_some_and(|i| self.layout.entries[i].setting.id == id) => {
+            Event::Finished(id, socket_for, result) if self.socket_for == socket_for && self.selected.is_some_and(|i| self.layout.entries[i].setting.id == id) => {
                 match result {
                     Ok(value) if value.is_null() || value.as_str() == self.draft.as_deref() => self.draft = None,
                     Ok(_) => {}
@@ -525,6 +563,9 @@ impl View for Panel {
                 }
                 self.sync(cx);
             }
+            // The new editor can already contain text before its Changed
+            // event arrives. A reply for the old editor must leave it alone.
+            Event::Finished(..) => {}
             Event::Changed if self.developer != otalk::current().developer_mode() => self.filter(self.selected, cx),
             _ => self.sync(cx),
         }
@@ -547,9 +588,12 @@ impl View for Panel {
             cx.set_window_title(of_text(&self.layout.source.title));
             self.filter(self.selected, cx);
         }
-        let compact = f32::from(cx.viewport_size().height) < 320.;
+        const DETAILS: f32 = 320.;
+        let height = f32::from(cx.viewport_size().height);
+        let compact = height < DETAILS;
         let pad = if compact { m::TIGHT } else { m::WINDOW_INSET };
-        let width = (f32::from(cx.viewport_size().width) - 2. * pad - widgets::SCROLL_BAR - m::TIGHT).max(1.);
+        let inside = f32::from(cx.viewport_size().width) - 2. * pad;
+        let width = (inside - widgets::SCROLL_BAR - m::TIGHT).max(1.);
         let model = otalk::current();
         if let Some(row) = self.list.selected_row() {
             self.list.keep_in_sight(row);
@@ -607,13 +651,15 @@ impl View for Panel {
                 let item = self.layout.item(index);
                 let path = if self.layout.section(index).category.is_empty() { group.to_string() } else { format!("{} / {}", of_text(&self.layout.section(index).category), group) };
                 panel = panel.child(StringView::new(format!("{} / {}", path, of_text(&item.label))).bold(true).cut(true));
-                if self.restricted {
-                    panel = panel.child(StringView::new(NEEDS_DEVELOPER).dim(true).cut(true));
-                } else if !item.detail.is_empty() {
-                    panel = panel.child(StringView::new(of_text(&item.detail)).dim(true).cut(true));
+                if self.restricted || !item.detail.is_empty() {
+                    let hint = if self.restricted { StringView::new(NEEDS_DEVELOPER) } else { StringView::new(of_text(&item.detail)) }.dim(true);
+                    // Keep short hints on their usual baseline. A tall panel
+                    // can spare another line without crowding the list.
+                    let wrap = height >= DETAILS + m::CONTROL_HEIGHT && hint.lines_at(inside) > 1;
+                    panel = panel.child(if wrap { hint.lines(2) } else { hint.cut(true) });
                 }
             }
-            panel = panel.child(self.editor(index, &value, cx));
+            panel = panel.child(self.editor(&model, index, &value, cx));
             if self.layout.item(index).editor == Editor::TabIcons {
                 panel = panel.child(appearance::tab_preview(&model));
             }
@@ -625,13 +671,21 @@ impl View for Panel {
                 cx.invalidate();
             }));
             let mut buttons = div().flex().flex_wrap().flex_shrink_0().items_center().gap(px(m::TIGHT)).child(scope);
-            let (defaults, revert) = self.scope.enabled(&self.layout, index, &model);
+            let socket_for = self.socket_for.filter(|_| matches!(self.scope, Scope::Setting) && s.id == agents::SOCKET);
+            let (defaults, revert) = match socket_for {
+                Some(_) => model.socket_buttons(socket_for),
+                None => self.scope.enabled(&self.layout, index, &model),
+            };
             for (label, reset, enabled) in [("Defaults", false, defaults), ("Revert", true, revert)] {
                 buttons = buttons.child(Button::new(label).enabled(enabled).on_click(cx.listener(move |v: &mut Self, _, cx| {
                     if let Some(i) = v.selected
                         && v.layout.entries[i].setting.id == s.id
                     {
-                        v.submit(s.id, Ok(v.scope.edit(&v.layout, i, reset)), cx);
+                        let edit: Edit = match socket_for {
+                            Some(token) => Box::new(move |model| Ok((model.reset_socket(token, reset)?, Value::Null))),
+                            None => v.scope.edit(&v.layout, i, reset),
+                        };
+                        v.submit(s.id, Ok(edit), cx);
                     }
                 })));
             }

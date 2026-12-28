@@ -39352,8 +39352,8 @@ Verifying the download…
 Vertical padding
 垂直内边距
 
-Waiting for Rex programs to finish before reviewing the update.
-正在等待 Rex 程序结束，之后将检查更新详情。
+Hide the Rex windows to review the update after transfers finish.
+隐藏 Rex 窗口，传输完成后即可查看更新。
 
 Waiting for input
 等待输入
@@ -39619,8 +39619,8 @@ Developer
 Device Access…
 设备访问…
 
-Displays that lack P3 use sRGB.
-不支持 P3 的显示器使用 sRGB。
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+将主题和程序的 RGB 值视为 Display P3，必要时转换为 sRGB。
 
 Edit Shortcut…
 编辑快捷键…
@@ -41559,3 +41559,54 @@ Forcing theme colors always adjusts contrast.
 
 the app runtime
 应用运行环境
+
+Choose another SSH agent before removing the socket for {}.
+移除 {} 的套接字前，请选择其他 SSH 代理。
+
+Secretive requires macOS. Choose another SSH agent.
+Secretive 需要 macOS。请选择其他 SSH 代理。
+
+Set the socket for {} in Preferences before choosing this agent.
+选择此代理前，请在偏好设置中设置 {} 的套接字。
+
+Socket for
+套接字所属的代理
+
+The path for {} doesn’t point to a socket.
+{} 的路径未指向套接字。
+
+The socket for {} is unavailable. Check the path in Preferences.
+{} 的套接字不可用。请在偏好设置中检查路径。
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{} 未响应。请启动代理或在偏好设置中检查其套接字。
+
+{} has no keys. Add a key or unlock the agent.
+{} 没有密钥。请添加密钥或解锁代理。
+
+Add agents under “Custom socket”.
+在“自定义套接字”下添加代理。
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+输入代理套接字的绝对路径。
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+代理 套接字 路径 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+这里有智能体已完成工作
+
+An agent is waiting for you here
+这里有智能体在等待你的回应
+
+An agent stopped on an error here
+这里有智能体因出错而停止

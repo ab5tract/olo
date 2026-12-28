@@ -39352,8 +39352,8 @@ Verifying the download…
 Vertical padding
 垂直內距
 
-Waiting for Rex programs to finish before reviewing the update.
-正在等候 Rex 程式結束，之後將檢視更新詳細資訊。
+Hide the Rex windows to review the update after transfers finish.
+隱藏 Rex 視窗，即可在傳輸完成後檢視更新。
 
 Waiting for input
 等候輸入
@@ -39619,8 +39619,8 @@ Developer
 Device Access…
 裝置存取…
 
-Displays that lack P3 use sRGB.
-不支援 P3 的顯示器使用 sRGB。
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+將主題和程式的 RGB 值視為 Display P3，必要時轉換為 sRGB。
 
 Edit Shortcut…
 編輯快速鍵…
@@ -41559,3 +41559,54 @@ Forcing theme colors always adjusts contrast.
 
 the app runtime
 應用程式執行環境
+
+Choose another SSH agent before removing the socket for {}.
+移除 {} 的通訊端前，請選擇其他 SSH 代理程式。
+
+Secretive requires macOS. Choose another SSH agent.
+Secretive 需要 macOS。請選擇其他 SSH 代理程式。
+
+Set the socket for {} in Preferences before choosing this agent.
+選擇此代理程式前，請在偏好設定中設定 {} 的通訊端。
+
+Socket for
+通訊端所屬的代理程式
+
+The path for {} doesn’t point to a socket.
+{} 的路徑未指向通訊端。
+
+The socket for {} is unavailable. Check the path in Preferences.
+{} 的通訊端無法使用。請在偏好設定中檢查路徑。
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{} 未回應。請啟動代理程式，或在偏好設定中檢查其通訊端。
+
+{} has no keys. Add a key or unlock the agent.
+{} 沒有金鑰。請加入金鑰或解鎖代理程式。
+
+Add agents under “Custom socket”.
+在「自訂通訊端」下加入代理程式。
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+輸入代理程式通訊端的絕對路徑。
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+代理程式 通訊端 路徑 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+這裡有代理程式已完成工作
+
+An agent is waiting for you here
+這裡有代理程式正在等候你的回應
+
+An agent stopped on an error here
+這裡有代理程式因錯誤而停止

@@ -131,7 +131,7 @@ fn rows(model: &SettingsModel) -> Result<Vec<Row>, String> {
                 Kind::Status(_) => Value::Status(serde_json::from_value(model.value(id).clone()).map_err(|e| e.to_string())?),
             };
             let range = if let Kind::Number(_, min, max, step) = s.kind { Some(Range { min, max, step }) } else { None };
-            let choices = if matches!(s.kind, Kind::Status(_)) { otalk::SOUNDS } else { s.choices() };
+            let choices = if matches!(s.kind, Kind::Status(_)) { otalk::SOUNDS } else { model.choices_for(s) };
             Ok(Row { id, value, choices, range, title: s.title, group: s.group, available: otalk::supported(id), changed: model.changed_in_host(id), at_default: model.at_default(s) })
         })
         .collect()

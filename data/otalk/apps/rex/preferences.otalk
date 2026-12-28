@@ -8,8 +8,8 @@ view workspacePreferences() for line rex.preferences {
             PreferenceItem("client.setting.interface.launch.show_window", label: "Open a window at startup", editor: "switch", keywords: "login launch startup quick terminal")
         }
         PreferenceSection("SSH", id: "prefs-remote", category: "Remote hosts") {
-            PreferenceItem("client.setting.remote_hosts.ssh.custom_path", label: "Custom socket", editor: "text", keywords: "agent socket path", detail: "Enter an absolute socket path before choosing a custom SSH agent.")
-            PreferenceItem("client.setting.remote_hosts.ssh.agent", label: "SSH agent", editor: "choice")
+            PreferenceItem("client.setting.remote_hosts.ssh.custom_path", label: "Custom socket", editor: "text", keywords: "agent socket path 1Password Bitwarden YubiKey GnuPG GPG", detail: "Enter the agent’s absolute socket path.")
+            PreferenceItem("client.setting.remote_hosts.ssh.agent", label: "SSH agent", editor: "choice", detail: "Add agents under “Custom socket”.")
         }
         PreferenceSection("Appearance", id: "prefs-interface", category: "Interface") {
             PreferenceItem("client.setting.interface.appearance.scheme", label: "Appearance", editor: "choice", keywords: "light dark night automatic")
@@ -80,7 +80,8 @@ view workspacePreferences() for line rex.preferences {
             PreferenceItem("client.setting.terminal.colors.palette", label: "Force theme palette for text", editor: "switch",
                 keywords: "RGB ANSI extended", detail: "Use the nearest theme color and adjust contrast.")
             PreferenceItem("client.setting.terminal.colors.bold_bright", label: "Bright colors for bold text", editor: "choice")
-            PreferenceItem("client.setting.terminal.colors.display_p3", label: "Display P3 when available", editor: "switch", keywords: "wide gamut", detail: "Displays that lack P3 use sRGB.")
+            PreferenceItem("client.setting.terminal.colors.display_p3", label: "Display P3 when available", editor: "switch",
+                keywords: "wide gamut", detail: "Read theme and program RGB as Display P3. Convert to sRGB if needed.")
         }
         PreferenceSection("Cursor", id: "prefs-cursor", category: "Terminal") {
             PreferenceItem("client.setting.terminal.cursor.blink", label: "Cursor blink", editor: "choice")

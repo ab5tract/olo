@@ -199,7 +199,8 @@ fn check_consumers(client: &Client<'_>, base: &Metrics) {
 
     let colors = hub.state.lock().unwrap().active_theme();
     let look = olo_theme::Palette::light();
-    assert_eq!(appearance::Bars::new(&model).ground(&look), olo_theme::mix(look.panel_background, look.keyboard_navigation, 0.10));
+    let tint = colors.selection_bg.or(colors.cursor).unwrap_or(colors.foreground);
+    assert_eq!(appearance::Bars::new(&model, &colors).ground(&look), olo_theme::mix(look.panel_background, [tint.r, tint.g, tint.b, 255], 0.10));
     assert_eq!(appearance::TabIcons::new(&model, &colors).limit, 5);
     assert!(appearance::border(&model, &colors).is_none());
     assert!(Swipe::mode(&model) == Swipe::Off);

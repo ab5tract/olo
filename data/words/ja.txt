@@ -39352,8 +39352,8 @@ Verifying the download…
 Vertical padding
 上下の余白
 
-Waiting for Rex programs to finish before reviewing the update.
-Rex のプログラムが終了したら更新内容を確認します。
+Hide the Rex windows to review the update after transfers finish.
+Rex のウインドウを隠すと、転送の完了後にアップデートを確認できます。
 
 Waiting for input
 入力待ち
@@ -39619,8 +39619,8 @@ Developer
 Device Access…
 デバイスのアクセス権…
 
-Displays that lack P3 use sRGB.
-P3 非対応のディスプレイでは sRGB を使います。
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+テーマとプログラムの RGB 値を Display P3 として扱い、必要に応じて sRGB に変換します。
 
 Edit Shortcut…
 ショートカットを編集…
@@ -41559,3 +41559,54 @@ Forcing theme colors always adjusts contrast.
 
 the app runtime
 アプリのランタイム
+
+Choose another SSH agent before removing the socket for {}.
+{} のソケットを削除する前に、別の SSH エージェントを選択してください。
+
+Secretive requires macOS. Choose another SSH agent.
+Secretive には macOS が必要です。別の SSH エージェントを選択してください。
+
+Set the socket for {} in Preferences before choosing this agent.
+このエージェントを選択する前に、環境設定で {} のソケットを設定してください。
+
+Socket for
+ソケットの使用先
+
+The path for {} doesn’t point to a socket.
+{} のパスはソケットを指していません。
+
+The socket for {} is unavailable. Check the path in Preferences.
+{} のソケットを使用できません。環境設定でパスを確認してください。
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{} から応答がありませんでした。エージェントを起動するか、環境設定でソケットを確認してください。
+
+{} has no keys. Add a key or unlock the agent.
+{} に鍵がありません。鍵を追加するか、エージェントのロックを解除してください。
+
+Add agents under “Custom socket”.
+「カスタムソケット」でエージェントを追加します。
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+エージェントのソケットの絶対パスを入力します。
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+エージェント ソケット パス 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+ここでエージェントが作業を終えました
+
+An agent is waiting for you here
+ここでエージェントが応答を待っています
+
+An agent stopped on an error here
+ここでエージェントがエラーで停止しました

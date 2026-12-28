@@ -18,12 +18,25 @@ fn invalid(why: &str) -> RexError {
 }
 
 pub(crate) fn agent(native: Option<PathBuf>) -> Option<PathBuf> {
+    selected_agent(native).0
+}
+
+// Keep the provider's label with the path used by this attempt, even
+// if the user changes Preferences while signing in.
+pub(crate) fn selected_agent(native: Option<PathBuf>) -> (Option<PathBuf>, Option<&'static str>) {
     if crate::alternate::profile().is_none() {
-        return native;
+        return (native, None);
     }
-    match crate::settings::otalk::current().ssh_agent() {
-        ("custom", path) => path.map(PathBuf::from),
-        _ => None,
+    configured_agent(&crate::settings::otalk::current())
+}
+
+fn configured_agent(model: &crate::settings::otalk::SettingsModel) -> (Option<PathBuf>, Option<&'static str>) {
+    match model.ssh_agent() {
+        ("system", _) => (None, None),
+        (token, path) => {
+            let socket = path.expect("a validated SSH agent always has a socket");
+            (Some(socket.to_owned()), crate::settings::otalk::agents::label(token))
+        }
     }
 }
 
@@ -229,6 +242,10 @@ fn authorized(route: &RelayRoute, status: &ServerStatus, outbound: bool) -> Resu
 
 impl RexHubInner {
     pub(super) fn route(&self, raw: &str) -> Result<RexEndpoint, RexError> {
+        self.route_with_agent(raw, agent(None))
+    }
+
+    pub(super) fn route_with_agent(&self, raw: &str, socket: Option<PathBuf>) -> Result<RexEndpoint, RexError> {
         if crate::alternate::profile().is_none() {
             return RexEndpoint::parse(raw, self.ssh_pool.clone(), self.askpass.clone());
         }
@@ -244,10 +261,7 @@ impl RexHubInner {
         }
         let mut endpoint = RexEndpoint::parse_login(raw, self.ssh_pool.clone(), self.askpass.clone())?;
         if let RexEndpoint::Ssh { target, .. } = &mut endpoint {
-            target.agent_socket = agent(None);
-            if target.agent_socket.is_none() && crate::settings::otalk::current().ssh_agent().0 == "custom" {
-                return Err(invalid(olo_kit::words::tr("Choose an SSH agent socket before connecting.")));
-            }
+            target.agent_socket = socket;
         }
         Ok(endpoint)
     }
@@ -270,12 +284,20 @@ impl RexHubInner {
 
 // Check the path used by this attempt only after SSH has tried its
 // other sign-in methods. Never reconnect to the agent for a diagnostic.
-pub(super) async fn login_error(endpoint: &RexEndpoint, error: &RexError, agent: Option<AgentIssue>) -> String {
+pub(super) async fn login_error(endpoint: &RexEndpoint, error: &RexError, agent: Option<AgentIssue>, provider: Option<&'static str>) -> String {
     use std::os::unix::fs::FileTypeExt;
 
     let message = error.to_string();
     let (RexEndpoint::Ssh { target, .. }, RexError::SshRefused(_)) = (endpoint, error) else { return message };
     let Some(path) = &target.agent_socket else { return message };
+    if let Some(name) = provider {
+        let note = match agent {
+            Some(AgentIssue::Empty) => olo_kit::tr!("{} has no keys. Add a key or unlock the agent.", name),
+            Some(AgentIssue::Unavailable) => olo_kit::tr!("{} didn’t respond. Start the agent or check its socket in Preferences.", name),
+            None => return message,
+        };
+        return format!("{message}. {note}");
+    }
     let note = match agent {
         Some(AgentIssue::Empty) => olo_kit::words::tr("The custom SSH agent has no keys. Add a key or unlock the agent."),
         None => return message,
@@ -298,97 +320,4 @@ pub(super) fn needs_attention(error: &RexError) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_custom_socket_error_keeps_the_path_private_and_preserves_other_failures() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("agent.sock");
-        let mut endpoint = RexEndpoint::parse_login("ssh://alice@example.test", Default::default(), None).unwrap();
-        let denied = RexError::SshRefused("alice@example.test:22".into());
-        let base = denied.to_string();
-        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Empty)).await, base);
-        let RexEndpoint::Ssh { target, .. } = &mut endpoint else { unreachable!() };
-        target.agent_socket = Some(path.clone());
-        let cancelled = RexError::Ssh("SSH authentication cancelled".into());
-        assert_eq!(login_error(&endpoint, &cancelled, Some(AgentIssue::Unavailable)).await, cancelled.to_string());
-        let unavailable = olo_kit::words::tr("The custom SSH agent socket is unavailable. Check the path in Preferences.");
-        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Unavailable)).await, format!("{base}. {unavailable}"));
-        std::fs::write(&path, []).unwrap();
-        assert_eq!(login_error(&endpoint, &denied, None).await, base);
-        let wrong = olo_kit::words::tr("The custom SSH agent path doesn’t point to a socket.");
-        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Unavailable)).await, format!("{base}. {wrong}"));
-        std::fs::remove_file(&path).unwrap();
-        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        assert_eq!(login_error(&endpoint, &denied, None).await, base);
-        let empty = olo_kit::words::tr("The custom SSH agent has no keys. Add a key or unlock the agent.");
-        let stopped = olo_kit::words::tr("The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.");
-        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Empty)).await, format!("{base}. {empty}"));
-        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Unavailable)).await, format!("{base}. {stopped}"));
-    }
-
-    #[test]
-    fn account_qualification_does_not_copy_access_to_another_account() {
-        let owner = account("ssh://alice@dev").unwrap();
-        assert_eq!(account("https://alice@dev").unwrap(), owner);
-        assert_eq!(account("tailnet+https://alice@dev").unwrap(), owner);
-        assert_ne!(account("pair://bo@device").unwrap(), owner);
-        assert_ne!(account("https://dev").unwrap(), owner);
-        assert!(account("unix:///some/socket").is_err());
-    }
-
-    #[test]
-    fn repeated_routes_keep_the_account_and_transport_distinct() {
-        assert_eq!(canonical("ssh://alice@box").unwrap(), canonical("alice@box").unwrap());
-        assert_eq!(canonical("box.example").unwrap(), canonical("https://box.example:443/").unwrap());
-        assert_eq!(canonical("box.example:7297").unwrap(), canonical("http://box.example").unwrap());
-        assert_eq!(canonical("foo://alice@studio").unwrap(), canonical("net+foo://alice@studio").unwrap());
-        assert_ne!(canonical("ssh://alice@box").unwrap(), canonical("ssh://bob@box").unwrap());
-        assert_ne!(canonical("https://box.example").unwrap(), canonical("http://box.example").unwrap());
-        let (plug, _) = relay("foo://studio").unwrap().unwrap();
-        assert!(authorized(&plug, &ServerStatus::default(), true).is_err());
-        assert!(canonical("rex://invite/secret").is_err());
-    }
-
-    #[test]
-    fn relay_routes_require_local_authority() {
-        let tailnet = RelayRoute::Tailnet { host: "box".into(), port: 443, tls: true };
-        let mut status = ServerStatus::default();
-        assert!(authorized(&tailnet, &status, false).is_err());
-        assert!(authorized(&tailnet, &status, true).is_ok());
-        status.device_policy = Some(serde_json::from_str(r#"{"tailscale":{"allowed":false,"reason":"Pair first."}}"#).unwrap());
-        assert!(authorized(&tailnet, &status, true).unwrap_err().to_string().contains("Pair first."));
-        assert!(authorized(&RelayRoute::Plugin { address: "net://dev".into() }, &status, false).is_err());
-        status.device_policy = Some(serde_json::from_str(r#"{"remote_access":{"allowed":false}}"#).unwrap());
-        assert!(authorized(&RelayRoute::Pairing { server: "server:one".into() }, &status, true).is_err());
-    }
-
-    #[test]
-    fn an_ssh_alias_requires_the_same_running_instance_and_account() {
-        let hub = RexHub::test_offline(|_| {});
-        let (control, _replies) = hub.rt.block_on(hub.test_replies());
-        let mut state = hub.state.lock().unwrap();
-        for key in ["first", "alias"] {
-            let mut h = super::super::HostRuntime::test_connected(key, Default::default());
-            h.control = Some(control.clone());
-            h.server_status = Some(ServerStatus { host_id: Some("connection".into()), instance_id: "same".into(), ..Default::default() });
-            state.hosts.insert(key.into(), h);
-            state.host_order.push(key.into());
-        }
-        assert_eq!(duplicate(&state, "alias").unwrap().key, "first");
-        state.hosts.get_mut("first").unwrap().server_status.as_mut().unwrap().host_id = Some("different".into());
-        assert!(duplicate(&state, "alias").is_none());
-        let other = state.hosts.get_mut("first").unwrap().server_status.as_mut().unwrap();
-        other.host_id = Some("connection".into());
-        other.instance_id = "different".into();
-        assert!(duplicate(&state, "alias").is_none());
-    }
-
-    #[test]
-    fn cancellation_and_changed_host_keys_wait_for_manual_retry() {
-        assert!(needs_attention(&RexError::Ssh("SSH authentication cancelled".into())));
-        assert!(needs_attention(&RexError::SshHostChanged { host: "dev".into(), line: 1, path: "known_hosts".into() }));
-        assert!(!needs_attention(&RexError::Timeout));
-    }
-}
+mod tests;

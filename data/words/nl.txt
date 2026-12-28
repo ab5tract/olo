@@ -39718,8 +39718,8 @@ Download verifiëren…
 Vertical padding
 Verticale binnenmarge
 
-Waiting for Rex programs to finish before reviewing the update.
-De updatecontrole begint zodra de Rex-programma’s zijn afgesloten.
+Hide the Rex windows to review the update after transfers finish.
+Verberg de Rex-vensters om de update na de overdrachten te bekijken.
 
 Waiting for input
 Wachten op invoer
@@ -39985,8 +39985,8 @@ Ontwikkeling
 Device Access…
 Toegang tot het apparaat…
 
-Displays that lack P3 use sRGB.
-Schermen zonder P3 gebruiken sRGB.
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+Lees RGB-waarden van thema en programma als Display P3 en zet ze zo nodig om naar sRGB.
 
 Edit Shortcut…
 Sneltoets bewerken…
@@ -41925,3 +41925,54 @@ Bij afgedwongen themakleuren wordt het contrast altijd aangepast.
 
 the app runtime
 de runtime voor apps
+
+Choose another SSH agent before removing the socket for {}.
+Kies een andere SSH-agent voordat u de socket voor {} verwijdert.
+
+Secretive requires macOS. Choose another SSH agent.
+Secretive vereist macOS. Kies een andere SSH-agent.
+
+Set the socket for {} in Preferences before choosing this agent.
+Stel in Voorkeuren de socket voor {} in voordat u deze agent kiest.
+
+Socket for
+Socket voor
+
+The path for {} doesn’t point to a socket.
+Het pad voor {} verwijst niet naar een socket.
+
+The socket for {} is unavailable. Check the path in Preferences.
+De socket voor {} is niet beschikbaar. Controleer het pad in Voorkeuren.
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{} heeft niet gereageerd. Start de agent of controleer de socket in Voorkeuren.
+
+{} has no keys. Add a key or unlock the agent.
+{} heeft geen sleutels. Voeg een sleutel toe of ontgrendel de agent.
+
+Add agents under “Custom socket”.
+Voeg agenten toe onder ‘Aangepaste socket’.
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+Voer het absolute socketpad van de agent in.
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+agent socket pad 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+Hier heeft een agent zijn werk afgerond
+
+An agent is waiting for you here
+Hier wacht een agent op u
+
+An agent stopped on an error here
+Hier is een agent gestopt door een fout

@@ -15,7 +15,8 @@ use serde_json::json;
 use super::{Choices, Kind, Settings, SettingsModel, setting, supported};
 
 const FILE: &str = "preferences.json";
-const VERSION: u32 = 2;
+const PALETTE_VERSION: u32 = 2;
+const SOCKET_VERSION: u32 = 3;
 const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -52,7 +53,7 @@ impl SettingsModel {
             Err(e) => return Err(e),
         };
         let saved: Profile = serde_json::from_slice(&bytes)?;
-        if !matches!(saved.version, 1 | VERSION) {
+        if !matches!(saved.version, 1 | PALETTE_VERSION | SOCKET_VERSION) || (saved.version < SOCKET_VERSION && !saved.choices.agent_sockets.is_empty()) {
             return Err(invalid("This version of Olo Rex Client cannot read the preferences file."));
         }
         for (id, value) in saved.choices.values {
@@ -71,7 +72,7 @@ impl SettingsModel {
             }
             model.choices.values.insert(id, value);
         }
-        Self::validate_agent(model.ssh_agent().0, model.text("client.setting.remote_hosts.ssh.custom_path")).map_err(invalid)?;
+        model.load_sockets(saved.choices.agent_sockets).map_err(invalid)?;
         for (id, theme) in saved.choices.palettes {
             if !matches!(id.as_str(), "client.setting.themes.light.palette" | "client.setting.themes.dark.palette") || theme.palette.len() != 256 || theme.name != model.text(&id) {
                 return Err(invalid("The saved terminal palette is invalid."));
@@ -89,7 +90,8 @@ impl SettingsModel {
     pub fn save(&self, profile: &Path) -> io::Result<()> {
         let mut choices = self.choices.clone();
         choices.values.retain(|id, _| supported(id));
-        let bytes = serde_json::to_vec_pretty(&Profile { version: VERSION, choices })?;
+        let version = if choices.agent_sockets.is_empty() { PALETTE_VERSION } else { SOCKET_VERSION };
+        let bytes = serde_json::to_vec_pretty(&Profile { version, choices })?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(invalid("The preferences file exceeds the size limit."));
         }

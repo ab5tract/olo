@@ -540,8 +540,12 @@ pub fn init_app(mut settings: Settings, _initial_cwd: Option<String>, _restored:
     hub.start_screens_service();
     crate::manage::spawn(&hub);
 
-    // How the SSH agent stands, asked once and off this thread, for Diagnostics.
-    let agent_override = crate::hub::routes::agent(settings.ssh_agent_socket.map(PathBuf::from));
+    // Named agents may ask for approval. Only an explicit operation
+    // should contact one, never the startup diagnostics.
+    let (agent_override, provider) = crate::hub::routes::selected_agent(settings.ssh_agent_socket.map(PathBuf::from));
+    if provider.is_some() {
+        return;
+    }
     let _ = std::thread::Builder::new().name("rex-ssh-probe".into()).spawn(move || {
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             let status = rt.block_on(olo_rex_client::inspect_ssh_agent(agent_override.as_deref()));

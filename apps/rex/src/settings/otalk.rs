@@ -2,6 +2,7 @@
 //! values from Olo Rex Client without importing host grants or changing
 //! the desktop's Preferences.
 
+pub(crate) mod agents;
 mod catalog;
 mod contract;
 mod library;
@@ -220,6 +221,8 @@ pub struct Typography {
 #[serde(deny_unknown_fields)]
 struct Choices {
     values: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    agent_sockets: BTreeMap<String, String>,
     #[serde(default)]
     palettes: BTreeMap<String, olo_rex_vt::TerminalTheme>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -238,7 +241,13 @@ pub struct SettingsModel {
 
 impl SettingsModel {
     pub fn from_native(native: &Settings) -> Self {
-        let mut choices = Choices { values: SETTINGS.iter().map(|s| (s.id.into(), s.default_value())).collect(), palettes: BTreeMap::new(), custom_themes: BTreeMap::new(), last_right: false };
+        let mut choices = Choices {
+            values: SETTINGS.iter().map(|s| (s.id.into(), s.default_value())).collect(),
+            agent_sockets: BTreeMap::new(),
+            palettes: BTreeMap::new(),
+            custom_themes: BTreeMap::new(),
+            last_right: false,
+        };
         let v = &mut choices.values;
         let scheme = match native.scheme_choice {
             SchemeChoice::Auto => "auto",
@@ -384,20 +393,6 @@ impl SettingsModel {
         Ok(())
     }
 
-    fn validate_agent(agent: &str, socket: &str) -> Result<(), String> {
-        match agent {
-            "system" => Ok(()),
-            "custom" if std::path::Path::new(socket).is_absolute() => Ok(()),
-            "custom" => Err("Set the custom socket path before choosing the custom SSH agent.".into()),
-            _ => Err("That SSH agent is not available on this desktop.".into()),
-        }
-    }
-
-    pub fn ssh_agent(&self) -> (&str, Option<&std::path::Path>) {
-        let socket = self.text("client.setting.remote_hosts.ssh.custom_path");
-        (self.text("client.setting.remote_hosts.ssh.agent"), (!socket.is_empty()).then(|| std::path::Path::new(socket)))
-    }
-
     pub fn developer_mode(&self) -> bool {
         self.flag("client.setting.developer.mode.enabled")
     }
@@ -450,8 +445,8 @@ impl SettingsModel {
 
     pub fn apply(&mut self, id: &str, args: &Value) -> Result<Effect, String> {
         let setting = setting(id)?;
-        let value = if id == "client.setting.remote_hosts.ssh.agent" && args.as_object().is_some_and(|args| args.is_empty()) {
-            json!(if self.ssh_agent().0 == "custom" { "system" } else { "custom" })
+        let value = if id == agents::AGENT && args.as_object().is_some_and(|args| args.is_empty()) {
+            json!(self.next_agent(setting))
         } else {
             setting.proposed(self.value(id), args)?
         };
@@ -460,8 +455,8 @@ impl SettingsModel {
         }
         match id {
             "client.setting.terminal.shell.command" => Self::check_shell_quotes(value.as_str().unwrap())?,
-            "client.setting.remote_hosts.ssh.agent" => Self::validate_agent(value.as_str().unwrap(), self.text("client.setting.remote_hosts.ssh.custom_path"))?,
-            "client.setting.remote_hosts.ssh.custom_path" => Self::validate_agent(self.ssh_agent().0, value.as_str().unwrap())?,
+            agents::AGENT => self.choose_agent(value.as_str().unwrap())?,
+            agents::SOCKET => Self::validate_agent(self.text(agents::AGENT), value.as_str().unwrap(), &self.choices.agent_sockets)?,
             "client.setting.interface.toolbar.layout" if value != "above" => self.choices.last_right = value == "right",
             "client.setting.themes.light.palette" | "client.setting.themes.dark.palette" => return self.set_palette(id, value.as_str().unwrap()),
             _ => {}
@@ -497,14 +492,23 @@ impl SettingsModel {
             let key = &s.id[PREFIX.len()..];
             (scope == "all" || scope == key || key.strip_prefix(scope).is_some_and(|s| s.starts_with('.')) || scope.eq_ignore_ascii_case(s.group)) && supported(s.id)
         };
-        // A single-row reset must not leave a custom agent without its socket.
+        // A single-row reset must leave the selected agent with its socket.
+        // Only a group reset includes the other providers’ paths.
         let agent_after = |id: &str| {
             let spec = setting(id).expect("SSH preference");
             if !selected(spec) { self.value(id).clone() } else { before.as_ref().map_or_else(|| spec.default_value(), |old| old.values[id].clone()) }
         };
-        Self::validate_agent(agent_after("client.setting.remote_hosts.ssh.agent").as_str().unwrap(), agent_after("client.setting.remote_hosts.ssh.custom_path").as_str().unwrap())?;
+        let restore_paths = selected(setting(agents::AGENT)?) && selected(setting(agents::SOCKET)?);
+        let paths = restore_paths.then(|| before.as_ref().map(|old| old.agent_sockets.clone()).unwrap_or_default());
+        Self::validate_agent(agent_after(agents::AGENT).as_str().unwrap(), agent_after(agents::SOCKET).as_str().unwrap(), paths.as_ref().unwrap_or(&self.choices.agent_sockets))?;
         let mut found = false;
         let mut effects = Vec::new();
+        if let Some(paths) = paths
+            && paths != self.choices.agent_sockets
+        {
+            self.choices.agent_sockets = paths;
+            effects.push(Effect::Connection);
+        }
         for setting in SETTINGS.iter().filter(|s| selected(s)) {
             let id = setting.id;
             found = true;

@@ -16,6 +16,10 @@ const WAIT: Duration = Duration::from_secs(5);
 /// The child uses only its own settings, runtime directory and headless display.
 /// Keep the test binary's library path when Cargo supplies one.
 pub(super) fn isolated(test: &str, demo: bool) -> bool {
+    isolated_in(test, demo, None)
+}
+
+pub(super) fn isolated_in(test: &str, demo: bool, language: Option<&str>) -> bool {
     let home = crate::test_dir::new("rex-ui-");
     if olo_kit::lint::own_program_with(test, |cmd| {
         cmd.env_clear().env("OLO_HEADLESS", "1");
@@ -32,6 +36,9 @@ pub(super) fn isolated(test: &str, demo: bool) -> bool {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
+        }
+        if let Some(language) = language {
+            cmd.env("OLO_LANGUAGE", language);
         }
         for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"] {
             cmd.env(key, home.path());

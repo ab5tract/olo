@@ -40453,8 +40453,8 @@ Verifying the download…
 Vertical padding
 Отступы по вертикали
 
-Waiting for Rex programs to finish before reviewing the update.
-Когда программы в Rex завершат работу, откроется окно обновления.
+Hide the Rex windows to review the update after transfers finish.
+Скройте окна Rex, чтобы проверить обновление после завершения передачи файлов.
 
 Waiting for input
 Ожидание ввода
@@ -40720,8 +40720,8 @@ Developer
 Device Access…
 Доступ устройств…
 
-Displays that lack P3 use sRGB.
-На дисплеях без поддержки P3 используется sRGB.
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+Читать RGB-значения темы и программы как Display P3. При необходимости переводить их в sRGB.
 
 Edit Shortcut…
 Изменить сочетание…
@@ -42660,3 +42660,54 @@ Forcing theme colors always adjusts contrast.
 
 the app runtime
 среда выполнения приложений
+
+Choose another SSH agent before removing the socket for {}.
+Прежде чем удалить сокет для {}, выберите другой SSH-агент.
+
+Secretive requires macOS. Choose another SSH agent.
+Для Secretive требуется macOS. Выберите другой SSH-агент.
+
+Set the socket for {} in Preferences before choosing this agent.
+Прежде чем выбрать этот агент, укажите сокет для {} в настройках.
+
+Socket for
+Сокет для агента
+
+The path for {} doesn’t point to a socket.
+Путь для {} не указывает на сокет.
+
+The socket for {} is unavailable. Check the path in Preferences.
+Сокет для {} недоступен. Проверьте путь в настройках.
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+От {} нет ответа. Запустите агент или проверьте его сокет в настройках.
+
+{} has no keys. Add a key or unlock the agent.
+У {} нет ключей. Добавьте ключ или разблокируйте агент.
+
+Add agents under “Custom socket”.
+Добавьте агентов в разделе «Свой сокет».
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+Введите абсолютный путь к сокету агента.
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+агент сокет путь 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+Здесь агент завершил работу
+
+An agent is waiting for you here
+Здесь агент ждёт вашего ответа
+
+An agent stopped on an error here
+Здесь агент остановился из-за ошибки

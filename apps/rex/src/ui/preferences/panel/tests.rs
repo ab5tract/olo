@@ -73,7 +73,16 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
             if matches!(setting.kind, Kind::Number(..)) {
                 let reading = editor.value.as_deref().unwrap();
                 assert!(row.name.as_deref().unwrap().split("  ").any(|s| s == reading), "{id}: {row:?} shows another reading than {editor:?}");
-                assert!(controls.iter().any(|n| n.role == "Label" && !n.offscreen && n.name.as_deref() == Some(reading)), "{id} hides the slider reading");
+                let display = controls.iter().find(|n| n.role == "Label" && !n.offscreen && n.name.as_deref() == Some(reading)).expect("a reading next to the slider");
+                assert!(display.x >= editor.x + editor.width && display.y < editor.y + editor.height && display.y + display.height > editor.y);
+                let ink = lint::drawn(&window, olo_kit::review::drawn_text);
+                let readings = ink.iter().filter(|t| t.label == reading && t.middle >= editor.y && t.middle < editor.y + editor.height).count();
+                assert_eq!(readings, 1, "{id} must paint its value once next to the track");
+            }
+            if id == "client.setting.remote_hosts.ssh.custom_path" {
+                let provider = find("ComboBox", "Socket for");
+                assert!(provider.width > 0. && provider.x + provider.width <= editor.x);
+                assert!(editor.x + editor.width <= find("Button", "Apply").x);
             }
             if setting.group == "Themes" && matches!(setting.kind, Kind::Text(_)) {
                 find("Button", "Import Theme…");
@@ -109,6 +118,58 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
         }
         window.close();
     }
+}
+
+#[test]
+fn the_socket_editor_keeps_drafts_and_late_replies_with_their_provider() {
+    let test = "ui::preferences::panel::tests::the_socket_editor_keeps_drafts_and_late_replies_with_their_provider";
+    let Some(_desk) = crate::ui::client_tests::Desk::open_otalk(test) else { return };
+    let root = crate::test_dir::with_limit("rex-names-", 87);
+    let custom = root.path().join("custom.sock");
+    let named = root.path().join("named.sock");
+    drop(std::os::unix::net::UnixDatagram::bind(&named).unwrap());
+    otalk::update(|model| model.apply(agents::SOCKET, &json!({"value":custom}))).unwrap();
+    install(Ok(fixture())).unwrap();
+    open(Some(agents::SOCKET)).unwrap();
+    let window = PANEL.lock().unwrap().window.clone().unwrap();
+    let path = named.to_str().unwrap().to_owned();
+    lint::drawn(&window, move |cx| {
+        cx.update_main_view(|v: &mut Panel, cx| {
+            v.select_socket(1, cx);
+            assert!(v.field.read(cx).text().is_empty());
+            v.field.update(cx, |f, cx| f.replace_all(&path, cx));
+            v.accept(cx);
+            v.select_socket(2, cx);
+            assert!(v.field.read(cx).text().is_empty());
+            v.field.update(cx, |f, cx| f.replace_all("unfinished", cx));
+            v.message(Event::Finished(agents::SOCKET, Some("1password"), Err("late".into())), cx);
+            assert!(v.problem.is_none());
+            assert_eq!(v.field.read(cx).text(), "unfinished");
+        })
+        .unwrap();
+    });
+    // Wait behind Apply in the same queue without changing any setting.
+    let (send, done) = std::sync::mpsc::channel();
+    enqueue(Box::new(|_| Ok((Effect::None, Value::Null))), Box::new(move |result| send.send(result).unwrap())).unwrap();
+    done.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let rows = bridge::snapshot().unwrap();
+    let row = rows.iter().find(|row| row.id == agents::AGENT).unwrap();
+    assert_eq!(row.choices, ["system", "1password", "custom"]);
+    assert_eq!(otalk::current().text(agents::AGENT), "system");
+    assert_eq!(otalk::current().provider_socket("bitwarden"), "");
+    let text = lint::drawn(&window, |cx| {
+        cx.update_main_view(|v: &mut Panel, cx| {
+            let mut text = Vec::new();
+            for index in [2, 1, 0] {
+                v.select_socket(index, cx);
+                text.push(v.field.read(cx).text().to_owned());
+            }
+            text
+        })
+        .unwrap()
+    });
+    assert_eq!(text, ["unfinished", named.to_str().unwrap(), custom.to_str().unwrap()]);
+    window.close();
 }
 
 #[test]
@@ -494,6 +555,67 @@ fn play_uses_the_selected_activity_sound_and_volume_without_a_banner() {
     edit(volume, json!({"reset":true}));
     assert_eq!(play(), [Sent::Cue("bell".into(), 0.65)]);
     window.close();
+}
+
+#[test]
+fn tall_panels_wrap_translated_hints_but_keep_the_editor_and_its_selection() {
+    let test = "ui::preferences::panel::tests::tall_panels_wrap_translated_hints_but_keep_the_editor_and_its_selection";
+    if !crate::ui::client_tests::isolated_in(test, false, Some("de")) {
+        return;
+    }
+    let _lint = lint::Lint::new();
+    const P3: &str = "client.setting.terminal.colors.display_p3";
+    const DETAIL: &str = "Read theme and program RGB as Display P3. Convert to sRGB if needed.";
+    let german = words::tr(DETAIL);
+    assert_ne!(german, DETAIL);
+    let mut book = fixture();
+    for item in book.sections.iter_mut().flat_map(|s| &mut s.items) {
+        match item.id.as_str() {
+            P3 => item.detail = DETAIL.into(),
+            FILL => item.detail = "Alle Tabs anzeigen.".into(),
+            SIZE => {
+                item.label = "Schriftgröße für alle neuen und bereits geöffneten Terminals in diesem Fenster".into();
+                item.detail = [german; 3].join(" ");
+            }
+            _ => {}
+        }
+    }
+    let layout = Arc::new(Layout::new(book).unwrap());
+    for (id, width, height, lines, clipped) in [(P3, 416., 464., 2, false), (SIZE, 416., 464., 2, true), (FILL, 416., 464., 1, false), (P3, 416., 320., 1, true), (P3, 330., 207., 0, false)] {
+        let layout = layout.clone();
+        let index = layout.position(id).unwrap();
+        let detail = of_text(&layout.item(index).detail).to_string();
+        let name = of_text(&layout.item(index).label).to_string();
+        let window = olo_kit::open_window(WindowOptions::new("Preferences", width, height), move |cx| Panel::new(layout, Some(index), cx));
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            lint::drawn(&window, move |cx| cx.set_headless_scale(scale));
+            lint::until_drawn(&window, "the requested scale", move |_, cx| cx.scale_factor() == scale);
+            let nodes = lint::drawn(&window, |cx| agent::tree(cx).nodes);
+            let visible = || nodes.iter().filter(|n| !n.offscreen);
+            let row = visible().find(|n| n.role == "Row" && n.selected == Some(true)).unwrap();
+            let editor = visible().find(|n| matches!(n.role.as_str(), "Slider" | "CheckBox") && n.name.as_deref() == Some(name.as_str())).unwrap_or_else(|| {
+                let actual: Vec<_> = visible().filter(|n| n.role != "Row").map(|n| (&n.role, &n.name)).collect();
+                panic!("Missing {name:?} for {id} at {width} × {height}, scale {scale}. Found {actual:?}")
+            });
+            let button = visible().find(|n| n.role == "Button" && n.name.as_deref() == Some(words::tr("Revert"))).unwrap();
+            assert!(row.y + row.height <= editor.y && editor.enabled && editor.height > 0.);
+            assert!(editor.y + editor.height <= button.y && button.y + button.height <= height + 1.);
+            let hint = visible().find(|n| n.role == "Label" && n.name.as_deref() == Some(detail.as_str()));
+            if lines == 0 {
+                assert!(hint.is_none());
+                continue;
+            }
+            let hint = hint.unwrap();
+            assert!(row.y + row.height <= hint.y && hint.y + hint.height <= editor.y);
+            let paint = lint::drawn(&window, olo_kit::review::drawn_text);
+            let count = paint.iter().filter(|t| t.middle >= hint.y && t.middle < hint.y + hint.height).count();
+            assert_eq!(count, lines, "{id} at {width} × {height}, scale {scale}");
+            let full = detail.clone();
+            let cut = lint::drawn(&window, move |cx| cx.cut_texts().iter().any(|(_, text)| text.as_str() == full));
+            assert_eq!(cut, clipped, "{id} at {width} × {height}, scale {scale}");
+        }
+        window.close();
+    }
 }
 
 #[test]

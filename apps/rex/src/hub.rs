@@ -11867,7 +11867,8 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             } else {
                 None
             };
-            let endpoint = match self.route(&endpoint_raw) {
+            let (agent_socket, provider) = routes::selected_agent(None);
+            let endpoint = match self.route_with_agent(&endpoint_raw, agent_socket) {
                 Ok(ep) => ep,
                 Err(e @ olo_rex_client::RexError::ServerUnavailable(_)) => {
                     {
@@ -12531,7 +12532,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     attempt += 1;
                     let interrupted = screen.is_some() && screen != crate::ui::sign_in::screen() && matches!(&e, olo_rex_client::RexError::Ssh(why) if why == "SSH authentication cancelled");
                     let manual = crate::alternate::profile().is_some() && !interrupted && routes::needs_attention(&e);
-                    let err_msg = if manual { routes::login_error(&endpoint, &e, agent_issue).await } else { e.to_string() };
+                    let err_msg = if manual { routes::login_error(&endpoint, &e, agent_issue, provider).await } else { e.to_string() };
                     let reconnect_seq = {
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(h) = st.hosts.get_mut(&host_key).filter(|h| h.host_instance_id == host_inst_id && h.retry.as_ref().is_some_and(|r| Arc::ptr_eq(r, &retry))) {
@@ -15326,10 +15327,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
     /// Rex's own Go to Anything listed these in a window of its own;
     /// Olo's palette is where a person looks for a thing.
     fn write_palette_index(&self) {
-        // (Kept as the panes' file is: never the demo's made-up sessions,
-        // nor a test's, which wrote this computer's own index until
-        // 2026-12-09: the live Rex's sessions gone from the palette.)
-        if !kept_panes::on() {
+        // Palette launches these rows with standalone olo-rex. OTalk
+        // publishes the active window's commands through its menu.
+        if crate::alternate::profile().is_some() || !kept_panes::on() {
             return;
         }
         let entries: Vec<PaletteEntry> = {

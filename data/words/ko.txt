@@ -39352,8 +39352,8 @@ Verifying the download…
 Vertical padding
 상하 여백
 
-Waiting for Rex programs to finish before reviewing the update.
-업데이트를 검토하기 전에 Rex 프로그램이 종료되기를 기다리고 있습니다.
+Hide the Rex windows to review the update after transfers finish.
+Rex 창을 숨기면 전송이 끝난 후 업데이트를 검토할 수 있습니다.
 
 Waiting for input
 입력 대기 중
@@ -39619,8 +39619,8 @@ Developer
 Device Access…
 기기 접근 권한…
 
-Displays that lack P3 use sRGB.
-P3를 지원하지 않는 디스플레이에서는 sRGB를 사용합니다.
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+테마와 프로그램의 RGB 값을 Display P3로 해석하고 필요하면 sRGB로 변환합니다.
 
 Edit Shortcut…
 단축키 편집…
@@ -41559,3 +41559,54 @@ Forcing theme colors always adjusts contrast.
 
 the app runtime
 앱 런타임
+
+Choose another SSH agent before removing the socket for {}.
+{} 소켓을 제거하기 전에 다른 SSH 에이전트를 선택하세요.
+
+Secretive requires macOS. Choose another SSH agent.
+Secretive를 사용하려면 macOS가 필요합니다. 다른 SSH 에이전트를 선택하세요.
+
+Set the socket for {} in Preferences before choosing this agent.
+이 에이전트를 선택하기 전에 환경설정에서 {} 소켓을 설정하세요.
+
+Socket for
+소켓을 사용할 에이전트
+
+The path for {} doesn’t point to a socket.
+{} 경로가 소켓을 가리키지 않습니다.
+
+The socket for {} is unavailable. Check the path in Preferences.
+{} 소켓을 사용할 수 없습니다. 환경설정에서 경로를 확인하세요.
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{}에서 응답이 없습니다. 에이전트를 시작하거나 환경설정에서 소켓을 확인하세요.
+
+{} has no keys. Add a key or unlock the agent.
+{}에 키가 없습니다. 키를 추가하거나 에이전트의 잠금을 해제하세요.
+
+Add agents under “Custom socket”.
+“사용자 지정 소켓”에서 에이전트를 추가하세요.
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+에이전트 소켓의 절대 경로를 입력하세요.
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+에이전트 소켓 경로 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+여기서 에이전트가 작업을 마쳤습니다
+
+An agent is waiting for you here
+여기서 에이전트가 응답을 기다리고 있습니다
+
+An agent stopped on an error here
+여기서 에이전트가 오류로 중지되었습니다

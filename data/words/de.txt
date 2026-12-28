@@ -39718,8 +39718,8 @@ Download wird verifiziert …
 Vertical padding
 Vertikaler Innenabstand
 
-Waiting for Rex programs to finish before reviewing the update.
-Die Update-Prüfung beginnt, sobald die Rex-Programme beendet sind.
+Hide the Rex windows to review the update after transfers finish.
+Blende die Rex-Fenster aus, um das Update nach den Übertragungen zu prüfen.
 
 Waiting for input
 Warten auf Eingabe
@@ -39985,8 +39985,8 @@ Entwicklung
 Device Access…
 Gerätezugriff …
 
-Displays that lack P3 use sRGB.
-Bildschirme ohne P3 verwenden sRGB.
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
+RGB-Werte aus Thema und Programm als Display P3 lesen und bei Bedarf in sRGB umrechnen.
 
 Edit Shortcut…
 Kürzel bearbeiten …
@@ -41925,3 +41925,54 @@ Bei erzwungenen Themenfarben wird der Kontrast immer angepasst.
 
 the app runtime
 die App-Laufzeitumgebung
+
+Choose another SSH agent before removing the socket for {}.
+Wählen Sie einen anderen SSH-Agenten, bevor Sie den Socket für {} entfernen.
+
+Secretive requires macOS. Choose another SSH agent.
+Secretive setzt macOS voraus. Wählen Sie einen anderen SSH-Agenten.
+
+Set the socket for {} in Preferences before choosing this agent.
+Legen Sie den Socket für {} in den Einstellungen fest, bevor Sie diesen Agenten auswählen.
+
+Socket for
+Socket für
+
+The path for {} doesn’t point to a socket.
+Der Pfad für {} verweist auf keinen Socket.
+
+The socket for {} is unavailable. Check the path in Preferences.
+Der Socket für {} ist nicht verfügbar. Prüfen Sie den Pfad in den Einstellungen.
+
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{} hat nicht geantwortet. Starten Sie den Agenten oder prüfen Sie seinen Socket in den Einstellungen.
+
+{} has no keys. Add a key or unlock the agent.
+{} hat keine Schlüssel. Fügen Sie einen Schlüssel hinzu oder entsperren Sie den Agenten.
+
+Add agents under “Custom socket”.
+Fügen Sie Agenten unter „Eigener Socket“ hinzu.
+
+Bitwarden
+Bitwarden
+
+Enter the agent’s absolute socket path.
+Geben Sie den absoluten Socket-Pfad des Agenten ein.
+
+GnuPG Agent
+GnuPG Agent
+
+YubiKey Agent
+YubiKey Agent
+
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+Agent Socket Pfad 1Password Bitwarden YubiKey GnuPG GPG
+
+An agent has finished here
+Hier hat ein Agent seine Arbeit abgeschlossen
+
+An agent is waiting for you here
+Hier wartet ein Agent auf Sie
+
+An agent stopped on an error here
+Ein Fehler hat hier einen Agenten gestoppt

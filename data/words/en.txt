@@ -13116,7 +13116,7 @@ Use {} the next time you connect to {}? The current connection will stay open.
 Verifying Rex on the host…
 Verifying the download…
 Vertical padding
-Waiting for Rex programs to finish before reviewing the update.
+Hide the Rex windows to review the update after transfers finish.
 Waiting for input
 Waiting for the host.
 Waiting for the local server…
@@ -13205,7 +13205,7 @@ Delete Theme
 Delete Theme…
 Developer
 Device Access…
-Displays that lack P3 use sRGB.
+Read theme and program RGB as Display P3. Convert to sRGB if needed.
 Edit Shortcut…
 Enter an absolute socket path before choosing a custom SSH agent.
 Experiments
@@ -13852,3 +13852,20 @@ Use the nearest theme color and adjust contrast.
 Turn on Developer mode to see experimental settings.
 Forcing theme colors always adjusts contrast.
 the app runtime
+Choose another SSH agent before removing the socket for {}.
+Secretive requires macOS. Choose another SSH agent.
+Set the socket for {} in Preferences before choosing this agent.
+Socket for
+The path for {} doesn’t point to a socket.
+The socket for {} is unavailable. Check the path in Preferences.
+{} didn’t respond. Start the agent or check its socket in Preferences.
+{} has no keys. Add a key or unlock the agent.
+Add agents under “Custom socket”.
+Bitwarden
+Enter the agent’s absolute socket path.
+GnuPG Agent
+YubiKey Agent
+agent socket path 1Password Bitwarden YubiKey GnuPG GPG
+An agent has finished here
+An agent is waiting for you here
+An agent stopped on an error here

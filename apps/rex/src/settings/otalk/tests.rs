@@ -284,6 +284,153 @@ fn platform_choices_are_a_subset_of_the_reference_contract() {
 }
 
 #[test]
+fn an_unconfigured_agent_names_the_missing_provider_without_changing_the_choice() {
+    let mut model = SettingsModel::from_native(&Settings::default());
+    let agent = "client.setting.remote_hosts.ssh.agent";
+    for (id, name) in [("secretive", "Secretive"), ("1password", "1Password"), ("bitwarden", "Bitwarden"), ("yubikey_agent", "YubiKey Agent"), ("gpg_agent", "GnuPG Agent")] {
+        let before = model.choices.clone();
+        let why = model.apply(agent, &json!({"value":id})).unwrap_err();
+        assert!(why.contains(name), "{id}: {why}");
+        assert_eq!(model.choices, before);
+    }
+}
+
+#[test]
+fn a_named_agent_survives_restart_without_its_socket_or_a_system_fallback() {
+    let native = Settings::default();
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("preferences.json");
+    let agent = "client.setting.remote_hosts.ssh.agent";
+    let custom = "client.setting.remote_hosts.ssh.custom_path";
+    let old = root.path().join("custom.sock");
+    let named = root.path().join("missing.sock");
+    let mut model = SettingsModel::from_native(&native);
+    model.apply(custom, &json!({"value":old})).unwrap();
+    model.apply(SIZE, &json!({"value":15})).unwrap();
+    model.save(root.path()).unwrap();
+    let mut data: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(data["version"], 2);
+    assert!(data["choices"].get("agent_sockets").is_none());
+    data["version"] = json!(3);
+    data["choices"]["values"][agent] = json!("bitwarden");
+    data["choices"]["agent_sockets"] = json!({"bitwarden":named});
+    fs::write(&file, data.to_string()).unwrap();
+    let mut saved = SettingsModel::load(root.path(), &native).unwrap();
+    assert_eq!(saved.ssh_agent(), ("bitwarden", Some(named.as_path())));
+    assert_eq!(olo_rex_client::ssh::resolve_agent_socket(saved.ssh_agent().1), Some(named.clone()));
+    assert_eq!(saved.read(custom), Some(json!(old)));
+    assert_eq!(saved.read(SIZE), model.read(SIZE));
+    saved.apply(agent, &json!({"value":"custom"})).unwrap();
+    assert_eq!(saved.ssh_agent(), ("custom", Some(old.as_path())));
+    let failed = saved.apply(agent, &json!({"value":"bitwarden"})).unwrap_err();
+    assert!(failed.contains("Bitwarden") && !failed.contains("missing.sock"));
+    assert_eq!(saved.ssh_agent(), ("custom", Some(old.as_path())));
+    saved.revert("remote_hosts.ssh").unwrap();
+    assert_eq!(saved.ssh_agent(), ("bitwarden", Some(named.as_path())));
+    saved.save(root.path()).unwrap();
+    let restored: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(restored, data);
+}
+
+#[test]
+fn named_socket_edits_migrate_old_profiles_and_preserve_the_custom_choice() {
+    use agents::{AGENT, PROVIDERS, SOCKET};
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = crate::test_dir::with_limit("rex-paths-", 86);
+    let native = Settings::default();
+    let file = dir.path().join("preferences.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let custom = dir.path().join("custom.sock");
+    let plain = dir.path().join("text");
+    fs::write(&plain, []).unwrap();
+    let mut original = SettingsModel::from_native(&native);
+    original.apply(SIZE, &json!({"value":17})).unwrap();
+    original.apply(LIGHT, &json!({"value":"1=#0a2179"})).unwrap();
+    original.apply(SOCKET, &json!({"value":custom})).unwrap();
+    original.apply(AGENT, &json!({"value":"custom"})).unwrap();
+    original.save(dir.path()).unwrap();
+    let mut legacy = read();
+    for (key, _) in PROVIDERS {
+        // Leave just the filesystem node. No process listens on it.
+        drop(UnixDatagram::bind(dir.path().join(key)).unwrap());
+    }
+    for version in [1, 2] {
+        legacy["version"] = json!(version);
+        fs::write(&file, legacy.to_string()).unwrap();
+        let mut model = SettingsModel::load(dir.path(), &native).unwrap();
+        assert_eq!(model.ssh_agent(), ("custom", Some(custom.as_path())));
+        let baseline = model.choices.clone();
+        assert_eq!(model.choices_for(setting(AGENT).unwrap()), ["system", "custom"]);
+        for (key, label) in PROVIDERS {
+            let path = dir.path().join(key);
+            assert!(model.save_socket(key, plain.to_str().unwrap()).unwrap_err().contains(label));
+            assert!(model.save_socket(key, "relative").is_err());
+            model.save_socket(key, path.to_str().unwrap()).unwrap();
+            assert_eq!(model.ssh_agent(), ("custom", Some(custom.as_path())));
+        }
+        assert_eq!(model.choices_for(setting(AGENT).unwrap()), ["system", "1password", "bitwarden", "yubikey_agent", "gpg_agent", "custom"]);
+        model.apply(AGENT, &json!({})).unwrap();
+        assert_eq!(model.text(AGENT), "system");
+        for (key, _) in PROVIDERS {
+            model.apply(AGENT, &json!({})).unwrap();
+            let path = dir.path().join(key);
+            assert_eq!(model.ssh_agent(), (key, Some(path.as_path())));
+            assert!(model.save_socket(key, "").is_err());
+            assert!(model.reset_socket(key, false).is_err());
+            assert_eq!(model.read(SOCKET), Some(json!(custom)));
+        }
+        model.save(dir.path()).unwrap();
+        assert_eq!(read()["version"], 3);
+        let mut reopened = SettingsModel::load(dir.path(), &native).unwrap();
+        assert_eq!(reopened.choices, model.choices);
+        reopened.reset_socket("bitwarden", false).unwrap();
+        assert_eq!(reopened.socket_buttons(Some("bitwarden")), (false, true));
+        assert_eq!(reopened.choices_for(setting(AGENT).unwrap()), ["system", "1password", "yubikey_agent", "gpg_agent", "custom"]);
+        reopened.reset_socket("bitwarden", true).unwrap();
+        assert_eq!(reopened.choices, model.choices);
+        reopened.defaults(SOCKET).unwrap();
+        reopened.apply(AGENT, &json!({})).unwrap();
+        assert_eq!(reopened.text(AGENT), "system");
+        reopened.defaults("remote_hosts.ssh").unwrap();
+        assert!(reopened.choices.agent_sockets.is_empty());
+        reopened.revert("Remote hosts").unwrap();
+        assert_eq!(reopened.choices, model.choices);
+        model.revert("remote_hosts.ssh").unwrap();
+        assert_eq!(model.choices, baseline);
+        model.save(dir.path()).unwrap();
+        assert_eq!(read()["version"], 2);
+        assert!(read()["choices"].get("agent_sockets").is_none());
+        assert_eq!(SettingsModel::load(dir.path(), &native).unwrap().choices, baseline);
+    }
+}
+
+#[test]
+fn invalid_provider_maps_leave_the_original_profile_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preferences.json");
+    let token = agents::AGENT;
+    let valid = dir.path().join("unavailable.sock");
+    for (version, choice, paths) in [
+        (1, "system", json!({"bitwarden":valid})),
+        (2, "system", json!({"bitwarden":valid})),
+        (3, "system", json!({"secretive":valid})),
+        (3, "system", json!({"custom":valid})),
+        (3, "system", json!({"system":valid})),
+        (3, "system", json!({"gpg_agent":""})),
+        (3, "system", json!({"bitwarden":"relative"})),
+        (3, "system", json!({"bitwarden":"/control\n"})),
+        (3, "system", json!({"bitwarden":format!("/{}", "x".repeat(4096))})),
+        (3, "1password", json!({"bitwarden":valid})),
+    ] {
+        let bytes = json!({"version":version, "choices":{"values":{(token):choice}, "agent_sockets":paths}}).to_string();
+        fs::write(&file, &bytes).unwrap();
+        assert!(SettingsModel::load(dir.path(), &Settings::default()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn smoothing_and_synthesis_are_scoped_to_the_alternate_profile() {
     let native = Settings::default();
     let mut alternate = native.clone();

@@ -528,8 +528,17 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
     wait_for("the original dark terminal background", lambda: background() == dark, 8)
     check(profile() == changed, "Font or appearance shortcuts changed another preference.")
     def painted(label, expected):
-        return wait_for(label, lambda: (rgb := background()) and
-                        all(abs(a - b) <= 3 for a, b in zip(rgb, expected)) and rgb, 8)
+        last = None
+
+        def matches():
+            nonlocal last
+            last = background()
+            return last if all(abs(a - b) <= 3 for a, b in zip(last, expected)) else None
+
+        try:
+            return wait_for(label, matches, 8)
+        except TimeoutError as error:
+            raise RuntimeError(f"{label} expected {expected}, saw {last}.") from error
 
     for mode, expected in (("light", light), ("dark", dark)):
         check(command("client.appearance.switch_mode", mode=mode) == mode and profile()["values"][scheme] == mode,
@@ -540,7 +549,10 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
     extended = PREFIX + "themes.dark.extended_palette"
     command("client.theme.change", name="BeOS Dark")
     check(profile()["values"][palette] == "beos-dark", "The theme name did not resolve to its preset.")
-    samples = {"named": painted("named theme", [29, 32, 37])}
+    # Olo converts P3 to sRGB for the capture at gamma 2.2. The red
+    # channel of Tide falls below zero here. Saved RGB stays unchanged.
+    check(profile()["values"][PREFIX + "terminal.colors.display_p3"], "The imported palettes need the saved P3 choice.")
+    samples = {"named": painted("named theme", [28, 32, 37])}
 
     # Both tiny synthetic themes live inside the disposable test desktop.
     import plistlib
@@ -553,7 +565,7 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
             return {"Red Component": r/255, "Green Component": g/255, "Blue Component": b/255}
         plist.write_bytes(plistlib.dumps({"Background Color": color(52, 24, 61), "Foreground Color": color(220, 221, 222),
                                           "Ansi 1 Color": color(88, 33, 22)}, fmt=plistlib.FMT_XML))
-        for file, expected, slot, ink in ((text, [24, 52, 64], 41, [182, 199, 216]), (plist, [52, 24, 61], 1, [88, 33, 22])):
+        for file, expected, slot, ink in ((text, [0, 53, 65], 41, [182, 199, 216]), (plist, [56, 22, 63], 1, [88, 33, 22])):
             command("client.theme.import", path=str(file))
             saved = profile()
             chosen = saved["palettes"][palette]
@@ -562,7 +574,7 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
             imported[file.stem] = dict(colors=chosen, kept=[41] if slot == 41 else [], harmonious=True)
             check(saved["custom_themes"] == imported, "Import did not retain the exact named colors.")
             file.unlink()
-            samples[file.suffix] = painted("imported terminal background", expected)
+            samples[file.suffix] = painted(f"{file.name} terminal background", expected)
     # Defaults and Revert affect the selection. The saved colors stay available.
     check(not initial.get("custom_themes") and not changed.get("custom_themes"), "Expected a fresh theme library.")
     initial = dict(initial, custom_themes=imported)
