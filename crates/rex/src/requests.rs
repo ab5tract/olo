@@ -294,6 +294,27 @@ impl ControlClient {
         self.call_raw("block.event", Some(json!({"session_id":session_id,"block_id":block_id,"event":{"type":kind,"payload":payload}}))).await
     }
 
+    /// Rex's file browser moves one row per report, even if the delta
+    /// names several lines. Keep identical reports in flight together
+    /// and finish every reply before a click or a change of direction.
+    pub async fn browser_wheel(&self, session_id: &str, block_id: &str, (x, y): (u16, u16), mods: &str, lines_down: i8) -> Result<(), RexError> {
+        use futures_util::{StreamExt, stream::FuturesOrdered};
+
+        let event = || BlockEvent::Wheel(json!({"x":x, "y":y, "mods":mods, "delta_x":0, "delta_y":lines_down.signum(), "delta_z":0, "delta_mode":"line"}));
+        if lines_down.unsigned_abs() == 1 {
+            return self.block_event(session_id, block_id, event()).await.map(|_| ());
+        }
+        let mut replies = FuturesOrdered::new();
+        for _ in 0..lines_down.unsigned_abs() {
+            replies.push_back(self.block_event(session_id, block_id, event()));
+        }
+        let mut result = Ok(());
+        while let Some(reply) = replies.next().await {
+            result = result.and(reply.map(|_| ()));
+        }
+        result
+    }
+
     pub async fn terminal_input(&self, session_id: &str, block_id: &str, parts: &[InputPart]) -> Result<RpcResult<InputResponse>, RexError> {
         if parts.is_empty() {
             return Err(RexError::Protocol("terminal input needs a part".into()));

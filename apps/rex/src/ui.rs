@@ -7830,6 +7830,7 @@ impl View for RexWindow {
             automation::activated(self.id);
         }
         if !active {
+            files::cancel_press(cx);
             self.preedit = None;
             self.cancel_keys(cx);
             self.copy_history = None;
@@ -8967,7 +8968,6 @@ fn render_single_pane(
         hub.focus_block(&bk_mouse.host_key, &bk_mouse.session_id, &bk_mouse.block_id);
         let rect = vis_mouse.bounds.get();
         let (col, row) = metrics_mouse.cell_at(rect, pad, e.position, vis_mouse.shift.get());
-        files::remember_press(&bk_mouse, (col, row), e.modifiers.shift, cx);
 
         // A click with the command key opens the link under it: an
         // address a program named (OSC 8), one in the text, a path on
@@ -8976,6 +8976,7 @@ fn render_single_pane(
             link_hover(&br_mouse, &vis_mouse, &metrics_mouse, pad, Some(e.position));
             let target = vis_mouse.hover.borrow().as_ref().map(|h| h.target.clone());
             if let Some(t) = target {
+                files::cancel_press(cx);
                 match t {
                     LinkTarget::Url(u) => the_hub().open_link_from_pane(&bk_mouse, u, Feedback::start(win_id)),
                     LinkTarget::FilePath { path, .. } => {
@@ -8989,6 +8990,15 @@ fn render_single_pane(
             }
         }
 
+        if files::remember_press(&bk_mouse, (col, row), e.modifiers, cx) {
+            vis_mouse.drag_anchor.set(None);
+            let mut block = br_mouse.lock().unwrap_or_else(|e| e.into_inner());
+            if block.terminal.has_selection() && block.terminal.clear_selection().is_ok() {
+                pane_m1.send(());
+            }
+            cx.stop_propagation();
+            return;
+        }
         if !e.modifiers.shift {
             // (The program's click: what was selected is let go for it,
             // `press_report`, as the pane's own click below lets go of it.)
@@ -9188,6 +9198,13 @@ fn render_single_pane(
             return;
         }
         let lines = vis_scroll.wheel_lines(delta_y, ch_scroll);
+        if hosted && goes == crate::hub::Wheel::Report && g.creator_name == "com.superlogical.fs" {
+            drop(g);
+            let cell = metrics_scroll.cell_at(vis_scroll.bounds.get(), pad, e.position, vis_scroll.shift.get());
+            files::browser_wheel(&bk_scroll, cell, e.modifiers, lines);
+            cx.stop_propagation();
+            return;
+        }
         // (A step told to the program lets go of what was selected, which
         // what it shows then moves under: `press_report`.)
         let mut unselected = false;
@@ -9286,6 +9303,9 @@ fn render_single_pane(
                     }
                 }
                 let cell = metrics_up.cell_at(vis_up.bounds.get(), pad, e.position, vis_up.shift.get());
+                if button == MouseButton::Left && files::release_press(&bk_up, (!out).then_some(cell), cx) {
+                    return;
+                }
                 let sent = {
                     let mut g = br_up.lock().unwrap_or_else(|e| e.into_inner());
                     if g.mouse_held != Some(vt) {

@@ -175,6 +175,10 @@ pub(super) async fn browser(hub: &RexHub, host: &str) -> (Pane, Requests) {
                 "name":"com.superlogical.fs",
                 "flavors":[{"flavor":"com.superlogical.fs.browser","ui":["terminal"]}],
                 "api":{"methods":{"drag":{},"drop":{}}}
+            },{
+                "name":"com.superlogical.terminal",
+                "flavors":[{"flavor":"com.superlogical.terminal.shell","ui":["terminal"]}],
+                "api":{"methods":{"input_mode":{},"set_theme":{},"resize":{}}}
             }]}))
             .unwrap();
     };
@@ -209,11 +213,16 @@ fn a_browser_keeps_the_grid_that_supplied_its_drag_cells() {
             block.inline(InlineApc::Resize { cols: 85, rows: 27, cell_width_px: 9, cell_height_px: 16, owner: None }, None).unwrap();
             assert!(!block.can_resize_for_view());
         }
+        assert!(pane.ctrl.supports("com.superlogical.terminal.input_mode"));
         assert!(!hub.resize_block(&pane.key, 70, 19, 8, 14));
         let (send, theme) = tokio::sync::watch::channel(Arc::new(TerminalTheme::default()));
         drop(send);
         let report = RexHubInner::tell_colours(&pane.ctrl, &pane.key, &pane.block, theme);
         tokio::time::timeout(Duration::from_secs(1), report).await.unwrap();
+        tokio::select! {
+            () = ask_the_host(&pane.block, &pane.ctrl, &pane.key, &hub.notify) => {}
+            _ = requests.recv() => panic!("the browser was asked for terminal input mode"),
+        }
         assert!(requests.try_recv().is_err());
         let mut block = pane.block.lock().unwrap();
         assert_eq!(block.terminal.size(), (85, 27));

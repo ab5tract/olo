@@ -2,7 +2,7 @@
 #[path = "../files/activation.rs"]
 pub(super) mod activation;
 use super::*;
-use crate::hub::files::{Directory, Pane, PathAction};
+use crate::hub::files::{BrowserInput, Directory, Pane, PathAction};
 use crate::ui::automation::Permit;
 use olo_kit::{
     Cx,
@@ -571,21 +571,70 @@ fn to_desktop(id: uuid::Uuid, window: WinId, folder: crate::hub::files::DragFold
     });
 }
 
-#[derive(Default)]
-struct DragPress(Option<(Pane, Cell)>);
+struct Press {
+    pane: Pane,
+    at: Cell,
+    click: Option<olo_kit::Modifiers>,
+}
 
-pub(super) fn remember_press(key: &BlockKey, cell: Cell, shift: bool, cx: &mut WindowCx) {
-    cx.window_state::<DragPress>().0 = if shift { None } else { the_hub().file_pane(key).ok().filter(Pane::can_drag).map(|p| (p, cell)) };
+#[derive(Default)]
+struct DragPress(Option<Press>);
+
+pub(super) fn cancel_press(cx: &mut WindowCx) {
+    cx.window_state::<DragPress>().0 = None;
+}
+
+pub(super) fn remember_press(key: &BlockKey, cell: Cell, mods: olo_kit::Modifiers, cx: &mut WindowCx) -> bool {
+    let slot = &mut cx.window_state::<DragPress>().0;
+    *slot = None;
+    if mods.shift {
+        return false;
+    }
+    let Ok(pane) = the_hub().file_pane(key) else { return false };
+    let click = (crate::alternate::profile().is_some() && pane.browser_tracks_mouse()).then_some(mods);
+    if click.is_some() || pane.can_drag() {
+        *slot = Some(Press { pane, at: cell, click });
+    }
+    click.is_some()
+}
+
+fn queue_browser(pane: Pane, at: Cell, mods: olo_kit::Modifiers, input: BrowserInput) {
+    let (key, ctrl) = (pane.key.clone(), pane.ctrl.clone());
+    the_hub().queue_terminal_action(&key, &ctrl, false, async move {
+        if let Err(error) = pane.browser_input(at, mods, input).await {
+            tracing::debug!(%error, "Rex browser input failed");
+        }
+    });
+}
+
+pub(super) fn browser_wheel(key: &BlockKey, cell: Cell, mods: olo_kit::Modifiers, lines_up: i32) {
+    if lines_up != 0
+        && let Ok(pane) = the_hub().file_pane(key)
+        && pane.browser_tracks_mouse()
+    {
+        queue_browser(pane, cell, mods, BrowserInput::Wheel { lines_up });
+    }
+}
+
+// Wait for release before selecting a row. A desktop drag consumes
+// the original press and never clicks a file under the pointer.
+pub(super) fn release_press(key: &BlockKey, cell: Option<Cell>, cx: &mut WindowCx) -> bool {
+    let Some(Press { pane, at, click: Some(mods) }) = cx.window_state::<DragPress>().0.take_if(|press| &press.pane.key == key) else { return false };
+    if cell == Some(at) && the_hub().has_focus(key) && pane.browser_tracks_mouse() {
+        queue_browser(pane, at, mods, BrowserInput::Click);
+    }
+    true
 }
 
 pub(super) fn start_drag(key: &BlockKey, cell: Cell, window: WinId, cx: &mut WindowCx) -> bool {
     let press = &mut cx.window_state::<DragPress>().0;
-    if !press.as_ref().is_some_and(|(p, at)| &p.key == key && *at != cell) {
-        return false;
+    let Some(held) = press.as_ref().filter(|p| &p.pane.key == key) else { return false };
+    if held.at == cell {
+        return held.click.is_some();
     }
-    let Some((pane, at)) = press.take() else { return false };
-    if pane.check().is_err() {
-        return false;
+    let Some(Press { pane, at, click }) = press.take() else { return false };
+    if !pane.can_drag() || pane.check().is_err() {
+        return click.is_some();
     }
     let id = uuid::Uuid::new_v4();
     let until = Instant::now() + Duration::from_secs(600);

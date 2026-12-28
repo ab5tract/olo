@@ -14152,25 +14152,26 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     let block = self.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned();
                     let Some(block) = block else { return };
                     let what = block_event_name.as_deref();
-                    let (shell, had_resume) = {
+                    let had_resume = {
                         let block = block.lock().unwrap_or_else(|e| e.into_inner());
-                        (block.shell_provider(), block.had_resume())
+                        if !block.shell_provider() {
+                            return;
+                        }
+                        block.had_resume()
                     };
                     let metadata = terminal_metadata::Snapshot::read(ctrl, &sid, &bid, what, had_resume).await;
                     block.lock().unwrap_or_else(|e| e.into_inner()).metadata_snapshot(metadata);
-                    if shell && matches!(what, None | Some("program_status_changed" | "program_status_removed")) {
+                    if matches!(what, None | Some("program_status_changed" | "program_status_removed")) {
                         let asked = block.lock().unwrap_or_else(|e| e.into_inner()).begin_status();
                         let result = ctrl.terminal_program_status(&sid, &bid).await.ok();
                         block.lock().unwrap_or_else(|e| e.into_inner()).status_answered(asked, result);
                     }
-                    if shell
-                        && matches!(what, None | Some("ports_changed"))
+                    if matches!(what, None | Some("ports_changed"))
                         && let Ok(r) = ctrl.terminal_ports(&sid, &bid).await
                     {
                         block.lock().unwrap_or_else(|e| e.into_inner()).set_ports(r.seq, r.payload);
                     }
-                    if shell
-                        && matches!(what, None | Some("process_changed"))
+                    if matches!(what, None | Some("process_changed"))
                         && let Ok(r) = ctrl.terminal_process(&sid, &bid).await
                     {
                         block.lock().unwrap_or_else(|e| e.into_inner()).process_snapshot(r);
@@ -15147,10 +15148,13 @@ struct PaletteEntry {
 async fn ask_the_host(br: &Arc<Mutex<BlockRuntime>>, ctrl: &ControlClient, bk: &BlockKey, notify: &Arc<dyn Fn(HubNotice) + Send + Sync>) {
     let asked = {
         let mut b = br.lock().unwrap_or_else(|e| e.into_inner());
+        if !b.shell_provider() {
+            return;
+        }
         let screen = b.caret_screen();
         // (Not asked what the host's helper has said already.)
         b.host_says_prompt(ctrl.last_typed(), screen.as_ref());
-        b.predict.wants_prompt(screen.as_ref()).filter(|_| b.shell_provider())
+        b.predict.wants_prompt(screen.as_ref())
     };
     let (mode, process) = match asked {
         Some(_) => match tokio::try_join!(ctrl.terminal_input_mode(&bk.session_id, &bk.block_id), ctrl.terminal_process(&bk.session_id, &bk.block_id)) {
@@ -15162,6 +15166,9 @@ async fn ask_the_host(br: &Arc<Mutex<BlockRuntime>>, ctrl: &ControlClient, bk: &
     let Some(mode) = mode else { return };
     let changed = {
         let mut b = br.lock().unwrap_or_else(|e| e.into_inner());
+        if !b.shell_provider() {
+            return;
+        }
         let Some(changed) = b.input_mode_at(mode.seq, mode.payload.echo, mode.payload.canonical) else { return };
         if let (Some(asked), Some(process)) = (asked, process) {
             let screen = b.caret_screen();

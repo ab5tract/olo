@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 mod archive;
 mod paths;
+mod pointer;
 pub(super) mod preview;
 mod provider;
 mod tree;
@@ -13,6 +14,7 @@ mod upload;
 mod urls;
 
 pub(crate) use paths::{Directory, PathAction};
+pub(crate) use pointer::BrowserInput;
 pub(crate) use preview::CacheEntry;
 pub(crate) use provider::{DragFolder, DragItems};
 
