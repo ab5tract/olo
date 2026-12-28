@@ -191,7 +191,7 @@ pub(in crate::ui) fn outline(model: &SettingsModel, key: &BlockKey, color: olo_k
     .inset_0()
 }
 
-pub(in crate::ui) fn notice(model: &SettingsModel, text: &olo_kit::SharedString, available: f32, cx: &mut olo_kit::Cx<RexWindow>) -> Element {
+pub(in crate::ui) fn notice(model: &SettingsModel, text: &olo_kit::SharedString, serial: u64, available: f32, cx: &mut olo_kit::Cx<RexWindow>) -> Element {
     let position = model.text("client.setting.notifications.overview.position");
     let mut row = div().absolute().left(px(m::SPACING)).right(px(m::SPACING)).flex().flex_row();
     row = if position.starts_with("top_") { row.top(px(m::SPACING)) } else { row.bottom(px(m::SPACING)) };
@@ -202,9 +202,19 @@ pub(in crate::ui) fn notice(model: &SettingsModel, text: &olo_kit::SharedString,
     }
     let width = f32::from(style::text_width(text.to_string(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))) + m::CONTROL_HEIGHT + 3.0 * m::TIGHT;
     let width = width.min(available - 2.0 * m::SPACING).max(m::CONTROL_HEIGHT);
-    let dismiss = GlyphButton::new("Dismiss Notice", Glyph::Close).on_click(cx.msg(WinMsg::Command("client.notice.dismiss".into())));
+    let dismiss = GlyphButton::new("Dismiss Notice", Glyph::Close).on_click(cx.listener(move |window: &mut RexWindow, _, cx| {
+        if window.notice.serial == serial {
+            window.dismiss_notice(cx);
+        }
+    }));
     row.child(
         div()
+            .id(("rex-notice", serial))
+            .on_hover(cx.listener(move |window: &mut RexWindow, over: &bool, cx| {
+                if window.notice.hover(serial, *over) {
+                    cx.invalidate();
+                }
+            }))
             .relative()
             .w(px(width))
             .occlude()

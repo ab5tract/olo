@@ -1,6 +1,8 @@
 //! Olo notifications for work outside the focused workspace. A pane owns one
 //! notification until it is seen, dismissed, or its session goes away.
 mod policy;
+#[cfg(test)]
+pub(crate) mod record;
 
 pub(crate) use policy::{MutedTab, instance, terminal_text};
 use std::collections::{HashMap, HashSet};
@@ -101,7 +103,10 @@ impl Moving {
 }
 
 pub struct Attention {
+    #[cfg(not(test))]
     notifier: Notifier,
+    #[cfg(test)]
+    notifier: record::Recorder,
     notes: HashMap<Target, Posted>,
     moving: Moving,
     showing: HashMap<WinId, Target>,
@@ -114,8 +119,15 @@ impl Attention {
         // Each OTalk profile has its own desktop identity. Its unread
         // count must follow the same row as its windows.
         let (name, entry) = if crate::alternate::profile().is_some() { ("Olo Rex Client (otalk)", olo_kit::app_id()) } else { ("Olo Rex Client", "olo-rex") };
+        Self::with_notifier(Notifier::with_events(name, entry, crate::ui::notification_event))
+    }
+
+    fn with_notifier(notifier: Notifier) -> Self {
         Self {
-            notifier: Notifier::with_events(name, entry, crate::ui::notification_event),
+            #[cfg(not(test))]
+            notifier,
+            #[cfg(test)]
+            notifier: record::Recorder::new(notifier),
             notes: HashMap::new(),
             moving: Moving::default(),
             showing: HashMap::new(),
@@ -142,7 +154,7 @@ impl Attention {
             let model = crate::settings::otalk::current();
             let signals = model.signals(activity);
             if !signals.notification {
-                if signals.sound && !self.notes.contains_key(&target) {
+                if signals.sound {
                     let (name, volume) = model.cue(activity);
                     self.notifier.play_cue(name, volume);
                 }

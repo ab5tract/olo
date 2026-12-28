@@ -3,6 +3,9 @@ use super::*;
 use olo_kit::lint::{Lint, drawn};
 use olo_rex_client::ControlClient;
 
+mod activity_signals;
+mod diagnostics;
+mod notices;
 mod prompts;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -69,11 +72,24 @@ impl Desk {
     }
 
     fn open_sized(test: &str, width: f32, height: f32) -> Option<Self> {
+        Self::start(test, width, height, false)
+    }
+
+    pub(super) fn open_otalk(test: &str) -> Option<Self> {
+        Self::start(test, 1040., 680., true)
+    }
+
+    fn start(test: &str, width: f32, height: f32, otalk: bool) -> Option<Self> {
         let filter = if test.starts_with("ui::") { test.to_owned() } else { format!("ui::client_tests::{test}") };
         if !isolated(&filter, true) {
             return None;
         }
         let lint = Lint::new();
+        if otalk {
+            // Initialize the settings before the window builds its command catalog.
+            let root = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap()).join("test-profile");
+            crate::HostedRex::prepare(&root).unwrap();
+        }
         let hub = RexHub::test_offline(handle_hub_notice);
         let (ctrl, replies) = hub.rt.block_on(hub.test_replies());
         let mut host = crate::hub::HostRuntime::test_connected("local", HashMap::new());
@@ -83,8 +99,8 @@ impl Desk {
         assert!(HUB.set(hub.clone()).is_ok());
         assert!(ASKPASS.set(OloAskpass::new(|| {}, || {})).is_ok());
         assert!(RUN_APPROVALS.set(crate::bridge_run::RunApprovals::new(|| {}, || {})).is_ok());
-        let app =
-            RexApp { keymap: KeymapEngine::new(&[], &[], &[]), keymap_version: None, ssh_agent: Default::default(), renaming: None, attention: Attention::new(), broadcast_windows: HashSet::new() };
+        let attention = if otalk { Attention::offline() } else { Attention::new() };
+        let app = RexApp { keymap: KeymapEngine::new(&[], &[], &[]), keymap_version: None, ssh_agent: Default::default(), renaming: None, attention, broadcast_windows: HashSet::new() };
         assert!(APP.set(Mutex::new(app)).is_ok());
         let id = next_win_id();
         let window = olo_kit::open_window(WindowOptions::new("Rex client requests", width, height), move |cx| RexWindow::new_workspace(id, None, cx));

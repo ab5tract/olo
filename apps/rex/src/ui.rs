@@ -74,6 +74,7 @@ mod host_actions;
 mod host_filter;
 mod migration;
 pub mod navigation_rail;
+mod notice;
 pub(crate) mod preferences;
 mod providers;
 pub(crate) mod routes;
@@ -1777,7 +1778,7 @@ pub struct RexWindow {
     /// "grey the button out where it is. Don't hide it").
     retrying: bool,
     problem: Option<(String, Option<(Child<widgets::TextView>, usize)>)>,
-    notice: olo_kit::due::Notice,
+    notice: notice::WindowNotice,
     due: olo_kit::due::Due,
     pub side_pane: SidePane,
     sidebar_scroll: olo_kit::ScrollHandle,
@@ -5523,11 +5524,8 @@ impl RexWindow {
         }
 
         if let Some(model) = preferences.as_deref() {
-            if self.problem.is_none()
-                && self.overlay.is_none()
-                && let Some(text) = self.notice.text()
-            {
-                body_row = body_row.child(preferences::appearance::notice(model, text, total_w, cx));
+            if let Some(text) = self.floating_notice() {
+                body_row = body_row.child(preferences::appearance::notice(model, text, self.notice.serial, total_w, cx));
             }
             let swipe = preferences::gestures::Swipe::mode(model);
             if swipe != preferences::gestures::Swipe::Off {

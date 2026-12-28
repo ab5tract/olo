@@ -205,12 +205,9 @@ impl RexWindow {
             }
             "client.pane_header.reveal" => appearance::Headers::reveal(self, cx),
             "client.notice.dismiss" => {
-                if self.notice.text().is_none() {
+                if !self.dismiss_notice(cx) {
                     return Some(ProviderRun::refused("There is no notice to dismiss."));
                 }
-                self.notice.clear();
-                self.due.at(None, cx, |_, _| {});
-                cx.invalidate();
                 ProviderRun::done(Value::Null)
             }
             "client.tab.mute" | "client.tab.unread" => self.tab_attention(provider, args),

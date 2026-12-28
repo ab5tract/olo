@@ -243,7 +243,10 @@ impl RexWindow {
         {
             return Some(result);
         }
+        // The update review has its own Cancel button. The shortcut
+        // can cancel that review when no floating notice is visible.
         if remote.is_none()
+            && (provider != "client.notice.dismiss" || self.floating_notice().is_none())
             && let Some(result) = self.window_requests.review.action(provider, cx)
         {
             return Some(result);
