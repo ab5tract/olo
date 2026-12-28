@@ -284,16 +284,20 @@ fn quick_window() -> Option<WindowHandle<RexWindow>> {
 }
 
 fn reveal(window: WindowHandle<RexWindow>) {
-    window.update(|w, cx| {
-        if cx.is_shell_surface() && !cx.is_window_active() && w.presentation.pinned.as_ref().is_some_and(PinnedWorkspace::quick) {
+    window.update(|w, cx| w.reveal_presentation(cx));
+}
+
+impl RexWindow {
+    pub(super) fn reveal_presentation(&self, cx: &mut olo_kit::Cx<Self>) {
+        if cx.is_shell_surface() && !cx.is_window_active() && self.presentation.pinned.as_ref().is_some_and(PinnedWorkspace::quick) {
             // A visible layer no longer holds the keyboard after a click outside.
             // Release it again on activation, as on the first presentation.
             cx.set_layer_keyboard(olo_kit::LayerKeyboard::Exclusive);
         } else {
             cx.activate_window();
         }
-        w.focus.focus(cx);
-    });
+        self.focus.focus(cx);
+    }
 }
 
 fn hide(window: WindowHandle<RexWindow>) {

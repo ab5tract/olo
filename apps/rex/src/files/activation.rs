@@ -27,7 +27,7 @@ enum Activation {
     Folders(Vec<PathBuf>),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SessionLink {
     instance: String,
     session: String,
@@ -353,8 +353,38 @@ async fn wait_for(activation: &Activation) -> Result<Ready, String> {
                 return Ok(owner);
             }
             if raised != Some(owner.id) {
-                owner.window.messenger().send(WinMsg::Raise);
                 raised = Some(owner.id);
+                if let (Activation::Session(link), Some(destination)) = (activation, owner.linked) {
+                    let link = link.clone();
+                    owner.window.update(move |view, cx| {
+                        let Some(pin) = view.presentation.pinned.as_ref().filter(|pin| pin.quick() && cx.is_shell_surface()) else {
+                            view.message(WinMsg::Raise, cx);
+                            return;
+                        };
+                        // A layer cannot take focus through xdg_activation.
+                        // Only hand it the keyboard from our own workspace.
+                        let ours = wins().map.values().any(|slot| slot.role == WinRole::Workspace && slot.selection.active && slot.selection.pinned.is_none() && slot.selection.prompt.is_none());
+                        if !ours || view.overlay.is_some() {
+                            return;
+                        }
+                        let live = {
+                            let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+                            locate(&state, &link).ok().flatten()
+                        };
+                        if let Some(now) = live
+                            && now.control.same_connection(&destination.control)
+                            && now.host == destination.host
+                            && now.instance == destination.instance
+                            && now.tab == destination.tab
+                            && pin.location() == (now.host.as_str(), link.session.as_str())
+                            && pin.tab() == now.tab
+                        {
+                            view.reveal_presentation(cx);
+                        }
+                    });
+                } else {
+                    owner.window.messenger().send(WinMsg::Raise);
+                }
             }
         }
         changed.await;
