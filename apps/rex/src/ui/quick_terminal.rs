@@ -375,46 +375,69 @@ async fn create_tab() -> Result<Address, String> {
 /// canceled launch releases its reservation even if the RPC failed.
 static OPENING: LazyLock<std::sync::Mutex<HashSet<Option<Address>>>> = LazyLock::new(Default::default);
 
-struct Opening(Option<Address>);
+struct Opening {
+    quick: bool,
+    target: Option<Address>,
+}
 
-impl Drop for Opening {
-    fn drop(&mut self) {
-        OPENING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+impl Opening {
+    // None reserves the one Quick Terminal. Reserve its tab as well so
+    // a simultaneous detach cannot open a second view of the same tab.
+    fn reserve(quick: bool, target: Option<Address>) -> Option<Self> {
+        let mut busy = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+        if (quick && busy.contains(&None)) || (target.is_some() && busy.contains(&target)) {
+            return None;
+        }
+        if quick {
+            busy.insert(None);
+        }
+        if target.is_some() {
+            busy.insert(target.clone());
+        }
+        Some(Self { quick, target })
     }
 }
 
-fn present(source: Option<WinId>, address: Option<Address>, quick: bool, drag: bool) -> ProviderRun {
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let mut busy = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+        if self.quick {
+            busy.remove(&None);
+        }
+        if self.target.is_some() {
+            busy.remove(&self.target);
+        }
+    }
+}
+
+fn present(source: Option<WinId>, ticket: Opening, drag: bool) -> ProviderRun {
     if crate::alternate::profile().is_none() {
         return ProviderRun::unsupported("Open this tab in the OTalk client.");
     }
-    if let Some(window) = address.as_ref().and_then(window_for) {
+    if let Some(window) = ticket.target.as_ref().and_then(window_for) {
         reveal(window);
         return ProviderRun::done(Value::Null);
     }
-    let key = if quick { None } else { address.clone() };
-    if !OPENING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
-        return ProviderRun::refused("This window is already opening.");
-    }
-    let ticket = Opening(key);
     ProviderRun::pending(async move {
-        let _ticket = ticket;
-        let address = match address {
+        let opening = ticket;
+        let address = match opening.target.clone() {
             Some(a) => a,
-            None if quick => create_tab().await?,
+            None if opening.quick => create_tab().await?,
             None => return Err("Choose a tab.".into()),
         };
-        let pin = PinnedWorkspace { address, quick, source, drag };
+        let pin = PinnedWorkspace { address, quick: opening.quick, source, drag };
         let id = crate::alternate::open_workspace(pin.state()).await?;
         Ok(json!({"window": id}))
     })
 }
 
 pub(super) fn toggle(source: Option<WinId>) -> ProviderRun {
+    let Some(ticket) = Opening::reserve(true, preferences().target) else { return ProviderRun::done(Value::Null) };
     if let Some(view) = quick_window() {
         hide(view);
         return ProviderRun::done(Value::Null);
     }
-    present(source, preferences().target, true, false)
+    present(source, ticket, false)
 }
 
 /// Desktop shortcuts can arrive before any normal workspace was opened.
@@ -436,7 +459,8 @@ pub fn toggle_quick_terminal() {
 pub(super) fn detach(source: WinId, host: &str, session: &str, tab: &str, drag: bool) -> ProviderRun {
     let target = Address::new(host, session, tab);
     let quick = preferences().target.as_ref() == Some(&target);
-    present(Some(source), Some(target), quick, drag)
+    let Some(ticket) = Opening::reserve(quick, Some(target)) else { return ProviderRun::refused("This window is already opening.") };
+    present(Some(source), ticket, drag)
 }
 
 pub(super) fn reveal_tab(source: WinId, host: &str, session: &str, tab: &str) -> bool {
@@ -664,6 +688,10 @@ pub(super) fn tab_command(command: &str, source: WinId, address: &Address) {
         "tab.detach" | "tab.reveal" => detach(source, &address.host, &address.session, &address.tab, false).local(source),
         "tab.return" => return_tab(address, Some(source)),
         "quick.use" => {
+            let Some(ticket) = Opening::reserve(true, Some(address.clone())) else {
+                Feedback::start(source).problem("Couldn’t use this tab.", "This window is already opening.");
+                return;
+            };
             if quick_window().is_some() || window_for(address).is_some() {
                 Feedback::start(source).problem("Couldn’t use this tab.", "Return the other tab to its workspace first.");
                 return;
@@ -682,7 +710,7 @@ pub(super) fn tab_command(command: &str, source: WinId, address: &Address) {
             }
             CHOICES.write().unwrap_or_else(|e| e.into_inner()).target = Some(address.clone());
             save();
-            present(Some(source), Some(address.clone()), true, false).local(source);
+            present(Some(source), ticket, false).local(source);
         }
         _ => {
             let changed = CHOICES.write().unwrap_or_else(|e| e.into_inner()).change(command);
@@ -807,6 +835,36 @@ mod tests {
         assert!(!ordinary.contains("pinned"));
         assert!(serde_json::from_str::<SavedWorkspaceState>(&ordinary).unwrap().pinned.is_none());
         assert!(PinnedWorkspace::restored(&ordinary).is_none());
+    }
+
+    #[test]
+    fn quick_terminal_coalesces_repeats_without_replacing_a_pending_target() {
+        use super::super::client_tests::{Desk, select_copy_test_pane};
+
+        let Some(desk) = Desk::open_otalk("ui::quick_terminal::tests::quick_terminal_coalesces_repeats_without_replacing_a_pending_target") else { return };
+        let _pane = select_copy_test_pane(&desk);
+        let source = olo_kit::lint::drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.id).unwrap());
+        let target = Address::new("work", "S", "W");
+        let original = pinned().address;
+        CHOICES.write().unwrap().target = Some(original.clone());
+
+        // Leave the first launch queued. A second shortcut is harmless,
+        // but choosing another tab must fail without changing the target.
+        let opening = toggle(None);
+        assert!(matches!(opening, ProviderRun::Pending(_)));
+        let repeat = toggle(Some(source));
+        tab_command("quick.use", source, &target);
+        assert_eq!(preferences().target, Some(original));
+        assert!(matches!(repeat, ProviderRun::Ready(Ok(Value::Null))));
+        assert!(matches!(toggle(None), ProviderRun::Ready(Ok(Value::Null))));
+        drop(opening);
+        assert!(matches!(toggle(None), ProviderRun::Pending(_)));
+
+        let detached = detach(source, &target.host, &target.session, &target.tab, false);
+        assert!(matches!(detached, ProviderRun::Pending(_)));
+        assert!(matches!(detach(source, &target.host, &target.session, &target.tab, false), ProviderRun::Ready(Err(_))));
+        tab_command("quick.use", source, &target);
+        assert_eq!(preferences().target, Some(pinned().address));
     }
 
     #[test]
