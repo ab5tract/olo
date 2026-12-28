@@ -1423,6 +1423,7 @@ enum HostWindowOp {
         target: Arc<FocusTarget>,
     },
     CreateWindow {
+        source: Option<crate::workspace::Pin>,
         session_id: String,
         explicit_cwd: Option<String>,
         source_root_id: Option<String>,
@@ -6943,7 +6944,10 @@ impl RexHub {
             }
             return;
         };
-        if tx.send(HostWindowOp::CreateWindow { session_id: session_id.to_owned(), explicit_cwd, source_root_id, active_block_id, known_cwds, base_opts, feedback, on_created, permit }).is_err() {
+        if tx
+            .send(HostWindowOp::CreateWindow { source, session_id: session_id.to_owned(), explicit_cwd, source_root_id, active_block_id, known_cwds, base_opts, feedback, on_created, permit })
+            .is_err()
+        {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(host) = st.hosts.get_mut(host_key)
                 && let Some(n) = host.pending_creates.get_mut(session_id)
@@ -12056,7 +12060,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                             inner_win.ingest_session(&host_win, &ctrl_win, &ep_win, view.payload, view.seq, &[]).await;
                                         }
                                     }
-                                    HostWindowOp::CreateWindow { session_id, explicit_cwd, source_root_id, active_block_id, known_cwds, base_opts, feedback, on_created, permit } => {
+                                    HostWindowOp::CreateWindow { source, session_id, explicit_cwd, source_root_id, active_block_id, known_cwds, base_opts, feedback, on_created, permit } => {
                                         let orig_root = source_root_id.clone();
                                         let effective_root = chain.resolve_source_root(&session_id, source_root_id);
                                         if let Some((new_wid, guard)) = inner_win
@@ -12072,6 +12076,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                                 base_opts,
                                                 feedback,
                                                 permit,
+                                                source,
                                             )
                                             .await
                                         {
@@ -12403,6 +12408,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         base_opts: Option<Value>,
         feedback: Option<Feedback>,
         permit: Option<crate::ui::automation::Permit>,
+        source: Option<crate::workspace::Pin>,
     ) -> Option<(Option<String>, PlacementGuard)> {
         struct CreateCountGuard {
             inner: Arc<RexHubInner>,
@@ -12455,6 +12461,22 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             }
         })
         .await;
+
+        // Rapid New Tab commands can change focus before this lookup
+        // finishes. The original pane must still belong to its tab.
+        if let Some(pin) = source
+            && let Some(tab) = &pin.window
+        {
+            let present = |view: &SessionView| {
+                view.session_id == pin.session && view.revision >= pin.revision && view.windows.iter().any(|w| w.window_id == *tab && pin.block.as_ref().is_none_or(|id| w.find_block(id).is_some()))
+            };
+            let latest = ctrl.session_view(session_id).await.ok()?.payload;
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let host = state.hosts.get(host_key)?;
+            if !host.control.as_ref()?.same_connection(ctrl) || !present(&latest) || !present(host.sessions.get(session_id)?) {
+                return None;
+            }
+        }
 
         // Briefly defer `WindowCreated` event publication while `session.new_window`
         // is in flight so `PlacementGuard` arms for the exact returned `new_window_id`

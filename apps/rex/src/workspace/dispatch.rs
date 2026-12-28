@@ -1172,6 +1172,79 @@ mod move_tests {
     }
 
     #[test]
+    fn a_queued_new_tab_rechecks_its_source_without_following_later_focus() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["gone", "event", "moved", "reconnect", "focus"] {
+            hub.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(4), create_while_moving(&hub, case)).await.unwrap_or_else(|_| panic!("Timed out in {case}"));
+            });
+        }
+    }
+
+    async fn create_while_moving(hub: &Arc<RexHub>, case: &str) {
+        let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+        let (other, _hold) = hub.test_requests_at(Some(31)).await;
+        let endpoint = RexEndpoint::Unix(PathBuf::new());
+        let (send, mut queue) = tokio::sync::mpsc::unbounded_channel();
+        let session = |rev, windows: Vec<Value>, selected| {
+            serde_json::from_value::<SessionView>(json!({
+                "session_id":"s","revision":rev,"active_window_id":selected,"windows":windows
+            }))
+            .unwrap()
+        };
+        let initial = session(1, vec![tab("work", &["a"]), tab("next", &["b"])], "work");
+        let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), initial.clone())]));
+        host.control = Some(ctrl.clone());
+        host.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Test".into() });
+        host.window_tx = Some(send);
+        hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+        let _answer = hub.new_workspace_tab("lab", &initial);
+        let HostWindowOp::CreateWindow { session_id, explicit_cwd, source_root_id, active_block_id, known_cwds, base_opts, feedback, permit, source, .. } = queue.try_recv().unwrap() else { panic!() };
+        let work = hub.inner.start_create_window("lab", &ctrl, &endpoint, &session_id, explicit_cwd, source_root_id.as_deref(), active_block_id, known_cwds, base_opts, feedback, permit, source);
+        tokio::pin!(work);
+        let gone = session(3, vec![tab("next", &["b"])], "next");
+        let latest = match case {
+            "gone" => gone.clone(),
+            "moved" => session(2, vec![tab("work", &["c"]), tab("next", &["a", "b"])], "work"),
+            _ => session(2, vec![tab("work", &["a"]), tab("next", &["b"])], "next"),
+        };
+        let mut created = false;
+        let result = loop {
+            let (call, reply) = tokio::select! {
+                result = &mut work => break result,
+                Some(rpc) = wire.recv() => rpc,
+            };
+            assert_eq!(call["payload"]["session_id"], "s");
+            let result = match call["method"].as_str().unwrap() {
+                "com.superlogical.terminal.process" => {
+                    assert_eq!(call["payload"]["block_id"], "a");
+                    let mut st = hub.state.lock().unwrap();
+                    let host = st.hosts.get_mut("lab").unwrap();
+                    if case == "event" {
+                        host.sessions.insert("s".into(), gone.clone());
+                    } else if case == "reconnect" {
+                        host.control = Some(other.clone());
+                    }
+                    json!({"foreground":{"pid":123,"name":"shell","cwd":"/work/active"}})
+                }
+                "session.view" => json!(latest),
+                "session.new_window" => {
+                    assert_eq!(case, "focus", "New Tab used a stale source");
+                    assert!(!created);
+                    created = true;
+                    assert_eq!(call["payload"]["layout"]["block"]["options"]["cwd"], "/work/active");
+                    json!({"window_id":"new","block_ids":["born"]})
+                }
+                _ => panic!("Unexpected request {call}"),
+            };
+            reply.send(result).unwrap();
+        };
+        assert_eq!(created, case == "focus");
+        assert_eq!(result.and_then(|(tab, _)| tab).as_deref(), created.then_some("new"));
+        assert!(wire.try_recv().is_err());
+    }
+
+    #[test]
     fn a_split_uses_the_current_folder_of_its_own_pane_after_a_rename() {
         let Some(hub) = crate::ui::workspace_actions::transfer_fixture("hub::workspace_dispatch::move_tests::a_split_uses_the_current_folder_of_its_own_pane_after_a_rename") else { return };
         for case in ["command", "header", "changed-focus"] {
