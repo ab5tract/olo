@@ -1,0 +1,102 @@
+"""Check workspace lifetimes separately from the private server's tab lifetimes."""
+
+import os
+from pathlib import Path
+
+
+def exercise_windows(session, title, target, intent, *, check, wait_for, save_report, view, rpc):
+    owner = session.front(title)
+    pid = owner["pid"]
+    first = owner["id"]
+    report = {}
+
+    def record(stage, **details):
+        report[stage] = details
+        save_report("windows", report)
+
+    def action(command):
+        result = intent("RunRexActionIntent", action=command)
+        check(result["result"] == "actions" and len(result["results"]) == 1, f"Missing reply to {command}.")
+        return result["results"][0]
+
+    def windows():
+        return {w["id"]: w for w in session.screen()
+                if w.get("pid") == pid and w["app_id"] == owner["app_id"] and w["title"] == title}
+
+    def active(window):
+        row = windows().get(window)
+        return row and row.get("content") and row["focused"] and not row["minimized"] and not row.get("settling") and row
+
+    def tabs():
+        state = view(target)
+        return state["active_window_id"], [(w["window_id"], w["focused_block_id"]) for w in state["windows"]]
+
+    def shell(block):
+        process = rpc("com.superlogical.terminal.process", session_id=target, block_id=block)
+        fg = process.get("foreground") or {}
+        shell_pid = fg.get("pid")
+        if not shell_pid or shell_pid != (process.get("child") or {}).get("pid") or fg.get("name") != "bash":
+            return None
+        proc = Path("/proc") / str(shell_pid)
+        check(fg["user_id"] == os.getuid() and (proc / "exe").samefile("/bin/bash"), "Expected a private shell.")
+        return shell_pid, int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])
+
+    original = tabs()
+    check(len(original[1]) == 2 and set(windows()) == {first}, "Expected Studio with two tabs in one window.")
+    shells = {block: wait_for("a shell in Studio", lambda: shell(block)) for _, block in original[1]}
+
+    def unchanged():
+        check(tabs() == original and all(shell(b) == p for b, p in shells.items()), "A command changed a tab or shell.")
+        [current] = intent("GetRexSessionsIntent", onlyCurrent=True)["sessions"]
+        check((current["host"], current["id"], current["window_id"]) == ("local", target, original[0]),
+              "The active workspace changed its selection.")
+
+    def fullscreen(window):
+        frame = wait_for("the active workspace", lambda: active(window))["frame"]
+        for wanted in (True, False):
+            check(action("client.window.fullscreen.toggle") == {"fullscreen": wanted}, "Wrong fullscreen reply.")
+            shown = wait_for("fullscreen state", lambda: (w := active(window)) and bool(w.get("fullscreen")) == wanted and w)
+            check(not any(w.get("fullscreen") for k, w in windows().items() if k != window), "Wrong fullscreen window.")
+            if wanted:
+                check(shown["frame"]["width"] >= frame["width"] and shown["frame"]["height"] >= frame["height"],
+                      "Fullscreen shrank the window.")
+            else:
+                wait_for("the original frame", lambda: (w := active(window)) and w["frame"] == frame)
+            unchanged()
+        record("fullscreen", entered=True, restored=True)
+
+    fullscreen(first)
+    result = action("client.window.new")
+    check(isinstance(result.get("window_id"), int), "New Window returned no window identity.")
+    second = wait_for("another workspace in the same process", lambda: next(
+        (key for key in windows() if key != first and active(key)), None))
+    pair = {key: w["surface"] for key, w in windows().items()}
+    check(set(pair) == {first, second} and len(set(pair.values())) == 2 and pair[first] == owner["surface"],
+          "New Window replaced an existing workspace.")
+    unchanged()
+    record("new", workspaces=2, original_kept=True, same_shells=True)
+
+    for shown in (False, True):
+        check(action("client.visibility.toggle") == {"shown": shown}, "Wrong group visibility reply.")
+
+        def visible():
+            group = windows()
+            return ({key: w["surface"] for key, w in group.items()} == pair
+                    and all(w["minimized"] != shown for w in group.values())
+                    and sum(bool(w["focused"]) for w in group.values()) == int(shown))
+
+        wait_for("both workspaces to change visibility", visible)
+        unchanged()
+        record("restored" if shown else "hidden", workspaces=2, focused=int(shown), same_surfaces=True)
+
+    session.ipc("activate", id=second)
+    wait_for("the second workspace", lambda: active(second))
+    check(action("client.window.close") is None, "Close Window did not finish.")
+    wait_for("only the first workspace", lambda: set(windows()) == {first})
+    session.ipc("activate", id=first)
+    check(wait_for("the original workspace", lambda: active(first))["surface"] == pair[first], "Wrong workspace.")
+    unchanged()
+    selected = intent("OpenRexSessionIntent", session={"host": "local", "id": target})
+    check(selected["session"]["id"] == target, "The original window could not open Studio.")
+    unchanged()
+    record("closed", survivor=True, same_shells=True, reopened=True)

@@ -3,7 +3,49 @@
 
 Build olo-otalk, olo-rex, app_server, olo-bus and olo-fakesound in dev.
 For --client, build olo-deskbar beside the desktop programs too.
-Add olo-session for the optional --client-case reload.
+Add olo-session for --client-case reload, quick-reload or sessions. Run sessions
+alone to check navigation and sidebar restoration with duplicate names.
+Build olo-tracker for --client-case drag or remote-drag. Both drag a
+file from a browser to Tracker. The latter uses a second private server.
+Run --client-case relay on its own for a drag between two browser windows.
+Build olo-pbcopy from olo-pb for --client-case remote-files. It checks
+remote Quick Look, uploads, picture paste and recent paths.
+Run --client-case close alone to answer protected questions for new
+private shells and verify Undo. The starting Studio tabs stay open.
+Use --client-case groups alone to repeat a protected child tab close, tear
+off the restored child and move its group between two private sessions.
+Build olo-preferences for hosts, restart and setup. Run hosts alone
+for saved connections with a second private server. Restart needs
+its own disposable executable and an unsupervised private desktop.
+Use --client-case update-review with olo-session, olo-preferences and
+olo-release to open and cancel the local build confirmation through both
+Rex commands. This case uses private copies and never requests installation.
+Only update-accept and update-install confirm Install & Reload, each in
+its own disposable copy on this private desktop. These use the same binaries
+as update-review. They replace the client, session and window server.
+Use --client-case host-reminders for Activity grouping and a saved host reconnect.
+Use --client-case cross-host alone for session choices and shell defaults
+with two servers that have the same display name.
+Run --client-case ssh alone to check rejection and a custom SSH agent.
+Only this case needs OpenSSH’s test server, key tools and agent.
+Use --client-case quick for desktop shortcut and two-display checks. Build olo-preferences too.
+Use --client-case themes to preview, approve, reload and delete a terminal theme.
+Use --client-case settings to edit and reload every preference in a fresh profile.
+Use --client-case reminders for saved mutes and unread counts across sessions.
+Build olo-notifications too for --client-case notifications. It checks the
+private desktop’s banners, actions and speaker with a dedicated reporter.
+Use --client-case rendering alone to compare terminal cells and hit targets.
+Run --client-case effects on its own for cursor timing, copy feedback and scrolling.
+Use --client-case appearance alone to check the active terminal and keyboard in two windows.
+Use --client-case split-input for split controls, cell hits and inactive window outlines.
+Use --client-case terminal-input for Alt, AltGr, composition and pinch gestures.
+Use --client-case terminal-resize for delayed program redraws during a divider drag.
+Run --client-case split-motion alone for pane opacity, images and outline transitions.
+Use --client-case appearance-restart for mouse targets and settings across four relaunches.
+Use --client-case agents alone to preview, install and undo a skill in an empty test home.
+Use --client-case migration-agent with --migration-agent codex or pi to
+change the private test program. The default is claude. Use migration-copy
+for the OpenCode fixture, which accepts no input from the chooser.
 Use --client to exercise the installed OTalk client on an empty local
 server. Use --fixture-only for the picker without the desktop. The test
 uses Bubblewrap and the selected server binary. It needs no live account.
@@ -73,6 +115,7 @@ screens = {
     "agy": f"{rule}\n> \n{rule}\n? for shortcuts        accept-edits · gemini-4-neon",
     "pi": f"{rule}\n\n{rule}\n/work\n37%/200k",
     "droid": "Waiting for input",
+    "opencode": "Ready for a manual paste",
 }
 with record.with_suffix(".input").open("xb", buffering=0) as log:
     os.write(1, "\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[H".encode())
@@ -94,10 +137,10 @@ with record.with_suffix(".input").open("xb", buffering=0) as log:
 '''
 
 
-def install_fakes():
+def install_fakes(migration=False):
     for name in ("bin", "libexec", "logs"):
         (WORK / name).mkdir(mode=0o700)
-    for name in AGENTS:
+    for name in (*AGENTS, "opencode") if migration else AGENTS:
         interpreter = WORK / "libexec" / name
         shutil.copy("/usr/bin/python3", interpreter)
         script = WORK / "bin" / name
@@ -267,6 +310,7 @@ def review_report(name, report, app):
 class Desktop(DEV["Session"]):
     def __init__(self, scratch, args):
         super().__init__(scratch, OUT)
+        self.client_binary = DEV["PROGRAM"]
         self.args = args
         self.failures = []
         self.modes = {}
@@ -275,7 +319,11 @@ class Desktop(DEV["Session"]):
         # tsession assigns an unused Rex endpoint by default. Give the
         # apps the same endpoint and keep the desktop's management socket.
         command = ["REX_SERVER_SOCKET=" + ENDPOINT, "OLO_REX_MANAGE_SOCK=" + self.env["OLO_REX_MANAGE_SOCK"]]
-        return self.kit("run", *command, "otalk", "--profile", self.profile, *args)
+        if self.args.client_case == ["rendering"]:
+            command.append("RUST_LOG=warn,olo_interface::platform::blade::blade_renderer=info")
+        if self.args.client_case in (["migration-agent"], ["migration-copy"]):
+            command.append("RUST_LOG=warn,otalk_migration=debug")
+        return self.kit("run", *command, self.client_binary, "--profile", self.profile, *args)
 
     def screen(self):
         return self.ipc("list_windows")["windows"]
@@ -735,11 +783,16 @@ def exercise_terminal(session, title, target, intent, sample):
     pid = ready()
     prompt = wait_for("Studio’s initial prompt", lambda: (lines := capture()) and lines[-1])
     rows = terminal("size")["rows"]
-    check(4 <= rows <= 300, "Unexpected Studio grid.")
+    check(9 <= rows <= 300, "Unexpected Studio grid.")
 
     # Print two matches separated by more rows than fit on screen. The
     # command itself never contains the search term. Only Bash builtins run.
-    script = r"printf 'ja%s\n' deoslo; printf 'sample %03d\n' {1..320}; printf 'ja%s\n' depune" + "\r"
+    script = (r"printf 'ja%s\n' deoslo; printf 'sample %03d\n' {1..5}; "
+              r"printf '\033]133;A\asample 006\033]133;B\a\n\033]133;C\a'; "
+              r"printf 'sample %03d\n' {7..11}; "
+              r"printf '\033]133;D;0\a\033]133;A\asample 012\033]133;B\a\n\033]133;C\a'; "
+              r"printf 'sample %03d\n' {13..320}; printf '\033]133;D;0\aja%s\n' depune; "
+              r"printf '%s\n' '  box-box peach' a_a_a_a_a 'f(o)z' '' zulu lima" + "\r")
     check(terminal("write", data=script)["bytes_written"] == len(script.encode()), "Incomplete shell fixture.")
     wait_for("the two printed markers", lambda: (lines := capture()) and "jadepune" in lines and lines[-1] == prompt)
     check(pid == ready(), "The fixture replaced the shell.")
@@ -751,7 +804,33 @@ def exercise_terminal(session, title, target, intent, sample):
         session.kit("key", code)
         session.find("?" + "jade"[:i], title, role="Status")
     session.kit("key", 28)  # Return confirms the copy search.
-    session.find(lambda n: (n.get("name") or "").startswith("COPY  Ln "), title, role="Status")
+    try:
+        session.find(lambda n: (n.get("name") or "").startswith("COPY  Ln "), title, role="Status")
+    except TimeoutError:
+        # Read the surface directly on failure. A matching badge can still
+        # be hidden from locate() by a window that never finishes resizing.
+        evidence = []
+        for _ in range(6):
+            size = terminal("size")
+            window = next((w for w in session.screen() if w.get("surface") == owner["surface"]
+                           and w.get("pid") == owner["pid"]), {})
+            content = window.get("content") or {}
+            trees = session.menu(tree=True)
+            tree = next((t for t in trees if t.get("surface") == owner["surface"]), {})
+            nodes = [n for n in tree.get("nodes", []) if not n.get("offscreen")]
+            labels = [n.get("name") or "" for t in trees for n in t.get("nodes", [])]
+            status = [n.get("name") or "" for n in nodes if n["role"] == "Status"]
+            evidence.append(dict(
+                grid=[size["columns"], size["rows"]],
+                frame=[content.get("width"), content.get("height")],
+                tree=[tree.get("width"), tree.get("height")],
+                settling=window.get("settling", False), active=window.get("focused", False),
+                terminal=any(n["role"] == "Terminal" and n.get("focused") for n in nodes),
+                query="?jade" in status, scanning="Searching…  Esc" in status,
+                copying=any(name.startswith("COPY  Ln ") for name in status),
+                changed=any("The terminal changed during the search." in label for label in labels)))
+        save_report("terminal-return", dict(samples=evidence, empty=prompt_reads("")))
+        raise
     action(dict(id="pane.copy_mode.search_again", args={"direction": "same"}),
            move("right", count=7, select=True))
     _, selected = session.find("COPY VISUAL  Ln 1, Col 8", title, role="Status")
@@ -766,12 +845,304 @@ def exercise_terminal(session, title, target, intent, sample):
     wait_for("one paste before the named key", lambda: prompt_reads("xjadeosloz"))
     session.kit("key", 29, 22)
     wait_for("the empty input line", lambda: prompt_reads(""))
+    enter, leave = "pane.copy_mode.enter", "pane.copy_mode.exit"
+    swap, yank = "pane.copy_mode.swap_ends", "pane.copy_mode.yank"
+    bottom = "client.scroll.bottom"
+    checks = dict(rows=rows, marks=[], scroll={}, copied=[], find=[])
+
+    def copy(name, **args):
+        return dict(id="pane.copy_mode." + name, args=args)
+
+    def at(row, col, *steps, mode="COPY"):
+        if steps:
+            action(*steps)
+        _, badge = session.find(f"{mode}  Ln {row}, Col {col}", title, role="Status")
+        checks["marks"].append(badge["name"])
+
+    def leave_copy():
+        action(leave, bottom)
+        wait_for("the Copy Mode badge to disappear", lambda: not session.locate(
+            lambda n: (n.get("name") or "").startswith("COPY "), title, role="Status"))
+
+    # Check both kinds of word boundary on the same physical line.
+    first = rows - 6
+    at(first, 3, bottom, enter, move("screen_bottom"), move("up", count=6), move("line_first_non_blank"))
+    for motion, col in (("word_forward", 6), ("word_end", 9), ("word_backward", 7),
+                        ("big_word_forward", 11), ("big_word_end", 15), ("big_word_backward", 11),
+                        ("line_end", 15), ("line_start", 1)):
+        at(first, col, move(motion))
+    at(first, 11, copy("count", digit=1), copy("count", digit=0), move("right"))
+    at(first, 9, copy("count", digit=9), move("left", count=2))
+    at(first, 10, move("right"))
+
+    # A pending character search must consume the key before Bash sees it.
+    at(first + 1, 1, move("down"), move("line_start"), copy("find", direction="forward"))
+    session.kit("key", 30)  # a
+    at(first + 1, 3)
+    at(first + 1, 5, copy("find_again", direction="same"))
+    at(first + 1, 3, copy("find_again", direction="opposite"))
+    at(first + 1, 9, move("line_end"), copy("find", direction="backward", till=True))
+    session.kit("key", 30)
+    at(first + 1, 8)
+    at(first + 2, 4, move("down"), move("line_start"), move("matching_bracket"))
+    at(first + 3, 1, move("paragraph_forward"))
+    at(first + 3, 1, move("down", count=2), move("paragraph_backward"))
+    at(rows // 2 + 1, 1, move("screen_middle"))
+    at(1, 1, move("screen_top"))
+    at(rows, 1, move("screen_bottom"))
+    at(1, 1, move("history_top"))
+    at(rows, 1, move("history_bottom"))
+    leave_copy()
+    check(prompt_reads(""), "A Copy Mode key reached Bash.")
+
+    # Measure where a scroll landed before typing could return to live output.
+    # An absolute selection end moves with its row when the viewport changes.
+    char = copy("select", mode="char")
+    top = "client.scroll.top"
+    at(1, 1, top, enter, move("screen_top"), move("line_start"), char, move("up"), swap,
+       mode="COPY VISUAL")
+    leave_copy()
+
+    def scroll(by, count):
+        return dict(id="client.scroll." + by, args=dict(count=count))
+
+    half = (rows + 1) // 2
+    for name, distance, steps in (
+            ("bottom", 0, [top, bottom]),
+            ("lines", 3, [scroll("lines", -3)]),
+            ("page_up", 3, ["client.scroll.page_up", scroll("lines", rows - 3)]),
+            ("page_down", 3, [scroll("lines", -rows - 3), "client.scroll.page_down"]),
+            ("pages_back", half, [scroll("pages", -0.5)]),
+            ("pages_ahead", 3, [scroll("lines", -half - 3), scroll("pages", 0.5)])):
+        at(rows - distance, 1, *steps, enter, move("screen_bottom"), move("line_start"),
+           char, move("history_bottom"), swap, mode="COPY VISUAL")
+        checks["scroll"][name] = distance
+        leave_copy()
+
+    for name, distance, steps in (
+            ("page_up", 3, [move("page_up"), move("scroll_down", count=rows - 3)]),
+            ("page_down", 3, [move("scroll_up", count=rows + 3), move("page_down")]),
+            ("half_page_up", rows // 2, [move("half_page_up")]),
+            ("half_page_down", 3, [move("scroll_up", count=rows // 2 + 3), move("half_page_down")])):
+        at(1 + distance, 1, enter, move("screen_top"), move("line_start"), char, *steps, swap,
+           mode="COPY VISUAL")
+        checks["scroll"]["copy_" + name] = distance
+        leave_copy()
+
+    def open_find():
+        action("client.find.open")
+        session.find("Find", title, role="TextInput", focused=True)
+
+    def close_find(clear):
+        session.find("Find", title, role="TextInput", focused=True)
+        if clear:
+            session.kit("key", 29, 30)  # Ctrl+A
+            session.kit("key", 14)  # Backspace
+            session.find(lambda n: n.get("name") == "Find" and not n.get("value"),
+                         title, role="TextInput", focused=True)
+        session.kit("key", 1)  # Escape
+        wait_for("Find to close", lambda: not session.locate("Find", title, role="TextInput"))
+        wait_for("the original grid", lambda: terminal("size")["rows"] == rows)
+        check(pid == ready() and prompt_reads(""), "Find changed the Studio shell or its input.")
+        action(bottom)
+
+    # Find owns focus. Use its enabled Edit commands in this same window.
+    open_find()
+    session.fill("Find", title, "jade")
+    for command, expected in ((None, "1 of 2"), ("terminal.find_next", "2 of 2"),
+                              ("terminal.find_previous", "1 of 2")):
+        if command:
+            surface = session.front(title)["surface"]
+            check(surface == owner["surface"], "Find left the Studio window.")
+            items = session.menu(menus_window=surface)["entries"]
+            check(any(e["path"] == ["Edit"] and e["command"] == command and e["enabled"] for e in items),
+                  f"Studio disabled {command} with two matches.")
+            check(session.menu(invoke_window=dict(surface=surface, command=command))["ok"], f"Rex declined {command}.")
+        session.find(expected, title, role="Label")
+        checks["find"].append(expected)
+    close_find(False)
+    open_find()
+    session.find("Find", title, role="TextInput", value="jade", focused=True)
+    session.find("1 of 2", title, role="Label")
+    checks["find"].append("1 of 2")
+    # Send the public commands through the same profile that opened Find.
+    # The field must retain both focus and its text while the current hit changes.
+    checks["find_actions"] = []
+    for command, expected in (("client.find.next", "2 of 2"), ("client.find.previous", "1 of 2")):
+        action(command)
+        session.find("Find", title, role="TextInput", value="jade", focused=True)
+        session.find(expected, title, role="Label")
+        checks["find_actions"].append([command, expected])
+    close_find(True)
+
+    # Paste into a single-line Find field. Multiline selections never go to
+    # Bash. Keep only the comparison result in the report.
+    def clipboard(name, expected):
+        open_find()
+        session.kit("key", 29, 47)  # Ctrl+V
+        session.find(lambda n: n.get("name") == "Find" and expected(" ".join((n.get("value") or "").split())),
+                     title, role="TextInput", focused=True)
+        checks["copied"].append(name)
+        close_find(True)
+
+    at(first, 5, enter, move("history_bottom"), move("up", count=6), move("line_first_non_blank"),
+       char, move("right", count=2), mode="COPY VISUAL")
+    at(first, 3, enter, swap, mode="COPY VISUAL")
+    at(first, 5, swap, mode="COPY VISUAL")
+    action("pane.copy")
+    leave_copy()
+    clipboard("character", lambda text: text == "box")
+
+    tail = "pane.copy_mode.copy_to_line_end"
+    action(enter, move("history_bottom"), move("up", count=6), move("line_start"), move("right", count=10), tail)
+    clipboard("line end", lambda text: text == "peach")
+    at(rows - 1, 1, enter, move("history_bottom"), move("line_start"), move("up"),
+       copy("select", mode="line"), mode="COPY LINE")
+    action(yank)
+    clipboard("line", lambda text: text == "lima")
+    at(rows - 1, 2, enter, move("history_bottom"), move("line_start"), move("up", count=2),
+       copy("select", mode="block"), move("right"), move("down"), mode="COPY BLOCK")
+    action(yank)
+    clipboard("rectangle", lambda text: text == "zu li")
+
+    # The terminal reports device pixels. The pointer uses desktop points.
+    # Match Metrics::cell_at using the active pane's bounds, padding and scale.
+    preferences = session.profile / "rex/terminal/preferences.json"
+    check(preferences.resolve(strict=True) == preferences and not preferences.stat().st_mode & 0o077,
+          "Expected the private Studio preferences.")
+    setting = "client.setting.terminal.selection.copy_on_select"
+
+    def choices():
+        return json.loads(preferences.read_text())["choices"]["values"]
+
+    before = choices()
+
+    def set_copy_on_select(enabled):
+        action(dict(id=setting, args=dict(value=enabled)))
+        wait_for("Studio to save copy on selection", lambda: choices()[setting] is enabled)
+
+    def geometry():
+        check(pid == ready() and prompt_reads(""), "The drag requires Studio’s original shell.")
+        [client] = [c for c in rpc("client.list", session_id=target)["clients"]
+                    if c.get("client_id") and c.get("info", {}).get("kind") == "app"
+                    and target in c.get("session_ids", [target])]
+        size = terminal("size")
+        check(size.get("owner") in (None, client["client_id"]) and size["rows"] == rows and size["columns"] >= 15,
+              "Another client changed the terminal grid.")
+        window, pane = session.find(lambda n: n["role"] == "Terminal", title, focused=True)
+        check(window["surface"] == owner["surface"] and window["pid"] == owner["pid"], "The drag target moved.")
+        [review] = [r for r in session.menu(review=True) if r.get("surface") == owner["surface"]]
+        scale = review["scale"]
+        check(not review.get("resizing") and scale == session.args.scale, "Studio is changing size or scale.")
+        cw, ch = size["cell_width_px"] / scale, size["cell_height_px"] / scale
+        pad_x = before["client.setting.interface.pane_padding.horizontal"]
+        pad_y = before["client.setting.interface.pane_padding.vertical"]
+        spare_x = pane["width"] - 2 * pad_x - size["columns"] * cw
+        spare_y = pane["height"] - 2 * pad_y - rows * ch
+        check(cw > 0 and ch > 0 and -.01 <= spare_x < cw + .01 and -.01 <= spare_y < ch + .01,
+              "The shell’s cell size does not match the painted grid.")
+        if before["client.setting.developer.experimental.terminal_anchor"] == "bottom":
+            pad_y += int(spare_y * scale + .5) / scale
+        x = window["content"]["x"] + pane["x"] + pad_x
+        y = window["content"]["y"] + pane["y"] + pad_y
+        return dict(scale=scale, cell=[cw, ch], start=[x + 2.5 * cw, y + (first - .5) * ch],
+                    end=[x + 8.5 * cw, y + (first - .5) * ch], clear=[x + 14.5 * cw, y + (first + 2.5) * ch])
+
+    def selection(active):
+        def matches():
+            commands = session.menu(menus_window=owner["surface"])["entries"]
+            return any(e["path"] == ["Edit"] and e["command"] == "terminal.copy" and e["enabled"] is active
+                       for e in commands)
+        wait_for(f"Studio’s Copy command to be enabled={active}", matches)
+
+    # The previous rectangle is still on the clipboard. Drag over “box-box”
+    # twice and check the selected state separately from the clipboard value.
+    checks["drag"] = []
+    try:
+        for enabled, expected in ((False, "zu li"), (True, "box-box")):
+            set_copy_on_select(enabled)
+            points = geometry()
+            session.kit("click", *points["clear"])
+            selection(False)
+            check(geometry() == points, "Studio moved before the drag.")
+            session.kit("drag", *points["start"], *points["end"])
+            selection(True)
+            check(geometry() == points, "Studio moved during the drag.")
+            session.kit("click", *points["clear"])
+            selection(False)
+            clipboard(f"drag, copy on selection={enabled}", lambda text: text == expected)
+            checks["drag"].append(dict(enabled=enabled, **points))
+    finally:
+        set_copy_on_select(before[setting])
+    check(choices() == before, "The drag check left changed terminal preferences.")
+
+    # The two synthetic OSC 133 prompts mark known rows in the sample.
+    previous = "client.prompt.previous"
+    for steps, number in (([previous], 12), ([previous, previous], 6),
+                          ([previous, previous, "client.prompt.next"], 12)):
+        action(*steps, enter, move("screen_top"), move("line_start"), tail, bottom)
+        clipboard(" ".join(steps), lambda text: text == f"sample {number:03d}")
+
+    action("pane.select_all", "pane.copy")
+    selection(True)
+    session.kit("click", *geometry()["clear"])
+    selection(False)
+    checks["select_all_cleared"] = True
+    series = " ".join(f"sample {n:03d}" for n in range(1, 321))
+    clipboard("all", lambda text: f"jadeoslo {series} jadepune" in text)
+
+    # An input method can commit a word that is also a key name. Only a
+    # physical Return should submit the query. Escape cancels it first.
+    action(enter, move("history_bottom"), copy("search", direction="forward"))
+    session.find("/", title, role="Status")
+    query = "/"
+    for text in ("j", "enter", "backspace", "escape"):
+        session.ipc("insert_text", text=text)
+        query += text
+        session.find(query, title, role="Status")
+    session.kit("key", 1)
+    session.find(lambda n: (n.get("name") or "").startswith("COPY  Ln "), title, role="Status")
+    at(rows, 1, move("line_start"))
+    session.ipc("insert_text", text="yes")
+    at(rows, 1)
+    action(copy("search", direction="forward"))
+    session.find("/", title, role="Status")
+    session.ipc("insert_text", text="jade")
+    session.find("/jade", title, role="Status")
+    session.kit("key", 28)
+    at(1, 1)
+    action(copy("search_again", direction="opposite"), tail, bottom)
+    clipboard("reverse wrap", lambda text: text == "jadepune")
+
+    # Find must retire the last count and both buttons when a query misses.
+    open_find()
+    session.fill("Find", title, "jade")
+    session.find("1 of 2", title, role="Label")
+    session.fill("Find", title, "otalk-absent-7356")
+    session.find("Not found", title, role="Label")
+    for button in ("Previous", "Next"):
+        session.find(button, title, role="Button", enabled=False)
+    close_find(True)
+
+    action(enter)
+    session.find(lambda n: (n.get("name") or "").startswith("COPY  Ln "), title, role="Status")
+    session.kit("key", 1)
+    wait_for("Escape to leave Copy Mode", lambda: not session.locate(
+        lambda n: (n.get("name") or "").startswith("COPY "), title, role="Status"))
+    check(pid == ready() and prompt_reads(""), "The search changed the active shell or its input.")
+    session.kit("key", 45)
+    wait_for("shell input after Escape", lambda: prompt_reads("x"))
+    action(dict(id="pane.send_key", args={"key": "ctrl+u"}))
+    wait_for("a named Ctrl+U to clear the input", lambda: prompt_reads(""))
+    checks.update(committed_words=4, forward_wrap=True, reversed=True, find_miss=True, escaped=True, named_clear=True)
+
     check(pid == ready(), "The shell changed while copying text.")
     check(session.ipc("get_settings")["settings"]["rex"] == grants, "The copy exercise changed desktop grants.")
+    save_report("terminal-controls", checks)
     save_report("terminal-copy", dict(session=target, window=tab["window_id"], block=block,
                                       rows=rows, separation=320, selection=selected["name"],
                                       received="xjadeosloz", prompt_restored=True))
-    print("Checked Copy Mode search, a scrollback selection and ordered paste in Studio.", flush=True)
+    print("Checked Copy Mode, scroll distances, prompt jumps, Find and clipboard text in Studio.", flush=True)
 
 
 def exercise_files(session, title, target, intent, sample):
@@ -870,6 +1241,9 @@ def exercise_files(session, title, target, intent, sample):
           "Wrong result after cancelling Quick Look.")
     workspace_ready()
     check(terminal() == prompt, "Cancelling Quick Look sent input to the shell.")
+    files = runpy.run_path(str(Path(__file__).with_name("otalk-rex-files")))
+    files["exercise_choices"](session, title, target, intent, sample, block, prompt, terminal, workspace_ready,
+                              check=check, wait_for=wait_for, save_report=save_report, rpc=rpc)
     for path in (note, hidden, folder / "Map.txt"):
         path.unlink()
     folder.rmdir()
@@ -905,7 +1279,8 @@ def exercise_preference_views(session, owner, path, action):
         tabs = [n for n in live if n["role"] == "Tab"]
         return dict(width=w["content"]["width"], pane=panes[0],
                     strip=[n for n in tabs if "selected" in n], side=[n["height"] for n in tabs if "checked" in n],
-                    notice=next((n for n in live if n.get("name") == "Copied to the clipboard."), None))
+                    notice=next((n for n in live if n.get("name") == "Copied to the clipboard."), None),
+                    dismiss=next((n for n in live if n["role"] == "Button" and n.get("name") == "Dismiss Notice" and n["enabled"]), None))
 
     def observe(label, match, seconds=5):
         state = wait_for(label, lambda: (s := read()) and match(s) and s, seconds)
@@ -969,20 +1344,181 @@ def exercise_preference_views(session, owner, path, action):
               "The wrong tab icon changed color.")
     check(changed(bar, glass) and not changed(bar, flat), "The status bar did not change and return to its original colors.")
 
+    def pointer(box, click=False):
+        w, nodes = session.inspect()
+        check(w and w["focused"] and w["surface"] == owner["surface"] and w["pid"] == owner["pid"] and box in nodes,
+              "The private workspace or pointer target changed.")
+        session.kit("click" if click else "move",
+                    *(round(w["content"][k] + box[k] + box[d]/2) for k, d in (("x", "width"), ("y", "height"))))
+
+    def present(state):
+        return state["notice"] and state["dismiss"]
+
+    def absent(state):
+        return not state["notice"] and not state["dismiss"]
+
+    def copy():
+        action("pane.select_all")
+        start = time.monotonic()
+        action("pane.copy")
+        return start
+
+    def until(when):
+        time.sleep(max(0, when - time.monotonic()))
+
     feedback = "terminal.selection.play_animation_on_copy"
     position = "notifications.overview.position"
     set_value(feedback, True)
-    action("pane.select_all")
-    action("pane.copy")
-    observe("copy at top right", lambda s: (n := s["notice"]) and n["x"] > s["width"]/2 and n["y"] < s["pane"]["height"]/2, 2)
+    pointer(observe("pointer away", absent)["pane"])
+    start = copy()
+    right = observe("copy at top right", lambda s: present(s) and (n := s["notice"]) and
+                    n["x"] > s["width"]/2 and n["y"] < s["pane"]["height"]/2, 2)["notice"]
+    first = time.monotonic()
     set_value(position, "bottom_left")
-    observe("copy at bottom left", lambda s: (n := s["notice"]) and n["x"] < s["width"]/2 and n["y"] > s["pane"]["height"]/2, 2)
-    action("client.notice.dismiss")
-    observe("dismissed", lambda s: not s["notice"], 1)
+    left = observe("copy at bottom left", lambda s: present(s) and (n := s["notice"]) and
+                   n["x"] < s["width"]/2 and n["y"] > s["pane"]["height"]/2, 2)["notice"]
+    middle = (left["x"] + right["x"])/2
+    for value, x, y in (("top_left", left["x"], right["y"]), ("top_center", middle, right["y"]),
+                        ("bottom_center", middle, left["y"]), ("bottom_right", right["x"], left["y"])):
+        set_value(position, value)
+        observe("copy at " + value.replace("_", " "), lambda s: present(s) and
+                abs(s["notice"]["x"] - x) <= 1 and abs(s["notice"]["y"] - y) <= 1, 2)
+
+    # Copy shows a notice for six seconds. Replace it during the last second,
+    # keeping the pointer away until the original deadline has passed.
+    until(start + 5)
+    observe("first notice near expiry", present, 1)
+    check(action("client.notice.dismiss") is None, "The dismiss action failed.")
+    observe("dismissed", absent, 1)
+    copy()
+    observe("replacement", present, 1)
+    second = time.monotonic()
+    check(second < start + 6, "The second copy missed the first notice's deadline.")
+    until(first + 6.25)
+    observe("past the old timeout", present, 1)
+    until(second + 4)
+    hover = observe("before hover", present, 1)
+    pointer(hover["notice"])
+    entered = time.monotonic()
+    until(second + 6.25)
+    paused = observe("paused past expiry", present, 1)
+    pointer(paused["pane"])
+    left_at = time.monotonic()
+    observe("expired after leaving", absent, 3.5)
+    evidence["seconds"] = dict(replacement=second-start, hover_after=entered-second,
+                               paused=left_at-entered, remaining=time.monotonic()-left_at)
+
+    copy()
+    button = observe("dismiss button", present, 2)["dismiss"]
+    pointer(button, click=True)
+    observe("dismissed with pointer", absent, 1)
+    # Keep the terminal in front on a short tile. Compare both ends of
+    # the notice, since the label alone can fit while the button clips.
+    fixed = "interface.window.window_width"
+    set_value(fixed, True)
+    action("client.sidebar.toggle")
+    observe("hide before short tile", lambda s: not s["side"] and s["width"] == base["width"])
+    frame = session.front(owner["title"])["frame"]
+    tile = dict(frame, width=360, height=225)
+    session.ipc("place", id=owner["id"], frame=tile)
+    try:
+        short = observe("short tile", lambda s: absent(s) and not s["side"] and s["width"] <= 360
+                        and s["pane"]["height"] <= 225 and s["pane"].get("focused"))
+        pointer(short["pane"])
+        copy()
+        width = short["width"]
+        height = session.front(owner["title"])["content"]["height"]
+        for edge in ("bottom", "top"):
+            for where in ("right", "center", "left"):
+                value = f"{edge}_{where}"
+                set_value(position, value)
+
+                def placed(state):
+                    if not present(state) or state["width"] != width:
+                        return False
+                    n, button = state["notice"], state["dismiss"]
+                    right = button["x"] + button["width"]
+                    if not (0 <= n["x"] < n["x"] + n["width"] <= button["x"] < right <= width):
+                        return False
+                    for box in (n, button):
+                        mid = box["y"] + box["height"]/2
+                        if not (0 < box["y"] < mid < box["y"] + box["height"] < height
+                                and (mid < height/2) == (edge == "top")):
+                            return False
+                    offset = n["x"] - (width - right)
+                    return abs(offset) <= 2 if where == "center" else offset > 2 if where == "right" else offset < -2
+
+                state = observe("compact " + value, placed, 2)
+        pointer(state["dismiss"], click=True)
+        observe("short tile dismissed", absent, 1)
+    finally:
+        session.ipc("place", id=owner["id"], frame=frame)
+    observe("wide without sidebar", lambda s: s["width"] == base["width"] and not s["side"])
+    action("client.sidebar.toggle")
+    observe("restored workspace", lambda s: s["side"] == base["side"] and s["width"] == base["width"])
+    set_value(fixed)
     set_value(position)
     set_value(feedback)
     check(json.loads(path.read_text())["choices"]["values"] == original, "A visual check left changed client settings.")
     save_report("preferences-views", evidence)
+
+
+def exercise_links(session, title, target, intent, instance):
+    """Forward known destinations to the one running workspace in this profile."""
+    from urllib.parse import urlencode
+
+    owner = session.front(title)
+    before = view(target)
+    tabs = [(w["window_id"], w["focused_block_id"]) for w in before["windows"]]
+    check(instance and len(tabs) == 2, "Expected two tabs and the private server identity.")
+    profile = session.profile / "rex/terminal/preferences.json"
+    saved = json.loads(profile.read_bytes())["choices"]["values"]
+    checked = []
+
+    def show(link, name):
+        session.launch("open", "rex", link)
+        def focused():
+            return next((w for w in session.screen() if w["title"] == name and w["focused"]
+                         and w.get("surface") and not w.get("settling")), None)
+        window = wait_for(name, focused)
+        check(window["pid"] == owner["pid"], "A link opened a separate client.")
+        checked.append(name)
+        return window
+
+    def close(window):
+        check(window["id"] != owner["id"] and window["pid"] == owner["pid"], "Expected a linked dialog.")
+        session.ipc("close", id=window["id"])
+        session.gone(window["title"])
+        wait_for("workspace focus", lambda: any(w["surface"] == owner["surface"] and w["focused"] for w in session.screen()))
+
+    panel = "Olo Rex Client Preferences"
+    settings = show("rex://settings", panel)
+    show("rex://settings/terminal.typography.size", panel)
+    shown, _ = session.find("Text size", panel, role="Slider")
+    check(shown["surface"] == settings["surface"], "A second link replaced Preferences.")
+    session.snapshot("link-size", panel)
+    close(settings)
+    diagnostics = show("rex://diagnostics", "Olo Rex Client Diagnostics")
+    check(not any(t["surface"] == diagnostics["surface"] for t in session.menu(tree=True)),
+          "Diagnostics exposed a private dialog.")
+    close(diagnostics)
+    close(show("rex://pairing", "Pair a Device"))
+
+    for tab, block in sorted(tabs, key=lambda t: t[0] == before["active_window_id"]):
+        query = urlencode(dict(instance_id=instance, session_id=target, window_id=tab, block_id=block))
+        session.launch("open", "rex", "rex://session?" + query)
+        def reached():
+            current = intent("GetRexSessionsIntent", onlyCurrent=True)["sessions"]
+            return (len(current) == 1 and current[0]["id"] == target and current[0]["window_id"] == tab
+                    and view(target)["active_window_id"] == tab)
+        wait_for("the linked tab", reached)
+        checked.append(tab)
+    current = session.front(title)
+    check(current["surface"] == owner["surface"] and [(w["window_id"], w["focused_block_id"])
+          for w in view(target)["windows"]] == tabs, "Links replaced the workspace, its tabs or their panes.")
+    check(saved == json.loads(profile.read_bytes())["choices"]["values"], "Opening a link changed a setting.")
+    save_report("links", checked)
+    print("Checked Preferences, diagnostics, pairing and two live tab links.", flush=True)
 
 
 def exercise_preferences(session, title, target, intent, sample):
@@ -1094,7 +1630,7 @@ def exercise_preferences(session, title, target, intent, sample):
     choose(spacing)
     session.fill("Character spacing", panel, "NaN")
     session.kit("key", 28)
-    session.find("Enter character spacing in points, from -2 to 24.", panel, role="Error")
+    session.find("Use -2 to 24 points or pixels, or -50% to 100%.", panel, role="Error")
     check(saved()[spacing] == original[spacing], "Invalid character spacing replaced a saved value.")
     session.snapshot("preferences-invalid", panel)
     choose(fill)
@@ -1279,6 +1815,14 @@ def exercise_commands(session, title, target, intent, sample, invoke):
                                    peers=rpc("client.list", session_id=target)["clients"]))
     check(selected == tab == shown and len(opened) == 3 and [w for w in opened if w[0] != tab] == original,
           "The approved command changed another tab.")
+    # The short command has already exited. Leave its tab and return
+    # through the same host queue before closing the tab explicitly.
+    for chosen in (active, tab):
+        index = next(i for i, (wid, _) in enumerate(opened, 1) if wid == chosen)
+        action(dict(id="client.tab.goto", args=dict(index=index)))
+        wait_for("the retained command and its original neighbors",
+                 lambda: tabs() == (chosen, opened) and current() == chosen, 6)
+    evidence["returned_to_command"] = tab
     close_tab(target, tab)
     if tabs()[0] != active:
         rpc("session.focus_window", session_id=target, window_id=active)
@@ -1295,6 +1839,46 @@ def exercise_commands(session, title, target, intent, sample, invoke):
     diagnostics = wait_for("private diagnostics", lambda: protected("Olo Rex Client Diagnostics", previous))
     close(diagnostics)
     evidence["diagnostics"] = dict(surface=diagnostics["surface"], protected=True)
+
+    # About has the same title as Studio. Identify its new surface and
+    # close it with OK. Escape opens the desktop's Software Update panel.
+    previous = {w["id"] for w in session.screen()}
+    session.pid = owner["pid"]
+    items = session.menu(menus_window=owner["surface"])["entries"]
+    check(any(e["command"] == "about-app" and e["label"] == "About " + title and e["enabled"] for e in items),
+          "Studio has no About command.")
+    check(session.menu(invoke_window=dict(surface=owner["surface"], command="about-app"))["ok"],
+          "Studio declined About.")
+
+    def about():
+        dialog, nodes = session.inspect()
+        if not (dialog and dialog["focused"] and dialog["pid"] == owner["pid"] and dialog["title"] == title
+                and dialog["id"] not in previous and dialog.get("surface") and dialog["surface"] != owner["surface"]):
+            return
+        visible = [n for n in nodes if not n.get("offscreen")]
+        buttons = [n for n in visible if n["role"] == "Button" and n["enabled"]]
+        if {n["name"] for n in buttons} != {"About Olo Desktop…", "OK"} or len(buttons) != 2:
+            return
+        version = any(n["role"] == "Label" and (n.get("name") or "").startswith("Part of Olo Desktop, version ")
+                      and any(c.isdigit() for c in n["name"]) for n in visible)
+        if version:
+            return dialog, nodes, next(n for n in buttons if n["name"] == "OK")
+
+    dialog, nodes, _ = wait_for("the client About dialog", about)
+    session.capture("about", dialog, nodes, session.args.scale, session.args.theme != "light")
+    latest, _, button = wait_for("OK in About", about)
+    check(latest["surface"] == dialog["surface"] and latest["id"] == dialog["id"], "The About dialog changed.")
+    session.kit("click", *(round(latest["content"][k] + button[k] + button[d] / 2)
+                           for k, d in (("x", "width"), ("y", "height"))))
+    wait_for("Studio after About", lambda: focused(True) and all(w["id"] != dialog["id"] for w in session.screen()))
+    evidence["about-app"] = dict(version=True, dismissed="OK")
+
+    # The display acknowledges each private copy. Leave its contents out
+    # of the report. The headless tests compare the text and cover refusal.
+    for name in ("client.version.copy", "client.debug.copy"):
+        check(focused(True) and action(name) is None, f"Studio failed to copy with {name}.")
+        evidence[name] = dict(accepted=True)
+    save_report("commands", evidence)
 
     for shown in (False, True):
         check(action("client.visibility.toggle") == dict(shown=shown), "Wrong visibility result.")
@@ -1315,6 +1899,26 @@ def exercise_commands(session, title, target, intent, sample, invoke):
         return window
 
     window = edit()
+
+    def start_recording():
+        session.click("Record", editor)
+        session.find("Shortcut", editor, role="TextInput", focused=True)
+        session.find(lambda n: (n.get("name") or "").startswith("Press a shortcut."), editor, role="Label")
+
+    start_recording()
+    session.kit("key", 34)  # Plain g
+    session.find(lambda n: (n.get("name") or "").startswith("Add Control"), editor, role="Label")
+    session.kit("key", 29, 34)  # Ctrl+G
+    session.find("Shortcut", editor, role="TextInput", value="ctrl+g")
+    start_recording()
+    session.kit("key", 1)  # Escape
+    session.find("Recording cancelled.", editor, role="Label")
+    session.find("Shortcut", editor, role="TextInput", value="ctrl+g")
+    start_recording()
+    session.kit("key", 14)  # Backspace
+    session.find(lambda n: (n.get("name") or "").startswith("Shortcut field cleared."), editor, role="Label")
+    check(not os.path.lexists(path) and tabs() == (active, original), "Recording changed the profile or workspace before Save.")
+
     session.fill("Shortcut", editor, "ctrl+b>v")
     session.click("Save", editor)
     session.find("Reset", editor, role="Button", enabled=True)
@@ -1352,6 +1956,77 @@ def exercise_commands(session, title, target, intent, sample, invoke):
     session.snapshot("commands-activity", title)
     action(shortcut)
     wait_for("Sessions after Activity", lambda: not session.locate("Filter Activity", title))
+    def search(stage, field, query, expected):
+        def shown():
+            w, nodes = session.inspect()
+            if not w or not w["focused"] or w.get("settling") or any(w[k] != owner[k] for k in ("id", "pid", "surface")):
+                return
+            live = [n for n in nodes if not n.get("offscreen")]
+            targets = [n for n in live if n.get("focused") and n["role"] in ("Terminal", "TextInput")]
+            if len(targets) != 1:
+                return
+            if field:
+                if targets[0].get("name") != field or (targets[0].get("value") or "") != query:
+                    return
+            elif targets[0]["role"] != "Terminal" or any(n.get("name") == "Filter Sidebar" for n in live):
+                return
+            labels = [n.get("name") for n in live if n["role"] == "Tab" and "checked" in n]
+            return labels == expected
+
+        wait_for(stage, shown)
+        check(tabs() == (active, original) and current() == active, "Filtering changed the selected terminal.")
+        evidence.setdefault("sidebar", {})[stage] = dict(input=field or "Terminal", sidebar_tabs=len(expected))
+
+    field = "Filter Sidebar"
+    command = "client.sidebar.filter.focus"
+    session.find("Studio", title, role="DisclosureTriangle")
+    action("session.collapse")
+    session.find(lambda n: n.get("name") == "Studio" and n["checked"] is False, title, role="DisclosureTriangle")
+    entries = session.menu(menus_window=owner["surface"])["entries"]
+    check(any(e["command"] == command and e["path"] == ["View"] and e["enabled"] for e in entries),
+          "View needs the Filter Sidebar command.")
+    check(session.menu(invoke_window=dict(surface=owner["surface"], command=command))["ok"], "View declined Filter Sidebar.")
+    search("folded session", field, "", [])
+    words = "cmptr std prj"
+    session.fill(field, title, words)
+    search("matching tab", field, words, [sample.name])
+    session.snapshot("commands-filter", title)
+    action("client.sidebar.toggle")
+    wait_for("the sidebar to close", lambda: not session.locate(field, title))
+    action(command)
+    search("reopened sidebar", field, words, [sample.name])
+    action(shortcut)
+    session.find("Filter Activity", title, role="TextInput")
+    action(command)
+    search("separate activity search", "Filter Activity", "", [])
+    session.fill("Filter Activity", title, "waiting")
+    action("client.sidebar.toggle")
+    wait_for("the pending activity search to fold", lambda: not session.locate("Filter Activity", title))
+    frame = session.front(title)["frame"]
+
+    def resize(bounds):
+        session.ipc("place", id=owner["id"], frame=bounds)
+        wait_for("Studio to settle", lambda: any(w["id"] == owner["id"] and w["focused"] and not w.get("settling")
+                 and all(w["frame"][k] == bounds[k] for k in ("width", "height")) for w in session.screen()))
+
+    try:
+        resize(dict(frame, width=860, height=480))
+        action(shortcut)
+        session.find("Filter Activity", title, role="TextInput", value="waiting")
+        action(command)
+        search("activity after resize", "Filter Activity", "waiting", [])
+        session.kit("key", 1)
+        session.find(lambda n: n.get("name") == "Filter Activity" and not n.get("value"), title, role="TextInput")
+    finally:
+        resize(frame)
+    action(shortcut)
+    session.find(field, title, role="TextInput", value=words)
+    action(command)
+    search("original session search", field, words, [sample.name])
+    session.kit("key", 1)
+    search("cleared search", None, "", [])
+    action("session.expand")
+    session.find(lambda n: n.get("name") == sample.name and "checked" in n, title, role="Tab")
     window = edit()
     session.click("Reset", editor)
     session.find("Reset", editor, role="Button", enabled=False)
@@ -1365,6 +2040,71 @@ def exercise_commands(session, title, target, intent, sample, invoke):
     window, _ = session.find("Filter commands", palette, role="TextInput", focused=True)
     check(window["pid"] == owner["pid"] and not session.locate("Shortcut", palette, role="TextInput"),
           "The palette opened a different editor.")
+    original_layer = path.read_bytes()
+
+    def expect_choice(query, selected, button):
+        for found, _ in (
+            session.find("Filter commands", palette, role="TextInput", focused=True, value=query),
+            session.find(selected, palette, role="Label"),
+            session.find(button, palette, role="Button", enabled=True),
+        ):
+            check(all(found[key] == window[key] for key in ("id", "surface", "pid")),
+                  "The palette is no longer on the original surface.")
+
+    def open_page(query, selected):
+        expect_choice(query, selected, "Open")
+        session.kit("key", 28)
+        session.find("Back", palette, role="Button", enabled=True)
+
+    # Only inspect the Activity choices. The badge case invokes them
+    # separately with explicit pane and tab identities.
+    session.fill("Filter commands", palette, "preferences")
+    open_page("preferences", "Preferences")
+    session.fill("Filter commands", palette, "activity")
+    open_page("activity", "Activity")
+    activity = ["client.sidebar.activity.by_priority", "client.sidebar.activity.by_session", "client.tab.mute", "client.tab.unread"]
+    session.find(lambda n: n.get("name") == "Filter commands" and not n.get("value"), palette, role="TextInput", focused=True)
+    for command in activity:
+        session.fill("Filter commands", palette, command)
+        expect_choice(command, command, "Run")
+    session.kit("key", 1)
+    expect_choice("activity", "Activity", "Open")
+    session.kit("key", 1)
+    expect_choice("preferences", "Preferences", "Open")
+    evidence["activity_commands"] = activity
+
+    session.fill("Filter commands", palette, "worksp")
+    open_page("worksp", "Workspace")
+    session.find("Sessions and Tabs", palette, role="Label")
+    session.fill("Filter commands", palette, "pan layers")
+    open_page("pan layers", "Panes and Layers")
+    session.find(lambda n: n.get("name") == "Filter commands" and not n.get("value"), palette, role="TextInput", focused=True)
+    session.fill("Filter commands", palette, "pane.focus_next")
+    expect_choice("pane.focus_next", "pane.focus_next", "Run")
+    session.snapshot("commands-pane-choice", palette)
+
+    # Escape on this palette's filter returns to its parent page.
+    expect_choice("pane.focus_next", "pane.focus_next", "Run")
+    session.find("Back", palette, role="Button", enabled=True)
+    session.kit("key", 1)
+    expect_choice("pan layers", "Panes and Layers", "Open")
+    session.click("Back", palette)
+    open_page("worksp", "Workspace")
+    open_page("pan layers", "Panes and Layers")
+    expect_choice("pane.focus_next", "pane.focus_next", "Run")
+    session.click("Edit Shortcut…", palette)
+    session.gone(palette)
+    shortcut_window, _ = session.find("Filter commands", editor, role="TextInput", focused=True, value="pane.focus_next")
+    check(shortcut_window["pid"] == owner["pid"], "Another application opened the shortcut editor.")
+    session.find("pane.focus_next", editor, role="Label")
+    close(shortcut_window)
+    check(path.read_bytes() == original_layer and current() == active and tabs() == (active, original),
+          "Browsing or choosing a shortcut changed the workspace or its saved bindings.")
+    evidence["palette_pages"] = dict(query="pan layers", reopened="pane.focus_next", editor=True)
+
+    check(action("client.palette.toggle") is None, "The palette did not reopen.")
+    window, _ = session.find("Filter commands", palette, role="TextInput", focused=True)
+    check(window["pid"] == owner["pid"], "The reopened palette belongs to another client.")
     session.fill("Filter commands", palette, shortcut)
     session.find("Run", palette, role="Button", enabled=True)
     session.find(shortcut, palette, role="Label")
@@ -1461,6 +2201,10 @@ def exercise_commands(session, title, target, intent, sample, invoke):
                 wait_for("Go to Tab with index 1", lambda: selected(0) and not session.locate(mode, title))
                 check(received(pid) == b"\t", "The mode sent a second key to the program.")
                 evidence["keymap"] = dict(tab=fake, input=received(pid).hex(), generation=live["config"]["generation"])
+                keys = runpy.run_path(str(Path(__file__).with_name("otalk-rex-keys")))
+                evidence["advanced_keys"] = keys["exercise_keys"](
+                    session, title, target, action, invoke, config, lua, owner, opened, pid, selected,
+                    check=check, wait_for=wait_for, save_report=save_report, harness=harness, received=received)
             finally:
                 check(config.read_text() == lua, "The private keymap changed during the test.")
                 config.unlink()
@@ -1513,6 +2257,7 @@ def exercise_activity(session, title, target, intent, observe):
     def report(stage, record, state, count, muted=False):
         tab_status, row_status = {
             "working": ("Working", "An agent is working here"),
+            "error": ("Error", "An agent stopped on an error here"),
             "done": ("Done", "An agent has finished here"),
             "blocked": ("Waiting for approval", "An agent is waiting for you here"),
         }[state]
@@ -1541,6 +2286,41 @@ def exercise_activity(session, title, target, intent, observe):
         finally:
             save_report("activity", evidence)
 
+    # Mark both halves of one new, unfocused tab. This must add one
+    # reminder. Reading one pane leaves the other pane unread.
+    split_name = "Split reminders"
+    leaf = dict(block=dict(flavor="com.superlogical.terminal.shell", options=dict(cwd=str(WORK / "home"))))
+    split = rpc("session.new_window", session_id=target, window_label=split_name, focus=False,
+                layout=dict(split=dict(direction="horizontal", ratio=0.5, before=leaf, after=leaf)))
+    test_tab = split["window_id"]
+    left, right = split["block_ids"]
+    check(test_tab and test_tab not in original and left and right and left != right
+          and {left, right}.isdisjoint(original.values()), "Expected a new split tab in Studio.")
+
+    def verify_split():
+        live = view(target)
+        [extra] = [w for w in live["windows"] if w["window_id"] == test_tab]
+        check(live["active_window_id"] == active and extra["label"] == split_name
+              and {b["block_id"] for layer in extra["layers"] for b in layer["blocks"]} == {left, right}
+              and {w["window_id"]: w["focused_block_id"] for w in live["windows"] if w != extra} == original,
+              "Studio changed while checking split reminders.")
+
+    session.find(split_name, title, role="Tab")
+    verify_split()
+    check(action("client.tab.unread", window_id=test_tab, unread=True) is True, "Could not mark the split tab.")
+    observe("split-both", 1, checked_tab=test_tab)
+    check(action("client.tab.mute", window_id=test_tab, muted=True) is True, "Could not mute the split.")
+    observe("split-muted", 0, muted=True, checked_tab=test_tab)
+    check(action("client.tab.mute", window_id=test_tab, muted=False) is False, "Could not unmute the split.")
+    observe("split-unmuted", 1, checked_tab=test_tab)
+    check(action("client.tab.unread", block_id=left, unread=False) is False, "Could not read the left pane.")
+    observe("split-right", 1, checked_tab=test_tab)
+    check(action("client.tab.unread", block_id=right, unread=False) is False, "Could not read the right pane.")
+    observe("split-cleared", 0, checked_tab=test_tab)
+    verify_split()
+    close_tab(target, test_tab)
+    wait_for("the two original tabs", lambda: not session.locate(split_name, title, role="Tab"))
+
     # The helper reads only this private pipe and publishes plain status
     # records. Keep its process alive so the server retains the last report.
     program = r"""
@@ -1564,6 +2344,11 @@ with open(sys.argv[1], "rb") as messages:
             action("client.sidebar.activity.by_session")
             session.find("Filter Activity", title, role="TextInput")
             report("working", "build", "working", 0)
+            report("failed", "build", "error", 1)
+            check(action("client.tab.unread", block_id=block, unread=True) is True, "Could not mark the failed job.")
+            observe("failed-and-marked", 1, checked_tab=tab)
+            check(action("client.tab.unread", block_id=block, unread=False) is False, "Could not clear the failed job.")
+            observe("failed-read", 0, checked_tab=tab)
             report("done", "build", "done", 1)
             action("client.tab.unread", block_id=block, unread=False)
             observe("job-read", 0, checked_tab=tab)
@@ -1582,6 +2367,73 @@ with open(sys.argv[1], "rb") as messages:
             wait_for("the original tab", lambda: view(target)["active_window_id"] == active)
             action("client.sidebar.activity.toggle")
             wait_for("Sessions after the job", lambda: not session.locate("Filter Activity", title))
+            panel = runpy.run_path(str(Path(__file__).with_name("otalk-rex-activity")))
+            panel["exercise_window"](session, owner, target, tab, block, active, original, name, action,
+                                     check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+            # Compete with a second reporting job. Never send the status
+            # text through the active terminal or any shell.
+            peer_name = "Sample lint"
+            second = Path(folder) / "second"
+            os.mkfifo(second, 0o600)
+            with os.fdopen(os.open(second, os.O_RDWR), "wb", buffering=0) as other:
+                options = dict(options, command=["/usr/bin/python3", "-IB", "-c", program, str(second)])
+                peer = rpc("session.new_window", session_id=target, window_label=peer_name, focus=False,
+                           layout=dict(block=dict(flavor="com.superlogical.terminal.shell", options=options)))
+                peer_tab = peer["window_id"]
+                [peer_pane] = peer["block_ids"]
+                check(peer_tab and peer_tab != tab and peer_tab not in original
+                      and peer_pane and peer_pane != block and peer_pane not in original.values(),
+                      "Expected a second reporting pane.")
+                expected = {**original, tab: block, peer_tab: peer_pane}
+                stages = {}
+                working, waiting = "An agent is working here", "An agent is waiting for you here"
+
+                def priority(stage, first_status, second_status, count, muted=False):
+                    def reached():
+                        rows = [n for n in nodes() if n["role"] == "ListItem" and n.get("name") in (name, peer_name)]
+                        if (len(rows) != 2 or any(n.get("selected") for n in rows)
+                                or {r["name"]: r.get("value") for r in rows} != {name: first_status, peer_name: second_status}):
+                            return
+                        top, bottom = sorted(rows, key=lambda r: r["y"])
+                        if top["y"] + top["height"] > bottom["y"] + 1:
+                            return
+                        if first_status != second_status and top["value"] != waiting:
+                            return
+                        return [top["name"], bottom["name"]]
+
+                    order = wait_for(stage + " priority order", reached, 8)
+                    session.find("Filter Activity", title, role="TextInput", focused=True)
+                    observe("priority-" + stage, count, muted=muted, checked_tab=peer_tab)
+                    live = view(target)
+                    check(live["active_window_id"] == active
+                          and {w["window_id"]: w["focused_block_id"] for w in live["windows"]} == expected,
+                          "Changing priority selected a tab or replaced a pane.")
+                    stages[stage] = dict(order=order, count=count, peer_muted=muted)
+                    save_report("activity-priority", stages)
+
+                session.find(peer_name, title, role="Tab")
+                action("client.sidebar.activity.by_priority")
+                session.find("Filter Activity", title, role="TextInput")
+                action("client.sidebar.filter.focus")
+                other.write(b"id=lint:state=working\n")
+                priority("already-seen", waiting, working, 0)
+                commands.write(b"id=build/test:state=working\n")
+                other.write(b"id=lint:state=blocked\n")
+                priority("lint-first", working, waiting, 1)
+                commands.write(b"id=build/test:state=blocked\n")
+                priority("both", waiting, waiting, 2)
+                check(action("client.tab.mute", window_id=peer_tab, muted=True) is True, "Could not mute Sample lint.")
+                priority("muted", waiting, waiting, 1, muted=True)
+                check(action("client.tab.mute", window_id=peer_tab, muted=False) is False, "Could not unmute Sample lint.")
+                priority("unmuted", waiting, waiting, 2)
+                other.write(b"id=lint:state=working\n")
+                priority("build-first", waiting, working, 1)
+                commands.write(b"id=build/test:state=working\n")
+                priority("answered", working, working, 0)
+                action("client.sidebar.activity.by_session")
+                action("client.sidebar.activity.toggle")
+                wait_for("Sessions after priority checks", lambda: not session.locate("Filter Activity", title))
+                close_tab(target, peer_tab)
             current = [w for w in view(target)["windows"] if w["window_id"] == tab]
             check(len(current) == 1 and current[0]["focused_block_id"] == block, "The job tab changed.")
             close_tab(target, tab)
@@ -1617,7 +2469,9 @@ def exercise_attention(session, title, target, intent, bar_pid):
         check(result.get("result") == "actions" and result.get("results") == [expected],
               f"Unexpected result for {name}. {result}")
 
-    def observe(label, count, muted=False, checked_tab=tab):
+    instance = rpc("server.status")["instance_id"]
+
+    def observe(label, count, muted=False, checked_tab=tab, checked_session=target):
         def current():
             [window] = [w for w in session.screen() if w["id"] == owner["id"]]
             check((window["pid"], window["surface"], window["app_id"]) == (owner["pid"], owner["surface"], app),
@@ -1630,7 +2484,8 @@ def exercise_attention(session, title, target, intent, bar_pid):
             unread = window.get("unread", False)
             waiting = json.loads(counts.read_text()) if counts.exists() else []
             rules = json.loads(saved.read_text()).get("muted_tabs", []) if saved.exists() else []
-            silenced = any(r["host"] == "local" and r["session"] == target and r["tab"] == checked_tab for r in rules)
+            silenced = any(r["host"] == "local" and r["instance"] == instance
+                           and r["session"] == checked_session and r["tab"] == checked_tab for r in rules)
             evidence["states"][label] = dict(expected=count, unread=unread, team=rows[0], waiting=waiting, muted=silenced)
             marked = [text for text in labels if text.endswith(" unread")]
             return (unread == bool(count) and silenced == muted
@@ -1647,6 +2502,10 @@ def exercise_attention(session, title, target, intent, bar_pid):
     check(json.loads((preferences / "preferences.json").read_text())["choices"]["values"][badge],
           "Expected the default Deskbar count setting.")
     observe("initial", 0)
+    if session.args.client_case == ["reminders"]:
+        driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-reminders")))
+        return driver["exercise"](session, title, target, intent, owner=owner, observe=observe, check=check,
+                                  wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
     action("client.tab.unread", True, block_id=pane, unread=True)
     observe("pane", 1)
     action("client.tab.mute", True, window_id=tab, muted=True)
@@ -1725,11 +2584,14 @@ def exercise_deskbar(session, title, target, intent):
             check(select.select([handle], [], [], 10)[0], "The private Deskbar did not exit.")
         wait_for("Deskbar to release its space", lambda: top() == 0)
 
+    artwork = {"team": {}, "tray": {}}
+
     def observe(label, expected):
         # Team buttons expose Twitcher's selected state. An SNI button with
         # the same title has no selection state. Neither reports an icon name.
         saved = values()
         path = OUT / f"deskbar-{label}.png"
+        previous = {}
 
         def inspect():
             for tree in session.menu(tree=True):
@@ -1749,7 +2611,23 @@ def exercise_deskbar(session, title, target, intent):
                         x = node["x"] + (9 if kind == "team" else node["width"] / 2 - 8)
                         y = node["y"] + node["height"] / 2 - 8
                         box = tuple(round(v * scale) for v in (x, y, x + 16, y + 16))
-                        colors = bar.crop(box).convert("RGB").getcolors(4096)
+                        crop = bar.crop(box).convert("RGB")
+                        colors = crop.getcolors(4096)
+                        if saved[icon] not in ("default", "vibe"):
+                            # A label can update while the icon worker still
+                            # has the old artwork. Check both surfaces twice.
+                            pixels = list(crop.get_flattened_data() if hasattr(crop, "get_flattened_data") else crop.getdata())
+                            if len(colors) < 12 or any(
+                                sum(max(abs(a - b) for a, b in zip(pixel, old)) >= 32
+                                    for pixel, old in zip(pixels, other)) < 12 * scale * scale
+                                for variant, other in artwork[kind].items() if variant != saved[icon]
+                            ):
+                                return None
+                            if previous.get(kind) != pixels:
+                                previous[kind] = pixels
+                                return None
+                            artwork[kind][saved[icon]] = pixels
+                            continue
                         # Wait for the icon worker. Vibe has a raspberry
                         # cabinet, and the regular Rex has gold trim.
                         if saved[icon] == "vibe":
@@ -1758,6 +2636,7 @@ def exercise_deskbar(session, title, target, intent):
                             ink = sum(n for n, (r, g, b) in colors if r > 155 and g > b + 45 and r > b + 90)
                         if ink < round(scale * scale):
                             return None
+                        artwork[kind][saved[icon]] = list(crop.get_flattened_data() if hasattr(crop, "get_flattened_data") else crop.getdata())
                 return buttons
 
         session.pid = bar_pid
@@ -1794,10 +2673,18 @@ def exercise_deskbar(session, title, target, intent):
     bar_pid = launch()
     observe("app", {"team"})
     exercise_attention(session, title, target, intent, bar_pid)
+    if session.args.client_case == ["reminders"]:
+        session.ipc("set_settings", settings=dict(session.ipc("get_settings")["settings"], deskbar=settings["deskbar"]))
+        return
     choose(place, "dock_and_menu_bar")
     observe("both", {"team", "tray"})
     choose(icon, "vibe")
     observe("vibe", {"team", "tray"})
+    for variant in ("bright", "twilight", "shell", "spook"):
+        choose(icon, variant)
+        observe(variant, {"team", "tray"})
+    choose(icon, "vibe")
+    observe("vibe-again", {"team", "tray"})
     choose(place, "menu_bar_only")
     activate("tray", "left")
     stop(bar_pid)
@@ -1861,6 +2748,27 @@ def exercise_workspace(session, title, target, intent, sample):
         return len(rows) == 1 and rows[0]["host"] == "local" and not rows[0]["remote"] and (
             rows[0]["id"], rows[0]["window_id"]) == (sid, tab)
 
+    def connected_client(sid):
+        apps = [c for c in rpc("client.list", session_id=sid)["clients"]
+                if (c.get("info") or {}).get("kind") == "app" and c.get("connection_state") == "connected"]
+        check(len(apps) == 1 and apps[0]["principal"]["pid"] == owner["pid"], "The fixture’s client changed.")
+        return apps[0]["client_id"]
+
+    connection = connected_client(target)
+
+    def owned(sid, tab, ids):
+        check(ids and connection and connected_client(sid) == connection, "The workspace reconnected.")
+
+        def claimed():
+            live = view(sid)
+            if live["active_window_id"] != tab:
+                return
+            owners = {b["block_id"]: b.get("owner") for w in live["windows"] if w["window_id"] == tab
+                      for layer in w["layers"] for b in layer["blocks"]}
+            return all(owners.get(b) == connection for b in ids)
+
+        wait_for("the original client to own the displayed terminals", claimed)
+
     before = view(target)
     tabs = [w["window_id"] for w in before["windows"]]
     active = before["active_window_id"]
@@ -1906,6 +2814,17 @@ def exercise_workspace(session, title, target, intent, sample):
         save_report("workspace", evidence)
         return panes[-1]["width"]
 
+    if session.args.client_case in (["panes"], ["peers"]):
+        [name] = session.args.client_case
+        case = runpy.run_path(str(Path(__file__).with_name("otalk-rex-" + name)))
+        case["exercise_" + name](session, owner, sample, target, shells, intent=intent, action=action,
+                                 current=current, shell=shell, blocks=blocks, owned=owned, check=check,
+                                 wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        action("session.select", session_id=target, window_id=active)
+        observe("return", tabs.index(active))
+        check(all(shell(target, pane) == identity for pane, identity in shells.items()), "Studio lost a shell.")
+        return
+
     if active != tabs[1]:
         action("client.tab.goto", index=-1)
     observe("last", 1)
@@ -1915,6 +2834,16 @@ def exercise_workspace(session, title, target, intent, sample):
     observe("next", 1)
     action("client.tab.goto", index=1)
     observe("project", 0)
+    _, _, visible, _ = wait_for("the project sidebar", lambda: studio(0))
+    [parent] = [n for n in visible if n["role"] == "ListItem" and n["name"] == "Studio"]
+    children = [n for n in visible if n["role"] == "Tab" and "checked" in n and n["y"] > parent["y"]]
+    check(len(children) == 2 and children[0]["checked"] and not children[1]["checked"],
+          "The sidebar and active tab disagree.")
+    for i, row in enumerate(children):
+        check(row["x"] > parent["x"] and abs(row["x"] - children[0]["x"]) <= 1
+              and abs(row["x"] + row["width"] - parent["x"] - parent["width"]) <= 1
+              and abs(row["y"] - parent["y"] - (i + 1) * parent["height"]) <= 1,
+              "Child tabs must sit under their session caption with matching right edges and row heights.")
 
     result = action("pane.split.right")
     [added] = result["block_ids"]
@@ -1940,6 +2869,11 @@ def exercise_workspace(session, title, target, intent, sample):
     action(density, value="comfortable")
     wait_for("original headers", lambda: regions() == normal, 5)
     save_report("workspace-density", dict(comfortable=normal, compact=compact))
+    if session.args.client_case == ["workspace"]:
+        painter = runpy.run_path(str(Path(__file__).with_name("otalk-rex-split-paint")))
+        painter["exercise_split_paint"](session, settings, action, lambda: studio(0, added),
+                                       check=check, wait_for=wait_for, save_report=save_report)
+
 
     # Record one focus change with and without the moving outline. A
     # frame count alone cannot say which edges moved.
@@ -1987,9 +2921,9 @@ def exercise_workspace(session, title, target, intent, sample):
             wait_for("the fixture's close policy", lambda: confirmation() == "never")
             check(current(target, tabs[0]) and shell(target, added) == created
                   and all(shell(target, b) == p for b, p in shells.items()), "Studio changed before closing the split.")
-            state = studio(0, added)
-            check(state, "The new split no longer has focus.")
-            live, window, nodes, panes = state
+            owned(target, tabs[0], [originals[0], added])
+            live, window, nodes, panes = wait_for("Studio to show the focused right split after the policy change",
+                                                    lambda: studio(0, added), 5)
             [layer] = live["windows"][0]["layers"]
             split = layer["layout"]["split"]
             check(split["direction"] == "horizontal" and split["before"]["block_id"] == originals[0]
@@ -2010,6 +2944,7 @@ def exercise_workspace(session, title, target, intent, sample):
             check(action(policy, value="automatic") == "automatic", "Could not restore the close policy.")
             wait_for("restored confirmation policy", lambda: confirmation() == "automatic")
 
+    before_undo = view(target)["windows"][0]["layers"][0]["layout"]["split"]
     close_split("closed")
     restored = action("session.undo_close")
     check(restored["session_id"] == target and restored["window_id"] == tabs[0] and restored["block_id"] == added,
@@ -2017,6 +2952,12 @@ def exercise_workspace(session, title, target, intent, sample):
     if view(target)["windows"][0]["focused_block_id"] == originals[0]:
         action("pane.focus.right")
     observe("undo", 0, added)
+    owned(target, tabs[0], [originals[0], added])
+    after_undo = view(target)["windows"][0]["layers"][0]["layout"]["split"]
+    check(after_undo["direction"] == before_undo["direction"]
+          and abs(after_undo["ratio"] - before_undo["ratio"]) < 1e-6
+          and all(after_undo[side]["block_id"] == before_undo[side]["block_id"] for side in ("before", "after")),
+          "Undo changed the placement of the two terminals.")
     check(shell(target, added) == created, "Undo restarted the shell.")
     close_split("cleaned")
     if active != tabs[0]:
@@ -2056,13 +2997,120 @@ def exercise_workspace(session, title, target, intent, sample):
         check(shell(sid, pane) == identity["process"], "Hiding Quick Terminal stopped its shell.")
         session.front(title)
         observe(stage + "-hidden", tabs.index(active))
-    exercise_workspace_actions(session, title, target, active, sample, action, current, shell, blocks)
+    exercise_workspace_actions(session, title, target, active, sample, action, current, shell, blocks, owned)
     observe("returned", tabs.index(active))
+    # Keep the private fixture's tab, server and shell. Only change its view.
+    def quick_preferences():
+        [area] = session.ipc("usable_areas")["areas"]
+        bounds = area["free"]
+        private = profile / "quick-terminal.json"
+
+        def read():
+            if not private.is_file():
+                return None
+            check(private.resolve(strict=True) == private and not private.stat().st_mode & 0o077,
+                  "Quick Terminal settings must be private.")
+            return json.loads(private.read_bytes())
+
+        saved = wait_for("saved Quick Terminal", read)
+        check(saved["target"] == {"host": "local", "session": sid, "tab": tab["window_id"]},
+              "The private workspace changed its Quick Terminal target.")
+
+        def open_editor():
+            w = session.front(title)
+            check(w["id"] == owner["id"] and w["pid"] == owner["pid"], "The workspace changed.")
+            check(session.menu(invoke_window=dict(surface=w["surface"], command="otalk:quick-settings"))["ok"],
+                  "Missing Quick Terminal Settings.")
+            session.find("Quick Terminal settings", title, role="ComboBox")
+
+        def pick(name, label):
+            current = session.find(name, title, role="ComboBox")[1]["value"]
+            if current == label:
+                return
+            session.click(name, title, "ComboBox")
+
+            def options():
+                for tree in session.menu(tree=True):
+                    rows = [n for n in tree["nodes"] if n["role"] == "MenuItem" and n["enabled"]]
+                    labels = [n["name"] for n in rows]
+                    if {current, label} <= set(labels) and session.menu(window_picture=tree["surface"]).get("ready"):
+                        return labels, next((i for i, n in enumerate(rows) if n.get("selected")), -1)
+
+            names, selected = wait_for(name + " choices", options, 5)
+            want = names.index(label)
+            for _ in names:
+                if selected == want:
+                    break
+                session.kit("key", 108 if selected < want else 103)
+                _, selected = wait_for("selection", lambda: (n := options()) and n[0] == names and n[1] != selected and n, 5)
+            check(selected == want, "Could not highlight " + label)
+            session.kit("key", 57)
+            session.find(name, title, role="ComboBox", value=label)
+
+        def close_editor():
+            session.click("Apply", title)
+            session.find("Apply", title, role="Button", enabled=False)
+            session.click("Done", title)
+            wait_for("settings closed", lambda: not session.locate("Quick Terminal settings", title, role="ComboBox"))
+
+        open_editor()
+        page = "Quick Terminal settings"
+        pick("Pin to edge", "Right")
+        pick("Display", "Pointer")
+        pick(page, "Size")
+        pick("Size", "Percent of display")
+        session.find("Width", title, role="Slider", value="70")
+        session.find("Height", title, role="Slider", value="50")
+        session.snapshot("quick-percent", title)
+        pick(page, "When inactive")
+        session.click("Hide when inactive", title, "CheckBox")
+        check(read() == saved, "A draft modified the Quick Terminal profile.")
+        close_editor()
+        edited = read()
+        check(edited == {**saved, "display": "Pointer", "edge": "Right", "proportion": [70, 50], "hide_on_blur": True},
+              "Saving the Quick Terminal layout changed another choice.")
+
+        expected = [max(320, int(bounds["width"] * 0.7 + 0.5)), max(220, int(bounds["height"] * 0.5 + 0.5))]
+
+        def visible():
+            layer = quick_visible()
+            if layer and layer["layer"] == "rex-quick-terminal-pointer" and [layer["width"], layer["height"]] == expected:
+                return layer
+
+        for stage in ("sized", "returned"):
+            action("client.quick_terminal.toggle")
+            shown = wait_for("focused Quick Terminal at the saved size", visible)
+            wait_for("Quick Terminal's own tab", lambda: current(sid, tab["window_id"]))
+            check(shell(sid, pane) == identity["process"], "Reopening Quick Terminal restarted its program.")
+            if stage == "sized":
+                session.wait_for_picture(shown["surface"], time.monotonic() + 15, "Quick Terminal settings")
+                session.kit("shot", OUT / "workspace-quick-right.png")
+            session.front(title)
+            wait_for("Quick Terminal to hide after focus returned to Studio", lambda: not quick_layers())
+            check(shell(sid, pane) == identity["process"], "Leaving Quick Terminal stopped its program.")
+
+        open_editor()
+        session.click("Defaults", title)
+        close_editor()
+        check(read() == saved, "Defaults did not preserve the original tab and session.")
+        action("client.quick_terminal.toggle")
+        base = wait_for("default Quick Terminal", quick_visible)
+        check([base["width"], base["height"], base["layer"]] == [880, 380, "rex-quick-terminal-active"],
+              "Quick Terminal did not return to its original size.")
+        session.front(title)
+        wait_for("the inactive layer to remain visible", lambda: len(quick_layers()) == 1 and not quick_layers()[0]["active"])
+        action("client.quick_terminal.toggle")
+        wait_for("hide the inactive Quick Terminal", lambda: not quick_layers())
+        check(shell(sid, pane) == identity["process"], "Defaults restarted the quick shell.")
+        observe("quick-layout-restored", tabs.index(active))
+
+    quick_preferences()
+
     check(all(shell(target, b) == p for b, p in shells.items()), "The original Studio shells changed.")
     print("Checked Studio navigation, split, zoom, Undo and Quick Terminal.", flush=True)
 
 
-def exercise_workspace_actions(session, title, studio, original, sample, action, current, shell, blocks):
+def exercise_workspace_actions(session, title, studio, original, sample, action, current, shell, blocks, owned):
     """Keep two new sessions alive for the entire test. Return to Studio at the end."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2090,7 +3138,7 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
             check(action(name, value=before) == before, f"Could not restore {suffix}.")
             wait_for("restoring " + suffix, lambda: choices()[name] == before)
 
-    def dialog(command, caption, button, field=None, text=None):
+    def dialog(command, caption, button, field=None, text=None, *, discard=False):
         previous = {w["id"] for w in session.screen()}
         with ThreadPoolExecutor(max_workers=1) as worker:
             pending = worker.submit(action, command)
@@ -2100,10 +3148,18 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
                 return w and all(w.get(k) == prompt[k] for k in ("id", "pid", "surface", "title"))
 
             try:
-                if field:
+                if field and text == "":
+                    session.click(field, caption, "TextInput")
+                    session.find(field, caption, role="TextInput", focused=True)
+                    session.kit("key", 29, 30)  # Ctrl+A
+                    session.kit("key", 14)  # Backspace
+                    session.find(lambda n: n.get("name") == field and not n.get("value"), caption, role="TextInput", focused=True)
+                elif field:
                     session.fill(field, caption, text)
-                session.find(button, caption, role="Button", enabled=True)
-                if command == "pane.move_to_tab":
+                invalid = command == "session.rename" and text == ""
+                check(discard or not invalid, "A blank session name must be refused.")
+                session.find(button, caption, role="Button", enabled=not invalid)
+                if command == "pane.move_to_tab" and not discard:
                     session.menu(review=True)
                     session.wait_for_picture(prompt["surface"], time.monotonic() + 10, caption)
                     window, nodes = session.inspect()
@@ -2117,9 +3173,17 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
                     session.kit("move", *(round(window["content"][k] + destination[k] + destination[d] / 2)
                                           for k, d in (("x", "width"), ("y", "height"))))
                 check(not pending.done(), f"{command} returned before confirmation.")
-                session.click(button, caption)
+                check(same_dialog(session.front(caption)), "The original dialog closed.")
+                session.click("Cancel" if discard else button, caption)
                 wait_for(f"closing {caption}", lambda: not any(same_dialog(w) for w in session.screen()), 5)
-                result = pending.result(timeout=20)
+                try:
+                    result = pending.result(timeout=20)
+                except RuntimeError as exc:
+                    if not discard or "cancel" not in str(exc).lower():
+                        raise
+                    result = None
+                else:
+                    check(not discard, f"{command} reported success after cancellation.")
             finally:
                 # Cancel only the original dialog. Joining the worker with
                 # its question still open waits for the full CLI deadline.
@@ -2142,7 +3206,7 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
             if pane and active["focused_block_id"] != pane:
                 return
             window, nodes = session.inspect()
-            if not window or window["surface"] != owner["surface"] or not window["focused"]:
+            if not window or not window["focused"] or any(window.get(k) != owner[k] for k in ("id", "pid", "surface")):
                 return
             shown = [n for n in nodes if n["role"] == "Terminal" and not n.get("offscreen")]
             if (count is not None and len(shown) != count) or sum(bool(n.get("focused")) for n in shown) != 1:
@@ -2155,6 +3219,150 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
                           visible=len(shown), revision=live["revision"]))
         save_report("workspace-states", trace)
         return active
+
+    def shape(node, exchange=None):
+        branch = (node or {}).get("split")
+        if not branch:
+            pane = (node or {}).get("block_id")
+            return (exchange or {}).get(pane, pane)
+        return (branch["split_id"], branch["direction"], branch["ratio"],
+                shape(branch["before"], exchange), shape(branch["after"], exchange))
+
+    def snapshot(window):
+        return (window["window_id"], window.get("label"), window.get("focused_block_id"),
+                window.get("tiled_zoomed_block_id"), window.get("zoomed_block_id"),
+                [(layer["layer_id"], layer["kind"], layer.get("state"), layer.get("bounds"),
+                  shape(layer.get("layout")), sorted((b["block_id"], b.get("label")) for b in layer["blocks"]))
+                 for layer in window["layers"]])
+
+    def go_to(sid, wid, pane, count):
+        before = selected(sid, wid, count=count)
+        check(pane in blocks(before) and pane != before["focused_block_id"], "Choose a different running pane.")
+        result = dialog("pane.go_to", "Go to Pane", "Switch", "Search", pane)
+        check((result.get("session_id"), result.get("window_id"), result.get("block_id")) == (sid, wid, pane),
+              "The picker returned a different address.")
+        after = selected(sid, wid, pane, count)
+        check(shell(sid, pane) == processes[pane] and set(blocks(after)) == set(blocks(before)),
+              "Go to Pane changed a process or the tab membership.")
+        return after
+
+    def check_renames(original):
+        placeholder = "Window " + tab[-8:]
+        default_pane = original["layers"][0]["blocks"][0].get("label") or ""
+        check((original.get("label") or "") in ("", placeholder), "Expected an unnamed fixture tab.")
+
+        def names(wanted_tab, wanted_pane):
+            active = selected(first, tab, a, 1)
+            [block] = active["layers"][0]["blocks"]
+            check(view(first)["label"] == "Atlas", "A tab or pane edit changed the session label.")
+            check(block["block_id"] == a and shell(first, a) == processes[a], "A rename changed the running pane.")
+            # On clear, Rex can restore the original name or generate one
+            # from the last eight characters of this exact window or block ID.
+            tab_name = active.get("label") or ""
+            pane_name = block.get("label") or ""
+            check(tab_name == wanted_tab or not wanted_tab and tab_name == placeholder,
+                  f"Unexpected tab label after rename: {tab_name!r}")
+            check(pane_name == wanted_pane or not wanted_pane and pane_name in (default_pane, "Block " + a[-8:]),
+                  f"Unexpected pane label after rename: {pane_name!r}")
+
+            def shown(node):
+                label = (node.get("name") or "").partition(", ")[0]
+                return node.get("selected") and (label == wanted_tab if wanted_tab else label not in ("", "Reports", placeholder))
+
+            session.find(shown, title, role="Tab")
+
+        dialog("session.rename", "Rename Session", "Rename", "Name", "", discard=True)
+        names("Reports", "Build")
+        for command, caption, field, original_name, cleared in (
+                ("client.tab.rename", "Rename Tab", "Tab name", "Reports", ("", "Build")),
+                ("pane.rename", "Rename Pane", "Pane name", "Build", ("Reports", ""))):
+            dialog(command, caption, "Rename", field, "Discard this", discard=True)
+            names("Reports", "Build")
+            dialog(command, caption, "Rename", field, "")
+            names(*cleared)
+            dialog(command, caption, "Rename", field, original_name)
+            names("Reports", "Build")
+
+    def tab_position():
+        request = dict(surface=owner["surface"], command="otalk:tabs-below")
+
+        def placed(below):
+            window, nodes = session.inspect()
+            if not window or window["surface"] != owner["surface"] or not window["focused"]:
+                return
+            selected_tabs = [n for n in nodes if n["role"] == "Tab" and n.get("selected") and not n.get("offscreen")]
+            terminals = [n for n in nodes if n["role"] == "Terminal" and n.get("focused") and not n.get("offscreen")]
+            if len(selected_tabs) != 1 or len(terminals) != 1:
+                return
+            strip, terminal = selected_tabs[0], terminals[0]
+            first_row, last_row = (terminal, strip) if below else (strip, terminal)
+            return first_row["y"] + first_row["height"] <= last_row["y"] + 1
+
+        wait_for("horizontal tabs above the terminal", lambda: placed(False))
+        check(session.menu(invoke_window=request)["ok"], "Tabs Below was unavailable.")
+        try:
+            wait_for("the selected tab below the terminal", lambda: placed(True))
+            selected(first, tab, a, 1)
+        finally:
+            check(session.menu(invoke_window=request)["ok"], "Could not restore the tab position.")
+        wait_for("the selected tab back above the terminal", lambda: placed(False))
+        check(shell(first, a) == processes[a], "Moving the tabs replaced the running shell.")
+
+    def taskbar(tiled):
+        button = "Restore Windows"
+        names = ["Show All", "Top Left", "Top Right", "Bottom Left", "Bottom Right"]
+
+        def tray(corner):
+            window, node = session.find(button, title, role="Button", enabled=True, value=corner)
+            check(window["surface"] == owner["surface"], "Another window has the floating panes.")
+            return window, node
+
+        def choose(label):
+            def popup():
+                for tree in session.menu(tree=True):
+                    items = [n for n in tree["nodes"] if n["role"] == "MenuItem"]
+                    if len(items) == 7 and [n.get("name") for n in items[:5]] == names and all(n["enabled"] for n in items):
+                        if session.menu(window_picture=tree["surface"]).get("ready"):
+                            return items
+
+            check(label in names, "Unexpected floating pane action.")
+            session.click(button, title)
+            for _ in range(8):
+                rows = wait_for("the two floating panes and their positions", popup)
+                if [n["name"] for n in rows if n.get("selected")] == [label]:
+                    session.kit("key", 57)  # Space chooses the highlighted menu target.
+                    return
+                session.kit("key", 108)
+            raise RuntimeError(f"Could not select {label}.")
+
+        def point(node, x, y):
+            return [round(window["content"][axis] + node[axis] + node[extent] * factor)
+                    for axis, extent, factor in (("x", "width", x), ("y", "height", y))]
+
+        window, before = tray("Bottom Right")
+        _, body = session.find(lambda n: n.get("focused"), title, role="Terminal")
+        session.kit("drag", *point(before, .5, .5), *point(body, .15, .15))
+        _, moved = tray("Top Left")
+        check(moved["y"] < before["y"] and moved["x"] < before["x"], "The taskbar did not follow the drag.")
+        choose("Bottom Right")
+        _, back = tray("Bottom Right")
+        check(abs(back["y"] - before["y"]) <= 1 and abs(back["x"] - before["x"]) <= 1, "The menu moved only the label.")
+        [one, two] = [layer["blocks"][0]["block_id"] for layer in tiled["layers"] if layer.get("state") == "minimized"]
+        session.click(lambda n: (n.get("name") or "").startswith("Restore 1 "), title)
+        visible = selected(first, tab, one, 2)
+        check([layer["blocks"][0]["block_id"] for layer in visible["layers"] if layer.get("state") == "minimized"] == [two],
+              "Restoring one floating pane also changed the other.")
+        action("pane.minimize_floating")
+        selected(first, tab, a, 1)
+        tray("Bottom Right")
+        choose("Show All")
+        restored = selected(first, tab, count=3)
+        check(not any(layer.get("state") == "minimized" for layer in restored["layers"])
+              and set(blocks(restored)) == {a, one, two} and all(shell(first, p) == processes[p] for p in (a, one, two)),
+              "Show All changed a process or missed a pane.")
+        action("pane.minimize_all_floating")
+        selected(first, tab, a, 1)
+        tray("Bottom Right")
 
     def remember(sid, pane):
         identity = wait_for("a fresh shell", lambda: shell(sid, pane))
@@ -2205,6 +3413,8 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
         check((proc / "cwd").samefile(sample), "New session ignored its default folder.")
         check((proc / "cmdline").read_bytes().split(b"\0") == [b"/bin/bash", b"--noprofile", b"--norc", b""],
               "The new session did not run the selected shell.")
+    tab_position()
+    unnamed = selected(first, tab, a, 1)
     dialog("session.rename", "Rename Session", "Rename", "Name", "Atlas")
     dialog("client.tab.rename", "Rename Tab", "Rename", "Tab name", "Reports")
     dialog("pane.rename", "Rename Pane", "Rename", "Pane name", "Build")
@@ -2212,6 +3422,8 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
     named = selected(first, tab, a, 1)
     check(view(first)["label"] == "Atlas" and named["label"] == "Reports"
           and named["layers"][0]["blocks"][0]["label"] == "Build", "Rex renamed a different item.")
+
+    check_renames(unnamed)
 
     def group(label, expanded):
         session.find(lambda n: n.get("name") == label and n.get("checked") == expanded, title, role="DisclosureTriangle")
@@ -2261,6 +3473,10 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
     check(second != tab and moved["block_id"] == b and blocks(selected(first, second, b, 1)) == [b]
           and shell(first, b) == processes[b], "Moving a pane to a new tab replaced its shell.")
     check(len(view(first)["windows"]) == 2, "Expected one destination for Move Pane to Tab.")
+    before_move = [snapshot(w) for w in view(first)["windows"]]
+    dialog("pane.move_to_tab", "Move Pane to Tab", "Move", discard=True)
+    selected(first, second, b, 1)
+    check([snapshot(w) for w in view(first)["windows"]] == before_move, "Cancel moved the running pane.")
     dialog("pane.move_to_tab", "Move Pane to Tab", "Move")
     pair("horizontal", a, b, b)
     check(shell(first, b) == processes[b], "Moving the pane back restarted it.")
@@ -2293,9 +3509,10 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
     pair("horizontal", b, a, swapped["focused_block_id"])
     check(all(shell(first, pane) == processes[pane] for pane in (a, b)), "Swap replaced a shell.")
 
-    # Select a known pane before floating it. The picker searches exact server IDs.
-    dialog("pane.go_to", "Go to Pane", "Switch", "Search", b)
-    selected(first, tab, b, 2)
+    # Searching for the already focused pane cannot prove the picker moved focus.
+    if swapped["focused_block_id"] == b:
+        go_to(first, tab, a, 2)
+    go_to(first, tab, b, 2)
     action("pane.float")
     floating = selected(first, tab, b, 2)
     [floated] = [l for l in floating["layers"] if l["kind"] == "floating"]
@@ -2315,6 +3532,8 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
     check(sum(layer.get("state") == "minimized" for layer in tiled["layers"]) == 2
           and all(shell(first, p) == processes[p] for p in (a, b, fresh)), "Minimizing changed the running panes.")
 
+    taskbar(tiled)
+
     def add_tab(sid):
         old = [w["window_id"] for w in view(sid)["windows"]]
         reply = action("client.tab.new")
@@ -2329,6 +3548,7 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
         reply = action(command)
         check(reply["session_id"] == first and reply["window_id"] == destination, f"{command} returned a different tab.")
         selected(first, destination, a if destination == tab else p, 1)
+        wait_for("minimized panes on their own tab", lambda: bool(session.locate("Restore Windows", title, role="Button")) == (destination == tab))
     for command, direction in (("client.tab.move.backward", "backward"), ("client.tab.move.forward", "forward"),
                                ("client.tab.move", "backward"), ("client.tab.move", "forward")):
         action(command, **({"direction": direction} if command == "client.tab.move" else {}))
@@ -2407,6 +3627,93 @@ def exercise_workspace_actions(session, title, studio, original, sample, action,
           "Arrange Panes changed the original pair or misplaced the new pair.")
     for pane in pair_ids:
         remember(other, pane)
+
+    # Exchange two leaves across the 30/70 boundary and put both back.
+    # The group IDs, split axes and ratios must stay attached to their slots.
+    quartet = selected(other, paper, count=4)
+    owned(other, paper, blocks(quartet))
+    before = snapshot(quartet)
+    source = quartet["focused_block_id"]
+    target = base if source in pair_ids else pair_ids[0]
+    exchange = {source: target, target: source}
+    old_tree = quartet["layers"][0]["layout"]
+    action("pane.arrange", mode="swap", block_id=target)
+    changed = selected(other, paper, count=4)
+    check(shape(changed["layers"][0]["layout"]) == shape(old_tree, exchange),
+          "The swap changed a split or a neighboring pane.")
+    check(changed["focused_block_id"] in exchange, "Swap focused an unrelated pane.")
+    action("pane.arrange", mode="swap", block_id=exchange[changed["focused_block_id"]])
+    restored = selected(other, paper, count=4)
+    if restored["focused_block_id"] != source:
+        restored = go_to(other, paper, source, 4)
+    check(snapshot(restored) == before, "The second swap failed to restore the original split tree.")
+
+    # The receiving session already has two tabs and minimized floats.
+    # Neither the transferred group nor any neighboring tab may be rebuilt.
+    def neighbors():
+        return {sid: [snapshot(w) for w in view(sid)["windows"] if w["window_id"] != paper]
+                for sid in (first, other)}
+
+    fixed = neighbors()
+    order = [w["window_id"] for w in view(other)["windows"]]
+    members = blocks(quartet)
+    check(len(set(members)) == 4 and {first, other}.isdisjoint(initial), "Expected two fresh sessions.")
+    for op, old, new in ((reverse, other, first), (direction, first, other)):
+        owned(old, paper, members)
+        check([s["session_id"] for s in sessions()] == ordered and current(old, paper)
+              and snapshot(selected(old, paper, source, 4)) == before
+              and all(shell(old, pane) == processes[pane] for pane in members),
+              "The split tab changed before transfer.")
+        transfer = action("client.tab.move_to_" + op + "_session")
+        check(transfer["session_id"] == new and transfer["window_id"] == paper, "The wrong group moved.")
+        owned(new, paper, members)
+        check(snapshot(selected(new, paper, source, 4)) == before and neighbors() == fixed
+              and view(old)["revision"] >= transfer["revision"] and view(new)["revision"] >= transfer["to_revision"]
+              and all(w["window_id"] != paper and set(blocks(w)).isdisjoint(members) for w in view(old)["windows"])
+              and all(shell(new, pane) == processes[pane] for pane in members),
+              "The transfer changed a split, a neighboring tab or a shell.")
+    check([w["window_id"] for w in view(other)["windows"]] == order, "Moving the group back changed tab order.")
+    save_report("workspace-roundtrip", dict(split=before, restored=snapshot(restored), owner_preserved=True))
+
+    # The two zoom selections are independent. Opening a float in a fresh
+    # tab keeps the group transfer and the original workspace undisturbed.
+    canvas, tile = add_tab(other)
+    sibling = split("pane.split", other, canvas, direction="right")
+    action("pane.new_floating")
+    overlay = selected(other, canvas, count=3)
+    [head] = [p for p in blocks(overlay) if p not in (tile, sibling)]
+    remember(other, head)
+    check(overlay["focused_block_id"] == head, "The float did not take focus.")
+    foot = split("pane.split", other, canvas, direction="down")
+    combined = selected(other, canvas, foot, 4)
+    [floating] = [layer for layer in combined["layers"] if layer["kind"] == "floating"]
+    check({b["block_id"] for b in floating["blocks"]} == {head, foot}, "The split left its floating layer.")
+    owned(other, canvas, blocks(combined))
+    original_layout = snapshot(combined)
+    zooms = []
+
+    def zoom(pane, tiled_id, active_zoom, count):
+        result = action("pane.zoom")
+        state = selected(other, canvas, pane, count)
+        zooms.append(dict(tiled=state.get("tiled_zoomed_block_id"), zoomed=state.get("zoomed_block_id"),
+                          focus=pane, visible=count, revision=result["revision"]))
+        save_report("workspace-dual-zoom", zooms)
+        # The general field follows the active layer. Unzooming the
+        # floating pane clears that field while the tiled zoom persists.
+        check(result["block_id"] == pane and result["zoomed"] == (pane == active_zoom)
+              and (state.get("tiled_zoomed_block_id") or None) == tiled_id and (state.get("zoomed_block_id") or None) == active_zoom,
+              "Zoom changed the wrong layer.")
+
+    go_to(other, canvas, tile, 4)
+    zoom(tile, tile, tile, 3)
+    go_to(other, canvas, foot, 3)
+    zoom(foot, tile, foot, 2)
+    zoom(foot, tile, None, 3)
+    go_to(other, canvas, tile, 3)
+    zoom(tile, None, None, 4)
+    check(snapshot(go_to(other, canvas, foot, 4)) == original_layout,
+          "Restoring the two zoom levels changed the original trees.")
+    owned(other, canvas, blocks(combined))
 
     # No temporary session needs to be destroyed. The private server exits with the fixture.
     remaining = dict(processes)
@@ -2771,6 +4078,262 @@ def exercise_intents(session, title, target, intent, sample):
     print("Checked all six local Rex intents and returned to Studio.", flush=True)
 
 
+def exercise_agent_setup(session, title, studio, intent):
+    """Review the exact file before consenting. The desktop owns a separate home."""
+    root = WORK / "desk"
+    home = root / "desks" / session.name / "home"
+    desktop = session.desktop()
+    check(session.args.client_case == ["agents"] and Path.cwd() == WORK == Path("/work")
+          and session.profile.resolve(strict=True) == root / "profile"
+          and home == home.resolve(strict=True) == Path(desktop["HOME"])
+          and desktop["OLO_TEST_DESKTOP"] == session.name and session.private_socket().is_socket()
+          and (WORK / "rex.sock").is_socket() and os.getuid() != 0, "Expected a disposable Rex client.")
+    config = session.ipc("get_settings")["settings"]["rex"]
+    tabs = [w["window_id"] for w in view(studio)["windows"]]
+    owner = session.front(title)
+    dialog = "Set Up Coding Agents"
+    skill = home / ".agents/skills/olo-rex/SKILL.md"
+    check(not os.path.lexists(home / ".agents"), "Expected a new test home.")
+    opened = intent("RunRexActionIntent", action="client.agents.setup")
+    check(opened["result"] == "actions", "Coding agent setup did not open.")
+    session.click("Set Up Coding Agents…", title)
+    window, _ = session.find("Install Skill", dialog, role="Button", enabled=False)
+    check(window["pid"] == owner["pid"], "Unexpected owner of agent setup.")
+    session.find("Scan Again", dialog, role="Button", enabled=True)
+    session.snapshot("agents-empty", dialog)
+    (home / ".codex").mkdir(mode=0o700)
+    session.click("Scan Again", dialog)
+    session.find("Install Skill", dialog, role="Button", enabled=True)
+    session.find(str(skill), dialog, role="Label")
+    _, document = session.find(lambda n: n.get("value", "").startswith("---\nname: olo-rex\n"), dialog, role="Document")
+    option = "Ask agents to name new sessions"
+    _, names = session.find(option, dialog, role="CheckBox", enabled=True)
+    check(not names["checked"] and "session rename" not in document["value"], "Session naming must start off.")
+    # The Document node leaves off the final line terminator.
+    preview = document["value"].removesuffix("\n").encode() + b"\n"
+    session.snapshot("agents-preview", dialog)
+    session.click(option, dialog, "CheckBox")
+    session.find(lambda n: "session rename" in n.get("value", ""), dialog, role="Document")
+    session.click("Cancel", dialog)
+    wait_for("cancelled agent setup", lambda: all(w["title"] != dialog for w in session.screen()))
+    check(not os.path.lexists(home / ".agents"), "Preview wrote to the skill folder.")
+    session.click("Set Up Coding Agents…", title)
+    session.find(str(skill), dialog, role="Label")
+    _, names = session.find(option, dialog, role="CheckBox", enabled=True)
+    check(not names["checked"], "A discarded naming choice survived Cancel.")
+    session.click("Install Skill", dialog)
+    session.find("Undo Setup", dialog, role="Button", enabled=True)
+    check(skill.resolve(strict=True) == skill and skill.read_bytes() == preview
+          and skill.stat().st_mode & 0o777 == 0o600, "Installed skill differs from the approved text or permissions.")
+    session.snapshot("agents-installed", dialog)
+    session.click("Undo Setup", dialog)
+    session.find("Install Skill", dialog, role="Button", enabled=True)
+    check(not os.path.lexists(home / ".agents") and not list((home / ".codex").iterdir()), "Undo left agent files behind.")
+    config_home = Path(desktop["XDG_CONFIG_HOME"])
+    check(config_home.resolve(strict=True) == home.parent / "config", "Expected private OpenCode settings.")
+    (config_home / "opencode").mkdir(mode=0o700)
+    session.click("Scan Again", dialog)
+    session.find(lambda n: "Codex, OpenCode" in (n.get("name"), n.get("value")), dialog)
+    session.click(option, dialog, "CheckBox")
+    _, labeled = session.find(lambda n: "session rename" in n.get("value", ""), dialog, role="Document")
+    session.click("Install Skill", dialog)
+    session.find("Undo Setup", dialog, role="Button", enabled=True)
+    session.find(option, dialog, role="CheckBox", enabled=False)
+    named = labeled["value"].removesuffix("\n").encode() + b"\n"
+    check(skill.read_bytes() == named, "The naming instructions changed.")
+    session.snapshot("agents-shared", dialog)
+    session.click("Undo Setup", dialog)
+    session.find("Install Skill", dialog, role="Button", enabled=True)
+    check(not os.path.lexists(home / ".agents") and not list((config_home / "opencode").iterdir()), "Extra OpenCode files remained.")
+    session.click("Cancel", dialog)
+    wait_for("closing agent setup", lambda: all(w["title"] != dialog for w in session.screen()))
+
+    # Simulate a previous setup without giving this window an Undo receipt.
+    check(not os.path.lexists(home / ".agents") and skill.resolve() == skill
+          and session.private_socket().is_socket(), "Expected an unused private skill folder.")
+    skill.parent.mkdir(parents=True, mode=0o700)
+    with skill.open("xb") as fixture:
+        fixture.write(named)
+    before = skill.stat()
+    session.click("Set Up Coding Agents…", title)
+    panel, _ = session.find(str(skill), dialog, role="Label")
+    check(panel["pid"] == owner["pid"], "Unexpected owner of the reopened skill preview.")
+    _, names = session.find(option, dialog, role="CheckBox", enabled=False)
+    session.find("Install Skill", dialog, role="Button", enabled=False)
+    try:
+        check(names["checked"] and not session.locate("Undo Setup", dialog, role="Button"),
+              "Setup forgot the installed naming choice or offered to remove an existing skill.")
+        session.find("The skill is installed. The next agent session can use it.", dialog, role="Label")
+        session.find(lambda n: n.get("value", "").removesuffix("\n").encode() + b"\n" == named, dialog, role="Document")
+    finally:
+        session.snapshot("agents-reopened", dialog)
+    session.click("Cancel", dialog)
+    session.gone(dialog)
+    check(os.path.samestat(before, skill.stat()) and before.st_mtime_ns == skill.stat().st_mtime_ns
+          and skill.read_bytes() == named, "Review changed the previously installed skill.")
+    session.click("Close", title)
+    wait_for("the terminal", lambda: session.locate(lambda n: True, title, role="Terminal"))
+    check(config == session.ipc("get_settings")["settings"]["rex"]
+          and tabs == [w["window_id"] for w in view(studio)["windows"]], "Setup changed grants or sessions.")
+    save_report("agent-setup", dict(preview_bytes=len(preview), cancel=True, installed=True, undone=True,
+                                   session_names="opt-in", shared=["Codex", "OpenCode"], grants_unchanged=True,
+                                   existing_names=True, existing_unchanged=True))
+    print("Checked skill preview, Cancel, private installation and Undo.", flush=True)
+
+
+def setup_sync(session, title, studio, intent):
+    """Read setup from the private server and observe edits from a second client."""
+    owner = session.front(title)
+    check(session.args.client_case == ["setup"] and Path.cwd() == WORK == Path("/work")
+          and session.desktop().get("OLO_TEST_DESKTOP") == session.name and session.private_socket().is_socket()
+          and Path(f"/proc/{owner['pid']}/exe").samefile("/target/debug/otalk")
+          and session.env["REX_SERVER_SOCKET"] == ENDPOINT == "unix:///work/rex.sock",
+          "Setup needs the private client and its own server.")
+    settings = session.ipc("get_settings")["settings"]["rex"]
+    before = view(studio)
+    prefix = "com.superlogical.onboarding."
+    layout = dict(block=dict(flavor=prefix + "onboarding"))
+    added = rpc("session.create", label="Setup check", initial_windows=[dict(layout=layout)])
+    sid = added["session_id"]
+    [tab] = added["initial_windows"]
+    [block] = tab["block_ids"]
+    check(sid and sid != studio and block, "Setup replaced the existing session.")
+    target = dict(session_id=sid, block_id=block)
+    steps = []
+
+    def state(expected):
+        wait_for("setup generation " + str(expected["generation"]), lambda: rpc(prefix + "state", **target) == expected, 8)
+        steps.append(expected)
+        save_report("setup-sync", steps)
+
+    def open_session(wanted):
+        result = intent("OpenRexSessionIntent", session=dict(host="local", id=wanted))["session"]
+        check(result["id"] == wanted and result["host"] == "local" and not result["remote"],
+              "Setup opened on another host or session.")
+
+    def shown(button):
+        w, _ = session.find(button, title, role="Button", enabled=True)
+        check(w["focused"] and w["pid"] == owner["pid"] and w["surface"] == owner["surface"],
+              "Setup left the original workspace.")
+
+    def external(page, generation):
+        expected = dict(step=page, generation=generation)
+        check(rpc(prefix + "set_step", **target, args=dict(step=page)) == expected,
+              "The second client received a different setup step.")
+        state(expected)
+
+    state(dict(generation=0))
+    wait_for("the new setup block", lambda: any(s["id"] == sid and s["window_id"] == tab["window_id"]
+              for s in intent("GetRexSessionsIntent")["sessions"]), 10)
+    open_session(sid)
+    shown("Command Palette…")
+    session.snapshot("setup-shared-before", title)
+    frame, content = owner["frame"], owner["content"]
+
+    def page(width, height, compact):
+        window, nodes = session.inspect()
+        if not (window and window["surface"] == owner["surface"] and window["pid"] == owner["pid"]
+                and window["focused"] and abs(window["content"]["width"] - width) <= 1
+                and abs(window["content"]["height"] - height) <= 1):
+            return False
+        visible = [n for n in nodes if not n.get("offscreen") and min(n["width"], n["height"]) > 0]
+
+        def named(role, name):
+            return [n for n in visible if n["role"] == role and n.get("name") == name]
+
+        steps, progress = named("Label", "Setup"), named("ProgressBar", "1 / 6")
+        check(not any(n["role"] == "Label" and n.get("name", "").replace(" × ", "").isdigit()
+                      and " × " in n["name"] for n in visible), "Setup displayed a phantom terminal size.")
+        if len(steps) != 1 or len(progress) != int(not compact) or named("Button", "Get Started…"):
+            return False
+        for name in ("Command Palette…", "Close", "Next"):
+            buttons = named("Button", name)
+            if len(buttons) != 1 or not buttons[0]["enabled"]:
+                return False
+            button = buttons[0]
+            if (button["x"] < 0 or button["y"] <= steps[0]["y"]
+                    or button["x"] + button["width"] > width + 1 or button["y"] + button["height"] > height + 1):
+                return False
+        if compact:
+            return True
+        tabs = named("Button", "New Tab")
+        return (tabs and steps[0]["y"] > tabs[0]["y"] + tabs[0]["height"]
+                and named("Button", "Next")[0]["y"] > progress[0]["y"] > named("Button", "Command Palette…")[0]["y"])
+
+    def wide():
+        return page(content["width"], content["height"], False)
+
+    def activate_key(name):
+        def selected():
+            window, nodes = session.inspect()
+            check(window and window["id"] == owner["id"] and window["pid"] == owner["pid"]
+                  and window["surface"] == owner["surface"] and window["focused"]
+                  and not any(n["role"] == "Terminal" and not n.get("offscreen") for n in nodes),
+                  "The guide lost focus or exposed a shell.")
+            return [(n["role"], n.get("name")) for n in nodes if n.get("focused")
+                    and n.get("enabled") and not n.get("offscreen")]
+
+        # Walk only this fixture's single guide. Space is safe solely on
+        # the named navigation button, never on a setup tool.
+        check(name in ("Back", "Next") and view(sid)["active_window_id"] == tab["window_id"],
+              "Unexpected guide selection.")
+        trace = []
+        for _ in range(16):
+            focus = selected()
+            trace.append(focus)
+            save_report("setup-focus-" + name.lower(), trace)
+            if focus == [("Button", name)]:
+                check(selected() == focus and view(sid)["windows"][0]["focused_block_id"] == block,
+                      "The focused control changed before Space.")
+                session.kit("key", 57)
+                return
+            session.kit("key", 15)
+        raise AssertionError(f"Tab never reached {name} in the compact walkthrough.")
+
+    wait_for("one page inside the setup tab, without another Get Started button", wide)
+    session.ipc("place", id=owner["id"], frame=dict(
+        x=51, y=49, width=346 + frame["width"] - content["width"], height=220 + frame["height"] - content["height"]))
+    try:
+        wait_for("a compact setup page", lambda: page(346, 220, True))
+        session.snapshot("setup-shared-compact", title)
+        check(rpc(prefix + "state", **target) == dict(generation=0), "Resizing chose a setup page for the other client.")
+        activate_key("Next")
+        shown("Appearance…")
+        state(dict(step="styling", generation=1))
+        session.snapshot("setup-styling-compact", title)
+        activate_key("Back")
+        shown("Command Palette…")
+        state(dict(step="welcome", generation=2))
+    finally:
+        session.ipc("place", id=owner["id"], frame=frame)
+    wait_for("the original expanded setup page", wide)
+    check(rpc(prefix + "state", **target) == dict(step="welcome", generation=2),
+          "Expanding the workspace changed the saved step.")
+    # Next occupies the old Done button's position. Move off it so
+    # the kit can distinguish this action from another click on Done.
+    session.kit("move", round(owner["content"]["x"] + 12), round(owner["content"]["y"] + 12))
+    session.click("Next", title)
+    shown("Appearance…")
+    state(dict(step="styling", generation=3))
+    external("devices", 4)
+    shown("Pair a Device…")
+    external("devices", 4)
+    open_session(studio)
+    wait_for("setup to leave Studio", lambda: not session.locate("Next", title, role="Button"))
+    external("migrate", 5)
+    check(not session.locate("Import Settings…", title, role="Button"), "A background update opened setup on Studio.")
+    open_session(sid)
+    shown("Import Settings…")
+    session.click("Close", title)
+    state(dict(generation=6))
+    wait_for("the shared setup step to clear", lambda: not session.locate("Next", title, role="Button"))
+    shown("Get Started…")
+    open_session(studio)
+    check(view(studio)["windows"] == before["windows"] and session.ipc("get_settings")["settings"]["rex"] == settings,
+          "The walkthrough changed Studio, saved hosts or permissions.")
+    print("Checked setup across two clients and two private sessions.", flush=True)
+
+
 def workspace_controls(session, title, target):
     def menus():
         current = session.front(title)
@@ -2795,12 +4358,100 @@ def workspace_controls(session, title, target):
             session.snapshot("focus", title)
         choose(command)
         checked(command, before)
+    guide_owner = session.front(title)
+    guide_settings = session.ipc("get_settings")["settings"]["rex"]
+
+    examples = {
+        "styling": (("Light", "Light terminal sample"), ("Dark", "Dark terminal sample")),
+        "finish": (("Command Palette", "Command Palette keys"), ("New Window", "New Window keys")),
+    }
+
+    def check_setup_spacing(step, nodes):
+        def label(name):
+            found = [n for n in nodes if n["role"] == "Label" and n.get("name") == name
+                     and not n.get("offscreen") and min(n["width"], n["height"]) > 0]
+            check(len(found) == 1, f"Expected one visible {name} in the setup guide.")
+            return found[0]
+
+        pairs = []
+        for caption, sample in examples[step]:
+            left, right = label(caption), label(sample)
+            value = right.get("value")
+            check(value and (step == "finish" or value == "$ pwd"), f"Missing value for {caption}.")
+            gap = right["x"] - left["x"] - left["width"]
+            offset = right["y"] + right["height"] / 2 - left["y"] - left["height"] / 2
+            pairs.append(dict(label=caption, sample=sample, gap=gap, offset=offset))
+        save_report("setup-" + step + "-spacing", pairs)
+        for pair in pairs:
+            check(3 <= pair["gap"] <= 12 and abs(pair["offset"]) <= 2,
+                  f"The setup guide separated {pair['label']} from its value.")
+
+    def setup_page(*tools):
+        for label in tools:
+            current, _ = session.find(label, title, role="Button", enabled=True)
+            check(current["pid"] == guide_owner["pid"] and current["surface"] == guide_owner["surface"],
+                  "A setup step left the Studio window.")
+
+    def permissions():
+        check(Path.cwd() == WORK == Path("/work") and session.scratch == WORK / "desk"
+              and session.desktop().get("OLO_TEST_DESKTOP") == session.name and session.private_socket().is_socket()
+              and session.env["REX_SERVER_SOCKET"] == "unix:///work/rex.sock"
+              and session.ipc("get_settings")["settings"]["rex"] == guide_settings and not guide_settings["hosts"],
+              "Expected the private setup desktop and only this computer.")
+        session.click("Host Permissions…", title)
+        caption = "This computer · Olo Rex Client"
+        panel, _ = session.find(lambda n: n.get("name") == "Permissions" and n.get("selected"), caption, role="ListItem")
+        check(panel["pid"] != guide_owner["pid"] and Path(f"/proc/{panel['pid']}/exe").samefile("/target/debug/olo-preferences"),
+              "Host Permissions did not open the private Preferences window.")
+        session.find("Sessions on this computer may:", caption, role="Label")
+        for key, label in (("open_links", "Open links on this computer"), ("ui_remote_control", "Control Rex windows and panes")):
+            window, box = session.find(label, caption, role="CheckBox")
+            check(window["id"] == panel["id"] and window["surface"] == panel["surface"]
+                  and box.get("checked") == guide_settings["local"][key], "The panel showed another host’s access.")
+        session.ipc("close", id=panel["id"])
+        session.gone(caption)
+        session.pid = guide_owner["pid"]
+        check(session.ipc("get_settings")["settings"]["rex"] == guide_settings, "Reviewing access changed a grant.")
+        save_report("setup-permissions", dict(local=True, inspected=2, unchanged=True))
+
     choose("client.onboarding")
-    for step in ("welcome", "styling", "agents", "migration", "devices", "finish"):
+    pages = {
+        "welcome": ("Command Palette…",),
+        "styling": ("Appearance…",),
+        "agents": ("Set Up Coding Agents…", "Host Permissions…"),
+        "migration": ("Import Settings…", "Ask an Agent…"),
+        "devices": ("Pair a Device…",),
+        "finish": ("Shortcuts…", "Return to Import"),
+    }
+    for step, tools in pages.items():
         button = "Done" if step == "finish" else "Next"
         session.find(button, title, role="Button")
+        setup_page(*tools)
+        if step == "agents":
+            current, nodes = session.inspect()
+            dismiss = [n for n in nodes if n["role"] == "Button" and n.get("name") == "Close"
+                       and n.get("enabled") and not n.get("offscreen")]
+            check(current and current["title"] == title and current["focused"] and len(dismiss) == 1,
+                  "Expected one Close button on the Get Started page.")
+            session.click("Close", title)
+            wait_for("closing the guide", lambda: not session.locate("Next", title, role="Button"))
+            choose("client.onboarding")
+            setup_page(*tools, "Next")
+            if session.args.client_case == ["setup"]:
+                permissions()
+                setup_page(*tools, "Next")
+        if step == "finish":
+            session.click("Return to Import", title)
+            for revisit in ("migration", "devices"):
+                setup_page(*pages[revisit], "Next")
+                session.click("Next", title)
+            setup_page(*tools, "Done")
+        for _, sample in examples.get(step, ()):
+            session.find(sample, title, role="Label")
         session.snapshot("setup-" + step, title)
         _, nodes = session.inspect()
+        if step in examples:
+            check_setup_spacing(step, nodes)
         advance = next(n for n in nodes if n["role"] == "Button" and n.get("name") == button)
         tabs = [n for n in nodes if n["role"] == "Tab" and n.get("selected")]
         check(tabs and 0 <= min(n["y"] for n in tabs) - advance["y"] - advance["height"] <= 48,
@@ -2808,6 +4459,174 @@ def workspace_controls(session, title, target):
         session.click(button, title)
     wait_for("the last setup page to close", lambda: not session.locate("Done", title, role="Button"))
     check([w["window_id"] for w in view(target)["windows"]] == original, "A view change replaced a tab.")
+    check(session.ipc("get_settings")["settings"]["rex"] == guide_settings, "Reviewing setup changed a grant or host setting.")
+
+
+def exercise_startup(session, title, target, intent, invoke):
+    """Keep the server's jobs alive through a client launch with no windows."""
+    import fcntl
+
+    first = session.front(title)
+    check(session.profile == WORK / "desk/profile" and session.private_socket().is_socket()
+          and session.env["REX_SERVER_SOCKET"] == ENDPOINT and Path.cwd() == WORK,
+          "Use the disposable desktop for the launch check.")
+    setting = "client.setting.interface.launch.show_window"
+    path = session.profile / "rex/terminal/preferences.json"
+    original = view(target)
+
+    def set_visible(wanted):
+        response = intent("RunRexActionIntent", action=dict(id=setting, args=dict(value=wanted)))
+        check(response == {"result": "actions", "results": [wanted]}, "Unexpected startup choice.")
+        wait_for("the startup preference", lambda: json.loads(path.read_bytes())["choices"]["values"][setting] is wanted)
+
+    def free():
+        with (session.profile / ".run/terminal-automation").open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+        return not any(w.get("pid") == first["pid"] for w in session.screen())
+
+    set_visible(False)
+    session.ipc("close", id=first["id"])
+    wait_for("the first client to close", free, 12)
+    pid = int(session.launch("open", "rex").split()[-1])
+    check(pid != first["pid"], "The first client did not exit.")
+
+    def hidden():
+        check(not any(w.get("pid") == pid for w in session.screen()), "The background launch showed a window.")
+        try:
+            running = invoke("inventory")
+        except (ValueError, OSError, RuntimeError):
+            return False
+        return any(h["id"] == "local" and h["connected"] for h in running["hosts"])
+
+    wait_for("the background client to connect", hidden, 12)
+    check(Path(f"/proc/{pid}/exe").samefile(session.program) and hidden(), "The wrong client started.")
+    session.launch("open", "rex", "--new-window")
+    raised = session.front(title)
+    check(raised["pid"] == pid and raised["focused"], "An explicit window started a second client.")
+    current = intent("OpenRexSessionIntent", session={"host": "local", "id": target})["session"]
+    check(current["id"] == target and current["window_id"] == original["active_window_id"]
+          and [w["window_id"] for w in view(target)["windows"]] == [w["window_id"] for w in original["windows"]],
+          "The background launch lost the session or changed its tabs.")
+    set_visible(True)
+    save_report("startup", dict(hidden=True, activated=True, same_client=True, same_tabs=True, restored=True))
+
+
+def exercise_restart(session, title, intent, target):
+    """Replace a private executable while its UI and terminal stay open."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    owner = session.front(title)
+    running = Path(f"/proc/{owner['pid']}/exe")
+    copy = session.client_binary
+    check(copy.parent == WORK / "desk" and copy.is_file() and not copy.is_symlink()
+          and running.samefile(copy) and not copy.samefile(DEV["PROGRAM"]),
+          "Only replace the private copy of the test client.")
+    original = view(target)["windows"]
+    display = session.desktop()["WAYLAND_DISPLAY"]
+    runtime = session.private_socket().parent
+    check(runtime == Path(session.desktop()["XDG_RUNTIME_DIR"]) and Path(display).name == display,
+          "Use the private display for the update receipt.")
+    state = runtime / "olo-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    receipt = state / f"upgrade-{display}.source.json"
+    with receipt.open("x") as out:
+        json.dump(dict(generation="first", installation="disposable", selected={"repository": "fixture/private"},
+                       version="1.2.3", repositories=True, folders=False), out)
+
+    def status():
+        result = intent("RunRexActionIntent", action="client.update.status")
+        check(result["result"] == "actions", "The client refused its local update status.")
+        [report] = result["results"]
+        check(report["source"] == "repository" and report["version"] == "1.2.3"
+              and "fixture/private" not in json.dumps(report), "Unexpected update source.")
+        return report
+
+    empty = status()
+    check(not empty["available"], "The private profile already has an update.")
+    path = state / f"upgrade-{display}.json"
+    choice = state / f"upgrade-choice-{display}"
+    release = dict(version="1.2.4", title="Studio Fixture", tag="v1.2.4", checksum="5" * 64, repo="fixture/private")
+    offer = dict(generation="first", selected=dict(repository="fixture/private"), release=release, programs=[])
+    with path.open("x") as out:
+        json.dump(offer, out)
+
+    def command(name):
+        reply = intent("RunRexActionIntent", action="client.update." + name)
+        check(reply["result"] == "actions", f"Failed to request {name}.")
+        [result] = reply["results"]
+        return result
+
+    before = status()
+    check(before["available"] and before["available_version"] == release["version"], "Wrong test offer.")
+    panel = "About Olo Desktop"
+    evidence = {}
+
+    def unchanged():
+        check(not os.path.lexists(choice) and json.loads(path.read_bytes()) == offer,
+              "Reviewing the offer sent a choice to Software Update.")
+        check(owner["pid"] == session.front(title)["pid"] and view(target)["windows"] == original,
+              "Reviewing the offer changed the workspace.")
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(command, "accept_when_idle")
+        try:
+            window, cancel = session.find("Cancel Update Review", title, role="Button", enabled=True)
+            check(not pending.done() and window["id"] == owner["id"] and not any(w["title"] == panel for w in session.screen()),
+                  "The idle review did not wait for the two live shells.")
+            session.snapshot("waiting-for-idle", title)
+            # Let a different release replace the old one while both
+            # shells are busy. Cancellation must cover the original offer.
+            changed = dict(offer, release=dict(release, version="1.2.5", tag="v1.2.5", checksum="6" * 64))
+            temporary = path.with_suffix(".next")
+            with temporary.open("x") as out:
+                json.dump(changed, out)
+            temporary.replace(path)
+            offer = changed
+            check(not pending.done(), "A replacement offer interrupted a busy terminal.")
+            session.click("Cancel Update Review", title)
+            check(pending.result(timeout=6) == dict(cancelled=True, install_requested=False), "Idle review did not cancel.")
+            wait_for("the idle notice to clear", lambda: not session.locate("Cancel Update Review", title))
+            unchanged()
+            evidence["idle"] = dict(busy=True, cancelled=True, original=before["available_version"])
+        finally:
+            if not pending.done() and session.locate("Cancel Update Review", title, role="Button", enabled=True):
+                session.click("Cancel Update Review", title)
+
+    before = status()
+    check(before["available_version"] == "1.2.5", "The private desktop kept offering the cancelled release.")
+    for name in ("accept", "install"):
+        result = command(name)
+        check(result == dict(before, review_requested=True, install_requested=False), "Expected a review request only.")
+        about = session.front(panel)
+        check(about["pid"] != owner["pid"] and Path(f"/proc/{about['pid']}/exe").samefile("/target/debug/olo-preferences"),
+              "Expected the private desktop's Software Update panel.")
+        session.find("Studio Fixture is available.", panel, role="Label")
+        # The disposable session has no installation supervisor. A review
+        # must be possible, but it cannot approve a real installation.
+        session.find("Review & Install…", panel, role="Button", enabled=False)
+        session.snapshot("review-" + name, panel)
+        session.ipc("close", id=about["id"])
+        session.gone(panel)
+        unchanged()
+        evidence[name] = dict(review_requested=True, closed=True, install_requested=False)
+    save_report("update-review", evidence)
+    check(before["pending_restart"] is False, "Fresh client requested a restart.")
+    next_program = copy.with_suffix(".next")
+    next_program.symlink_to(DEV["PROGRAM"])
+    next_program.replace(copy)
+    check(not running.samefile(copy) and copy.samefile(DEV["PROGRAM"]), "The private replacement failed.")
+    after = status()
+    check(after == dict(before, pending_restart=True), "The running client did not detect its replacement.")
+    check(owner["pid"] == session.front(title)["pid"] and original == view(target)["windows"],
+          "Reading update status changed the client or one of its tabs.")
+    check(not (state / f"upgrade-choice-{display}").exists(), "A status query requested an update.")
+    save_report("pending-restart", dict(before=before, after=after, same_client=True, same_tabs=True))
+
+
+UPDATE_CASES = (["update-review"], ["update-accept"], ["update-install"])
 
 
 def workspace(args):
@@ -2816,6 +4635,21 @@ def workspace(args):
     scratch.mkdir(mode=0o700)
     session = Desktop(scratch, args)
     session.env["REX_SERVER_SOCKET"] = ENDPOINT
+    update = None
+    if args.client_case in UPDATE_CASES:
+        update = runpy.run_path(str(Path(__file__).with_name("otalk-rex-update")))
+        update["prepare"](session, check)
+    if args.client_case == ["restart"]:
+        check(WORK == Path("/work") and Path.cwd() == WORK and (WORK / "rex.sock").is_socket(),
+              "The restart test requires a disposable desktop.")
+        session.client_binary = scratch / "otalk"
+        shutil.copy2(DEV["PROGRAM"], session.client_binary)
+    if args.client_case in (["groups"], ["child-exit"]):
+        check(Path.cwd() == WORK and WORK == Path("/work") and (WORK / "rex.sock").is_socket()
+              and session.env["OLO_REX_LINK_LOCAL"] == "/usr/bin/false" and os.getuid() != 0,
+              "Child tab fixtures require the private desktop and server.")
+        os.mkfifo(scratch / "child-tab", 0o600)
+        session.env["OLO_REX_LINK_LOCAL"] = "/src/tools/dev/otalk-rex-groups"
     home = WORK / "home"
     sample = home / "Term Project"
     sample.mkdir()
@@ -2839,19 +4673,28 @@ def workspace(args):
         window, nodes = session.inspect()
         return window if window and any(n["role"] == "Terminal" for n in nodes) else None
 
-    session.cli("demo", "rex", "--no-open")
+    quick = args.client_case == ["quick"]
+    if not quick:
+        session.cli("demo", "rex", "--no-open")
     try:
         reload_case = "reload" in (args.client_case or ())
-        if reload_case:
+        private_session = update is not None or reload_case or args.client_case in (["sessions"], ["tab-return"], ["quick-reload"])
+        if private_session:
             # Force the kit's handoff when app_server closes the direct connection.
             session.env["OLO_NO_WAYLAND_PROXY"] = "1"
-        session.kit("start", "2560x1600", "--owner", os.getpid(), "--scale", args.scale,
-                    *(["--session"] if reload_case else []))
+        session.kit("start", "2560x1600,3000x2000" if quick else "2560x1600", "--owner", os.getpid(), "--scale", args.scale,
+                    *(["--session"] if private_session else []))
         session.appearance(args.theme)
         session.env["OLO_REX_MANAGE_SOCK"] = session.desktop()["OLO_REX_MANAGE_SOCK"]
+        if quick:
+            driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-quick")))
+            driver["exercise_quick"](session, title, intent, check=check, wait_for=wait_for, save_report=save_report,
+                                     sessions=sessions, view=view, rpc=rpc)
+            check(not session.failures, f"Review the Quick Terminal layouts in {session.failures}.")
+            return
         session.launch("open", "rex")
         active = session.front(title)
-        check(Path(f"/proc/{active['pid']}/exe").samefile(DEV["PROGRAM"]), "Expected an OTalk workspace.")
+        check(Path(f"/proc/{active['pid']}/exe").samefile(session.client_binary), "Expected an OTalk workspace.")
         save_report("inventory", wait_for("the OTalk client to connect to its own local server", connected))
         created = intent("NewRexSessionIntent", name="Studio", host="local", folder=str(sample))
         check(created["result"] == "session", "The provider did not return a new session.")
@@ -2876,7 +4719,8 @@ def workspace(args):
         wire = subprocess.run([*REX, "-C", identifier, "actions", "--json"], check=True,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=12)
         save_report("actions", json.loads(wire.stdout))
-        save_report("registry", invoke("commands"))
+        registry = invoke("commands")
+        save_report("registry", registry)
         save_report("keymap", invoke("keymap"))
         selected = intent("OpenRexSessionIntent", session={"host":"local", "id":target})
         check(selected["session"]["id"] == target, "Reopening went to the wrong session.")
@@ -2887,27 +4731,129 @@ def workspace(args):
         def requested(case):
             return not args.client_case or case in args.client_case
 
+        if update is not None:
+            update["exercise"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, rpc=rpc, view=view)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            return
+        if args.client_case == ["quick-reload"]:
+            check(REX == ["/usr/bin/rex", "--server=unix:///work/rex.sock", "--autostart=false"],
+                  "Use the isolated Rex server for Quick Terminal reload.")
+            case = runpy.run_path(str(Path(__file__).with_name("otalk-rex-quick-reload")))
+            case["exercise"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, rpc=rpc, view=view)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            return
+        if args.client_case in (["drag"], ["remote-drag"], ["relay"], ["remote-files"]):
+            check(REX == ["/usr/bin/rex", "--server=unix:///work/rex.sock", "--autostart=false"],
+                  "The drag case requires the isolated Rex client.")
+            drag = runpy.run_path(str(Path(__file__).with_name("otalk-rex-drag")))
+            drag["exercise_drag"](session, title, target, intent, sample, identifier, invoke=invoke, check=check,
+                                  wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            return
         if requested("files"):
             exercise_files(session, title, target, intent, sample)
         if requested("terminal"):
             exercise_terminal(session, title, target, intent, sample)
+        if args.client_case == ["notifications"]:
+            alerts = runpy.run_path(str(Path(__file__).with_name("otalk-rex-notifications")))
+            alerts["exercise"](session, title, target, intent, check=check, wait_for=wait_for,
+                               save_report=save_report, view=view, rpc=rpc, close_tab=close_tab)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            print("Checked Rex notifications and the private speaker.", flush=True)
+            return
+        if args.client_case == ["effects"]:
+            effects = runpy.run_path(str(Path(__file__).with_name("otalk-rex-effects")))
+            effects["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
+                                save_report=save_report, view=view, rpc=rpc, close_tab=close_tab)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            return
+        if args.client_case in (["theme-panes"], ["tab-marks"]):
+            themes = runpy.run_path(str(Path(__file__).with_name("otalk-rex-theme-panes")))
+            themes["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
+                               save_report=save_report, view=view, rpc=rpc, close_tab=close_tab)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            return
+        if args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"]):
+            split = runpy.run_path(str(Path(__file__).with_name("otalk-rex-split-input")))
+            split["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
+                              save_report=save_report, view=view, rpc=rpc)
+            check(not session.failures, f"Review the workspace layouts in {session.failures}.")
+            return
+        if args.client_case == ["rendering"]:
+            rendering = runpy.run_path(str(Path(__file__).with_name("otalk-rex-rendering")))
+            rendering["exercise_rendering"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc, sample=sample)
         folders = intent("OpenFoldersInRexIntent", folders=[str(home)])
         check(folders["result"] == "folders" and len(folders["tabs"]) == 1, "Missing folder target.")
-        save_report("folders", folders)
+        save_report("folder-result", folders)
         session.snapshot("folders", title)
+        if args.client_case == ["appearance"]:
+            appearance = runpy.run_path(str(Path(__file__).with_name("otalk-rex-appearance")))
+            appearance["exercise_appearance"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        if args.client_case == ["appearance-restart"]:
+            appearance = runpy.run_path(str(Path(__file__).with_name("otalk-rex-appearance-restart")))
+            appearance["exercise"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        if args.client_case == ["restart"]:
+            exercise_restart(session, title, intent, target)
+        if args.client_case == ["startup"]:
+            exercise_startup(session, title, target, intent, invoke)
+        if args.client_case == ["key-owners"]:
+            owners = runpy.run_path(str(Path(__file__).with_name("otalk-rex-owners")))
+            owners["exercise_owners"](session, title, target, sample, intent, invoke, check=check, wait_for=wait_for,
+                                      save_report=save_report, view=view, rpc=rpc)
+        if args.client_case == ["windows"]:
+            windows = runpy.run_path(str(Path(__file__).with_name("otalk-rex-windows")))
+            windows["exercise_windows"](session, title, target, intent, check=check, wait_for=wait_for,
+                                        save_report=save_report, view=view, rpc=rpc)
+        if requested("links"):
+            exercise_links(session, title, target, intent, invoke("keymap")["config"]["instance_id"])
         if reload_case:
             exercise_reload(session, title, target, intent, sample)
+        if args.client_case == ["sessions"]:
+            cases = runpy.run_path(str(Path(__file__).with_name("otalk-rex-sessions")))
+            cases["exercise_sessions"](session, title, target, intent, sample, identifier,
+                                       check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
         if requested("layer"):
             exercise_layer(session, title, target, intent, sample)
+        if args.client_case == ["agents"]:
+            exercise_agent_setup(session, title, target, intent)
+        if args.client_case in (["migration"], ["migration-agent"], ["migration-copy"]):
+            migration = runpy.run_path(str(Path(__file__).with_name("otalk-rex-migration")))
+            migration["exercise"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report,
+                                  view=view, harness=harness, received=received, invoke=invoke)
         if requested("setup"):
             workspace_controls(session, title, target)
+            if args.client_case == ["setup"]:
+                setup_sync(session, title, target, intent)
+        if "themes" in (args.client_case or ()) or args.client_case in (["theme-indexed"], ["theme-roles"]):
+            themes = runpy.run_path(str(Path(__file__).with_name("otalk-rex-themes")))
+            themes["exercise_themes"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        if "settings" in (args.client_case or ()):
+            settings = runpy.run_path(str(Path(__file__).with_name("otalk-rex-settings")))
+            settings["exercise_settings"](session, title, target, intent, sample, invoke,
+                                          check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
         if requested("preferences"):
             exercise_preferences(session, title, target, intent, sample)
         if requested("commands"):
             exercise_commands(session, title, target, intent, sample, invoke)
-        if requested("deskbar") or requested("activity"):
+        if requested("deskbar") or requested("activity") or requested("reminders"):
             exercise_deskbar(session, title, target, intent)
-        if requested("workspace"):
+        if args.client_case in (["hosts"], ["ssh"], ["cross-host"], ["quick-remote"], ["host-reminders"]):
+            check(REX == ["/usr/bin/rex", "--server=unix:///work/rex.sock", "--autostart=false"],
+                  "The host case requires the isolated Rex client.")
+            hosts = runpy.run_path(str(Path(__file__).with_name("otalk-rex-hosts")))
+            hosts["exercise_hosts"](session, title, target, intent, invoke, identifier,
+                                    check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        if args.client_case in (["close"], ["close-focused"], ["close-input"], ["groups"], ["child-exit"]):
+            check(REX == ["/usr/bin/rex", "--server=unix:///work/rex.sock", "--autostart=false"],
+                  "The close case requires the isolated Rex client.")
+            close = runpy.run_path(str(Path(__file__).with_name("otalk-rex-close")))
+            close["exercise_close"](session, title, target, sample, intent, identifier, registry["revision"],
+                                    check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        if args.client_case and STANDALONE.get(args.client_case[0]) == ("lifecycle",):
+            case = runpy.run_path(str(Path(__file__).with_name("otalk-rex-lifecycle")))
+            case["exercise"](session, title, target, intent, sample, identifier, registry["revision"],
+                             check=check, wait_for=wait_for, save_report=save_report, view=view, rpc=rpc)
+        if requested("workspace") or args.client_case in (["panes"], ["peers"]):
             exercise_workspace(session, title, target, intent, sample)
         if requested("intents"):
             exercise_intents(session, title, target, intent, sample)
@@ -2921,7 +4867,7 @@ def workspace(args):
 
 def exercise():
     args = argparse.Namespace(**json.loads(os.environ.pop("OT_REX_OPTIONS")))
-    install_fakes()
+    install_fakes(args.client_case in (["migration-agent"], ["migration-copy"]))
     with server():
         if args.client:
             workspace(args)
@@ -2931,13 +4877,81 @@ def exercise():
             desktop(args)
 
 
+# Each case lists only the extra drivers mounted in the test desktop.
+# The default workspace run uses the drivers for commands, files and activity.
+STANDALONE = {
+    "tab-shell": ("lifecycle",),
+    "tab-folders": ("lifecycle",),
+    "tab-vanished": ("lifecycle",),
+    "tab-rename": ("lifecycle",),
+    "tab-picker": ("lifecycle",),
+    "tab-floats": ("lifecycle",),
+    "tab-reveal": ("lifecycle",),
+    "tab-burst": ("lifecycle",),
+    "tab-missing": ("lifecycle",),
+    "tab-return": ("lifecycle",),
+    "tab-idle": ("lifecycle",),
+    "tab-unread": ("lifecycle",),
+    "tab-confirm": ("lifecycle",),
+    "tab-status": ("lifecycle",),
+    "tab-exit": ("lifecycle",),
+    "tab-balance": ("lifecycle",),
+    "tab-controls": ("lifecycle",),
+    "tab-undo": ("lifecycle",),
+    "agents": (), "appearance": ("appearance",), "child-exit": ("close", "groups"),
+    "appearance-restart": ("appearance-restart",),
+    "split-input": ("split-input",),
+    "terminal-input": ("split-input", "input"),
+    "terminal-resize": ("split-input", "effects", "resize"),
+    "split-motion": ("split-input", "effects", "split-motion"),
+    "theme-panes": ("theme-panes",), "tab-marks": ("theme-panes",),
+    "theme-indexed": ("themes",), "theme-roles": ("themes",),
+    "close": ("close",), "close-focused": ("close",), "close-input": ("close",), "cross-host": ("hosts", "cross-host", "input"),
+    "drag": ("drag",), "groups": ("close", "groups"), "hosts": ("hosts",),
+    "key-owners": ("owners",), "panes": ("panes",), "peers": ("peers",),
+    "migration": ("migration",),
+    "migration-agent": ("migration",), "migration-copy": ("migration",),
+    "update-accept": ("update",), "update-install": ("update",),
+    "update-review": ("update",),
+    "quick-reload": ("quick-reload",),
+    "quick-remote": ("hosts", "quick-remote"),
+    "host-reminders": ("hosts", "host-reminders"),
+    "quick": ("quick",), "relay": ("drag", "hosts"), "remote-drag": ("drag", "hosts"),
+    "remote-files": ("drag", "hosts", "remote-files", "files"), "rendering": ("rendering",),
+    "notifications": ("notifications", "notification-sound"),
+    "reminders": ("reminders",),
+    "effects": ("effects",),
+    "restart": (), "sessions": ("sessions",), "ssh": ("hosts", "ssh"),
+    "startup": (), "windows": ("windows",),
+}
+REPEATABLE = {
+    "activity": ("activity",), "commands": ("keys",), "deskbar": (), "files": ("files",),
+    "intents": (), "layer": (), "links": (), "preferences": (), "reload": (),
+    "settings": ("settings",), "setup": (), "terminal": (), "themes": ("themes",),
+    "workspace": (),
+}
+
+
+def drivers(args):
+    if not args.client:
+        return []
+    cases = args.client_case or ("activity", "commands", "files")
+    available = STANDALONE | REPEATABLE
+    names = {name for case in cases for name in available[case]}
+    if args.client_case == ["workspace"]:
+        names.add("split-paint")
+    return ["otalk-rex-" + name for name in sorted(names)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", action="store_true", help="run the alternate OTalk workspace with a private live server")
-    parser.add_argument("--client-case", action="append", choices=("files", "terminal", "setup", "preferences", "commands", "deskbar", "activity", "workspace", "intents", "layer", "reload"),
-                        help="repeat a single case with the same session and command checks")
+    parser.add_argument("--client-case", action="append", choices=sorted(STANDALONE.keys() | REPEATABLE.keys()),
+                        help="run one workflow or repeat for compatible cases on the same private desktop")
     parser.add_argument("--server-bin", type=Path, help="use a trusted absolute path to a specific Linux Rex executable")
     parser.add_argument("--fixture-only", action="store_true", help="check the scratch server and fake harnesses only")
+    parser.add_argument("--migration-agent", choices=("claude", "codex", "pi"),
+                        help="choose the private test program for migration-agent (defaults to claude)")
     parser.add_argument("--desktop-dir", type=Path, help="directory containing olo-app-server, olo-bus, olo-fakesound and, for --client, olo-deskbar")
     parser.add_argument("--out", type=Path, help="new folder for test evidence")
     parser.add_argument("--theme", choices=THEMES, default="light", help="theme to use while exercising the controls")
@@ -2948,8 +4962,14 @@ def main():
     args = parser.parse_args()
     if args.client and args.fixture_only:
         parser.error("Choose the workspace test or the server-only fixture.")
+    if len(args.client_case or ()) > 1:
+        for case in args.client_case:
+            if case in STANDALONE:
+                parser.error(f"Run --client-case {case} on its own. It needs a fresh desktop.")
     if args.client_case and not args.client:
         parser.error("--client-case requires --client")
+    if args.migration_agent and args.client_case != ["migration-agent"]:
+        parser.error("--migration-agent requires --client-case migration-agent")
     if args.server_bin and (not args.server_bin.is_absolute() or not args.server_bin.is_file()):
         parser.error("Supply an absolute path to the server executable.")
     if args.fractional and not args.pictures:
@@ -2990,26 +5010,48 @@ def sandbox(scratch, out, args):
         command = Path("/usr/bin") / name
         source = args.server_bin if name == "rex" and args.server_bin else command
         cmd += ["--ro-bind", source.resolve(), command]
-    for name in ("otalk-rex", "otalk", "tsession", "tsession-paths", "dev-build"):
+    for name in ["otalk-rex", "otalk", "tsession", "tsession-paths", "dev-build", *drivers(args)]:
         cmd += ["--ro-bind", ROOT / "tools/dev" / name, "/src/tools/dev/" + name]
+    if args.client_case == ["ssh"]:
+        cmd += ["--ro-bind", ROOT / "crates/rex/tests/remote/fixture.py", "/fixture.py"]
+        runpy.run_path(str(ROOT / "tools/dev/otalk-rex-ssh"))["mount"](cmd, scratch)
     if not args.fixture_only:
         directory = DEV["PROGRAM"].parent
         programs = ["otalk", "olo-rex", "olo-app-server", "olo-bus", "olo-fakesound"]
         if args.client:
             programs.append("olo-deskbar")
-            if "reload" in (args.client_case or ()):
+            if args.client_case == ["notifications"]:
+                programs.append("olo-notifications")
+            if args.client_case in (["drag"], ["remote-drag"]):
+                programs.append("olo-tracker")
+            if args.client_case == ["remote-files"]:
+                programs.append("olo-pbcopy")
+            if args.client_case in (["hosts"], ["restart"], ["quick"], ["setup"]):
+                programs.append("olo-preferences")
+            if "reload" in (args.client_case or ()) or args.client_case in (["sessions"], ["tab-return"], ["quick-reload"]):
                 programs.append("olo-session")
+        candidate = set()
+        if args.client_case in UPDATE_CASES:
+            programs.extend(["olo-session", "olo-preferences", "olo-release"])
+            candidate = {"olo-app-server", "olo-session", "olo-deskbar", "olo-preferences", "olo-release", "otalk"}
         for name in programs:
             binary = (directory if name in ("otalk", "olo-rex") else args.desktop_dir or directory) / name
             check(binary.is_file(), f"Missing {binary}")
             # A concurrent build can unlink its old executable. Keep a
             # stable name for otalk to start its workers via current_exe().
             pinned = scratch / name
-            try:
-                os.link(binary.resolve(), pinned)
-            except OSError:
+            if name in candidate:
+                # The session includes ctime in the build it offers. Another
+                # test adding or removing a hard link would change that key.
                 shutil.copy2(binary, pinned)
+            else:
+                try:
+                    os.link(binary.resolve(), pinned)
+                except OSError:
+                    shutil.copy2(binary, pinned)
             cmd += ["--ro-bind", pinned, "/target/debug/" + name]
+            if name in candidate:
+                cmd += ["--ro-bind", pinned, "/src/update/" + name]
         cmd += ["--ro-bind", ROOT / "data", "/src/data",
                 "--ro-bind", ROOT / "crates/otalk-tools/tests/hours.jsonl", "/src/crates/otalk-tools/tests/hours.jsonl",
                 "--ro-bind", ROOT / ".claude/skills/otalk", "/src/.claude/skills/otalk"]
@@ -3020,7 +5062,7 @@ def sandbox(scratch, out, args):
                OLO_KEYCHAIN_SOCKET="/work/no-keychain", OLO_DATA="/src/data",
                OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0", REX_SERVER_SOCKET=ENDPOINT,
                CARGO_TARGET_DIR="/target", TSESSION_TREE_ONLY="1", OLO_OTALK_EXTERNAL_REX="1")
-    env["OT_REX_OPTIONS"] = json.dumps({k: getattr(args, k) for k in ("client", "client_case", "fixture_only", "theme", "scale", "pictures", "fractional", "compact")})
+    env["OT_REX_OPTIONS"] = json.dumps({k: getattr(args, k) for k in ("client", "client_case", "migration_agent", "fixture_only", "theme", "scale", "pictures", "fractional", "compact")})
     cmd += ["--chdir", WORK, "--", "/usr/bin/python3", "-IB", "-c",
             'import runpy; runpy.run_path("/src/tools/dev/otalk-rex")["exercise"]()']
     subprocess.run(cmd, check=True, env=env, stdin=subprocess.DEVNULL, timeout=1200 if args.pictures else 360)

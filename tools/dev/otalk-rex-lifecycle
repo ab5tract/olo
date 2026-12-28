@@ -1,0 +1,1285 @@
+"""Exercise tab and pane lifetimes on the private Studio server."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import time
+
+
+CONFIRM = "client.setting.interface.undo_close.confirm"
+LAST = "client.setting.interface.tab_closing.last_tab"
+MOUSE = "client.setting.interface.splits_focus.focus_follows_mouse"
+BALANCE = "client.setting.interface.splits_focus.autobalance"
+
+
+def exercise(session, title, studio, intent, sample, client, revision, *, check, wait_for, save_report, view, rpc):
+    desk = session.desktop()
+    owner = session.front(title)
+    root = Path("/work")
+    prefs = session.profile / "rex/terminal/preferences.json"
+    [case] = session.args.client_case
+    check(session.args.client and os.getuid() != 0 and revision >= 31 and Path.cwd() == root
+          and session.scratch == root / "desk" and session.profile.resolve(strict=True) == root / "desk/profile"
+          and prefs.resolve(strict=True) == prefs and not prefs.stat().st_mode & 0o077
+          and sample.resolve(strict=True) == root / "home/Term Project" and session.private_socket().is_socket()
+          and desk.get("OLO_TEST_DESKTOP") == session.name and desk.get("OLO_TEST_DESKTOP_ID")
+          and Path(desk["HOME"]).resolve(strict=True) == root / "desk/desks" / session.name / "home"
+          and Path(desk["XDG_RUNTIME_DIR"]).resolve(strict=True) == root / "desk/run"
+          and session.env["REX_SERVER_SOCKET"] == os.environ["REX_SERVER_SOCKET"] == "unix:///work/rex.sock"
+          and (root / "rex.sock").is_socket() and session.env["OLO_REX_LINK_LOCAL"] == "/usr/bin/false"
+          and Path(f"/proc/{owner['pid']}/exe").samefile("/target/debug/otalk"), "Expected the isolated Studio fixture.")
+    instance = rpc("server.status")["instance_id"]
+    grants = session.ipc("get_settings")["settings"]["rex"]
+    identity = ("id", "surface", "pid", "title")
+    live = {}
+    programs = {}
+    subjects = {studio}
+    proof = dict(revision=revision, jobs=programs, states=[])
+
+    def record(stage, **values):
+        proof["states"].append(dict(stage=stage, **values))
+        save_report(case, proof)
+        print("Checked", stage, flush=True)
+
+    def choices():
+        return json.loads(prefs.read_bytes())["choices"]["values"]
+
+    initial = {k: choices()[k] for k in (CONFIRM, LAST, MOUSE, BALANCE)}
+    check(initial == {CONFIRM: "automatic", LAST: "keep_session", MOUSE: False, BALANCE: False},
+          "Expected the initial tab, split and confirmation preferences.")
+
+    def action(name, **args):
+        result = intent("RunRexActionIntent", action=dict(id=name, args=args) if args else name)
+        check(result["result"] == "actions" and len(result["results"]) == 1, f"Unexpected {name} result. {result}")
+        return result["results"][0]
+
+    @contextmanager
+    def setting(name, value):
+        previous = choices()[name]
+        try:
+            check(action(name, value=value) == value, f"Could not set {name}.")
+            wait_for(name, lambda: choices()[name] == value, 6)
+            yield
+        finally:
+            check(action(name, value=previous) == previous, f"Could not restore {name}.")
+            wait_for(name, lambda: choices()[name] == previous, 6)
+
+    def rows():
+        return {s["session_id"] for s in rpc("session.list")["sessions"]}
+
+    def members(state):
+        return {w["window_id"]: {b["block_id"] for l in w["layers"] for b in l["blocks"]}
+                for w in state.get("windows") or []}
+
+    def process(sid, block, name="bash"):
+        info = rpc("com.superlogical.terminal.process", session_id=sid, block_id=block)
+        fg = info.get("foreground") or {}
+        pid = fg.get("pid")
+        if not pid or pid != (info.get("child") or {}).get("pid"):
+            return
+        path = Path("/proc") / str(pid)
+        check(fg["name"] == name and fg["user_id"] == os.getuid() and (path / "exe").samefile("/usr/bin/" + name),
+              "A test terminal has another foreground program.")
+        return pid, int((path / "stat").read_text().rsplit(")", 1)[1].split()[19])
+
+    def remember(sid, block, program="bash"):
+        proc = wait_for("the new terminal program", lambda: process(sid, block, program), 8)
+        check(block and block not in programs and list(proc) not in [item["process"] for item in programs.values()],
+              "Rex reused a terminal or a process.")
+        live[block] = proc
+        programs[block] = dict(program=program, process=list(proc))
+        return block
+
+    def attached(sid):
+        apps = [c for c in rpc("client.list", session_id=sid)["clients"] if c.get("connection_state") == "connected"
+                and (c.get("info") or {}).get("kind") == "app"]
+        return len(apps) == 1 and apps[0]["client_id"] == client and apps[0]["principal"]["pid"] == owner["pid"]
+
+    def screen():
+        win, nodes = session.inspect()
+        if (win and win["focused"] and not win.get("settling") and all(win.get(k) == owner[k] for k in identity)):
+            return win, [n for n in nodes if not n.get("offscreen")]
+
+    def shown(sid, tab, count, focus=None):
+        def ready():
+            state = view(sid)
+            selected = intent("GetRexSessionsIntent", onlyCurrent=True)["sessions"]
+            if (len(selected) != 1 or selected[0]["host"] != "local" or selected[0]["remote"]
+                    or selected[0]["id"] != sid or (state.get("active_window_id") or None) != tab
+                    or (selected[0].get("window_id") or None) != tab):
+                return
+            win, nodes = screen() or (None, [])
+            panes = sorted((n for n in nodes if n["role"] == "Terminal"), key=lambda n: (n["x"], n["y"]))
+            if not win or len(panes) != count or sum(bool(n.get("focused")) for n in panes) != int(count > 0):
+                return
+            if focus and not any(w["window_id"] == tab and w["focused_block_id"] == focus for w in state["windows"]):
+                return
+            if not count and not any(n["role"] == "Button" and n["enabled"] and n.get("name") == "New Terminal" for n in nodes):
+                return
+            return state, win, nodes, panes
+        return wait_for(f"the selected tab with {count} visible terminals", ready, 10)
+
+    initial_view = view(studio)
+    originals = members(initial_view)
+    original = initial_view["active_window_id"]
+    check(instance and client and rows() == {studio} and attached(studio) and len(originals) == 2
+          and all(len(panes) == 1 for panes in originals.values()), "Start with Studio’s two tabs.")
+    for [block] in originals.values():
+        remember(studio, block)
+    shown(studio, original, 1)
+
+    def guard_state(sid, expected):
+        check(sid != studio and sid in subjects and rows() == subjects and rpc("server.status")["instance_id"] == instance
+              and attached(studio) and attached(sid), "The private sessions or client changed.")
+        base = view(studio)
+        check(members(base) == originals and base["active_window_id"] == original, "Studio changed.")
+        state = view(sid)
+        listed = rpc("session.list_blocks", session_id=sid)["blocks"]
+        wanted = set().union(*expected.values())
+        check(members(state) == expected and len(listed) == len(wanted) and {b["block_id"] for b in listed} == wanted
+              and all(b.get("owner") == client for b in listed), "The private tab or its programs changed.")
+        return state, wanted
+
+    def guard(sid, expected):
+        state, wanted = guard_state(sid, expected)
+        for source, ids in ((studio, set().union(*originals.values())), (sid, wanted)):
+            check(all(process(source, b, programs[b]["program"]) == live[b] for b in ids), "A terminal changed its program.")
+        return state
+
+    def start():
+        entry = intent("NewRexSessionIntent", host="local", folder=str(sample), name="Lifetimes")["session"]
+        sid, tab = entry["id"], entry["window_id"]
+        check(sid and tab and sid not in subjects and tab not in originals and entry["host"] == "local" and not entry["remote"],
+              "Expected a new local session.")
+        subjects.add(sid)
+        state, *_ = shown(sid, tab, 1)
+        [pane] = members(state)[tab]
+        remember(sid, pane)
+        guard(sid, {tab: {pane}})
+        return sid, tab, pane
+
+    def point(w, n):
+        return tuple(round(w["content"][k] + n[k] + n[d] / 2) for k, d in (("x", "width"), ("y", "height")))
+
+    def add(sid, known, label, program="bash", status=None):
+        guard(sid, known)
+        if status:
+            check(program == "bash" and status in ("working", "blocked", "done"), "Unknown private report.")
+            # Publish one job report and keep the shell alive to preserve
+            # the same program and record through cancellation and Undo.
+            job = r"""printf '\033]7501;id=fixture:state=%s\007' "$1"; IFS= read -r line"""
+            options = dict(command=["/bin/bash", "--noprofile", "--norc", "-c", job, "test", status],
+                           shell="none", cwd=str(sample), exit={"on_completion": True})
+            result = rpc("session.new_window", session_id=sid, focus=True,
+                         layout={"block": {"flavor": "com.superlogical.terminal.shell", "options": options}})
+        elif program == "bash":
+            result = action("client.tab.new")
+            check(result["session_id"] == sid, "New Tab used a different session.")
+        else:
+            options = dict(command=["/usr/bin/sleep", "240"], shell="none", cwd=str(sample), exit={"on_completion": True})
+            result = rpc("session.new_window", session_id=sid, focus=True,
+                         layout={"block": {"flavor": "com.superlogical.terminal.shell", "options": options}})
+        wid = result["window_id"]
+        check(wid and wid not in originals and wid not in known, "A tab ID was reused.")
+        state, *_ = shown(sid, wid, 1)
+        [pane] = members(state)[wid]
+        known[wid] = {remember(sid, pane, program)}
+        guard(sid, known)
+        rpc("session.set_window_label", session_id=sid, window_id=wid, label=label)
+        return wid, pane
+
+    def tab_close(sid, known, wid, label, verify=guard):
+        state, win, nodes, _ = shown(sid, wid, 1)
+        check(len(known) > 1 and len(known[wid]) == 1 and state == verify(sid, known)
+              and any(t["window_id"] == wid and t.get("label") == label for t in state["windows"]),
+              "The intended tab changed before Close.")
+        [target] = [n for n in nodes if n["role"] == "Tab" and n.get("selected")
+                    and n["name"].partition(", ")[0] == label]
+        [button] = [n for n in nodes if n["role"] == "Button" and n["enabled"] and n.get("name") == "Close " + label]
+        x, y = point(win, button)
+        check(all(0 < v - win["content"][k] - target[k] < target[d] for v, k, d in ((x, "x", "width"), (y, "y", "height")))
+              and screen()[0]["content"] == win["content"] and view(sid) == state,
+              "The close box moved away from the selected tab.")
+        session.kit("click", x, y)
+
+    def undo(sid, wid, pane, known):
+        reply = action("session.undo_close")
+        check((reply["session_id"], reply["window_id"], reply["block_id"]) == (sid, wid, pane),
+              "Undo restored a different terminal.")
+        shown(sid, wid, 1)
+        guard(sid, known)
+
+    def expiry():
+        sid, first, base = start()
+        known = {first: {base}}
+        old, a = add(sid, known, "Older")
+        recent, b = add(sid, known, "Recent")
+        action("session.select", session_id=sid, window_id=old)
+
+        def held(wid, label):
+            with setting(CONFIRM, "never"):
+                tab_close(sid, known, wid, label)
+                del known[wid]
+                wait_for("only the chosen tab to close", lambda: members(view(sid)) == known, 6)
+            guard(sid, known)
+
+        def alive(block):
+            pid, start = live[block]
+            stat = Path(f"/proc/{pid}/stat")
+            return stat.exists() and int(stat.read_text().rsplit(")", 1)[1].split()[19]) == start
+
+        held(old, "Older")
+        started = time.monotonic()
+        record("older-held", tab=old, block=a)
+        # Let the real server deadline pass. The second close must still
+        # be eligible even after the first process is gone.
+        time.sleep(max(0, started + 45 - time.monotonic()))
+        check(alive(a), "The older shell expired before 45 seconds.")
+        action("session.select", session_id=sid, window_id=recent)
+        held(recent, "Recent")
+        check(alive(a) and alive(b), "One of the held shells ended too early.")
+        record("both-held", tab=recent, block=b)
+        time.sleep(max(0, started + 61 - time.monotonic()))
+        wait_for("the first hold to expire", lambda: not alive(a), 10)
+        check(alive(b), "Expiry displaced the newer shell.")
+        del live[a]
+        known[recent] = {b}
+        undo(sid, recent, b, known)
+        result = intent("RunRexActionIntent", action="session.undo_close")
+        check(result.get("result") == "interrupted" and result["completed"] == 0 and result["operation"] == 1
+              and result["results"] == [] and result["status"] == "unknown"
+              and result["reason"].startswith("rex api error: not_found ("), "An expired item was still offered.")
+        guard(sid, known)
+        record("expired-and-exhausted", restored=recent, tab_count=len(known))
+
+
+    def protected(caption, previous):
+        candidates = [w for w in session.screen() if w["id"] not in previous and w["pid"] == owner["pid"]
+                      and w["title"] == caption and w.get("surface") and w["focused"] and not w.get("settling")]
+        if len(candidates) == 1:
+            [prompt] = candidates
+            session.pid = owner["pid"]
+            check(not any(t.get("surface") == prompt["surface"] for t in session.menu(tree=True)), "Expected a protected question.")
+            return prompt
+
+    def confirmation():
+        sid, base, terminal = start()
+        known = {base: {terminal}}
+        cases = [("Ordinary", "bash", None), ("Running", "sleep", None)]
+        if case == "tab-status":
+            cases = [("Build", "bash", "working"), ("Approval", "bash", "blocked"), ("Finished", "bash", "done")]
+        for label, program, status in cases:
+            wid, pane = add(sid, known, label, program, status)
+
+            def report():
+                records = rpc("com.superlogical.terminal.program_status", session_id=sid, block_id=pane).get("records") or []
+                return any(r.get("id") == "fixture" and r["state"] == status for r in records)
+
+            for policy in ("automatic", "always", "never"):
+                with setting(CONFIRM, policy):
+                    if status:
+                        wait_for("the selected terminal's " + status + " report", report, 8)
+                    initial = guard(sid, known)
+                    current = {w["id"] for w in session.screen()}
+                    tab_close(sid, known, wid, label)
+                    if policy == "never":
+                        others = {k: v for k, v in known.items() if k != wid}
+                        wait_for("only the chosen test tab to be held", lambda: members(view(sid)) == others, 6)
+                        check(not protected("Close Tab", current), "Never still showed a close question.")
+                        guard(sid, others)
+                        undo(sid, wid, pane, known)
+                    else:
+                        prompt = wait_for("the original Close Tab question", lambda: protected("Close Tab", current), 8)
+                        latest = protected("Close Tab", current)
+                        check(latest and all(latest[k] == prompt[k] for k in identity) and guard(sid, known) == initial,
+                              "The proposed close changed.")
+                        # Closing this exact alert cancels the question.
+                        session.ipc("close", id=prompt["id"])
+                        session.gone("Close Tab")
+                        shown(sid, wid, 1)
+                        check(guard(sid, known) == initial, "Cancel changed the tab or its process.")
+                    if status:
+                        check(report(), "Cancellation or Undo replaced the job status.")
+                    record(label + "-" + policy, question=policy != "never", restored=policy == "never", block=pane, status=status)
+        check(list(members(guard(sid, known))) == list(known), "The confirmation cases moved a tab.")
+
+
+    def natural_exit():
+        import fcntl
+        import stat
+
+        def listed(sid):
+            return any(s["id"] == sid and s["host"] == "local" and not s["remote"]
+                       for s in intent("GetRexSessionsIntent")["sessions"])
+
+        def finish(label, mode):
+            fifo = session.scratch / ("exit-" + label)
+            check(fifo.resolve() == fifo and not os.path.lexists(fifo), "The test pipe already exists.")
+            os.mkfifo(fifo, 0o600)
+            gate = fifo.stat()
+            command = f'IFS= read -r line < {fifo} && test "$line" = finish'
+            options = dict(shell="none", cwd=str(sample), exit={"on_completion": True},
+                           command=["/bin/bash", "--noprofile", "--norc", "-c", command])
+            layout = {"block": {"flavor": "com.superlogical.terminal.shell", "options": options}}
+            made = rpc("session.create", label=label, initial_windows=[dict(layout=layout)])
+            sid = made["session_id"]
+            [first] = made["initial_windows"]
+            wid, [pane] = first["window_id"], first["block_ids"]
+            check(sid and sid not in subjects and wid and wid not in originals, "The exit fixture reused a session.")
+            subjects.add(sid)
+            wait_for("the empty-session fixture in the client", lambda: listed(sid), 10)
+            intent("OpenRexSessionIntent", session=dict(host="local", id=sid))
+            shown(sid, wid, 1)
+            remember(sid, pane)
+            path = Path("/proc") / str(live[pane][0])
+            wait_for("the attached terminal", lambda: rpc("com.superlogical.terminal.size", session_id=sid,
+                     block_id=pane, args={}).get("owner") == client, 10)
+            previous = {w["id"] for w in session.screen()}
+            with os.fdopen(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "w") as output:
+                check(stat.S_ISFIFO(gate.st_mode) and gate.st_uid == os.getuid() and not gate.st_mode & 0o077
+                      and os.path.samestat(os.fstat(output.fileno()), gate) and choices()[LAST] == mode
+                      and guard(sid, {wid: {pane}})["active_window_id"] == wid and screen()
+                      and command.encode() in (path / "cmdline").read_bytes().split(b"\0") and (path / "cwd").samefile(sample),
+                      "Only the original waiting program may exit.")
+                output.write("finish\n")
+            wait_for("the last terminal to exit normally", lambda: not path.exists() and not members(view(sid)), 10)
+            del live[pane]
+            guard(sid, {})
+            record(label + "-exited", session=sid, tab=wid, block=pane)
+            return sid, previous
+
+        def reconnect():
+            nonlocal client, owner
+            lock = session.profile / ".run/terminal-automation"
+            check(lock.resolve(strict=True) == lock and lock.is_file() and screen(), "Expected the private workspace and lock.")
+            old = owner["pid"]
+
+            def released():
+                with lock.open("rb") as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return False
+                return all(w["pid"] != old for w in session.screen())
+
+            session.ipc("close", id=owner["id"])
+            wait_for("the client to release its private profile", released, 12)
+            session.launch("open", "rex", "--new-window")
+            owner = session.front(title)
+            check(owner["pid"] != old and Path(f"/proc/{owner['pid']}/exe").samefile(session.program),
+                  "Expected a new client on the same private server.")
+
+            def connection():
+                entries = [c for c in rpc("client.list", session_id=studio)["clients"] if c.get("connection_state") == "connected"
+                           and (c.get("info") or {}).get("kind") == "app" and c["principal"]["pid"] == owner["pid"]]
+                return entries[0]["client_id"] if len(entries) == 1 else None
+
+            client = wait_for("the replacement workspace on Studio", connection, 12)
+            wait_for("the original sessions on reconnect", lambda: all(listed(s) for s in subjects), 12)
+            check(rows() == subjects and instance == rpc("server.status")["instance_id"], "Reconnect changed the sessions.")
+
+        kept, previous = finish("Kept", "keep_session")
+        shown(kept, None, 0)
+        check(not protected("Close Empty Session", previous), "Keep Session asked to close the session.")
+        record("kept-empty", session=kept)
+        with setting(LAST, "close_session"):
+            for label, approve in (("Declined", False), ("Approved", True)):
+                sid, previous = finish(label, "close_session")
+                caption = "Close Empty Session"
+                question = wait_for(caption, lambda: protected(caption, previous), 8)
+                try:
+                    for key in ((15, 57) if approve else (28,)):
+                        check(not members(guard(sid, {})), "The session is no longer empty.")
+                        now = protected(caption, previous)
+                        check(now and all(now[k] == question[k] for k in identity), "The original question lost focus.")
+                        session.kit("key", key)
+                    session.gone(caption)
+                finally:
+                    if any(all(w.get(k) == question[k] for k in identity) for w in session.screen()):
+                        session.ipc("close", id=question["id"])
+                if approve:
+                    subjects.remove(sid)
+                    wait_for("only the approved empty session to close", lambda: rows() == subjects and not listed(sid), 8)
+                else:
+                    shown(sid, None, 0)
+                    declined = sid
+                guard(kept, {})
+                record(label, session=sid, closed=approve)
+            reconnect()
+            check(choices()[LAST] == "close_session" and not listed(sid), "The previous choice or approval was lost.")
+            for saved in (declined, kept):
+                action("session.select", session_id=saved)
+                shown(saved, None, 0)
+                guard(saved, {})
+            record("reconnected", kept=kept, declined=declined)
+            win, button = session.find("New Terminal", title, role="Button", enabled=True)
+            check(win["surface"] == owner["surface"] and not members(guard(kept, {})), "The empty target changed.")
+            session.kit("click", *point(win, button))
+            fresh = wait_for("a new tab in the retained session", lambda: members(view(kept)), 10)
+            [wid] = fresh
+            [pane] = fresh[wid]
+            remember(kept, pane)
+            shown(kept, wid, 1, pane)
+            guard(kept, fresh)
+            guard(declined, {})
+            record("new-terminal", session=kept, tab=wid, block=pane)
+
+
+    def controls():
+        sid, tab, a = start()
+        [b] = action("pane.split.right")["block_ids"]
+        remember(sid, b)
+        known = {tab: {a, b}}
+        shown(sid, tab, 2, b)
+        guard(sid, known)
+
+        def window():
+            [item] = view(sid)["windows"]
+            check(item["window_id"] == tab, "The pane test changed tabs.")
+            return item
+
+        def split():
+            [tile] = [layer for layer in window()["layers"] if layer["kind"] == "tiled"]
+            return tile["layout"]["split"]
+
+        def added(count):
+            def fresh():
+                born = members(view(sid))[tab] - known[tab]
+                if len(born) == 1:
+                    [p] = born
+                    return p
+            p = remember(sid, wait_for("a new pane", fresh, 8))
+            known[tab].add(p)
+            shown(sid, tab, count, p)
+            guard(sid, known)
+            return p
+
+        def header(name, index, count):
+            state, win, nodes, panes = shown(sid, tab, count)
+            if index is None:
+                [pane] = [n for n in panes if n.get("focused")]
+            else:
+                pane = panes[index]
+            hits = [n for n in nodes if n.get("name") == name and n["role"] in ("Button", "Link") and n["enabled"]
+                    and n.get("clickable") and pane["x"] <= n["x"] + n["width"] / 2 < pane["x"] + pane["width"]
+                    and 0 <= pane["y"] - n["y"] - n["height"] <= 22]
+            check(len(hits) == 1, f"Expected one {name} control over the requested pane.")
+            check(guard(sid, known) == state and screen()[0]["content"] == win["content"],
+                  "The selected pane or its window changed.")
+            session.kit("click", *point(win, hits[0]))
+
+        tree = split()
+        check(tree["direction"] == "horizontal" and tree["before"]["block_id"] == a and tree["after"]["block_id"] == b,
+              "Expected two distinct neighboring test shells.")
+        _, win, nodes, panes = shown(sid, tab, 2, b)
+        left, right = [point(win, n) for n in panes]
+        if case == "tab-balance":
+            [grip] = [n for n in nodes if n["role"] == "Splitter" and n.get("name") == "Pane Width"]
+            x, y = point(win, grip)
+            with setting(BALANCE, True):
+                check(guard(sid, known)["active_window_id"] == tab and screen()[0]["content"] == win["content"],
+                      "The divider moved before the drag.")
+                session.kit("drag", x - 2, y, x + 58, y)
+                manual = wait_for("the dragged ratio", lambda: (r := split()["ratio"]) and .55 < r < .61 and r, 6)
+                action("session.refresh")
+                check(abs(split()["ratio"] - manual) < 1e-6, "Refresh undid a manual divider change.")
+                record("manual-ratio", ratio=manual)
+                header("Split Right", 0, 2)
+                c = added(3)
+
+                def thirds():
+                    now = split()
+                    first = now["before"]["split"]
+                    cells = (first["before"], first["after"], now["after"])
+                    if ([cell["block_id"] for cell in cells] == [a, c, b]
+                            and all(abs(cell["rect"][2] - 1 / 3) < 1e-5 for cell in cells)):
+                        return now
+                now = wait_for("three equal columns", thirds, 8)
+                record("header-split-right", ratio=now["ratio"], order=[a, c, b])
+                with setting(CONFIRM, "never"):
+                    state, _, _, current = shown(sid, tab, 3, c)
+                    check(thirds() and current[1].get("focused") and guard(sid, known) == state
+                          and choices()[CONFIRM] == "never", "Only the new middle pane may close.")
+                    header("Close Pane", 1, 3)
+                    known[tab].remove(c)
+                    shown(sid, tab, 2)
+                guard(sid, known)
+                action("session.refresh")
+                final = split()
+                record("after-close", ratio=final["ratio"], order=[final[k]["block_id"] for k in ("before", "after")])
+                check(final["before"]["block_id"] == a and final["after"]["block_id"] == b
+                      and abs(final["ratio"] - .5) < 1e-6, "Autobalance left the original columns uneven after Close Pane.")
+            return
+
+        def focused(pane):
+            _, _, _, active = shown(sid, tab, 2, pane)
+            check([n.get("focused", False) for n in active] == [pane == a, pane == b], "Focus and the server disagree.")
+
+        def popup():
+            rows = [t for t in session.menu(tree=True) if {"Paste", "Split Right", "Split Down"}
+                    <= {n.get("name") for n in t["nodes"] if n["role"] == "MenuItem"}]
+            return rows[0]["surface"] if len(rows) == 1 else None
+
+        session.kit("move", *right)
+        session.kit("move", *left)
+        focused(b)
+        with setting(MOUSE, True):
+            session.kit("move", *right)
+            session.kit("move", *left)
+            focused(a)
+            session.kit("down", *left)
+            try:
+                session.kit("move", *right)
+                focused(a)
+            finally:
+                session.kit("up")
+            focused(a)
+            record("selection-drag", focus=a)
+            session.kit("move", *left)
+            session.kit("click", *left, "right")
+            menu = wait_for("the terminal context menu", popup, 6)
+            session.kit("move", *right)
+            check(window()["focused_block_id"] == a and popup() == menu, "The menu gave focus to another pane.")
+            session.kit("key", 1)
+            wait_for("the context menu to close", lambda: not popup(), 6)
+            record("open-menu", focus=a)
+            session.kit("move", *left)
+            session.kit("move", *right)
+            focused(b)
+        session.kit("move", *left)
+        focused(b)
+        record("pointer-disabled", focus=b)
+
+        header("Zoom", 1, 2)
+        state, _, _, [body] = shown(sid, tab, 1, b)
+        check(window()["zoomed_block_id"] == b and body["width"] > panes[1]["width"] and split() == tree,
+              "The zoom button changed the original split or selected the other pane.")
+        action("pane.zoom")
+        focused(b)
+        check(split() == tree, "The unzoomed pane did not retain its original divider.")
+        record("header-zoom", block=b, width=body["width"])
+        header("Split Down", 0, 2)
+        c = added(3)
+        above = split()["before"]["split"]
+        check(above["direction"] == "vertical" and above["before"]["block_id"] == a and above["after"]["block_id"] == c
+              and split()["after"]["block_id"] == b, "An inactive header split the focused terminal.")
+        record("header-split-down", anchor=a, block=c)
+        header("Float", None, 3)
+        shown(sid, tab, 3, c)
+        def floating():
+            return next((l for l in window()["layers"] if l["kind"] == "floating"), None)
+        layer = wait_for("the same terminal in a floating pane", floating, 6)
+        check([item["block_id"] for item in layer["blocks"]] == [c], "Float moved the wrong pane.")
+        record("header-float", block=c)
+        action("pane.split.down")
+        d = added(4)
+        header("Minimize Floating Pane", None, 4)
+        shown(sid, tab, 2)
+        check(floating()["state"] == "minimized" and {p["block_id"] for p in floating()["blocks"]} == {c, d},
+              "The wrong layer was minimized.")
+        guard(sid, known)
+        record("header-minimize", blocks=[c, d])
+
+    def check_shell(sid, pane, expected):
+        check(process(sid, pane) == live[pane], "The shell identity changed.")
+        proc = Path("/proc", str(live[pane][0]))
+        cwd = (proc / "cwd").resolve(strict=True)
+        check(cwd == expected and (proc / "exe").samefile("/bin/bash"), "The shell started in a different folder.")
+        return (proc / "cmdline").read_bytes().split(b"\0")
+
+    def shell_editor():
+        name = "client.setting.terminal.shell.command"
+        panel = "Olo Rex Client Preferences"
+        old = choices()[name]
+        valid = r'exec "/bin/bash" "--noprofile" --n\orc'
+        check(not old, "This test expects default shell settings.")
+        try:
+            action("client.settings")
+            w = session.front(panel)
+            check(w["pid"] == owner["pid"] and w["surface"] != owner["surface"], "Unexpected Preferences window.")
+            try:
+                session.fill("Find a setting", panel, name)
+                session.find("Shell command", panel, role="TextInput")
+                # The local one-line command contract accepts at most 4096 UTF-8 bytes.
+                draft = "exec /bin/bash '" + "界" * 1361
+                check(len(draft.encode()) > 4096, "The invalid test draft fits.")
+                session.fill("Shell command", panel, draft)
+
+                # Exercise the kit clipboard path separately. Only the private
+                # field may receive the synthetic command or the Return below.
+                def editor(text):
+                    active, _ = session.find(lambda n: n.get("name") == "Shell command" and (n.get("value") or "") == text,
+                                             panel, role="TextInput", focused=True)
+                    check(all(active[key] == w[key] for key in identity), "The shell field changed owners.")
+
+                editor(draft)
+                session.kit("key", 29, 30)  # Ctrl+A
+                session.kit("key", 29, 45)  # Ctrl+X
+                editor("")
+                session.kit("key", 29, 47)  # Ctrl+V
+                editor(draft)
+                record("shell-field", one_request=True, pasted_bytes=len(draft.encode()))
+                session.kit("key", 28)
+                error = "The setting contains a control character or is too long."
+                session.find(error, panel, role="Error")
+                session.find("Shell command", panel, role="TextInput", value=draft)
+                check(choices()[name] == old, "The editor saved an invalid command.")
+                record("invalid-shell", reason=error, bytes=len(draft.encode()))
+                quotes = "Check the quotes and backslashes in the shell command."
+                for stage, command in (("unfinished-quote", "exec '/bin/bash"), ("escaped-quote", r'exec "/bin/bash\"')):
+                    session.fill("Shell command", panel, command)
+                    editor(command)
+                    session.kit("key", 28)
+                    session.find(quotes, panel, role="Error")
+                    editor(command)
+                    check(choices()[name] == old, "An incomplete shell command replaced the old one.")
+                    record(stage, corrected=False)
+                session.fill("Shell command", panel, valid)
+                session.kit("key", 28)
+                wait_for("the corrected command", lambda: choices()[name] == valid, 6)
+                check(not any(session.locate(msg, panel, role="Error") for msg in (error, quotes)),
+                      "The editor kept the old error.")
+            finally:
+                if any(all(v[k] == w[k] for k in identity) for v in session.screen()):
+                    session.ipc("close", id=w["id"])
+                    session.gone(panel)
+            check(choices()[name] == valid and rows() == {studio}, "The corrected shell command was lost.")
+            sid, tab, pane = start()
+            argv = check_shell(sid, pane, sample)
+            check(argv == [b"/bin/bash", b"--noprofile", b"--norc", b""], "The saved command did not reach the shell.")
+            record("corrected-shell", block=pane)
+        finally:
+            check(action(name, value=old) == old and choices()[name] == old, "The shell command was not restored.")
+
+    def folders():
+        name = "client.setting.terminal.new_sessions.default_folder"
+        source, moved, default = [sample / label for label in ("First project", "Renamed project", "Session default")]
+        check(not choices()[name] and not os.path.lexists(moved), "Expected a fresh private fixture.")
+        vanished = case == "tab-vanished"
+        source.mkdir(mode=0o700)
+        metadata = source.stat()
+        if vanished:
+            # Establish the host's actual starting directory on this build.
+            baseline = action("session.new")["session_id"]
+            check(baseline and baseline not in subjects and rows() == subjects | {baseline}, "Expected a new baseline.")
+            subjects.add(baseline)
+            [base] = view(baseline)["windows"]
+            wid, shell = base["window_id"], base["focused_block_id"]
+            remember(baseline, shell)
+            shown(baseline, wid, 1, shell)
+            guard(baseline, {wid: {shell}})
+            expected = Path("/proc", str(live[shell][0]), "cwd").resolve(strict=True)
+            check(expected == Path(os.environ["HOME"]) == sample.parent and expected != source,
+                  "The host did not start in its private home folder.")
+        else:
+            default.mkdir(mode=0o700)
+            expected = moved
+
+        with setting(name, str(source)):
+            sid = action("session.new")["session_id"]
+            check(sid and rows() == subjects | {sid} and sid not in subjects, "New Session did not create a fresh session.")
+            subjects.add(sid)
+            [tab] = view(sid)["windows"]
+            first, a = tab["window_id"], tab["focused_block_id"]
+            known = {first: {remember(sid, a)}}
+            shown(sid, first, 1, a)
+            guard(sid, known)
+            check_shell(sid, a, source)
+            record("configured-folder", block=a)
+
+        with setting(name, "" if vanished else str(default)):
+            check(source.resolve(strict=True) == source and os.path.samestat(metadata, source.stat())
+                  and not any(source.iterdir()) and not os.path.lexists(moved), "The source folder changed.")
+            if vanished:
+                # Only the fresh, empty 0700 child of this private sample
+                # can disappear. Keep its inode pinned across the checks.
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                parent = os.open(sample, flags)
+                try:
+                    fd = os.open(source.name, flags, dir_fd=parent)
+                    try:
+                        cwd = Path("/proc", str(live[a][0]), "cwd")
+                        check(guard(sid, known)["active_window_id"] == first
+                              and source.parent == sample and source.name == "First project"
+                              and metadata.st_uid == os.getuid() and metadata.st_mode & 0o777 == 0o700
+                              and os.path.samestat(metadata, os.fstat(fd)) and os.path.samestat(metadata, cwd.stat())
+                              and not os.listdir(fd) and os.path.samestat(metadata, os.stat(
+                                  source.name, dir_fd=parent, follow_symlinks=False)), "The empty test directory changed.")
+                        os.rmdir(source.name, dir_fd=parent)
+                        check(os.fstat(fd).st_nlink == 0 and os.path.samestat(metadata, cwd.stat())
+                              and not os.path.lexists(source), "The source process lost its original working directory.")
+                    finally:
+                        os.close(fd)
+                finally:
+                    os.close(parent)
+                guard(sid, known)
+                record("source-unlinked", block=a)
+            else:
+                source.rename(moved)
+                check_shell(sid, a, moved)
+            stage = "missing" if vanished else "rename"
+            second, b = add(sid, known, "Inherited")
+            check_shell(sid, b, expected)
+            record("tab-after-" + stage, tab=second, block=b)
+            action("session.select", session_id=sid, window_id=first)
+            shown(sid, first, 1, a)
+            guard(sid, known)
+            result = action("pane.split.right")
+            [c] = result["block_ids"]
+            known[first].add(remember(sid, c))
+            shown(sid, first, 2, c)
+            guard(sid, known)
+            check_shell(sid, c, expected)
+            record("split-after-" + stage, tab=first, block=c)
+            _, win, nodes, panes = shown(sid, first, 2, c)
+            [anchor] = [t for t in panes if not t.get("focused")]
+            [button] = [t for t in nodes if t.get("name") == "Split Down" and t.get("clickable")
+                        and anchor["x"] <= t["x"] < anchor["x"] + anchor["width"]]
+            session.kit("click", *point(win, button))
+            def added():
+                found = members(view(sid))[first] - known[first]
+                if len(found) == 1:
+                    return next(iter(found))
+            d = remember(sid, wait_for("the header split", added, 6))
+            known[first].add(d)
+            shown(sid, first, 3, d)
+            guard(sid, known)
+            check_shell(sid, d, expected)
+            record("header-after-" + stage, tab=first, block=d)
+        if vanished:
+            guard(baseline, {wid: {shell}})
+        check(not choices()[name] and not source.exists(), "The folder choice or source changed.")
+
+    def expect_failure(call, reason):
+        try:
+            result = call()
+        except RuntimeError as exc:
+            error = json.loads(str(exc).split(" failed. ", 1)[1])
+            check(error.get("ok") is False and error.get("error") == reason, f"Unexpected refusal. {error}")
+        else:
+            check(result.get("result") == "interrupted" and result.get("completed") == 0 and result["operation"] == 1
+                  and not result["results"] and result["reason"] == reason, f"Unexpected result. {result}")
+
+    def ask(command, caption, field, text, button, ready, reason=None):
+        from concurrent.futures import ThreadPoolExecutor
+        previous = {w["id"] for w in session.screen()}
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            answer = worker.submit(intent, "RunRexActionIntent", action=command)
+            prompt = session.front(caption)
+            check(prompt["pid"] == owner["pid"] and prompt["id"] not in previous, f"Expected a fresh {caption}.")
+            def same(w):
+                return all(w.get(k) == prompt[k] for k in identity)
+            try:
+                session.fill(field, caption, text)
+                session.find(button, caption, role="Button", enabled=True)
+                ready()
+                check(not answer.done() and same(session.front(caption)), "The original choice is no longer open.")
+                session.click(button, caption)
+                session.gone(caption)
+                if reason:
+                    expect_failure(lambda: answer.result(timeout=12), reason)
+                else:
+                    result = answer.result(timeout=12)
+                    check(result.get("result") == "actions" and len(result["results"]) == 1,
+                          f"Unexpected {command} response. {result}")
+                    return result["results"][0]
+            finally:
+                if any(same(w) for w in session.screen()):
+                    session.ipc("close", id=prompt["id"])
+
+    def renames():
+        sid, first, a = start()
+        known = {first: {a}}
+        second, b = add(sid, known, "Original")
+        before = guard(sid, known)
+        [left, right] = before["windows"]
+        check(right["window_id"] == second and right["label"] == "Original", "Expected a named second tab.")
+
+        def switch():
+            guard(sid, known)
+            rpc("session.focus_window", session_id=sid, window_id=first)
+            wait_for("the other tab to take focus", lambda: view(sid)["active_window_id"] == first, 5)
+
+        ask("client.tab.rename", "Rename Tab", "Tab name", "Review", "Rename", switch)
+        shown(sid, first, 1, a)
+        [one, two] = guard(sid, known)["windows"]
+        check(one["window_id"] == first and one.get("label") == left.get("label")
+              and two["window_id"] == second and two["label"] == "Review", "Rename followed the new selection.")
+        record("renamed-original", target=second, focus=first)
+
+        def relabel():
+            guard(sid, known)
+            rpc("session.set_block_label", session_id=sid, block_id=a, label="Changed elsewhere")
+
+        ask("pane.rename", "Rename Pane", "Pane name", "Draft", "Rename", relabel,
+            "The name or its target changed. Open Rename again.")
+        state, *_ = shown(sid, first, 1, a)
+        [one, two] = guard(sid, known)["windows"]
+        pane = one["layers"][0]["blocks"][0]
+        check(state["active_window_id"] == first and pane["block_id"] == a and pane["label"] == "Changed elsewhere"
+              and two["label"] == "Review", "An outdated dialog changed a name.")
+        record("stale-rename-refused", block=a)
+        action("session.refresh")
+        ask("pane.rename", "Rename Pane", "Pane name", "Recovered", "Rename", lambda: guard(sid, known))
+        check(guard(sid, known)["windows"][0]["layers"][0]["blocks"][0]["label"] == "Recovered",
+              "A fresh pane rename failed.")
+        record("new-rename", block=a)
+
+    def picker():
+        sid, first, a = start()
+        known = {first: {a}}
+        rpc("session.set_window_label", session_id=sid, window_id=first, label="Docket")
+        second, b = add(sid, known, "Docket")
+        action("session.refresh")
+        before = guard(sid, known)
+        check(all(w["label"] == "Docket" for w in before["windows"]), "Expected two tabs with the same name.")
+        caption = "Go to Pane"
+        def two():
+            def matches():
+                w, nodes = session.inspect()
+                return w and w["title"] == caption and len([n for n in nodes if n["role"] == "Row" and not n.get("offscreen")]) == 2
+            wait_for("two matching pane rows", matches, 6)
+        ask("pane.go_to", caption, "Search", "Docket", "Cancel", two, "The choice was canceled.")
+        shown(sid, second, 1, b)
+        check(guard(sid, known) == before, "Cancel changed the selection.")
+        record("duplicate-cancel", tab=second)
+        def choose(panel, query, tab, pane):
+            def address():
+                session.find(" · ".join(("local", sid, tab, pane)), panel, role="Label")
+            reply = ask("pane.go_to", panel, "Search", query, "Switch", address)
+            check((reply["session_id"], reply["window_id"], reply["block_id"]) == (sid, tab, pane),
+                  "Go to Pane chose another address.")
+            shown(sid, tab, 1, pane)
+            guard(sid, known)
+        choose(caption, "Docket " + a, first, a)
+        record("duplicate-by-id", tab=first, block=a)
+        third, c = add(sid, known, "Foreground", "sleep")
+        action("session.select", session_id=sid, window_id=second)
+        shown(sid, second, 1, b)
+        with setting("client.setting.developer.experimental.new_quick_switcher", True):
+            choose("Go to Anything", "sleep", third, c)
+        record("process-search", tab=third, block=c)
+
+
+    def floating_tabs():
+        sid, first, a = start()
+        known = {first: {a}}
+
+        def split(direction):
+            guard(sid, known)
+            [added] = action("pane.split." + direction)["block_ids"]
+            known[first].add(remember(sid, added))
+            shown(sid, first, len(known[first]), added)
+            guard(sid, known)
+            return added
+
+        def active():
+            state = guard(sid, known)
+            check(state["active_window_id"] == first, "The floating tab lost focus.")
+            return next(t for t in state["windows"] if t["window_id"] == first)
+
+        def layer():
+            [item] = [entry for entry in active()["layers"] if entry["kind"] == "floating"]
+            return item
+
+        b = split("right")
+        action("pane.float")
+        shown(sid, first, 2, b)
+        promoted = active()
+        floating = layer()["layer_id"]
+        check([x["block_id"] for x in layer()["blocks"]] == [b], "Float promoted the wrong pane.")
+        expect_failure(lambda: intent("RunRexActionIntent", action="pane.float"), "The pane is already floating.")
+        check(active() == promoted, "Repeating Float changed the original layer.")
+        record("repeated-float", block=b, layer=floating)
+        c = split("down")
+        nested = layer()
+        tree = nested["layout"]
+        check(nested["layer_id"] == floating and {v["block_id"] for v in nested["blocks"]} == {b, c},
+              "Split Down did not split the original float.")
+        action("pane.minimize_floating")
+        shown(sid, first, 1, a)
+        check(layer()["state"] == "minimized", "The split layer did not minimize.")
+        if case == "tab-reveal":
+            def verify():
+                session.find(" · ".join(("local", sid, first, b)), "Go to Pane", role="Label")
+            result = ask("pane.go_to", "Go to Pane", "Search", b, "Switch", verify)
+            check((result["session_id"], result["window_id"], result["block_id"]) == (sid, first, b),
+                  "Go to Pane reported a different destination.")
+            shown(sid, first, 3, b)
+        else:
+            session.click(lambda n: (n.get("name") or "").startswith("Restore 1 "), title)
+            shown(sid, first, 3)
+        restored = layer()
+        check(restored.get("state") != "minimized" and restored["layer_id"] == floating and restored["layout"] == tree
+              and active()["focused_block_id"] in (b, c), "Restore changed the split or did not focus the float.")
+        record("restored-split", blocks=[b, c], layer=floating)
+        if case == "tab-reveal":
+            return
+
+        # Keep all three shells. Moving the tile away leaves the split
+        # float as the original tab's only visible layer.
+        rpc("session.focus_block", session_id=sid, block_id=a)
+        shown(sid, first, 3, a)
+        guard(sid, known)
+        move = action("pane.move_to_new_tab")
+        second = move["window_id"]
+        check(second not in originals and second != first and move["block_id"] == a,
+              "Moving the remaining tile did not preserve its shell.")
+        known = {first: {b, c}, second: {a}}
+        shown(sid, second, 1, a)
+        guard(sid, known)
+        action("session.select", session_id=sid, window_id=first)
+        shown(sid, first, 2)
+        sole = active()
+        check(layer()["layer_id"] == floating and layer()["layout"] == tree, "The last visible float was replaced.")
+        expect_failure(lambda: intent("RunRexActionIntent", action="pane.minimize_floating"),
+                       "Choose a floating pane with another visible layer.")
+        shown(sid, first, 2)
+        check(active() == sole, "Minimize hid the only remaining float.")
+        record("sole-float-kept", layer=floating, blocks=[b, c])
+
+
+    def rapid_tabs():
+        from concurrent.futures import ThreadPoolExecutor
+
+        sid, first, a = start()
+        known = {first: {a}}
+        last, _ = add(sid, known, "After")
+        action("session.select", session_id=sid, window_id=first)
+        shown(sid, first, 1, a)
+        check(list(members(guard(sid, known))) == [first, last], "The two anchors changed.")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [pool.submit(action, "client.tab.new") for _ in range(2)]
+            replies = [job.result(timeout=15) for job in pending]
+        opened = {reply["window_id"] for reply in replies}
+        check(len(opened) == 2 and all(reply["session_id"] == sid for reply in replies)
+              and not opened.intersection(set(known) | set(originals)), "Two New Tab commands reused a tab.")
+        state = view(sid)
+        after = members(state)
+        check(len(after) == 4 and set(list(after)[1:3]) == opened and [next(iter(after)), list(after)[-1]] == [first, last]
+              and state["active_window_id"] == list(after)[2], "New tabs displaced an anchor or broke the insertion order.")
+        for tab in opened:
+            [pane] = after[tab]
+            known[tab] = {remember(sid, pane)}
+            check_shell(sid, pane, sample)
+        focus = list(after)[2]
+        shown(sid, focus, 1, next(iter(known[focus])))
+        guard(sid, known)
+        record("rapid-tabs", order=list(after), active=focus)
+
+    def unavailable_folder():
+        name = "client.setting.terminal.new_sessions.default_folder"
+        missing = sample / "Not created"
+        check(not choices()[name] and not os.path.lexists(missing), "Expected an unavailable fixture folder.")
+
+        def created(result):
+            check(result["result"] == "actions" and len(result["results"]) == 1, "Missing creation result.")
+            [entry] = result["results"]
+            sid = entry["session_id"]
+            check(sid and sid not in subjects and rows() == subjects | {sid}, "New Session made an unexpected change.")
+            subjects.add(sid)
+            [window] = view(sid)["windows"]
+            tab, pane = window["window_id"], window["focused_block_id"]
+            remember(sid, pane)
+            shown(sid, tab, 1, pane)
+            guard(sid, {tab: {pane}})
+            return sid, tab, pane
+
+        baseline, first, original_pane = created(intent("RunRexActionIntent", action="session.new"))
+        home = Path("/proc", str(live[original_pane][0]), "cwd").resolve(strict=True)
+        with setting(name, str(missing)):
+            try:
+                result = intent("RunRexActionIntent", action="session.new")
+            except RuntimeError as exc:
+                failure = json.loads(str(exc).split(" failed. ", 1)[1])
+                check(failure.get("ok") is False, "The failure did not name the unsuccessful request.")
+                reason = failure["error"]
+            else:
+                if result.get("result") == "actions":
+                    sid, tab, pane = created(result)
+                    check_shell(sid, pane, home)
+                    record("host-default", tab=tab, block=pane)
+                    reason = None
+                else:
+                    check(result.get("result") == "interrupted" and result.get("completed") == 0
+                          and result["operation"] == 1 and not result["results"], "Unclear new session result.")
+                    reason = result["reason"]
+            if reason is not None:
+                check(any(word in reason.lower() for word in ("folder", "directory", "cwd", "chdir")),
+                      "The failure did not explain the missing directory.")
+                shown(baseline, first, 1, original_pane)
+                record("missing-folder-rejected", existing=baseline)
+            check(not os.path.lexists(missing) and choices()[name] == str(missing), "New Session changed the folder choice.")
+            guard(baseline, {first: {original_pane}})
+        with setting(name, str(sample)):
+            sid, tab, pane = created(intent("RunRexActionIntent", action="session.new"))
+            check_shell(sid, pane, sample)
+            guard(baseline, {first: {original_pane}})
+            record("corrected-folder", tab=tab, block=pane)
+
+
+    def returning_tab():
+        nonlocal owner, client
+        check(desk.get("OLO_SESSION_PID") and session.env.get("OLO_NO_WAYLAND_PROXY") == "1",
+              "The return test requires the private reload fixture.")
+        sid, tab, pane = start()
+        known = {tab: {pane}}
+        pid = owner["pid"]
+
+        def windows():
+            return {w["id"]: w for w in session.screen() if w["pid"] == pid and w.get("surface")}
+
+        def visible(w):
+            session.pid = pid
+            return [n for t in session.menu(tree=True) if t["surface"] == w["surface"] for n in t["nodes"] if not n.get("offscreen")]
+
+        def active(w):
+            latest = windows().get(w["id"])
+            return latest and latest["focused"] and not latest.get("settling") and all(w[k] == latest[k] for k in identity)
+
+        def select(w):
+            check(windows().get(w["id"], {}).get("surface") == w["surface"], "The private target disappeared.")
+            session.ipc("activate", id=w["id"])
+            wait_for("the original private window", lambda: active(w), 8)
+
+        def placeholder(w):
+            controls = visible(w)
+            return not any(n["role"] == "Terminal" for n in controls) and all(
+                any(n["role"] == "Button" and n.get("name") == name and n["enabled"] for n in controls)
+                for name in ("Show Window", "Return Tab"))
+
+        def terminal(w):
+            return sum(n["role"] == "Terminal" for n in visible(w)) == 1
+
+        def detach(w):
+            before = windows()
+            guard(sid, known)
+            check(active(w) and terminal(w), "Only the private tab may detach.")
+            [row] = intent("GetRexSessionsIntent", onlyCurrent=True)["sessions"]
+            check(row["host"] == "local" and row["id"] == sid and row["window_id"] == tab, "The workspace changed sessions.")
+            action("client.tab.move_to_new_window")
+            torn = wait_for("the selected private tab in a new window", lambda: next(
+                (v for key, v in windows().items() if key not in before and active(v) and terminal(v)), None), 10)
+            wait_for("the original tab placeholder", lambda: placeholder(w), 8)
+            guard(sid, known)
+            return torn
+
+        def click(source, caption):
+            select(source)
+            [button] = [n for n in visible(source) if n.get("name") == caption and n["role"] == "Button" and n["enabled"]]
+            check(placeholder(source) and active(source), "The original workspace no longer has this placeholder.")
+            guard(sid, known)
+            session.kit("click", *point(source, button))
+
+        check(set(windows()) == {owner["id"]}, "Expected a single private workspace.")
+        action("client.window.new")
+        source = wait_for("another workspace", lambda: next(
+            (v for k, v in windows().items() if k != owner["id"] and v["title"] == title and active(v)), None), 8)
+        action("session.select", session_id=sid, window_id=tab)
+        wait_for("the same terminal in the second workspace", lambda: active(source) and terminal(source), 8)
+        torn = detach(source)
+        select(source)
+        check(placeholder(source) and placeholder(owner) and guard(sid, known)["active_window_id"] == tab,
+              "Expected both workspaces to point at the detached terminal.")
+        # The source holds a placeholder with no focused pane. Address
+        # the exact window, leaving the detached terminal active on Rex.
+        check(active(source) and source["id"] != owner["id"] and source["id"] != torn["id"], "The source changed.")
+        session.ipc("close", id=source["id"])
+        wait_for("only the detached tab and original workspace", lambda: set(windows()) == {owner["id"], torn["id"]}, 8)
+        click(owner, "Show Window")
+        wait_for("Show Window to focus the detached tab", lambda: active(torn) and terminal(torn), 8)
+        guard(sid, known)
+        action("client.tab.move_to_new_window")
+        wait_for("the original tab in the other workspace", lambda: set(windows()) == {owner["id"]} and active(owner), 8)
+        shown(sid, tab, 1, pane)
+        guard(sid, known)
+        record("return-without-source", tab=tab, block=pane)
+
+        detach(owner)
+        control = session.profile / ".run/terminal"
+        previous = session.server_pid()
+        check(previous and control.is_socket() and len(windows()) == 2 and session.private_socket().is_socket(),
+              "Expected a private desktop, one source and one detached tab.")
+        fd = os.open(control, os.O_PATH | os.O_NOFOLLOW)
+        try:
+            session.reload(lambda nodes: any(n["role"] == "Terminal" or n.get("name") == "Return Tab" for n in nodes))
+            check(session.server_pid() != previous and session.desktop()["OLO_SESSION_PID"] == desk["OLO_SESSION_PID"]
+                  and control.is_socket() and not os.path.samestat(os.fstat(fd), control.stat())
+                  and Path(f"/proc/{pid}/exe").samefile(session.client_binary), "The original private app did not reload.")
+        finally:
+            os.close(fd)
+
+        def restored():
+            both = windows()
+            if len(both) != 2 or any(w.get("settling") for w in both.values()):
+                return
+            workspace = [w for w in both.values() if placeholder(w)]
+            separate = [w for w in both.values() if terminal(w)]
+            if len(workspace) == len(separate) == 1:
+                return workspace[0], separate[0]
+        owner, torn = wait_for("a restored workspace and detached tab", restored, 12)
+        def reattached():
+            rows = [r for r in rpc("client.list", session_id=sid)["clients"] if r.get("connection_state") == "connected"
+                    and (r.get("info") or {}).get("kind") == "app" and r["principal"]["pid"] == pid]
+            return rows[0]["client_id"] if len(rows) == 1 else None
+        client = wait_for("the reloaded workspace connection", reattached, 12)
+        guard(sid, known)
+        click(owner, "Return Tab")
+        wait_for("the restored tab to return", lambda: set(windows()) == {owner["id"]} and active(owner), 8)
+        shown(sid, tab, 1, pane)
+        guard(sid, known)
+        record("returned-after-reload", tab=tab, block=pane)
+
+
+    def shell_prompt():
+        sid, base, first = start()
+        known = {base: {first}}
+        tab, pane = add(sid, known, "Fresh")
+        address = dict(session_id=sid, block_id=pane)
+
+        def read(method, **args):
+            return rpc("com.superlogical.terminal." + method, **address, **args)
+
+        def state():
+            check(guard(sid, known)["active_window_id"] == tab, "The new shell lost focus.")
+            mode = read("input_mode")
+            metadata = read("modes")
+            info = read("process")
+            statuses = read("program_status").get("records") or []
+            check(guard(sid, known)["active_window_id"] == tab, "The new shell lost focus.")
+            check(info["child"]["pid"] == info["foreground"]["pid"] == live[pane][0],
+                  "The foreground program changed.")
+            shell = info["child"]
+            return dict(echo=mode["echo"], canonical=mode["canonical"], signals=mode.get("signals"),
+                        screen=metadata.get("screen"),
+                        active=sorted(m["number"] for m in metadata["modes"] or [] if not m.get("ansi") and m.get("set")),
+                        bash=shell["name"] == "bash", script=bool(shell.get("script")),
+                        login=(shell.get("argv0") or "").startswith("-"), status=len(statuses))
+
+        def started():
+            mode = read("input_mode")
+            return not mode["echo"] and not mode["canonical"]
+
+        shown(sid, tab, 1, pane)
+        wait_for("the fresh interactive shell", started, 7)
+        before = state()
+        record("untouched", **before)
+        # Ask this new shell to wait for input in the same line editor.
+        check(guard(sid, known)["active_window_id"] == tab and pane not in {b for ids in originals.values() for b in ids},
+              "Expected the new shell in the private session.")
+        read("write", args={"data": "IFS= read -r -e -p 'WAIT''FORLINE' answer\r"})
+
+        def asking():
+            args = dict(format="text", trim=True, unwrap=True, area={"to": "cursor"})
+            return read("format", args=args)["content"].rstrip().endswith("WAITFORLINE") and started()
+        wait_for("the shell builtin asking for a line", asking, 8)
+        after = state()
+        record("read-builtin", **after, same=before == after)
+
+    def unread_result():
+        sid, base, a = start()
+        known = {base: {a}}
+        label = "Report"
+        # This command waits for its new terminal to be visible, then
+        # leaves the result available for the person who opened it.
+        command = r"""IFS= read -r value && test "$value" = finish && printf 'Report ready\n'"""
+        options = dict(command=["/bin/bash", "--noprofile", "--norc", "-c", command], shell="none",
+                       exit={"on_completion": False}, cwd=str(sample))
+        reply = rpc("session.new_window", session_id=sid, window_label=label, focus=True,
+                    layout={"block": {"flavor": "com.superlogical.terminal.shell", "options": options}})
+        tab = reply["window_id"]
+        [pane] = reply["block_ids"]
+        check(tab and tab not in originals and tab != base, "Expected a separate result tab.")
+        shown(sid, tab, 1, pane)
+        known[tab] = {remember(sid, pane)}
+        # While the command is waiting, leave its tab and select it
+        # again. A real visit must read the mark.
+        mark = "client.tab.unread"
+        check(guard(sid, known)["active_window_id"] == tab and action(mark, window_id=tab, unread=True) is True,
+              "Could not mark the live report.")
+        action("session.select", session_id=sid, window_id=base)
+        shown(sid, base, 1, a)
+        check(guard(sid, known)["active_window_id"] == base
+              and action(mark, window_id=tab) is False and action(mark, window_id=tab, unread=True) is True,
+              "Switching away cleared the background mark.")
+        action("session.select", session_id=sid, window_id=tab)
+        shown(sid, tab, 1, pane)
+        check(guard(sid, known)["active_window_id"] == tab
+              and action(mark, window_id=tab) is True and action(mark, window_id=tab, unread=False) is False,
+              "Revisiting the report kept its mark.")
+        record("revisited", tab=tab, block=pane)
+
+        address = dict(session_id=sid, block_id=pane)
+        check(guard(sid, known)["active_window_id"] == tab, "The report command lost its tab.")
+        rpc("com.superlogical.terminal.write", **address, args={"data": "finish\r"})
+
+        def finished():
+            info = rpc("com.superlogical.terminal.process", **address)
+            return (not info.get("child") and not info.get("foreground")
+                    and (info.get("last_exit") or {}).get("exit_code") == 0)
+        wait_for("the report to finish", finished, 8)
+
+        def result_unchanged(target, expected):
+            check(target == sid and expected == {base: {a}, tab: {pane}}, "The result target changed.")
+            state, wanted = guard_state(target, expected)
+            check(wanted == {a, pane} and state["active_window_id"] == tab and finished()
+                  and process(sid, a) == live[a]
+                  and all(process(studio, b) == live[b] for [b] in originals.values()),
+                  "The report or a neighboring shell changed.")
+            args = dict(format="text", trim=True, unwrap=True, area={"to": "cursor"})
+            text = rpc("com.superlogical.terminal.format", **address, args=args)["content"]
+            check(text.rstrip().endswith("Report ready"), "The result was replaced.")
+            return state
+
+        before = result_unchanged(sid, known)
+        check(action("client.tab.unread", window_id=tab, unread=True) is True, "Could not mark the result.")
+        record("marked", tab=tab, block=pane)
+        previous = {w["id"] for w in session.screen()}
+        tab_close(sid, known, tab, label, result_unchanged)
+
+        def question():
+            dialog = protected("Close Tab", previous)
+            if not dialog:
+                current = members(view(sid))
+                if tab not in current:
+                    record("closed-without-question", tab=tab, block=pane, base_untouched=current == {base: {a}})
+                    raise RuntimeError("Automatic closed the unread result without asking.")
+            return dialog
+        prompt = wait_for("the unread result question", question, 8)
+        check(result_unchanged(sid, known) == before, "The result changed before the answer.")
+        latest = protected("Close Tab", previous)
+        check(latest and all(latest[k] == prompt[k] for k in identity), "The question changed.")
+        session.ipc("close", id=prompt["id"])
+        session.gone("Close Tab")
+        shown(sid, tab, 1, pane)
+        after = result_unchanged(sid, known)
+        # Toggling an unread result to read must return false.
+        was_unread = action("client.tab.unread", window_id=tab) is False
+        record("after-cancel", same_view=after == before, same_revision=after["revision"] == before["revision"],
+               unread=was_unread)
+        check(after == before, "Cancel changed the report tab.")
+        check(was_unread, "Cancel cleared the unread mark on the report.")
+        record("canceled", tab=tab, block=pane)
+
+    handlers = {
+        "tab-unread": unread_result,
+        "tab-idle": shell_prompt,
+        "tab-return": returning_tab,
+
+        "tab-burst": rapid_tabs, "tab-missing": unavailable_folder,
+
+        "tab-floats": floating_tabs, "tab-reveal": floating_tabs,
+
+        "tab-rename": renames, "tab-picker": picker,
+
+        "tab-shell": shell_editor, "tab-folders": folders, "tab-vanished": folders,
+        "tab-balance": controls, "tab-controls": controls, "tab-exit": natural_exit, "tab-confirm": confirmation, "tab-status": confirmation, "tab-undo": expiry}
+    handlers[case]()
+    action("session.select", session_id=studio, window_id=original)
+    shown(studio, original, 1)
+    check(rows() == subjects and attached(studio) and members(view(studio)) == originals
+          and all(process(studio, b) == live[b] for [b] in originals.values())
+          and session.ipc("get_settings")["settings"]["rex"] == grants
+          and all(choices()[key] == value for key, value in initial.items()), "Studio or the original preferences changed.")
+    record("returned-to-studio")
