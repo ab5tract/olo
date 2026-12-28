@@ -40395,3 +40395,30 @@ Sessieverbindingen
 
 The server didn’t report its resource use.
 De server heeft niet doorgegeven hoeveel systeembronnen hij gebruikt.
+
+Check the Quick Terminal settings.
+Controleer de instellingen van Quick Terminal.
+
+Choose a width and height from 10% to 100%.
+Kies voor de breedte en de hoogte elk een waarde tussen 10% en 100%.
+
+Couldn’t save Quick Terminal settings.
+De instellingen van Quick Terminal konden niet worden opgeslagen.
+
+Quick Terminal settings changed. Revert before trying again.
+De instellingen van Quick Terminal zijn gewijzigd. Herstel de opgeslagen instellingen en probeer het opnieuw.
+
+Quick Terminal…
+Quick Terminal…
+
+The copied text is unavailable. Copy it again.
+De gekopieerde tekst is niet beschikbaar. Kopieer de tekst opnieuw.
+
+Choose a network address for a saved host.
+Kies een netwerkadres voor de opgeslagen host.
+
+The clipboard item is too large to paste.
+De inhoud van het klembord is te groot om te plakken.
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+Kies in Olo Rex Client ‘Verbinding maken met host…’ om later verbinding te maken.

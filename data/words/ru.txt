@@ -41130,3 +41130,30 @@ Session attachments
 
 The server didn’t report its resource use.
 Сервер не передал сведения об использовании ресурсов.
+
+Check the Quick Terminal settings.
+Проверьте настройки быстрого терминала.
+
+Choose a width and height from 10% to 100%.
+Выберите ширину и высоту в пределах от 10% до 100%.
+
+Couldn’t save Quick Terminal settings.
+Не удалось сохранить настройки быстрого терминала.
+
+Quick Terminal settings changed. Revert before trying again.
+Настройки быстрого терминала изменились. Восстановите сохранённые значения и повторите попытку.
+
+Quick Terminal…
+Быстрый терминал…
+
+The copied text is unavailable. Copy it again.
+Скопированный текст недоступен. Скопируйте его ещё раз.
+
+Choose a network address for a saved host.
+Выберите сетевой адрес для сохранённого узла.
+
+The clipboard item is too large to paste.
+Элемент в буфере обмена слишком велик для вставки.
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+Чтобы подключиться позже, выберите «Подключиться к узлу…» в Olo Rex Client.

@@ -40395,3 +40395,30 @@ Sitzungsverbindungen
 
 The server didn’t report its resource use.
 Der Server hat keine Angaben zum Ressourcenverbrauch übermittelt.
+
+Check the Quick Terminal settings.
+Prüfen Sie die Einstellungen für Quick Terminal.
+
+Choose a width and height from 10% to 100%.
+Wählen Sie für Breite und Höhe jeweils einen Wert zwischen 10 % und 100 %.
+
+Couldn’t save Quick Terminal settings.
+Die Einstellungen für Quick Terminal konnten nicht gesichert werden.
+
+Quick Terminal settings changed. Revert before trying again.
+Die Einstellungen für Quick Terminal haben sich geändert. Klicken Sie auf „Verwerfen“ und versuchen Sie es erneut.
+
+Quick Terminal…
+Quick Terminal …
+
+The copied text is unavailable. Copy it again.
+Der kopierte Text ist nicht verfügbar. Kopieren Sie ihn erneut.
+
+Choose a network address for a saved host.
+Wählen Sie eine Netzwerkadresse für den gespeicherten Host.
+
+The clipboard item is too large to paste.
+Der Inhalt der Zwischenablage ist zu groß zum Einsetzen.
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+Um später eine Verbindung herzustellen, wählen Sie in Olo Rex Client „Mit Host verbinden …“.

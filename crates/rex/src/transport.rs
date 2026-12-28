@@ -105,6 +105,35 @@ impl RexEndpoint {
         Ok(ep)
     }
 
+    /// Interpret a saved plugin address exactly as the client does, without
+    /// checking the installed plugins or opening a connection.
+    pub fn saved_relay(address: &str) -> Result<Option<(RelayRoute, Option<String>)>, RexError> {
+        let Some((scheme, _)) = address.trim().split_once("://") else { return Ok(None) };
+        if matches!(scheme, "http" | "https" | "ssh" | "unix" | "pair") || scheme.starts_with("tailnet+") || scheme.starts_with("net+") {
+            return RexEndpoint::parse_relay(address);
+        }
+        if matches!(scheme, "rex" | "ws" | "wss" | "file" | "local" | "data" | "mailto") {
+            return Err(RexError::InvalidEndpoint("Choose a network address for a saved host.".into()));
+        }
+        // Native plugin locators and net+ locators need the same authorized
+        // plugin on this computer. Neither is an executable name.
+        RexEndpoint::parse_relay(&format!("net+{}", address.trim()))
+    }
+
+    /// Validate a saved network host and identify any selected account.
+    /// Local sockets belong to this computer’s own Rex entry.
+    pub fn saved_account(address: &str) -> Result<Option<String>, RexError> {
+        if let Some((_, account)) = Self::saved_relay(address)? {
+            return Ok(account);
+        }
+        let endpoint = RexEndpoint::parse_login(address, Default::default(), None)?;
+        match &endpoint {
+            RexEndpoint::Ssh { target, .. } => Ok(target.user.clone()),
+            RexEndpoint::Local { .. } | RexEndpoint::Unix(_) => Err(RexError::InvalidEndpoint("Choose a network address for a saved host.".into())),
+            _ => Ok(endpoint.account().map(str::to_owned)),
+        }
+    }
+
     pub fn account(&self) -> Option<&str> {
         match self {
             Self::Http { account, .. } | Self::Https { account, .. } => account.as_deref(),

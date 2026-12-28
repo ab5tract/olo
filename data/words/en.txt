@@ -13342,3 +13342,12 @@ Server Resources
 Server Resources…
 Session attachments
 The server didn’t report its resource use.
+Check the Quick Terminal settings.
+Choose a width and height from 10% to 100%.
+Couldn’t save Quick Terminal settings.
+Quick Terminal settings changed. Revert before trying again.
+Quick Terminal…
+The copied text is unavailable. Copy it again.
+Choose a network address for a saved host.
+The clipboard item is too large to paste.
+To connect later, choose Connect to Host… in Olo Rex Client.

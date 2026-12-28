@@ -299,7 +299,16 @@ async fn remove(choice: Choice, permit: Permit) -> Answer {
     .map_err(|_| "The desktop didn’t confirm the removal.".to_owned())?
 }
 
-async fn connected(key: &str, instance: u64, previous: Option<&str>) -> Answer {
+fn connection_ready(previous: Option<&olo_rex_client::ServerStatus>, current: Option<&olo_rex_client::ServerStatus>) -> Result<bool, &'static str> {
+    let Some(previous) = previous else { return Ok(true) };
+    let Some(current) = current else { return Ok(false) };
+    if previous.host_id.as_deref().is_some_and(|id| !id.is_empty()) && current.host_id != previous.host_id {
+        return Err(GONE);
+    }
+    Ok(!current.instance_id.is_empty() && current.instance_id != previous.instance_id)
+}
+
+async fn connected(key: &str, instance: u64, previous: Option<&olo_rex_client::ServerStatus>) -> Answer {
     let mut notices = changes();
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -309,7 +318,7 @@ async fn connected(key: &str, instance: u64, previous: Option<&str>) -> Answer {
                 match &host.conn_state {
                     HostConnState::Error(why) if !host.awaiting_connection() => return Err(why.clone()),
                     HostConnState::Disconnected if !host.awaiting_connection() => return Err("The host was disconnected.".to_owned()),
-                    HostConnState::Connected if previous.is_none() || host.server_status.as_ref().is_some_and(|s| !s.instance_id.is_empty() && Some(s.instance_id.as_str()) != previous) => {
+                    HostConnState::Connected if connection_ready(previous, host.server_status.as_ref())? => {
                         let mut result = json!({"host":key, "endpoint":host.endpoint_raw, "api_revision":host.api_revision()});
                         if let Some(known) = crate::hub::routes::duplicate(&state, key) {
                             result["also_saved_as"] = json!(known.key);
@@ -376,7 +385,7 @@ async fn restart(choice: Choice, permit: Permit) -> Answer {
         permit.begin()?;
         control.server_stop().await.map_err(|e| e.to_string())?;
     }
-    connected(&choice.key, choice.instance, Some(&current.instance_id)).await
+    connected(&choice.key, choice.instance, Some(&current)).await
 }
 
 impl RexWindow {
@@ -384,7 +393,7 @@ impl RexWindow {
         crate::alternate::profile()?;
         if matches!(provider, "app.add_host" | "client.host.add") {
             return Some(windows::blocking(|| {
-                windows::preferences("rex", Some("add-host".into()))?;
+                windows::preferences("rex", Some("add-saved-host".into()))?;
                 Ok(json!({"requested":"add-host"}))
             }));
         }
@@ -558,6 +567,26 @@ mod tests {
             olo_rex_client::ServerStatus { session_count: 3, ..before.clone() },
         ] {
             assert!(!unchanged_process(&before, &after));
+        }
+    }
+
+    #[test]
+    fn restart_needs_a_new_instance_on_the_same_host_and_account() {
+        use olo_rex_client::ServerStatus;
+
+        let old = ServerStatus { instance_id: "first".into(), host_id: Some("office.alice".into()), ..Default::default() };
+        let new = ServerStatus { instance_id: "next".into(), ..old.clone() };
+        assert_eq!(connection_ready(None, None), Ok(true));
+        assert_eq!(connection_ready(Some(&old), None), Ok(false));
+        assert_eq!(connection_ready(Some(&old), Some(&old)), Ok(false));
+        let unknown = ServerStatus { instance_id: String::new(), ..old.clone() };
+        assert_eq!(connection_ready(Some(&old), Some(&unknown)), Ok(false));
+        assert_eq!(connection_ready(Some(&old), Some(&new)), Ok(true));
+        let legacy = ServerStatus { host_id: None, ..old.clone() };
+        assert_eq!(connection_ready(Some(&legacy), Some(&new)), Ok(true));
+        for host_id in [Some("office.lee".into()), Some("studio.alice".into()), None] {
+            let other = ServerStatus { host_id, ..new.clone() };
+            assert_eq!(connection_ready(Some(&old), Some(&other)), Err(GONE));
         }
     }
 

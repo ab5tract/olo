@@ -32,16 +32,7 @@ pub(crate) fn validate(address: &str) -> Result<(), RexError> {
 }
 
 fn relay(address: &str) -> Result<Option<(RelayRoute, Option<String>)>, RexError> {
-    let Some((scheme, _)) = address.trim().split_once("://") else { return Ok(None) };
-    if matches!(scheme, "http" | "https" | "ssh" | "unix" | "pair") || scheme.starts_with("tailnet+") || scheme.starts_with("net+") {
-        return RexEndpoint::parse_relay(address);
-    }
-    if matches!(scheme, "rex" | "ws" | "wss" | "file" | "local" | "data" | "mailto") {
-        return Err(invalid("Choose a network address for a saved host."));
-    }
-    // Native plugin locators and net+ locators need the same authorized
-    // plugin on this computer. Neither is an executable name.
-    RexEndpoint::parse_relay(&format!("net+{}", address.trim()))
+    RexEndpoint::saved_relay(address)
 }
 
 pub(super) fn canonical(address: &str) -> Result<String, RexError> {
@@ -57,15 +48,7 @@ pub(super) fn canonical(address: &str) -> Result<String, RexError> {
 }
 
 fn account(address: &str) -> Result<Option<String>, RexError> {
-    if let Some((_, account)) = relay(address)? {
-        return Ok(account);
-    }
-    let endpoint = RexEndpoint::parse_login(address, Default::default(), None)?;
-    match &endpoint {
-        RexEndpoint::Ssh { target, .. } => Ok(target.user.clone()),
-        RexEndpoint::Local { .. } | RexEndpoint::Unix(_) => Err(invalid("Choose a network address for a saved host.")),
-        _ => Ok(endpoint.account().map(str::to_owned)),
-    }
+    RexEndpoint::saved_account(address)
 }
 
 fn alternatives(state: &HubState, key: &str) -> Vec<String> {

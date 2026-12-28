@@ -40029,3 +40029,30 @@ Session attachments
 
 The server didn’t report its resource use.
 서버가 리소스 사용량을 보고하지 않았습니다.
+
+Check the Quick Terminal settings.
+Quick Terminal 설정을 확인하세요.
+
+Choose a width and height from 10% to 100%.
+너비와 높이를 각각 10%에서 100% 사이로 설정하세요.
+
+Couldn’t save Quick Terminal settings.
+Quick Terminal 설정을 저장할 수 없습니다.
+
+Quick Terminal settings changed. Revert before trying again.
+Quick Terminal 설정이 변경되었습니다. 저장된 설정으로 되돌린 후 다시 시도하세요.
+
+Quick Terminal…
+Quick Terminal…
+
+The copied text is unavailable. Copy it again.
+복사한 텍스트를 사용할 수 없습니다. 다시 복사하세요.
+
+Choose a network address for a saved host.
+저장된 호스트의 네트워크 주소를 선택하세요.
+
+The clipboard item is too large to paste.
+클립보드의 항목이 너무 커서 붙여넣을 수 없습니다.
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+나중에 연결하려면 Olo Rex Client에서 ‘호스트에 연결…’을 선택하세요.

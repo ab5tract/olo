@@ -139,6 +139,7 @@ pub fn show(st: &mut State, name: &str) -> Option<Page> {
         "Connection" => st.open(0),
         "Permissions" => st.open(1),
         "add-host" => crate::rex_windows::open_add_host(),
+        "add-saved-host" => crate::rex_windows::open_saved_host(),
         "move" => crate::rex_windows::open_move(None),
         "repos" => crate::rex_windows::open_repos(),
         "repos:add" => crate::rex_windows::open_repo_form(None),
@@ -366,6 +367,10 @@ impl State {
 }
 
 fn add_host(hosts: &mut Vec<RexHost>) -> Selection {
+    insert_host(hosts, words::tr("New host").to_owned(), String::new())
+}
+
+fn insert_host(hosts: &mut Vec<RexHost>, label: String, endpoint: String) -> Selection {
     let id = loop {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("random host id");
@@ -374,8 +379,30 @@ fn add_host(hosts: &mut Vec<RexHost>) -> Selection {
             break candidate;
         }
     };
-    hosts.push(RexHost { id: id.clone(), label: words::tr("New host").to_owned(), ..Default::default() });
+    hosts.push(RexHost { id: id.clone(), label, endpoint, ..Default::default() });
     Selection::Host(id)
+}
+
+// A saved address uses the same parser as Connect. Neither saving nor
+// validating it opens a connection or asks an SSH agent for a key.
+pub(crate) fn saved_address(address: &str) -> olo_rex_panels::setup::Address {
+    use olo_rex_panels::setup::{self, Address};
+    match setup::address(address) {
+        kind @ (Address::Empty | Address::Unfit(_)) => kind,
+        _ if address.chars().any(char::is_control) || olo_rex_client::RexEndpoint::saved_account(address).is_err() => Address::Unfit("Choose a network address for a saved host."),
+        kind => kind,
+    }
+}
+
+pub(crate) fn save_host(hosts: &mut Vec<RexHost>, name: &str, address: &str) -> bool {
+    use olo_rex_panels::setup::{self, Address};
+    if !matches!(saved_address(address), Address::Ssh(_) | Address::Other) {
+        return false;
+    }
+    let name = name.trim();
+    let name = if name.is_empty() { setup::host_name_from(address) } else { name.to_owned() };
+    insert_host(hosts, name, address.trim().to_owned());
+    true
 }
 
 pub fn ui(ui: &mut Ui, page: Page, st: &mut State) {
@@ -890,6 +917,24 @@ fn grants(ui: &mut Ui, selected: &Selection, name: Option<&str>, grants: RexGran
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_a_host_is_one_disconnected_record_with_no_grants() {
+        let existing = RexHost { id: "prior".into(), label: "Harbor".into(), endpoint: "https://old.example".into(), connect_at_start: true, ..Default::default() };
+        let mut hosts = vec![existing.clone()];
+        for address in ["", " local ", "unix:///test", "/test", "ssh://root@work", "https://user:private@example", "http://a\nb"] {
+            assert!(!save_host(&mut hosts, "Harbor", address));
+            assert_eq!(hosts, [existing.clone()]);
+        }
+        assert!(save_host(&mut hosts, " Harbor ", " http://127.0.0.1:4444 "));
+        assert_eq!(hosts.len(), 2);
+        assert_ne!(hosts[1].id, existing.id);
+        assert_eq!(hosts[1], RexHost { id: hosts[1].id.clone(), label: "Harbor".into(), endpoint: "http://127.0.0.1:4444".into(), ..Default::default() });
+        assert_eq!(hosts[0], existing);
+        assert!(save_host(&mut hosts, "", "ssh://dev@build.example"));
+        assert_eq!(hosts[2].label, "build");
+        assert!(!hosts[2].connect_at_start && hosts[2].grants == RexGrants::default());
+    }
 
     #[test]
     fn a_saved_host_editor_takes_the_exact_id_without_opening_live_sections() {

@@ -40029,3 +40029,30 @@ Session attachments
 
 The server didn’t report its resource use.
 服务器未报告资源使用情况。
+
+Check the Quick Terminal settings.
+请检查快捷终端设置。
+
+Choose a width and height from 10% to 100%.
+请分别选择 10% 到 100% 之间的宽度和高度。
+
+Couldn’t save Quick Terminal settings.
+无法保存快捷终端设置。
+
+Quick Terminal settings changed. Revert before trying again.
+快捷终端设置已更改。请先还原已保存的设置，然后重试。
+
+Quick Terminal…
+快捷终端…
+
+The copied text is unavailable. Copy it again.
+无法使用已复制的文本。请重新复制。
+
+Choose a network address for a saved host.
+请为已保存的主机选择网络地址。
+
+The clipboard item is too large to paste.
+剪贴板中的内容太大，无法粘贴。
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+如需稍后连接，请在 Olo Rex Client 中选择“连接到主机…”。

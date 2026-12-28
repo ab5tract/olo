@@ -40399,3 +40399,30 @@ Connexions aux sessions
 
 The server didn’t report its resource use.
 Le serveur n’a pas indiqué sa consommation de ressources.
+
+Check the Quick Terminal settings.
+Vérifiez les réglages du terminal rapide.
+
+Choose a width and height from 10% to 100%.
+Choisissez une largeur et une hauteur comprises entre 10 % et 100 %.
+
+Couldn’t save Quick Terminal settings.
+Impossible d’enregistrer les réglages du terminal rapide.
+
+Quick Terminal settings changed. Revert before trying again.
+Les réglages du terminal rapide ont changé. Rétablissez les valeurs enregistrées avant de réessayer.
+
+Quick Terminal…
+Terminal rapide…
+
+The copied text is unavailable. Copy it again.
+Le texte copié n’est pas disponible. Copiez-le à nouveau.
+
+Choose a network address for a saved host.
+Choisissez une adresse réseau pour l’hôte enregistré.
+
+The clipboard item is too large to paste.
+Le contenu du presse-papiers est trop volumineux pour être collé.
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+Pour vous connecter plus tard, choisissez « Se connecter à un hôte… » dans Olo Rex Client.

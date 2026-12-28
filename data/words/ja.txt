@@ -40029,3 +40029,30 @@ Session attachments
 
 The server didn’t report its resource use.
 サーバーからリソース使用状況の報告がありません。
+
+Check the Quick Terminal settings.
+Quick Terminal の設定を確認してください。
+
+Choose a width and height from 10% to 100%.
+幅と高さをそれぞれ 10% から 100% の範囲で選んでください。
+
+Couldn’t save Quick Terminal settings.
+Quick Terminal の設定を保存できませんでした。
+
+Quick Terminal settings changed. Revert before trying again.
+Quick Terminal の設定が変更されました。保存した設定に戻してから、もう一度お試しください。
+
+Quick Terminal…
+Quick Terminal…
+
+The copied text is unavailable. Copy it again.
+コピーしたテキストを利用できません。もう一度コピーしてください。
+
+Choose a network address for a saved host.
+保存したホストのネットワークアドレスを選んでください。
+
+The clipboard item is too large to paste.
+クリップボードの内容が大きすぎて貼り付けられません。
+
+To connect later, choose Connect to Host… in Olo Rex Client.
+後で接続するには、Olo Rex Client で「ホストに接続…」を選んでください。
