@@ -13,6 +13,51 @@ use crate::{Cx, Element, ParentElement as _, Styled as _, View, WindowSpec, canv
 
 const HANG_GUARD: Duration = Duration::from_secs(20);
 
+#[test]
+fn a_view_handle_never_redirects_to_the_parent_or_a_replacement() {
+    struct Part(u32, Option<crate::Child<Part>>);
+    impl View for Part {
+        type Message = u32;
+
+        fn message(&mut self, value: u32, _: &mut Cx<Self>) {
+            self.0 += value;
+        }
+
+        fn body(&mut self, _: &mut Cx<Self>) -> Element {
+            div().children(self.1.iter().map(|c| c.element()))
+        }
+    }
+
+    crate::clock_tests::program();
+    let (tx, rx) = mpsc::channel();
+    let host = crate::open_window(WindowSpec::new("host", 90., 90.), move |cx| {
+        Part(
+            10,
+            Some(cx.new_view(|cx| {
+                tx.send(cx.view_handle()).unwrap();
+                Part(1, None)
+            })),
+        )
+    });
+    let part = rx.recv_timeout(HANG_GUARD).unwrap();
+    let sender = part.clone().messenger();
+    sender.send(2);
+    part.update(|p, _| p.0 += 4);
+    let (tx, rx) = mpsc::channel();
+    let first = tx.clone();
+    host.update(move |p, cx| {
+        first.send((p.0, p.1.take().unwrap().read(cx).0)).unwrap();
+        p.1 = Some(cx.new_view(|_| Part(20, None)));
+        cx.invalidate();
+    });
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), (10, 7));
+    sender.send(8);
+    part.update(|p, _| p.0 += 16);
+    part.retyped::<Part>().update(move |p, cx| tx.send((p.0, p.1.as_ref().unwrap().read(cx).0)).unwrap());
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), (10, 20));
+    host.close();
+}
+
 /// A number, drawn by a canvas that names it for agents.
 struct Counter(u64);
 

@@ -556,6 +556,13 @@ impl<'a, 'b, V: View> Cx<'a, 'b, V> {
         ViewRef { id: self.view, window: self.window.core.id, _view: PhantomData }
     }
 
+    /// Address this view from another thread, even when embedded in a larger
+    /// window. Removing the view retires its messages and updates. Window
+    /// operations such as closing still apply to the whole window.
+    pub fn view_handle(&self) -> crate::WindowHandle<V> {
+        crate::WindowHandle::for_view(self.window.core.id, self.window.looper.handle(), self.view)
+    }
+
     /// A messenger to this view, for other threads.
     pub fn messenger(&self) -> Messenger<V::Message>
     where

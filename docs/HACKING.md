@@ -2116,6 +2116,10 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   `proxy()` gives a thread a `Proxy` whose messages
   `message_handler(app, f)` takes on the app's looper;
   `stay_resident()` keeps it running after its last window closes.
+  An embedded view can give a worker `cx.view_handle()`. Its messages
+  and updates go to that child. Removing the child retires the handle's
+  target, so late replies cannot reach a replacement. Window operations
+  such as `close()` still apply to the whole window.
   Deskbar’s optional Background Applications widget lists it then.
   `background_app()` keeps a service running off that list.
   Deskbar’s Quit calls `on_quit_requested(app, f)` (see “Applications

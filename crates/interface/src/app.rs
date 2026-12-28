@@ -654,12 +654,13 @@ impl WindowSpec {
 pub struct WindowHandle<V> {
     id: WindowId,
     looper: LooperHandle,
+    target: Option<crate::tree::ViewId>,
     _view: PhantomData<fn() -> V>,
 }
 
 impl<V> Clone for WindowHandle<V> {
     fn clone(&self) -> Self {
-        WindowHandle { id: self.id, looper: self.looper.clone(), _view: PhantomData }
+        WindowHandle { id: self.id, looper: self.looper.clone(), target: self.target, _view: PhantomData }
     }
 }
 
@@ -668,27 +669,27 @@ impl<V: View> WindowHandle<V> {
         self.id
     }
 
-    /// Has `f` run on the window's own view, on its looper.
+    /// Run `f` on the addressed view while it still belongs to the window.
     pub fn update(&self, f: impl FnOnce(&mut V, &mut Cx<V>) + Send + 'static) {
-        let id = self.id;
+        let (id, target) = (self.id, self.target);
         self.looper.post(move |looper| {
             with_window(looper, id, |cx| {
-                if let Some(view) = cx.core.main_view.or(cx.core.root_view) {
+                if let Some(view) = target.or(cx.core.main_view).or(cx.core.root_view) {
                     cx.update_view(view, f);
                 }
             });
         });
     }
 
-    /// A messenger to the window's own view.
+    /// A messenger to the same view as [`Self::update`].
     pub fn messenger(&self) -> Messenger<V::Message>
     where
         V::Message: Send,
     {
-        let id = self.id;
+        let (id, target) = (self.id, self.target);
         Messenger::new(self.looper.clone(), move |looper, message| {
             with_window(looper, id, |cx| {
-                if let Some(view) = cx.core.main_view.or(cx.core.root_view) {
+                if let Some(view) = target.or(cx.core.main_view).or(cx.core.root_view) {
                     cx.update_view::<V, _>(view, |v, cx| v.message(message, cx));
                 }
             });
@@ -716,7 +717,7 @@ impl<V: View> WindowHandle<V> {
     /// `WindowCx::set_main_view` named: a window whose first view is a
     /// frame round the view the program knows it by).
     pub fn retyped<T: View>(self) -> WindowHandle<T> {
-        WindowHandle { id: self.id, looper: self.looper, _view: PhantomData }
+        WindowHandle::on(self.id, self.looper)
     }
 
     /// The looper the window is on.
@@ -726,7 +727,11 @@ impl<V: View> WindowHandle<V> {
 
     /// Window `id` on `looper`.
     pub(crate) fn on(id: WindowId, looper: LooperHandle) -> WindowHandle<V> {
-        WindowHandle { id, looper, _view: PhantomData }
+        WindowHandle { id, looper, target: None, _view: PhantomData }
+    }
+
+    pub(crate) fn for_view(id: WindowId, looper: LooperHandle, view: crate::tree::ViewId) -> Self {
+        WindowHandle { id, looper, target: Some(view), _view: PhantomData }
     }
 }
 
@@ -804,7 +809,7 @@ pub fn open_window<V: View>(options: WindowSpec, build: impl FnOnce(&mut Cx<V>) 
         loopers.push(looper.clone());
     }
     drop(loopers);
-    WindowHandle { id, looper, _view: PhantomData }
+    WindowHandle::on(id, looper)
 }
 
 /// Runs the program: `build` opens its windows; this returns when the
