@@ -772,6 +772,62 @@ fn a_private_window_applies_a_setting_once_when_the_source_stays_the_same() -> a
 }
 
 #[test]
+fn resident_quit_waits_for_all_window_drafts_and_a_failed_write_can_be_retried() {
+    let home = tempfile::tempdir().unwrap();
+    if !lint::own_program_in_own_state("bridge::tests::resident_quit_waits_for_all_window_drafts_and_a_failed_write_can_be_retried", |child| {
+        child.env_clear().env("HOME", home.path()).env("XDG_RUNTIME_DIR", home.path()).env("OLO_HEADLESS", "1").env("OLO_POOL_PORT", "0");
+    }) {
+        return;
+    }
+    let dir = lint::own_state_dir().join("drafts");
+    let bad = dir.join("window-2.json");
+    let ended = lint::program_that_ends(|_| olo_kit::background_app());
+    let desktop = Desktop::new("olo.otalk-resident", "Counter", || counter(1)).drafts(&dir);
+    let (tx, closed) = mpsc::channel();
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(move |msg| {
+        if let HubEvent::Closed(id) = *msg.downcast::<HubEvent>().unwrap() {
+            let _ = tx.send(id);
+        }
+    }));
+    for _ in 0..2 {
+        hub.open(None);
+    }
+    let (first, second) = (&hub.windows[&1], &hub.windows[&2]);
+    for w in [first, second] {
+        wait(w);
+        press(w, "otalk:add");
+        wait(w);
+    }
+    std::fs::create_dir_all(&bad).unwrap();
+    // Hold both writes until the two windows have answered Quit.
+    let lock = hub.options.draft_writer(1);
+    press(first, "quit");
+    for w in [first, second] {
+        lint::until_drawn(w, "the pending close", |v, _| v.closing);
+    }
+    assert!(!olo_kit::is_resident(), "a pending write counted as a veto");
+    drop(lock);
+    assert_eq!(closed.recv_timeout(lint::HANG_GUARD).unwrap(), 1);
+    lint::until_drawn(second, "the failed draft", |v, _| !v.closing && v.error.is_some());
+    assert!(olo_kit::is_resident());
+    assert_eq!(on(second, |w, _| w.picture.as_ref().unwrap().state["count"].clone()), 1);
+    std::fs::remove_dir(&bad).unwrap();
+    // Closing a window after a failed Quit still leaves a resident app.
+    second.with(|cx| cx.request_close());
+    assert_eq!(closed.recv_timeout(lint::HANG_GUARD).unwrap(), 2);
+    assert!(olo_kit::is_resident());
+    for id in 1..=2 {
+        let snapshot: Snapshot = serde_json::from_slice(&std::fs::read(dir.join(format!("window-{id}.json"))).unwrap()).unwrap();
+        assert_eq!(snapshot.state["count"], 1);
+    }
+    hub.open(None);
+    wait(&hub.windows[&3]);
+    press(&hub.windows[&3], "quit");
+    ended.recv_timeout(lint::HANG_GUARD).expect("Quit left a resident client after its last draft was saved");
+    assert!(dir.join("window-3.json").is_file());
+}
+
+#[test]
 fn a_private_window_can_reject_staging_while_another_window_waits_to_close() {
     let _lint = Lint::new();
     let dir = tempfile::tempdir().unwrap();

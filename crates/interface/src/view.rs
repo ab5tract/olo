@@ -58,6 +58,8 @@ pub trait View: Sized + 'static {
 
     /// The person asked to close the window (for the window's own view):
     /// whether it may go now. BeOS's `QuitRequested`.
+    /// Return false to refuse. While waiting for a worker or a reply,
+    /// call [`WindowCx::defer_close`] before returning false.
     fn close_requested(&mut self, _cx: &mut Cx<Self>) -> bool {
         true
     }

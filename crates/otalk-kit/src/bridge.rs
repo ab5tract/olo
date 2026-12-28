@@ -860,6 +860,7 @@ impl Window {
                         e
                     });
                     self.closing = false;
+                    cx.cancel_deferred_close();
                     if self.picture.is_none()
                         && !self.stop.stop.load(Ordering::Relaxed)
                         && let Some(worker) = &self.worker
@@ -1875,6 +1876,7 @@ impl View for Window {
             Message::Closed(Err(e)) => {
                 self.error = Some(format!("Couldn’t save this window’s draft. {e}"));
                 self.closing = false;
+                cx.cancel_deferred_close();
                 cx.invalidate();
             }
         }
@@ -1969,11 +1971,12 @@ impl View for Window {
     }
 
     fn close_requested(&mut self, cx: &mut Cx<Self>) -> bool {
+        if !self.closing && self.worker.is_none() && self.running.is_none() && self.picture.is_none() {
+            return true;
+        }
+        cx.defer_close();
         if self.closing {
             return false;
-        }
-        if self.worker.is_none() && self.running.is_none() && self.picture.is_none() {
-            return true;
         }
         self.closing = true;
         self.player.stop();

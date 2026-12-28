@@ -291,18 +291,15 @@ fn quit_if_empty(shared: &'static Shared) {
     });
 }
 
-/// A window said no to closing (`View::close_requested`): a program
-/// resident before `close_all_and_quit` stays so. (A window that asks
-/// first and closes itself after counts as a no: a program whose windows
-/// do that quits by a handler of its own, `olo_kit::on_quit_requested`,
-/// and a debug build says so when one doesn't.)
+/// The first refusal restores the residency that Quit suspended.
+/// Other windows may still be saving or waiting for an answer.
 pub(crate) fn close_refused() {
     if let Some(shared) = shared()
         && shared.was_resident.swap(false, Ordering::AcqRel)
     {
         shared.resident.store(true, Ordering::Release);
         if cfg!(debug_assertions) {
-            tracing::warn!("{}: a window refused to close when asked to quit, so the app runs on; an app whose windows ask first quits by its own handler (olo_kit::on_quit_requested)", shared.app_id);
+            tracing::warn!("{}: a window declined Quit. The app stays resident.", shared.app_id);
         }
     }
 }

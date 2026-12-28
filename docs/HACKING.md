@@ -38840,13 +38840,14 @@ edge. The roster from #89 still lets people find apps they left running.
   was, so closing that window later leaves the app running. Another
   program has each of its windows closed. Agents read the row's value
   "no windows open".
-- **The rule for a listed app.** The default is only for an app whose
-  windows answer at once. A window that asks first ("save changes?",
-  `close_requested` false, then closing itself) counts as a no, so the
-  app would run on with no windows after Deskbar's Quit. A listed app
-  whose windows can ask before closing therefore registers
-  `olo_kit::on_quit_requested` and runs its own Quit, as Mail does. A
-  debug build logs a warning when a window refuses that default.
+- **Quitting a listed app.** A window that needs time to save a draft
+  or ask the person calls `cx.defer_close()` before returning false
+  from `View::close_requested`, including on repeat requests. Call
+  `cx.close_window()` when ready. On Cancel or a failed save, call
+  `cx.cancel_deferred_close()` to keep the window open. A plain false
+  refuses the close immediately. Either refusal restores residency
+  even while other windows finish saving. For an app-wide decision,
+  register `olo_kit::on_quit_requested` as Mail does.
 - **The desktop's Tracker** decides at its one exit path (`quit` in
   apps/tracker): every Quit (a folder window's, Deskbar's, an agent's
   `QuitApp`, an archive window's) goes through it. While it shows the
@@ -46466,13 +46467,19 @@ dark, each section.
 **Experimental OTalk client.** [Launch it in a fresh OTalk profile](otalk/PILOT.md#try-olo-rex-client-in-otalk)
 or [exercise it against an isolated server](otalk/rex/README.md).
 Keep `olo-rex` available. The OTalk client composes its menus, shortcuts,
-navigation, tab strip, pane actions, status line, settings and host tools
-in `data/otalk/apps/rex`. Follow the controls from `app.otalk` into the
-other eight modules. The host binds their evaluated descriptions to
+navigation, tab strip, pane actions, status line, settings, theme editor
+and host tools in `data/otalk/apps/rex`. Follow the controls from
+`app.otalk` into the [view modules](otalk/rex/README.md). The host binds their evaluated descriptions to
 the active window in `crates/otalk-kit/src/controls/workspace.rs`.
 Keep the live terminal, credentials, permission checks and command
 targets on the provider side. UI callbacks get the selected mode and
 available operations. They cannot read the shell or type into it.
+
+Keep a native navigation event distinct from the view it produces.
+Two quick presses of Show Sidebar can reach the OTalk worker before the
+first reply returns. Reporting a replayed view as a new click keeps
+resizing the terminal. The regression in `ui::embedded::navigation_tests`
+delivers those replies late and checks the next user choice too.
 
 The app registers a command only where the connection supports its
 provider. Check the live action table and keymap together. The fixture

@@ -1295,10 +1295,10 @@ pub fn message_handler(app: &mut AppCx, handler: impl FnMut(Box<dyn Any + Send>,
 /// Background Applications widget lists it while it has no windows.
 /// Choosing the app opens a window. Quit on its row asks the app to quit
 /// ([`on_quit_requested`](crate::roster::on_quit_requested)).
-/// An app whose windows can ask before they close (a "save changes?"
-/// first) registers that handler and runs its own Quit: without one, a
-/// window that asks counts as one that said no, and the app runs on once
-/// it closes. A service that opens windows only when asked calls
+/// A window waiting for a save or a reply calls [`WindowCx::defer_close`]
+/// before returning false from `close_requested`. Otherwise false
+/// cancels Quit. For a decision across windows, register the handler
+/// above. A service that opens windows only when asked calls
 /// [`background_app`] instead.
 pub fn stay_resident() {
     olo_interface::stay_resident();
