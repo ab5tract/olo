@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 
 #[path = "../../../tools/dev/test_dir.rs"]
 mod test_dir;
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const TITLE: &str = "Tray Test";
@@ -132,9 +134,9 @@ impl Events {
 #[test]
 #[ignore = "live: Deskbar on a private desktop, with app_server and olo-bus built"]
 fn a_tray_item_is_told_where_it_is_on_the_screen() {
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+    let target = test_live::desktop_target();
     for name in ["olo-app-server", "olo-bus"] {
-        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato dev build --cargo-profile -p app_server -p olo-bus");
+        assert!(target.join("debug").join(name).is_file(), "missing {name}, run tools/dev/test-changed for this module");
     }
     // (Room for the longest of the desktop's sockets: Deskbar's own.)
     let scratch = test_dir::with_limit("tp", 107 - "/run/olo-menus-4194304.sock".len());

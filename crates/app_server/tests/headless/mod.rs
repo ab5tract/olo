@@ -55,6 +55,15 @@ impl Server {
     }
 
     pub fn with_screens(screens: &str, env: &[(&str, &str)]) -> Self {
+        Self::spawn(screens, env, None)
+    }
+
+    #[allow(dead_code)] // Only the lock screen test needs a separate helper.
+    pub fn start_with_path(path: &Path) -> Self {
+        Self::spawn("1280x800", &[], Some(path))
+    }
+
+    fn spawn(screens: &str, env: &[(&str, &str)], path: Option<&Path>) -> Self {
         let deadline = Instant::now() + HANG_GUARD;
         // Leave space for the socket names under the 107 byte Linux limit.
         let dir = test_dir::with_limit("ws.", 78);
@@ -94,6 +103,9 @@ impl Server {
             .stderr(Stdio::from(log_file.try_clone().unwrap()));
         if let Some(mesa) = ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json"].into_iter().find(|p| Path::new(p).is_file()) {
             cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
+        }
+        if let Some(path) = path {
+            cmd.env("PATH", std::env::join_paths([path]).expect("one directory for the live helper"));
         }
         let mut child = cmd.spawn().expect("spawn headless olo-app-server");
         let pid = child.id();

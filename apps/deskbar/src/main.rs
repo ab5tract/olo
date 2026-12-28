@@ -35,6 +35,9 @@
 #[cfg(test)]
 #[path = "../../../tools/dev/test_dir.rs"]
 mod test_dir;
+#[cfg(test)]
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
 
 #[cfg(test)]
 #[path = "../../../tools/dev/test_language.rs"]

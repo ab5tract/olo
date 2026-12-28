@@ -1,5 +1,8 @@
 //! Each case runs Passwords in its own process. Only the child's private
 //! display peer and its disposable local store answer it.
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
+
 use super::*;
 use crate::lock::LockMsg;
 use olo_keychain::{CliQuery, read_reply};
@@ -25,7 +28,7 @@ fn passwords_questions_and_lock() {
         run_case(&case);
         return;
     }
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+    let target = test_live::desktop_target();
     let mut failures = Vec::new();
     for case in [
         "move",

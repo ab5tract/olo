@@ -3,11 +3,12 @@
 //! greeter runs on a headless app_server of the test's own with two
 //! displays of different widths, so the width of the window holding the
 //! password field says which display it is on. A stand-in for the login
-//! daemon asks for a password and hears what was typed. Live: it needs
-//! `olo-app-server` built beside `olo-greeter`.
+//! daemon asks for a password and hears what was typed.
 
 #[path = "../../../tools/dev/test_child.rs"]
 mod test_child;
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
 
 use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
@@ -32,9 +33,9 @@ const SECOND: (&str, u64) = ("HEADLESS-2", 1440);
 #[test]
 #[ignore = "live: the greeter on two headless displays, with app_server built"]
 fn the_password_box_and_the_keyboard_go_to_the_main_display() {
-    let app_server = Path::new(env!("CARGO_BIN_EXE_olo-greeter")).with_file_name("olo-app-server");
+    let app_server = test_live::sibling(Path::new(env!("CARGO_BIN_EXE_olo-greeter")), "olo-app-server");
     if !app_server.is_file() {
-        println!("not tried: olo-app-server is missing beside olo-greeter. Run jato dev build --cargo-profile -p app_server");
+        println!("not tried: {} is missing. run tools/dev/test-changed for this module", app_server.display());
         return;
     }
     let deadline = Instant::now() + HANG;

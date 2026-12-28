@@ -5705,6 +5705,9 @@ chmod 0700 "$r/olo-armadad"
 #[cfg(test)]
 #[path = "test_container.rs"]
 mod test_container;
+#[cfg(test)]
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
 
 #[cfg(test)]
 mod tests {
@@ -8421,6 +8424,10 @@ PROBE"#);
         let kept = exe.ancestors().nth(2).map(|target| target.join("armada-test-daemon"));
         if let Some(carried) = kept.and_then(|dir| super::carried_daemon_file_in(&dir, std::env::consts::ARCH)) {
             return carried;
+        }
+        if let Some(daemon) = test_live::helper("olo-armadad") {
+            assert!(daemon.is_file(), "missing {}", daemon.display());
+            return daemon;
         }
         exe.ancestors()
             .skip(1)

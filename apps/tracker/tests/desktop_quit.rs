@@ -3,7 +3,7 @@
 //! forwarded launch.
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -127,13 +127,15 @@ m.stop_session(True)
 
 #[path = "../../../tools/dev/test_dir.rs"]
 mod test_dir;
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
 
 #[test]
 #[ignore = "live: Tracker's desktop Quit paths on a private desktop, before and after an upgrade"]
 fn desktop_quit_paths_before_and_after_upgrade() {
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+    let target = test_live::desktop_target();
     for name in ["olo-app-server", "olo-session", "olo-bus"] {
-        assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato dev build --cargo-profile -p app_server -p olo-session -p olo-bus");
+        assert!(target.join("debug").join(name).is_file(), "missing {name}, run tools/dev/test-changed for this module");
     }
     let scratch = test_dir::new("tr-desktop-quit");
     let dir = scratch.path();

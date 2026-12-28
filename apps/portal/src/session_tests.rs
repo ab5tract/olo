@@ -1,5 +1,8 @@
 //! An isolated desktop portal, two frontend connections and a display
 //! peer that can hold a grant reply across a session change.
+#[path = "../../../tools/dev/test_live.rs"]
+mod test_live;
+
 use crate::portal;
 use olo_protocol::{Reply, Request};
 use std::{
@@ -32,7 +35,7 @@ fn closing_a_session_releases_only_its_own_grants() {
     std::fs::create_dir(&home).unwrap();
     let address = format!("unix:path={}/bus", home.display());
     let exe = std::env::current_exe().unwrap();
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+    let target = test_live::desktop_target();
     let mut child = Command::new(exe);
     child
         .env_clear()

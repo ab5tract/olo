@@ -10065,11 +10065,20 @@ the changed files to packages and modules. For vendored code, it selects
 the packages that use it. For example, Taffy is outside the workspace,
 so its patch tests live in olo-interface (see vendor/README.md).
 
+Editing only a Rust test module in an OTalk crate selects its package
+and the usual crash check. Changes to implementation files, package data
+and shared fixtures also select the OTalk host and its integration tests.
+
 The tool reports what it chose and why. It groups fast tests by
-workspace (`jato dev test --cargo-profile --no-fail-fast -p A -p B …`)
+workspace (`jato dev test --no-fail-fast -p A -p B …`)
 and runs the live tests of changed modules. Testing packages one at a
-time once compiled shared dependencies fourteen times. Changes in
-`tools/armada-elevation` use `--manifest-path tools/armada-elevation/Cargo.toml`.
+time once compiled shared dependencies fourteen times. It runs Jato from
+each workspace root, including `tools/armada-elevation`. An explicit
+`--manifest-path` changes Jato's build paths. A change to
+`vendor/grammers-tl-gen` also runs the generator's own tests. Editing
+the generator selects `olo-tg`, which uses the generated types.
+The elevation group plugin has no test target, so the tool checks
+its library with `jato dev check --lib`.
 A failure in one workspace leaves the others running.
 `tools/dev/test-changed --self-test` checks the commands against a
 made-up tree without building anything.
@@ -10092,11 +10101,20 @@ of the package's default run.
 If a live test needs a program from another package, list its module
 path and the program’s package and binary in `live_helpers` in
 `tools/dev/test-changed`. Deskbar’s return test needs `olo-app-server`
-and `olo-bus`, for example. After the fast tests, one `jato dev build --cargo-profile` per
-workspace builds the selected helpers in the same dev target. Where
-none are needed, the tool skips that build. If the build fails, the
-tool reports failure, skips that workspace’s live tests and continues
-with the next workspace.
+and `olo-bus`. After the fast tests, one `jato dev build` per workspace
+builds the required helpers. The next Jato command can replace its target.
+Use Jato’s `--export-executables` when available. On older versions the
+tool copies the requested programs into a private folder, using file
+clones where available. The test runner sets `OLO_LIVE_TARGET` for the
+test programs. A different scratch path on every compiler invocation
+would cause cache misses. Without Jato, the script uses the paths Cargo
+reports, including any target triple, and leaves Cargo's runner intact.
+
+Use [test_live.rs](../tools/dev/test_live.rs) from the test module.
+`desktop_target()` locates the target for `tsession`. `sibling()` finds a
+named helper, falling back to the program beside the app in an ordinary
+Cargo build. The tool removes the folder after the live tests. A missing
+helper fails the run. Other workspaces still get their turn.
 
 `jato dev test -p PACKAGE` runs the fast tests alone (Ben, the same evening:
 "we shouldn't be doing a full suite of live tests each time, we should
