@@ -5,7 +5,7 @@ umask 077
 method=$1 old_channel=$2 channel=$3 repo_hash=$4 old=$5 old_commit=$6
 version=$7 commit=$8 package=$9
 shift 9
-url=$1 sha=$2 size=$3 downgrade=$4 shared=$5 id=$6 login=$7
+url=$1 sha=$2 size=$3 downgrade=$4 shared=$5 id=$6 login=$7 shared_start=$8 login_start=$9
 base=/var/backups/olo-rex
 repo=
 case "$method" in
@@ -50,11 +50,17 @@ check_service() {
           *) exit 1 ;;
         esac
         [ "$state" = "$2" ]
+        if [ -n "$3" ]; then
+            start=$(systemctl show --value -p ActiveEnterTimestampMonotonic "$1")
+            [ "$start" = "$3" ]
+        fi
+    elif [ -n "$3" ]; then
+        exit 1
     fi
 }
 check_services() {
-    check_service rex.service "$shared"
-    check_service rex-login-server.service "$login"
+    check_service rex.service "$shared" "$shared_start"
+    check_service rex-login-server.service "$login" "$login_start"
 }
 check_previous
 echo olo-rex:backup

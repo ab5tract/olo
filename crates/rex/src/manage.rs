@@ -321,6 +321,7 @@ impl Server {
         }
         self.people.sort_by_key(|person| person.uid);
         let up = |began: Option<u64>| Some((uptime? - began? as f64 / 1e6).max(0.0) as u64);
+        self.upgrade.service_starts = [began.1, began.0];
         (self.login_up, self.shared_up) = (up(began.0), up(began.1));
         (self.login_ended, self.shared_ended) = (up(ended.0), up(ended.1));
         self.newer = candidate.filter(|c| self.installed.as_deref().is_some_and(|i| upgrade::newer(i, c)));

@@ -249,6 +249,9 @@ pub struct Upgrade {
     pub candidates: Vec<Candidate>,
     pub blocked: Option<String>,
     pub running: Option<Runtime>,
+    /// Shared and login service start times, in the host’s monotonic microseconds.
+    #[serde(default)]
+    pub service_starts: [Option<u64>; 2],
     pub accounts: Vec<(String, Runtime)>,
     pub recovery: Option<String>,
 }
@@ -272,7 +275,15 @@ impl Upgrade {
         match &self.running {
             Some(running) if running.version != self.version => Activation::Pending,
             Some(running) if self.commit.is_empty() || running.commit.is_empty() => Activation::Unverified,
-            Some(running) if running.commit == self.commit => Activation::Active,
+            Some(running) if running.commit == self.commit => {
+                // A lower negotiated revision is normal for an older client.
+                // A contradictory or absent server maximum is not proof of activation.
+                if running.selected == 0 || running.selected > running.maximum || verified_build(&self.version).is_some_and(|(commit, max)| commit == self.commit && max != running.maximum) {
+                    Activation::Unverified
+                } else {
+                    Activation::Active
+                }
+            }
             Some(_) => Activation::Pending,
             None => Activation::Unverified,
         }
@@ -294,6 +305,7 @@ pub struct Plan {
     commit: String,
     repository: String,
     units: [provision::Unit; 4],
+    service_starts: [Option<u64>; 2],
     scope: RexScope,
     fetch: Fetch,
     architecture: String,
@@ -336,6 +348,7 @@ impl Server {
             commit: check.commit.clone(),
             repository: self.facts.repository_hash.clone(),
             units: [self.facts.shared, self.facts.login, self.facts.shared_socket, self.facts.login_socket],
+            service_starts: if method.packaged() { check.service_starts } else { [None; 2] },
             channel,
             scope: check.scope.ok_or("Ask the administrator of this Rex server to update it.")?,
             address: check.address.clone(),
@@ -500,6 +513,7 @@ impl Plan {
     fn command(&self, recovery: &str) -> String {
         let release = &self.candidate;
         let package = release.package(self.method);
+        let started = self.service_starts.map(|time| time.map(|value| value.to_string()).unwrap_or_default());
         let args = [
             self.method.name(),
             self.channel.name(),
@@ -517,6 +531,8 @@ impl Plan {
             if self.shared_running { "active" } else { "inactive" },
             recovery,
             if self.login_running { "active" } else { "inactive" },
+            &started[0],
+            &started[1],
         ]
         .map(shell_word)
         .join(" ");

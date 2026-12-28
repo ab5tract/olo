@@ -3,6 +3,76 @@ use crate::tune::RexScope;
 use std::{fs, path::Path, sync::atomic::AtomicBool};
 use upgrade::{Activation, Candidate, Channel, Installation};
 
+#[cfg(target_os = "linux")]
+mod packages;
+
+#[test]
+fn an_active_build_needs_a_consistent_server_and_negotiated_revision() {
+    let mut state = upgrade::Upgrade { version: "1.1.0-snapshot.3930".into(), commit: SNAPSHOT.into(), ..Default::default() };
+    for (maximum, selected, expected) in [
+        (75, 19, Activation::Active),
+        (75, 75, Activation::Active),
+        (75, 0, Activation::Unverified),
+        (0, 0, Activation::Unverified),
+        (69, 69, Activation::Unverified),
+        (75, 76, Activation::Unverified),
+    ] {
+        state.running = Some(upgrade::Runtime { version: state.version.clone(), commit: state.commit.clone(), maximum, selected });
+        assert_eq!(state.activation(), expected, "maximum {maximum}, selected {selected}");
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_service_with_the_same_work_requires_fresh_confirmation() {
+    struct Replaced(Machine<'static>, u64);
+    impl Runner for Replaced {
+        fn rex_scope(&self) -> Option<RexScope> {
+            self.0.rex_scope()
+        }
+
+        async fn run(&mut self, root: bool, command: &str, said: &mut (dyn FnMut(&str) + Send)) -> Result<Ran, Failed> {
+            let mut result = self.0.run(root, command, said).await?;
+            if command.contains("ActiveEnterTimestampMonotonic") && !command.contains(" olo-rex-update ") {
+                let service = if self.0.shared { "rex.service" } else { "rex-login-server.service" };
+                let report = format!("began.{service}={}\nuptime=90.01\n", self.1);
+                result.output.push_str(&report);
+                result.stdout.push_str(&report);
+            }
+            Ok(result)
+        }
+    }
+
+    for shared in [false, true] {
+        let mut host = Replaced(Machine { shared, sessions: 3, ..Default::default() }, 3_000_001);
+        let plan = look(&mut host, true).await.unwrap().update_plan(Some(Channel::Snapshot)).unwrap();
+        host.1 += 1;
+        let err = upgrade::apply(&mut host, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.unwrap_err();
+        assert!(err.why.contains("confirm again"), "{err}");
+        assert!(host.0.receipt.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn independently_restarted_login_accounts_report_only_the_remaining_older_build() {
+    let mut host = Machine::default();
+    let plan = look(&mut host, true).await.unwrap().update_plan(Some(Channel::Snapshot)).unwrap();
+    let mut updated = upgrade::apply(&mut host, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    let status = format!("sessions.asked=1\nsessions=alice:1\nsessions=bo:2\nrunning=bo:{{\"rex_version\":\"1.0.1\",\"commit\":\"{STABLE}\",\"api_revision\":31}}\n");
+    updated.add(&status);
+    assert_eq!(updated.upgrade.pending_accounts().collect::<Vec<_>>(), ["alice", "bo"]);
+    let activated = |name| format!("running={name}:{{\"rex_version\":\"1.1.0-snapshot.3930\",\"commit\":\"{SNAPSHOT}\",\"api_revision\":75}}\n");
+    updated.upgrade.accounts.clear();
+    updated.add(&status);
+    updated.add(&activated("alice"));
+    assert_eq!(updated.upgrade.pending_accounts().collect::<Vec<_>>(), ["bo"]);
+    assert_eq!(updated.upgrade.activation(), Activation::Unverified, "an inventory is not a live endpoint");
+    updated.upgrade.accounts.clear();
+    updated.add(&activated("alice"));
+    updated.add(&activated("bo"));
+    assert_eq!(updated.upgrade.pending_accounts().count(), 0);
+    assert_eq!(host.receipt.len(), 1);
+}
+
 /// Record any write reaching the SSH boundary. Reads describe a managed
 /// machine whose package and personal copy can disagree.
 #[derive(Default)]
