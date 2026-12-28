@@ -720,6 +720,62 @@ async fn negotiated_contract_on_private_server() -> Result {
 
 const PINNED_BUILDS: [(&str, u32); 4] = [("1.0.1", 31), ("1.1.0-preview.4", 69), ("1.1.0-snapshot.3927", 75), ("1.1.0-snapshot.3930", 75)];
 
+// A missing host must never create a block on the session server. Use a
+// real session and a valid local command so a missing session, bad command
+// or malformed layout cannot be mistaken for a routing decision.
+#[tokio::test]
+#[ignore = "needs the verified preview and snapshot archives in OLO_REX_TEST_BUILDS"]
+async fn pinned_missing_host_never_starts_a_local_block() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        if maximum < 45 {
+            continue;
+        }
+        let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        let (old, _old) = server.connect_with_range(ApiRange::pinned(44)).await?;
+        let (current, _current) = server.connect_with_range(ApiRange::pinned(45)).await?;
+        let (session, _, original) = server.session(&current, "Local session").await?;
+        current.session_attach(&session).await?;
+        old.session_attach(&session).await?;
+        let host = format!("host:{}", Uuid::new_v4());
+        let shell = || Some(json!({"command":["/bin/bash"], "cwd":server.dir.join("home")}));
+        let flavor = "com.superlogical.terminal.shell";
+        let pid = current.terminal_process(&session, &original).await?.payload.child.ok_or("Missing original shell")?.pid;
+        for (ctrl, revision) in [(&old, 44), (&current, 45)] {
+            assert_eq!((ctrl.api_revision(), ctrl.welcome.api_server_revision), (revision, maximum));
+            assert_eq!(ctrl.server_version().await?.payload.version, version);
+            assert!(ctrl.hosts_list().await?.payload.hosts.is_empty());
+            let flat = ctrl.session_create_block(&session, CreateBlock { flavor, host: Some(&host), options: shell(), ..Default::default() }).await;
+            let layout = json!({"session_id":session, "layout":{"block":{"flavor":flavor,"host":host,"options":shell()}}});
+            let nested = ctrl.call_raw("session.new_window", Some(layout)).await;
+            for reply in [flat, nested] {
+                match (revision, reply) {
+                    (44, Err(RexError::UnsupportedRevision { required: 45, selected: 44, .. })) => {}
+                    (45, Err(RexError::Api(ref e))) if (400..500).contains(&e.status) && e.message.to_ascii_lowercase().contains("host") => {}
+                    (_, Err(RexError::Api(e))) => return Err(format!("Unexpected API status {} at revision {revision}", e.status).into()),
+                    _ => return Err(format!("Missing host was not refused at revision {revision}").into()),
+                }
+            }
+            let sessions = ctrl.session_list().await?.payload;
+            assert!(sessions.len() == 1 && sessions[0].session_id == session);
+            let blocks = ctrl.session_list_blocks(&session).await?.payload.blocks;
+            assert!(blocks.len() == 1 && blocks[0].block_id.as_deref() == Some(original.as_str()));
+            assert_eq!(ctrl.session_view(&session).await?.payload.windows.len(), 1);
+            assert!(ctrl.terminal_process(&session, &original).await?.payload.child.is_some_and(|child| child.pid == pid));
+        }
+        let local = current.session_create_block(&session, CreateBlock { flavor, options: shell(), ..Default::default() }).await?.payload;
+        let added = local["block_id"].as_str().ok_or("Missing explicit local block")?;
+        assert!(added != original);
+        current.block_close(&session, added).await?;
+        let layout = json!({"session_id":session,"layout":{"block":{"flavor":flavor,"options":shell()}}});
+        current.call_raw("session.new_window", Some(layout)).await?;
+        assert_eq!(old.session_view(&session).await?.payload.windows.len(), 2);
+        current.session_destroy(&session).await?;
+        eprintln!("PASS {version} missing host refused at 44 and 45, explicit local requests accepted");
+    }
+    Ok(())
+}
+
 /// Each case gets its own network namespace and disposable server. Never
 /// fall back to an installed executable when a pinned build is missing.
 #[tokio::test]
@@ -926,6 +982,85 @@ async fn client_membership_and_transfer(server: &Scratch, version: &str, maximum
     assert!(remaining.len() == 1 && remaining[0].client_id == writer_id);
     writer.session_destroy(&from).await?;
     writer.session_destroy(&to).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs the verified preview and snapshot archives in OLO_REX_TEST_BUILDS"]
+async fn pinned_block_events_and_capture_area() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        if maximum < 37 {
+            continue;
+        }
+        let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        timeout(Duration::from_secs(20), block_events_and_capture(&server, version, maximum)).await??;
+        eprintln!("PASS {version} block events and area capture at 35, 36 and 37");
+    }
+    Ok(())
+}
+
+async fn block_events_and_capture(server: &Scratch, version: &str, maximum: u32) -> Result {
+    let (writer, mut early) = server.connect_with_range(ApiRange::pinned(35)).await?;
+    let (observer, mut richer) = server.connect_with_range(ApiRange::pinned(36)).await?;
+    let (viewer, _events) = server.connect_with_range(ApiRange::pinned(37)).await?;
+    let (session, _, base) = server.session(&writer, "Capture").await?;
+    for (client, selected) in [(&writer, 35), (&observer, 36), (&viewer, 37)] {
+        assert_eq!((client.api_revision(), client.welcome.api_server_revision), (selected, maximum));
+        assert_eq!(client.server_version().await?.payload.version, version);
+        client.session_attach(&session).await?;
+    }
+    let split = writer.session_new_split(&session, Some(&base), "right", Some(json!({"command":["/bin/bash"]}))).await?;
+    let pane = split.payload["block_ids"][0].as_str().ok_or("Missing new pane")?;
+    for (events, rich) in [(&mut early, false), (&mut richer, true)] {
+        let created = event(events, |e| matches!(e, ControlEvent::BlockCreated { session_id, block_id, .. } if session_id == &session && block_id == pane)).await?;
+        let ControlEvent::BlockCreated { info, .. } = created else { unreachable!() };
+        if rich {
+            assert_eq!(info.creator_name, "com.superlogical.terminal");
+            assert_eq!(info.flavor, "com.superlogical.terminal.shell");
+        }
+    }
+    writer.session_set_block_label(&session, pane, "Columns").await?;
+    writer.terminal_resize(&session, pane, 80, 24, Some(8), Some(16)).await?;
+    // The echoed command never contains either completed row. The marker
+    // appears only after the shell has actually drawn the two rows.
+    let command = r"printf '\033[2J\033[Haaa%sbbb\033[2;1Hccc%sddd\033[5;1H' ONE TWO";
+    let input = [InputPart::Text(command.into()), InputPart::Key("enter".into())];
+    assert!(writer.terminal_input(&session, pane, &input).await?.payload.bytes_written > 0);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let whole = observer.terminal_format(&session, pane, "text").await?.payload;
+            if whole.contains("aaaONEbbb") && whole.contains("cccTWOddd") {
+                return Ok::<_, RexError>(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    let point = |x, y| Some(CapturePoint::Cell { tag: CaptureOrigin::Active, x, y });
+    let mut area = CaptureArea { from: point(3, 0), to: point(5, 1), rectangle: Some(true) };
+    let refused = observer.terminal_format_area(&session, pane, "text", Some(&area)).await;
+    assert!(matches!(refused, Err(RexError::UnsupportedRevision { selected: 36, required: 37, .. })));
+    for _ in 0..2 {
+        let selected = viewer.terminal_format_area(&session, pane, "text", Some(&area)).await?.payload;
+        assert!(selected.lines().eq(["ONE", "TWO"]), "Rectangle included adjacent cells or omitted part of the selection");
+        std::mem::swap(&mut area.from, &mut area.to);
+    }
+
+    writer.block_close(&session, pane).await?;
+    for (events, rich) in [(&mut early, false), (&mut richer, true)] {
+        let closed = event(events, |e| matches!(e, ControlEvent::BlockClosed { session_id, block_id, .. } if session_id == &session && block_id == pane)).await?;
+        let ControlEvent::BlockClosed { creator_name, flavor, label, reason, .. } = closed else { unreachable!() };
+        if rich {
+            assert_eq!(creator_name.as_deref(), Some("com.superlogical.terminal"));
+            assert_eq!(flavor.as_deref(), Some("com.superlogical.terminal.shell"));
+            assert_eq!(label.as_deref(), Some("Columns"));
+            assert!(reason.as_deref().is_some_and(|s| !s.is_empty()));
+        }
+    }
+    let view = viewer.session_view(&session).await?.payload;
+    assert!(view.find_block(pane).is_none() && view.find_block(&base).is_some());
+    writer.session_destroy(&session).await?;
     Ok(())
 }
 

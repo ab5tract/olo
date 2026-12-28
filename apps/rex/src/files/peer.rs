@@ -30,6 +30,11 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
         cmd.env("REX_SERVER_SOCKET", home.path().join("unused.sock")).env("OLO_REX_TRANSFER_PAUSE_MS", "5");
     }) {
         assert!(log.contains("Checked the private file transfers"));
+        if let Ok(requested) = std::env::var("OLO_REX_TEST_REVISION") {
+            let revision = requested.parse::<u32>()?;
+            assert!(log.contains(&format!("Checked the folder transfer boundary at API {revision}.")));
+            println!("Checked the folder transfer boundary at API {revision}.");
+        }
         if log.contains("Verified browser drag bytes") {
             println!("Verified browser drag bytes with the private server");
         }
@@ -139,11 +144,27 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
     assert_eq!(fs::read(next)?, payload);
     assert!(pane.block.lock().unwrap().upload_progress.is_none());
     pane.input_program().await?;
-    if ctrl.api_revision() >= 23 {
-        folder_round_trip(&pane, &folder, root).await?;
+    let revision = ctrl.api_revision();
+    if revision >= 23 {
+        Box::pin(folder_round_trip(&pane, &folder, root)).await?;
+    } else {
+        assert!(!pane.can_copy_tree(true) && !pane.can_copy_tree(false));
+        let empty = root.join("No folder transfer");
+        let peer = Path::new(&folder).join("No folder download");
+        fs::create_dir(&empty)?;
+        fs::create_dir(&peer)?;
+        assert!(Box::pin(pane.upload_tree(empty.clone(), folder.clone())).await.is_err());
+        assert!(Box::pin(pane.download_tree(peer.to_str().unwrap().to_owned(), true, empty.clone())).await.is_err());
+        assert!(empty.read_dir()?.next().is_none());
+        assert!(!Path::new(&folder).join("No folder transfer").exists());
+        assert!(pane.job_id().is_none());
+        let request = olo_rex_client::CreateBlock { flavor: "com.superlogical.fs.fs", ..Default::default() };
+        let created = ctrl.session_create_block(&sid, request).await;
+        assert!(matches!(created, Err(olo_rex_client::RexError::UnsupportedRevision { required: 23, selected, .. }) if selected == revision));
     }
+    println!("Checked the folder transfer boundary at API {revision}.");
     if ctrl.api_revision() >= 51 && ctrl.supports("com.superlogical.fs.drag") {
-        browser_copy(hub, &pane, &folder, root).await?;
+        Box::pin(browser_copy(hub, &pane, &folder, root)).await?;
     }
     ctrl.session_destroy(&sid).await?;
     Ok(())
