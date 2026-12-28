@@ -153,7 +153,7 @@ fn file_selection(result: PanelResult, send: oneshot::Sender<Vec<PathBuf>>) {
 fn choose_files(pane: Pane, photo: bool) -> ProviderRun {
     let Some(home) = crate::hub::local_home() else { return ProviderRun::failed("Rex couldn’t find your home folder.") };
     let (tx, rx) = oneshot::channel();
-    let mut panel = FilePanel::open(home).multiple().message(format!("Insert in {}.", pane.destination()));
+    let mut panel = FilePanel::open(home).multiple().message(olo_kit::tr!("Insert in {}.", pane.destination()));
     if photo {
         panel = panel.types(&["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif", "tiff"]);
     }
@@ -282,7 +282,7 @@ impl PathPicker {
         self.directory = None;
         self.history_error = None;
         self.visible.clear();
-        self.empty = "Reading the folder…".into();
+        self.empty = olo_kit::words::tr("Reading the folder…").to_owned();
         self.list = ListModel::new(false);
         let to = cx.messenger();
         self.load = Some(
@@ -299,7 +299,7 @@ impl PathPicker {
     fn filter(&mut self) {
         let Some(d) = &self.directory else { return };
         self.list = ListModel::new(false);
-        self.empty = "No matching files or folders.".into();
+        self.empty = olo_kit::words::tr("No matching files or folders.").to_owned();
         let prefix = self.prefix.to_lowercase();
         self.visible = d
             .entries
@@ -370,7 +370,7 @@ impl View for PathPicker {
                     self.serial += 1;
                     self.visible.clear();
                     self.directory = None;
-                    self.empty = "Looking for names…".into();
+                    self.empty = olo_kit::words::tr("Looking for names…").to_owned();
                     cx.after(Duration::from_millis(150), Choice::Refine(self.serial));
                 } else {
                     self.filter();
@@ -392,7 +392,7 @@ impl View for PathPicker {
                             self.load(cx);
                         }
                     }
-                    Err(error) => self.history_error = Some(error),
+                    Err(error) => self.history_error = Some(providers::command_message(&error)),
                 }
             }
             Choice::Refine(n) if n == self.serial => self.load(cx),
@@ -404,7 +404,7 @@ impl View for PathPicker {
                         self.directory = Some(directory);
                         self.filter();
                     }
-                    Err(e) => self.empty = e,
+                    Err(e) => self.empty = providers::command_message(&e),
                 }
             }
             _ => return,
@@ -434,14 +434,14 @@ impl View for PathPicker {
                 } else {
                     cell.text(
                         g,
-                        match (row.recent, row.file, row.link) {
+                        olo_kit::words::tr(match (row.recent, row.file, row.link) {
                             (true, true, _) => "Recent file",
                             (true, false, _) => "Recent folder",
                             (_, true, false) => "File",
                             (_, false, false) => "Folder",
                             (_, true, true) => "File link",
                             (_, false, true) => "Folder link",
-                        },
+                        }),
                     );
                 }
             },
@@ -566,7 +566,7 @@ fn to_desktop(id: uuid::Uuid, window: WinId, folder: crate::hub::files::DragFold
         if let Err(e) = source.pane.keep_drag(source.items, folder, source.until).await
             && e != "Transfer cancelled."
         {
-            feedback.problem("Couldn’t copy the dragged files.", e);
+            feedback.command_problem("Couldn’t copy the dragged files.", e);
         }
     });
 }
@@ -749,7 +749,7 @@ impl RexWindow {
         let Some(dest) = self.file_drop.take() else { return };
         let Some((key, cell)) = self.pane_at(drop.position, cx) else { return };
         if drop.target != dest.id || drop.mime != dest.mime || drop.action != DragAction::Copy || dest.pane.key != key || dest.pane.check().is_err() {
-            Feedback::start(self.id).problem("Couldn’t drop the files.", "The destination pane changed.");
+            Feedback::start(self.id).command_problem("Couldn’t drop the files.", "The destination pane changed.");
             return;
         }
         let pane = dest.pane;
@@ -762,7 +762,7 @@ impl RexWindow {
                     if let Err(e) = pane.receive_drag(source.pane, source.items, source.confirmed, source.until, cell).await
                         && e != "Transfer cancelled."
                     {
-                        feedback.problem("Couldn’t drop the files.", e);
+                        feedback.command_problem("Couldn’t drop the files.", e);
                     }
                 });
             }
@@ -771,14 +771,14 @@ impl RexWindow {
                 let paths = drop.paths();
                 let count = std::str::from_utf8(&drop.data).ok().map(|s| s.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).count());
                 if count != Some(paths.len()) || paths.is_empty() {
-                    Feedback::start(self.id).problem("Couldn’t drop the files.", "Choose files on this computer.");
+                    Feedback::start(self.id).command_problem("Couldn’t drop the files.", "Choose files on this computer.");
                     return;
                 }
                 if pane.can_drop() {
                     let feedback = Feedback::start(self.id);
                     the_hub().rt.spawn(async move {
                         if let Err(e) = pane.drop_files(paths, Some(cell)).await {
-                            feedback.problem("Couldn’t drop the files.", e);
+                            feedback.command_problem("Couldn’t drop the files.", e);
                         }
                     });
                 } else {
@@ -797,7 +797,7 @@ impl RexWindow {
                         let feedback = Feedback::start(self.id);
                         the_hub().rt.spawn(async move {
                             if let Err(e) = pane.drop_text(text, cell).await {
-                                feedback.problem("Couldn’t drop the text.", e);
+                                feedback.command_problem("Couldn’t drop the text.", e);
                             }
                         });
                     }
@@ -832,7 +832,7 @@ pub(super) fn file_menu_command(pane: &Pane, command: &str, window: WinId) -> bo
         return false;
     }
     if let Err(e) = pane.check() {
-        Feedback::start(window).problem("Couldn’t use the selected pane.", e);
+        Feedback::start(window).command_problem("Couldn’t use the selected pane.", e);
         return true;
     }
     let pane = pane.clone();
@@ -852,7 +852,7 @@ pub(super) fn file_menu_command(pane: &Pane, command: &str, window: WinId) -> bo
     let Some(home) = olo_xdg::home_dir() else { return true };
     if command == UPLOAD_FOLDER {
         let Some(folder) = pane.upload_folder() else { return true };
-        let question = format!("Upload to {folder} in {}.", pane.destination());
+        let question = olo_kit::tr!("Upload to {} in {}.", folder, pane.destination());
         file_panel::show("Upload Folder", FilePanel::folder(home).message(question), move |answer| {
             if let PanelResult::Chosen(path) = answer.result {
                 ProviderRun::pending(async move {
@@ -867,13 +867,13 @@ pub(super) fn file_menu_command(pane: &Pane, command: &str, window: WinId) -> bo
         the_hub().rt.spawn(async move {
             let (path, dir) = match pane.download_selection().await {
                 Ok(item) => item,
-                Err(e) => return Feedback::start(window).problem("Couldn’t download the selection.", e),
+                Err(e) => return Feedback::start(window).command_problem("Couldn’t download the selection.", e),
             };
             handle.update(move |view, cx| {
                 if !cx.is_window_active() || view.focused_block_key().as_ref() != Some(&pane.key) || pane.check().is_err() {
                     return;
                 }
-                let question = format!("Save {path} from {} in this folder.", pane.destination());
+                let question = olo_kit::tr!("Save {} from {} in this folder.", path, pane.destination());
                 file_panel::show("Download Selection", FilePanel::folder(home).message(question), move |answer| {
                     if let PanelResult::Chosen(to) = answer.result {
                         ProviderRun::pending(async move {
@@ -931,7 +931,7 @@ pub(super) fn browser_menu(key: &BlockKey, cell: Cell, at: Point<Pixels>, win: W
     the_hub().rt.spawn(async move {
         let rows = match pane.menu_at(cell).await {
             Ok(rows) => rows,
-            Err(e) => return Feedback::start(win).problem("Couldn’t read the file browser menu.", e),
+            Err(e) => return Feedback::start(win).command_problem("Couldn’t read the file browser menu.", e),
         };
         handle.update(move |view, cx| {
             if !cx.is_window_active() || view.pane_at(at, cx) != Some((pane.key.clone(), cell)) || pane.check().is_err() {
@@ -965,7 +965,7 @@ pub(super) fn browser_menu(key: &BlockKey, cell: Cell, at: Point<Pixels>, win: W
                     });
                 };
                 if action.destructive {
-                    let message = format!("{} in this file browser?", action.title);
+                    let message = olo_kit::tr!("{} in this file browser?", action.title);
                     widgets::alert::open_protected_alert("File Browser", "warning", &message, &["Continue", "Cancel"], move |answer| {
                         if answer == Some(0) {
                             run();
@@ -1065,7 +1065,7 @@ impl RexWindow {
             }
             self.execute_action(action, None, cx);
         } else {
-            Feedback::start(self.id).problem("Couldn’t use the Files menu.", "The pane or selection changed. Open the menu again.");
+            Feedback::start(self.id).command_problem("Couldn’t use the Files menu.", "The pane or selection changed. Open the menu again.");
         }
     }
 }

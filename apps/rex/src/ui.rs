@@ -9153,7 +9153,7 @@ fn render_single_pane(
             // sent as a command of the pane in front, it opened on whatever
             // connection was the host's by then: Astra R2 #16.)
             if cmd == "files.quick_look" && file_pane.as_ref().is_none_or(|p| p.check().is_err() || p.has_selection() != selected) {
-                Feedback::start(w).problem("Couldn’t open the selection.", "The pane or selection changed.");
+                Feedback::start(w).problem(olo_kit::words::tr("Couldn’t open the selection."), olo_kit::words::tr("The pane or selection changed."));
                 return;
             }
             if let Some(pane) = &file_pane

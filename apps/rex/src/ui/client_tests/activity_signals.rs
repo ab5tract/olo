@@ -128,7 +128,7 @@ fn each_program_status_routes_to_the_selected_channels() {
             let mut sent = events.iter();
             let banner = if enabled("notifications") {
                 let Some(Sent::Show(id, note)) = sent.next() else { panic!("missing {state} banner: {events:?}") };
-                assert_eq!(note.summary, format!("Studio · {title}"));
+                assert_eq!(note.summary, format!("Studio · {}", olo_kit::words::tr(title)));
                 assert_eq!(note.body, "Sample task");
                 assert_eq!(note.kind, kind);
                 assert_eq!(note.shows, ["--focus-block", "local", "s", "task"]);

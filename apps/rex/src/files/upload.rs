@@ -118,7 +118,7 @@ impl Pane {
             if let Err(e) = self.insert_files(paths).await
                 && e != "Transfer cancelled."
             {
-                feedback.problem("Couldn’t insert the files.", e);
+                feedback.command_problem("Couldn’t insert the files.", e);
             }
         });
     }

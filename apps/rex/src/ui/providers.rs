@@ -3,6 +3,32 @@ use super::*;
 use crate::hub::client::{Call, Source};
 use std::pin::Pin;
 
+// Only the local window translates command replies. Keep long server
+// diagnostics out of the catalog's cache of matched phrases.
+pub(super) fn command_message(text: &str) -> String {
+    if text.len() > 4096 { text.to_owned() } else { olo_kit::words::of_said(text) }
+}
+
+impl Feedback {
+    pub(crate) fn command_problem(self, title: &'static str, why: impl AsRef<str>) {
+        self.problem(olo_kit::words::tr(title), command_message(why.as_ref()));
+    }
+}
+
+#[test]
+fn command_failures_keep_the_original_reply_and_the_server_detail() {
+    if !super::client_tests::isolated("ui::providers::command_failures_keep_the_original_reply_and_the_server_detail", true) {
+        return;
+    }
+    olo_kit::words::set("de");
+    let run = ProviderRun::refused(olo_kit::en!("Closed {} of {}. {}", 0, 1, "E_BUSY (31)"));
+    let ProviderRun::Ready(Err(error)) = run else { panic!("expected a refusal") };
+    assert_eq!(command_message(&error.message), "0 von 1 geschlossen. E_BUSY (31)");
+    assert_eq!(error.message, "Closed 0 of 1. E_BUSY (31)");
+    assert_eq!(command_message("E_BUSY (31)"), "E_BUSY (31)");
+    assert_eq!(command_message("The destination pane changed."), "Der Zielbereich hat sich geändert.");
+}
+
 pub(crate) struct ProviderError {
     pub code: &'static str,
     pub message: String,
@@ -75,7 +101,7 @@ impl ProviderRun {
     }
 
     pub(super) fn local(self, window: WinId) {
-        let report = move |error: ProviderError| Feedback::start(window).problem("Couldn’t run the Rex command.", error.message);
+        let report = move |error: ProviderError| Feedback::start(window).command_problem("Couldn’t run the Rex command.", error.message);
         match self {
             Self::Ready(Ok(_)) | Self::TerminalCopy(..) => {}
             Self::Ready(Err(error)) => report(error),

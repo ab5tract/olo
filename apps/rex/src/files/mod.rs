@@ -93,9 +93,9 @@ impl RexHubInner {
 
 pub(crate) fn placeholder(b: &BlockInfo) -> String {
     if let Some(a) = b.availability.as_ref().filter(|a| !a.is_ready()) {
-        return a.message.as_ref().or(a.reason.as_ref()).filter(|m| clean(m)).cloned().unwrap_or_else(|| "This pane isn’t available yet.".into());
+        return a.message.as_ref().or(a.reason.as_ref()).filter(|m| clean(m)).cloned().unwrap_or_else(|| olo_kit::words::tr("This pane isn’t available yet.").to_owned());
     }
-    format!("Rex can’t display this kind of pane ({}).", b.flavor)
+    olo_kit::tr!("Rex can’t display this kind of pane ({}).", b.flavor)
 }
 
 fn serves(server: Option<&str>, host: &str) -> bool {
@@ -276,7 +276,7 @@ impl Pane {
 
     pub(crate) fn destination(&self) -> String {
         let host = if self.on_server { self.label.as_str() } else { self.info.host.as_deref().unwrap_or(&self.info.host_id) };
-        format!("{} on {}", self.info.label, host)
+        olo_kit::tr!("{} on {}", self.info.label, host)
     }
 
     pub(crate) fn is_terminal(&self) -> bool {
@@ -293,7 +293,7 @@ impl Pane {
     fn require(&self, method: &str) -> Result<(), String> {
         self.check()?;
         if !self.supports(method) {
-            return Err(format!("This pane doesn’t support {method}."));
+            return Err(olo_kit::en!("This pane doesn’t support {}.", method));
         }
         Ok(())
     }
@@ -384,12 +384,12 @@ impl RexHub {
                             inner.ingest_session(&key.host_key, &ctrl, &ep, view.payload, view.seq, &[]).await;
                         }
                     }
-                    Err(e) => notice.problem("Couldn’t refresh the pane.", e),
+                    Err(e) => notice.problem(olo_kit::words::tr("Couldn’t refresh the pane."), e),
                 }
             })
             .is_none()
         {
-            feedback.problem("Couldn’t refresh the pane.", CHANGED);
+            feedback.command_problem("Couldn’t refresh the pane.", CHANGED);
         }
     }
 

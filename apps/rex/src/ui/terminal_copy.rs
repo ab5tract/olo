@@ -40,14 +40,14 @@ impl Selection {
             return;
         }
         if !accepted {
-            window.message(WinMsg::Said(DECLINED.into()), cx);
+            window.message(WinMsg::Said(olo_kit::words::tr(DECLINED).to_owned()), cx);
             return;
         }
         let settings = crate::settings::otalk::current();
         if !settings.flag("client.setting.terminal.selection.play_animation_on_copy") {
             return;
         }
-        window.message(WinMsg::Said("Copied to the clipboard.".into()), cx);
+        window.message(WinMsg::Said(olo_kit::words::tr("Copied to the clipboard.").to_owned()), cx);
         if !self.yank
             && let Some(duration) = settings.animation_time()
             && let Some(visual) = cx.window_state::<PaneVisuals>().0.get(&self.key)

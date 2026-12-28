@@ -185,21 +185,26 @@ pub(super) fn server_number(host: &crate::hub::HostRuntime) -> Option<&str> {
 
 // Hostnames, paths, server messages and terminal text stay off the clipboard.
 pub(super) fn diagnostics(host: &crate::hub::HostRuntime, debug: bool) -> String {
-    let mut text = format!("Olo Rex Client {}", env!("CARGO_PKG_VERSION"));
     let connected = host.conn_state == HostConnState::Connected;
     let version = host.server_version.as_ref().filter(|_| connected);
-    let number = server_number(host);
-    text.push_str(&format!("\nRex server {}", number.unwrap_or(if connected { "unknown" } else { "disconnected" })));
+    let number = server_number(host).unwrap_or_else(|| if connected { olo_kit::words::tr("unknown") } else { olo_kit::words::tr_keyed("Disconnected", "disconnected") });
+    let mut text = format!("Olo Rex Client {}", env!("CARGO_PKG_VERSION"));
+    let mut line = |label: String| {
+        text.push('\n');
+        text.push_str(&label);
+    };
+    line(olo_kit::tr!("Rex server {}", number));
     if let Some(version) = version {
-        text.push_str(&format!("\nServer API maximum {}", version.api_revision));
+        line(olo_kit::tr!("Server API maximum {}", version.api_revision));
     }
     if host.api_revision() != 0 {
-        text.push_str(&format!("\nSelected API {}", host.api_revision()));
+        line(olo_kit::tr!("Selected API {}", host.api_revision()));
     }
     if debug {
         let tabs: usize = host.sessions.values().map(|s| s.windows.len()).sum();
         let panes: usize = host.sessions.values().flat_map(|s| &s.windows).map(|w| w.all_blocks().count()).sum();
-        text.push_str(&format!("\n{} sessions, {tabs} tabs, {panes} panes\n{} keyboard diagnostics", host.sessions.len(), host.keymap_diagnostics.len()));
+        line(olo_kit::tr!("{} sessions, {} tabs, {} panes", host.sessions.len(), tabs, panes));
+        line(olo_kit::tr!("{} keyboard diagnostics", host.keymap_diagnostics.len()));
     }
     if crate::alternate::profile().is_some() && connected {
         host.describe_streams(&mut text, debug);

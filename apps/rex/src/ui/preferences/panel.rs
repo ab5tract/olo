@@ -310,13 +310,14 @@ impl Panel {
                     }),
                 )
             })
-            .err();
+            .err()
+            .map(|error| olo_kit::words::of_said(&error));
         cx.invalidate();
     }
 
     fn choose_theme(&mut self, cx: &mut Cx<Self>) {
         let Some(home) = crate::hub::local_home() else {
-            self.problem = Some("Rex couldn’t find your home folder.".into());
+            self.problem = Some(olo_kit::words::tr("Rex couldn’t find your home folder.").into());
             cx.invalidate();
             return;
         };
@@ -440,7 +441,7 @@ impl View for Panel {
                         }
                     }
                     Ok(_) => {}
-                    Err(error) => self.problem = Some(error),
+                    Err(error) => self.problem = Some(olo_kit::words::of_said(&error)),
                 }
                 self.sync(cx);
             }
@@ -452,7 +453,7 @@ impl View for Panel {
                 match result {
                     Ok(value) if value.is_null() || value.as_str() == self.draft.as_deref() => self.draft = None,
                     Ok(_) => {}
-                    Err(error) => self.problem = Some(error),
+                    Err(error) => self.problem = Some(olo_kit::words::of_said(&error)),
                 }
                 self.sync(cx);
             }

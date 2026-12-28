@@ -216,7 +216,7 @@ impl Request {
             if plan.scope == workspace::Close::Session {
                 // Destroy also ends detached programs and forwards, which
                 // session.view leaves out of the confirmation.
-                let listed = ctrl.session_list_blocks(sid).await.map_err(|e| format!("Couldn’t check the session’s programs. {e}"))?.payload.blocks;
+                let listed = ctrl.session_list_blocks(sid).await.map_err(|e| olo_kit::en!("Couldn’t check the session’s programs. {}", e))?.payload.blocks;
                 let mut expected: std::collections::HashSet<&str> = plan.panes.iter().map(String::as_str).collect();
                 if expected.len() != plan.panes.len() || listed.len() != expected.len() || !listed.iter().all(|b| b.block_id.as_deref().is_some_and(|id| !id.is_empty() && expected.remove(id))) {
                     return Err("The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.".into());
@@ -377,8 +377,11 @@ impl Request {
         let tabs = matches!(plan.scope, Close::Tab | Close::OtherTabs);
         let count = if tabs { plan.tabs.len() } else { plan.panes.len() };
         let stopped = |done: usize| {
-            let recovery = if hold > 0 && done > 0 { " Use Undo Close to restore the last one." } else { "" };
-            format!("Rex confirmed {done} of {count} closes. Check what is still open before trying again.{recovery}")
+            if hold > 0 && done > 0 {
+                olo_kit::en!("Rex confirmed {} of {} closes. Check what is still open before trying again. Use Undo Close to restore the last one.", done, count)
+            } else {
+                olo_kit::en!("Rex confirmed {} of {} closes. Check what is still open before trying again.", done, count)
+            }
         };
         let mut last = Value::Null;
         let mut revision = self.pin.revision;
@@ -398,7 +401,7 @@ impl Request {
                 return Err(if i == 0 { error } else { stopped(i) });
             }
             let answer = if tabs { ctrl.session_close_window_with_undo(sid, Some(&plan.tabs[i].id), hold).await } else { ctrl.block_close_with_undo(sid, &plan.panes[i], hold).await };
-            last = answer.map_err(|e| if count > 1 { stopped(i) } else { format!("Closed {i} of {count}. {e}") })?.payload;
+            last = answer.map_err(|e| if count > 1 { stopped(i) } else { olo_kit::en!("Closed {} of {}. {}", i, count, e) })?.payload;
             if count > 1 {
                 revision = last["revision"].as_u64().filter(|n| *n > revision).ok_or_else(|| stopped(i))?;
                 if !tabs && last["block_id"].as_str() != Some(plan.panes[i].as_str()) {
@@ -580,7 +583,7 @@ async fn undo(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &Rex
     }
     let restored = ctrl.client_undo_close().await.map_err(|e| e.to_string())?.payload;
     let sid = restored.session_id.as_deref().ok_or("The server did not identify the reopened session.")?;
-    let attached = ctrl.session_attach(sid).await.map_err(|e| format!("Reopened the session but could not attach. {e}"))?;
+    let attached = ctrl.session_attach(sid).await.map_err(|e| olo_kit::en!("Reopened the session but could not attach. {}", e))?;
     if attached.payload.view.session_id != sid {
         return Err("The restored session changed before it could be shown.".into());
     }
@@ -633,7 +636,7 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
     if to == pin.session {
         return Err("Choose another session.".into());
     }
-    let attached = ctrl.session_attach(to).await.map_err(|e| format!("Could not attach to the destination. {e}"))?;
+    let attached = ctrl.session_attach(to).await.map_err(|e| olo_kit::en!("Could not attach to the destination. {}", e))?;
     if attached.payload.view.session_id != to {
         return Err("The destination session changed. Choose it again.".into());
     }
@@ -718,6 +721,9 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
             break;
         }
     }
+    // Preserve the English reply for callers. Translate both the reason
+    // and the recovery steps together for a local command.
+    let local = request.remote.is_none() && request.permit.is_none();
     let (moved, revisions, selected_at_destination) = {
         let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let (source, dest) = transfer_views(&state, host, ctrl, from, to)?;
@@ -726,7 +732,11 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
         tabs.retain(|tab| verified.contains(&tab.id) && tab.absent(source) && tab.present(dest));
         let moved = workspace::Transfer { host: host.into(), from: from.clone(), to: to.into(), tabs };
         if moved.tabs.is_empty() {
-            return Err(format!("{reason} Check both sessions before trying again."));
+            return Err(if local {
+                olo_kit::tr!("{} Check both sessions before trying again.", olo_kit::words::tr(reason))
+            } else {
+                olo_kit::en!("{} Check both sessions before trying again.", reason)
+            });
         }
         let revisions = (source.revision, dest.revision);
         let selected_at_destination = dest.active_window_id.as_ref() == Some(&selected.window_id);
@@ -750,7 +760,11 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
     let count = moved.tabs.len();
     crate::ui::workspace_actions::transferred(moved, held);
     if count != total {
-        return Err(format!("Confirmed {count} of {total} tabs at the destination. {reason} Check both sessions before trying again."));
+        return Err(if local {
+            olo_kit::tr!("Confirmed {} of {} tabs at the destination. {} Check both sessions before trying again.", count, total, olo_kit::words::tr(reason))
+        } else {
+            olo_kit::en!("Confirmed {} of {} tabs at the destination. {} Check both sessions before trying again.", count, total, reason)
+        });
     }
     if !selected_at_destination {
         return Err("The tabs moved, but the selection changed. Choose the tab in the destination session.".into());

@@ -246,7 +246,7 @@ impl RexHubInner {
         if let RexEndpoint::Ssh { target, .. } = &mut endpoint {
             target.agent_socket = agent(None);
             if target.agent_socket.is_none() && crate::settings::otalk::current().ssh_agent().0 == "custom" {
-                return Err(invalid("Choose an SSH agent socket before connecting."));
+                return Err(invalid(olo_kit::words::tr("Choose an SSH agent socket before connecting.")));
             }
         }
         Ok(endpoint)

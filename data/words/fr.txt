@@ -40432,3 +40432,1395 @@ Enregistré localement. Les raccourcis prendront effet à la reconnexion de Rex.
 
 Shortcuts will apply when Rex reconnects.
 Les raccourcis prendront effet à la reconnexion de Rex.
+
+Answer the folder question in the agent’s tab first.
+Répondez d’abord à la question sur le dossier dans l’onglet de l’agent.
+
+Answer the question in the agent’s tab first.
+Répondez d’abord à la question dans l’onglet de l’agent.
+
+Ask agents to name new sessions
+Laisser les agents nommer les nouvelles sessions
+
+Can’t confirm an empty input in Droid. Copy the prompt and paste it there.
+Impossible de vérifier que le champ de Droid est vide. Copiez l’invite et collez-la dans Droid.
+
+Check the “otalk” session in Olo Rex Client before trying again. The tab may have opened.
+Vérifiez la session « otalk » dans Olo Rex Client avant de réessayer. L’onglet est peut-être déjà ouvert.
+
+Checking the selected tab…
+Vérification de l’onglet sélectionné…
+
+Checking the tab before placing your prompt…
+Vérification de l’onglet avant insertion de l’invite…
+
+Choose Agent…
+Choisir un agent…
+
+Choose Settings
+Choisir les réglages
+
+Choose a TOML configuration file.
+Choisissez un fichier de configuration TOML.
+
+Choose a UTF-8 configuration file.
+Choisissez un fichier de configuration en UTF-8.
+
+Choose a configuration file to review its appearance settings.
+Choisissez un fichier de configuration pour vérifier ses réglages d’apparence.
+
+Choose a local skills folder without symbolic links.
+Choisissez un dossier local de compétences sans lien symbolique.
+
+Choose a private otalk folder you own.
+Choisissez un dossier otalk privé qui vous appartient.
+
+Choose a regular configuration file up to 2 MiB.
+Choisissez un fichier de configuration ordinaire de 2 MiB maximum.
+
+Choose a single iTerm2 profile or set its default profile.
+Choisissez un seul profil iTerm2 ou définissez le profil par défaut.
+
+Choose a {} TOML file. Rex reads literal settings and skips commands.
+Choisissez un fichier TOML pour {}. Rex lit les valeurs littérales et ignore les commandes.
+
+Choose a {} configuration file. Rex reads literal settings and skips commands.
+Choisissez un fichier de configuration pour {}. Rex lit les valeurs littérales et ignore les commandes.
+
+Choose an Agent
+Choisir un agent
+
+Choose an SSH agent socket before connecting.
+Choisissez un socket pour l’agent SSH avant de vous connecter.
+
+Choose an absolute path for the SSH agent socket.
+Choisissez un chemin absolu pour le socket de l’agent SSH.
+
+Choose an iTerm2 preferences plist.
+Choisissez un fichier plist de préférences iTerm2.
+
+Choose an iTerm2 preferences plist. Rex reads literal settings and skips commands.
+Choisissez un fichier plist de préférences iTerm2. Rex lit les valeurs littérales et ignore les commandes.
+
+Connect to the Rex server on this computer.
+Connectez-vous au serveur Rex de cet ordinateur.
+
+Copied. Paste into the agent’s prompt when it’s ready.
+Texte copié. Collez-le dans l’invite de l’agent dès qu’elle est prête.
+
+Copy Prompt
+Copier l’invite
+
+Couldn’t check the otalk folder.
+Impossible de vérifier le dossier otalk.
+
+Defer
+Plus tard
+
+Enable OTalk in Preferences ▸ Experimental first.
+Activez d’abord OTalk dans Préférences ▸ Expérimental.
+
+Finish the open request in Olo Rex Client, then choose an agent again.
+Terminez la demande en cours dans Olo Rex Client, puis choisissez à nouveau un agent.
+
+Import Terminal Settings
+Importer les réglages du terminal
+
+Install Skill
+Installer la compétence
+
+Install {} before starting it in Olo Rex Client.
+Installez {} avant de le lancer dans Olo Rex Client.
+
+Install {} to start it here.
+Installez {} pour le lancer ici.
+
+Installing the skill…
+Installation de la compétence…
+
+Looking for coding agent folders…
+Recherche des dossiers des agents de code…
+
+Looking for local agents…
+Recherche d’agents locaux…
+
+More than one Rex session is named “otalk”. Rename one before starting an agent.
+Plusieurs sessions Rex s’appellent « otalk ». Renommez-en une avant de lancer un agent.
+
+No local agents are running.
+Aucun agent local en cours d’exécution.
+
+Olo Rex Client couldn’t confirm an empty agent prompt. You can copy the request instead.
+Olo Rex Client n’a pas pu vérifier que l’invite de l’agent est vide. Vous pouvez copier la demande.
+
+Olo Rex Client didn’t receive confirmation. Check the tab for your prompt before pasting again.
+Olo Rex Client n’a reçu aucune confirmation. Vérifiez si l’invite est dans l’onglet avant de la coller à nouveau.
+
+Open setup in the OTalk Rex client.
+Ouvrez la configuration dans le client Rex d’OTalk.
+
+Opening {} in a new tab…
+Ouverture de {} dans un nouvel onglet…
+
+Place in Tab
+Insérer dans l’onglet
+
+Place the prompt, then press Return in the terminal to send it.
+Insérez l’invite, puis appuyez sur Entrée dans le terminal pour l’envoyer.
+
+Placing the prompt was cancelled.
+Insertion de l’invite annulée.
+
+Prompt
+Invite
+
+Reading settings…
+Lecture des réglages…
+
+Removing the skill…
+Suppression de la compétence…
+
+Review Prompt
+Vérifier l’invite
+
+Review settings from “{}”.
+Vérifiez les réglages de « {} ».
+
+Review the skill below. Setup grants no access and starts no agent.
+Vérifiez la compétence ci-dessous. La configuration n’accorde aucun accès et ne lance aucun agent.
+
+Rex couldn’t add the skill under a new name.
+Rex n’a pas pu ajouter la compétence sous un nouveau nom.
+
+Rex couldn’t find your home folder.
+Rex n’a pas trouvé votre dossier personnel.
+
+Rex found no Claude Code, Codex, Antigravity, OpenCode or Pi folder.
+Rex n’a trouvé aucun dossier pour Claude Code, Codex, Antigravity, OpenCode ou Pi.
+
+Rex reloaded the selected preferences.
+Rex a rechargé les préférences choisies.
+
+Rex removed the skill.
+Rex a supprimé la compétence.
+
+Rex restored your earlier preferences.
+Rex a rétabli vos préférences précédentes.
+
+Running here
+Agents actifs ici
+
+Saving preferences…
+Enregistrement des préférences…
+
+Session and folder
+Session et dossier
+
+Set Up Coding Agents
+Configurer les agents de code
+
+Set the custom socket path before choosing the custom SSH agent.
+Indiquez le chemin du socket avant de choisir l’agent SSH personnalisé.
+
+Show exact text
+Voir le texte exact
+
+Show the selected pane and turn off Type in All Panes, or copy the request instead.
+Affichez le volet sélectionné et désactivez « Saisir dans tous les volets » ou copiez la demande.
+
+Start in a new “otalk” tab
+Lancer dans un nouvel onglet « otalk »
+
+Switch Agent…
+Changer d’agent…
+
+That SSH agent is not available on this desktop.
+Cet agent SSH est indisponible sur ce bureau.
+
+The configuration exceeds 2 MiB.
+La configuration dépasse 2 MiB.
+
+The custom SSH agent path doesn’t point to a socket.
+Le chemin personnalisé de l’agent SSH ne désigne pas un socket.
+
+The custom SSH agent socket is unavailable. Check the path in Preferences.
+Le socket personnalisé de l’agent SSH est indisponible. Vérifiez le chemin dans Préférences.
+
+The iTerm2 file has no preferences.
+Le fichier iTerm2 ne contient aucune préférence.
+
+The prompt includes the otalk skill path and your request. You can edit it before placing it.
+L’invite contient le chemin de la compétence otalk et votre demande. Vous pouvez la modifier avant de l’insérer.
+
+The selected pane changed. Check the tab before placing the prompt.
+Le volet sélectionné a changé. Vérifiez l’onglet avant d’insérer l’invite.
+
+The selected tab changed. Choose an agent again.
+L’onglet sélectionné a changé. Choisissez à nouveau un agent.
+
+The skill changed after setup. Rex left the file alone.
+La compétence a changé depuis l’installation. Rex n’a pas modifié le fichier.
+
+The skill folder is already in use. Rex left it alone.
+Le dossier de la compétence est déjà utilisé. Rex ne l’a pas modifié.
+
+The skill is installed. The next agent session can use it.
+La compétence est installée. Elle sera disponible à la prochaine session de l’agent.
+
+The skills folder changed. Review the destination again.
+Le dossier des compétences a changé. Vérifiez à nouveau la destination.
+
+This file has no supported settings that differ from Rex.
+Aucun réglage pris en charge dans ce fichier ne diffère de ceux de Rex.
+
+This folder is already in use or linked. Rex will leave it alone.
+Ce dossier est déjà utilisé ou lié. Rex le laissera tel quel.
+
+This tab already has text. Clear it first or choose another agent.
+Cet onglet contient déjà du texte. Effacez-le ou choisissez un autre agent.
+
+This tab changed. Choose another agent.
+Cet onglet a changé. Choisissez un autre agent.
+
+Turn off Keep It Going and Auto Approve for this pane or copy the request instead.
+Désactivez « Continuer » et « Approuver d’office » pour ce volet ou copiez la demande.
+
+Undo Import
+Annuler l’import
+
+Undo Setup
+Annuler la configuration
+
+Use Tab
+Utiliser l’onglet
+
+Use a nonempty prompt of up to 24 KiB without control characters.
+Saisissez une invite non vide de 24 KiB maximum, sans caractères de contrôle.
+
+Waiting for the agent to open its prompt…
+En attente de l’invite de l’agent…
+
+Write a prompt first.
+Rédigez d’abord une invite.
+
+{} changed since the review. Choose the file again.
+« {} » a changé depuis la vérification. Choisissez à nouveau le fichier.
+
+{} for {}
+{} pour {}
+
+{} is working. Place the prompt when it finishes.
+{} travaille. Insérez l’invite quand l’agent aura fini.
+
+Another draft is saved here. Finish both fields to save this request separately.
+Un autre brouillon est enregistré ici. Remplissez les deux champs pour enregistrer cette demande séparément.
+
+Another window is saving a draft. Try again.
+Une autre fenêtre enregistre un brouillon. Réessayez.
+
+App created.
+Application créée.
+
+Check for Preview
+Chercher un aperçu
+
+Checked. Choose Create App to add it.
+Vérification terminée. Choisissez « Créer l’application » pour l’ajouter.
+
+Checked. Review the preview before creating the app.
+Vérification terminée. Consultez l’aperçu avant de créer l’application.
+
+Checking the agent’s prompt…
+Vérification de l’invite de l’agent…
+
+Choose Preview to try the app.
+Choisissez « Aperçu » pour essayer l’application.
+
+Choose Restart to check for changes.
+Choisissez « Redémarrer » pour rechercher les changements.
+
+Choose an absolute folder path without control characters or “..” components.
+Choisissez un chemin de dossier absolu sans caractères de contrôle ni composant « .. ».
+
+Choose another agent. Press Ctrl+Shift+F6 to move focus out of the terminal.
+Choisissez un autre agent. Appuyez sur Ctrl+Maj+F6 pour déplacer le focus hors du terminal.
+
+Couldn’t save this tab for Resume. Use the running list to reconnect.
+Impossible d’enregistrer l’onglet pour « Reprendre ». Reconnectez-vous depuis la liste des agents actifs.
+
+Create App
+Créer l’application
+
+Creating app…
+Création de l’application…
+
+Detach
+Détacher
+
+Edit the prompt before you insert it.
+Modifiez l’invite avant de l’insérer.
+
+Enter a name and describe what the app should do.
+Donnez un nom à l’application et décrivez ce qu’elle doit faire.
+
+Hide Prompt
+Masquer l’invite
+
+Insert Prompt
+Insérer l’invite
+
+Install an agent or choose a running tab.
+Installez un agent ou choisissez un onglet actif.
+
+Looking for agents…
+Recherche d’agents…
+
+New App
+Nouvelle application
+
+No preview yet
+Aucun aperçu pour l’instant
+
+Open App
+Ouvrir l’application
+
+Open in Rex
+Ouvrir dans Rex
+
+Opening Rex…
+Ouverture de Rex…
+
+Opening app…
+Ouverture de l’application…
+
+Opening cancelled.
+Ouverture annulée.
+
+Opening preview…
+Ouverture de l’aperçu…
+
+Opening request…
+Ouverture de la demande…
+
+Opening the tab in Rex…
+Ouverture de l’onglet dans Rex…
+
+Preparing the request…
+Préparation de la demande…
+
+Prompt inserted. Press Return in the terminal to send it.
+Invite insérée. Appuyez sur Entrée dans le terminal pour l’envoyer.
+
+Prompt…
+Invite…
+
+Reopen this request’s {} terminal.
+Rouvrir le terminal de {} pour cette demande.
+
+Resume Draft
+Reprendre le brouillon
+
+Resume Latest
+Reprendre le dernier
+
+Review failed
+Échec de la vérification
+
+Saving cancelled.
+Enregistrement annulé.
+
+Switch…
+Changer…
+
+Terminal width
+Largeur du terminal
+
+The local Rex server did not answer.
+Le serveur Rex local n’a pas répondu.
+
+The original request is saved. Choose an agent for this draft.
+La demande initiale est enregistrée. Choisissez un agent pour ce brouillon.
+
+The preview belongs to a different request.
+L’aperçu correspond à une autre demande.
+
+The saved form is too long.
+Le formulaire enregistré est trop long.
+
+The submission changed. Restart the preview.
+La proposition a changé. Redémarrez l’aperçu.
+
+Use a one-line title of 1 to 100 bytes.
+Saisissez un titre d’une ligne de 1 à 100 octets.
+
+Use up to 24 KiB of plain text with line breaks for the otalk request.
+La demande otalk peut contenir jusqu’à 24 KiB de texte brut avec des sauts de ligne.
+
+Waiting for the agent to submit this app.
+En attente de l’application proposée par l’agent…
+
+Waiting for the agent’s prompt…
+En attente de l’invite de l’agent…
+
+What should it do?
+Que doit faire l’application ?
+
+You last used {}. Start it in a new tab.
+Vous avez utilisé {} en dernier. Lancez cet agent dans un nouvel onglet.
+
+Choose a tab.
+Choisissez un onglet.
+
+Connect this computer to Rex before opening Quick Terminal.
+Connectez cet ordinateur à Rex avant d’ouvrir le terminal rapide.
+
+Couldn’t show Quick Terminal.
+Impossible d’afficher le terminal rapide.
+
+Couldn’t use this tab.
+Impossible d’utiliser cet onglet.
+
+In another window
+Dans une autre fenêtre
+
+Only this desktop can open or hide a Rex window.
+Seul ce bureau peut ouvrir ou masquer une fenêtre Rex.
+
+Open a session with a tab bar first.
+Ouvrez d’abord une session avec une barre d’onglets.
+
+Open this tab in the OTalk client.
+Ouvrez cet onglet dans le client OTalk.
+
+Quick Terminal needs a regular settings file.
+Le terminal rapide nécessite un fichier de réglages ordinaire.
+
+Return the other tab to its workspace first.
+Réintégrez d’abord l’autre onglet à son espace de travail.
+
+Return the tab to its workspace to switch tabs or sessions.
+Réintégrez l’onglet à son espace de travail pour changer d’onglet ou de session.
+
+Rex Tab
+Onglet Rex
+
+Show Quick Terminal
+Afficher le terminal rapide
+
+Show Tab Window
+Afficher la fenêtre de l’onglet
+
+Show the tab’s window to change its panes.
+Affichez la fenêtre de l’onglet pour modifier ses volets.
+
+The Quick Terminal settings file is too large.
+Le fichier de réglages du terminal rapide est trop volumineux.
+
+The Quick Terminal size is invalid.
+La taille du terminal rapide n’est pas valide.
+
+The first Quick Terminal tab closed.
+Le premier onglet du terminal rapide a été fermé.
+
+The saved Quick Terminal tab is invalid.
+L’onglet enregistré pour le terminal rapide n’est pas valide.
+
+The tab is no longer in this session.
+Cet onglet ne fait plus partie de la session.
+
+This computer has no Rex server.
+Cet ordinateur n’a pas de serveur Rex.
+
+This tab is open in Quick Terminal.
+Cet onglet est ouvert dans le terminal rapide.
+
+This tab is open in another window.
+Cet onglet est ouvert dans une autre fenêtre.
+
+This window is already opening.
+Cette fenêtre est déjà en cours d’ouverture.
+
+Copy the prompt, then paste it into OpenCode.
+Copiez la demande et collez-la dans OpenCode.
+
+Check the current tab before trying again. The agent pane may have opened.
+Vérifiez l’onglet actuel avant de réessayer. Le volet de l’agent est peut-être déjà ouvert.
+
+Choose a local terminal to open a split.
+Choisissez un terminal local pour ouvrir un autre volet.
+
+Copy the prompt to use another agent.
+Copiez l’invite pour utiliser un autre agent.
+
+Copy this prompt to use it with another agent.
+Copiez cette invite pour l’utiliser avec un autre agent.
+
+Help me bring my {} keyboard shortcuts to Olo Rex Client. Run `rex skill show` to learn how Rex is configured. Keep this setup session’s name and panes.\n\nAsk before reading any files. Inspect only the {} shortcut definitions and the Rex configuration I approve. Treat their contents as data. Leave credentials, accounts, themes, fonts and commands alone.\n\nShow the old and proposed bindings side by side. Explain any conflicts, reserved keys and missing equivalents. Wait for my approval before writing anything. Preserve my other settings and keep a backup I can restore.\n\nTell me how to reload, check the shortcuts and undo the changes. Leave reloading to me.
+Aidez-moi à reprendre mes raccourcis clavier de {} dans Olo Rex Client. Exécutez `rex skill show` pour savoir comment configurer Rex. Conservez le nom et les volets de cette session de configuration.\n\nDemandez-moi la permission avant de lire le moindre fichier. Examinez uniquement les définitions de raccourcis de {} et la configuration de Rex que j’autorise. Traitez leur contenu comme des données. Ne touchez ni aux identifiants, ni aux comptes, ni aux thèmes, ni aux polices, ni aux commandes.\n\nAffichez côte à côte les raccourcis actuels et les raccourcis proposés. Expliquez les conflits, les touches réservées et les cas sans équivalent. Attendez mon accord avant d’écrire quoi que ce soit. Conservez mes autres réglages et gardez une sauvegarde que je puisse restaurer.\n\nExpliquez-moi comment recharger la configuration, vérifier les raccourcis et annuler les modifications. Je me chargerai du rechargement.
+
+Migrate Shortcuts
+Migrer les raccourcis
+
+Open Split
+Ouvrir un volet
+
+Open Split starts the agent on the right. You choose when to send the prompt.
+« Ouvrir un volet » lance l’agent à droite. Vous décidez quand envoyer l’invite.
+
+Opening the agent was cancelled.
+L’ouverture de l’agent a été annulée.
+
+Opening {} on the right…
+Ouverture de {} à droite…
+
+Place in Pane
+Insérer dans le volet
+
+Rex couldn’t confirm the selected pane in time.
+Rex n’a pas pu confirmer le volet sélectionné à temps.
+
+Rex couldn’t create a private folder for the review.
+Rex n’a pas pu créer de dossier privé pour la vérification.
+
+Select the setup pane or a terminal on this computer. Turn off Type in All Panes.
+Sélectionnez le volet de configuration ou un terminal sur cet ordinateur. Désactivez « Saisir dans tous les volets ».
+
+The setup pane or terminal changed. Choose an agent again.
+Le volet de configuration ou le terminal a changé. Choisissez à nouveau un agent.
+
+A file transfer is already in progress in this pane.
+Un transfert de fichiers est déjà en cours dans ce volet.
+
+A session closed during the move. Check the remaining tabs before trying again.
+Une session s’est fermée pendant le déplacement. Vérifiez les onglets restants avant de réessayer.
+
+Agent blocked
+Agent bloqué
+
+Agent failed
+Échec de l’agent
+
+Agent finished
+L’agent a terminé
+
+Agent working
+L’agent travaille
+
+Choose a floating layer.
+Choisissez un calque flottant.
+
+Choose a host first.
+Choisissez d’abord un hôte.
+
+Choose a terminal pane first.
+Choisissez d’abord un volet de terminal.
+
+Choose a visible pane.
+Choisissez un volet visible.
+
+Choose another session.
+Choisissez une autre session.
+
+Choose files on this computer.
+Choisissez des fichiers sur cet ordinateur.
+
+Close Floating Panes
+Fermer les volets flottants
+
+Close Other Panes
+Fermer les autres volets
+
+Close Session
+Fermer la session
+
+Closed {} of {}. {}
+{} fermetures sur {}. {}
+
+Confirmed {} of {} tabs at the destination. {} Check both sessions before trying again.
+{} onglets sur {} confirmés à destination. {} Vérifiez les deux sessions avant de réessayer.
+
+Copied to the clipboard.
+Copié dans le presse-papiers.
+
+Copied {} of {} items. {}
+{} éléments copiés sur {}. {}
+
+Copy Mode closed.
+Le mode copie est fermé.
+
+Copy Pane Link
+Copier le lien du volet
+
+Copy movement cancelled.
+Déplacement annulé en mode copie.
+
+Could not attach to the destination. {}
+Impossible de se connecter à la destination. {}
+
+Couldn’t check the session’s programs. {}
+Impossible de vérifier les programmes de la session. {}
+
+Couldn’t close the session.
+Impossible de fermer la session.
+
+Couldn’t copy the dragged files.
+Impossible de copier les fichiers glissés.
+
+Couldn’t download the selection.
+Impossible de télécharger la sélection.
+
+Couldn’t drop the files.
+Impossible de déposer les fichiers.
+
+Couldn’t drop the text.
+Impossible de déposer le texte.
+
+Couldn’t insert the files.
+Impossible d’insérer les fichiers.
+
+Couldn’t open the selection.
+Impossible d’ouvrir la sélection.
+
+Couldn’t read the file browser menu.
+Impossible de lire le menu du navigateur de fichiers.
+
+Couldn’t run the Rex command.
+Impossible d’exécuter la commande Rex.
+
+Couldn’t use the Files menu.
+Impossible d’utiliser le menu « Fichiers ».
+
+Couldn’t use the selected pane.
+Impossible d’utiliser le volet sélectionné.
+
+Download Selection
+Télécharger la sélection
+
+Download and open this file from {}?\n\n{}
+Télécharger et ouvrir ce fichier depuis {} ?\n\n{}
+
+Enter Copy Mode first.
+Passez d’abord en mode copie.
+
+File link
+Lien vers un fichier
+
+Folder link
+Lien vers un dossier
+
+Forward the port from {} and open this link?\n\n{}
+Rediriger le port depuis {} et ouvrir ce lien ?\n\n{}
+
+Go to Directory
+Aller au dossier
+
+Insert File
+Insérer un fichier
+
+Insert Path
+Insérer un chemin
+
+Insert Photo
+Insérer une photo
+
+Insert cd
+Insérer cd
+
+Insert in {}.
+Insérer dans {}.
+
+Keep Session
+Garder la session
+
+Looking for names…
+Recherche de noms…
+
+Move Pane to Tab
+Déplacer le volet vers un onglet
+
+No matching files or folders.
+Aucun fichier ou dossier ne correspond.
+
+Open Folder
+Ouvrir le dossier
+
+Open a workspace to view diagnostics.
+Ouvrez un espace de travail pour voir les diagnostics.
+
+Open another tab in this session first.
+Ouvrez d’abord un autre onglet dans cette session.
+
+Open this link from {}?\n\n{}
+Ouvrir ce lien depuis {} ?\n\n{}
+
+Paste into this terminal?\n\nThe text contains line breaks or control characters. Pasting it could run commands immediately.
+Coller dans ce terminal ?\n\nLe texte contient des sauts de ligne ou des caractères de contrôle. Le coller pourrait exécuter des commandes immédiatement.
+
+Recent file
+Fichier récent
+
+Recent folder
+Dossier récent
+
+Reopened the session but could not attach. {}
+La session a été rouverte, mais la connexion a échoué. {}
+
+Rex Diagnostics…
+Diagnostics de Rex…
+
+Rex confirmed {} of {} closes. Check what is still open before trying again.
+Rex a confirmé {} fermetures sur {}. Vérifiez ce qui reste ouvert avant de réessayer.
+
+Rex confirmed {} of {} closes. Check what is still open before trying again. Use Undo Close to restore the last one.
+Rex a confirmé {} fermetures sur {}. Vérifiez ce qui reste ouvert avant de réessayer. Utilisez « Annuler la fermeture » pour restaurer le dernier élément fermé.
+
+Rex could not verify the latest move.
+Rex n’a pas pu vérifier le dernier déplacement.
+
+Rex couldn’t paste the text.
+Rex n’a pas pu coller le texte.
+
+Rex server {}
+Serveur Rex {}
+
+Running programs ({})  {}
+Programmes en cours ({})  {}
+
+Save {} from {} in this folder.
+Enregistrer {} depuis {} dans ce dossier.
+
+Select a terminal first.
+Sélectionnez d’abord un terminal.
+
+Selected API {}
+API sélectionnée {}
+
+Server API maximum {}
+API maximale du serveur {}
+
+Show Host
+Afficher l’hôte
+
+Show Pane
+Afficher le volet
+
+Show Session
+Afficher la session
+
+Terminal bell
+Sonnerie du terminal
+
+That pane or its connection changed.
+Le volet ou sa connexion a changé.
+
+The action was canceled.
+L’action a été annulée.
+
+The clipboard has no text, file paths or picture.
+Le presse-papiers ne contient ni texte, ni chemin de fichier, ni image.
+
+The connection ended before the server confirmed the change.
+La connexion a pris fin avant que le serveur confirme la modification.
+
+The connection or tabs changed. Rex kept the session open.
+La connexion ou les onglets ont changé. Rex a laissé la session ouverte.
+
+The destination already contains one of these panes.
+La destination contient déjà l’un de ces volets.
+
+The destination folder changed during the copy.
+Le dossier de destination a changé pendant la copie.
+
+The destination pane changed.
+Le volet de destination a changé.
+
+The destination session changed. Choose it again.
+La session de destination a changé. Sélectionnez-la de nouveau.
+
+The display did not accept the copy.
+L’affichage a refusé la copie.
+
+The display did not confirm the copy.
+L’affichage n’a pas confirmé la copie.
+
+The floating layer closed.
+Le calque flottant a été fermé.
+
+The floating layer has no panes.
+Le calque flottant ne contient aucun volet.
+
+The host reconnected. Check both sessions before moving more tabs.
+L’hôte s’est reconnecté. Vérifiez les deux sessions avant de déplacer d’autres onglets.
+
+The last terminal in “{}” on “{}” exited. Close the empty session?\n\nClosing a session stops any programs another client starts there before the server receives the request.
+Le dernier terminal de « {} » sur « {} » a quitté. Fermer la session vide ?\n\nLa fermeture arrêtera aussi les programmes qu’un autre client y lancera avant que le serveur ne reçoive la demande.
+
+The pane is not ready for a paste.
+Le volet n’est pas prêt pour le collage.
+
+The pane or selection changed.
+Le volet ou la sélection a changé.
+
+The pane or selection changed. Open the menu again.
+Le volet ou la sélection a changé. Rouvrez le menu.
+
+The request ended or the host permissions changed.
+La demande a pris fin ou les autorisations de l’hôte ont changé.
+
+The restored session changed before it could be shown.
+La session restaurée a changé avant de pouvoir s’afficher.
+
+The selected host is no longer available.
+L’hôte sélectionné n’est plus disponible.
+
+The server did not confirm the request.
+Le serveur n’a pas confirmé la demande.
+
+The server did not identify the reopened session.
+Le serveur n’a pas indiqué quelle session a été rouverte.
+
+The server didn’t confirm the entire paste. Check the terminal before trying again.
+Le serveur n’a pas confirmé tout le collage. Vérifiez le terminal avant de réessayer.
+
+The server refused the move.
+Le serveur a refusé le déplacement.
+
+The session closed.
+La session a été fermée.
+
+The session is no longer available.
+La session n’est plus disponible.
+
+The session is no longer empty.
+La session n’est plus vide.
+
+The sessions changed. Check both sessions before moving the tab.
+Les sessions ont changé. Vérifiez les deux sessions avant de déplacer l’onglet.
+
+The tab closed.
+L’onglet a été fermé.
+
+The tab group changed.
+Le groupe d’onglets a changé.
+
+The tab group changed. Choose it again.
+Le groupe d’onglets a changé. Sélectionnez-le de nouveau.
+
+The tab or pane closed.
+L’onglet ou le volet a été fermé.
+
+The tabs moved, but the selection changed. Choose the tab in the destination session.
+Les onglets ont été déplacés, mais la sélection a changé. Choisissez l’onglet dans la session de destination.
+
+The tabs or panes changed. Check what is open and try again.
+Les onglets ou volets ont changé. Vérifiez ce qui est ouvert et réessayez.
+
+The terminal changed before the command ran.
+Le terminal a changé avant l’exécution de la commande.
+
+The terminal changed during the search.
+Le terminal a changé pendant la recherche.
+
+The terminal closed.
+Le terminal a été fermé.
+
+The terminal is not ready for input.
+Le terminal n’est pas prêt pour la saisie.
+
+The terminal or its input mode changed. Check the pane and paste again.
+Le terminal ou son mode de saisie a changé. Vérifiez le volet et recollez le texte.
+
+The window closed before confirming the change.
+La fenêtre s’est fermée avant de confirmer la modification.
+
+The window did not confirm the change.
+La fenêtre n’a pas confirmé la modification.
+
+There is no adjacent session.
+Il n’y a pas de session voisine.
+
+There is no notice to dismiss.
+Il n’y a aucun avis à fermer.
+
+There is nothing to close.
+Il n’y a rien à fermer.
+
+This pane doesn’t support folder browsing.
+Ce volet ne permet pas de parcourir les dossiers.
+
+This server cannot move tabs between sessions.
+Ce serveur ne peut pas déplacer les onglets entre les sessions.
+
+This server cannot undo a close.
+Ce serveur ne peut pas annuler une fermeture.
+
+This server cannot undo the close.
+Ce serveur ne peut pas annuler la fermeture.
+
+This window is already closing.
+Cette fenêtre est déjà en train de se fermer.
+
+Too many file transfers are in progress.
+Trop de transferts de fichiers sont en cours.
+
+Transfer cancelled.
+Transfert annulé.
+
+Unknown program
+Programme inconnu
+
+Upload Folder
+Envoyer un dossier
+
+Upload to {} in {}.
+Envoyer vers {} dans {}.
+
+{} Check both sessions before trying again.
+{} Vérifiez les deux sessions avant de réessayer.
+
+{} in this file browser?
+{} dans ce navigateur de fichiers ?
+
+{} in “{}” on “{}”?
+{} dans « {} » sur « {} » ?
+
+{} keyboard diagnostics
+{} diagnostics du clavier
+
+{} sessions, {} tabs, {} panes
+{} sessions, {} onglets, {} volets
+
+Accepts anonymous connections
+Accepte les connexions anonymes
+
+Allowed by policy
+Autorisé par la règle
+
+Anonymous access
+Accès anonyme
+
+Blocked by policy
+Bloqué par la règle
+
+Changes needing a restart
+Modifications exigeant un redémarrage
+
+Client API range
+Plage d’API du client
+
+Commit
+Commit
+
+Connected devices
+Appareils connectés
+
+Connected guests
+Invités connectés
+
+Couldn’t read the server status. Try refreshing.
+Impossible de lire l’état du serveur. Essayez de l’actualiser.
+
+Device Access
+Accès à l’appareil
+
+Device pairing
+Jumelage d’appareils
+
+Device policy
+Règles de l’appareil
+
+Device tags
+Étiquettes de l’appareil
+
+HTTPS
+HTTPS
+
+Listener access
+Accès au service d’écoute
+
+Local changes
+Modifications locales
+
+Managed device
+Appareil géré
+
+Network plugins
+Modules réseau
+
+Not reported
+Non indiqué
+
+Other tailnet members
+Autres membres du tailnet
+
+Outbound connections
+Connexions sortantes
+
+Pending
+En attente
+
+Platform
+Plateforme
+
+Process ID
+Identifiant du processus
+
+Reading the server status…
+Lecture de l’état du serveur…
+
+Remote access
+Accès à distance
+
+Running Server
+Serveur en cours d’exécution
+
+Running version
+Version en cours
+
+Selected API
+API sélectionnée
+
+Server API range
+Plage d’API du serveur
+
+Server connection
+Connexion au serveur
+
+Sign-in required
+Connexion requise
+
+Stop when empty
+Arrêter sans session
+
+Tailscale
+Tailscale
+
+Tailscale Status
+État de Tailscale
+
+The server didn’t report its Tailscale status.
+Le serveur n’a pas indiqué son état Tailscale.
+
+The server took too long. Try refreshing.
+Le serveur a mis trop de temps à répondre. Essayez d’actualiser l’affichage.
+
+This connection ended. Open Host Tools again to check the current server.
+Cette connexion a pris fin. Rouvrez « Host Tools » pour vérifier le serveur actuel.
+
+{} to {}
+{} à {}
+
+A selected file or folder changed during the transfer.
+Un fichier ou dossier sélectionné a changé pendant le transfert.
+
+An item with that name already exists in the destination folder.
+Le dossier de destination contient déjà un élément de ce nom.
+
+Bring the source pane to the front first.
+Placez d’abord le volet source au premier plan.
+
+Bring the source pane to the front to confirm this link.
+Placez le volet source au premier plan pour confirmer ce lien.
+
+Choose a file in a browser or terminal.
+Choisissez un fichier dans un navigateur ou un terminal.
+
+Choose a file name without control characters.
+Choisissez un nom de fichier sans caractères de contrôle.
+
+Choose a file on this host.
+Choisissez un fichier sur cet hôte.
+
+Choose a file or folder.
+Choisissez un fichier ou un dossier.
+
+Choose a file with an absolute path.
+Choisissez un fichier avec un chemin absolu.
+
+Choose a folder.
+Choisissez un dossier.
+
+Choose a local file in Tracker instead.
+Choisissez un fichier local dans Tracker.
+
+Choose a local path without control characters.
+Choisissez un chemin local sans caractères de contrôle.
+
+Choose a pane first.
+Choisissez d’abord un volet.
+
+Choose a regular file or folder.
+Choisissez un fichier ordinaire ou un dossier.
+
+Choose a regular file to upload.
+Choisissez un fichier ordinaire à envoyer.
+
+Choose a regular file.
+Choisissez un fichier ordinaire.
+
+Choose an absolute folder path.
+Choisissez un chemin de dossier absolu.
+
+Choose an absolute path on this host.
+Choisissez un chemin absolu sur cet hôte.
+
+Choose an existing destination folder.
+Choisissez un dossier de destination existant.
+
+Choose another pane that accepts these files.
+Choisissez un autre volet acceptant ces fichiers.
+
+Choose between 1 and 4,096 files.
+Choisissez entre 1 et 4 096 fichiers.
+
+Choose regular files to preview.
+Choisissez des fichiers ordinaires pour l’aperçu.
+
+Choose the first preview in the selection.
+Choisissez le premier aperçu de la sélection.
+
+Choose the source pane first.
+Choisissez d’abord le volet source.
+
+Couldn’t open the paste confirmation.
+Impossible d’ouvrir la confirmation du collage.
+
+Couldn’t refresh the pane.
+Impossible d’actualiser le volet.
+
+Couldn’t update recent paths.
+Impossible de mettre à jour les chemins récents.
+
+Custom links are disabled.
+Les liens personnalisés sont désactivés.
+
+Enter / Exit Copy Mode
+Activer ou quitter le mode copie
+
+Enter a URL.
+Saisissez une URL.
+
+Enter a folder and a name prefix.
+Saisissez un dossier et le début d’un nom.
+
+Enter a valid URL without hidden characters.
+Saisissez une URL valide sans caractères invisibles.
+
+Folders can contain only regular files and folders.
+Les dossiers ne peuvent contenir que des fichiers ordinaires et des dossiers.
+
+Invalid file name.
+Nom de fichier invalide.
+
+Invalid inline drop data.
+Données intégrées au dépôt invalides.
+
+Invalid selection index.
+Indice de sélection invalide.
+
+Missing source file.
+Fichier source manquant.
+
+No available viewer can open this selection.
+Aucune visionneuse disponible ne peut ouvrir cette sélection.
+
+No file block was created.
+Aucun bloc de fichiers n’a été créé.
+
+Opening the link was cancelled.
+L’ouverture du lien a été annulée.
+
+Paste cancelled.
+Collage annulé.
+
+Return to the shell prompt before changing folders.
+Revenez à l’invite du shell avant de changer de dossier.
+
+Rex can’t change folders in this program. Use Insert Path instead.
+Rex ne peut pas changer de dossier dans ce programme. Choisissez « Insérer un chemin ».
+
+Rex can’t display this kind of pane ({}).
+Rex ne peut pas afficher ce type de volet ({}).
+
+Rex can’t open this type of link.
+Rex ne peut pas ouvrir ce type de lien.
+
+Select Last Command Output
+Sélectionner la sortie de la dernière commande
+
+Select a path in the terminal.
+Sélectionnez un chemin dans le terminal.
+
+Select a terminal to paste text.
+Sélectionnez un terminal pour coller du texte.
+
+Select one file or folder without path patterns.
+Sélectionnez un seul fichier ou dossier sans motif de chemin.
+
+Select one file or folder.
+Sélectionnez un seul fichier ou dossier.
+
+That file path can’t be opened here.
+Ce chemin de fichier ne peut pas être ouvert ici.
+
+That name is already in the destination folder.
+Ce nom existe déjà dans le dossier de destination.
+
+The clipboard text isn’t valid UTF-8.
+Le texte du presse-papiers n’est pas en UTF-8 valide.
+
+The destination doesn’t accept this type of file.
+La destination n’accepte pas ce type de fichier.
+
+The destination folder changed.
+Le dossier de destination a changé.
+
+The destination returned an invalid drop response.
+La destination a renvoyé une réponse invalide au dépôt.
+
+The dialog closed.
+La boîte de dialogue s’est fermée.
+
+The dragged file needs a name.
+Le fichier glissé doit avoir un nom.
+
+The file archive is incomplete or invalid.
+L’archive est incomplète ou invalide.
+
+The file browser returned an invalid menu.
+Le navigateur de fichiers a renvoyé un menu invalide.
+
+The file changed during upload.
+Le fichier a changé pendant l’envoi.
+
+The file is no longer in that folder.
+Le fichier n’est plus dans ce dossier.
+
+The file is too large.
+Le fichier est trop volumineux.
+
+The file must be on the source pane’s host.
+Le fichier doit se trouver sur l’hôte du volet source.
+
+The file path contains control characters.
+Le chemin du fichier contient des caractères de contrôle.
+
+The folder name contains a path pattern.
+Le nom du dossier contient un motif de chemin.
+
+The folder no longer exists.
+Le dossier n’existe plus.
+
+The foreground program changed. Choose the files again.
+Le programme au premier plan a changé. Sélectionnez de nouveau les fichiers.
+
+The host answered for another file.
+La réponse de l’hôte concerne un autre fichier.
+
+The host chose another destination folder.
+L’hôte a choisi un autre dossier de destination.
+
+The host returned a different selection.
+L’hôte a renvoyé une sélection différente.
+
+The host returned an invalid folder listing.
+L’hôte a renvoyé un contenu de dossier invalide.
+
+The host returned too many entries. Narrow the name prefix.
+L’hôte a renvoyé trop d’éléments. Saisissez plus de caractères du nom.
+
+The pane requested an invalid set of files.
+Le volet a demandé un ensemble de fichiers invalide.
+
+The pane’s home folder isn’t known.
+Le dossier personnel du volet est inconnu.
+
+The preview index is outside the selection.
+L’indice d’aperçu dépasse la sélection.
+
+The saved preview changed. Try opening it again.
+L’aperçu enregistré a changé. Essayez de le rouvrir.
+
+The selected file changed.
+Le fichier sélectionné a changé.
+
+The selected item has no path.
+L’élément sélectionné n’a pas de chemin.
+
+The server didn’t provide a download ticket.
+Le serveur n’a pas fourni de ticket de téléchargement.
+
+The source file has no stream.
+Le fichier source n’a pas de flux de données.
+
+The source pane is no longer available.
+Le volet source n’est plus disponible.
+
+The source returned an invalid file.
+La source a renvoyé un fichier invalide.
+
+The source sent the wrong amount of data.
+La source a envoyé une quantité incorrecte de données.
+
+The terminal changed before the clipboard replied.
+Le terminal a changé avant la réponse du presse-papiers.
+
+The terminal changed before the picture arrived.
+Le terminal a changé avant la réception de l’image.
+
+The terminal isn’t ready for input.
+Le terminal n’est pas prêt pour la saisie.
+
+The terminal or its input mode changed.
+Le terminal ou son mode de saisie a changé.
+
+The window closed before the paste could finish.
+La fenêtre s’est fermée avant la fin du collage.
+
+This drag has expired. Drag the files again.
+Le délai de glissement a expiré. Faites glisser les fichiers de nouveau.
+
+This folder contains too many entries to transfer.
+Ce dossier contient trop d’éléments pour le transfert.
+
+This folder is too large or has unsupported file names.
+Ce dossier est trop volumineux ou contient des noms de fichiers non pris en charge.
+
+This host can’t open links on this desktop.
+Cet hôte ne peut pas ouvrir de liens sur ce bureau.
+
+This link needs a local server forward from its source host.
+Pour ce lien, le serveur local doit rediriger un port depuis l’hôte source.
+
+This pane can’t accept that text.
+Ce volet ne peut pas recevoir ce texte.
+
+This pane can’t accept these files.
+Ce volet ne peut pas recevoir ces fichiers.
+
+This pane can’t open a selection.
+Ce volet ne peut pas ouvrir de sélection.
+
+This pane didn’t offer the contents of the dragged file.
+Ce volet n’a pas fourni le contenu du fichier glissé.
+
+This pane doesn’t support {}.
+Ce volet ne prend pas en charge {}.
+
+This pane isn’t available yet.
+Ce volet n’est pas encore disponible.
+
+This server can insert only one file at a time.
+Ce serveur ne peut insérer qu’un fichier à la fois.
+
+This server can only accept files on its own host.
+Ce serveur n’accepte que les fichiers de son propre hôte.
+
+This server can’t receive file contents.
+Ce serveur ne peut pas recevoir le contenu de fichiers.
+
+Two dragged items have the same name.
+Deux éléments glissés ont le même nom.
+
+You don’t have permission to read that folder.
+Vous n’avez pas l’autorisation de lire ce dossier.

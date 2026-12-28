@@ -73,6 +73,24 @@ fn developer_mode_only_adds_counts_to_the_protected_selected_host_report() {
 }
 
 #[test]
+fn the_german_report_and_its_clipboard_copy_keep_the_server_numbers() {
+    let Some(desk) = Desk::open_otalk("diagnostics::the_german_report_and_its_clipboard_copy_keep_the_server_numbers") else { return };
+    olo_kit::words::set("de");
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut("local").unwrap();
+        host.server_version = Some(olo_rex_client::ServerVersion { version: "1.1.0-preview.4".into(), api_revision: 75, ..Default::default() });
+    }
+    let shown = format!("Olo Rex Client {}\nRex-Server 1.1.0-preview.4\nHöchste Server-API 75\nAusgewählte API 19", env!("CARGO_PKG_VERSION"));
+    assert_eq!(desk.run("client.diagnostics"), Value::Null);
+    assert_eq!(report(), shown);
+    assert_eq!(desk.run("client.version.copy"), Value::Null);
+    let (send, receive) = std::sync::mpsc::channel();
+    olo_kit::clipboard::paste_item(move |item| send.send(item.and_then(|i| i.text())).unwrap());
+    assert_eq!(receive.recv_timeout(WAIT).unwrap().unwrap(), shown);
+}
+
+#[test]
 fn a_reconnected_host_reports_only_its_new_api_and_validated_version() {
     let Some(desk) = Desk::open_otalk("diagnostics::a_reconnected_host_reports_only_its_new_api_and_validated_version") else { return };
     let (replacement, _requests) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(69)));

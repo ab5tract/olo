@@ -357,7 +357,7 @@ fn do_copy(desk: &Desk, id: &'static str) -> Result<Value, String> {
 }
 
 fn copy_notice(desk: &Desk) -> bool {
-    drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.notice.text().is_some_and(|s| s.as_ref() == "Copied to the clipboard.")).unwrap())
+    drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.notice.text().is_some_and(|s| s.as_ref() == olo_kit::words::tr("Copied to the clipboard."))).unwrap())
 }
 
 fn copy_fixture(test: &str) -> Option<(Desk, Arc<Mutex<BlockRuntime>>)> {

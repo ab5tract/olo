@@ -104,9 +104,9 @@ impl Request {
         self.ask.then(|| {
             let source = self.pane.destination();
             match &self.route {
-                Route::Download(path) => format!("Download and open this file from {source}?\n\n{path}"),
-                Route::Forward => format!("Forward the port from {source} and open this link?\n\n{}", self.url),
-                _ => format!("Open this link from {source}?\n\n{}", self.url),
+                Route::Download(path) => olo_kit::tr!("Download and open this file from {}?\n\n{}", source, path),
+                Route::Forward => olo_kit::tr!("Forward the port from {} and open this link?\n\n{}", source, self.url),
+                _ => olo_kit::tr!("Open this link from {}?\n\n{}", source, self.url),
             }
         })
     }

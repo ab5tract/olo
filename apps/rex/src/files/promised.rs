@@ -208,7 +208,8 @@ impl Stage {
                 if index == 0 {
                     return Err(reason);
                 }
-                return Err(olo_kit::tr!("Copied {} of {} items. {}", index, self.names.len(), reason).to_string());
+                let reason = if reason == MOVED { olo_kit::words::tr(MOVED) } else { reason.as_str() };
+                return Err(olo_kit::tr!("Copied {} of {} items. {}", index, self.names.len(), reason));
             }
         }
         Ok(())

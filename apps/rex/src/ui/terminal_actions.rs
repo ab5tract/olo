@@ -153,7 +153,7 @@ impl RexWindow {
             let feedback = Feedback::start(self.id);
             the_hub().rt.spawn_blocking(move || match pasted_image_file(&mime, &bytes) {
                 Ok(path) => pane.upload_files(vec![path], feedback),
-                Err(e) => feedback.problem("Couldn’t paste the picture.", e),
+                Err(e) => feedback.problem(olo_kit::words::tr("Couldn’t paste the picture."), e),
             });
         }
     }
@@ -186,7 +186,7 @@ impl RexWindow {
             } else if target.pending.is_some() {
                 target.refuse("The terminal or its input mode changed.");
             } else {
-                Feedback::start(view.id).problem("Rex didn’t paste the text.", "The terminal or its input mode changed. Check the pane and paste again.");
+                Feedback::start(view.id).problem(olo_kit::words::tr("Rex couldn’t paste the text."), olo_kit::words::tr("The terminal or its input mode changed. Check the pane and paste again."));
             }
         });
         let message = "Paste into this terminal?\n\nThe text contains line breaks or control characters. Pasting it could run commands immediately.";
@@ -562,7 +562,7 @@ impl PasteTarget {
                 }
             }
             Err(error) if self.pending.is_some() => self.refuse(error.to_string()),
-            Err(error) => Feedback::start(id).problem("Rex couldn’t paste the text.", error),
+            Err(error) => Feedback::start(id).problem(olo_kit::words::tr("Rex couldn’t paste the text."), error),
         }
     }
 }

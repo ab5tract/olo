@@ -323,7 +323,7 @@ pub(super) fn close_float(window: WinId, host: &str, sid: &str, layer: &str) {
 fn close_direct(window: WinId, host: &str, sid: &str, capture: impl FnOnce(&SessionView, bool) -> Result<workspace::Closing, String>) {
     let view = the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(host).and_then(|h| h.sessions.get(sid).cloned());
     let Some(view) = view else {
-        Feedback::start(window).problem("Couldn’t close the session.", "The session is no longer available.");
+        Feedback::start(window).problem(olo_kit::words::tr("Couldn’t close the session."), olo_kit::words::tr("The session is no longer available."));
         return;
     };
     let end_last = workspace::preferences().last_tab == crate::settings::otalk::LastTab::CloseSession;
@@ -381,7 +381,7 @@ fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: 
                     running.push(block.program_title().unwrap_or_else(|| block.label.clone()));
                 }
             } else {
-                running.push("Unknown program".into());
+                running.push(olo_kit::words::tr("Unknown program").to_owned());
             }
         }
         (server.label.clone(), running, server.control.as_ref().is_some_and(|c| c.supports("client.undo_close")))
@@ -398,15 +398,17 @@ fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: 
         };
         let short = |name: &str| style::one_line(name).chars().take(64).collect::<String>();
         let label = if session.label.is_empty() { &session.session_id } else { &session.label };
-        let mut message = format!("{title} in “{}” on “{}”?", short(label), short(&host_name));
+        let mut message = olo_kit::tr!("{} in “{}” on “{}”?", olo_kit::words::tr(title), short(label), short(&host_name));
         if !running.is_empty() {
             let names = running.iter().take(4).map(|p| short(p)).collect::<Vec<_>>().join(", ");
-            message.push_str(&format!("\nRunning programs ({})  {names}", running.len()));
+            message.push('\n');
+            message.push_str(&olo_kit::tr!("Running programs ({})  {}", running.len(), names));
             if running.len() > 4 {
                 message.push('…');
             }
             if !hold {
-                message.push_str("\nThis server cannot undo the close.");
+                message.push('\n');
+                message.push_str(olo_kit::words::tr("This server cannot undo the close."));
             }
         }
         let (tx, rx) = tokio::sync::oneshot::channel();

@@ -1150,7 +1150,7 @@ impl BlockRuntime {
         if previous.is_some_and(|(_, at, old)| old == signature && now.saturating_duration_since(at) < Duration::from_millis(500)) {
             return None;
         }
-        Some((title, body))
+        Some((if bell { olo_kit::words::tr("Terminal bell").to_owned() } else { title }, body))
     }
 
     pub fn display_activity(&self) -> AgentActivity {
@@ -4853,7 +4853,7 @@ fn apply_program_status(g: &mut BlockRuntime, seq: u64, change: StatusUpdate, ru
             let signals = crate::alternate::profile().map(|_| crate::settings::otalk::current().signals(Some(now)));
             if signals.map_or(tell, |s| s.alert()) {
                 let body = record.msg.clone().or_else(|| record.title.clone()).unwrap_or_else(|| g.title.clone());
-                activity_note = Some((now, g.blocked_gen, title, body, kind));
+                activity_note = Some((now, g.blocked_gen, olo_kit::words::tr(title), body, kind));
             } else if now == AgentActivity::Blocked {
                 // Disabled when this approval arrived: mark handled so detaching
                 // later never replays it retroactively.
@@ -13909,7 +13909,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 to_emit.push(HubNotice::Attention {
                     activity: Some(AgentActivity::Blocked),
                     target: Target::Pane(bk.clone()),
-                    title: format!("{session} · Agent blocked"),
+                    title: format!("{session} · {}", olo_kit::words::tr("Agent blocked")),
                     body,
                     kind: olo_kit::notify::NoteKind::Important,
                 });
