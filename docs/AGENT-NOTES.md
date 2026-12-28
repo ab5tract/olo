@@ -8569,11 +8569,10 @@ above is of the days before). What met:
   claim measured that way counted the new `crates/xdg/src/file.rs` as −42
   lines instead of +81 (Codex caught it in review). `git add -N PATH` first,
   or count the file itself.
-- `tools/dev/test-changed` picks packages and live tests from `git diff
-  --name-only`, which leaves untracked files out: a new test file's live
-  tests are not run (nor its package's tests, when nothing else in the
-  package changed) until `git add -N PATH` (2026-12-19, Close All's new
-  `crates/app_server/tests/close_all.rs`).
+- `tools/dev/test-changed` previously picked packages and live tests only
+  from `git diff --name-only`, leaving untracked files out until
+  `git add -N PATH` (2026-12-19). It now includes non-ignored untracked
+  files automatically.
 - `words merge LANG` refuses unless the catalog then has every word of
   `en.txt`. From 2026-11-25 to 2026-12-08 every catalog lacked 161 (the
   account move's), so builders appended their blocks by hand; since then
@@ -10496,3 +10495,25 @@ app_server starts olo-lock.
 `REMOTE-1` in a test desktop needs a stand-in for Remote Desktop's service
 that is app_server's parent and the program named in
 `OLO_REMOTE_DESKTOP_TEST_PEER`, so the script starts app_server itself.
+
+## `zbus` unread streams and `blocking` pool saturation (2026-12-27)
+
+- Leaving a `zbus` `MessageStream` or signal iterator unread stalls the
+  entire D-Bus connection once its internal channel fills (64 messages by
+  default; callers can raise it, such as 256 in
+  `apps/deskbar/src/sni.rs:443` and 1024 in
+  `crates/system/src/packages.rs:139`). Drop unused streams immediately
+  rather than keeping them alive across awaits or blocking work.
+- `zbus` performs socket connection setup on the `blocking` crate's thread
+  pool. Saturating the `blocking` pool in the same process stalls every
+  D-Bus client trying to connect until a worker frees up.
+
+## Jato 0.23.3 full-environment hashing and shared-view flags (2026-12-27)
+
+- `jato dev` hashes the full process environment (including variables such
+  as `JATO_LOG` and `TMPDIR`) into both whole-Cargo and per-unit cache
+  keys. Keep the environment identical across runs when expecting or
+  measuring cache hits.
+- Passing `--message-format=...` or `--manifest-path=...` disables the
+  shared view for that invocation. Use `JATO_CACHE_TESTS=0 jato dev test`
+  to force live uncached test runs while keeping normal output capture.

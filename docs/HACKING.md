@@ -1326,8 +1326,9 @@ start with it). It has nothing but libc, so app_server, the session,
 brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
 
 - **A report**, one JSON file a crash, in `olo_crash::dir()`
-  (`~/.local/state/olo/crashes/PROGRAM-PID-MILLIS.json`; "Whose
-  folder", below, for a program with no home), written beside as
+  (`$XDG_STATE_HOME/olo/crashes/PROGRAM-PID-MILLIS.json` when
+  `XDG_STATE_HOME` is absolute, else `~/.local/state/olo/crashes/…`;
+  "Whose folder", below, for a program with no home), written beside as
   `.NAME` and renamed, so a reader never sees half of one; the newest
   ten of each program kept, four at most from one process. Every
   report has `program`, `pid`, `exe`, `build` (the executable's time),
@@ -1368,7 +1369,9 @@ brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
     the program ends as its sender meant (std alone lets a program go
     on after a sent SIGSEGV). An abort after a panic is that panic's
     crash: not reported twice.
-- **Whose folder.** A program with no home (HOME unset, or `/`) leaves
+- **Whose folder.** `olo_crash::dir()` checks an absolute
+  `XDG_STATE_HOME` first, then `HOME`. A program with neither (HOME
+  unset, or `/`) leaves
   its reports in /var/lib/olo/crashes as root. As anyone else it uses
   `$XDG_RUNTIME_DIR/olo/crashes` if that runtime folder is the
   account's own and private (its reports go when the account logs out),
@@ -3385,10 +3388,11 @@ without connecting to the desktop.
 
 `style::day_pill` is the day heading's
 pill, its ground and words: white on grey in a light look, light grey on
-a darker one in a dark look, held to 4.5 : 1 in every look. A time on
-what the person sent is its text at 72 % in the dark look, not a card's
-52 % (`CardInk::dim`): the sent bubble's blue is lighter than an
-incoming one's grey, and 52 % was 3.2 : 1 on it.
+a darker one in a dark look, held to 4.5 : 1 in every look. `CardInk::dim`
+uses a solid mix adjusted to at least 4.5 : 1 across card, gutter, and
+hover grounds (`crates/kit/src/style.rs`), and ordinary outgoing message
+timestamps do the same against their bubble ground (while Telegram
+stickers use `pill_text` and photos use white, `apps/telegram/src/bubble.rs`).
 
 ### Showing a control (`olo_kit::spotlight`)
 
@@ -9872,11 +9876,13 @@ race.
 
 ### The suite's goal, and the loop
 
-`tools/dev/test-budget` builds the test binaries with `jato cargo test
---no-run` (untimed: compiling is not the suite's time), then runs the
-whole suite with plain `cargo test`, one test program after another and
-outside Jato's observer (AGENT-NOTES), times the run, and prints the
-slowest tests and programs, the time said beside the suite's goal of five
+`tools/dev/test-budget` does one Jato build to record how Cargo would run
+each test program and doc test (untimed: compiling is not the suite's
+time), then runs the recorded test executables and `rustdoc` directly in
+parallel (up to eight programs at once and four test threads each, with
+no Cargo command in the timed phase) outside Jato's observer
+(AGENT-NOTES), times the run, and prints the slowest tests and programs,
+the time said beside the suite's goal of five
 minutes (Ben, 2026-11-30: "the test suite needs to run in <5 minutes";
 2026-12-10: "omg tests shouldn't fail due to a five minute budget that's
 an spirational goal not a reason to have them fail and re-run"). Over the
@@ -21677,7 +21683,8 @@ clipboard or into a notification, and only the path is printed. It is
 for a program that takes a picture to hand on and keeps nothing of it.
 The path printed is the picture's own: where the folder was renamed while
 it was written, it is the new one.
-The picture takes over the permissions of a file it replaces, so a file
+The picture takes over the ordinary mode bits (not extended ACLs) of a
+file it replaces, so a file
 made private beforehand stays private. Where they can't be set, nothing is
 saved and that file stays.
 Neither takes `--display`, nor does Screenshot's window (a picture is of
@@ -21844,7 +21851,7 @@ Screens' Export Video uses too).
   of samples to its entry, and an entry the same as the one before is
   joined to it (an encoder opened again usually makes the same sets).
   The readers follow: the Viewer gives each key frame its entry's sets
-  (`media::mp4_later_entries`; the mp4 crate reads only the first
+  (`media::mp4_video` and `Mp4Entries`; the mp4 crate reads only the first
   entry), GIF export gives the decoder a later entry's sets at its first
   sample, and Trim copies every entry and switches at the same samples
   (`trim::Movie::open` finds the track by ID in `moov` and `entries_for`
@@ -22016,7 +22023,7 @@ Screens' Export Video uses too).
   an edit list starting playback exactly at the start (`Mp4::start_at`);
   the sound (AAC) from the frame before the one holding the start (the
   decoder's overlap) to the one holding the end, its edit list cutting
-  what's before (the source's own read from its boxes, `edit_starts`:
+  what's before (the source's own read from its boxes, `Playback::window`:
   the mp4 crate doesn't give it). A video with reordered frames
   (B-frames) is refused. Olo's player honours the edit lists: a trimmed
   copy at 0 s is pixel for pixel the original at its start. In the
@@ -34824,13 +34831,15 @@ it: each reader opens the file again), answers with a tag, and only
 then signals `Notify(prefix, paths, tag)`, so the writer knows its tag
 first. `Init()` makes an empty database if there's none. olo-session
 names it for D-Bus activation while an Olo session runs, before
-app_server starts (`graphical::name_dconf`: app_server writes the
+app_server starts (`graphical::take_over` via `name_first`: app_server
+writes the
 toolkits' look as it starts, and the bus had started GNOME's;
 `graphical::take_dconf` again with the rest: `$XDG_RUNTIME_DIR/dbus-1/services/
 ca.desrt.dconf.service`, which the bus reads before `~/.local/share`'s
 and the system's: tried with dbus-broker 37, the same name in all
-three, and the runtime folder's was the one started; gone with the
-session's `stop` or the login, so a GNOME session has GNOME's), has the
+three, and the runtime folder's was the one started; on session `stop`,
+`step_down` truncates the service file to its first line when no other
+real Olo session runs, so a GNOME session has GNOME's), has the
 bus read its services again, and stops `dconf.service` if GNOME's was
 started (by its unit's state, `olo_system::env::user_unit_active`: just
 started, it hadn't taken its name yet, and a check by the name missed
@@ -58115,7 +58124,10 @@ isn't done until it has run against the real one:
   all of them before a release.
 - **On the static daemon a release carries, too: `run --carried`**
   uses `target/armadad/ARCH-unknown-linux-musl/…/release` from a release
-  build. Use `run --bin DIR` for a separate build. A local run builds
+  build (dev builds write carried daemons to `target/armadad-dev`, so
+  testing `--carried` needs `jato cargo build --release -p olo-armada` or
+  `OLO_CARRY_OPTIMIZED=1 jato cargo build -p olo-armada`). Use
+  `run --bin DIR` for a separate build. A local run builds
   the glibc version. A host runs the static, musl
   one, whose library differs where libc does (`Metadata::created()` is
   never a time there: v2026.12.08.2 recorded no Codex or Antigravity
