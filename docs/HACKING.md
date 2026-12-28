@@ -3455,6 +3455,13 @@ released build the next row's tip was there 297 ms after the pointer
 came from its neighbour's, with `on_row` not at 311 ms and there
 after the wait). Rex's hosts, sessions and agents are rows.
 
+Use `tip::on_row_card` for a list preview with actions. Its callback
+returns the card and a `CardAction` for each clickable row, in order.
+Headings, drawings and notes take no action slots. The same measurement
+places the row text, progress bar and click target. Give each action a
+stable key and check its destination again on activation. A Rex pane
+can move or close while the pointer is over its preview.
+
 For a delayed text tip, the owner's looper asks the display thread to
 make the popup and keeps taking input. When the reply comes, the kit
 shows the latest words at their current size if the owner is still
