@@ -4,6 +4,32 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-28
+
+### Rex waits for the terminal screen
+
+*08:10*
+
+The host is connected. The pane keeps its last screen visible and shows when it is waiting to accept input again.
+
+![Rex waits for the terminal screen](2026-12-28/081000-rex-waits-for-the-terminal-screen.png)
+
+### A waiting pane in Activity
+
+*08:09*
+
+The build reported 25% and then 75% while its card stayed open. Clicking the card selects the waiting pane in its original tab.
+
+![A waiting pane in Activity](2026-12-28/080959-a-waiting-pane-in-activity.png)
+
+### Olo Rex Client in OTalk
+
+*08:09*
+
+Studio keeps two tabs open. The pane icons, unread mark and Activity count show where a program needs attention.
+
+![Olo Rex Client in OTalk](2026-12-28/080959-olo-rex-client-in-otalk.png)
+
 ## 2026-12-27
 
 ### The warning fits above Screenshot’s buttons
