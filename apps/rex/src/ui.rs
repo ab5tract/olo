@@ -8300,14 +8300,16 @@ impl View for PanesView {
             }
         });
 
+        let focus = crate::workspace::focused(&win_view);
         let minimum = crate::alternate::profile().map(|_| {
-            let header = if settings.pane_header_behavior == BarBehavior::Always { split_fit::header(Some(&crate::settings::otalk::current())) } else { 0. };
+            let model = crate::settings::otalk::current();
+            preferences::appearance::follow_focus(hk, sid, &win_view, focus, &model, cx);
+            let header = if settings.pane_header_behavior == BarBehavior::Always { split_fit::header(Some(&model)) } else { 0. };
             split_fit::Minimum::new(metrics.cell, pad, header, scale)
         });
         let area = self.area.get();
         let vp_h = f32::from(area.height);
         let vp_w = if minimum.is_some() && f32::from(area.width) > 0. { f32::from(area.width) } else { self.width.unwrap_or_else(|| f32::from(cx.viewport_size().width)).max(200.) };
-        let focus = crate::workspace::focused(&win_view);
         let can_minimize = crate::workspace::surfaces(&win_view).nth(1).is_some();
         let target = minimum.as_ref().and_then(|_| pane_controls::TabTarget::new(self, hk, &sess, &win_view, can_minimize));
         let dock = *cx.window_state::<Option<pane_controls::Dock>>();
@@ -8341,8 +8343,10 @@ impl View for PanesView {
             let focused = focus == Some(b.block_id.as_str());
             let layout = |width, height, cx: &mut olo_kit::Cx<PanesView>| {
                 let node = surface.tree?;
-                if let Some(area) = split_fit::Area::fit(node, width, height, minimum) {
-                    return Some((node, area));
+                let area = split_fit::Area::fit(node, width, height, minimum);
+                let outline = minimum.and_then(|_| preferences::appearance::glide(&fl.layer_id, area.is_some(), &active_theme, cx));
+                if let Some(area) = area {
+                    return Some((node, area, outline));
                 }
                 // A drop must never hit a pane at its old position behind
                 // the focused one. Leave the pane's scroll position intact.
@@ -8356,7 +8360,9 @@ impl View for PanesView {
             };
             if fl.layer_kind() == LayerKind::Tiled {
                 let pane = match layout(vp_w, vp_h, cx) {
-                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx),
+                    Some((node, area, outline)) => {
+                        render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx).children(outline)
+                    }
                     None => render_single_pane(
                         bk,
                         &host_label,
@@ -8398,6 +8404,7 @@ impl View for PanesView {
                 // (Named as every pane is, with the icon of what runs in it.)
                 let (fl_title, fl_activity, fl_runs) = float_said(&bk, &b.label, is_local);
                 let fl_help = crate::hub::help_of(&bk);
+                let bars = crate::alternate::profile().map(|_| preferences::appearance::Bars::new(&crate::settings::otalk::current())).unwrap_or_default();
                 let init_bounds = fl.bounds;
                 // Brought to the front and typed into: by a press anywhere on it.
                 let front: Rc<dyn Fn()> = {
@@ -8418,7 +8425,9 @@ impl View for PanesView {
                 };
                 let (press_bar, press_corner) = (front.clone(), front.clone());
                 let pane = match tree {
-                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx),
+                    Some((node, area, outline)) => {
+                        render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx).children(outline)
+                    }
                     None => render_single_pane(bk, &host_label, is_local, focused, zoomed, false, (width, height), &settings, &active_theme, &metrics, pad, self, cx),
                 };
                 let (moved_bar, moved_corner) = (moved.clone(), moved);
@@ -8495,9 +8504,9 @@ impl View for PanesView {
                                         cx.node_state::<FloatDrag>().0 = None;
                                     }
                                 })
-                                .child(head_ground(focused, style::key(("float-head", focused))))
+                                .child(head_ground(focused, style::key(("float-head", focused)), bars))
                                 .child(head_icon(fl_activity, fl_help, fl_runs || fl_activity != AgentActivity::Idle))
-                                .child(div().flex_1().min_w_0().child(head_title(fl_title, focused)))
+                                .child(div().flex_1().min_w_0().child(head_title(fl_title, focused, bars)))
                                 .child(
                                     // (A press on a button is the button's, not the beginning of a move.)
                                     div()
@@ -8761,7 +8770,8 @@ fn render_single_pane(
         return div().size_full().child(StringView::new("Attaching terminal stream…").dim(true));
     };
 
-    let (creator_name, has_stream, title, pwd, activity, ports_list, password_prompt, scrolled, counting, runs_agent) = {
+    let follow = crate::alternate::profile().is_some() && preferences::appearance::follows_program(&metrics.style);
+    let (creator_name, has_stream, title, pwd, activity, ports_list, password_prompt, scrolled, counting, runs_agent, program) = {
         let g = br.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.creator_name.clone(),
@@ -8776,6 +8786,7 @@ fn render_single_pane(
             // what the countdown says.)
             g.watch.counting(Instant::now()).map(|(_, left)| left.as_secs_f32().ceil() as u64),
             g.runs_agent(),
+            if follow { preferences::appearance::program_background(&g) } else { None },
         )
     };
 
@@ -8849,9 +8860,10 @@ fn render_single_pane(
         let pane_help = crate::hub::help_of(&bk);
         let key = style::key((focused, pane_w as i32));
 
-        let head_bg = head_ground(focused, key);
+        let bars = preferences.as_deref().map(preferences::appearance::Bars::new).unwrap_or_default().with_program(program);
+        let head_bg = head_ground(focused, key, bars);
         let icon_el = head_icon(activity, pane_help.clone(), runs_agent || activity != AgentActivity::Idle);
-        let title_el = head_title(title_paint.clone(), focused);
+        let title_el = head_title(title_paint.clone(), focused, bars);
 
         let mut bar = div()
             .relative()
@@ -8974,7 +8986,8 @@ fn render_single_pane(
         let pixels = block.geometry.map(|(_, _, cw, ch)| (cw, ch));
         ReportPoint::pixels((x * m.scale, y * m.scale), m.device_cell(), block.terminal.size(), pixels)
     };
-    let scrolled_drag = pane_m2.clone();
+    let watch_background = follow && header_el.is_some();
+    let repaint = pane_m2.clone();
     let swipe = preferences.as_deref().map(preferences::gestures::Swipe::mode).unwrap_or_default();
     let screen_canvas = canvas(move |g, rect| {
         // Auto-resize terminal grid cleanly when layout bounds change!
@@ -9010,7 +9023,7 @@ fn render_single_pane(
                 g.paint_again_within(delay.as_secs_f64());
             }
             if changed {
-                scrolled_drag.send(());
+                repaint.send(());
             }
         }
         let search_matches = if guard.finding || hosted && !finding { Vec::new() } else { guard.search.viewport_matches(&guard.terminal) };
@@ -9031,6 +9044,11 @@ fn render_single_pane(
                     hub_paint.prepare_images(br_paint.clone(), bk_paint.clone(), br_ref.frame.owner, missing);
                 }
             }
+        }
+        // The header uses the last complete frame. A color change during
+        // capture needs one more layout even if the shell goes quiet.
+        if watch_background && preferences::appearance::program_background(br_ref) != program {
+            repaint.send(());
         }
         // What was typed here and is drawn ahead of the host's echo
         // (over a slow link): shown this frame, it says what to draw
@@ -9573,12 +9591,11 @@ fn render_single_pane(
     if let Some(header) = header_el {
         pane_col = pane_col.child(header.absolute().top(px(0.0)).left(px(0.0)).occlude());
     }
-    if focused
-        && has_splits
+    if has_splits
         && let Some(model) = preferences.as_deref()
-        && let Some(color) = preferences::appearance::border(model, active_theme)
+        && let Some(outline) = preferences::appearance::outline(model, &bk, focused, active_theme, cx)
     {
-        pane_col = pane_col.child(preferences::appearance::outline(model, &bk, color, cx));
+        pane_col = pane_col.child(outline);
     }
     pane_col
 }
@@ -9922,17 +9939,12 @@ struct SplitDrag(Option<(Point<Pixels>, f32)>);
 /// A pane's head's ground: the panel's, a line along its foot, and
 /// where the keyboard is a line there in the look's colour. A tiled
 /// pane's head and a floating pane's bar, alike.
-fn head_ground(focused: bool, key: u64) -> Element {
-    let bars = crate::alternate::profile().map(|_| preferences::appearance::Bars::new(&crate::settings::otalk::current())).unwrap_or_default();
+fn head_ground(focused: bool, key: u64, bars: preferences::appearance::Bars) -> Element {
     let key = style::key((key, bars));
     canvas(move |g, b| {
         let p = theme::palette();
-        // Every pane's head on the panel's ground, the chosen tab's
-        // face, which opens onto the heads under it: the keyboard in
-        // a pane on the right left the tab open onto a darker band
-        // when the head it was in alone had that ground. Where the
-        // keyboard is, the title says (a weight heavier, the others
-        // quieter) and the line under it.
+        // Focus changes the title and underline. The header color
+        // follows the pane even when its neighbor takes the keyboard.
         bars.paint(g, b, &p);
         style::hline_above(g, b.left(), b.right(), b.bottom(), pane_edge(&p));
         if focused {
@@ -9971,12 +9983,13 @@ fn head_icon(activity: AgentActivity, pane_help: crate::agent::Help, agent: bool
 
 /// The title in a pane's head: a weight heavier where the keyboard is,
 /// quieter elsewhere; cut with "…" where it has no room.
-fn head_title(title: String, focused: bool) -> Element {
+fn head_title(title: String, focused: bool, bars: preferences::appearance::Bars) -> Element {
     let p = theme::palette();
     let title_ink = if focused { style::c(p.panel_text) } else { style::secondary_text(&p) };
     let title_w = if focused { FontWeight::MEDIUM } else { FontWeight::NORMAL };
-    let tkey = style::key(("pane-title", &title, focused, style::ink_key(Some(title_ink))));
+    let tkey = style::key(("pane-title", &title, focused, style::ink_key(Some(title_ink)), bars));
     canvas(move |g, b| {
+        let title_ink = if !focused && bars.tinted_by_program() { style::secondary_on(&p, bars.ground(&p)) } else { title_ink };
         let r = style::label_fit(g, b.left(), b.center().y, style::Align::Left, title.clone(), style::PLAIN_SIZE, style::ui_font(title_w), title_ink, b.size.width);
         g.agent(agent::Node::label(title.clone(), r));
     })

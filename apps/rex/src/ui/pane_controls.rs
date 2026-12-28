@@ -130,7 +130,7 @@ impl PaneButtons {
                     spare -= cost;
                     let tab = current.clone();
                     let id = format!("rex-{label}-{}", bk.block_id);
-                    bar = bar.child(widgets::LinkButton::new(label).id(id).beside(style::PLAIN_SIZE).on_click(move |_, _| {
+                    bar = bar.child(widgets::LinkButton::new(label).id(id).size(style::PLAIN_SIZE).on_click(move |_, _| {
                         tab.apply(if action == HeaderAction::Zoom { crate::workspace::Edit::Zoom } else { crate::workspace::Edit::Float });
                     }));
                     continue;

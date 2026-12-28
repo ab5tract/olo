@@ -2,6 +2,8 @@
 //! moving the pointer never changes the terminal's row count.
 
 use super::*;
+use olo_rex_term::settings::{PaddingFill, PaneStyle};
+use olo_rex_vt::Rgb;
 
 #[derive(Default)]
 pub(in crate::ui) struct Headers {
@@ -106,6 +108,179 @@ impl<'a> TabIcons<'a> {
 mod tests {
     use super::*;
 
+    fn split() -> olo_rex_client::WindowView {
+        serde_json::from_value(serde_json::json!({
+            "window_id":"work", "focused_block_id":"a",
+            "layers":[{"layer_id":"main","kind":"tiled","blocks":[{"block_id":"a"},{"block_id":"b"}],
+                "layout":{"split":{"split_id":"s","direction":"horizontal","ratio":0.5,"before":{"block_id":"a"},"after":{"block_id":"b"}}}}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_same_fade_reaches_both_panes_and_does_not_restart_on_resize() {
+        let mut view = split();
+        let mut focus = Focus::default();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for duration in [ms(100), ms(200)] {
+            let motion = Motion::Fade(duration);
+            view.focused_block_id = Some("a".into());
+            focus.select("local", "setup", &view, "a", motion, start);
+            assert!(focus.transfer_for("a").is_none());
+            view.focused_block_id = Some("b".into());
+            focus.select("local", "setup", &view, "b", motion, start);
+            let quarter = start + duration / 4;
+            view.layers[0].layout.as_mut().unwrap().split.as_mut().unwrap().ratio = 0.57;
+            focus.select("local", "setup", &view, "b", motion, quarter);
+            for id in ["a", "b"] {
+                let transfer = focus.transfer_for(id).unwrap();
+                assert_eq!(transfer.start, start);
+                assert_eq!(transfer.progress(quarter), 0.25);
+                assert_eq!(transfer.progress(start + duration), 1.);
+                assert_eq!(transfer.progress(start + duration * 3), 1.);
+            }
+            assert!(focus.transfer_for("c").is_none());
+            focus.select("local", "setup", &view, "b", motion, start + duration);
+            assert!(focus.transfer.is_none());
+            focus = Focus::default();
+        }
+    }
+
+    #[test]
+    fn a_reversal_uses_the_visible_opacity_and_never_follows_a_different_tab() {
+        let mut view = split();
+        let mut focus = Focus::default();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let fade = Motion::Fade(ms(200));
+        focus.select("local", "s", &view, "a", fade, start);
+        view.focused_block_id = Some("b".into());
+        focus.select("local", "s", &view, "b", fade, start);
+        view.focused_block_id = Some("a".into());
+        focus.select("local", "s", &view, "a", fade, start + ms(50));
+        let back = focus.transfer_for("a").unwrap();
+        assert_eq!(back.progress(start + ms(50)), 0.75);
+        assert_eq!(back.progress(start + ms(100)), 1.);
+        view.window_id = "another".into();
+        focus.select("local", "s", &view, "a", fade, start + ms(60));
+        assert!(focus.transfer.is_none());
+        view.focused_block_id = Some("b".into());
+        focus.select("local", "s", &view, "b", Motion::Move(ms(100)), start + ms(70));
+        assert!(focus.transfer_for("a").is_none());
+        assert!(focus.transfer_for("b").is_some());
+        view.layers[0].blocks.remove(0);
+        focus.select("local", "s", &view, "b", Motion::Move(ms(100)), start + ms(80));
+        assert!(focus.transfer.is_none());
+    }
+
+    #[test]
+    fn the_outline_glides_between_both_measured_panes_and_tracks_a_resize() {
+        let rect = |x, y, right, bottom| Bounds::from_corners(point(px(x), px(y)), point(px(right), px(bottom)));
+        let left = rect(244., 62., 662., 679.);
+        let right = rect(663., 62., 1080., 679.);
+        let glide = Glide::default();
+        glide.from.set(Some(left));
+        assert_eq!(glide.frame(0.), None);
+        glide.to.set(Some(right));
+        assert_eq!(glide.frame(0.), Some(left));
+        assert_eq!(glide.frame(0.5), Some(rect(453.5, 62., 871., 679.)));
+        assert_eq!(glide.frame(1.), Some(right));
+        let lower = rect(45., 310.5, 395., 507.);
+        glide.from.set(Some(rect(45., 35., 395., 310.)));
+        glide.to.set(Some(lower));
+        assert_eq!(glide.frame(0.5), Some(rect(45., 172.75, 395., 408.5)));
+        assert_eq!(glide.frame(1.), Some(lower));
+        glide.from.set(None);
+        assert_eq!(glide.frame(0.25), Some(lower));
+    }
+
+    #[test]
+    fn reversing_a_move_reuses_the_intermediate_position() {
+        let mut view = split();
+        let mut focus = Focus::default();
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let motion = Motion::Move(ms(200));
+        focus.select("local", "s", &view, "a", motion, now);
+        view.focused_block_id = Some("b".into());
+        focus.select("local", "s", &view, "b", motion, now);
+        let turn = now + ms(50);
+        let outward = focus.transfer_for("b").unwrap().progress(turn);
+        focus.glide = Some(Rc::default());
+        view.focused_block_id = Some("a".into());
+        focus.select("local", "s", &view, "a", motion, turn);
+        assert!(focus.glide.is_none());
+        let back = focus.transfer_for("a").unwrap();
+        assert_eq!(back.progress(turn), 1. - outward);
+        assert_eq!(back.progress(turn + ms(50)), 1.);
+    }
+
+    #[test]
+    fn either_off_switch_stops_the_transition() {
+        let mut model = SettingsModel::from_native(&Settings::default());
+        let animation = "client.setting.interface.animation.style";
+        let outline = "client.setting.interface.active_panes.active_border_animation";
+        model.apply(outline, &serde_json::json!({"value":"fade"})).unwrap();
+        model.apply(animation, &serde_json::json!({"value":"off"})).unwrap();
+        assert_eq!(Motion::read(&model), None);
+        for (style, ms) in [("snappy", 100), ("natural", 200)] {
+            model.apply(animation, &serde_json::json!({"value":style})).unwrap();
+            assert_eq!(Motion::read(&model), Some(Motion::Fade(Duration::from_millis(ms))));
+        }
+        model.apply(outline, &serde_json::json!({"value":"off"})).unwrap();
+        assert_eq!(Motion::read(&model), None);
+        model.apply(outline, &serde_json::json!({"value":"move"})).unwrap();
+        assert_eq!(Motion::read(&model), Some(Motion::Move(Duration::from_millis(200))));
+        model.apply("client.setting.interface.active_panes.active_border_opacity", &serde_json::json!({"value":0.0})).unwrap();
+        assert_eq!(Motion::read(&model), None);
+    }
+
+    #[test]
+    fn an_inactive_window_dims_the_configured_opacity_once() {
+        for opacity in [0., 0.25, 0.5, 1.] {
+            let color = style::c([184, 29, 74, 255]).opacity(opacity);
+            assert_eq!(window_border(color, true), color);
+            assert_eq!(window_border(color, false), color.opacity(0.5));
+        }
+    }
+
+    #[test]
+    fn the_header_follows_the_program_only_while_the_padding_does() {
+        let mut style = PaneStyle { program_background: true, ..Default::default() };
+        for fill in [PaddingFill::Off, PaddingFill::Always, PaddingFill::Automatic] {
+            style.padding_fill = fill;
+            assert_eq!(follows_program(&style), fill == PaddingFill::Automatic);
+        }
+        style.program_background = false;
+        assert!(!follows_program(&style));
+        let mut block = crate::hub::BlockRuntime::new(40, 12, &TerminalTheme::default());
+        assert_eq!(program_background(&block), None);
+        for (bytes, expected) in [(b"\x1b[2J".as_slice(), None), (b"\x1b]11;#721f53\x07", Some(Rgb::new(114, 31, 83))), (b"ordinary output", Some(Rgb::new(114, 31, 83))), (b"\x1b]111\x07", None)] {
+            block.terminal.vt_write(bytes);
+            let _ = block.frame.capture(&mut block.render_state, &block.terminal).unwrap();
+            assert_eq!(program_background(&block), expected);
+        }
+    }
+
+    #[test]
+    fn header_tints_preserve_contrast_in_both_palettes() {
+        for p in [olo_theme::Palette::light(), olo_theme::Palette::dark()] {
+            for tint in [false, true] {
+                let bars = Bars { tint, ..Default::default() };
+                let base = bars.ground(&p);
+                for bg in [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255), Rgb::new(114, 31, 83)] {
+                    let tinted = bars.with_program(Some(bg));
+                    let fill = tinted.ground(&p);
+                    assert_ne!(fill, base);
+                    assert!(olo_theme::contrast(p.panel_text, fill) >= 4.5);
+                    assert!(olo_theme::contrast(p.control_text, fill) >= 4.5);
+                    assert_eq!(tinted.with_program(None).ground(&p), base);
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_last_hover_exit_does_not_hide_another_panes_header() {
         let root = BlockKey { host_key: "one".into(), session_id: "s".into(), block_id: "a".into() };
@@ -128,19 +303,47 @@ mod tests {
     }
 }
 
+pub(in crate::ui) fn follows_program(style: &PaneStyle) -> bool {
+    style.program_background && style.padding_fill == PaddingFill::Automatic
+}
+
+pub(in crate::ui) fn program_background(block: &crate::hub::BlockRuntime) -> Option<Rgb> {
+    let (colors, _) = block.frame.header.as_ref()?;
+    (colors.background != block.current_theme.background).then_some(colors.background)
+}
+
 #[derive(Default, Clone, Copy, Hash)]
 pub(in crate::ui) struct Bars {
     tint: bool,
     gloss: bool,
+    program: Option<Rgb>,
 }
 
 impl Bars {
     pub(in crate::ui) fn new(model: &SettingsModel) -> Self {
-        Self { tint: model.flag("client.setting.interface.appearance.tint"), gloss: model.text("client.setting.interface.appearance.style") == "glass" }
+        Self { tint: model.flag("client.setting.interface.appearance.tint"), gloss: model.text("client.setting.interface.appearance.style") == "glass", program: None }
+    }
+
+    pub(in crate::ui) fn with_program(self, program: Option<Rgb>) -> Self {
+        Self { program, ..self }
+    }
+
+    pub(in crate::ui) fn tinted_by_program(self) -> bool {
+        self.program.is_some()
     }
 
     pub(in crate::ui) fn ground(self, p: &olo_theme::Palette) -> olo_theme::Rgba {
-        if self.tint { olo_theme::mix(p.panel_background, p.keyboard_navigation, 0.10) } else { p.panel_background }
+        let panel = if self.tint { olo_theme::mix(p.panel_background, p.keyboard_navigation, 0.10) } else { p.panel_background };
+        let Some(rgb) = self.program else { return panel };
+        // Keep the title and controls readable even if a terminal on
+        // the light desktop sets a black background, or vice versa.
+        for share in [0.20, 0.10, 0.05] {
+            let fill = olo_theme::mix(panel, [rgb.r, rgb.g, rgb.b, 255], share);
+            if olo_theme::contrast(p.panel_text, fill) >= 4.5 && olo_theme::contrast(p.control_text, fill) >= 4.5 {
+                return fill;
+            }
+        }
+        panel
     }
 
     pub(in crate::ui) fn paint(self, g: &mut Painter, b: Bounds<Pixels>, p: &olo_theme::Palette) {
@@ -153,42 +356,195 @@ impl Bars {
     }
 }
 
-#[derive(Default)]
-struct Focus {
-    pane: Option<BlockKey>,
-    since: Option<Instant>,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Motion {
+    Fade(Duration),
+    Move(Duration),
 }
 
-/// Start once on focus transfer. A terminal repaint never restarts it.
-pub(in crate::ui) fn outline(model: &SettingsModel, key: &BlockKey, color: olo_kit::Hsla, cx: &mut olo_kit::Cx<PanesView>) -> Element {
-    let focus = cx.window_state::<Focus>();
-    if focus.pane.as_ref() != Some(key) {
-        focus.since = focus.pane.replace(key.clone()).map(|_| Instant::now());
+impl Motion {
+    fn read(model: &SettingsModel) -> Option<Self> {
+        let duration = model.animation_time()?;
+        if !model.flag("client.setting.interface.active_panes.active_border") || model.number("client.setting.interface.active_panes.active_border_opacity") == 0. {
+            return None;
+        }
+        match model.text("client.setting.interface.active_panes.active_border_animation") {
+            "fade" => Some(Self::Fade(duration)),
+            "move" => Some(Self::Move(duration)),
+            _ => None,
+        }
     }
-    let style = model.text("client.setting.interface.active_panes.active_border_animation");
-    let move_line = style == "move";
-    let timing = focus.since.zip(model.animation_time()).filter(|_| style != "off");
-    canvas(move |g, b| {
-        let progress = timing.map_or(1.0, |(at, duration)| (at.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0));
-        if progress >= 1.0 {
-            style::frame_rect(g, b, color);
+
+    fn duration(self) -> Duration {
+        match self {
+            Self::Move(d) | Self::Fade(d) => d,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Transfer {
+    start: Instant,
+    motion: Motion,
+}
+
+impl Transfer {
+    fn progress(self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.start);
+        (elapsed.as_secs_f32() / self.motion.duration().as_secs_f32()).min(1.)
+    }
+}
+
+#[derive(Default)]
+struct Focus {
+    host: String,
+    session: String,
+    tab: String,
+    layer: String,
+    selected: String,
+    previous: String,
+    transfer: Option<Transfer>,
+    glide: Option<Rc<Glide>>,
+}
+
+impl Focus {
+    fn select(&mut self, host: &str, session: &str, window: &olo_rex_client::WindowView, id: &str, motion: Motion, now: Instant) {
+        let Some(surface) = crate::workspace::surfaces(window).find(|s| s.tree.is_some() && s.head.block_id == id) else {
+            *self = Self::default();
+            return;
+        };
+        let layer = surface.layer;
+        let present = |key: &str| crate::workspace::block(layer, key).is_some();
+        if self.host != host || self.session != session || self.tab != window.window_id || self.layer != layer.layer_id || !present(&self.selected) {
+            *self = Self { host: host.into(), session: session.into(), tab: window.window_id.clone(), layer: layer.layer_id.clone(), selected: id.into(), ..Default::default() };
             return;
         }
-        if move_line {
-            let part = 0.25 + 0.75 * progress;
-            let x = b.size.width * part;
-            let y = b.size.height * part;
-            style::hline(g, b.left(), b.left() + x, b.top(), color);
-            style::vline_left_of(g, b.right(), b.top(), b.top() + y, color);
-            style::hline_above(g, b.right() - x, b.right(), b.bottom(), color);
-            style::vline(g, b.left(), b.bottom() - y, b.bottom(), color);
-        } else {
-            style::frame_rect(g, b, color.opacity(0.4 + 0.6 * progress));
+        if self.transfer.is_some_and(|t| t.motion != motion || t.progress(now) >= 1. || !present(&self.previous)) {
+            self.transfer = None;
+            self.glide = None;
         }
-        g.paint_again_within(0.0);
-    })
-    .absolute()
-    .inset_0()
+        if self.selected == id {
+            return;
+        }
+        // A reversal continues from the visible position or opacity.
+        let start = match self.transfer {
+            Some(t) if self.previous == id => {
+                let remaining = motion.duration().saturating_sub(now.saturating_duration_since(t.start));
+                now.checked_sub(remaining).unwrap_or(now)
+            }
+            _ => now,
+        };
+        std::mem::swap(&mut self.previous, &mut self.selected);
+        self.selected.clear();
+        self.selected.push_str(id);
+        self.glide = None;
+        self.transfer = Some(Transfer { start, motion });
+    }
+
+    fn transfer_for(&self, id: &str) -> Option<Transfer> {
+        self.transfer.filter(|t| id == self.selected || id == self.previous && matches!(t.motion, Motion::Fade(_)))
+    }
+}
+
+/// Both panes need the same start time, regardless of which is laid out first.
+pub(in crate::ui) fn follow_focus(host: &str, session: &str, window: &olo_rex_client::WindowView, selected: Option<&str>, model: &SettingsModel, cx: &mut olo_kit::Cx<PanesView>) {
+    let motion = cx.is_window_active().then(|| Motion::read(model)).flatten();
+    let focus = cx.window_state::<Focus>();
+    match selected.zip(motion) {
+        Some((id, motion)) => focus.select(host, session, window, id, motion, Instant::now()),
+        None if !focus.selected.is_empty() => *focus = Focus::default(),
+        None => {}
+    }
+}
+
+/// Measure the two pane outlines after layout. The split may have
+/// stacked them, moved a divider, or changed the height of a header.
+#[derive(Default)]
+struct Glide {
+    from: std::cell::Cell<Option<Bounds<Pixels>>>,
+    to: std::cell::Cell<Option<Bounds<Pixels>>>,
+}
+
+impl Glide {
+    fn marker(self: &Rc<Self>, target: bool, start: Instant) -> Element {
+        let glide = self.clone();
+        div().id(style::key(("rex-outline", start, target))).absolute().inset_0().on_bounds_changed(move |bounds, _| {
+            let place = if target { &glide.to } else { &glide.from };
+            place.set(Some(*bounds));
+        })
+    }
+
+    fn frame(&self, progress: f32) -> Option<Bounds<Pixels>> {
+        let to = self.to.get()?;
+        let Some(from) = self.from.get() else { return Some(to) };
+        if progress >= 1. {
+            return Some(to);
+        }
+        let t = progress * progress * (3. - 2. * progress);
+        let edge = |a: Pixels, b: Pixels| a + (b - a) * t;
+        Some(Bounds::from_corners(point(edge(from.left(), to.left()), edge(from.top(), to.top())), point(edge(from.right(), to.right()), edge(from.bottom(), to.bottom()))))
+    }
+}
+
+/// A single outline belongs to the split. Each terminal clips its own drawing.
+pub(in crate::ui) fn glide(layer: &str, fits: bool, theme: &TerminalTheme, cx: &mut olo_kit::Cx<PanesView>) -> Option<Element> {
+    let focus = cx.window_state::<Focus>();
+    let transfer = focus.transfer.filter(|t| matches!(t.motion, Motion::Move(_)))?;
+    if focus.layer != layer {
+        return None;
+    }
+    if !fits {
+        focus.transfer = None;
+        focus.glide = None;
+        return None;
+    }
+    let color = border(&crate::settings::otalk::current(), theme)?;
+    let glide = focus.glide.get_or_insert_with(Default::default).clone();
+    Some(
+        canvas(move |g, _| {
+            let progress = transfer.progress(Instant::now());
+            let Some(frame) = glide.frame(progress) else { return };
+            style::frame_rect(g, frame, color);
+            if progress < 1. && glide.from.get().is_some() {
+                g.paint_again_within(0.);
+            }
+        })
+        .absolute()
+        .inset_0(),
+    )
+}
+
+fn window_border(color: olo_kit::Hsla, active: bool) -> olo_kit::Hsla {
+    if active { color } else { color.opacity(0.5) }
+}
+
+pub(in crate::ui) fn outline(model: &SettingsModel, key: &BlockKey, focused: bool, theme: &TerminalTheme, cx: &mut olo_kit::Cx<PanesView>) -> Option<Element> {
+    let focus = cx.window_state::<Focus>();
+    if let (Some(glide), Some(t)) = (&focus.glide, focus.transfer)
+        && (focus.selected == key.block_id || focus.previous == key.block_id)
+    {
+        return Some(glide.marker(focused, t.start));
+    }
+    let transfer = focus.transfer_for(&key.block_id);
+    if !focused && transfer.is_none() {
+        return None;
+    }
+    let color = window_border(border(model, theme)?, cx.is_window_active());
+    Some(
+        canvas(move |g, b| {
+            let progress = transfer.map_or(1., |t| t.progress(Instant::now()));
+            if progress >= 1. {
+                if focused {
+                    style::frame_rect(g, b, color);
+                }
+                return;
+            }
+            style::frame_rect(g, b, color.opacity(if focused { progress } else { 1. - progress }));
+            g.paint_again_within(0.0);
+        })
+        .absolute()
+        .inset_0(),
+    )
 }
 
 pub(in crate::ui) fn notice(model: &SettingsModel, text: &olo_kit::SharedString, serial: u64, available: f32, cx: &mut olo_kit::Cx<RexWindow>) -> Element {
@@ -217,6 +573,7 @@ pub(in crate::ui) fn notice(model: &SettingsModel, text: &olo_kit::SharedString,
             }))
             .relative()
             .w(px(width))
+            .min_w_0()
             .occlude()
             .flex()
             .flex_row()
