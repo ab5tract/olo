@@ -145,14 +145,43 @@ else
         if [ -e "$bin/$file" ]; then
             [ -f "$bin/$file" ]
             cp -p "$bin/$file" "$backup/$file"
+            if [ "$file" != rex ]; then ln -T "$bin/$file" "$work/old-$file"; fi
         fi
+        if [ "$file" != rex ]; then ln -T "$work/$file" "$work/new-$file"; fi
     done
     check_version "$work/rex" "$version" "$commit"
     check_previous
+
+    # A successful final rename removes the staged executable. After that
+    # point the new server may have started, so never downgrade it here.
+    finish_archive() {
+        if [ -f "$work/rex" ]; then
+            for helper in rex-net-pair rex-net-tailscale; do
+                # Preserve a separate replacement, even at the same path.
+                [ ! -L "$bin/$helper" ] && [ "$bin/$helper" -ef "$work/new-$helper" ] || continue
+                if [ -f "$work/old-$helper" ]; then
+                    mv -fT "$work/old-$helper" "$bin/$helper" || continue
+                else
+                    rm -f -- "$bin/$helper" || continue
+                fi
+            done
+        fi
+        rm -rf -- "$work"
+    }
+    trap 'finish_archive' EXIT
+    trap 'exit 1' HUP INT TERM
     echo olo-rex:install
-    for file in rex-net-tailscale rex-net-pair rex; do
-        if [ -f "$work/$file" ]; then mv -fT "$work/$file" "$bin/$file"; fi
+    for file in rex-net-tailscale rex-net-pair; do
+        [ -f "$work/$file" ] || continue
+        [ ! -L "$bin/$file" ]
+        if [ -f "$work/old-$file" ]; then
+            [ "$bin/$file" -ef "$work/old-$file" ]
+        else
+            [ ! -e "$bin/$file" ]
+        fi
+        mv -fT "$work/$file" "$bin/$file"
     done
+    mv -fT "$work/rex" "$bin/rex"
     if [ ! -e "$bin/rex-open" ] && [ ! -L "$bin/rex-open" ]; then ln -s rex "$bin/rex-open"; fi
     echo olo-rex:verify
     check_version "$bin/rex" "$version" "$commit"

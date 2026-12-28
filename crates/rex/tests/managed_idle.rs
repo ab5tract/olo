@@ -501,9 +501,55 @@ if [ -f /work/damaged ]; then printf damaged >"$2"; fi
     assert!(!installed.join("rex-net-pair").exists());
     fs::remove_file("/work/damaged")?;
 
+    // Fail the last rename after both new helpers are visible. One replaced
+    // an existing file. The other did not exist in the older installation.
+    let tailscale = installed.join("rex-net-tailscale");
+    let pair = installed.join("rex-net-pair");
+    fs::write(&tailscale, b"original helper")?;
+    fs::set_permissions(&tailscale, fs::Permissions::from_mode(0o750))?;
+    fs::write(
+        "/work/tools/mv",
+        r#"#!/bin/sh
+set -eu
+if [ "$3" = /usr/local/bin/rex ]; then
+    [ -x /usr/local/bin/rex-net-pair ] && [ -x /usr/local/bin/rex-net-tailscale ] || exit 40
+    if [ -f /work/other ]; then
+        /usr/bin/mv -fT /work/other /usr/local/bin/rex-net-pair
+    fi
+    printf 'reject' >/work/rejected
+    exit 17
+fi
+exec /usr/bin/mv "$@"
+"#,
+    )?;
+    fs::set_permissions("/work/tools/mv", fs::Permissions::from_mode(0o700))?;
+    for replaced in [false, true] {
+        if replaced {
+            fs::write("/work/other", b"separate replacement")?;
+        }
+        let plan = manage::look(&mut machine, true).await.map_err(|e| e.why)?.update_plan(Some(Channel::Snapshot))?;
+        let failed = upgrade::apply(&mut machine, &plan, true, &cancel, &mut |_| {}).await.unwrap_err();
+        assert!(failed.why.contains("installing Rex") && failed.why.contains("exit 17"));
+        assert_eq!(fs::read("/work/rejected")?, b"reject");
+        fs::remove_file("/work/rejected")?;
+        assert_eq!(digest(EXE)?, original);
+        assert_eq!(fs::read(SETTINGS)?, settings);
+        assert!(fs::read(&tailscale)? == b"original helper", "The old executable was left with the staged helper");
+        assert_eq!(fs::metadata(&tailscale)?.permissions().mode() & 0o777, 0o750);
+        if replaced {
+            assert!(fs::read(&pair)? == b"separate replacement");
+            fs::remove_file(&pair)?;
+        } else {
+            assert!(!pair.exists(), "The failed installation left a new network helper");
+        }
+    }
+    assert_eq!(machine.writes, 3);
+    fs::remove_file("/work/tools/mv")?;
+    eprintln!("PASS interrupted helper replacement restored the prior helper and preserved a separate change");
+
     let plan = manage::look(&mut machine, true).await.map_err(|e| e.why)?.update_plan(Some(Channel::Snapshot))?;
     let updated = upgrade::apply(&mut machine, &plan, true, &cancel, &mut |_| {}).await.map_err(|e| e.why)?;
-    assert_eq!(machine.writes, 2);
+    assert_eq!(machine.writes, 4);
     assert_eq!(updated.upgrade.commit, COMMIT);
     assert_eq!(updated.upgrade.activation(), Activation::Unverified);
     let backup = Path::new(updated.upgrade.recovery.as_deref().ok_or("Missing system recovery path")?);
@@ -518,9 +564,9 @@ if [ -f /work/damaged ]; then printf damaged >"$2"; fi
     assert!(revert.downgrade);
     assert_eq!(revert.candidate.sha256, PREVIOUS[0].2);
     assert!(upgrade::apply(&mut machine, &revert, false, &cancel, &mut |_| {}).await.is_err());
-    assert_eq!(machine.writes, 2);
+    assert_eq!(machine.writes, 4);
     let restored = upgrade::apply(&mut machine, &revert, true, &cancel, &mut |_| {}).await.map_err(|e| e.why)?;
-    assert_eq!(machine.writes, 3);
+    assert_eq!(machine.writes, 5);
     assert_eq!(restored.upgrade.version, PREVIOUS[0].0);
     assert_eq!(digest(EXE)?, original);
     let next = Path::new(restored.upgrade.recovery.as_deref().ok_or("Missing second recovery path")?);
