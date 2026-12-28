@@ -296,6 +296,13 @@ impl Marks {
     }
 }
 
+// MonthPicker shows six weeks including the adjacent months' days.
+// One baseline per row keeps marked and unmarked numbers aligned.
+fn dots_in_view(days: &[Day], start: Day) -> bool {
+    let next = days.partition_point(|d| *d < start);
+    days.get(next).is_some_and(|&d| d <= start.plus((WEEKS * 7 - 1) as i64))
+}
+
 pub struct MonthGrid {
     name: SharedString,
     year: i32,
@@ -429,6 +436,9 @@ impl IntoElement for MonthGrid {
             let (chosen_ground, on_chosen) = (style::c(p.menu_selected_background), style::c(p.menu_selected_item_text));
             let accent = if p.is_dark() { style::c(olo_theme::readable(p.hue(olo_theme::Hue::Blue), p.panel_background, 4.5)) } else { style::c(p.control_highlight) };
             let marks = Marks::of(pitch);
+            // The calendar keeps a band for incoming events. A date
+            // picker knows its marks and can center a month without dots.
+            let reserve_dots = picker.is_none() || dots_in_view(&marked, start);
             let hover = g.node_state::<State>().hover;
             let mut parts: Vec<(Bounds<Pixels>, Part)> = Vec::with_capacity(WEEKS * 7 + 2);
             let corner = b.origin;
@@ -539,7 +549,7 @@ impl IntoElement for MonthGrid {
                 // (With its dot, in the middle of its box as it's drawn:
                 // `Marks::in_box`.)
                 let (number_at, dot_at) = marks.in_box(f32::from(mark.size.height));
-                let mid = mark.top() + px(number_at);
+                let mid = if reserve_dots { mark.top() + px(number_at) } else { mark.center().y };
                 style::label(g, mark.center().x, mid, style::Align::Center, day.day.to_string(), style::DETAIL_SIZE, style::ui_font(weight), ink);
                 // Something's on it: a dot under its number, inside its
                 // box, in the box's own ink where it's boxed (white on the
@@ -629,6 +639,18 @@ impl IntoElement for MonthGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_picker_reserves_room_only_for_dots_in_the_six_visible_weeks() {
+        let start = Day::new(2026, 11, 29);
+        let before = start.plus(-1);
+        let after = start.plus(42);
+        assert!(!dots_in_view(&[], start));
+        assert!(!dots_in_view(&[before, after], start));
+        for offset in [0, 15, 41] {
+            assert!(dots_in_view(&[before, start.plus(offset), after], start));
+        }
+    }
 
     /// A click goes to the day under it wherever the month's column has
     /// scrolled it to: by its parts from its own corner, not by where they

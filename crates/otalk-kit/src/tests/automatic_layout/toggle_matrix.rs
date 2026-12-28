@@ -504,3 +504,47 @@ fn disabling_the_focused_grid_releases_the_keyboard_and_keeps_the_cursor() {
     assert_eq!(read(w, "Last assignment"), "1,0/0,2/yes");
     w.close();
 }
+
+#[test]
+fn a_toolbar_and_a_wide_matrix_open_close_to_the_last_row_and_still_tile() {
+    let _lint = Lint::new();
+    let source = r#"app Duty {
+        state choice = 0
+        view {
+            Panel(density:.compact) {
+                Toolbar(density:.compact) {
+                    if choice == 0 { Button("Edit") } else { Button("Done") }
+                    Choices(["Day","Night"],choice,name:"Shift",presentation:.menu,change:i=>choice=i)
+                    actions()
+                }
+                shifts()
+            }
+        }
+    }
+    view actions() { CommandMenu("Options") { Button("Clear") } }
+    view shifts() {
+        let short = ["1","2","3","4","5","6","7","8"]
+        ToggleMatrix(["Deck","Cabin","Radio","Dock"],["Day 1","Day 2","Day 3","Day 4","Day 5","Day 6","Day 7","Day 8"],
+            filled(4, with:filled(8, with:false)),name:"Schedule",short_columns:short)
+    }"#;
+    let program = Arc::new(compile(Inputs { app: source, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show())));
+    let (width, height) = crate::opening_size(&program);
+    let desk = Desktop::new("olo.otalk-layout", "Layout", move || Ok(otalk_runtime::Runtime::new(program.clone())?)).size(width, height);
+    let mut hub = Hub::new(Arc::new(desk.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let w = &hub.windows[&1];
+    wait(w);
+    for scale in SCALES {
+        for (x, y) in [(width as u32, height as u32), (330, 207)] {
+            let nodes = room(w, x, y, scale);
+            assert_eq!(nodes.iter().filter(|n| n.role == "CheckBox" && !n.offscreen).count(), 32);
+            let last = named(&nodes, "Dock, Day 8");
+            inside(last, x, y);
+            if x == width as u32 {
+                let below = height - bottom(last);
+                assert!((m::SPACING..=m::WINDOW_INSET + m::SPACING).contains(&below), "{below} points below the last row at {scale}×");
+            }
+        }
+    }
+    w.close();
+}

@@ -1142,6 +1142,54 @@ fn a_picker_can_arrive_in_an_unchanged_panel_and_fold_again_without_moving_the_f
 }
 
 #[test]
+fn a_workspace_folds_the_month_before_it_hides_the_form_actions() {
+    let _lint = Lint::new();
+    let app = r#"app Visits {
+        state site = "Cedar Landing"
+        state done: Date? = date(2028, 2, 29)
+        view { Workspace(balance: .even) {
+            Pane(.list) { ItemList(name: "Saved visits") { ListItem { Text("Union Bay") } } }
+            Pane(.detail) {
+                Form {
+                    Labeled("Site") { Field(site, change: t => site = t) }
+                    Labeled("Done on") { DatePicker(done, id: "done", change: d => done = d) }
+                    ActionBar {
+                        Button("Back", kind: .back, press: () => {})
+                        Button("Start Outing", kind: .main, disabled: done == none, press: () => {})
+                    }
+                }
+            }
+        } }
+    }"#;
+    let leap = Day::new(2028, 2, 29);
+    let hub = open_log(app, leap, None);
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        room(w, 840, 560, scale);
+        focus_field(w);
+        for (draft, valid) in [("2027-02-29", false), ("2028-02-29", true)] {
+            type_date(w, draft);
+            for (width, height) in [(840, 560), (330, 207), (840, 560), (360, 432)] {
+                let nodes = room(w, width, height, scale);
+                let start = named(&nodes, "Start Outing");
+                inside(start, width, height);
+                assert_eq!(start.enabled, valid);
+                assert_eq!(nodes.iter().any(|n| n.role == "Error" && !n.offscreen), !valid);
+                assert_eq!(field(w).value.as_deref(), Some(draft));
+                if width == 840 {
+                    inside(named(&nodes, &leap.said()), width, height);
+                } else {
+                    absent(&nodes, &[&leap.said()]);
+                    let other = if width == 330 { "Back" } else { "Saved visits" };
+                    inspect(&nodes, &[other, "Start Outing"], width, height);
+                }
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
 fn a_constrained_date_field_in_a_wide_panel_uses_its_popup() {
     let _lint = Lint::new();
     for size in ["width:140", "height:24", "max_height:32,clip:true"] {

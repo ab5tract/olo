@@ -495,7 +495,15 @@ fn panes<'a>(n: &Node, outer: f32, flow: Flow<'a>, mut draw: impl FnMut(&Node, b
         // A command at the bottom of a form ends that pane's section.
         // A list across the divider has its own rows and baselines.
         let item = draw(pane, false, inside).relative().child(canvas(olo_kit::review::container).paint_key(0).absolute().inset_0());
-        group = group.child(if across || fills(pane) { stretch(item, weight) } else { item.flex_shrink_0() });
+        group = group.child(if across || fills(pane) {
+            stretch(item, weight)
+        } else if count == 1 && automatic(pane) {
+            // Measure the lone pane against the workspace. A pane as
+            // tall as its form can never report that the form overflowed.
+            item.flex_1()
+        } else {
+            item.flex_shrink_0()
+        });
     }
     group
 }
@@ -750,7 +758,10 @@ impl Controls {
                     // A flexible sibling consumes the remaining height.
                     // It can shrink to zero before the footer moves.
                     let flexible = children(n).any(|c| c.number("grow").is_some_and(|grow| grow > 0.) || fills(c) && automatic(c));
-                    inside.month_space = if flexible { None } else { last.and_then(|child| self.month.available(n, child, panel_inset)) };
+                    // A stacked form sizes its pane. Keeping a month from
+                    // a wider layout would take that height from the list.
+                    let natural = kind == "Pane" && flow.stacked && automatic(n);
+                    inside.month_space = if flexible || natural { None } else { last.and_then(|child| self.month.available(n, child, panel_inset)) };
                 }
                 let mut packed = false;
                 let mut visible = n.visible_children(flow.viewport.0, height).filter(|c| !matches!(c.kind.as_str(), "Title" | "Commands")).peekable();
