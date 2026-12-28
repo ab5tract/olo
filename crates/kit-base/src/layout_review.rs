@@ -460,6 +460,12 @@ fn showing(p: &Parts) -> impl Iterator<Item = &Control> {
     p.controls.iter().filter(|c| c.clickable && c.role != "Window" && c.shown().is_positive())
 }
 
+// A shared edge can differ by one representable value when restored
+// from separate origins and widths. Keep larger protrusions visible.
+fn encloses(outer: Rect, inner: Rect) -> bool {
+    outer.min.x.next_down() <= inner.min.x && outer.min.y.next_down() <= inner.min.y && outer.max.x.next_up() >= inner.max.x && outer.max.y.next_up() >= inner.max.y
+}
+
 /// Controls laid out to nothing, cut off by what they're in or by the
 /// window's edge, or over each other.
 fn controls(p: &Parts, screen: Rect, out: &mut Vec<Finding>) {
@@ -479,7 +485,7 @@ fn controls(p: &Parts, screen: Rect, out: &mut Vec<Finding>) {
     for button in p.controls.iter().filter(|c| c.role == "Button" && c.clip.expand(SAME).contains_rect(c.rect)) {
         for icon in p.icons.iter().filter(|i| i.whole) {
             let over = button.rect.intersect(icon.rect);
-            if over.width() > 1.0 && over.height() > 1.0 && !button.rect.contains_rect(icon.rect) && !icon.rect.contains_rect(button.rect) {
+            if over.width() > 1.0 && over.height() > 1.0 && !encloses(button.rect, icon.rect) && !encloses(icon.rect, button.rect) {
                 push(out, finding(Level::Error, "overlap", format!("{} and an icon overlap by {:.1}×{:.1}", button.said(), over.width(), over.height()), over));
             }
         }
@@ -491,7 +497,7 @@ fn controls(p: &Parts, screen: Rect, out: &mut Vec<Finding>) {
             let over = ra.intersect(rb);
             // (One inside the other is a control in a row, a cell in a
             // list: not over it.)
-            if over.width() > 1.0 && over.height() > 1.0 && !ra.contains_rect(rb) && !rb.contains_rect(ra) {
+            if over.width() > 1.0 && over.height() > 1.0 && !encloses(ra, rb) && !encloses(rb, ra) {
                 push(out, finding(Level::Error, "overlap", format!("{} and {} overlap by {:.1}×{:.1}", a.said(), b.said(), over.width(), over.height()), over));
             }
         }
@@ -1714,6 +1720,25 @@ mod tests {
         assert_eq!(found(&row(Some(true))), 0);
         assert_eq!(found(&row(Some(false))), 0, "the stretch across a dimmed button was taken for a gap");
         assert_eq!(found(&row(None)), 1);
+    }
+
+    #[test]
+    fn a_menu_flush_with_its_row_survives_fractional_rounding() {
+        // At 1.5× these two controls both end at device pixel 439.
+        let mut row = button("Trip", 0., "[trip]");
+        row.role = "ListItem".into();
+        row.rect = Rect::from_min_size(pos2(24.666668, 82.66667), 268., 24.);
+        let mut menu = button("More", 0., "[trip, more]");
+        menu.rect = Rect::from_min_size(pos2(212.66667, 82.66667), 80., 24.);
+        assert_eq!(row.rect.max.x.next_up(), menu.rect.max.x);
+        for (end, collides) in [(menu.rect.max.x, false), (menu.rect.max.x.next_up(), true), (row.rect.max.x + 0.5, true)] {
+            menu.rect.max.x = end;
+            for controls in [vec![row.clone(), menu.clone()], vec![menu.clone(), row.clone()]] {
+                let parts = Parts { controls, ..Parts::default() };
+                let found = review(&parts, 330., 207., 1.5);
+                assert_eq!(found.iter().any(|f| f.kind == "overlap"), collides, "{end}: {found:?}");
+            }
+        }
     }
 
     #[test]
