@@ -270,14 +270,14 @@ impl RexWindow {
         let id = args.and_then(|a| a["window_id"].as_str());
         let block = args.and_then(|a| a["block_id"].as_str());
         let unread = provider == "client.tab.unread";
-        let block = if unread && id.is_none() && block.is_none() {
-            let Some(focused) = selected_block(&session) else { return ProviderRun::refused("Choose a pane first.") };
+        let Some(tab) = target_tab(&session, id, block) else { return ProviderRun::refused("The requested tab or pane is no longer available.") };
+        let block = if unread {
+            let Some(focused) = block.or_else(|| crate::workspace::focused(tab)) else { return ProviderRun::refused("Choose a pane first.") };
             Some(focused)
         } else {
-            block
+            None
         };
         let explicit = args.and_then(|a| a[if unread { "unread" } else { "muted" }].as_bool());
-        let Some(tab) = target_tab(&session, id, block) else { return ProviderRun::refused("The requested tab or pane is no longer available.") };
         let mut st = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
         let current = st.hosts.get(&host).and_then(|h| h.sessions.get(&session.session_id));
         if !current.is_some_and(|view| view.revision == session.revision && target_tab(view, Some(&tab.window_id), block).is_some()) {
@@ -399,7 +399,11 @@ mod tests {
         assert!(matches!(mark(json!({"unread":false})), ProviderRun::Ready(Ok(Value::Bool(false)))));
         assert_eq!(marks(), (true, false));
         assert!(matches!(mark(json!({"window_id":"w","unread":false})), ProviderRun::Ready(Ok(Value::Bool(false)))));
-        assert_eq!(marks(), (false, false));
+        assert_eq!(marks(), (true, false));
+        assert!(matches!(mark(json!({"window_id":"w"})), ProviderRun::Ready(Ok(Value::Bool(true)))));
+        assert_eq!(marks(), (true, true));
+        assert!(matches!(mark(json!({"window_id":"w","block_id":"a","unread":false})), ProviderRun::Ready(Ok(Value::Bool(false)))));
+        assert_eq!(marks(), (false, true));
     }
 
     #[test]

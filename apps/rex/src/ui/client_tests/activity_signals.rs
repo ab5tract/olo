@@ -273,6 +273,31 @@ fn each_program_status_routes_to_the_selected_channels() {
 }
 
 #[test]
+fn enabling_sounds_alone_plays_the_default_blocked_failure_and_completion_cues() {
+    let Some(desk) = fixture("enabling_sounds_alone_plays_the_default_blocked_failure_and_completion_cues") else { return };
+    switch(&desk, "dock_badge", false);
+    switch(&desk, "system_notifications", false);
+    let master = "client.setting.notifications.activity.sounds";
+    report(&desk, Some("error"));
+    assert!(take().is_empty());
+    read(&desk);
+    report(&desk, None);
+    assert_eq!(desk.run(master), true);
+    for (state, cue) in [("working", None), ("blocked", Some("message-new-instant")), ("error", Some("dialog-error")), ("done", Some("complete"))] {
+        report(&desk, Some(state));
+        let expected: Vec<_> = cue.map(|name| Sent::Cue(name.into(), 0.65)).into_iter().collect();
+        assert_eq!(take(), expected, "{state}");
+        read(&desk);
+        report(&desk, None);
+    }
+    setting(&desk, "status_error", json!({"sound":false}));
+    assert_eq!(desk.run(master), false);
+    assert_eq!(desk.run(master), true);
+    report(&desk, Some("error"));
+    assert!(take().is_empty(), "The master switch replaced an explicit per-status choice.");
+}
+
+#[test]
 fn master_switches_and_mute_leave_the_activity_row_independent() {
     let Some(desk) = fixture("master_switches_and_mute_leave_the_activity_row_independent") else { return };
     for visible in [false, true, false] {
@@ -367,6 +392,18 @@ fn generated_titles_keep_later_manual_names_in_the_strip_and_the_sidebar() {
     let titles = ["Compiler", "Studio", "Package", "Studio 2"];
     names(false, titles);
     names(true, ["Studio 3", "Studio", "Studio 4", "Studio 2"]);
+    names(false, titles);
+    {
+        let state = desk.hub.state.lock().unwrap();
+        for (id, name) in [("edit", "make"), ("task", "less"), ("package", "cargo")] {
+            let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: id.into() };
+            state.blocks[&key].lock().unwrap().process = Some(olo_rex_client::TerminalProcessSnapshot {
+                foreground: Some(olo_rex_client::ProcessInfo { pid: 420, name: name.into(), ..Default::default() }),
+                ..Default::default()
+            });
+        }
+    }
+    names(true, ["make", "Studio", "cargo", "Studio 2"]);
     names(false, titles);
 }
 

@@ -92,7 +92,7 @@ impl Setting {
             Kind::Number(n, ..) => json!(n),
             Kind::Status(sound) => {
                 let alert = sound != "loading";
-                json!({"tabs":true, "dock_badge":alert, "notifications":alert, "sound":false, "sound_name":sound})
+                json!({"tabs":true, "dock_badge":alert, "notifications":alert, "sound":alert, "sound_name":sound})
             }
         }
     }

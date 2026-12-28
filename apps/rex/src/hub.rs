@@ -2400,8 +2400,12 @@ pub fn session_tab_names(st: &HubState, host_key: &str, sess: &olo_rex_client::S
                     let program = g.program_title();
                     let home = process.and_then(|p| p.home.as_deref()).or(local.as_deref());
                     // An explicitly named tab still wins in tab_names.
-                    let source = if generated && (!g.pwd.is_empty() || program.is_some()) { "" } else { &g.title };
-                    title = tab_title(source, &g.label, program.as_deref(), &g.pwd, home);
+                    title = if generated && let Some(name) = program.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        name.to_owned()
+                    } else {
+                        let source = if generated && !g.pwd.is_empty() { "" } else { &g.title };
+                        tab_title(source, &g.label, program.as_deref(), &g.pwd, home)
+                    };
                     pwd = g.pwd.clone();
                     break;
                 }
