@@ -338,6 +338,28 @@ impl PaneFrame {
         if self.strip.is_some() && !self.side() { widgets::STRIP_HEIGHT } else { 0. }
     }
 
+    pub(super) fn place_modes(&mut self, modes: &mut mode_status::Modes) {
+        if !modes.active() {
+            return;
+        }
+        let side = self.side();
+        let Some(strip) = self.strip.take() else { return };
+        let labels = std::mem::take(modes).row();
+        self.strip = Some(if side {
+            div().w(px(SIDE_WIDTH)).h_full().flex_shrink_0().flex().flex_col().child(div().flex_1().min_h_0().child(strip)).child(div().w_full().flex_shrink_0().p(px(m::TIGHT)).children(labels))
+        } else {
+            div()
+                .w_full()
+                .h(px(widgets::STRIP_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(strip))
+                .child(div().max_w(olo_kit::relative(0.4)).min_w_0().px(px(m::TIGHT)).children(labels))
+        });
+    }
+
     pub(super) fn notice_area(&self, header: f32) -> Element {
         let area = div().absolute().inset_0().top(px(header));
         if !self.overlay_visible {

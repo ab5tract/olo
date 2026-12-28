@@ -67,6 +67,13 @@ class Status(layouts["Layouts"]):
                 if (retry != failed or not pane or pane["enabled"] == (busy or failed) or pane.get("busy", False) != busy
                         or pane.get("value") != status or host.get("value") != "Connected"):
                     raise RuntimeError(f"Wrong terminal state in {name}.")
+                if failed:
+                    banner = next(n for n in visible if n["role"] == "Status" and n.get("name") == status)
+                    again = next(n for n in visible if n["role"] == "Button" and n.get("name") == "Try Again")
+                    top = again["y"] - banner["y"]
+                    bottom = banner["height"] - top - again["height"]
+                    if min(top, bottom) <= 0 or abs(top - bottom) * scale > 1.01:
+                        raise RuntimeError(f"Uneven space above and below Try Again in {name}: {top:g} and {bottom:g}.")
                 self.compare(image, stage, mode, scale, window, pane)
         print("Checked", stage, "at five scales in three looks", flush=True)
 

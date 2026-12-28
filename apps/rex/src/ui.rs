@@ -58,6 +58,7 @@ mod desktop_actions;
 mod embedded;
 mod host_tools;
 pub mod menu_provider;
+mod mode_status;
 pub(crate) mod onboarding;
 mod pane_controls;
 mod pane_map;
@@ -3196,6 +3197,7 @@ impl RexWindow {
             pinned: restored.as_ref().and_then(|s| s.pinned.clone()),
             presented: None,
             width: None,
+            modes: mode_status::Modes::default(),
             area: Rc::new(std::cell::Cell::new(olo_kit::Size::default())),
             scale_seen: None,
             shown: terminals_shown.clone(),
@@ -5437,10 +5439,36 @@ impl RexWindow {
             self.last_transcript_ptr = 0;
         }
         use status_parts::{Kind, StatusParts};
-        let status = if crate::alternate::profile().is_some() { self.presentation.status_parts.clone().unwrap_or_else(StatusParts::empty) } else { StatusParts::default() };
+        let alternate = crate::alternate::profile().is_some();
+        let status = if alternate { self.presentation.status_parts.clone().unwrap_or_else(StatusParts::empty) } else { StatusParts::default() };
         let waiting = self.window_requests.review.pending();
         let compact_screen = active_screen_id.is_some() && f32::from(cx.viewport_size().height) < 300.0;
-        let show_status = waiting || self.problem.is_some() || !(compact_screen || status.is_empty());
+        let receiving = alternate && active && owns_keys && self.terminals_shown.get() && self.pending_focus.is_none();
+        let (terminal, copy_mode, target) = self
+            .focused_block_key()
+            .and_then(|bk| {
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let block = st.blocks.get(&bk)?.lock().unwrap_or_else(|e| e.into_inner());
+                let target = if receiving && block.is_terminal && block.copy_mode.is_none() {
+                    let control = st.hosts.get(&bk.host_key).and_then(|host| host.control.clone());
+                    control.map(|control| terminal_actions::TerminalFocus { key: bk, owner: block.frame.owner, control })
+                } else {
+                    None
+                };
+                Some((block.is_terminal, block.copy_mode.as_ref().map(CopyMode::status_text), target))
+            })
+            .unwrap_or_default();
+        if alternate {
+            keymap::configure_terminal(cx, receiving && terminal && copy_mode.is_none());
+            self.update_terminal_focus(target, cx);
+        }
+        let copy_mode = if self.copy_history.is_some() { Some(format!("{}  Esc", olo_kit::words::tr("Searching…"))) } else { copy_mode };
+        let mut modes = mode_status::Modes::new(copy_mode);
+        let sidebar_only = matches!(side_layout, SidePanes::Pane);
+        let show_status = waiting || self.problem.is_some() || !(compact_screen || status.is_empty()) || (sidebar_only && modes.active());
+        if !show_status {
+            frame.place_modes(&mut modes);
+        }
         let panes_el = if let Some(ref scr_id) = active_screen_id
             && self.screen_pane.is_some()
         {
@@ -5561,9 +5589,12 @@ impl RexWindow {
             // (Less the tabs' own column where they stand at the side: with
             // it counted in, a pane's head kept buttons it had no room for.)
             let width = Some(frame.width(total_w - side_w));
-            if child.read(cx).width != width {
+            let pane_modes = if show_status { mode_status::Modes::default() } else { std::mem::take(&mut modes) };
+            let shown = child.read(cx);
+            if shown.width != width || shown.modes != pane_modes {
                 child.update(cx, |pv, cx| {
                     pv.width = width;
+                    pv.modes = pane_modes;
                     cx.invalidate();
                 });
             }
@@ -5632,7 +5663,6 @@ impl RexWindow {
 
         // Keep a floating notice inside the work area. The tab strip,
         // Find bar and pane controls are separate click targets.
-        let sidebar_only = matches!(side_layout, SidePanes::Pane);
         let mut notice = preferences.as_deref().zip(self.floating_notice()).map(|(model, text)| {
             let available = if sidebar_only { total_w } else { frame.width(total_w - side_w) };
             preferences::appearance::notice(model, text, self.notice.serial, available, cx)
@@ -5644,6 +5674,12 @@ impl RexWindow {
                 .is_some_and(|window| settings.pane_header_behavior != BarBehavior::Hidden && (crate::workspace::zoomed(window) || window.all_blocks().nth(1).is_some()));
             let top = if header { split_fit::header(preferences.as_deref()) } else { 0. };
             panes_el.relative().child(frame.notice_area(top).child(notice))
+        } else {
+            panes_el
+        };
+        let panes_el = if !show_status && let Some(labels) = std::mem::take(&mut modes).row() {
+            // A transcript or empty workspace has no terminal pane to label.
+            panes_el.relative().child(frame.notice_area(0.).child(mode_status::inset(labels, false)))
         } else {
             panes_el
         };
@@ -5928,6 +5964,7 @@ impl RexWindow {
                     }))
                     .into_element()
             });
+            let line = mode_status::beside(line, modes.row());
             let fields = status_parts::Fields { line, cancel, transfer, transcript: transcript_tail_status, connection: silent, indicators };
             root = root.child(
                 div()
@@ -5963,33 +6000,6 @@ impl RexWindow {
                             .child(div().relative().flex().flex_row().items_center().gap(px(m::SPACING)).children(status.row(fields, cx))),
                     ),
             );
-        }
-
-        // Mode pill (Copy Mode or Key Mode) anchored bottom-left.
-        let alternate = crate::alternate::profile().is_some();
-        let receiving = alternate && active && owns_keys && self.terminals_shown.get() && self.pending_focus.is_none();
-        let (terminal, copy_mode, target) = self
-            .focused_block_key()
-            .and_then(|bk| {
-                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                let block = st.blocks.get(&bk)?.lock().unwrap_or_else(|e| e.into_inner());
-                let target = if receiving && block.is_terminal && block.copy_mode.is_none() {
-                    let control = st.hosts.get(&bk.host_key).and_then(|host| host.control.clone());
-                    control.map(|control| terminal_actions::TerminalFocus { key: bk, owner: block.frame.owner, control })
-                } else {
-                    None
-                };
-                Some((block.is_terminal, block.copy_mode.as_ref().map(CopyMode::status_text), target))
-            })
-            .unwrap_or_default();
-        if alternate {
-            keymap::configure_terminal(cx, receiving && terminal && copy_mode.is_none());
-            self.update_terminal_focus(target, cx);
-        }
-        let copy_mode = if self.copy_history.is_some() { Some(format!("{}  Esc", olo_kit::words::tr("Searching…"))) } else { copy_mode };
-        let mode_pill_text = copy_mode.or_else(|| app().keymap.active_mode_name().map(|m| format!("MODE: {}", m.to_uppercase())));
-        if let Some(pill) = mode_pill_text {
-            root = root.child(overlays::render_mode_pill(pill));
         }
 
         // Which-Key Sequence Hints HUD when waiting on a multi-chord prefix.
@@ -8271,6 +8281,7 @@ pub struct PanesView {
     /// width was shared, the sidebar's in it, and a head kept buttons it
     /// had no room for: Opus's look at Activity, 2026-11-24.)
     width: Option<f32>,
+    modes: mode_status::Modes,
     /// How large its own area is, as it was last laid out: what a
     /// floating layer's place is a share of, and what a drag of one is
     /// measured against.
@@ -8335,9 +8346,6 @@ impl View for PanesView {
         let (area_now, area_told) = (self.area.clone(), cx.messenger());
         let (in_front, shown) = ((hk.clone(), sid.clone(), win_view.window_id.clone()), self.shown.clone());
         let mut layer_stack = div().relative().size_full().overflow_hidden().on_bounds_changed(move |b: &Bounds<Pixels>, wcx| {
-            if crate::alternate::profile().is_some() {
-                wcx.window_state::<pane_controls::GridBounds>().frame = *b;
-            }
             if area_now.get() != b.size {
                 let first = area_now.get() == olo_kit::Size::default();
                 area_now.set(b.size);
@@ -8365,7 +8373,6 @@ impl View for PanesView {
         let can_minimize = crate::workspace::surfaces(&win_view).nth(1).is_some();
         let target = minimum.as_ref().and_then(|_| pane_controls::TabTarget::new(self, hk, &sess, &win_view, can_minimize));
         let dock = *cx.window_state::<Option<pane_controls::Dock>>();
-        let tray = dock.zip(target.clone()).and_then(|(dock, tab)| dock.render(tab, &win_view, is_local, vp_w, cx));
         *cx.window_state::<Option<Rc<pane_controls::TabTarget>>>() = target;
         let mut minimized_bar = div().absolute().right(px(m::SPACING)).bottom(px(m::SPACING)).occlude().flex().flex_row().gap(px(m::TIGHT));
         let mut has_minimized = false;
@@ -8388,6 +8395,8 @@ impl View for PanesView {
             }
         }
 
+        // Without a status line or tab strip, only the focused pane takes the labels.
+        let mut modes = self.modes.clone().row();
         for surface in crate::workspace::surfaces(&win_view) {
             let fl = surface.layer;
             let b = surface.head;
@@ -8413,7 +8422,7 @@ impl View for PanesView {
             if fl.layer_kind() == LayerKind::Tiled {
                 let pane = match layout(vp_w, vp_h, cx) {
                     Some((node, area, outline)) => {
-                        render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx).children(outline)
+                        render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, &mut modes, cx).children(outline)
                     }
                     None => render_single_pane(
                         bk,
@@ -8428,6 +8437,7 @@ impl View for PanesView {
                         &metrics,
                         pad,
                         self,
+                        &mut modes,
                         cx,
                     ),
                 };
@@ -8478,9 +8488,9 @@ impl View for PanesView {
                 let (press_bar, press_corner) = (front.clone(), front.clone());
                 let pane = match tree {
                     Some((node, area, outline)) => {
-                        render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx).children(outline)
+                        render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, &mut modes, cx).children(outline)
                     }
-                    None => render_single_pane(bk, &host_label, is_local, focused, zoomed, false, (width, height), &settings, &active_theme, &metrics, pad, self, cx),
+                    None => render_single_pane(bk, &host_label, is_local, focused, zoomed, false, (width, height), &settings, &active_theme, &metrics, pad, self, &mut modes, cx),
                 };
                 let (moved_bar, moved_corner) = (moved.clone(), moved);
                 let (hk_move, sid_move, lid_move) = (hk.clone(), sid.clone(), lid.clone());
@@ -8558,7 +8568,7 @@ impl View for PanesView {
                                 })
                                 .child(head_ground(focused, style::key(("float-head", focused)), bars))
                                 .child(head_icon(fl_activity, fl_help, fl_runs || fl_activity != AgentActivity::Idle))
-                                .child(div().flex_1().min_w_0().child(head_title(fl_title, focused, bars)))
+                                .child(div().flex_1().min_w_0().child(mode_status::beside(head_title(fl_title, focused, bars), if focused { modes.take() } else { None })))
                                 .child(
                                     // (A press on a button is the button's, not the beginning of a move.)
                                     div()
@@ -8619,11 +8629,16 @@ impl View for PanesView {
             }
         }
 
+        if let Some(labels) = modes {
+            layer_stack = layer_stack.child(mode_status::inset(labels, has_minimized));
+        }
         if has_minimized {
             layer_stack = layer_stack.child(minimized_bar);
         }
-        *cx.window_state::<Option<Rc<pane_controls::TabTarget>>>() = None;
-        layer_stack.children(tray)
+        let target = cx.window_state::<Option<Rc<pane_controls::TabTarget>>>().take();
+        let Some(dock) = dock else { return layer_stack };
+        let bar = target.and_then(|target| dock.render(target, &win_view, is_local, vp_w, cx));
+        pane_controls::GridBounds::layout(dock, layer_stack, bar)
     }
 }
 
@@ -8642,12 +8657,13 @@ fn render_layout_node(
     metrics: &Metrics,
     pad: (f32, f32),
     panes: &PanesView,
+    modes: &mut Option<Element>,
     cx: &mut olo_kit::Cx<PanesView>,
 ) -> Element {
     if let Some(split) = &node.split {
         let (eff_horiz, ratio, before, after) = area.parts(split);
-        let before_el = render_layout_node(&split.before, before, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, panes, cx);
-        let after_el = render_layout_node(&split.after, after, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, panes, cx);
+        let before_el = render_layout_node(&split.before, before, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, panes, modes, cx);
+        let after_el = render_layout_node(&split.after, after, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, panes, modes, cx);
         let split_id = split.split_id.clone();
         let split_id_drag = split.split_id.clone();
         let hk_d = host_key.to_owned();
@@ -8751,7 +8767,7 @@ fn render_layout_node(
     {
         let bk = BlockKey { host_key: host_key.to_owned(), session_id: session_id.to_owned(), block_id: bid.clone() };
         let focused = focus == Some(bid.as_str());
-        return render_single_pane(bk, host_label, is_local, focused, false, true, (area.width, area.height), settings, active_theme, metrics, pad, panes, cx);
+        return render_single_pane(bk, host_label, is_local, focused, false, true, (area.width, area.height), settings, active_theme, metrics, pad, panes, modes, cx);
     }
 
     div().size_full()
@@ -8820,7 +8836,7 @@ fn retry_terminal_panel(key: BlockKey, block: Arc<Mutex<crate::hub::BlockRuntime
     if available < controls + label || size.1 < 2.0 * m::CONTROL_HEIGHT + 2.0 * m::TIGHT {
         return area.child(panel.child(again.min_width(0.).max_width(available).tip(message)));
     }
-    let banner = Banner::inline(Tone::Failure, "", message).trailing(again);
+    let banner = Banner::inline(Tone::Failure, "", message).trailing(again.height(m::CONTROL_HEIGHT));
     area.child(panel.w(px((controls + label + m::TIGHT).min(available))).child(banner))
 }
 
@@ -8855,6 +8871,7 @@ fn render_single_pane(
     metrics: &Metrics,
     pad: (f32, f32),
     panes: &PanesView,
+    modes: &mut Option<Element>,
     cx: &mut olo_kit::Cx<PanesView>,
 ) -> Element {
     let win_id = panes.win_id;
@@ -8962,7 +8979,7 @@ fn render_single_pane(
         let bars = preferences.as_deref().map(|model| preferences::appearance::Bars::new(model, active_theme)).unwrap_or_default().with_program(program);
         let head_bg = head_ground(focused, key, bars);
         let icon_el = head_icon(activity, pane_help.clone(), runs_agent || activity != AgentActivity::Idle);
-        let title_el = head_title(title_paint.clone(), focused, bars);
+        let title_el = mode_status::beside(head_title(title_paint.clone(), focused, bars), if focused { modes.take() } else { None });
 
         let mut bar = div()
             .relative()

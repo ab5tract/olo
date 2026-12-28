@@ -41,12 +41,6 @@ impl Corner {
             Self::BottomRight => "Bottom Right",
         }
     }
-
-    fn place(self, bar: Element) -> Element {
-        let gap = px(m::SPACING);
-        let bar = if matches!(self, Self::TopLeft | Self::TopRight) { bar.top(gap) } else { bar.bottom(gap) };
-        if matches!(self, Self::TopLeft | Self::BottomLeft) { bar.left(gap) } else { bar.right(gap) }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +161,26 @@ fn room(width: f32, count: usize) -> (usize, f32) {
 }
 
 impl Dock {
+    // The terminal measures the space left by the row. Moving it to the
+    // opposite edge changes the grid origin without covering any cells.
+    fn place(self, panes: Element, bar: Element) -> Element {
+        let row = div()
+            .w_full()
+            .h(px(crate::settings::PANE_HEADER + 2. * m::TIGHT))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .items_center()
+            .px(px(m::SPACING))
+            .bg(style::c(theme::palette().panel_background));
+        let row = if matches!(self.corner, Corner::TopRight | Corner::BottomRight) { row.justify_end() } else { row };
+        let row = row.id("rex-taskbar-row").child(bar);
+        let stack = div().size_full().overflow_hidden().flex().flex_col();
+        let panes = panes.flex_1().min_h_0();
+        if matches!(self.corner, Corner::TopLeft | Corner::TopRight) { stack.child(row).child(panes) } else { stack.child(panes).child(row) }
+    }
+
     pub(in crate::ui) fn render(self, target: Rc<TabTarget>, tab: &WindowView, local: bool, width: f32, cx: &olo_kit::Cx<PanesView>) -> Option<Element> {
         let mut chips = Vec::new();
         for layer in &tab.layers {
@@ -186,7 +200,7 @@ impl Dock {
         }
 
         let (visible, limit) = room(width, chips.len());
-        let mut bar = div().id("rex-float-tray").absolute().occlude().flex().flex_row().gap(px(m::TIGHT));
+        let mut bar = div().id("rex-float-tray").flex_shrink_0().occlude().flex().flex_row().gap(px(m::TIGHT));
         for (i, chip) in chips.iter().take(visible).enumerate() {
             let current = target.clone();
             let layer = chip.layer.clone();
@@ -254,14 +268,34 @@ impl Dock {
                     drag(&to, cx);
                 }
             });
-        Some(self.corner.place(bar))
+        Some(bar)
     }
 }
 
 #[derive(Default)]
 pub(in crate::ui) struct GridBounds {
-    pub(in crate::ui) frame: Bounds<Pixels>,
+    frame: Bounds<Pixels>,
     start: Option<Point<Pixels>>,
+}
+
+impl GridBounds {
+    // A view keeps its root bounds across body changes. Give the dock
+    // its own child so it receives the first frame even when the tab
+    // itself hasn't moved. The pane measures afresh on restore, too.
+    pub(in crate::ui) fn layout(dock: Dock, panes: Element, bar: Option<Element>) -> Element {
+        let content = match bar {
+            Some(bar) => dock.place(panes, bar).id("rex-taskbar-grid").on_bounds_changed(|b, cx| cx.window_state::<Self>().update(*b)),
+            None => panes,
+        };
+        div().size_full().child(content)
+    }
+
+    fn update(&mut self, frame: Bounds<Pixels>) {
+        if self.frame != frame {
+            self.start = None;
+            self.frame = frame;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -296,6 +330,72 @@ mod tests {
         assert_eq!(drop(240., 464.), None);
         assert_eq!(drop(180., 152.), None);
         assert_eq!(drop(788., 473.), None);
+    }
+
+    #[test]
+    fn moving_the_taskbar_leaves_both_panes_clear_in_every_corner() {
+        if !crate::ui::client_tests::isolated("ui::pane_controls::taskbar::tests::moving_the_taskbar_leaves_both_panes_clear_in_every_corner", false) {
+            return;
+        }
+        struct Tab(Dock, bool);
+
+        impl View for Tab {
+            type Message = ();
+            fn body(&mut self, _: &mut olo_kit::Cx<Self>) -> Element {
+                let pane = |name: &'static str| div().h_full().flex_1().agent("Terminal", name);
+                let panes = div().relative().size_full().overflow_hidden().flex().flex_row().child(pane("Left")).child(pane("Right"));
+                let panes = panes.on_bounds_changed(|b, cx| *cx.window_state::<Bounds<Pixels>>() = *b);
+                let bar = self.1.then(|| div().w(px(140.)).h(px(crate::settings::PANE_HEADER)).agent("Button", "Restore"));
+                GridBounds::layout(self.0, panes, bar)
+            }
+        }
+
+        let _lint = olo_kit::lint::Lint::new();
+        let window = olo_kit::open_window(WindowOptions::new("Taskbar", 346., 235.), |_| Tab(dock("", &["restore_all"]).unwrap().unwrap(), false));
+        let grid = || olo_kit::lint::drawn(&window, |cx| *cx.window_state::<Bounds<Pixels>>());
+        let full = grid();
+        assert!(!full.is_empty());
+        for corner in [Corner::TopLeft, Corner::BottomRight, Corner::TopRight, Corner::BottomLeft] {
+            window.update(move |tab, cx| {
+                tab.0.corner = corner;
+                tab.1 = true;
+                cx.invalidate();
+            });
+            let nodes = olo_kit::lint::drawn(&window, move |cx| {
+                assert_eq!(cx.window_state::<GridBounds>().frame, full, "drag target after the first minimize");
+                cx.agent_nodes()
+            });
+            let bounds = |name: &str| nodes.iter().find(|n| n.name.as_ref().is_some_and(|s| s.as_ref() == name)).unwrap().bounds;
+            let (left, right, tray) = (bounds("Left"), bounds("Right"), bounds("Restore"));
+            assert_eq!(grid().size.height, left.size.height);
+            assert!(left.size.width > px(0.) && left.right() == right.left() && right.size.width > px(0.));
+            for pane in [left, right] {
+                assert!(pane.size.height > px(150.));
+                if matches!(corner, Corner::TopLeft | Corner::TopRight) {
+                    assert_eq!(tray.bottom() + px(m::TIGHT), pane.top());
+                } else {
+                    assert_eq!(pane.bottom() + px(m::TIGHT), tray.top());
+                }
+            }
+            let gap = if matches!(corner, Corner::TopLeft | Corner::BottomLeft) { tray.left() - left.left() } else { right.right() - tray.right() };
+            assert_eq!(gap, px(m::SPACING));
+        }
+        window.update(|tab, cx| {
+            tab.1 = false;
+            cx.invalidate();
+        });
+        assert_eq!(grid(), full, "the restored pane must use the full tab");
+        window.close();
+    }
+
+    #[test]
+    fn a_drag_started_on_the_old_split_cannot_move_the_resized_taskbar() {
+        let frame = Bounds::new(point(px(120.), px(30.)), olo_kit::Size::new(px(600.), px(400.)));
+        let mut grid = GridBounds { frame, start: Some(frame.center()) };
+        grid.update(frame);
+        assert_eq!(grid.start, Some(frame.center()));
+        grid.update(Bounds::new(frame.origin, olo_kit::Size::new(px(346.), px(400.))));
+        assert!(grid.start.is_none());
     }
 
     #[test]

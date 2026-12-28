@@ -2,7 +2,7 @@
 //! - Command Palette (`⇧⌘P`)
 //! - Go to Anything (`⌘P`)
 //! - `rex.ui` Custom Prompts (`input` & `pick` with `multiple`, `allow_other`, 16 Rex icons)
-//! - Which-Key Sequence Hints HUD (`KeyHint`) & Active Key Mode Pill
+//! - Which-Key Sequence Hints HUD (`KeyHint`)
 //! - Quick Look (`⌘Y`) image & text preview
 //! - Auto-Approve 30 s Countdown Pill & Password Prompt Autofill Banner
 
@@ -509,25 +509,6 @@ pub fn render_which_key_hud(prefix: &str, hints: &[SequenceHint], show: Option<(
             .child(heading)
             .child(row)
             .children(show.map(|(_, button)| button)),
-    )
-}
-
-/// Active Key Mode or Copy Mode status badge anchored bottom-left of the pane area.
-pub fn render_mode_pill(text: String) -> Element {
-    let key = style::key(&text);
-    let label: SharedString = text.into();
-    div().absolute().left(px(m::SPACING)).bottom(px(m::SPACING)).child(
-        canvas(move |g, b| {
-            let p = theme::palette();
-            style::fill_rect(g, b, style::c(p.tab_focused));
-            style::raised(g, b, &p);
-            style::label(g, b.center().x, b.center().y, style::Align::Center, label.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::BOLD), style::c(p.tab_text_focused));
-            g.agent(agent::Node { role: "Status", name: Some(label.clone()), bounds: b, enabled: true, ..Default::default() });
-        })
-        .paint_key(key)
-        .px(px(10.0))
-        .h(px(22.0))
-        .w(px(190.0)),
     )
 }
 
