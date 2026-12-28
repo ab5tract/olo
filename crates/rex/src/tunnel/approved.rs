@@ -124,7 +124,7 @@ impl Request {
 
     async fn available(&self, control: &ControlClient) -> Result<(), RexError> {
         let socket = matches!(self.bind, Address::Socket(_)) || matches!(self.target, Address::Socket(_));
-        if socket && control.api_revision() < 28 {
+        if socket && control.api_revision() < crate::revision::UNIX_TUNNEL {
             return Err(RexError::Protocol("Unix socket forwards need Rex API 28 or later.".into()));
         }
         let catalog = control.block_creator_list().await?.payload;

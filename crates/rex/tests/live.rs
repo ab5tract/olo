@@ -777,6 +777,60 @@ async fn local_snapshot_diagnostics_report_the_running_instance() -> Result {
     Ok(())
 }
 
+// Only a private, empty shell supplies resume metadata. Inspect tunnel and
+// pairing capabilities without opening a listener or a pairing window.
+#[tokio::test]
+#[ignore = "needs the verified 1.0.1 and preview.4 builds in OLO_REX_TEST_BUILDS"]
+async fn pinned_creator_options_follow_each_selected_revision() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum, revisions) in [("1.0.1", 31, 23..=31), ("1.1.0-preview.4", 69, 37..=38)] {
+        let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        for revision in revisions {
+            let (ctrl, _events) = server.connect_with_range(ApiRange::pinned(revision)).await?;
+            assert_eq!(ctrl.api_revision(), revision);
+            assert_eq!(ctrl.welcome.api_server_revision, maximum);
+            assert_eq!(ctrl.server_version().await?.payload.version, version);
+            let list = ctrl.block_creator_list().await?.payload;
+            let terminal = list.creators.iter().find(|c| c.name == "com.superlogical.terminal").ok_or("terminal missing")?;
+            let tunnel = list.creators.iter().find(|c| c.name == "com.superlogical.tunnel").ok_or("tunnel missing")?;
+            for name in ["com.superlogical.tunnel.dial", "com.superlogical.tunnel.listen"] {
+                let flavor = tunnel.flavors.iter().find(|f| f.flavor == name).ok_or("missing tunnel flavor")?;
+                let props = &flavor.options_schema.as_ref().ok_or("missing tunnel schema")?["properties"];
+                assert!(props.get("port").is_some());
+                assert_eq!(props.get("path").is_some(), revision >= 28);
+                assert_eq!(props.get("ssh_agent").is_some(), name.ends_with(".listen") && revision >= 29);
+            }
+            let info = &tunnel.api.methods["info"]["output_schema"]["properties"];
+            assert_eq!(info.get("requested_path").is_some(), revision >= 28);
+            assert_eq!(info.get("ssh_agent").is_some(), revision >= 29);
+            assert_eq!(ctrl.supports("server.pairing.open"), revision >= 30);
+            assert_eq!(terminal.api.events.contains_key("program_resume_changed"), revision >= 24);
+            assert_eq!(terminal.api.methods.contains_key("program_resume_records"), revision >= 24);
+            if let Some(method) = terminal.api.methods.get("program_resume_records") {
+                let fields = &method["output_schema"]["properties"]["records"]["items"]["properties"];
+                assert!(fields.get("owner").is_some());
+                for (field, since) in [("reported_command", 25), ("source", 27), ("env", 31), ("program_path", 38)] {
+                    assert_eq!(fields.get(field).is_some(), revision >= since, "{field} at {revision}");
+                }
+            }
+            if revision <= 24 {
+                let (session, _, block) = server.session(&ctrl, "Resume metadata").await?;
+                ctrl.session_attach(&session).await?;
+                let result = ctrl.terminal_program_resume_records(&session, &block).await;
+                if revision == 23 {
+                    assert!(matches!(result, Err(RexError::UnsupportedRevision { selected: 23, required: 24, .. })));
+                } else {
+                    assert!(result?.payload.is_empty());
+                }
+                ctrl.session_destroy(&session).await?;
+            }
+            ctrl.close();
+            eprintln!("PASS {version} creator catalog at {revision}, maximum {maximum}");
+        }
+    }
+    Ok(())
+}
+
 /// All six connections see the same private session. Hold the installed
 /// build fixed while crossing the Undo, tiled zoom and creation boundaries.
 #[tokio::test]

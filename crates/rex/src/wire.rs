@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ApiRange, Capabilities, RexError,
-    revision::{filter_keymap, minimum},
+    revision::{AGENT_LISTENER, UNIX_TUNNEL, filter_keymap, minimum},
 };
 
 /// Only common, read-only queries and the initial subscription can travel
@@ -99,10 +99,10 @@ impl Capabilities {
                 if flavor.starts_with("com.superlogical.tunnel.") {
                     let options = &node["options"];
                     if options.get("path").is_some() {
-                        self.require("Unix tunnel", 28)?;
+                        self.require("Unix tunnel", UNIX_TUNNEL)?;
                     }
                     if options.get("ssh_agent").is_some() {
-                        self.require("SSH agent listener", 29)?;
+                        self.require("SSH agent listener", AGENT_LISTENER)?;
                     }
                 }
                 if let Some(catalog) = self.creators()

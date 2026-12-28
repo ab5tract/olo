@@ -200,9 +200,8 @@ impl Capabilities {
         }
         let (creator, name) = method.rsplit_once('.').unwrap_or((&block.creator_name, method));
         let qualified = format!("{creator}.{name}");
-        if creator == TERMINAL && creator != block.creator_name {
-            return self.api_revision >= 47 && self.preferred_ui(block, &["terminal"]).is_some() && terminal_ui_method(name) && available_at(&qualified, self.api_revision);
-        }
+        // A terminal presentation shares a data stream format. A qualified
+        // method still belongs exclusively to the block's creator.
         if creator != block.creator_name || !self.supports(&qualified) {
             return false;
         }
@@ -311,6 +310,8 @@ impl Capabilities {
 }
 
 pub(crate) const TERMINAL: &str = "com.superlogical.terminal";
+pub(crate) const UNIX_TUNNEL: u32 = 28;
+pub(crate) const AGENT_LISTENER: u32 = 29;
 
 fn legacy_method(creator: &str, method: &str) -> bool {
     match creator {
@@ -464,6 +465,17 @@ pub(crate) fn minimum(name: &str) -> u32 {
     }
 }
 
+// Servers can return their newest schemas on an older connection. Only
+// narrow optional fields owned by the built-in creator. Keep extensions.
+fn filter_schema(schema: Option<&mut Value>, revision: u32, fields: &[(&str, u32)]) {
+    let Some(props) = schema.and_then(|s| s.get_mut("properties")).and_then(Value::as_object_mut) else { return };
+    for &(name, since) in fields {
+        if revision < since {
+            props.remove(name);
+        }
+    }
+}
+
 fn filter_creators(revision: u32, payload: &mut Value) {
     if let Some(creators) = payload.get_mut("creators").and_then(Value::as_array_mut) {
         creators.retain_mut(|creator| {
@@ -472,6 +484,21 @@ fn filter_creators(revision: u32, payload: &mut Value) {
                 flavors.retain(|f| f["flavor"].as_str().is_some_and(|v| available_at(v, revision)));
                 if flavors.is_empty() && name.starts_with("com.superlogical.") {
                     return false;
+                }
+            }
+            if name == "com.superlogical.tunnel" && revision < AGENT_LISTENER {
+                if let Some(flavors) = creator.get_mut("flavors").and_then(Value::as_array_mut) {
+                    for flavor in flavors {
+                        if matches!(flavor["flavor"].as_str(), Some("com.superlogical.tunnel.dial" | "com.superlogical.tunnel.listen")) {
+                            filter_schema(flavor.get_mut("options_schema"), revision, &[("path", UNIX_TUNNEL), ("ssh_agent", AGENT_LISTENER)]);
+                        }
+                    }
+                }
+                filter_schema(creator.pointer_mut("/api/methods/info/output_schema"), revision, &[("requested_path", UNIX_TUNNEL), ("ssh_agent", AGENT_LISTENER)]);
+            }
+            if name == TERMINAL && (24..38).contains(&revision) {
+                for path in ["/api/methods/program_resume_records/output_schema/properties/records/items", "/api/events/program_resume_changed/properties/records/items"] {
+                    filter_schema(creator.pointer_mut(path), revision, &[("reported_command", 25), ("source", 27), ("env", 31), ("program_path", 38)]);
                 }
             }
             if let Some(methods) = creator.pointer_mut("/api/methods").and_then(Value::as_object_mut) {

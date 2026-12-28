@@ -201,12 +201,75 @@ async fn creation_retry_requires_the_original_server_and_principal() {
 }
 
 #[tokio::test]
+async fn creator_schemas_offer_only_the_options_and_metadata_the_connection_accepts() {
+    for revision in [23, 24, 25, 26, 27, 28, 29, 30, 31, 37, 38] {
+        let (client, mut peer) = connected(revision).await;
+        let options = json!({"properties":{"port":{}, "path":{}, "ssh_agent":{}, "future":{}}});
+        let records = json!({"properties":{"records":{"items":{"properties":{"owner":{}, "reported_command":{}, "source":{}, "env":{}, "program_path":{}, "future":{}}}}}});
+        let catalog = json!({"creators":[
+            {"name":"com.superlogical.tunnel", "flavors":[
+                {"flavor":"com.superlogical.tunnel.dial","options_schema":{"properties":{"path":{}, "port":{}}}},
+                {"flavor":"com.superlogical.tunnel.listen","options_schema":options}
+            ],"api":{"methods":{"info":{"output_schema":{"properties":{"requested_path":{}, "ssh_agent":{}, "target":{}}}}}}},
+            {"name":"com.superlogical.terminal", "flavors":[{"flavor":"com.superlogical.terminal.shell"}],
+             "api":{"methods":{"program_resume_records":{"output_schema":records}}, "events":{"program_resume_changed":records}}},
+            {"name":"fixture", "flavors":[{"flavor":"fixture.listen", "options_schema":options}]}
+        ]});
+        let (reply, _) = exchange(&mut peer, client.block_creator_list(), catalog).await;
+        let list = reply.unwrap().payload;
+        let cached = client.capabilities().creators().unwrap();
+        for creators in [&list.creators, &cached.creators] {
+            let tunnel = &creators[0];
+            for flavor in &tunnel.flavors {
+                let props = &flavor.options_schema.as_ref().unwrap()["properties"];
+                assert!(props.get("port").is_some());
+                assert_eq!(props.get("path").is_some(), revision >= 28);
+            }
+            let listen = &tunnel.flavors[1].options_schema.as_ref().unwrap()["properties"];
+            assert_eq!(listen.get("ssh_agent").is_some(), revision >= 29);
+            assert!(listen.get("future").is_some());
+            let info = &tunnel.api.methods["info"]["output_schema"]["properties"];
+            assert_eq!(info.get("requested_path").is_some(), revision >= 28);
+            assert_eq!(info.get("ssh_agent").is_some(), revision >= 29);
+            assert!(info.get("target").is_some());
+            let terminal = &creators[1].api;
+            assert_eq!(terminal.methods.contains_key("program_resume_records"), revision >= 24);
+            assert_eq!(terminal.events.contains_key("program_resume_changed"), revision >= 24);
+            if revision >= 24 {
+                for schema in [&terminal.methods["program_resume_records"]["output_schema"], &terminal.events["program_resume_changed"]] {
+                    let fields = &schema["properties"]["records"]["items"]["properties"];
+                    assert!(fields.get("owner").is_some() && fields.get("future").is_some());
+                    for (name, since) in [("reported_command", 25), ("source", 27), ("env", 31), ("program_path", 38)] {
+                        assert_eq!(fields.get(name).is_some(), revision >= since, "{name} at {revision}");
+                    }
+                }
+            }
+            assert_eq!(creators[2].flavors[0].options_schema.as_ref(), Some(&options));
+        }
+        if revision >= 26 {
+            // An intent checks a request locally. No tunnel is opened.
+            for (field, value, since) in [("path", json!("/fixture"), 28), ("ssh_agent", json!(true), 29)] {
+                let payload = json!({"session_id":"s", "flavor":"com.superlogical.tunnel.listen", "options":{(field):value}});
+                let intent = client.creation_intent("session.new_block", payload);
+                if revision >= since {
+                    assert!(intent.is_ok());
+                } else {
+                    assert!(matches!(intent, Err(RexError::UnsupportedRevision { required, selected, .. }) if required == since && selected == revision));
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn catalogs_and_keymaps_only_offer_the_selected_protocol() {
     for revision in [19, 22, 23, 24, 30, 31, 34, 35, 46, 47, 64, 69, 75] {
         let (client, mut peer) = connected(revision).await;
+        let terminal = BlockInfo { creator_name: "com.superlogical.terminal".into(), ..Default::default() };
+        assert!(client.capabilities().supports_block(&terminal, "resize"));
         let catalog = json!({"creators":[
             {"name":"com.superlogical.terminal", "flavors":[{"flavor":"com.superlogical.terminal.shell","ui":["future","terminal"]}],
-             "api":{"methods":{"input":{}, "program_resume_records":{}, "write":{}}}},
+             "api":{"methods":{"input":{}, "program_resume_records":{}, "write":{}, "resize":{}, "set_theme":{}}}},
             {"name":"com.superlogical.fs", "flavors":[{"flavor":"com.superlogical.fs.fs"},{"flavor":"com.superlogical.fs.browser","ui":["terminal"]}],
              "api":{"methods":{"menu":{},"download_begin":{}}}}
         ]});
@@ -220,7 +283,13 @@ async fn catalogs_and_keymaps_only_offer_the_selected_protocol() {
         assert_eq!(client.supports("session.transfer_window"), revision >= 22);
         assert_eq!(client.supports("server.pairing.open"), revision >= 30);
         let fs = BlockInfo { block_id: "b".into(), creator_name: "com.superlogical.fs".into(), flavor: "com.superlogical.fs.browser".into(), ..Default::default() };
-        assert_eq!(client.capabilities().preferred_ui(&fs, &["terminal"]).is_some(), revision >= 47);
+        let caps = client.capabilities();
+        assert_eq!(caps.preferred_ui(&fs, &["terminal"]).is_some(), revision >= 47);
+        assert_eq!(caps.supports_block(&fs, "download_begin"), revision >= 23);
+        for method in ["resize", "set_theme", "write", "com.superlogical.terminal.resize", "com.superlogical.terminal.set_theme", "com.superlogical.terminal.write"] {
+            assert!(caps.supports_block(&terminal, method), "{method} on a terminal at {revision}");
+            assert!(!caps.supports_block(&fs, method), "{method} on a browser at {revision}");
+        }
         let keys = json!({
             "actions":[{"name":"com.superlogical.terminal.input","kind":"block"}, {"name":"com.superlogical.fs.menu","kind":"block"},
                        {"name":"my.action","no_palette":true,"keys":[{"key":"g","title":"Top","args":{"row":0}}]}],
