@@ -21,6 +21,8 @@ pub(crate) use provider::{DragFolder, DragItems};
 const CHANGED: &str = "That pane or its connection changed.";
 const TERMINAL: &str = "com.superlogical.terminal";
 const MAX_ITEMS: usize = 4096;
+// Some desktop entries start one viewer process per file.
+pub(crate) const PREVIEW_LIMIT: usize = 16;
 static TRANSFERS: Semaphore = Semaphore::const_new(8);
 
 fn message(e: impl std::fmt::Display) -> String {

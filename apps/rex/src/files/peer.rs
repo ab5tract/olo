@@ -36,6 +36,8 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
         cmd.env("REX_SERVER_SOCKET", home.path().join("unused.sock")).env("OLO_REX_TRANSFER_PAUSE_MS", "5");
     }) {
         assert!(log.contains("Checked the private file transfers"));
+        assert!(log.contains("Stopped the second preview with no partial batch"));
+        println!("Stopped the second preview with no partial batch");
         if let Ok(requested) = std::env::var("OLO_REX_TEST_REVISION") {
             let revision = requested.parse::<u32>()?;
             assert!(log.contains(&format!("Checked the folder transfer boundary at API {revision}.")));
@@ -62,6 +64,36 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async { timeout(Duration::from_secs(35), Box::pin(transfers(&hub, &root, binary))).await })??;
     println!("Checked the private file transfers");
+    Ok(())
+}
+
+async fn stop_second_preview(hub: &RexHub, pane: &Pane, second: &Path, cache: &Path) -> scratch::Result {
+    let first = second.with_file_name("Early.txt");
+    fs::write(&first, b"First")?;
+    let paths = [first.to_str().unwrap().to_owned(), second.to_str().unwrap().to_owned()];
+    let mut pending = Box::pin(pane.transfer(pane.prepare_files(&paths)));
+    let id = std::future::poll_fn(|cx| {
+        match pending.as_mut().poll(cx) {
+            Poll::Ready(Err(e)) => panic!("the preview failed before Stop: {e}"),
+            Poll::Ready(Ok(_)) => panic!("the second download finished before Stop"),
+            Poll::Pending => {}
+        }
+        let block = pane.block.lock().unwrap();
+        let Some(progress) = &block.upload_progress else { return Poll::Pending };
+        if progress.said.contains("For preview.bin") { Poll::Ready(progress.id) } else { Poll::Pending }
+    })
+    .await;
+    assert_eq!(cache.read_dir()?.count(), 2);
+    assert!(hub.state.lock().unwrap().quick_look_cache.is_empty());
+    hub.stop_transfer(&pane.key, id);
+    assert_eq!(pending.await.err().as_deref(), Some("Transfer cancelled."));
+    assert!(pane.job_id().is_none() && pane.block.lock().unwrap().upload_progress.is_none());
+    while cache.read_dir()?.next().is_some() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(hub.state.lock().unwrap().quick_look_cache.is_empty());
+    assert_eq!(fs::read(&first)?, b"First");
+    println!("Stopped the second preview with no partial batch");
     Ok(())
 }
 
@@ -148,6 +180,7 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
         sleep(Duration::from_millis(10)).await;
     }
 
+    Box::pin(stop_second_preview(hub, &pane, &remote, &cache)).await?;
     let downloaded = pane.transfer(pane.download(path)).await?;
     assert!(downloaded.starts_with(&cache));
     assert_eq!(downloaded.file_name(), remote.file_name());

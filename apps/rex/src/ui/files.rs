@@ -2,7 +2,7 @@
 #[path = "../files/activation.rs"]
 pub(super) mod activation;
 use super::*;
-use crate::hub::files::{BrowserInput, Directory, Pane, PathAction};
+use crate::hub::files::{BrowserInput, Directory, PREVIEW_LIMIT, Pane, PathAction};
 use crate::ui::automation::Permit;
 use olo_kit::{
     Cx,
@@ -188,10 +188,17 @@ fn choose_path(pane: Pane, action: PathAction) -> ProviderRun {
         Err(e) => return ProviderRun::refused(e),
     };
     ProviderRun::pending(async move {
-        let (path, file) = prompt.answer().await?;
-        pane.use_path(action, path, file).await?;
+        match prompt.answer().await? {
+            Pick::Path(path, file) => pane.use_path(action, path, file).await?,
+            Pick::Files(paths, index) => pane.preview_files(paths, index).await?,
+        }
         Ok(Value::Null)
     })
+}
+
+enum Pick {
+    Path(String, bool),
+    Files(Vec<String>, usize),
 }
 
 enum Choice {
@@ -222,10 +229,24 @@ fn recent_rows(dir: &Directory, action: PathAction, prefix: &str, hidden: bool) 
         .collect()
 }
 
+fn preview_start(rows: &[Row], list: &olo_kit_base::list::ListState, recent: bool) -> Result<usize, String> {
+    let mut paths = std::collections::HashSet::new();
+    for &i in &list.selected {
+        let Some(row) = rows.get(i).filter(|r| r.file && (!r.recent || recent)) else {
+            return Err(olo_kit::words::tr("Select files without folders.").to_owned());
+        };
+        if !paths.insert(&row.path) || paths.len() > PREVIEW_LIMIT {
+            return Err(olo_kit::tr!("Choose up to {} different files.", PREVIEW_LIMIT));
+        }
+    }
+    let cursor = list.cursor();
+    Ok(list.selected.iter().position(|&i| Some(i) == cursor).unwrap_or(0))
+}
+
 struct PathPicker {
     pane: Pane,
     action: PathAction,
-    answer: Option<oneshot::Sender<(String, bool)>>,
+    answer: Option<oneshot::Sender<Pick>>,
     list: ListModel,
     field: Child<TextField>,
     path: String,
@@ -242,7 +263,7 @@ struct PathPicker {
 }
 
 impl PathPicker {
-    fn new(pane: Pane, action: PathAction, reply: oneshot::Sender<(String, bool)>, cx: &mut Cx<Self>) -> Self {
+    fn new(pane: Pane, action: PathAction, reply: oneshot::Sender<Pick>, cx: &mut Cx<Self>) -> Self {
         let field = text_field(cx, |f| f.name("Name prefix").hint("Filter by name…").max_len(255));
         cx.subscribe(&field, |_: &mut Self, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => cx.send(Choice::Changed),
@@ -298,7 +319,7 @@ impl PathPicker {
 
     fn filter(&mut self) {
         let Some(d) = &self.directory else { return };
-        self.list = ListModel::new(false);
+        self.list = ListModel::new(self.action == PathAction::Preview && crate::alternate::profile().is_some());
         self.empty = olo_kit::words::tr("No matching files or folders.").to_owned();
         let prefix = self.prefix.to_lowercase();
         self.visible = d
@@ -310,7 +331,15 @@ impl PathPicker {
         self.visible.extend(recent_rows(d, self.action, &prefix, self.hidden));
     }
 
+    fn preview_start(&self) -> Option<Result<usize, String>> {
+        let state = self.list.state();
+        (self.action == PathAction::Preview && state.selected.len() > 1).then(|| preview_start(&self.visible, &state, crate::settings::otalk::current().recent_paths()))
+    }
+
     fn forget(&mut self, cx: &mut Cx<Self>) {
+        if self.list.state().selected.len() != 1 {
+            return;
+        }
         let Some(row) = self.list.selected_row().and_then(|i| self.visible.get(i)).filter(|r| r.recent) else { return };
         if self.forgetting || !crate::settings::otalk::current().recent_paths() {
             return;
@@ -333,6 +362,15 @@ impl PathPicker {
 
     fn choose(&mut self, index: Option<usize>, enter: bool, cx: &mut Cx<Self>) {
         let Some(dir) = &self.directory else { return };
+        if let Some(start) = self.preview_start() {
+            let Ok(start) = start else { return };
+            let paths = self.list.selected_rows().into_iter().map(|i| self.visible[i].path.clone()).collect();
+            if let Some(reply) = self.answer.take() {
+                let _ = reply.send(Pick::Files(paths, start));
+            }
+            cx.request_close();
+            return;
+        }
         let row = index.and_then(|i| self.visible.get(i));
         if index.is_some() && row.is_none() || row.is_some_and(|r| r.recent && !crate::settings::otalk::current().recent_paths()) {
             return;
@@ -345,7 +383,7 @@ impl PathPicker {
             return;
         }
         if let Some(reply) = self.answer.take() {
-            let _ = reply.send((row.map_or_else(|| dir.path.clone(), |r| r.path.clone()), row.is_some_and(|r| r.file)));
+            let _ = reply.send(Pick::Path(row.map_or_else(|| dir.path.clone(), |r| r.path.clone()), row.is_some_and(|r| r.file)));
         }
         cx.request_close();
     }
@@ -451,14 +489,15 @@ impl View for PathPicker {
         .on_open(cx.listener(|v: &mut Self, i: &usize, cx| v.choose(Some(*i), true, cx)));
         let up = PathBuf::from(&self.path).parent().and_then(|p| p.to_str()).map(str::to_owned);
         let home = self.directory.as_ref().map(|d| d.home.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "~".into());
-        let selected = self.list.selected_row().and_then(|i| self.visible.get(i));
+        let batch = self.preview_start();
+        let selected = self.list.selected_row().and_then(|i| self.visible.get(i)).filter(|_| batch.is_none());
         let label = match self.action {
             PathAction::Preview if selected.is_some_and(|r| !r.file) => "Open Folder",
             PathAction::Preview => "Quick Look",
             PathAction::Insert => "Insert",
             PathAction::Change => "Insert cd",
         };
-        let can_choose = self.directory.is_some() && (selected.is_some() || self.prefix.is_empty() && self.action != PathAction::Preview);
+        let can_choose = self.directory.is_some() && (matches!(batch, Some(Ok(_))) || selected.is_some() || self.prefix.is_empty() && self.action != PathAction::Preview);
         let mut body = div()
             .size_full()
             .flex()
@@ -507,6 +546,9 @@ impl View for PathPicker {
                 }),
             )))
             .child(div().min_h_0().flex_1().child(rows));
+        if let Some(Err(problem)) = batch {
+            body = body.child(StringView::new(problem).wrap(true));
+        }
         if let Some(error) = &self.history_error {
             body = body.child(StringView::new(error.clone()).cut(true));
         }
@@ -1118,6 +1160,29 @@ mod tests {
             }
             assert!(prompt.answer().await.is_err());
         }
+    }
+
+    #[test]
+    fn quick_look_keeps_the_active_end_of_a_range_and_rejects_mixed_and_duplicate_rows() {
+        let row = |name: &str| Row { name: name.into(), path: name.into(), file: true, link: false, recent: false };
+        let mut rows = [row("/a"), row("/b"), row("/c")];
+        let mut list = olo_kit_base::list::ListState { multiple: true, ..Default::default() };
+        list.select(2);
+        list.move_to(0, true);
+        assert_eq!(preview_start(&rows, &list, true), Ok(0));
+        list.select(0);
+        list.move_to(2, true);
+        assert_eq!(preview_start(&rows, &list, true), Ok(2));
+        rows[1].file = false;
+        assert!(preview_start(&rows, &list, true).is_err());
+        rows[1].file = true;
+        rows[1].recent = true;
+        assert!(preview_start(&rows, &list, false).is_err());
+        rows[1].path = "/a".into();
+        assert!(preview_start(&rows, &list, true).is_err());
+        let many = (0..=PREVIEW_LIMIT).map(|i| row(&format!("/{i}"))).collect::<Vec<_>>();
+        list.select_all(many.len());
+        assert!(preview_start(&many, &list, true).is_err());
     }
 
     #[test]

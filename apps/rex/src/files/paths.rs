@@ -53,9 +53,9 @@ impl Pane {
         Ok(Directory { path: listing.path, home: listing.home, entries: listing.entries, truncated: listing.truncated, recent })
     }
 
-    pub(crate) async fn use_path(&self, action: PathAction, path: String, file: bool) -> Result<(), String> {
+    pub(super) async fn check_path(&self, action: PathAction, path: &str, file: bool) -> Result<(), String> {
         self.check()?;
-        if !path.starts_with('/') || !clean(&path) || path.split('/').any(|part| matches!(part, "." | "..")) {
+        if !path.starts_with('/') || !clean(path) || path.split('/').any(|part| matches!(part, "." | "..")) {
             return Err("Choose an absolute path on this host.".into());
         }
         // A listed file can disappear or become a folder before the
@@ -72,9 +72,14 @@ impl Pane {
                     return Err("The file is no longer in that folder.".into());
                 }
             } else {
-                self.listing(&path, "", false).await?;
+                self.listing(path, "", false).await?;
             }
         }
+        Ok(())
+    }
+
+    pub(crate) async fn use_path(&self, action: PathAction, path: String, file: bool) -> Result<(), String> {
+        self.check_path(action, &path, file).await?;
         match action {
             PathAction::Change => self.insert(path.clone(), true).await?,
             PathAction::Insert => self.insert(format!("{} ", self.quote(&path)), false).await?,

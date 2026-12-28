@@ -141,6 +141,31 @@ pub(super) fn resolve(path: &str, pwd: &str, home: Option<&str>) -> Result<Strin
     crate::links::canonical_remote_abs_for_rex(&raw).ok_or_else(|| "That file path can’t be opened here.".into())
 }
 
+// A batch keeps its new files private until every download finishes.
+// A cache hit borrows an existing preview and owns no staging folder.
+struct Prepared {
+    file: CacheEntry,
+    stage: Option<Stage>,
+    key: Option<CacheKey>,
+}
+
+impl Prepared {
+    fn keep(self, pane: &Pane) -> PathBuf {
+        let Some(mut stage) = self.stage else { return self.file.local };
+        stage.0.clear();
+        let path = self.file.local.clone();
+        if let Some(key) = self.key {
+            let mut state = pane.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.file.version.is_empty() {
+                state.quick_look_cache.remove(&key);
+            } else {
+                self.file.remember(&mut state.quick_look_cache, key);
+            }
+        }
+        path
+    }
+}
+
 impl Pane {
     fn cache_key(&self, path: &str) -> CacheKey {
         let auth = self.ctrl.capabilities();
@@ -155,6 +180,10 @@ impl Pane {
     }
 
     async fn download(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(self.prepare(path).await?.keep(self))
+    }
+
+    async fn prepare(&self, path: &str) -> Result<Prepared, String> {
         self.shell_method("download_begin")?;
         let key = self.cache_key(path);
         // A forwarded host name can point to a different machine later.
@@ -183,12 +212,12 @@ impl Pane {
             if let Some(entry) = st.quick_look_cache.get_mut(&key).filter(|entry| entry.stamp == e.stamp) {
                 entry.used = Instant::now();
             }
-            return Ok(e.local);
+            return Ok(Prepared { file: e, stage: None, key: None });
         }
         let ticket = resp.ticket.as_deref().filter(|s| !s.is_empty()).ok_or("The server didn’t provide a download ticket.")?;
         // Keep the name the user chose, including its extension. The peer's metadata never sets a local destination.
         let name = path.rsplit('/').next().filter(|n| leaf(n)).ok_or("Choose a regular file.")?;
-        let mut stage = tokio::task::spawn_blocking(Stage::preview).await.map_err(message)?.map_err(message)?;
+        let stage = tokio::task::spawn_blocking(Stage::preview).await.map_err(message)?.map_err(message)?;
         let local = stage.0.join(name);
         let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&local).await.map_err(message)?;
         let mut stream = olo_rex_client::open_bytes_stream(&self.endpoint, ticket).await.map_err(message)?;
@@ -214,18 +243,42 @@ impl Pane {
         file.flush().await.map_err(message)?;
         let stamp = Stamp::of(&file.metadata().await.map_err(message)?).filter(|s| s.size == got).ok_or(INVALID)?;
         self.check()?;
-        if !cacheable {
-            stage.0.clear();
-            return Ok(local);
+        let version = resp.version.filter(|v| v.len() <= 4096).unwrap_or_default();
+        let file = CacheEntry { version, stamp, local, used: Instant::now() };
+        Ok(Prepared { file, stage: Some(stage), key: cacheable.then_some(key) })
+    }
+
+    pub(crate) async fn preview_files(&self, paths: Vec<String>, index: usize) -> Result<(), String> {
+        if paths.len() > PREVIEW_LIMIT || index >= paths.len() || paths.iter().collect::<HashSet<_>>().len() != paths.len() {
+            return Err(olo_kit::en!("Choose up to {} different files.", PREVIEW_LIMIT));
         }
-        if let Some(version) = resp.version.filter(|v| !v.is_empty() && v.len() <= 4096) {
-            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            CacheEntry { version, stamp, local: local.clone(), used: Instant::now() }.remember(&mut st.quick_look_cache, key);
-        } else {
-            self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).quick_look_cache.remove(&key);
+        let copies = self.transfer(self.prepare_files(&paths)).await?;
+        if self.local {
+            return self.launch_previews(paths.into_iter().map(PathBuf::from).collect(), index).await;
         }
-        stage.0.clear();
-        Ok(local)
+        // A handler can open the first document even if a later launch fails.
+        // Keep all completed copies before handing any path to an editor.
+        let targets = copies.into_iter().map(|copy| copy.keep(self)).collect();
+        self.launch_previews(targets, index).await
+    }
+
+    async fn prepare_files(&self, paths: &[String]) -> Result<Vec<Prepared>, String> {
+        self.progress(olo_kit::words::tr("Checking selected files…").to_owned(), 0, 0);
+        for path in paths {
+            self.check_path(PathAction::Preview, path, true).await?;
+        }
+        let mut ready = Vec::new();
+        if !self.local {
+            for path in paths {
+                ready.push(self.prepare(path).await?);
+            }
+            for copy in &ready {
+                if !copy.file.valid().await {
+                    return Err(INVALID.into());
+                }
+            }
+        }
+        Ok(ready)
     }
 
     pub(crate) async fn preview(&self, path: String) -> Result<(), String> {
