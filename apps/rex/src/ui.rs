@@ -8948,7 +8948,8 @@ fn render_single_pane(
     let finding = input.find_open && focused && preferences.is_some();
     visual.set_find_open(finding);
     visual.cursor_look.set(*cx.window_state::<terminal_pane::CursorLook>());
-    let metrics_paint = metrics.clone();
+    let mut metrics_paint = metrics.clone();
+    metrics_paint.below_header = show_header && preferences.is_some();
 
     let br_mouse = br.clone();
     let bk_mouse = bk.clone();

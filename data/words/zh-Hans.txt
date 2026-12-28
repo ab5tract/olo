@@ -38905,6 +38905,9 @@ Recovery copy · {}
 Refresh Session
 刷新会话
 
+Refresh Sessions
+刷新会话
+
 Remote host
 远程主机
 
@@ -41541,3 +41544,15 @@ The custom SSH agent didn’t respond. Start it or choose another socket in Pref
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 自定义 SSH 代理没有密钥。请添加密钥或解锁代理。
+
+Force theme palette for text
+强制文字使用主题调色板
+
+Use the nearest theme color and adjust contrast.
+使用主题中最接近的颜色并调整对比度。
+
+Turn on Developer mode to see experimental settings.
+请开启开发者模式以查看实验性设置。
+
+Forcing theme colors always adjusts contrast.
+强制使用主题颜色时，始终调整对比度。

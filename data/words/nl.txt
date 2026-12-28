@@ -39271,6 +39271,9 @@ Herstelkopie · {}
 Refresh Session
 Sessie vernieuwen
 
+Refresh Sessions
+Sessies vernieuwen
+
 Remote host
 Externe host
 
@@ -41907,3 +41910,15 @@ De aangepaste SSH-agent heeft niet gereageerd. Start de agent of kies een andere
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 De aangepaste SSH-agent heeft geen sleutels. Voeg een sleutel toe of ontgrendel de agent.
+
+Force theme palette for text
+Themapalet voor tekst afdwingen
+
+Use the nearest theme color and adjust contrast.
+Gebruik de meest gelijkende themakleur en pas het contrast aan.
+
+Turn on Developer mode to see experimental settings.
+Schakel de ontwikkelaarsmodus in om experimentele instellingen te zien.
+
+Forcing theme colors always adjusts contrast.
+Bij afgedwongen themakleuren wordt het contrast altijd aangepast.

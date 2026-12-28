@@ -211,7 +211,7 @@ fn check_consumers(client: &Client<'_>, base: &Metrics) {
     let grid = client.grid();
     assert_eq!(grid.font_family.as_deref(), Some("DejaVu Sans Mono"));
     assert_eq!((grid.size, grid.line_height, grid.char_spacing), (18., 1.5, 2.5));
-    assert_eq!((grid.padding, grid.minimum_contrast, grid.bold_is_bright), ((28., 18.), 1., true));
+    assert_eq!((grid.padding, grid.minimum_contrast, grid.bold_is_bright), ((28., 18.), olo_rex_term::settings::MINIMUM_CONTRAST, true));
     let (cols, lines) = grid.grid_size(820., 520., grid.padding);
     let (before_cols, before_lines) = base.grid_size(820., 520., base.padding);
     assert!(cols < before_cols && lines < before_lines);
@@ -231,10 +231,12 @@ fn check_consumers(client: &Client<'_>, base: &Metrics) {
     assert_eq!(style.padding_fill, PaddingFill::Always);
     assert!(!style.program_background && style.terminal_anchor_bottom);
 
-    // The palette switch currently suppresses both extended palettes.
-    assert_eq!(themes::to_rex_theme_args(&colors).3.len(), 16);
-    assert_eq!(colors.palette_256(), olo_rex_vt::default_palette());
+    assert!(model.flag("client.setting.terminal.colors.palette"));
+    assert!(!model.flag("client.setting.terminal.colors.contrast"));
+    assert_eq!(themes::to_rex_theme_args(&colors).3.len(), 256);
     client.defaults("terminal.colors.palette");
+    assert_eq!(client.grid().minimum_contrast, 1.);
+    assert_eq!(hub.state.lock().unwrap().active_theme(), colors);
     for (mode, palette) in [("dark", "dracula-dark"), ("light", "classic-light")] {
         client.edit(Edit::Set { id: id("interface.appearance.scheme"), value: Value::Choice(mode.into()) });
         let theme = hub.state.lock().unwrap().active_theme();
@@ -335,7 +337,7 @@ fn edits() -> [(&'static str, Value); 88] {
         ("terminal.advanced_fonts.smoothing", Switch(false)),
         ("terminal.advanced_fonts.fallback_fonts", Text("Noto Sans, Noto Color Emoji".into())),
         ("terminal.colors.contrast", Switch(false)),
-        ("terminal.colors.palette", Switch(false)),
+        ("terminal.colors.palette", Switch(true)),
         ("terminal.colors.bold_bright", Choice("dark_themes".into())),
         ("terminal.colors.display_p3", Switch(true)),
         ("terminal.cursor.blink", Choice("custom".into())),

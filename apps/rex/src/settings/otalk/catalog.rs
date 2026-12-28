@@ -77,7 +77,7 @@ pub const SETTINGS: &[Setting] = &[
     setting!("terminal.advanced_fonts.smoothing", "Font smoothing", "Terminal", Metrics, Switch(true)),
     setting!("terminal.advanced_fonts.fallback_fonts", "Fallback fonts", "Terminal", Metrics, Text("")),
     setting!("terminal.colors.contrast", "Increase text contrast", "Terminal", Palette, Switch(true)),
-    setting!("terminal.colors.palette", "Use the terminal palette", "Terminal", Palette, Switch(true)),
+    setting!("terminal.colors.palette", "Force theme palette for text", "Terminal", Metrics, Switch(false)),
     setting!("terminal.colors.bold_bright", "Bright colors for bold text", "Terminal", Palette, Choice("off", &["off", "always", "light_themes", "dark_themes"])),
     setting!("terminal.colors.display_p3", "Display P3 when available", "Terminal", Palette, Switch(false)),
     setting!("terminal.cursor.blink", "Cursor blink", "Terminal", Cursor, Choice("off", &["off", "slow", "normal", "fast", "custom"])),

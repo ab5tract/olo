@@ -70,6 +70,11 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
             let row = controls.iter().find(|n| n.role == "Row" && n.selected == Some(true) && !n.offscreen).unwrap();
             let editor = find(role, label);
             assert!(editor.enabled, "{id} has no enabled editor");
+            if matches!(setting.kind, Kind::Number(..)) {
+                let reading = editor.value.as_deref().unwrap();
+                assert!(row.name.as_deref().unwrap().split("  ").any(|s| s == reading), "{id}: {row:?} shows another reading than {editor:?}");
+                assert!(controls.iter().any(|n| n.role == "Label" && !n.offscreen && n.name.as_deref() == Some(reading)), "{id} hides the slider reading");
+            }
             if setting.group == "Themes" && matches!(setting.kind, Kind::Text(_)) {
                 find("Button", "Import Theme…");
             }
@@ -213,6 +218,54 @@ fn searching_by_public_id_selects_the_corresponding_setting_first() {
         assert_eq!(found.len(), 1, "{}", item.id);
         assert_eq!(layout.item(found[0]).id, item.id);
     }
+}
+
+#[test]
+fn developer_mode_filters_the_open_book_but_exact_ids_still_reach_an_experiment() {
+    let test = "ui::preferences::panel::tests::developer_mode_filters_the_open_book_but_exact_ids_still_reach_an_experiment";
+    let Some(desk) = crate::ui::client_tests::Desk::open_otalk(test) else { return };
+    const MODE: &str = "client.setting.developer.mode.enabled";
+    const ANCHOR: &str = "client.setting.developer.experimental.terminal_anchor";
+    const SEARCH: &str = "client.setting.developer.experimental.new_quick_switcher";
+    let toggle = |id: &'static str| {
+        let run = lint::drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command(id, None, cx)).unwrap());
+        desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), run.finish()).await.unwrap().unwrap_or_else(|e| panic!("{}", e.message)) })
+    };
+    install(Ok(fixture())).unwrap();
+    open(None).unwrap();
+    let window = PANEL.lock().unwrap().window.clone().unwrap();
+    let search = |query: &'static str| {
+        lint::drawn(&window, move |cx| {
+            cx.update_main_view(|v: &mut Panel, cx| {
+                v.search.focus(cx);
+                v.search.update(cx, |f, cx| f.replace_all(query, cx));
+            })
+            .unwrap();
+        });
+    };
+    let results = || lint::drawn(&window, |cx| cx.update_main_view(|v: &mut Panel, _| v.rows.iter().map(|&i| v.layout.entries[i].setting.id).collect::<Vec<_>>()).unwrap());
+    assert!(results().contains(&MODE) && !results().contains(&ANCHOR) && !results().contains(&SEARCH));
+    search("Combined search");
+    assert_eq!(results(), [MODE]);
+    assert!(lint::drawn(&window, |cx| agent::tree(cx).nodes).iter().any(|n| n.name.as_deref() == Some(words::tr("Turn on Developer mode to see experimental settings."))));
+    assert_eq!(toggle(MODE), true);
+    assert_eq!(results(), [SEARCH]);
+    search("");
+    assert!(results().contains(&ANCHOR) && results().contains(&SEARCH));
+    search("Combined search");
+    assert_eq!(toggle(MODE), false);
+    assert_eq!(results(), [MODE]);
+    assert_eq!(toggle(SEARCH), true);
+    search(SEARCH);
+    assert_eq!(results(), [SEARCH]);
+    search(ANCHOR);
+    assert_eq!(results(), [ANCHOR]);
+    search("Combined search");
+    assert_eq!(results(), [MODE]);
+    assert_eq!(toggle(MODE), true);
+    assert_eq!(results(), [SEARCH]);
+    assert_eq!(otalk::current().value(SEARCH), true);
+    window.close();
 }
 
 #[test]
@@ -455,6 +508,10 @@ fn german_setting_values_leave_text_paths_and_action_arguments_alone() {
     assert_eq!(summary(visibility, &json!("on_hover")), "Beim Zeigen mit der Maus");
     assert_eq!(visibility.choices()[1], "on_hover");
     assert_eq!(choice_label("dark"), "Dunkel");
+    assert_eq!(summary(find(ICONS), &json!(12.0)), "12");
+    assert_eq!(summary(find(SIZE), &json!(12.375)), "12,375");
+    assert_eq!(summary(find("client.setting.notifications.activity.sound_volume"), &json!(0.65_f32)), "0,65");
+    assert_eq!(summary(find("client.setting.terminal.cursor.interval"), &json!(1500.0)), "1.500");
     let channels = find("client.setting.notifications.activity.status_blocked");
     assert_eq!(summary(channels, &json!({"tabs": true, "sound": true, "notifications": false})), "Tabs, Ton");
     let path = find("client.setting.terminal.new_sessions.default_folder");

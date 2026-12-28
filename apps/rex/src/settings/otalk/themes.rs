@@ -55,10 +55,7 @@ impl SettingsModel {
             settings.scheme_choice = if dark { SchemeChoice::Dark } else { SchemeChoice::Light };
             themes::resolve_theme(&settings, look)
         });
-        if !self.flag("client.setting.terminal.colors.palette") {
-            colors.palette = olo_rex_vt::default_palette().to_vec();
-            colors.extended_palette = false;
-        } else if self.flag(ext) {
+        if self.flag(ext) {
             if !colors.extended_palette {
                 colors = colors.with_generated_extended_palette(true);
             }

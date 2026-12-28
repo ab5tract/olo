@@ -39276,6 +39276,9 @@ Cópia de recuperação · {}
 Refresh Session
 Atualizar sessão
 
+Refresh Sessions
+Atualizar sessões
+
 Remote host
 Host remoto
 
@@ -41912,3 +41915,15 @@ O agente SSH personalizado não respondeu. Inicie o agente ou escolha outro sock
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 O agente SSH personalizado não tem chaves. Adicione uma chave ou desbloqueie o agente.
+
+Force theme palette for text
+Forçar a paleta do tema no texto
+
+Use the nearest theme color and adjust contrast.
+Usar a cor mais próxima do tema e ajustar o contraste.
+
+Turn on Developer mode to see experimental settings.
+Ative o modo de desenvolvedor para ver os ajustes experimentais.
+
+Forcing theme colors always adjusts contrast.
+Forçar as cores do tema sempre ajusta o contraste.

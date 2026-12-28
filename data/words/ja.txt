@@ -38905,6 +38905,9 @@ Recovery copy · {}
 Refresh Session
 セッションを更新
 
+Refresh Sessions
+セッションを更新
+
 Remote host
 リモートホスト
 
@@ -41541,3 +41544,15 @@ The custom SSH agent didn’t respond. Start it or choose another socket in Pref
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 カスタム SSH エージェントに鍵がありません。鍵を追加するか、エージェントのロックを解除してください。
+
+Force theme palette for text
+テキストにテーマのパレットを強制適用
+
+Use the nearest theme color and adjust contrast.
+テーマの中で最も近い色を使い、コントラストを調整します。
+
+Turn on Developer mode to see experimental settings.
+試験的な設定を表示するには、開発者モードをオンにしてください。
+
+Forcing theme colors always adjusts contrast.
+テーマの色を強制適用すると、常にコントラストが調整されます。

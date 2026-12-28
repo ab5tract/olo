@@ -39271,6 +39271,9 @@ Sicherungskopie · {}
 Refresh Session
 Sitzung aktualisieren
 
+Refresh Sessions
+Sitzungen aktualisieren
+
 Remote host
 Entfernter Host
 
@@ -41907,3 +41910,15 @@ Der gewählte SSH-Agent hat nicht geantwortet. Starten Sie ihn oder wählen Sie 
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 Der gewählte SSH-Agent hat keine Schlüssel. Fügen Sie einen Schlüssel hinzu oder entsperren Sie den Agenten.
+
+Force theme palette for text
+Themenpalette für Text erzwingen
+
+Use the nearest theme color and adjust contrast.
+Die ähnlichste Themenfarbe verwenden und den Kontrast anpassen.
+
+Turn on Developer mode to see experimental settings.
+Aktivieren Sie den Entwicklermodus, um experimentelle Einstellungen zu sehen.
+
+Forcing theme colors always adjusts contrast.
+Bei erzwungenen Themenfarben wird der Kontrast immer angepasst.

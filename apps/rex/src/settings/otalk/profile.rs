@@ -15,7 +15,7 @@ use serde_json::json;
 use super::{Choices, Kind, Settings, SettingsModel, setting, supported};
 
 const FILE: &str = "preferences.json";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -52,7 +52,7 @@ impl SettingsModel {
             Err(e) => return Err(e),
         };
         let saved: Profile = serde_json::from_slice(&bytes)?;
-        if saved.version != VERSION {
+        if !matches!(saved.version, 1 | VERSION) {
             return Err(invalid("This version of Olo Rex Client cannot read the preferences file."));
         }
         for (id, value) in saved.choices.values {
@@ -64,6 +64,11 @@ impl SettingsModel {
                 json!({"value":value})
             };
             let value = spec.proposed(&spec.default_value(), &args).map_err(invalid)?;
+            // Version 1 wrote the old indexed palette switch even at its
+            // default. Neither value requested remapping program text.
+            if saved.version == 1 && id == "client.setting.terminal.colors.palette" {
+                continue;
+            }
             model.choices.values.insert(id, value);
         }
         Self::validate_agent(model.ssh_agent().0, model.text("client.setting.remote_hosts.ssh.custom_path")).map_err(invalid)?;

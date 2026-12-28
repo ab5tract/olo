@@ -40006,6 +40006,9 @@ Recovery copy · {}
 Refresh Session
 Обновить сеанс
 
+Refresh Sessions
+Обновить сеансы
+
 Remote host
 Удалённый узел
 
@@ -42642,3 +42645,15 @@ The custom SSH agent didn’t respond. Start it or choose another socket in Pref
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 У выбранного SSH-агента нет ключей. Добавьте ключ или разблокируйте агент.
+
+Force theme palette for text
+Только цвета темы для текста
+
+Use the nearest theme color and adjust contrast.
+Выбрать ближайший цвет темы и настроить контрастность.
+
+Turn on Developer mode to see experimental settings.
+Включите режим разработчика, чтобы увидеть экспериментальные настройки.
+
+Forcing theme colors always adjusts contrast.
+При принудительном выборе цветов темы контрастность всегда регулируется.

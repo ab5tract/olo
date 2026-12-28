@@ -139,7 +139,13 @@ impl Scope {
     }
 }
 
+const DEVELOPER: &str = "client.setting.developer.mode.enabled";
+const EXPERIMENTS: &str = "client.setting.developer.experimental.";
+const NEEDS_DEVELOPER: &str = "Turn on Developer mode to see experimental settings.";
+
 struct Panel {
+    developer: bool,
+    restricted: bool,
     layout: Arc<Layout>,
     section: Option<usize>,
     index: Index,
@@ -162,11 +168,28 @@ fn choice_label(token: &str) -> olo_kit::SharedString {
 
 const CHANNELS: [(&str, &str); 4] = [("tabs", "Tabs"), ("dock_badge", "Deskbar"), ("notifications", "Notifications"), ("sound", "Sound")];
 
+// Slider steps use f32. Round away the extra digits in values such as
+// 0.649999976 before showing the same reading in the list and editor.
+fn number_text(n: f64) -> String {
+    if n.fract() == 0. {
+        return style::fixed(n, 0);
+    }
+    let mut text = style::fixed(n, 6);
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with(style::decimal_mark()) {
+        text.pop();
+    }
+    text
+}
+
 fn summary(s: &Setting, value: &Value) -> String {
     if !otalk::supported(s.id) {
         return olo_kit::words::tr("Unavailable").to_owned();
     }
     match value {
+        Value::Number(n) => number_text(n.as_f64().unwrap_or_default()),
         Value::Bool(b) => olo_kit::words::tr(if *b { "On" } else { "Off" }).to_owned(),
         Value::String(s) if s.is_empty() => olo_kit::words::tr("Default").to_owned(),
         Value::String(token) if matches!(s.kind, Kind::Choice(..)) => choice_label(token).to_string(),
@@ -203,6 +226,8 @@ impl Panel {
         });
         let section = layout.initial;
         let mut panel = Self {
+            developer: otalk::current().developer_mode(),
+            restricted: false,
             index: Index::new(&layout),
             layout,
             section,
@@ -234,16 +259,39 @@ impl Panel {
             self.section = Some(self.layout.entries[index].section);
         }
         self.rows = self.index.matches(&self.layout, self.section, self.search.read(cx).text());
-        let mut row = focus.and_then(|index| self.rows.iter().position(|&i| i == index));
+        let developer = otalk::current().developer_mode();
+        let changed = std::mem::replace(&mut self.developer, developer) != developer;
         if let Some(index) = focus
-            && row.is_none()
+            && !self.rows.contains(&index)
+            && !changed
+            && !self.restricted
         {
             // A rename can remove the destination from an old search.
             // Keep the requested setting, including its current draft.
             self.search.update(cx, |field, cx| field.set_text(String::new(), cx));
             self.rows = self.index.matches(&self.layout, self.section, "");
-            row = self.rows.iter().position(|&i| i == index);
         }
+        self.restricted = false;
+        if !self.developer {
+            // Filter after ranking. Keep exact IDs and direct links usable even
+            // when the caller deliberately opens an experiment by name.
+            let query = self.search.read(cx).text().trim();
+            let matches = self.rows.len();
+            let entries = &self.layout.entries;
+            self.rows.retain(|&i| {
+                let id = entries[i].setting.id;
+                !id.starts_with(EXPERIMENTS) || query.eq_ignore_ascii_case(id) || (!changed && query.is_empty() && focus == Some(i))
+            });
+            if matches > 0 && self.rows.is_empty() {
+                self.restricted = true;
+                if let Some(i) = self.layout.position(DEVELOPER)
+                    && self.section.is_none_or(|s| s == entries[i].section)
+                {
+                    self.rows.push(i);
+                }
+            }
+        }
+        let row = focus.and_then(|index| self.rows.iter().position(|&i| i == index));
         self.list.let_go();
         self.list.state_mut().selected.clear();
         if !self.rows.is_empty() {
@@ -361,11 +409,13 @@ impl Panel {
             Editor::Slider | Editor::TabIcons => {
                 let Kind::Number(_, min, max, step) = s.kind else { unreachable!("validated slider") };
                 let n = value.as_f64().unwrap_or_default();
-                let reading = if item.editor == Editor::TabIcons { format!("{n:.0}") } else { format!("{n:.2}") };
-                row.child(div().flex_1().child(Slider::new(id, n as f32, min as f32..=max as f32).name(label).step(step as f32).on_change(cx.listener(move |v: &mut Self, n: &f32, cx| {
-                    v.send(id, json!({"value":n}), cx);
-                }))))
-                .child(StringView::new(reading))
+                let reading = number_text(n);
+                let slider = Slider::new(id, n as f32, min as f32..=max as f32)
+                    .name(label)
+                    .step(step as f32)
+                    .value_text(reading.clone())
+                    .on_change(cx.listener(move |v: &mut Self, n: &f32, cx| v.send(id, json!({"value":n}), cx)));
+                row.child(div().flex_1().child(slider)).child(StringView::new(reading))
             }
             Editor::Text | Editor::Palette => {
                 let mut row = row
@@ -475,6 +525,7 @@ impl View for Panel {
                 }
                 self.sync(cx);
             }
+            Event::Changed if self.developer != otalk::current().developer_mode() => self.filter(self.selected, cx),
             _ => self.sync(cx),
         }
     }
@@ -519,7 +570,7 @@ impl View for Panel {
                 }
             }
         })
-        .empty_text("No matching settings.")
+        .empty_text(if self.restricted { NEEDS_DEVELOPER } else { "No matching settings." })
         .on_select(cx.listener(|v: &mut Self, _, cx| v.select(cx)))
         .on_open(cx.listener(|v: &mut Self, _, cx| {
             if let Some(index) = v.selected {
@@ -556,7 +607,9 @@ impl View for Panel {
                 let item = self.layout.item(index);
                 let path = if self.layout.section(index).category.is_empty() { group.to_string() } else { format!("{} / {}", of_text(&self.layout.section(index).category), group) };
                 panel = panel.child(StringView::new(format!("{} / {}", path, of_text(&item.label))).bold(true).cut(true));
-                if !item.detail.is_empty() {
+                if self.restricted {
+                    panel = panel.child(StringView::new(NEEDS_DEVELOPER).dim(true).cut(true));
+                } else if !item.detail.is_empty() {
                     panel = panel.child(StringView::new(of_text(&item.detail)).dim(true).cut(true));
                 }
             }
@@ -603,7 +656,7 @@ impl View for Panel {
                     }
                 })));
             }
-            if model.developer_mode() && s.id == "client.setting.developer.mode.enabled" {
+            if model.developer_mode() && s.id == DEVELOPER {
                 buttons = buttons.child(Button::new("Diagnostics…").enabled(workspace().is_some()).on_click(|_, _| {
                     if let Some(window) = workspace() {
                         window.messenger().send(WinMsg::Command("client.diagnostics".into()));

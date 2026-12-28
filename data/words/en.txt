@@ -12967,6 +12967,7 @@ Quick Terminal
 Quit Olo Rex Client
 Recovery copy · {}
 Refresh Session
+Refresh Sessions
 Remote host
 Remote {} → {}
 Remove Host…
@@ -13846,3 +13847,7 @@ That link is no longer visible. Choose another link.
 Visible Links
 The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
 The custom SSH agent has no keys. Add a key or unlock the agent.
+Force theme palette for text
+Use the nearest theme color and adjust contrast.
+Turn on Developer mode to see experimental settings.
+Forcing theme colors always adjusts contrast.

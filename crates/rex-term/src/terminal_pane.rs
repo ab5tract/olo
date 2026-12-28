@@ -16,6 +16,7 @@
 
 mod drag;
 mod effects;
+mod palette;
 mod reflow;
 pub use effects::FocusTrail;
 
@@ -42,6 +43,8 @@ pub struct Metrics {
     pub line_height: f32,
     pub char_spacing: f32,
     pub padding: (f32, f32),
+    /// A fixed pane header already separates the first row from the pane above.
+    pub below_header: bool,
     pub minimum_contrast: f32,
     pub bold_is_bright: bool,
     pub style: PaneStyle,
@@ -91,6 +94,7 @@ impl Metrics {
             row: raw_row,
             scale,
             padding: settings::PADDING,
+            below_header: false,
             minimum_contrast: settings::MINIMUM_CONTRAST,
             bold_is_bright: false,
             style,
@@ -103,7 +107,8 @@ impl Metrics {
 
     pub fn grid_size(&self, w: f32, h: f32, pad: (f32, f32)) -> (u16, u16) {
         let cols = (((w - 2.0 * pad.0) / self.cell.0).floor() as i32).clamp(2, 500) as u16;
-        let rows = (((h - 2.0 * pad.1) / self.cell.1).floor() as i32).clamp(1, 300) as u16;
+        let inset = if self.below_header { pad.1 } else { 2.0 * pad.1 };
+        let rows = (((h - inset) / self.cell.1).floor() as i32).clamp(1, 300) as u16;
         (cols, rows)
     }
 
@@ -334,17 +339,12 @@ struct RowKey {
     default_bg: Rgb,
     selection_bg: Rgb,
     selection_fg: Option<Rgb>,
-    palette_ansi: [Rgb; 16],
+    palette: palette::Palette,
 }
 
 impl RowKey {
-    fn matches(&self, m: &Metrics, default_fg: Rgb, default_bg: Rgb, selection_bg: Rgb, selection_fg: Option<Rgb>, palette_ansi: &[Rgb; 16]) -> bool {
-        self.metrics == *m
-            && self.default_fg == default_fg
-            && self.default_bg == default_bg
-            && self.selection_bg == selection_bg
-            && self.selection_fg == selection_fg
-            && self.palette_ansi == *palette_ansi
+    fn matches(&self, m: &Metrics, default_fg: Rgb, default_bg: Rgb, selection_bg: Rgb, selection_fg: Option<Rgb>, palette: &palette::Palette) -> bool {
+        self.metrics == *m && self.default_fg == default_fg && self.default_bg == default_bg && self.selection_bg == selection_bg && self.selection_fg == selection_fg && self.palette == *palette
     }
 }
 
@@ -387,12 +387,33 @@ struct CachedRow {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Glyph {
-    x: f32,
+    offset: Point<Pixels>,
     font: FontId,
     id: GlyphId,
     size: f32,
     color: Hsla,
     emoji: bool,
+}
+
+// Centre one cluster on its cell. Each attached mark then keeps the
+// offsets the font gave it, including when a fallback starts another run.
+#[derive(Default)]
+struct CellAnchor {
+    start: Option<usize>,
+    shaped_x: f32,
+    cell_x: f32,
+}
+
+impl CellAnchor {
+    fn place(&mut self, byte: usize, shaped: Point<Pixels>, left: impl FnOnce() -> f32) -> Point<Pixels> {
+        let x = f32::from(shaped.x);
+        if self.start != Some(byte) {
+            self.start = Some(byte);
+            self.shaped_x = x;
+            self.cell_x = left();
+        }
+        point(px(self.cell_x + (x - self.shaped_x)), shaped.y)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -466,7 +487,14 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     let default_fg = colors.foreground;
     let bg_hsla = hsla(default_bg);
     let grid_height = rows as f32 * ch;
-    let anchor = if m.style.terminal_anchor_bottom { ((f32::from(rect.size.height) - 2.0 * pad.1 - grid_height) * m.scale).round() / m.scale } else { 0.0 };
+    // Paint, IME and pointer input use the same shift from the padded origin.
+    let anchor = if m.style.terminal_anchor_bottom {
+        ((f32::from(rect.size.height) - 2.0 * pad.1 - grid_height) * m.scale).round() / m.scale
+    } else if m.below_header {
+        -pad.1
+    } else {
+        0.0
+    };
     let edge = match m.style.padding_fill {
         PaddingFill::Off => Some(style::c(olo_kit::theme::palette().panel_background)),
         PaddingFill::Automatic if m.style.program_background => None,
@@ -523,8 +551,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     // Selection colors.
     let selection_bg = theme.selection_bg.unwrap_or(Rgb::new(56, 114, 212));
     let selection_fg = theme.selection_fg;
-    let mut ansi16 = [Rgb::new(0, 0, 0); 16];
-    ansi16.copy_from_slice(&colors.palette[..16]);
+    let palette = palette::Palette::new(&colors.palette, theme, m.style.force_palette);
 
     // Update RowCache only for rows that changed (or full dirty / key change).
     let stamp = (frame.owner, frame.revision);
@@ -533,7 +560,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     }
     let blend = {
         let mut cache = visual.rows.borrow_mut();
-        let rebuild = cache.owner != frame.owner || !cache.key.as_ref().is_some_and(|k| k.matches(m, default_fg, default_bg, selection_bg, selection_fg, &ansi16));
+        let rebuild = cache.owner != frame.owner || !cache.key.as_ref().is_some_and(|k| k.matches(m, default_fg, default_bg, selection_bg, selection_fg, &palette));
         let animate = m.style.smooth_resize
             && m.style.resize_motion.is_some()
             && window_active
@@ -551,7 +578,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         cache.begin_reflow(frame, &m.style, animate, rebuild);
         if rebuild || cache.revision != frame.revision {
             if rebuild {
-                cache.key = Some(RowKey { metrics: m.clone(), default_fg, default_bg, selection_bg, selection_fg, palette_ansi: ansi16 });
+                cache.key = Some(RowKey { metrics: m.clone(), default_fg, default_bg, selection_bg, selection_fg, palette });
                 cache.owner = frame.owner;
                 cache.by_id.clear();
                 cache.ascii = [None, None, None, None];
@@ -562,7 +589,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                 let (stamp, r) = (source.revision, &source.row);
                 cache.order.push(Some(*id));
                 if !cache.by_id.get(id).is_some_and(|cached| cached.revision == stamp) {
-                    let mut built = build_cached_row(g, &mut cache.ascii, r, m, default_fg, default_bg, selection_bg, selection_fg, &ansi16, m.minimum_contrast, m.bold_is_bright);
+                    let mut built = build_cached_row(g, &mut cache.ascii, r, m, default_fg, default_bg, selection_bg, selection_fg, &palette);
                     built.revision = stamp;
                     cache.by_id.insert(*id, built);
                 }
@@ -582,7 +609,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     let ahead = predicted.and_then(|overlay| {
         let at = frame.order.iter().position(|id| frame.rows.get(id).is_some_and(|r| r.row.viewport_y == i32::from(overlay.row)))?;
         let row = crate::predict::predicted_row(&frame.rows[&frame.order[at]].row, overlay);
-        let built = build_cached_row(g, &mut visual.rows.borrow_mut().ascii, &row, m, default_fg, default_bg, selection_bg, selection_fg, &ansi16, m.minimum_contrast, m.bold_is_bright);
+        let built = build_cached_row(g, &mut visual.rows.borrow_mut().ascii, &row, m, default_fg, default_bg, selection_bg, selection_fg, &palette);
         Some((at, built))
     });
 
@@ -774,7 +801,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         }
         let at = motion.filter(|_| caret.visible && !caret.password_input);
         if let Some(step) = visual.motion.step(now, frame.owner, at, m.style.cursor_effect, arrival) {
-            step.paint(g, origin, m, cursor_color, &ansi16);
+            step.paint(g, origin, m, cursor_color, &palette.ansi);
         }
         let mut caret_origin = origin;
         if let Some(offset) = visual.glide.offset(now, frame.owner, at, (cw, ch), look.glide) {
@@ -809,12 +836,12 @@ fn paint_ink(g: &mut Painter, row: &CachedRow, x: f32, y: f32, baseline: f32) {
     let base = point(px(x), px(y + baseline));
     g.paint_glyph_run(&mut row.run.borrow_mut(), base, 0, |glyph| {
         for it in row.glyphs.iter().filter(|it| !it.emoji) {
-            glyph(point(px(it.x), px(0.0)), it.font, it.id, px(it.size), it.color);
+            glyph(it.offset, it.font, it.id, px(it.size), it.color);
         }
     });
     if row.emoji {
         for it in row.glyphs.iter().filter(|it| it.emoji) {
-            let _ = g.paint_emoji(point(base.x + px(it.x), base.y), it.font, it.id, px(it.size));
+            let _ = g.paint_emoji(point(base.x + it.offset.x, base.y + it.offset.y), it.font, it.id, px(it.size));
         }
     }
 }
@@ -900,9 +927,7 @@ fn build_cached_row(
     default_bg: Rgb,
     selection_bg: Rgb,
     selection_fg: Option<Rgb>,
-    ansi16: &[Rgb; 16],
-    min_contrast: f32,
-    bold_is_bright: bool,
+    palette: &palette::Palette,
 ) -> CachedRow {
     let (cw, ch) = m.cell;
     let line_px = (1.0 / m.scale).max(0.5);
@@ -913,7 +938,7 @@ fn build_cached_row(
     let mut emoji_clusters: Vec<(usize, String, GlyphStyle, usize)> = Vec::new();
     let mut last_bg: Option<(usize, Rgb)> = None;
     let cols = row.cells.len();
-    let mut legible_last: Option<(Rgb, Rgb, Rgb)> = None;
+    let mut text_ink = palette.row(m.minimum_contrast);
     let mut last_ink = None;
 
     for (col, cell) in row.cells.iter().enumerate() {
@@ -926,12 +951,12 @@ fn build_cached_row(
         let mut fg = cell.fg.unwrap_or(default_fg);
         let mut bg = cell.bg.unwrap_or(default_bg);
 
-        if bold_is_bright
+        if m.bold_is_bright
             && cell.style.bold
             && let Some(idx) = cell.style.fg_palette_index
             && idx < 8
         {
-            fg = ansi16[(idx + 8) as usize];
+            fg = palette.ansi[(idx + 8) as usize];
         }
         (fg, bg) = themes::cell_colors(fg, bg, cell.style.faint, cell.style.inverse);
         let selected = row.selection.filter(|&(a, b)| usize::from(a) < col + span && col <= usize::from(b));
@@ -940,16 +965,7 @@ fn build_cached_row(
         }
 
         let primary_char = char::from_u32(cell.codepoint).unwrap_or(' ');
-        if min_contrast > 1.0 && !themes::is_graphic_char(primary_char) {
-            fg = match legible_last {
-                Some((lf, lb, out)) if lf == fg && lb == bg => out,
-                _ => {
-                    let out = themes::legible(fg, bg, min_contrast);
-                    legible_last = Some((fg, bg, out));
-                    out
-                }
-            };
-        }
+        fg = text_ink.resolve(cell, primary_char, fg, bg, selected.is_some());
 
         if bg != default_bg {
             // A colour change inside the selection leaves a straight seam.
@@ -1013,7 +1029,7 @@ fn build_cached_row(
             if glyphs.is_empty() {
                 glyphs.reserve(cols);
             }
-            glyphs.push(Glyph { x, font, id, size: m.size, color: st.fg, emoji: false });
+            glyphs.push(Glyph { offset: point(px(x), px(0.)), font, id, size: m.size, color: st.fg, emoji: false });
             continue;
         }
 
@@ -1050,34 +1066,30 @@ fn build_cached_row(
         let font = pane_font(&m.style, family, st.bold, st.italic);
         let run = TextRun { len: text.len(), font, color: st.fg, background_color: None, underline: None, strikethrough: None, size: None };
         let layout = g.text_system().layout_line_now(text, px(m.size), &[run]);
-        for shaped in &layout.runs {
+        let mut anchor = CellAnchor::default();
+        for (run_index, shaped) in layout.runs.iter().enumerate() {
             let font = drawing_face(g, &m.style, shaped.font_id, *st);
             let monotonic = shaped.glyphs.windows(2).all(|w| w[0].index <= w[1].index);
-            let mut cluster_base: Option<(usize, f32)> = None;
             for (gi, gl) in shaped.glyphs.iter().enumerate() {
                 let k = starts.partition_point(|&(byte, _)| byte <= gl.index).saturating_sub(1);
                 let (byte, col) = starts[k];
-                let gx = f32::from(gl.position.x);
-                let base = match cluster_base {
-                    Some((b, x0)) if b == byte => x0,
-                    _ => {
-                        cluster_base = Some((byte, gx));
-                        gx
-                    }
-                };
-                let later = if monotonic { &shaped.glyphs[gi + 1..] } else { &shaped.glyphs[..] };
-                let next_glyph = later.iter().find(|n| n.index > gl.index);
-                let next_pos = next_glyph.map_or(layout.width, |n| n.position.x);
-                let next_col = if m.style.ligatures && monotonic && layout.runs.len() == 1 {
-                    // A ligature can cover several cells. Centre it across all of them.
-                    next_glyph.and_then(|gl| starts.get(starts.partition_point(|&(at, _)| at < gl.index))).map_or(*next, |&(_, col)| col)
-                } else {
-                    starts.get(k + 1).map_or(*next, |&(_, col)| col)
-                };
-                let adv = next_col.saturating_sub(col).max(1) as f32 * cw;
-                let glyph_w = (f32::from(next_pos) - gx).max(0.0);
-                let centre = if (glyph_w - m.advance).abs() > 0.5 { ((adv - glyph_w) / 2.0 * m.scale).round() / m.scale } else { 0.0 };
-                glyphs.push(Glyph { x: col as f32 * cw + (gx - base) + centre, font, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
+                let offset = anchor.place(byte, gl.position, || {
+                    let end = starts.get(k + 1).map_or(text.len(), |&(start, _)| start);
+                    let later = if monotonic { &shaped.glyphs[gi + 1..] } else { &shaped.glyphs[..] };
+                    let next_glyph = later.iter().chain(layout.runs[run_index + 1..].iter().flat_map(|run| &run.glyphs)).find(|n| n.index >= end);
+                    let next_pos = next_glyph.map_or(layout.width, |n| n.position.x);
+                    let next_col = if m.style.ligatures && monotonic && layout.runs.len() == 1 {
+                        // A ligature can cover several cells. Centre it across all of them.
+                        next_glyph.and_then(|gl| starts.get(starts.partition_point(|&(at, _)| at < gl.index))).map_or(*next, |&(_, col)| col)
+                    } else {
+                        starts.get(k + 1).map_or(*next, |&(_, col)| col)
+                    };
+                    let adv = next_col.saturating_sub(col).max(1) as f32 * cw;
+                    let width = f32::from(next_pos - gl.position.x).max(0.0);
+                    let centre = if (width - m.advance).abs() > 0.5 { ((adv - width) / 2.0 * m.scale).round() / m.scale } else { 0.0 };
+                    col as f32 * cw + centre
+                });
+                glyphs.push(Glyph { offset, font, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
             }
         }
     }
@@ -1096,7 +1108,7 @@ fn build_cached_row(
         for shaped in &layout.runs {
             let font = drawing_face(g, &m.style, shaped.font_id, st);
             for gl in &shaped.glyphs {
-                glyphs.push(Glyph { x: x0 + f32::from(gl.position.x), font, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
+                glyphs.push(Glyph { offset: point(px(x0) + gl.position.x, gl.position.y), font, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
             }
         }
     }

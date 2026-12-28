@@ -169,7 +169,7 @@ impl SettingsModel {
     /// should not interrupt an edit to the background.
     fn color_stamp(&self) -> String {
         let mut stamp = DefaultHasher::new();
-        for id in [LIGHT, DARK, EXT_LIGHT, EXT_DARK, "client.setting.terminal.colors.palette"] {
+        for id in [LIGHT, DARK, EXT_LIGHT, EXT_DARK] {
             self.value(id).hash(&mut stamp);
         }
         serde_json::to_vec(&(&self.choices.palettes, &self.choices.custom_themes)).expect("color records").hash(&mut stamp);

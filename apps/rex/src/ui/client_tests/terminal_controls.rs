@@ -338,6 +338,62 @@ fn second_tab(desk: &Desk, data: &[u8]) -> (BlockKey, BlockKey) {
 }
 
 #[test]
+fn a_hidden_terminal_keeps_its_replica_until_the_tab_draws_again() {
+    let Some((desk, block)) = shell("a_hidden_terminal_keeps_its_replica_until_the_tab_draws_again") else { return };
+    let (original, other) = second_tab(&desk, b"visible");
+    let next = desk.hub.state.lock().unwrap().blocks[&other].clone();
+    let switch = |tab: &str| {
+        desk.hub.state.lock().unwrap().hosts.get_mut(&original.host_key).unwrap().sessions.get_mut(&original.session_id).unwrap().active_window_id = Some(tab.into());
+        redraw(&desk);
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap())
+    };
+    let line = |pane: &Mutex<BlockRuntime>| {
+        let b = pane.lock().unwrap();
+        let row = &b.frame.rows[&b.frame.order[0]].row;
+        let cells = row.cells.iter().map(|c| char::from_u32(c.codepoint).unwrap_or(' ')).collect::<String>();
+        cells.trim_end_matches([' ', '\0']).to_owned()
+    };
+    {
+        let mut b = block.lock().unwrap();
+        b.title = "Check".into();
+        b.pwd = "/work".into();
+        b.process = Some(serde_json::from_value(json!({"foreground":{"name":"make","pid":23,"cwd":"/work"}})).unwrap());
+        b.terminal.vt_write(b"first");
+    }
+    assert_eq!(switch("W"), original);
+    assert_eq!(line(&block), "first");
+    let (owner, geometry) = {
+        let b = block.lock().unwrap();
+        (b.frame.owner, b.geometry.unwrap())
+    };
+    assert_eq!(switch("next"), other);
+    let before = block.lock().unwrap().frame.revision;
+    for n in 1..=3 {
+        block.lock().unwrap().terminal.vt_write(format!("\r\x1b[Khidden {n}").as_bytes());
+        next.lock().unwrap().terminal.vt_write(b".");
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::Screens, cx)).unwrap());
+        drawn(&desk.window, |_| ());
+        assert_eq!(line(&next), format!("visible{}", ".".repeat(n)));
+        assert_eq!(line(&block), "first");
+        let b = block.lock().unwrap();
+        assert_eq!(b.frame.revision, before);
+        assert_eq!(b.terminal.viewport_row_text(0), format!("hidden {n}"));
+    }
+    assert_eq!(switch("W"), original);
+    assert_eq!(line(&block), "hidden 3");
+    let state = desk.hub.state.lock().unwrap();
+    assert!(state.hosts[&original.host_key].control.as_ref().unwrap().same_connection(&desk.ctrl));
+    assert!(Arc::ptr_eq(&state.blocks[&original], &block));
+    let b = block.lock().unwrap();
+    assert_eq!(b.geometry, Some(geometry));
+    assert_eq!(b.frame.owner, owner);
+    assert_eq!(b.frame.terminal_revision, Some(b.terminal.revision()));
+    assert_eq!((&*b.title, &*b.pwd), ("Check", "/work"));
+    let process = b.process.as_ref().unwrap().foreground.as_ref().unwrap();
+    assert_eq!((&*process.name, process.pid), ("make", 23));
+}
+
+#[test]
 fn the_visible_find_query_follows_the_active_tab_and_returns_to_the_original_hit() {
     let Some((desk, block)) = shell("the_visible_find_query_follows_the_active_tab_and_returns_to_the_original_hit") else { return };
     block.lock().unwrap().terminal.vt_write(b"jade original");
@@ -685,7 +741,8 @@ fn marked_text_tracks_the_padded_split_with_or_without_headers() {
             let rows = block.lock().unwrap().frame.order.len();
             let dx = f32::from(first_cell.left() - pane.left());
             let dy = if anchor == "top" { f32::from(first_cell.top() - pane.top()) } else { f32::from(pane.bottom() - first_cell.top()) - rows as f32 * f32::from(first_cell.size.height) };
-            assert!((dx - x).abs() * scale <= 1.01 && (dy - y).abs() * scale <= 1.01, "{headers}, {anchor}, {scale}: {dx}, {dy}");
+            let wanted_y = if headers == "always_show" && anchor == "top" { 0.0 } else { y };
+            assert!((dx - x).abs() * scale <= 1.01 && (dy - wanted_y).abs() * scale <= 1.01, "{headers}, {anchor}, {scale}: {dx}, {dy}");
             compose(olo_kit::TextInputEvent::Mark("ab".into()));
             let (same, marked) = geometry();
             assert_eq!(same, pane);
@@ -710,9 +767,11 @@ fn marked_text_follows_the_resized_terminal_at_both_grid_anchors() {
     let mut writes = desk.hub.test_terminal_writes(&first.host_key);
     edit(&desk, "client.setting.interface.pane_padding.horizontal", json!({"value": 17}));
     edit(&desk, "client.setting.interface.pane_padding.vertical", json!({"value": 11}));
-    for scale in [1., 1.5, 1.75, 2.] {
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
         drawn(&desk.window, move |cx| cx.set_headless_scale(scale));
-        for anchor in ["top", "bottom"] {
+        for (headers, anchor) in [("always_show", "top"), ("always_show", "bottom"), ("hidden", "top"), ("hidden", "bottom")] {
+            edit(&desk, "client.setting.interface.panes.headers", json!({"value": headers}));
+            let top_inset = if headers == "always_show" { 0. } else { 11. };
             edit(&desk, "client.setting.developer.experimental.terminal_anchor", json!({"value": anchor}));
             block.lock().unwrap().terminal.vt_write(b"\x1b[2J\x1b[H");
             redraw(&desk);
@@ -733,7 +792,8 @@ fn marked_text_follows_the_resized_terminal_at_both_grid_anchors() {
                 let rows = block.lock().unwrap().frame.order.len();
                 let left = f32::from(caret.left() - pane.left()) - 2. * f32::from(caret.size.width);
                 let edge = if anchor == "top" { f32::from(caret.top() - pane.top()) } else { f32::from(pane.bottom() - caret.top()) - rows as f32 * f32::from(caret.size.height) };
-                assert!((left - 17.).abs() * scale <= 1.01 && (edge - 11.).abs() * scale <= 1.01, "{anchor} {width}×{height} at {scale}: {left}, {edge}");
+                let expected = if anchor == "top" { top_inset } else { 11. };
+                assert!((left - 17.).abs() * scale <= 1.01 && (edge - expected).abs() * scale <= 1.01, "{headers}, {anchor} {width}×{height} at {scale}: {left}, {edge}");
             }
             drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Unmark));
             if anchor == "bottom" {
@@ -749,7 +809,7 @@ fn marked_text_follows_the_resized_terminal_at_both_grid_anchors() {
                 assert_eq!(block.lock().unwrap().terminal.viewport_row_text(0).trim_end(), "partial");
                 assert_eq!(top.left(), bottom.left());
                 assert!((f32::from(top.left() - pane.left()) - 17. - 7. * f32::from(top.size.width)).abs() * scale <= 1.01);
-                assert!((f32::from(top.top() - pane.top()) - 11.).abs() * scale <= 1.01);
+                assert!((f32::from(top.top() - pane.top()) - top_inset).abs() * scale <= 1.01);
             }
         }
     }

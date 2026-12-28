@@ -244,7 +244,10 @@ fn the_editor_loads_each_active_palette_even_when_appearance_is_forced() {
     assert_eq!(loaded(&mut model, "current").colors, light.colors);
     let mut copy = light;
     copy.name = "May skies".into();
-    model.apply(palette, &json!({"value":false})).unwrap();
-    assert_eq!(loaded(&mut model, "light").theme().unwrap().palette, default_palette());
-    assert!(request("save", &copy).unwrap().apply(&mut model).is_err());
+    model.apply(palette, &json!({"value":true})).unwrap();
+    assert_eq!(loaded(&mut model, "light").colors, copy.colors);
+    let mut stale = model.clone();
+    stale.apply(EXT_LIGHT, &json!({"value":false})).unwrap();
+    assert!(request("save", &copy).unwrap().apply(&mut stale).is_err());
+    request("save", &copy).unwrap().apply(&mut model).unwrap();
 }

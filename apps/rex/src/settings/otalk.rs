@@ -575,7 +575,7 @@ impl SettingsModel {
             line_height: self.number("client.setting.terminal.typography.line_height"),
             spacing,
             padding: (self.number("client.setting.interface.pane_padding.horizontal"), self.number("client.setting.interface.pane_padding.vertical")),
-            contrast: if self.flag("client.setting.terminal.colors.contrast") { olo_rex_term::settings::MINIMUM_CONTRAST } else { 1. },
+            contrast: if self.flag("client.setting.terminal.colors.contrast") || self.flag("client.setting.terminal.colors.palette") { olo_rex_term::settings::MINIMUM_CONTRAST } else { 1. },
             bold_bright,
             pane: self.pane_style(spacing_unit),
         }
@@ -632,6 +632,7 @@ impl SettingsModel {
             blink_ms,
             cursor_effect: self.cursor_effect(),
             display_p3: self.flag("client.setting.terminal.colors.display_p3"),
+            force_palette: self.flag("client.setting.terminal.colors.palette"),
             smooth_resize,
             resize_motion: if smooth_resize { self.animation_time() } else { None },
             selection_fg: selection("client.setting.terminal.selection.foreground"),

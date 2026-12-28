@@ -2,6 +2,17 @@ use super::*;
 use std::time::Duration;
 
 #[test]
+fn marks_keep_their_shaped_offsets_when_a_cell_is_centered() {
+    let mut anchor = CellAnchor::default();
+    let at = |x, y| point(px(x), px(y));
+    assert_eq!(anchor.place(0, at(12., 0.), || 29.), at(29., 0.));
+    assert_eq!(anchor.place(0, at(18., 0.), || panic!("recentered the first mark")), at(35., 0.));
+    assert_eq!(anchor.place(0, at(18., -4.5), || panic!("recentered the upper mark")), at(35., -4.5));
+    assert_eq!(anchor.place(0, at(16., 3.), || panic!("recentered the lower mark")), at(33., 3.));
+    assert_eq!(anchor.place(7, at(24., 0.), || 44.), at(44., 0.));
+}
+
+#[test]
 fn ideographic_spaces_go_through_the_selected_fonts() {
     assert!(!wants_color_emoji("\u{3000}", true));
     assert!(!wants_color_emoji("\u{2003}", false));

@@ -22,7 +22,8 @@ impl Minimum {
         // Metrics::grid_size clamps to two columns and one row even if
         // there is no space to draw them. Check the space before splitting.
         let width = 2. * (pad.0 + cell.0);
-        Self { width: if header > 0. { width.max(WITH_CLOSE) } else { width }, height: header + 2. * pad.1 + cell.1, line: 1. / scale }
+        let above = if header > 0. { header } else { pad.1 };
+        Self { width: if header > 0. { width.max(WITH_CLOSE) } else { width }, height: above + pad.1 + cell.1, line: 1. / scale }
     }
 }
 
@@ -94,7 +95,7 @@ mod tests {
                 assert!(row);
                 let (_, _, top, bottom) = right.parts(root.after.split.as_ref().unwrap());
                 for part in [left, top, bottom] {
-                    assert!(part.width >= WITH_CLOSE && part.height >= 24. + 12. + 17.);
+                    assert!(part.width >= WITH_CLOSE && part.height >= 24. + 6. + 17.);
                 }
                 assert!(!Area::fit(&tree, width, 479., Some(min)).unwrap().parts(root).0);
                 assert!(!Area::fit(&tree, width, 139., None).unwrap().parts(root).0);
@@ -106,12 +107,13 @@ mod tests {
     fn fit_accounts_for_the_pixel_divider_and_current_header_padding_and_font() {
         let tree = split(Vertical, 0.5, pane("a"), pane("b"));
         let fit = |h, row, pad, header, scale| Area::fit(&tree, 360., h, Some(Minimum::new((7., row), (16., pad), header, scale))).is_some();
-        assert!(fit(107., 17., 6., 24., 1.));
-        assert!(!fit(106.5, 17., 6., 24., 1.));
-        assert!(fit(106.5, 17., 6., 24., 2.));
-        assert!(!fit(107., 18., 6., 24., 1.));
-        assert!(!fit(107., 17., 7., 24., 1.));
-        assert!(fit(103., 17., 6., 22., 1.));
+        assert!(fit(95., 17., 6., 24., 1.));
+        assert!(!fit(94.5, 17., 6., 24., 1.));
+        assert!(fit(94.5, 17., 6., 24., 2.));
+        assert!(!fit(95., 18., 6., 24., 1.));
+        assert!(!fit(95., 17., 7., 24., 1.));
+        assert!(fit(91., 17., 6., 22., 1.));
         assert!(fit(59., 17., 6., 0., 1.));
+        assert!(!fit(58.5, 17., 6., 0., 1.));
     }
 }

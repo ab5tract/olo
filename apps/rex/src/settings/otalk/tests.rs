@@ -299,6 +299,56 @@ fn smoothing_and_synthesis_are_scoped_to_the_alternate_profile() {
 }
 
 #[test]
+fn forcing_text_keeps_the_indexed_palette_and_the_manual_contrast_choice() {
+    let force = "client.setting.terminal.colors.palette";
+    let contrast = "client.setting.terminal.colors.contrast";
+    let mut native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    assert!(!model.flag(force));
+    model.apply(contrast, &json!({"value":false})).unwrap();
+    model.apply(LIGHT, &json!({"value":"41=#cb2f8e"})).unwrap();
+    let look = olo_theme::Palette::light();
+    let palette = model.preview(&native, &look);
+    assert_eq!(palette.palette[41].to_hex(), "#cb2f8e");
+    for on in [true, false] {
+        model.apply(force, &json!({"value":on})).unwrap();
+        model.apply_to(&mut native);
+        assert_eq!(model.preview(&native, &look), palette);
+        assert!(!model.flag(contrast));
+        assert_eq!(native.minimum_contrast(), if on { olo_rex_term::settings::MINIMUM_CONTRAST } else { 1. });
+    }
+}
+
+#[test]
+fn the_old_indexed_palette_switch_does_not_force_text_after_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("preferences.json");
+    let key = "client.setting.terminal.colors.palette";
+    let native = Settings::default();
+    let mut original = SettingsModel::from_native(&native);
+    original.apply(LIGHT, &json!({"value":"255=#4499ff"})).unwrap();
+    original.save(root.path()).unwrap();
+    let mut previous: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    previous["version"] = json!(1);
+    for old in [true, false] {
+        previous["choices"]["values"][key] = json!(old);
+        fs::write(&file, previous.to_string()).unwrap();
+        let mut current = SettingsModel::load(root.path(), &native).unwrap();
+        assert!(!current.flag(key));
+        assert_eq!(current.choices.palettes, original.choices.palettes);
+        assert_eq!(fs::read_to_string(&file).unwrap(), previous.to_string());
+        current.apply(key, &json!({"value":true})).unwrap();
+        current.save(root.path()).unwrap();
+        let reopened = SettingsModel::load(root.path(), &native).unwrap();
+        assert!(reopened.flag(key));
+        assert_eq!(reopened.choices, current.choices);
+    }
+    previous["choices"]["values"][key] = json!("on");
+    fs::write(&file, previous.to_string()).unwrap();
+    assert!(SettingsModel::load(root.path(), &native).is_err());
+}
+
+#[test]
 fn invalid_or_newer_profiles_are_never_replaced() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("preferences.json");

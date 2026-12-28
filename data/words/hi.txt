@@ -39272,6 +39272,9 @@ Recovery copy · {}
 Refresh Session
 सत्र रीफ़्रेश करें
 
+Refresh Sessions
+सत्र रीफ़्रेश करें
+
 Remote host
 दूरस्थ होस्ट
 
@@ -41908,3 +41911,15 @@ The custom SSH agent didn’t respond. Start it or choose another socket in Pref
 
 The custom SSH agent has no keys. Add a key or unlock the agent.
 कस्टम SSH एजेंट के पास कोई कुंजी नहीं है। कोई कुंजी जोड़ें या एजेंट का लॉक खोलें।
+
+Force theme palette for text
+टेक्स्ट पर थीम का पैलेट लागू करें
+
+Use the nearest theme color and adjust contrast.
+थीम का सबसे मिलता-जुलता रंग चुनें और कंट्रास्ट समायोजित करें।
+
+Turn on Developer mode to see experimental settings.
+प्रयोगात्मक सेटिंग देखने के लिए डेवलपर मोड चालू करें।
+
+Forcing theme colors always adjusts contrast.
+थीम के रंग लागू करने पर कंट्रास्ट हमेशा समायोजित होता है।
