@@ -82,6 +82,7 @@ pub(crate) struct Controls {
     pub(crate) inputs: Inputs,
     scroll: HashMap<String, Scroller>,
     matrices: HashMap<String, toggle_matrix::Binding>,
+    color_pick: colors::Selection,
     rooms: HashMap<String, layout::Room>,
     month: date_picker::Layout,
 }
@@ -116,10 +117,11 @@ fn scrolls(node: &Node) -> bool {
 
 impl Controls {
     pub(crate) fn selecting(&self) -> bool {
-        self.scroll.values().any(|s| s.selection.dragging())
+        self.color_pick.dragging() || self.scroll.values().any(|s| s.selection.dragging())
     }
 
     pub(crate) fn end_selection(&self) {
+        self.color_pick.cancel();
         for binding in self.matrices.values() {
             binding.grid.cancel_press();
         }
@@ -130,6 +132,7 @@ impl Controls {
 
     pub(crate) fn sync(&mut self, view: &View, owner: &std::sync::Arc<()>, saved: Option<&Snapshot>, serial: u64, cx: &mut Cx<Window>) {
         self.inputs.update(view, saved, serial, cx);
+        self.color_pick.sync(view, owner);
         self.month.single = self.inputs.single_date(view);
         if !self.rooms.is_empty() || !self.month.is_empty() {
             let live: HashSet<_> = view.walk().map(|n| n.key.as_str()).collect();
@@ -331,7 +334,7 @@ impl Controls {
             | Control::CaptureDestination
             | Control::CaptureActions => self.platform.element(n),
             Control::ThemeTool => self.platform.theme_tool(n, cx),
-            Control::ColorPicker => colors::rgb(n, flow.width, cx),
+            Control::ColorPicker => colors::draw(n, flow, &self.color_pick, cx),
             Control::TerminalTool => self.platform.terminal_tool(n, cx),
             Control::Readout => keypad::readout(n, &self.inputs, cx),
             Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs, flow.math_keypad),
@@ -531,7 +534,7 @@ impl Controls {
         // A callback can replace a slider with an icon under the same
         // source key before mouse-up. Retire the slider's held state.
         element = dimensions(element, n).id(olo_kit::ElementId::named_usize(key.clone(), control as usize));
-        if flow.action_row && matches!(control, Control::DatePicker | Control::ToggleMatrix) {
+        if flow.action_row && (matches!(control, Control::DatePicker | Control::ToggleMatrix) || control == Control::ColorPicker && n.flag("plane")) {
             // A press and its release must both belong to this control,
             // or both to its row. A drag across the boundary does neither.
             element = element.occlude();

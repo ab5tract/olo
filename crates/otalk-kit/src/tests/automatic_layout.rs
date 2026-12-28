@@ -4,6 +4,8 @@
 
 #[path = "automatic_layout/breakdown.rs"]
 mod breakdown;
+#[path = "automatic_layout/color_plane.rs"]
+mod color_plane;
 #[path = "automatic_layout/date_picker.rs"]
 mod date_picker;
 #[path = "automatic_layout/form_stops.rs"]
@@ -454,6 +456,44 @@ fn labeled_steppers_keep_their_units_near_the_buttons() {
                 near(duration.x, start, "wrapped menu");
             } else {
                 near(duration.x - right(wait), m::TIGHT, "long menu gap");
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn compact_toolbars_keep_even_spacing_through_a_stepper() {
+    let _lint = Lint::new();
+    let source = r#"app Rotations {
+        state part = 0
+        state value = 25
+        view {
+            Panel {
+                Toolbar(density: .compact) {
+                    Choices(["Angle", "Scale"], part, presentation: .menu, name: "Transform", change: i => part = i)
+                    Stepper(value, from: 0, to: 359, name: "Degrees", change: n => value = n)
+                    Button("Reset", press: () => value = 25)
+                }
+            }
+        }
+    }"#;
+    let hub = open_source(source);
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for width in [720, 412] {
+            let nodes = room(w, width, 480, scale);
+            let row = ["Transform", "Decrease Degrees", "Degrees", "Increase Degrees", "Reset"];
+            inspect(&nodes, &row, width, 480);
+            // TextInput reports its editable area. The visible frame extends
+            // by the snapped text inset on either side.
+            let inset = |n: &UiNode| if n.role == "TextInput" { (m::TEXT_INSET * scale).round() / scale } else { 0. };
+            for pair in row.windows(2) {
+                let a = named(&nodes, pair[0]);
+                let b = named(&nodes, pair[1]);
+                let gap = b.x - inset(b) - right(a) - inset(a);
+                near(gap, m::TIGHT, &format!("{} to {} gap at {width} and {scale}×", pair[0], pair[1]));
+                near(a.y + a.height / 2., b.y + b.height / 2., "stepper center");
             }
         }
     }

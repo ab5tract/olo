@@ -140,5 +140,5 @@ CommandTool(label: Text, action: Text) | requires label action | Put an action o
 PreferenceBook(title: Text, search: Text) { } | Choose sections and the initial search scope for the settings window.
 PreferenceSection(title: Text, category: Text) { } | requires title | Give a settings page a stable id. Group related pages under the same category.
 PreferenceItem(setting: Text, label: Text, editor: Text, keywords: Text, detail: Text) | requires setting label editor | Choose an editor for a stored setting. Search also looks in the keywords and help text. The provider checks and applies edits.
-ColorPicker(color: Color, change: (Color) -> Nothing) | requires color | Edit an RGB color with the kit's ramps and number fields. The callback keeps the input alpha.
+ColorPicker(color: Color, change: (Color) -> Nothing, plane: Bool) | requires color | Use RGB ramps and number fields, or set plane to true to choose hue and saturation on a wheel. Both keep the input alpha.
 ThemeTool(operation: Text, data: Text, change: (Text) -> Nothing) | requires operation data change | Request a terminal palette from the installed Rex app. The workspace confirms changes to saved colors.

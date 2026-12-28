@@ -175,6 +175,12 @@ impl Flow<'_> {
         self.viewport.1 < 340.
     }
 
+    pub(super) fn compact_plane(&self) -> bool {
+        // A narrow row needs room for the meter beside the channel
+        // controls even when the window is tall.
+        self.short() || self.meter_row_gap.is_some() && self.viewport.0 < 440.
+    }
+
     pub(super) fn show_illustration(&self) -> bool {
         self.viewport.1 >= 180.
     }
@@ -241,6 +247,7 @@ fn natural(n: &Node) -> f32 {
     n.number("width").unwrap_or_else(|| match n.kind.as_str() {
         "CommandMenu" => button_width_of(n.string("label").to_owned(), false) + m::CONTROL_PAD,
         "ThemeTool" => button_width(olo_rex::preferences::ThemeEdit::label(n.string("operation")).unwrap_or("Unavailable"), false),
+        "ColorPicker" if n.flag("plane") => colors::side(false),
         "ColorPicker" => 160.,
         "TerminalTool" => button_width(olo_rex::TerminalSheet::named(n.string("sheet")).map_or("Unavailable", |s| s.title()), false),
         "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
@@ -679,7 +686,10 @@ impl Controls {
         let shallow = flow.shallow();
         let mut gap = flow.density.gap();
         let stepped = kind == "ListItem" && children(n).any(|c| c.kind == "Stepper");
-        if n.kind == "Metric" || stepped {
+        // In a compact toolbar the stepper and its neighbors form one
+        // row. Use the same gap inside the stepper and on either side.
+        let step_toolbar = kind == "Toolbar" && matches!(flow.density, Density::Compact) && children(n).any(|c| c.kind == "Stepper");
+        if n.kind == "Metric" || stepped || step_toolbar {
             gap = m::TIGHT;
         }
         if flow.form_slot {
