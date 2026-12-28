@@ -138,6 +138,10 @@ fn companion_streams_follow_the_socket_chosen_for_this_control_connection() {
 }
 
 impl BlockRuntime {
+    pub(crate) fn test_accepted_grid(&self) -> Option<TermSize> {
+        self.size.host.filter(|&size| !self.size.asker && self.size.wanted == Some(size))
+    }
+
     pub(crate) fn test_failed_stream(&mut self, control: ControlClient) {
         self.input_ready = false;
         self.data_connected = false;

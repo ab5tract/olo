@@ -1069,6 +1069,90 @@ fn marked_text_tracks_the_padded_split_with_or_without_headers() {
     assert!(writes().is_empty());
 }
 
+// This host runs only while the test drives its current-thread runtime.
+// The window can finish resizing before the host accepts the queued grid.
+fn wait_for_grid(desk: &Desk, block: &Arc<Mutex<BlockRuntime>>) {
+    let target = desk.hub.rt.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let Some(size) = block.lock().unwrap().test_accepted_grid() {
+                    break size;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the host did not accept the grid: {:?}", block.lock().unwrap().size))
+    });
+    let block = block.clone();
+    olo_kit::lint::until_drawn(&desk.window, "the accepted grid", move |_: &mut RexWindow, _| {
+        let b = block.lock().unwrap();
+        b.geometry == Some(target) && b.frame.order.len() == usize::from(target.1)
+    });
+}
+
+#[test]
+fn marked_text_survives_a_queued_resize_without_shell_output() {
+    let Some((desk, block)) = shell("marked_text_survives_a_queued_resize_without_shell_output") else { return };
+    let (first, _) = input_split(&desk);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    let mut writes = desk.hub.test_terminal_writes(&first.host_key);
+    edit(&desk, "client.setting.interface.pane_padding.horizontal", json!({"value":17}));
+    edit(&desk, "client.setting.interface.pane_padding.vertical", json!({"value":11}));
+    edit(&desk, "client.setting.developer.experimental.terminal_anchor", json!({"value":"bottom"}));
+
+    let resize = |width, height| {
+        let requested = olo_kit::size(px(width), px(height));
+        drawn(&desk.window, move |cx| cx.resize_window(requested));
+        olo_kit::lint::until_drawn(&desk.window, "the split window", move |v: &mut RexWindow, cx| !cx.resize_pending() && cx.viewport_size() == requested && v.focus.is_focused(cx));
+    };
+    for headers in ["always_show", "hidden"] {
+        edit(&desk, "client.setting.interface.panes.headers", json!({"value":headers}));
+        redraw(&desk);
+        wait_for_grid(&desk, &block);
+        for commit in [false, true] {
+            block.lock().unwrap().terminal.vt_write(b"\x1b[2J\x1b[H");
+            redraw(&desk);
+            drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Mark("ab".into())));
+
+            // Drive only the window. The first request stays in flight and
+            // the shorter pane must keep the old grid until the host replies.
+            resize(974., 587.);
+            let held = block.lock().unwrap().geometry.unwrap();
+            resize(862., 396.);
+            {
+                let b = block.lock().unwrap();
+                assert_eq!(b.geometry, Some(held));
+                assert!(b.size.needs_ask(held), "the smaller grid was not queued");
+                assert_eq!(b.test_accepted_grid(), None);
+            }
+            drawn(&desk.window, |cx| assert_eq!(cx.window_state::<TerminalInputView>().preedit.as_deref(), Some("ab")));
+            assert!(writes().is_empty());
+            if commit {
+                drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("文".into())));
+                drawn(&desk.window, |_| ());
+                assert_eq!(writes(), [json!([first.session_id, first.block_id, "文"])]);
+            }
+
+            // A quiet shell sends no redraw. Its final resize reply alone
+            // must bring the first row and its input method back into view.
+            wait_for_grid(&desk, &block);
+            let (pane, caret) = drawn(&desk.window, move |cx| {
+                let pane = cx.agent_nodes().iter().find(|n| n.role == "Terminal" && n.focused).unwrap().bounds;
+                assert_eq!(cx.window_state::<TerminalInputView>().preedit.as_deref(), (!commit).then_some("ab"));
+                (pane, cx.window_state::<TerminalIme>().sent.expect("the caret after the last reply"))
+            });
+            let rows = block.lock().unwrap().frame.order.len();
+            assert!(rows < usize::from(held.1));
+            let advance = if commit { 0. } else { 2. * f32::from(caret.size.width) };
+            assert!((f32::from(caret.left() - pane.left()) - 17. - advance).abs() <= 1.01);
+            assert!((f32::from(pane.bottom() - caret.top()) - rows as f32 * f32::from(caret.size.height) - 11.).abs() <= 1.01);
+            assert!(writes().is_empty());
+            drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Unmark));
+        }
+    }
+}
+
 #[test]
 fn marked_text_follows_the_resized_terminal_at_both_grid_anchors() {
     let Some((desk, block)) = shell("marked_text_follows_the_resized_terminal_at_both_grid_anchors") else { return };
@@ -1093,6 +1177,7 @@ fn marked_text_follows_the_resized_terminal_at_both_grid_anchors() {
                 olo_kit::lint::until_drawn(&desk.window, "the resized split", move |v: &mut RexWindow, cx| {
                     cx.scale_factor() == scale && !cx.resize_pending() && cx.viewport_size() == requested && v.focus.is_focused(cx)
                 });
+                wait_for_grid(&desk, &block);
                 let (pane, caret) = drawn(&desk.window, |cx| {
                     assert_eq!(cx.window_state::<TerminalInputView>().preedit.as_deref(), Some("ab"));
                     let pane = cx.agent_nodes().iter().find(|n| n.role == "Terminal" && n.focused).unwrap().bounds;

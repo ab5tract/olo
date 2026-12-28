@@ -28,6 +28,28 @@ fn attach(desk: &Desk, control: &ControlClient) {
     desk.hub.test_action_queue_on("work", control);
 }
 
+fn activate(desk: &Desk) {
+    // The display thread posts activation to the window. Finish its draw
+    // and initial resize on the original connection before attaching the
+    // one that checks the picker's requests.
+    let queued = drawn(&desk.window, |cx| {
+        cx.headless_active(true);
+        cx.headless_activations()
+    });
+    queued.recv_timeout(WAIT).expect("the display did not queue activation");
+    drawn(&desk.window, |cx| {
+        assert_eq!(cx.update_main_view(|v: &mut RexWindow, cx| v.window_active && cx.is_window_active()), Some(true));
+    });
+}
+
+fn insert_path(desk: &Desk) -> ProviderRun {
+    match drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("pane.insert_path", None, cx)).unwrap()) {
+        run @ ProviderRun::Pending(_) => run,
+        ProviderRun::Ready(Err(error)) => panic!("Insert Path failed before opening the picker. {}", error.message),
+        _ => panic!("Insert Path did not wait for a choice"),
+    }
+}
+
 async fn loaded() -> WindowHandle<PathPicker> {
     // The server runs on this thread. Let it answer list_dir between frames.
     let end = Instant::now() + WAIT;
@@ -88,7 +110,7 @@ fn insert_path_without_an_account_neither_shows_nor_saves_recent_files() {
     {
         let before = std::fs::read(&history).ok();
         assert!(otalk::current().recent_paths());
-        drawn(&desk.window, |cx| cx.headless_active(true));
+        activate(&desk);
         desk.hub.rt.block_on(async {
             tokio::time::timeout(WAIT, async {
                 let (ctrl, mut peer) = desk.hub.test_requests_at(Some(31)).await;
@@ -105,7 +127,7 @@ fn insert_path_without_an_account_neither_shows_nor_saves_recent_files() {
                 assert_eq!(id.unwrap().payload.account.as_deref(), account);
                 assert_eq!(ctrl.capabilities().account().as_deref(), account);
                 attach(&desk, &ctrl);
-                let run = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("pane.insert_path", None, cx)).unwrap());
+                let run = insert_path(&desk);
                 let server = async {
                     let write = format!("'/site/{file}' ");
                     for (name, args, result) in [
@@ -159,7 +181,7 @@ fn open_saved(name: &str) -> Option<(Desk, WindowHandle<PathPicker>, ProviderRun
         let host = state.hosts.get_mut("work").unwrap();
         host.sessions.get_mut("S").unwrap().windows[0].layers[0].blocks[0].host_id = "machine".into();
     }
-    drawn(&desk.window, |cx| cx.headless_active(true));
+    activate(&desk);
     let (picker, run) = desk.hub.rt.block_on(async {
         tokio::time::timeout(WAIT, async {
             let (ctrl, mut peer) = desk.hub.test_requests_at(Some(31)).await;
@@ -171,7 +193,7 @@ fn open_saved(name: &str) -> Option<(Desk, WindowHandle<PathPicker>, ProviderRun
             let (id, _) = tokio::join!(ctrl.server_whoami(), identity);
             id.unwrap();
             attach(&desk, &ctrl);
-            let run = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("pane.insert_path", None, cx)).unwrap());
+            let run = insert_path(&desk);
             let (req, send) = peer.recv().await.unwrap();
             assert_eq!(req["method"], "com.superlogical.terminal.list_dir");
             assert_eq!(req["payload"], json!({"session_id":"S","block_id":"B","args":{"path":"","files":true}}));
