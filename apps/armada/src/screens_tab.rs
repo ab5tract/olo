@@ -5576,7 +5576,7 @@ mod tests {
     /// the list and clipped there with its end lost, or the words after it pushed out.)
     #[test]
     fn the_empty_projects_line_holds_its_words_whole_in_german_and_japanese() {
-        use crate::projects::test_host::{WAIT, alone_in, ask, drawn_at, project};
+        use crate::projects::test_host::{alone_in, ask, drawn_at, project};
         const TEST: &str = "screens_tab::tests::the_empty_projects_line_holds_its_words_whole_in_german_and_japanese";
         if !alone_in("de", TEST) {
             alone_in("ja", TEST);
@@ -5597,16 +5597,15 @@ mod tests {
         let other = olo_kit::words::count(5, "1 in another project", "{n} in other projects");
         let whole = format!("{} {other}", template.replacen("{}", name, 1));
         for width in [1060.0, 490.0] {
-            let (nodes, folded) = drawn_at(&window, width, |nodes| nodes.iter().any(|n| n.role == "Row" && n.name.as_deref() == Some(whole.as_str())));
+            let (_, folded) = drawn_at(&window, width, |nodes| nodes.iter().any(|n| n.role == "Row" && n.selected == Some(true) && !n.offscreen));
             assert_eq!(folded, width < 500.0, "the tabs aren't as meant at {width}");
-            // (What the line draws, as the review reads it: each run of words drawn whole
-            // inside what holds it, none clipped there.)
-            let row = nodes.into_iter().find(|n| n.role == "Row" && n.name.as_deref() == Some(whole.as_str())).unwrap();
-            let (tx, rx) = std::sync::mpsc::channel();
-            window.with(move |cx| {
-                let _ = tx.send(olo_kit::review::drawn_lines(cx).into_iter().filter(|(_, y, _)| *y >= row.y && *y < row.y + row.height).map(|(words, _, _)| words).collect::<Vec<_>>());
-            });
-            let drawn = rx.recv_timeout(WAIT).expect("the window's looper answers");
+            // The stacked list shows two rows and keeps the selected screen in view.
+            // Scroll back to the project message above “Not in a project”.
+            ask(&window, |app, cx| app.screens_pane.list.reveal(cx, 0));
+            let (lines, nodes) = olo_kit::lint::drawn(&window, |cx| (olo_kit::review::drawn_lines(cx), olo_kit::agent::tree(cx).nodes));
+            let row = nodes.into_iter().find(|n| n.role == "Row" && n.name.as_deref() == Some(whole.as_str())).expect("the project message");
+            assert!(!row.offscreen, "at {width}, the project message is out of view: {row:?}");
+            let drawn: Vec<_> = lines.into_iter().filter(|(_, y, _)| *y >= row.y && *y < row.y + row.height).map(|(words, _, _)| words).collect();
             for words in [before, after, other.as_str()].into_iter().filter(|w| !w.is_empty()) {
                 assert!(drawn.contains(&words.to_owned()), "at {width}, “{words}” isn't drawn whole: {drawn:?}");
             }
