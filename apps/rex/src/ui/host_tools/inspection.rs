@@ -39,12 +39,12 @@ fn anonymous(status: &ServerStatus) -> bool {
     status.listeners.iter().flatten().any(|listener| listener.admission.as_deref() == Some("anonymous"))
 }
 
+fn managed_local(host: &HostRuntime) -> bool {
+    host.key == "local" && host.is_local && host.server_socket.is_some() && matches!(host.endpoint, Some(olo_rex_client::RexEndpoint::Local { autostart: true }))
+}
+
 fn resources(host: &HostRuntime, client: &ControlClient) -> bool {
-    host.key == "local"
-        && host.is_local
-        && host.server_socket.is_some()
-        && matches!(host.endpoint, Some(olo_rex_client::RexEndpoint::Local { autostart: true }))
-        && client.capabilities().can_request_local_diagnostics()
+    managed_local(host) && client.capabilities().can_request_local_diagnostics()
 }
 
 pub(super) fn report(flags: &mut Vec<&'static str>, host: &HostRuntime, control: &ControlClient) {
@@ -76,7 +76,7 @@ pub(super) fn report(flags: &mut Vec<&'static str>, host: &HostRuntime, control:
 }
 
 type Rows = Vec<(&'static str, SharedString)>;
-type Answer = Result<Rows, &'static str>;
+type Answer<T = Rows> = Result<T, &'static str>;
 
 const UNKNOWN: &str = "Not reported";
 const GONE: &str = "This connection ended. Open Host Tools again to check the current server.";
@@ -225,19 +225,63 @@ async fn read(topic: Topic, client: &ControlClient) -> Answer {
     }
 }
 
+fn limitation(api: &Capabilities, supported: bool, required: u32) -> SharedString {
+    if !supported {
+        olo_kit::words::tr("This client doesn’t support this action.").into()
+    } else if api.offered.max < required {
+        olo_kit::tr!("Needs API {}. The client offered up to {}.", required, api.offered.max).into()
+    } else if api.api_server_revision > 0 && api.api_server_revision < required {
+        olo_kit::tr!("Needs API {}. The server supports up to {}.", required, api.api_server_revision).into()
+    } else if api.api_revision < required {
+        olo_kit::tr!("Needs API {}. This connection uses {}.", required, api.api_revision).into()
+    } else {
+        olo_kit::words::tr("The server didn’t offer this action.").into()
+    }
+}
+
+// Check the same commands as the palette. Device permissions and host
+// policy have a separate report. No labels come from the server.
+fn unavailable(client: &ControlClient, local: bool) -> Rows {
+    let mut rows = Rows::new();
+    if client.is_closed() {
+        return rows;
+    }
+    let api = client.capabilities();
+    for spec in crate::keymap::action_catalog().iter().filter(|s| s.minimum_revision > 0) {
+        if !spec.supports_connection(Some(client)) {
+            rows.push((spec.title, limitation(&api, spec.supported, spec.minimum_revision)));
+        }
+    }
+    if local && !api.can_request_local_diagnostics() {
+        rows.push(("Server Resources", limitation(&api, true, 75)));
+    }
+    rows
+}
+
+struct Report {
+    rows: Rows,
+    unavailable: Rows,
+}
+
+impl Report {
+    fn new(topic: Topic, client: &ControlClient, local: bool, rows: Rows) -> Self {
+        Self { rows, unavailable: if topic == Topic::Build { unavailable(client, local) } else { Rows::new() } }
+    }
+}
+
 struct Inspection {
     key: String,
     client: ControlClient,
     screen: Option<sign_in::Screen>,
     topic: Topic,
-    result: Option<Answer>,
+    result: Option<Answer<Report>>,
     request: Option<AbortHandle>,
     disconnect: AbortHandle,
 }
 
 enum Event {
     Refresh,
-    Ready(Answer),
+    Ready(Answer<Report>),
     Closed,
 }
 
@@ -302,10 +346,12 @@ impl View for Inspection {
             self.result = None;
             let client = self.client.clone();
             let topic = self.topic;
+            let local = topic == Topic::Build && hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&self.key).is_some_and(managed_local);
             let to = cx.messenger();
             self.request = Some(hub.spawn(async move {
                 let answer = tokio::time::timeout(Duration::from_secs(8), read(topic, &client)).await.unwrap_or(Err("The server took too long. Try refreshing."));
-                to.send(Event::Ready(answer));
+                let report = answer.map(|rows| Report::new(topic, &client, local, rows));
+                to.send(Event::Ready(report));
             }));
         }
         cx.invalidate();
@@ -325,19 +371,25 @@ impl View for Inspection {
                 refresh = *why != GONE;
                 body = body.child(StringView::new(*why).wrap(true));
             }
-            Some(Ok(rows)) => {
-                let mut table = div().w_full().flex().flex_col().gap(px(m::SPACING));
-                for (label, value) in rows {
-                    table = table.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .gap(px(m::SECTION))
-                            .child(div().flex_1().min_w_0().child(StringView::new(*label).dim(true).wrap(true)))
-                            .child(div().flex_1().min_w_0().child(StringView::new(value.clone()).right(true).wrap(true))),
-                    );
+            Some(Ok(report)) => {
+                let table = |rows: &Rows| {
+                    let mut table = div().w_full().flex().flex_col().gap(px(m::SPACING));
+                    for (label, value) in rows {
+                        table = table.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(px(m::SECTION))
+                                .child(div().flex_1().min_w_0().child(StringView::new(*label).dim(true).wrap(true)))
+                                .child(div().flex_1().min_w_0().child(StringView::new(value.clone()).right(true).wrap(true))),
+                        );
+                    }
+                    table
+                };
+                body = body.child(table(&report.rows));
+                if !report.unavailable.is_empty() {
+                    body = body.child(div().w_full().flex().flex_col().gap(px(m::SPACING)).child(StringView::new("Unavailable").bold(true)).child(table(&report.unavailable)));
                 }
-                body = body.child(table);
             }
         }
         body.child(

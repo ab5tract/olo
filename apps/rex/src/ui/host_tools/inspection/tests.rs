@@ -99,6 +99,65 @@ fn resource_checks_require_the_original_local_server_and_a_supported_api() {
 }
 
 #[test]
+fn running_server_explains_missing_actions_without_asking_for_more_data() {
+    use olo_rex_client::ApiRange;
+    let test = "ui::host_tools::inspection::tests::running_server_explains_missing_actions_without_asking_for_more_data";
+    if !crate::ui::client_tests::isolated_in(test, false, Some("en")) {
+        return;
+    }
+    let _lint = olo_kit::lint::Lint::new();
+    let root = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap()).join("test-profile");
+    crate::HostedRex::prepare(&root).unwrap();
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let full = ApiRange { min: 1, max: 75 };
+        for (offered, served, selected, reason) in [
+            (ApiRange::pinned(31), full, 31, "Needs API 75. The client offered up to 31."),
+            (full, ApiRange { min: 1, max: 69 }, 69, "Needs API 75. The server supports up to 69."),
+            (full, full, 69, "Needs API 75. This connection uses 69."),
+        ] {
+            let (client, mut requests) = hub.test_requests_between(offered, served, selected).await.unwrap();
+            let report = Report::new(Topic::Build, &client, true, Rows::new());
+            assert_eq!(value(&report.unavailable, "Server Resources"), Some(reason));
+            assert_eq!(report.unavailable.len(), 1);
+            assert!(Report::new(Topic::Build, &client, false, Rows::new()).unavailable.is_empty());
+            assert!(Report::new(Topic::Access, &client, true, Rows::new()).unavailable.is_empty());
+            assert!(requests.try_recv().is_err());
+        }
+
+        let (client, mut requests) = hub.test_requests_between(full, full, 75).await.unwrap();
+        assert!(unavailable(&client, true).is_empty());
+        let server = async {
+            let (request, reply) = requests.recv().await.unwrap();
+            assert_eq!(request["method"], "help.all");
+            reply
+                .send(json!({"methods":[
+                    {"name":"server.status"}, {"name":"server.version"}, {"name":"server.diagnostics"},
+                    {"name":"session.transfer_window"}, {"name":"session.new_window"}, {"name":"session.move_block"},
+                    {"name":"block.method"}, {"name":"block.close"}, {"name":"private.host.method"}
+                ]}))
+                .unwrap();
+        };
+        let (help, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client.call_raw("help.all", None), server) }).await.unwrap();
+        help.unwrap();
+        let rows = unavailable(&client, true);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(value(&rows, "Undo Close"), Some("The server didn’t offer this action."));
+        assert_eq!(limitation(&client.capabilities(), false, 31).to_string(), "This client doesn’t support this action.");
+        assert!(!format!("{rows:?}").contains("private"));
+        olo_kit::words::set("de");
+        let rows = unavailable(&client, true);
+        assert_eq!(olo_kit::words::tr(rows[0].0), "Schließen rückgängig machen");
+        assert_eq!(rows[0].1.to_string(), "Der Server hat diese Aktion nicht angeboten.");
+        olo_kit::words::set("en");
+        assert!(requests.try_recv().is_err());
+        client.close();
+        tokio::time::timeout(Duration::from_secs(5), client.disconnected()).await.unwrap();
+        assert!(unavailable(&client, true).is_empty());
+    });
+}
+
+#[test]
 fn a_catalog_without_diagnostics_prevents_the_optional_request() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {
@@ -161,29 +220,109 @@ fn local_resource_reports_keep_only_counts_from_the_current_instance() {
 
 #[test]
 fn inspecting_a_build_asks_only_for_status_and_version_on_the_selected_connection() {
+    use super::super::Facts;
+    use olo_rex_client::{ApiRange, RexEndpoint};
+
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {
-        let (client, mut requests) = hub.test_requests_at(Some(31)).await;
+        let offered = ApiRange { min: 19, max: 31 };
+        let served = ApiRange { min: 1, max: 75 };
+        let (client, mut requests) = hub.test_requests_between(offered, served, 31).await.unwrap();
+        let mut host = HostRuntime::test_connected("local", Default::default());
+        host.is_local = true;
+        host.endpoint = Some(RexEndpoint::Local { autostart: true });
+        host.server_socket = Some("/private/rex.sock".into());
+        host.control = Some(client.clone());
+        {
+            let mut state = hub.state.lock().unwrap();
+            state.hosts.insert("local".into(), host);
+            let shown = Facts::from_state(&state, "local", false);
+            assert!(shown.0.contains(&"older-api"));
+            assert!(shown.admits("host-details"));
+            assert!(shown.admits("host-access"));
+            assert!(!shown.admits("host-resources"));
+        }
+        assert!(current(&hub, "local", &client, Topic::Build));
+        assert!(!current(&hub, "local", &client, Topic::Resources));
+        assert_eq!(read(Topic::Resources, &client).await.unwrap_err(), NO_RESOURCES);
+        assert!(requests.try_recv().is_err());
         let server = async {
             let (status, reply) = requests.recv().await.unwrap();
             assert_eq!(status["method"], "server.status");
-            reply.send(json!({"pid":321, "instance_id":"private instance", "session_count":3})).unwrap();
+            reply.send(json!({"pid":321, "instance_id":"private instance", "session_count":3, "started_at":"2026-12-01T10:20:30Z", "exit_empty":true})).unwrap();
             let (version, reply) = requests.recv().await.unwrap();
             assert_eq!(version["method"], "server.version");
-            reply.send(json!({"rex_version":"1.0.1","platform":"linux_amd64","commit":"b".repeat(40),"api_revision":75})).unwrap();
+            reply.send(json!({"rex_version":"1.1.0-snapshot.3930","platform":"linux_amd64","commit":"b".repeat(40),"api_revision":75})).unwrap();
         };
         let (answer, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(read(Topic::Build, &client), server) }).await.unwrap();
         let rows = answer.unwrap();
         assert!(requests.try_recv().is_err());
         assert_eq!(value(&rows, "Selected API"), Some("31"));
-        assert_eq!(value(&rows, "Running version"), Some("1.0.1"));
+        let range = |api: ApiRange| olo_kit::tr!("{} to {}", api.min, api.max).to_string();
+        assert_eq!(value(&rows, "Client API range"), Some(range(offered).as_str()));
+        assert_eq!(value(&rows, "Server API range"), Some(range(served).as_str()));
+        assert_eq!(value(&rows, "Running version"), Some("1.1.0-snapshot.3930"));
         assert_eq!(value(&rows, "Commit"), Some("bbbbbbbbbbbb"));
         assert_eq!(value(&rows, "Process ID"), Some("321"));
+        assert_eq!(value(&rows, "Started"), Some("2026-12-01T10:20:30Z"));
+        assert_eq!(value(&rows, "Platform"), Some("linux_amd64"));
+        assert_eq!(value(&rows, "Stop when empty"), Some("Yes"));
         assert_eq!(value(&rows, "Open sessions"), Some("3"));
         assert!(!format!("{rows:?}").contains("private"));
         let broken = ServerVersion { version: "1\nprivate".into(), platform: "/private".into(), commit: "private".repeat(6), ..Default::default() };
         let rows = build_rows(&ServerStatus::default(), Some(&broken), &client.capabilities());
         assert_eq!(value(&rows, "Running version"), Some(UNKNOWN));
         assert!(!format!("{rows:?}").contains("private"));
+
+        // The connection can close before the hub records its new state.
+        client.close();
+        tokio::time::timeout(Duration::from_secs(5), client.disconnected()).await.unwrap();
+        assert!(!current(&hub, "local", &client, Topic::Build));
+        let waiting = Facts::from_state(&hub.state.lock().unwrap(), "local", false);
+        assert!(!waiting.admits("host-details"));
+        assert!(!waiting.admits("host-access"));
+        assert!(!waiting.admits("host-restart"));
+
+        // Reconnecting to the same endpoint can select a later revision.
+        let (replacement, mut incoming) = hub.test_requests_between(served, served, 75).await.unwrap();
+        let ready = {
+            let mut state = hub.state.lock().unwrap();
+            state.hosts.get_mut("local").unwrap().control = Some(replacement.clone());
+            Facts::from_state(&state, "local", false)
+        };
+        assert!(!ready.0.contains(&"older-api"));
+        assert!(ready.admits("host-resources"));
+        assert!(!current(&hub, "local", &client, Topic::Resources));
+        assert!(current(&hub, "local", &replacement, Topic::Resources));
+        assert!(incoming.try_recv().is_err());
     });
+}
+
+#[test]
+fn disjoint_api_ranges_leave_only_offline_inspection_and_repair() {
+    use super::super::Facts;
+    use olo_rex_client::{ApiRange, RexError};
+
+    let hub = RexHub::test_offline(|_| {});
+    let older = ApiRange { min: 1, max: 19 };
+    let newer = ApiRange { min: 31, max: 75 };
+    for (offered, served, selected, advice) in [(older, newer, 31, "Update Olo Rex Client"), (newer, older, 19, "Update the Rex server")] {
+        let result = hub.rt.block_on(hub.test_requests_between(offered, served, selected));
+        let Err(RexError::Protocol(reason)) = result else { panic!("expected a rejected version selection") };
+        assert!(reason.contains(advice), "{reason}");
+        let mut host = HostRuntime::test_connected("remote", Default::default());
+        host.endpoint_raw = "ssh://alice@build.example".into();
+        host.conn_state = HostConnState::Error(reason);
+        assert!(connected(&host, Topic::Build).is_none());
+        let mut state = hub.state.lock().unwrap();
+        state.hosts.insert("remote".into(), host);
+        let shown = Facts::from_state(&state, "remote", false);
+        assert_eq!(shown.event(), "hosts:remote failed ssh manage");
+        for id in ["host-details", "host-access", "host-restart", "host-resources", "host-new-session"] {
+            assert!(!shown.admits(id), "{id}");
+        }
+        for id in ["host-connect", "host-diagnostics", "host-server", "host-update"] {
+            assert!(shown.admits(id), "{id}");
+        }
+    }
 }

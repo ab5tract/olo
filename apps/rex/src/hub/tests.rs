@@ -776,6 +776,17 @@ impl RexHub {
         (ctrl, requests)
     }
 
+    pub(crate) async fn test_requests_between(
+        &self,
+        offered: olo_rex_client::ApiRange,
+        server: olo_rex_client::ApiRange,
+        selected: u32,
+    ) -> Result<(ControlClient, tokio::sync::mpsc::UnboundedReceiver<Exchange>), olo_rex_client::RexError> {
+        let (send, requests) = tokio::sync::mpsc::unbounded_channel();
+        let (ctrl, _peer) = mock_control_in(Some(send), Some(selected), offered, server).await?;
+        Ok((ctrl, requests))
+    }
+
     pub(crate) async fn test_replies(&self) -> (ControlClient, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let (ctrl, mut requests) = self.test_requests().await;
         let (send, replies) = tokio::sync::mpsc::unbounded_channel();
@@ -841,6 +852,16 @@ impl RexHub {
 }
 
 async fn mock_control(requests: Option<tokio::sync::mpsc::UnboundedSender<Exchange>>, revision: Option<u32>) -> (ControlClient, tokio::task::JoinHandle<()>) {
+    let server = olo_rex_client::ApiRange { min: 1, max: revision.unwrap_or(19) };
+    mock_control_in(requests, revision, Default::default(), server).await.expect("mock control connect")
+}
+
+async fn mock_control_in(
+    requests: Option<tokio::sync::mpsc::UnboundedSender<Exchange>>,
+    revision: Option<u32>,
+    offered: olo_rex_client::ApiRange,
+    server: olo_rex_client::ApiRange,
+) -> Result<(ControlClient, tokio::task::JoinHandle<()>), olo_rex_client::RexError> {
     use base64::Engine as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
@@ -884,7 +905,7 @@ async fn mock_control(requests: Option<tokio::sync::mpsc::UnboundedSender<Exchan
         let mut payload = vec![0u8; len];
         let _ = server_io.read_exact(&mut payload).await;
         let mut welcome = json!({"type":"welcome","protocol":"rex.control.v1","limits":{"max_message_bytes":1048576},
-            "api_revision":revision.unwrap_or(19),"api_server_revision":revision.unwrap_or(19),"api_min_revision":1});
+            "api_revision":revision.unwrap_or(19),"api_server_revision":server.max,"api_min_revision":server.min});
         if revision.is_some() {
             welcome["client"] = json!({"id":"fixture","reconnect_token":"temporary"});
         }
@@ -953,8 +974,9 @@ async fn mock_control(requests: Option<tokio::sync::mpsc::UnboundedSender<Exchan
             }
         }
     });
-    let (ctrl, _ev) = ControlClient::connect(client_io, "mock", olo_rex_client::ClientIdentity::olo_rex(Some("test".into())), None).await.expect("mock control connect");
-    (ctrl, srv)
+    let identity = olo_rex_client::ClientIdentity::olo_rex(Some("test".into()));
+    let (ctrl, _ev) = ControlClient::connect_with_range(client_io, "mock", identity, None, offered).await?;
+    Ok((ctrl, srv))
 }
 
 /// Rex's tests leave the account's folders alone: the two that let a
