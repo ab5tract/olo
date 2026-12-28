@@ -41863,3 +41863,6 @@ The migration workspace changed. Open setup again.
 
 Wait for Rex to finish the current step.
 Rex का मौजूदा चरण पूरा होने तक प्रतीक्षा करें।
+
+Check the quotes and backslashes in the shell command.
+शेल कमांड में उद्धरण चिह्न और बैकस्लैश जाँचें।

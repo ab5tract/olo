@@ -41866,3 +41866,6 @@ L’espace de travail de la migration a changé. Rouvrez la configuration.
 
 Wait for Rex to finish the current step.
 Attendez que Rex termine l’étape en cours.
+
+Check the quotes and backslashes in the shell command.
+Vérifiez les guillemets et les barres obliques inverses dans la commande du shell.

@@ -361,6 +361,29 @@ impl SettingsModel {
         self.flag("client.setting.terminal.keyboard.sequence_hints")
     }
 
+    /// Check quoted arguments without changing the command sent to sh.
+    /// Let the shell parse substitutions, comments and compound commands.
+    fn check_shell_quotes(command: &str) -> Result<(), String> {
+        let mut quote = None;
+        let mut chars = command.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some(open), end) if open == end => quote = None,
+                (Some('\''), _) => {}
+                (_, '\\') => {
+                    chars.next();
+                }
+                (_, '$' | '`') | (None, '#' | '(' | ')' | '<' | '>' | '|' | '&' | ';') => return Ok(()),
+                (None, '\'' | '"') => quote = Some(c),
+                _ => {}
+            }
+        }
+        if quote.is_some() {
+            return Err("Check the quotes and backslashes in the shell command.".into());
+        }
+        Ok(())
+    }
+
     fn validate_agent(agent: &str, socket: &str) -> Result<(), String> {
         match agent {
             "system" => Ok(()),
@@ -436,6 +459,7 @@ impl SettingsModel {
             return Err(format!("{} is unavailable on this desktop.", setting.title));
         }
         match id {
+            "client.setting.terminal.shell.command" => Self::check_shell_quotes(value.as_str().unwrap())?,
             "client.setting.remote_hosts.ssh.agent" => Self::validate_agent(value.as_str().unwrap(), self.text("client.setting.remote_hosts.ssh.custom_path"))?,
             "client.setting.remote_hosts.ssh.custom_path" => Self::validate_agent(self.ssh_agent().0, value.as_str().unwrap())?,
             "client.setting.interface.toolbar.layout" if value != "above" => self.choices.last_right = value == "right",

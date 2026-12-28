@@ -102,6 +102,39 @@ fn first_launch_copies_old_choices_without_rewriting_the_native_profile() {
 }
 
 #[test]
+fn direct_upgrade_keeps_each_header_choice_and_defaults_an_absent_sidebar_size() {
+    let headers = "client.setting.interface.panes.headers";
+    let sidebar = "client.setting.interface.window.sidebar_text_size";
+    for (choice, expected) in [(None, "always_show"), (Some("Always"), "always_show"), (Some("Hidden"), "hidden"), (Some("Hover"), "on_hover")] {
+        let root = tempfile::tempdir().unwrap();
+        let native = root.path().join("rex.json");
+        let profile = root.path().join("terminal");
+        let copy = profile.join("rex.json");
+        let mut old = json!({"font_size":13.5});
+        if let Some(name) = choice {
+            old["pane_header_behavior"] = json!(name);
+        }
+        let original = old.to_string();
+        fs::write(&native, &original).unwrap();
+        let settings = Settings::read_profile(&copy, Some(&native));
+        let mut model = SettingsModel::load(&profile, &settings).unwrap();
+        assert_eq!(model.text(headers), expected, "source {choice:?}");
+        assert_eq!(model.number(sidebar), olo_kit::style::PLAIN_SIZE);
+        assert_eq!(model.number(SIZE), 13.5);
+        model.apply(sidebar, &json!({"value":17})).unwrap();
+        model.save(&profile).unwrap();
+
+        let fallback = Settings { pane_header_behavior: if expected == "always_show" { BarBehavior::Hidden } else { BarBehavior::Always }, ..Default::default() };
+        let saved = SettingsModel::load(&profile, &fallback).unwrap();
+        assert_eq!(saved.text(headers), expected, "reopened {choice:?}");
+        assert_eq!(saved.number(sidebar), 17.);
+        assert_eq!(saved.number(SIZE), 13.5);
+        assert_eq!(fs::read_to_string(&native).unwrap(), original);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), original);
+    }
+}
+
+#[test]
 fn defaults_and_revert_touch_only_the_requested_section() {
     let mut native = Settings { font_size: 16., ..Default::default() };
     native.host_policies.insert("dev".into(), super::super::HostBridgePolicy { allow_open_url: true, ..Default::default() });
@@ -307,4 +340,36 @@ fn theme_edits_preview_revert_and_survive_without_the_file() {
     fs::remove_file(path).unwrap();
     let restored = SettingsModel::load(root.path(), &native).unwrap();
     assert_eq!(restored.preview(&native, &light), original);
+}
+
+#[test]
+fn editing_a_shell_command_checks_plain_quotes_without_rejecting_an_old_profile() {
+    const COMMAND: &str = "client.setting.terminal.shell.command";
+    let root = tempfile::tempdir().unwrap();
+    let native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    let legacy = "exec '/old shell";
+    model.choices.values.insert(COMMAND.into(), json!(legacy));
+    model.save(root.path()).unwrap();
+    let mut restored = SettingsModel::load(root.path(), &native).unwrap();
+    for malformed in ["exec '/bin/bash", r#"exec "/new shell"#, r#"tool "a\""#, "tool 'a|b"] {
+        let error = restored.apply(COMMAND, &json!({"value":malformed})).unwrap_err();
+        assert_eq!(error, "Check the quotes and backslashes in the shell command.");
+        assert_eq!(restored.read(COMMAND), Some(json!(legacy)));
+    }
+    for valid in [
+        r#"exec "/new shell" 'a " test'"#,
+        r"tool arg\ with\ spaces don\'t",
+        r#"tool "a\"b" 'a\b' "\\""#,
+        r"tool tail\",
+        "exec /bin/sh # a user's shell",
+        r#"exec "$HOME/bin/terminal" "$(printf '%s' "$TITLE")""#,
+        "test -d /tmp && exec /bin/sh || exit 1",
+        "case x in x) exec /bin/sh ;; esac",
+        "exec '/home/测试 用户/shell' ''",
+        "",
+    ] {
+        restored.apply(COMMAND, &json!({"value":valid})).unwrap();
+        assert_eq!(restored.read(COMMAND), Some(json!(valid)));
+    }
 }

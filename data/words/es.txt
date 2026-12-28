@@ -41867,3 +41867,6 @@ El espacio de trabajo de la migración cambió. Vuelve a abrir la configuración
 
 Wait for Rex to finish the current step.
 Espera a que Rex termine el paso actual.
+
+Check the quotes and backslashes in the shell command.
+Revisa las comillas y las barras inversas del comando de shell.

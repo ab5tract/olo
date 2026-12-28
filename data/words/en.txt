@@ -13831,3 +13831,4 @@ Reload Settings
 Return to Setup
 The migration workspace changed. Open setup again.
 Wait for Rex to finish the current step.
+Check the quotes and backslashes in the shell command.

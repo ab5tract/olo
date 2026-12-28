@@ -41862,3 +41862,6 @@ De werkruimte voor de migratie is gewijzigd. Open de configuratie opnieuw.
 
 Wait for Rex to finish the current step.
 Wacht tot Rex de huidige stap heeft voltooid.
+
+Check the quotes and backslashes in the shell command.
+Controleer de aanhalingstekens en backslashes in de shellopdracht.

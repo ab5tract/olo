@@ -41862,3 +41862,6 @@ Der Arbeitsbereich für die Übernahme hat sich geändert. Öffnen Sie die Einri
 
 Wait for Rex to finish the current step.
 Warten Sie, bis Rex den aktuellen Schritt abgeschlossen hat.
+
+Check the quotes and backslashes in the shell command.
+Prüfen Sie die Anführungszeichen und umgekehrten Schrägstriche im Shell-Befehl.

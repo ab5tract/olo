@@ -41496,3 +41496,6 @@ The migration workspace changed. Open setup again.
 
 Wait for Rex to finish the current step.
 請等 Rex 完成目前的步驟。
+
+Check the quotes and backslashes in the shell command.
+請檢查 Shell 指令中的引號和反斜線。

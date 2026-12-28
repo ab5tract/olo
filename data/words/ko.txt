@@ -41496,3 +41496,6 @@ The migration workspace changed. Open setup again.
 
 Wait for Rex to finish the current step.
 Rex가 현재 단계를 마칠 때까지 기다리세요.
+
+Check the quotes and backslashes in the shell command.
+셸 명령의 따옴표와 역슬래시를 확인하세요.
