@@ -231,6 +231,11 @@ fn switching_off_history_while_browsing_removes_visits_from_search() {
         assert!(Instant::now() < end, "the prefix was not applied");
         std::thread::yield_now();
     }
+    drawn(&picker, |cx| {
+        let selected = cx.update_main_view(|v: &mut PathPicker, _| v.list.selected_row()).unwrap();
+        assert_eq!(selected, Some(0));
+        assert!(cx.agent_nodes().iter().any(|n| n.role == "Button" && n.enabled && n.name.as_ref().is_some_and(|s| s.as_str() == olo_kit::words::tr("Insert"))));
+    });
     assert_eq!(std::fs::read(&history).unwrap(), before);
 }
 

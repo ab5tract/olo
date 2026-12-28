@@ -742,6 +742,23 @@ impl CommandTarget {
         Ok(target)
     }
 
+    // A palette selection can reveal a setting without submitting a value.
+    // It never enters command dispatch or changes the profile.
+    pub(crate) fn open_setting(&self, id: &'static str) {
+        let target = self.clone();
+        self.owner.handle.update(move |view, _| {
+            let opened = target.check(view, id).and_then(|kind| {
+                if kind != keymap::KeyTarget::Client || !id.starts_with("client.setting.") {
+                    return Err("Unknown setting.".into());
+                }
+                preferences::open(Some(id))
+            });
+            if let Err(reason) = opened {
+                ProviderRun::refused(reason).local(view.id);
+            }
+        });
+    }
+
     pub(crate) fn run(&self, action: String, args: Option<Value>) {
         let target = self.clone();
         self.owner.handle.update(move |view, cx| {

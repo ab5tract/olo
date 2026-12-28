@@ -185,9 +185,15 @@ impl Browser {
         let Some(spec) = action_spec(&row.action) else { return row.server };
         match self {
             Self::Shortcuts => !matches!(spec.id, "client.shortcuts.edit" | "client.key.forward"),
-            Self::Palette(_) => spec.palette && spec.id != "client.palette.toggle",
+            Self::Palette(_) => (spec.palette || editor_setting(spec)) && spec.id != "client.palette.toggle",
         }
     }
+}
+
+// Settings that need a value have a local editor. Their action schema
+// and server registration still require the argument.
+fn editor_setting(spec: &super::CommandSpec) -> bool {
+    spec.supported && !spec.palette && spec.result == super::catalog::ResultKind::Setting
 }
 
 struct Editors {
@@ -476,6 +482,14 @@ impl Editor {
             }
         });
         filter.focus(cx);
+        let args = text_field(cx, |f| f.name(browser.arguments.clone()).hint("Optional JSON object"));
+        if kind != Browser::Shortcuts {
+            cx.subscribe(&args, |v: &mut Self, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Changed) && v.selected().and_then(|r| action_spec(&r.action)).is_some_and(editor_setting) {
+                    cx.invalidate();
+                }
+            });
+        }
         let mut this = Self {
             owner,
             kind,
@@ -488,7 +502,7 @@ impl Editor {
             query: String::new(),
             filter,
             shortcut: text_field(cx, |f| f.name(browser.shortcut.clone()).hint("ctrl+b>s or resize/left")),
-            args: text_field(cx, |f| f.name(browser.arguments.clone()).hint("Optional JSON object")),
+            args,
             browser,
             category: 0,
             history: pages::History::default(),
@@ -570,7 +584,11 @@ impl Editor {
         let row = self.selected();
         let shortcut = row.map(|r| r.sequence.clone()).unwrap_or_default();
         let args = row.and_then(|r| r.args.as_ref()).map(Value::to_string).unwrap_or_default();
-        let hint = row.map(|r| argument_hint(&ui::app().keymap, &r.action)).unwrap_or_default();
+        let hint = if self.kind != Browser::Shortcuts && row.and_then(|r| action_spec(&r.action)).is_some_and(editor_setting) {
+            "Optional JSON object".into()
+        } else {
+            row.map(|r| argument_hint(&ui::app().keymap, &r.action)).unwrap_or_default()
+        };
         if self.kind == Browser::Shortcuts {
             self.recorder.summary = row.map(|r| recorder::detail(r, &ui::app().keymap, &self.stored.layer)).unwrap_or_default();
         }
@@ -632,12 +650,27 @@ impl Editor {
         }
     }
 
+    fn setting_to_open(&self, cx: &Cx<Self>) -> Option<&'static str> {
+        let row = self.selected()?;
+        if self.kind == Browser::Shortcuts || row.server || row.forwarded || row.args.is_some() || !self.args.read(cx).text().is_empty() {
+            return None;
+        }
+        let spec = action_spec(&row.action)?;
+        editor_setting(spec).then_some(spec.id)
+    }
+
     fn run(&mut self, cx: &mut Cx<Self>) {
         if self.query != self.filter.read(cx).text().trim().to_lowercase() {
             return;
         }
         let Some(row) = self.selected() else { return };
         if self.busy || !self.kind.runnable(row) {
+            return;
+        }
+        if let Some(id) = self.setting_to_open(cx) {
+            self.owner.open_setting(id);
+            self.busy = true;
+            cx.request_close();
             return;
         }
         let checked = arguments(&ui::app().keymap, &row.action, self.args.read(cx).text());
@@ -859,6 +892,7 @@ impl View for Editor {
             }
         }));
         let link = self.selected_page();
+        let opens_setting = self.setting_to_open(cx).is_some();
         let id = link.map(|p| p.title.clone()).or_else(|| self.selected().map(|r| r.action.clone())).unwrap_or_default();
         let selected = self.list.selected_row();
         let label = |text: &String| {
@@ -889,10 +923,11 @@ impl View for Editor {
                 Some("Session") => ("Open".into(), "rex-command-select-session".into()),
                 Some("Tab") => ("Open".into(), "rex-command-select-tab".into()),
                 Some(_) => ("Open".into(), "rex-command-open-page".into()),
+                None if tool == Tool::Run && opens_setting => ("Open".into(), "rex-command-open-setting".into()),
                 None => (tool.caption(label), format!("rex-command-{}", tool.name())),
             };
             toolbar = toolbar.child(Button::new(caption).id(id).enabled(self.enabled(tool)).min_width(0.).max_width(button_width).on_click(cx.listener(move |v: &mut Self, _, cx| {
-                if revision == v.revision && selected == v.list.selected_row() {
+                if revision == v.revision && selected == v.list.selected_row() && (tool != Tool::Run || opens_setting == v.setting_to_open(cx).is_some()) {
                     v.activate(tool, cx);
                 }
             })));
@@ -947,7 +982,7 @@ impl View for Editor {
             .child(StringView::new(id).bold(true).cut(true))
             .children(self.shortcut_tools(width, cx))
             .child(fields)
-            .child(StringView::new(self.status.clone()).cut(true).dim(true))
+            .child(StringView::new(if opens_setting { "Return opens the selection. Escape goes back.".to_owned() } else { self.status.clone() }).cut(true).dim(true))
             .children((!browser.tools.is_empty()).then_some(toolbar))
     }
 }

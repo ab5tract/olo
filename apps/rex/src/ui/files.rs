@@ -352,6 +352,11 @@ impl PathPicker {
             .map(|e| Row { path: format!("{}/{}", d.path.trim_end_matches('/'), e.name), name: e.name.clone(), file: e.file, link: e.symlink, recent: false })
             .collect();
         self.visible.extend(recent_rows(d, self.action, &prefix, self.hidden));
+        // Show which file Return will insert and let the button insert it too.
+        // Keep the current directory as the default before the user types.
+        if self.action == PathAction::Insert && !prefix.is_empty() && !d.truncated && self.visible.len() == 1 && !self.visible[0].recent {
+            self.list.select_row(0);
+        }
     }
 
     fn preview_start(&self) -> Option<Result<usize, String>> {

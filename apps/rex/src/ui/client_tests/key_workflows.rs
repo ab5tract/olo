@@ -86,6 +86,30 @@ fn key(key: &'static str) {
 }
 
 #[test]
+fn a_folder_setting_opens_its_editor_but_rejects_an_explicit_invalid_argument() {
+    const FOLDER: &str = "client.setting.terminal.new_sessions.default_folder";
+    let Some(desk) = Desk::open_otalk("key_workflows::a_folder_setting_opens_its_editor_but_rejects_an_explicit_invalid_argument") else { return };
+    let before = crate::settings::otalk::current().workspace().default_folder;
+    for args in [None, Some(json!({})), Some(json!({"value":false})), Some(json!({"path":"/wrong"}))] {
+        assert!(keymap::decode_action(FOLDER, args).is_err());
+    }
+    assert!(!keymap::action_spec(FOLDER).unwrap().palette);
+    assert!(keymap::decode_action(FOLDER, Some(json!({"value":"/work/plans"}))).is_ok());
+    browser("all", vec![CommandPage { id: "settings".into(), title: "Settings".into(), groups: vec!["settings".into()], ..Default::default() }]);
+    desk.run("client.palette.toggle");
+    insert("Filter commands", FOLDER);
+    wait_for("the folder editor shortcut", |nodes| named(nodes, "Label", FOLDER).is_some() && named(nodes, "Button", "Open").is_some_and(|n| n.enabled));
+    insert("Parameters", r#"{"value":false}"#);
+    wait_for("the explicit command", |nodes| named(nodes, "Button", "Run").is_some_and(|n| n.enabled));
+    key("enter");
+    wait_for("the folder error in the palette", |nodes| {
+        named(nodes, "Label", olo_kit::words::tr("A text value is required.")).is_some()
+            && named(nodes, "TextInput", "Parameters").is_some_and(|n| n.value.as_ref().is_some_and(|s| s.as_str() == r#"{"value":false}"#))
+    });
+    assert_eq!(crate::settings::otalk::current().workspace().default_folder, before);
+}
+
+#[test]
 fn desktop_navigation_keeps_the_selected_page_and_escape_discards_only_the_argument() {
     let Some(desk) = Desk::open_otalk("key_workflows::desktop_navigation_keeps_the_selected_page_and_escape_discards_only_the_argument") else { return };
     let pages = (1..=40).map(|n| CommandPage { id: format!("p{n}"), title: format!("Group {n}"), groups: vec![SIDEBAR.into()], ..Default::default() }).collect();
