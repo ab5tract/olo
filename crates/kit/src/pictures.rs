@@ -5,10 +5,15 @@
 //! drawn again, alone, when the picture comes
 //! (`Painter::paint_unfinished`).
 //!
-//! A picture that may be shown next can be asked for ahead
-//! ([`fitted_ahead`]: the pictures a viewer's grid has in view, before
-//! one is chosen). Those are made when nothing shown waits, and one a
-//! drawing then asks for takes its turn among what's waited for.
+//! Two kinds of picture leave that order. The one a person chose and
+//! waits to see is made before anything else that waits, on a second
+//! thread that makes only those ([`fitted_first`]: a viewer's picture,
+//! chosen in its grid while the grid's small pictures are still on
+//! their way). And a picture that may
+//! be shown next can be asked for ahead ([`fitted_ahead`]: the pictures
+//! the grid has in view, before one is chosen). Those are made when
+//! nothing shown waits, and one a drawing then asks for takes its turn
+//! among what's waited for.
 //!
 //! A notification's picture is another matter ([`covering`], [`carried`]:
 //! the card of Deskbar's Inbox): its file is whatever its sender named,
@@ -51,16 +56,18 @@ enum Job {
     Note(NoteKey),
 }
 
-/// What the worker has to make: what a drawing or a view waits for, in
-/// the order asked for, and after all of that what was asked for ahead
-/// ([`fitted_ahead`]).
+/// What the worker has to make: what a person chose and waits to see
+/// ([`fitted_first`]), the last asked for first; then what a drawing or
+/// a view waits for, in the order asked for; and after all of that what
+/// was asked for ahead ([`fitted_ahead`]).
 struct Queue {
+    first: VecDeque<Key>,
     waited: VecDeque<Job>,
     ahead: VecDeque<Key>,
 }
 
 /// Taken alone, or inside [`CACHE`]'s lock (never the other way round).
-static QUEUE: Mutex<Queue> = Mutex::new(Queue { waited: VecDeque::new(), ahead: VecDeque::new() });
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { first: VecDeque::new(), waited: VecDeque::new(), ahead: VecDeque::new() });
 /// Something was put in [`QUEUE`].
 static ASKED: Condvar = Condvar::new();
 
@@ -71,7 +78,27 @@ const AHEAD_MOST: usize = 32;
 impl Queue {
     /// What to make now.
     fn next(&mut self) -> Option<Job> {
-        self.waited.pop_front().or_else(|| self.ahead.pop_front().map(Job::File))
+        self.first.pop_front().map(Job::File).or_else(|| self.waited.pop_front()).or_else(|| self.ahead.pop_front().map(Job::File))
+    }
+
+    /// `key` is made before anything else that waits.
+    fn ask_first(&mut self, key: Key) {
+        self.first.push_front(key);
+    }
+
+    /// A person waits to see `key` now: wherever it waits, it is made
+    /// before anything else that does.
+    fn make_first(&mut self, key: &Key) {
+        let is = |job: &Job| matches!(job, Job::File(k) if k == key);
+        let waits = self.first.iter().position(|k| k == key).and_then(|at| self.first.remove(at));
+        let waits = waits.or_else(|| self.ahead.iter().position(|k| k == key).and_then(|at| self.ahead.remove(at)));
+        let waits = waits.or_else(|| match self.waited.iter().position(is).and_then(|at| self.waited.remove(at)) {
+            Some(Job::File(key)) => Some(key),
+            _ => None,
+        });
+        if let Some(key) = waits {
+            self.first.push_front(key);
+        }
     }
 
     /// `key` is asked for ahead. Returns what gives way to it and is not
@@ -106,52 +133,76 @@ impl Queue {
 /// Has the worker make `job` in its turn.
 fn ask(job: Job) {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).waited.push_back(job);
-    wake();
+    wake(false);
 }
 
-/// Tells the worker its queue has something (the worker starts with the
-/// first picture asked for).
-fn wake() {
+/// When a picture a drawing asks for is made, among what waits.
+#[derive(Clone, Copy)]
+enum Turn {
+    /// Before anything else ([`fitted_first`]).
+    First,
+    /// After what was asked for before it.
+    Its,
+}
+
+/// Tells the workers the queue has something. The first picture asked
+/// for starts the worker that makes everything, and the first a person
+/// chose ([`fitted_first`]) starts a second that makes only those: what
+/// a person waits to see then waits for no picture being made, a small
+/// one or one asked for ahead. Both wait on [`ASKED`] when there is
+/// nothing of theirs.
+fn wake(first: bool) {
     static STARTED: Once = Once::new();
+    static STARTED_FIRST: Once = Once::new();
     STARTED.call_once(|| {
-        let _ = std::thread::Builder::new().name("pictures".into()).spawn(|| {
-            loop {
-                let job = {
-                    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-                    loop {
-                        if let Some(job) = queue.next() {
-                            break job;
-                        }
-                        queue = ASKED.wait(queue).unwrap_or_else(|e| e.into_inner());
-                    }
-                };
-                let key = match job {
-                    Job::File(key) => key,
-                    Job::Note(key) => {
-                        let made = make_covering(&key.0, key.1, (key.2, key.3));
-                        NOTES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, NoteSlot::Ready(made));
-                        olo_interface::all_windows(|cx| cx.repaint_unfinished());
-                        continue;
-                    }
-                };
-                let img = if key.2 == 0 { make(&key.0, key.1) } else { make_fitted(&key.0, (key.1, key.2)) };
-                CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), Slot::Ready(img));
-                // What was drawn without it is drawn again, and what
-                // waits to hand it on is told.
-                olo_interface::all_windows(|cx| cx.repaint_unfinished());
-                let waiting: Vec<Again> = {
-                    let mut w = WAITING.lock().unwrap_or_else(|e| e.into_inner());
-                    let (mine, rest) = std::mem::take(&mut *w).into_iter().partition(|(k, _)| *k == key);
-                    *w = rest;
-                    mine.into_iter().map(|(_, again)| again).collect()
-                };
-                for again in waiting {
-                    again();
-                }
-            }
-        });
+        let _ = std::thread::Builder::new().name("pictures".into()).spawn(|| work(false));
     });
-    ASKED.notify_one();
+    if first {
+        STARTED_FIRST.call_once(|| {
+            let _ = std::thread::Builder::new().name("pictures-first".into()).spawn(|| work(true));
+        });
+    }
+    ASKED.notify_all();
+}
+
+/// A worker: makes what the queue has, one picture at a time, for as
+/// long as the program runs. `only_first`: only what a person chose.
+fn work(only_first: bool) {
+    loop {
+        let job = {
+            let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let job = if only_first { queue.first.pop_front().map(Job::File) } else { queue.next() };
+                if let Some(job) = job {
+                    break job;
+                }
+                queue = ASKED.wait(queue).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let key = match job {
+            Job::File(key) => key,
+            Job::Note(key) => {
+                let made = make_covering(&key.0, key.1, (key.2, key.3));
+                NOTES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, NoteSlot::Ready(made));
+                olo_interface::all_windows(|cx| cx.repaint_unfinished());
+                continue;
+            }
+        };
+        let img = if key.2 == 0 { make(&key.0, key.1) } else { make_fitted(&key.0, (key.1, key.2)) };
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), Slot::Ready(img));
+        // What was drawn without it is drawn again, and what
+        // waits to hand it on is told.
+        olo_interface::all_windows(|cx| cx.repaint_unfinished());
+        let waiting: Vec<Again> = {
+            let mut w = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            let (mine, rest) = std::mem::take(&mut *w).into_iter().partition(|(k, _)| *k == key);
+            *w = rest;
+            mine.into_iter().map(|(_, again)| again).collect()
+        };
+        for again in waiting {
+            again();
+        }
+    }
 }
 
 /// The picture at `path` no bigger than `px` pixels on a side, its shape
@@ -169,7 +220,7 @@ fn make(path: &Path, px: u32) -> Option<Arc<RenderImage>> {
 /// `g` is painting: None while it's made (the drawing is made again
 /// when it has been), or if it isn't a picture that can be read.
 pub fn thumbnail(g: &mut Painter, path: &Path, px: u32) -> Option<Arc<RenderImage>> {
-    get(g, path, (px, 0))
+    get(g, path, (px, 0), Turn::Its)
 }
 
 /// [`thumbnail`] for a view that hands its pictures on as it says what
@@ -207,7 +258,18 @@ pub fn thumbnail_soon(path: &Path, px: u32, again: impl FnOnce() + Send + 'stati
 /// picture) keeps clean edges. None while it's made (the drawing is made
 /// again when it has been), or if it isn't a picture that can be read.
 pub fn fitted(g: &mut Painter, path: &Path, place: (u32, u32)) -> Option<Arc<RenderImage>> {
-    get(g, path, (place.0.max(1), place.1.max(1)))
+    get(g, path, (place.0.max(1), place.1.max(1)), Turn::Its)
+}
+
+/// [`fitted`] for the one picture a person chose and waits to see (a
+/// viewer's, chosen in its grid): made before anything else that waits,
+/// the last asked for first. A grid's small pictures on their way, and
+/// the sizes a window being resized has passed through, are made after
+/// it, on a thread that makes nothing else, so a choice waits for no
+/// other picture. One that already waits, in its turn or ahead
+/// ([`fitted_ahead`]), moves to the front.
+pub fn fitted_first(g: &mut Painter, path: &Path, place: (u32, u32)) -> Option<Arc<RenderImage>> {
+    get(g, path, (place.0.max(1), place.1.max(1)), Turn::First)
 }
 
 /// [`fitted`] for a picture that may be shown next and isn't yet (a
@@ -256,7 +318,7 @@ pub fn fitted_ahead(path: &Path, place: (u32, u32), again: impl FnOnce() + Send 
         w.push((key, Box::new(again)));
         theirs
     };
-    wake();
+    wake(false);
     None
 }
 
@@ -337,7 +399,7 @@ pub fn resampled_opaque(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Option
     resampled_inner(rgba, from, to, true)
 }
 
-fn get(g: &mut Painter, path: &Path, (w, h): (u32, u32)) -> Option<Arc<RenderImage>> {
+fn get(g: &mut Painter, path: &Path, (w, h): (u32, u32), turn: Turn) -> Option<Arc<RenderImage>> {
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let key: Key = (path.to_owned(), w, h, mtime);
     {
@@ -347,7 +409,16 @@ fn get(g: &mut Painter, path: &Path, (w, h): (u32, u32)) -> Option<Arc<RenderIma
             Some(Slot::Ready(img)) => return img.clone(),
             Some(Slot::Loading) => {
                 // (Asked for ahead: it's waited for now.)
-                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).wait_for(&key);
+                let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                match turn {
+                    Turn::First => queue.make_first(&key),
+                    Turn::Its => queue.wait_for(&key),
+                }
+                drop(queue);
+                // (One moved to the front has a worker of its own to wake.)
+                if matches!(turn, Turn::First) {
+                    wake(true);
+                }
                 g.paint_unfinished();
                 return None;
             }
@@ -360,7 +431,13 @@ fn get(g: &mut Painter, path: &Path, (w, h): (u32, u32)) -> Option<Arc<RenderIma
         map.insert(key.clone(), Slot::Loading);
     }
     g.paint_unfinished();
-    ask(Job::File(key));
+    match turn {
+        Turn::First => {
+            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).ask_first(key);
+            wake(true);
+        }
+        Turn::Its => ask(Job::File(key)),
+    }
     None
 }
 
@@ -581,7 +658,29 @@ mod tests {
     }
 
     fn queue() -> Queue {
-        Queue { waited: VecDeque::new(), ahead: VecDeque::new() }
+        Queue { first: VecDeque::new(), waited: VecDeque::new(), ahead: VecDeque::new() }
+    }
+
+    /// The picture a person chose is made before a grid's small pictures
+    /// that were asked for earlier, and before what was asked for ahead:
+    /// chosen while those were on their way, it waited behind every one
+    /// (a viewer just opened). The last chosen comes first, and one that
+    /// already waits in another line moves to the front.
+    #[test]
+    fn what_a_person_chose_is_made_first() {
+        let mut queue = queue();
+        queue.waited.push_back(Job::File(key("small-1", 128)));
+        queue.waited.push_back(Job::File(key("small-2", 128)));
+        queue.ask_ahead(key("ahead-1", 200));
+        queue.ask_ahead(key("ahead-2", 200));
+        queue.ask_first(key("chosen-1", 200));
+        queue.ask_first(key("chosen-2", 200));
+        // (Asked for again by its drawing, and one nobody asked for.)
+        queue.make_first(&key("chosen-2", 200));
+        queue.make_first(&key("nobody's", 200));
+        queue.make_first(&key("ahead-2", 200));
+        queue.make_first(&key("small-2", 128));
+        assert_eq!(files(&mut queue), [("small-2".into(), 128), ("ahead-2".into(), 200), ("chosen-2".into(), 200), ("chosen-1".into(), 200), ("small-1".into(), 128), ("ahead-1".into(), 200)]);
     }
 
     /// What's asked for ahead costs what a drawing waits for nothing:
