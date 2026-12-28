@@ -45,6 +45,7 @@ pub struct Scratch {
     pub child: Child,
     pub dir: PathBuf,
     pub sock: PathBuf,
+    launcher: Command,
     _scratch: tempfile::TempDir,
 }
 
@@ -113,7 +114,8 @@ impl Scratch {
                 }
             }
         }
-        let child = Command::new("bwrap")
+        let mut launcher = Command::new("bwrap");
+        launcher
             .args([
                 "--die-with-parent",
                 "--unshare-net",
@@ -167,23 +169,42 @@ impl Scratch {
             .arg("--restore=false")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(fs::File::create(dir.join("server.log"))?)
-            .spawn()?;
-        let mut server = Self { child, dir, sock, _scratch: scratch };
+            .stderr(fs::File::create(dir.join("server.log"))?);
+        let child = launcher.spawn()?;
+        let mut server = Self { child, dir, sock, launcher, _scratch: scratch };
+        server.ready().await?;
+        Ok(Some(server))
+    }
+
+    /// Replace only the test server. Keep its home, socket path, build and
+    /// state directory so the client must notice the new process identity.
+    pub async fn replace(&mut self) -> Result {
+        use std::os::unix::fs::FileTypeExt;
+        self.child.kill()?;
+        self.child.wait()?;
+        if let Ok(meta) = self.sock.symlink_metadata() {
+            assert!(meta.file_type().is_socket());
+            fs::remove_file(&self.sock)?;
+        }
+        self.child = self.launcher.spawn()?;
+        self.ready().await
+    }
+
+    async fn ready(&mut self) -> Result {
         timeout(Duration::from_secs(5), async {
             loop {
-                if tokio::net::UnixStream::connect(&server.sock).await.is_ok() {
+                if tokio::net::UnixStream::connect(&self.sock).await.is_ok() {
                     return Ok::<(), std::io::Error>(());
                 }
-                if let Some(status) = server.child.try_wait()? {
-                    return Err(std::io::Error::other(format!("scratch Rex exited {status}: {}", fs::read_to_string(server.dir.join("server.log"))?)));
+                if let Some(status) = self.child.try_wait()? {
+                    return Err(std::io::Error::other(format!("scratch Rex exited {status}: {}", fs::read_to_string(self.dir.join("server.log"))?)));
                 }
                 sleep(Duration::from_millis(20)).await;
             }
         })
         .await
         .map_err(|_| "scratch Rex did not start in five seconds")??;
-        Ok(Some(server))
+        Ok(())
     }
 
     pub async fn connect(&self) -> Result<(ControlClient, Events)> {

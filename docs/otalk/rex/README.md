@@ -13,12 +13,13 @@ or host page to show. Its other files have distinct responsibilities.
 | OTalk source | Choices you can change |
 | --- | --- |
 | `navigation.otalk` | Session and Activity order, captions, marks and footer actions |
-| `panes.otalk` | Tab strip orientation, search and breadcrumb order, split and close buttons, empty action |
+| `panes.otalk` | Tab strip orientation, search and breadcrumb order, pane buttons, taskbar, cursor and empty action |
 | `status.otalk` | Location details, transfer status and service indicators |
 | `menus.otalk` | Menu and item order, sections, contextual groups and live tab list |
 | `keys.otalk` | Default keys, sequences, command arguments and keyboard profile mappings |
-| `commands.otalk` | Command palette, shortcut editor, filters and toolbar operations |
-| `preferences.otalk` | Search scope, labels and editors for 88 settings in 11 sections |
+| `commands.otalk` | Command pages, session and tab choices, shortcut recorder, filters and toolbar operations |
+| `preferences.otalk` | Page groups, search terms, help and editors for 88 settings |
+| `themes.otalk` | Palette source, RGB and HSL controls, swatches, preview, undo and discard |
 | `hosts.otalk` | Available tools, guidance and recovery steps for each connection state |
 
 The Rust provider keeps a live terminal surface across edits. It shares
@@ -130,6 +131,14 @@ resizing, teardown, creator filtering and, where available, ordered
 terminal input, split, close and undo. A server can list a method above
 the selected revision. The client must decline it before sending a call.
 
+Every selection ran twice with connection loss and process replacement.
+Closing the first control connection left the shell running. Reconnecting
+to the same instance recovered its tab, pane and shell PID. The test
+then stopped its own server and started the same build on the same socket
+with restore disabled. The old handle closed. The new instance refused
+the previous session ID and created and resized a fresh terminal on the
+requested API.
+
 To reproduce, place each trusted executable at
 `$builds/VERSION/rex`. Use an absolute path on disk. Each case creates
 its own home, server, socket and network namespace with Bubblewrap.
@@ -143,6 +152,10 @@ jato dev test -j 3 --locked -p olo-rex-client --test live \
 On stable API 31 and snapshot 3930 API 75, the private process test
 preserved the pane's PID while moving it into a new tab. The Unix
 forward test checked ownership, half-close, interruption and resumption.
+The timed forward test on snapshot 3930 connected a loopback port to a
+Unix socket in the server's private directory. A fixed deadline ended an
+active connection. An idle deadline left it connected until both sides
+finished. Both policies removed the listener and its server block.
 The server tests do not exercise the window's automatic tab cleanup.
 A detached audio probe on snapshot 3930 saw both devices starting.
 It opened no media stream.

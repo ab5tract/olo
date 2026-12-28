@@ -727,14 +727,61 @@ async fn negotiated_server_matrix() -> Result {
     for (version, max) in [("1.0.1", 31), ("1.1.0-preview.4", 69), ("1.1.0-snapshot.3927", 75), ("1.1.0-snapshot.3930", 75)] {
         let exe = root.join(version).join("rex");
         for revision in [19, 20, 21, 22, 26, 30, 31, 33, 35, 41, 45, 47, 64, 69, 75].into_iter().filter(|r| *r <= max) {
-            let server = Scratch::start_with(Some(exe.clone())).await?.ok_or("Could not launch the selected server")?;
+            let mut server = Scratch::start_with(Some(exe.clone())).await?.ok_or("Could not launch the selected server")?;
             let (ctrl, _events) = server.connect_with_range(ApiRange::pinned(revision)).await?;
             assert_eq!(ctrl.api_revision(), revision);
             assert_eq!(ctrl.welcome.api_server_revision, max);
             negotiated_contract(&server, ctrl, Some(version)).await?;
+            timeout(Duration::from_secs(15), recover_connections(&mut server, revision, max)).await??;
             eprintln!("PASS {version}@{revision}");
         }
     }
+    Ok(())
+}
+
+/// A broken client connection leaves the program alive. Replacing the
+/// server with restore disabled retires that program and its old handles.
+async fn recover_connections(server: &mut Scratch, revision: u32, maximum: u32) -> Result {
+    let (first, _events) = server.connect_with_range(ApiRange::pinned(revision)).await?;
+    let original = first.server_status().await?.payload;
+    assert!(!original.instance_id.is_empty());
+    let (session, tab, block) = server.session(&first, "recover").await?;
+    first.session_attach(&session).await?;
+    let pid = first.terminal_process(&session, &block).await?.payload.child.ok_or("Missing the original shell")?.pid;
+    first.close();
+    first.disconnected().await;
+    let (second, _events) = server.connect_with_range(ApiRange::pinned(revision)).await?;
+    assert!(!first.same_connection(&second));
+    assert_eq!(second.api_revision(), revision);
+    let boot = second.session_bootstrap("all", Some(&session), None, &[]).await?.payload;
+    assert_eq!(original.instance_id, boot.server_status.instance_id);
+    second.session_attach(&session).await?;
+    let view = second.session_view(&session).await?.payload;
+    assert_eq!(view.find_block(&block).ok_or("The pane disappeared on reconnect")?.0.window_id, tab);
+    assert_eq!(second.terminal_process(&session, &block).await?.payload.child.ok_or("The shell exited on reconnect")?.pid, pid);
+    second.terminal_resize(&session, &block, 90, 25, Some(8), Some(16)).await?;
+
+    server.replace().await?;
+    second.disconnected().await;
+    assert!(second.is_closed() && !second.supports("session.view"));
+    assert!(second.session_view(&session).await.is_err());
+    let (next, _events) = server.connect_with_range(ApiRange::pinned(revision)).await?;
+    assert!(!second.same_connection(&next));
+    let boot = next.session_bootstrap("all", None, None, &[]).await?.payload;
+    assert_ne!(boot.server_status.instance_id, original.instance_id);
+    assert_eq!(boot.server_status.host_id, original.host_id);
+    assert_eq!((next.api_revision(), next.welcome.api_server_revision), (revision, maximum));
+    assert!(next.session_list().await?.payload.is_empty());
+    assert!(next.session_view(&session).await.is_err());
+    let (created, _, pane) = server.session(&next, "after replacement").await?;
+    assert_ne!(created, session);
+    assert_ne!(pane, block);
+    next.session_attach(&created).await?;
+    next.terminal_resize(&created, &pane, 83, 27, Some(8), Some(16)).await?;
+    assert_eq!(next.supports("client.undo_close"), revision >= 20);
+    assert_eq!(next.supports("session.transfer_window"), revision >= 22);
+    next.session_destroy(&created).await?;
+    next.close();
     Ok(())
 }
 
