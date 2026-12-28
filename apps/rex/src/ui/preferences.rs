@@ -62,6 +62,7 @@ fn change(edit: Edit) -> ProviderRun {
 
 fn refresh(effect: Effect) -> Result<(), String> {
     panel::refresh();
+    super::files::picker::changed();
     if effect == Effect::None {
         return Ok(());
     }

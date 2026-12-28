@@ -142,7 +142,7 @@ impl RexWindow {
             return;
         }
         let pending = target.pending.take();
-        let pane = if crate::alternate::profile().is_some() { pane.for_picture(target) } else { pane };
+        let pane = if crate::alternate::profile().is_some() { pane.for_selection(target) } else { pane };
         if let Some(pending) = pending {
             pending.complete(ProviderRun::pending(async move {
                 pane.permit.waiting()?;
@@ -389,21 +389,27 @@ fn read_paste(then: impl FnOnce(Option<Paste>) + Send + 'static) {
 /// A previous tab can keep the same running shell after it loses focus.
 /// Check both the window and the live session when the writer reaches it.
 #[derive(Clone, PartialEq, Eq)]
-struct PasteRoute {
+pub(super) struct PasteRoute {
     window: WinId,
     tab: String,
     pinned: bool,
 }
 
 impl PasteRoute {
-    fn shown(&self, key: &BlockKey) -> bool {
+    pub(super) fn for_picker(window: WinId) -> Option<Self> {
+        let windows = wins();
+        let selected = &windows.map.get(&window)?.selection;
+        Some(Self { window, tab: selected.tab.clone()?, pinned: selected.pinned.is_some() })
+    }
+
+    pub(super) fn shown(&self, key: &BlockKey) -> bool {
         let windows = wins();
         let Some(slot) = windows.map.get(&self.window) else { return false };
         let selected = &slot.selection;
         selected.terminal && selected.matches(&key.host_key, Some(&key.session_id), Some(&key.block_id)) && selected.tab.as_ref() == Some(&self.tab) && selected.pinned.is_some() == self.pinned
     }
 
-    fn selected(&self, host: &crate::hub::HostRuntime, key: &BlockKey) -> bool {
+    pub(super) fn selected(&self, host: &crate::hub::HostRuntime, key: &BlockKey) -> bool {
         let Some(session) = host.sessions.get(&key.session_id) else { return false };
         let window = if self.pinned { session.windows.iter().find(|w| w.window_id == self.tab) } else { session.active_window().or_else(|| session.windows.first()) };
         window.is_some_and(|w| w.window_id == self.tab && crate::workspace::focused(w) == Some(key.block_id.as_str()))
@@ -523,7 +529,7 @@ pub(crate) struct PasteTarget {
     pending: Option<WaitingPaste>,
 }
 
-impl crate::hub::files::PictureTarget for PasteTarget {
+impl crate::hub::files::SelectionTarget for PasteTarget {
     fn shown(&self, key: &BlockKey) -> bool {
         self.key == *key && self.route.shown(key)
     }

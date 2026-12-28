@@ -166,6 +166,14 @@ impl Prepared {
     }
 }
 
+// Viewer brings its last document forward. Keep one ordered launch across
+// formats only if every type resolves to the same desktop command.
+fn preview_handler(mut kinds: impl Iterator<Item = String>, lookup: impl Fn(&str) -> Option<olo_xdg::open::Handler>) -> Option<olo_xdg::open::Handler> {
+    let first = kinds.next()?;
+    let handler = lookup(&first)?;
+    kinds.all(|kind| kind == first || lookup(&kind).as_ref() == Some(&handler)).then_some(handler)
+}
+
 impl Pane {
     fn cache_key(&self, path: &str) -> CacheKey {
         let auth = self.ctrl.capabilities();
@@ -307,18 +315,25 @@ impl Pane {
         tokio::task::spawn_blocking(move || {
             use olo_xdg::open::{self, Target};
             pane.check()?;
-            let first = Target::Path(paths[0].clone()).mime();
             if paths.len() > 1
-                && paths.iter().all(|p| Target::Path(p.clone()).mime() == first)
-                && let Some(handler) = open::handler_cached(&first)
+                && let Some(handler) = preview_handler(paths.iter().map(|path| olo_xdg::mime::for_path(path)), open::handler_cached)
             {
                 pane.permit.begin()?;
                 return open::open_with(&handler, &paths).map_err(message);
             }
             pane.permit.begin()?;
+            let single_local = pane.local && paths.len() == 1;
             for path in paths {
                 pane.check()?;
-                open::open(&Target::Path(path)).map_err(message)?;
+                if let Err(why) = open::open(&Target::Path(path)) {
+                    // A batch may have opened other documents. A remote
+                    // preview may already have saved a copy.
+                    if single_local && why.kind() == std::io::ErrorKind::NotFound {
+                        pane.permit.failed();
+                        return Err("No available viewer can open this selection.".into());
+                    }
+                    return Err(message(why));
+                }
             }
             Ok(())
         })
@@ -374,6 +389,20 @@ mod peer;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_previews_share_one_launch_only_for_the_same_handler() {
+        use olo_xdg::{desktop_entry::DesktopEntry, open::Handler};
+        let kinds = || ["image/png", "image/bmp", "image/png"].into_iter().map(str::to_owned);
+        let viewer = Handler::Ours("olo-viewer");
+        assert_eq!(preview_handler(kinds(), |_| Some(viewer.clone())), Some(viewer));
+        assert_eq!(preview_handler(kinds(), |kind| (kind == "image/png").then_some(Handler::Ours("olo-viewer"))), None);
+
+        let entry = |exec: &str| Handler::Entry(Box::new(DesktopEntry { id: "pictures".into(), exec: Some(exec.into()), ..Default::default() }));
+        let chosen = entry("viewer --look %F");
+        assert_eq!(preview_handler(kinds(), |_| Some(chosen.clone())), Some(chosen.clone()));
+        assert_eq!(preview_handler(kinds(), |kind| Some(if kind == "image/bmp" { entry("editor %f") } else { chosen.clone() })), None);
+    }
 
     #[test]
     fn refreshing_one_of_256_previews_keeps_the_others_until_a_new_file_arrives() {

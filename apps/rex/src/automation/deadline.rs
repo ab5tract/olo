@@ -129,7 +129,8 @@ impl Permit {
         self.transition(Status::Cancelled, Some(Box::new(move || handle.close()))).inspect_err(|_| window.close())
     }
 
-    pub(super) fn failed(&self) {
+    /// After begin, report failure only if the operation had no effect.
+    pub(crate) fn failed(&self) {
         if let Some(shared) = &self.shared {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.reason.is_none() {

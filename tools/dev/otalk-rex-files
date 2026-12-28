@@ -351,11 +351,15 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
 
         def remove_recent(window):
             session.click(file_row, window, "Row")
+            _, forget = session.find("Forget", window, role="Button", enabled=True)
+            hint = forget.get("value")
+            check(hint in ("⌘⌫", "Ctrl+Backspace", "Alt+Backspace"), "Forget did not show the removal shortcut.")
             session.click("Forget", window)
             wait_for("the recent file to disappear", lambda: not session.locate(file_row, window, role="Row")
                      and session.locate(folder_row, window, role="Row") and saved() == [(str(folder), False)])
             session.click(folder_row, window, "Row")
-            session.find("Forget", window, role="Button", enabled=True)
+            session.find("Forget", window, role="Button", enabled=True, value=hint)
+            record(recents, f"Forget offered {hint} for the selected file and folder.")
             session.kit("key", 29, 14)  # Ctrl+Backspace forgets the selected recent path.
             wait_for("the last recent folder to disappear", lambda: not session.locate(folder_row, window, role="Row")
                      and not saved())
@@ -373,6 +377,13 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
                 check(saved() == expected, "Rex did not remember both selections in order.")
             else:
                 check(not history.exists(), "Rex saved recent paths without a server account.")
+                machine = rpc("server.status").get("host_id") or ""
+                existing = json.dumps([["local", f"{machine}:fixture", str(folder)]]).encode()
+                fresh(history, existing)
+                picker("pane.insert_path", "Insert Path", select=hidden)
+                picker("pane.insert_path", "Insert Path", "Insert",
+                       lambda w: session.click("Jo's log.txt  File", w, "Row"), text=quote(note))
+                check(history.read_bytes() == existing, "A visit without an account changed another account’s history.")
             setting(recents, False)
             picker("pane.insert_path", "Insert Path", select=hidden)
             if account:
@@ -381,7 +392,7 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
                 picker("pane.insert_path", "Insert Path", select=remove_recent)
                 record(recents, "Hid both visits, then forgot one by button and one by keyboard.")
             else:
-                record(recents, "No account on this private server. Checked suppression only.")
+                record(recents, "The peer supplied no account. The picker hid the other account’s visit and inserted a file without changing history.")
         finally:
             setting(recents, before[recents])
         check(choices() == before, "The file exercise left changed preferences.")

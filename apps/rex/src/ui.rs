@@ -564,6 +564,7 @@ fn handle_hub_notice(notice: HubNotice) {
         HubNotice::StateChanged => {
             if crate::alternate::profile().is_some() {
                 files::activation::changed();
+                files::picker::changed();
                 desktop_actions::refresh_devices();
                 host_actions::changed();
                 host_tools::changed();
@@ -5268,6 +5269,7 @@ impl RexWindow {
         }
         if focus_changed {
             self.covered_pane = None;
+            files::picker::changed();
         }
         if focus_changed || active_changed {
             files::activation::changed();
@@ -8122,6 +8124,7 @@ impl Drop for RexWindow {
         }
         wins().map.remove(&self.id);
         if self.role == WinRole::Workspace {
+            files::picker::changed();
             activity_window::close(self.id);
         }
         if self.presentation.pinned.is_some() {

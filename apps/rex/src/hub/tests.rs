@@ -734,9 +734,13 @@ impl RexHub {
     // The fixture has no terminal stream. Run the actual action futures
     // in order and leave requests and replies to the control connection.
     pub(crate) fn test_action_queue(&self, ctrl: &ControlClient) {
+        self.test_action_queue_on("local", ctrl);
+    }
+
+    pub(crate) fn test_action_queue_on(&self, host: &str, ctrl: &ControlClient) {
         let (send, mut commands) = tokio::sync::mpsc::unbounded_channel();
         let mut st = self.state.lock().unwrap();
-        let host = st.hosts.get_mut("local").unwrap();
+        let host = st.hosts.get_mut(host).unwrap();
         host.control = Some(ctrl.clone());
         host.input_tx = Some(send);
         self.rt.spawn(async move {

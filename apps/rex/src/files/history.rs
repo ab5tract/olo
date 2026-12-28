@@ -127,6 +127,7 @@ impl Pane {
             return Ok(Vec::new());
         }
         let scope = Scope { host: self.key.host_key.clone(), machine, account };
+        self.check()?;
         tokio::task::spawn_blocking(move || recent_paths(scope, edit)).await.map_err(|_| FAILURE)?
     }
 

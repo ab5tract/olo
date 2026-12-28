@@ -119,9 +119,9 @@ pub(super) fn on_server(h: &HostRuntime, key: &BlockKey) -> bool {
     serves(server.or(fallback.as_deref()), &info.host_id)
 }
 
-/// A picture paste follows the tab selected when the user asked for it.
+/// A picture paste or a path picker follows the tab that requested it.
 /// Other file transfers can continue while their tab is in the background.
-pub(crate) trait PictureTarget: Send + Sync {
+pub(crate) trait SelectionTarget: Send + Sync {
     fn shown(&self, key: &BlockKey) -> bool;
     fn selected(&self, host: &HostRuntime, block: &BlockRuntime) -> bool;
 }
@@ -140,7 +140,7 @@ pub(crate) struct Pane {
     on_server: bool,
     local: bool,
     caller: Option<crate::hub::client::Source>,
-    picture: Option<Arc<dyn PictureTarget>>,
+    selection: Option<Arc<dyn SelectionTarget>>,
     pub(crate) permit: crate::ui::automation::Permit,
     foreground: Option<olo_rex_client::ProcessInfo>,
 }
@@ -173,7 +173,7 @@ impl RexHub {
             on_server,
             local: h.is_local && on_server,
             caller: None,
-            picture: None,
+            selection: None,
             permit: Default::default(),
         })
     }
@@ -194,8 +194,8 @@ fn view_block<'a>(h: &'a HostRuntime, k: &BlockKey) -> Option<&'a BlockInfo> {
 }
 
 impl Pane {
-    pub(crate) fn for_picture(mut self, target: impl PictureTarget + 'static) -> Self {
-        self.picture = Some(Arc::new(target));
+    pub(crate) fn for_selection(mut self, target: impl SelectionTarget + 'static) -> Self {
+        self.selection = Some(Arc::new(target));
         self
     }
 
@@ -206,12 +206,12 @@ impl Pane {
     }
 
     pub(crate) fn check(&self) -> Result<(), String> {
-        self.check_destination(self.picture.as_deref())
+        self.check_destination(self.selection.as_deref())
     }
 
-    fn check_destination(&self, picture: Option<&dyn PictureTarget>) -> Result<(), String> {
+    fn check_destination(&self, selection: Option<&dyn SelectionTarget>) -> Result<(), String> {
         // Read the window registry before taking the hub lock.
-        if picture.is_some_and(|target| !target.shown(&self.key)) {
+        if selection.is_some_and(|target| !target.shown(&self.key)) {
             return Err(CHANGED.into());
         }
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,7 +222,7 @@ impl Pane {
             || host.host_instance_id != self.instance
             || !host.control.as_ref().is_some_and(|live| live.same_connection(&self.ctrl))
             || !st.blocks.get(&self.key).is_some_and(|b| Arc::ptr_eq(b, &self.block))
-            || picture.is_some_and(|target| !target.selected(host, &self.block.lock().unwrap_or_else(|e| e.into_inner())))
+            || selection.is_some_and(|target| !target.selected(host, &self.block.lock().unwrap_or_else(|e| e.into_inner())))
             || !view_block(host, &self.key).is_some_and(|b| {
                 ready(b)
                     && b.host_id == self.info.host_id

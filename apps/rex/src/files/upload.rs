@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn an_acknowledged_picture_can_be_in_the_background_but_needs_the_same_pane_and_connection() {
         struct Target(bool, bool);
-        impl PictureTarget for Target {
+        impl SelectionTarget for Target {
             fn shown(&self, _: &BlockKey) -> bool {
                 self.0
             }
@@ -146,11 +146,11 @@ mod tests {
         let key = install_test_pane(&hub, control);
         let pane = hub.file_pane(&key).unwrap();
         for (shown, selected) in [(true, true), (false, true), (true, false)] {
-            let picture = pane.clone().for_picture(Target(shown, selected));
+            let picture = pane.clone().for_selection(Target(shown, selected));
             assert_eq!(picture.check().is_ok(), shown && selected);
             picture.check_upload_receipt().unwrap();
         }
-        let picture = pane.for_picture(Target(false, false));
+        let picture = pane.for_selection(Target(false, false));
         let replacement = Arc::new(Mutex::new(BlockRuntime::new(16, 4, &TerminalTheme::default())));
         let original = hub.state.lock().unwrap().blocks.insert(key.clone(), replacement).unwrap();
         assert_eq!(picture.check_upload_receipt().unwrap_err(), CHANGED);
