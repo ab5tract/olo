@@ -301,6 +301,38 @@ fn backup(before: &Installed, dir: &Path) -> io::Result<()> {
     private_write(&dir.join("previous.json"), &serde_json::to_vec_pretty(&record)?)
 }
 
+// A package request can finish after the client loses its reply. Only
+// an independent receipt can establish the result of a submission.
+fn install_checked<E>(
+    plan: &Plan,
+    recovery: &Path,
+    cancel: &AtomicBool,
+    progress: &impl Fn(String),
+    mut inspect: impl FnMut() -> Result<Installed, String>,
+    submit: impl FnOnce(Vec<String>, &mut dyn FnMut(Progress)) -> Result<(), E>,
+) -> Result<Installed, String> {
+    if inspect()? != plan.before {
+        return Err(CHANGED.into());
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("Cancelled before changing Rex.".into());
+    }
+    progress("Installing Rex…".into());
+    let uncertain = || format!("Check PackageKit and the recovery copy in {} before retrying.", recovery.display());
+    submit(vec![plan.package.clone()], &mut |stage| match stage {
+        Progress::Percent(p) => progress(format!("{p}%")),
+        Progress::Status(text) => progress(text.into()),
+        Progress::Package(_) => {}
+    })
+    .map_err(|_| uncertain())?;
+    progress("Checking the installed program…".into());
+    let after = inspect().map_err(|_| uncertain())?;
+    if !plan.matches_installation(&after) {
+        return Err(uncertain());
+    }
+    Ok(after)
+}
+
 pub(crate) async fn apply(plan: Plan, cancel: Arc<AtomicBool>, progress: impl Fn(String) + Send + 'static) -> Result<String, String> {
     if check().await? != plan {
         return Err(CHANGED.into());
@@ -312,25 +344,7 @@ pub(crate) async fn apply(plan: Plan, cancel: Arc<AtomicBool>, progress: impl Fn
         }
         progress("Saving the old configuration…".into());
         backup(&plan.before, &recovery).map_err(|_| SAVING)?;
-        if installed()? != plan.before {
-            return Err(CHANGED.into());
-        }
-        if cancel.load(Ordering::Acquire) {
-            return Err("Cancelled before changing Rex.".into());
-        }
-        progress("Installing Rex…".into());
-        let uncertain = || format!("Check PackageKit and the recovery copy in {} before retrying.", recovery.display());
-        packages::update(vec![plan.package.clone()], &mut |stage| match stage {
-            Progress::Percent(p) => progress(format!("{p}%")),
-            Progress::Status(text) => progress(text.into()),
-            Progress::Package(_) => {}
-        })
-        .map_err(|_| uncertain())?;
-        progress("Checking the installed program…".into());
-        let after = installed().map_err(|_| uncertain())?;
-        if !plan.matches_installation(&after) {
-            return Err(uncertain());
-        }
+        let after = install_checked(&plan, &recovery, &cancel, &progress, installed, packages::update)?;
         Ok::<_, String>((after, recovery))
     })
     .await
@@ -435,12 +449,64 @@ mod tests {
     }
 
     #[test]
-    fn a_local_package_receipt_needs_the_approved_build_and_service_states() {
+    fn a_denied_local_update_or_a_lost_receipt_never_resubmits_the_package() {
         let plan = local_plan();
+        let recovery = Path::new("/private/backup");
+        for (case, expected_checks, expected_calls) in [("service", 1, 0), ("cancel", 1, 0), ("denied", 1, 1), ("lost", 2, 1), ("unchanged", 2, 1), ("verified", 2, 1)] {
+            let cancel = AtomicBool::new(false);
+            let (mut checks, mut calls) = (0, 0);
+            let notices = std::cell::RefCell::new(Vec::new());
+            let result = install_checked(
+                &plan,
+                recovery,
+                &cancel,
+                &|text| notices.borrow_mut().push(text),
+                || {
+                    checks += 1;
+                    let mut current = plan.before.clone();
+                    match case {
+                        "service" => current.units[2].active = true,
+                        "cancel" => cancel.store(true, Ordering::Release),
+                        "lost" if checks == 2 => return Err("private probe detail".into()),
+                        "verified" if checks == 2 => return Ok(local_receipt(&plan)),
+                        _ => {}
+                    }
+                    Ok(current)
+                },
+                |ids, progress| {
+                    calls += 1;
+                    assert_eq!(ids, [plan.package.clone()]);
+                    progress(Progress::Package("private package detail".into()));
+                    if case == "denied" { Err("private policy detail") } else { Ok(()) }
+                },
+            );
+            assert_eq!((checks, calls), (expected_checks, expected_calls), "{case}");
+            assert!(!notices.into_inner().iter().any(|text| text.contains("private")));
+            if case == "verified" {
+                assert!(result.unwrap() == local_receipt(&plan));
+                continue;
+            }
+            let error = result.err().expect("no verified installation");
+            match case {
+                "service" => assert_eq!(error, CHANGED),
+                "cancel" => assert_eq!(error, "Cancelled before changing Rex."),
+                _ => assert_eq!(error, "Check PackageKit and the recovery copy in /private/backup before retrying."),
+            }
+        }
+    }
+
+    fn local_receipt(plan: &Plan) -> Installed {
         let mut after = plan.before.clone();
         after.id = "rex;1.1.0~alpha.3930-1;x86_64;installed".into();
         after.version.clone_from(&plan.version);
         after.commit = upgrade::verified_build(&after.version).unwrap().0.into();
+        after
+    }
+
+    #[test]
+    fn a_local_package_receipt_needs_the_approved_build_and_service_states() {
+        let plan = local_plan();
+        let after = local_receipt(&plan);
         assert!(plan.matches_installation(&after));
 
         let reject = |change: fn(&mut Installed)| {
