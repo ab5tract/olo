@@ -463,8 +463,35 @@ fn cursor_motion_at(position: Option<(u16, u16)>, smooth_resize: bool, frame: &c
     Some(at)
 }
 
+/// Both the pane header and the padding use the terminal background.
+/// With Always, also extend a common fill painted directly into the four
+/// corners, even if the program has not changed its default background.
+pub fn padding_background(frame: &crate::frame::Frame, fill: PaddingFill) -> Option<Rgb> {
+    let default = frame.header.as_ref()?.0.background;
+    match fill {
+        PaddingFill::Off => None,
+        PaddingFill::Automatic => Some(default),
+        PaddingFill::Always => {
+            let corners = |id: &RowId| {
+                let cells = &frame.rows.get(id)?.row.cells;
+                let left = cells.first()?;
+                let right = cells.last()?;
+                let bg = left.bg?;
+                (!left.style.inverse && !right.style.inverse && right.bg == Some(bg)).then_some(bg)
+            };
+            let top = frame.order.first().and_then(corners);
+            let bottom = frame.order.last().and_then(corners);
+            top.filter(|&color| Some(color) == bottom).or(Some(default))
+        }
+    }
+}
+
 /// Paint one terminal pane into `rect` and return cursor bounds (in window pixels) for IME positioning.
 pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>, visual: &PaneVisualState) -> Option<Bounds<Pixels>> {
+    g.with_display_p3(args.metrics.style.display_p3, |g| paint_terminal(g, rect, args, visual))
+}
+
+fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>, visual: &PaneVisualState) -> Option<Bounds<Pixels>> {
     let PanePaintArgs { term, frame, theme, metrics: m, focused, window_active, copy_mode, search_matches, hover_link, preedit, predicted } = args;
 
     visual.bounds.set(rect);
@@ -497,15 +524,20 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     };
     let edge = match m.style.padding_fill {
         PaddingFill::Off => Some(style::c(olo_kit::theme::palette().panel_background)),
-        PaddingFill::Automatic if m.style.program_background => None,
-        PaddingFill::Automatic | PaddingFill::Always => Some(hsla(theme.background)),
+        PaddingFill::Automatic => None,
+        PaddingFill::Always => padding_background(frame, PaddingFill::Always).filter(|&bg| bg != default_bg).map(hsla),
     };
-    if let Some(edge) = edge.filter(|&color| color != bg_hsla) {
+    let panel = m.style.padding_fill == PaddingFill::Off;
+    // Identical RGB numbers can refer to different colors at the panel edge.
+    if let Some(edge) = edge.filter(|&color| color != bg_hsla || panel && m.style.display_p3) {
+        let paint_edge = |g: &mut Painter, bounds: Bounds<Pixels>| {
+            g.with_display_p3(m.style.display_p3 && !panel, |g| g.paint_quad(olo_kit::fill(bounds, edge.opacity(background_opacity))));
+        };
         let grid_width = f32::from(term.size().0) * cw;
         let top = rect.top() + px(pad.1 + anchor);
         let grid = Bounds::new(point(rect.left() + px(pad.0), top), size(px(grid_width), px(grid_height))).intersect(&rect);
         if grid.is_empty() {
-            g.paint_quad(olo_kit::fill(rect, edge.opacity(background_opacity)));
+            paint_edge(g, rect);
         } else {
             for (left, top, right, bottom) in [
                 (rect.left(), rect.top(), rect.right(), grid.top()),
@@ -514,7 +546,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                 (grid.right(), grid.top(), rect.right(), grid.bottom()),
             ] {
                 if left < right && top < bottom {
-                    g.paint_quad(olo_kit::fill(Bounds::new(point(left, top), size(right - left, bottom - top)), edge.opacity(background_opacity)));
+                    paint_edge(g, Bounds::new(point(left, top), size(right - left, bottom - top)));
                 }
             }
             g.paint_quad(olo_kit::fill(grid, bg_hsla.opacity(background_opacity)));
@@ -691,7 +723,8 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                     let x = origin.0 + c0 as f32 * cw;
                     let y = origin.1 + row_y as f32 * ch;
                     let w = (c1.saturating_sub(c0) + 1) as f32 * cw;
-                    g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(w), px(ch))), col));
+                    let highlight = olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(w), px(ch))), col);
+                    g.with_display_p3(false, |g| g.paint_quad(highlight));
                 }
             }
         }
@@ -815,7 +848,8 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
             let x = origin.0 + cm.col as f32 * cw;
             let y = origin.1 + cm.row as f32 * ch;
             let cm_color = style::c([255, 196, 46, 220]);
-            g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(cw), px(ch))), cm_color));
+            let highlight = olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(cw), px(ch))), cm_color);
+            g.with_display_p3(false, |g| g.paint_quad(highlight));
         } else {
             paint_cursor(g, &caret, caret_origin, (cw, ch), preedit_advance, cursor_color, line_px, focused && window_active, look);
             if !caret.password_input
@@ -895,10 +929,12 @@ fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, c
             g.paint_quad(olo_kit::fill(underline, cursor_color.opacity(coverage)).corner_radii(look.radius(w, uh)));
         }
         VtCursorStyle::Block | VtCursorStyle::BlockHollow => {
-            // Translucent cursor tint when password input lock icon isn't hiding it,
-            // crisp solid block otherwise.
-            let fill = if cursor.password_input { style::c([235, 168, 52, 210]) } else { cursor_color.opacity(0.82) };
-            g.paint_quad(olo_kit::fill(r, fill).corner_radii(look.radius(w, ch)));
+            let block = |color| olo_kit::fill(r, color).corner_radii(look.radius(w, ch));
+            if cursor.password_input {
+                g.with_display_p3(false, |g| g.paint_quad(block(style::c([235, 168, 52, 210]))));
+            } else {
+                g.paint_quad(block(cursor_color.opacity(0.82)));
+            }
         }
     }
 }

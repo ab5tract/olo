@@ -11299,6 +11299,14 @@ displays' HDR is on (`olo_kit::set_display_hdr`, from app_server's
 `OutputInfo::hdr`), and `WindowCx::set_gamut(gamut, only_on_hdr)` asks
 only when the window is on one (once it has entered its display,
 after its first frame).
+
+Use `Painter::with_display_p3(true, |p| ...)` when the source RGB values
+for text, quads or paths are in Display P3. Olo Rex Client uses it for
+terminal themes and program colours. The shader converts these colours
+to the window's actual gamut even if the system declined the P3 request.
+Nest `with_display_p3(false, ...)` for ordinary sRGB controls in the
+same drawing. Images keep their own gamut throughout.
+
 `tools/dev/hdr-check` reads a kit window in HDR10 back from a pretend
 HDR screen (the kit's `hdr_probe` example): its sRGB white at 203
 cd/m², its HDR10 pictures at their own 1,000 and 100. A window not

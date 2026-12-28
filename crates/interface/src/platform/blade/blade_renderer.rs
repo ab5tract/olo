@@ -22,6 +22,14 @@ struct GlobalParams {
     pad: u32,
 }
 
+impl GlobalParams {
+    fn path_source(mut self, path: &Path<ScaledPixels>) -> Self {
+        // Bit 1 records the source of the intermediate texture.
+        self.pad |= u32::from(path.color.display_p3()) << 1;
+        self
+    }
+}
+
 //Note: we can't use `Bounds` directly here because
 // it doesn't implement Pod + Zeroable
 #[repr(C)]
@@ -1357,7 +1365,7 @@ impl BladeRenderer {
                         vec![PathSprite { bounds }]
                     };
                     let instance_buf = unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
-                    encoder.bind(0, &ShaderPathsData { globals, t_sprite: path_view, s_sprite: self.atlas_sampler, b_path_sprites: instance_buf });
+                    encoder.bind(0, &ShaderPathsData { globals: globals.path_source(first_path), t_sprite: path_view, s_sprite: self.atlas_sampler, b_path_sprites: instance_buf });
                     each_part!(encoder, encoder.draw(0, 4, 0, sprites.len() as u32));
                 }
                 PrimitiveBatch::Underlines(underlines) => {
@@ -1607,6 +1615,10 @@ impl RenderingParameters {
         [ratios[0] * NORM13, ratios[1] * NORM24, ratios[2] * NORM13, ratios[3] * NORM24]
     }
 }
+
+#[cfg(test)]
+#[path = "p3_tests.rs"]
+mod p3_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1957,6 +1969,8 @@ const OFFSCREEN_GPU_WAIT_MS: u32 = 1500;
 /// the GPU (never the display thread), makes the PNG and lets the frame's
 /// textures go. A video's picture (`Surfaces`) isn't drawn.
 pub struct OffscreenRenderer {
+    #[cfg(test)]
+    test_target: crate::Gamut,
     pictures: Pictures,
     gpu: Arc<gpu::Context>,
     pipelines: Arc<BladePipelines>,
@@ -2012,6 +2026,8 @@ impl OffscreenRenderer {
         let pipelines = shared_pipelines(&context.gpu, &context.pipelines, info, rendering_parameters.path_sample_count);
         let atlas_sampler = context.gpu.create_sampler(gpu::SamplerDesc { name: "offscreen sampler", mag_filter: gpu::FilterMode::Linear, min_filter: gpu::FilterMode::Linear, ..Default::default() });
         OffscreenRenderer {
+            #[cfg(test)]
+            test_target: crate::Gamut::Srgb,
             pictures: Pictures::default(),
             gpu: Arc::clone(&context.gpu),
             pipelines,
@@ -2096,6 +2112,8 @@ impl OffscreenRenderer {
             }
         }
         let globals = GlobalParams { viewport_size: [width as f32, height as f32], premultiplied_alpha: 0, pad: 0 };
+        #[cfg(test)]
+        let globals = GlobalParams { pad: u32::from(self.test_target == crate::Gamut::DisplayP3), ..globals };
         let mut pass = encoder.render(
             "offscreen",
             gpu::RenderTargetSet { colors: &[gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack), finish_op: gpu::FinishOp::Store }], depth_stencil: None },
@@ -2130,7 +2148,7 @@ impl OffscreenRenderer {
                         vec![PathSprite { bounds }]
                     };
                     let instance_buf = unsafe { self.instance_belt.alloc_typed(&sprites, &gpu) };
-                    draw.bind(0, &ShaderPathsData { globals, t_sprite: targets.view, s_sprite: self.atlas_sampler, b_path_sprites: instance_buf });
+                    draw.bind(0, &ShaderPathsData { globals: globals.path_source(first_path), t_sprite: targets.view, s_sprite: self.atlas_sampler, b_path_sprites: instance_buf });
                     draw.draw(0, 4, 0, sprites.len() as u32);
                 }
                 PrimitiveBatch::Underlines(underlines) => {
