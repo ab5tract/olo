@@ -27,8 +27,8 @@ fn report() -> String {
 }
 
 #[test]
-fn developer_mode_only_adds_counts_to_the_protected_selected_host_report() {
-    let Some(desk) = Desk::open("diagnostics::developer_mode_only_adds_counts_to_the_protected_selected_host_report") else { return };
+fn developer_mode_adds_platform_and_counts_to_the_protected_selected_host_report() {
+    let Some(desk) = Desk::open("diagnostics::developer_mode_adds_platform_and_counts_to_the_protected_selected_host_report") else { return };
     let profile = crate::test_dir::new("rex-diagnostics-");
     let _client = crate::HostedRex::prepare(profile.path()).unwrap();
     let (peer, _requests) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(31)));
@@ -60,6 +60,7 @@ fn developer_mode_only_adds_counts_to_the_protected_selected_host_report() {
         assert_eq!(crate::settings::otalk::current().developer_mode(), enabled);
         for (host, mut expected, warnings) in [("lab", version("1.0.1", 75, 31), 1), ("local", version("0.9.3", 69, 19), 0)] {
             if enabled {
+                expected.push_str(&format!("\nPlatform · {} ({})", std::env::consts::OS, std::env::consts::ARCH));
                 expected.push_str(&format!("\n0 sessions, 0 tabs, 0 panes\n{warnings} keyboard diagnostics"));
             }
             assert_eq!(run(host, "client.diagnostics", None), Value::Null);
@@ -88,6 +89,29 @@ fn the_german_report_and_its_clipboard_copy_keep_the_server_numbers() {
     let (send, receive) = std::sync::mpsc::channel();
     olo_kit::clipboard::paste_item(move |item| send.send(item.and_then(|i| i.text())).unwrap());
     assert_eq!(receive.recv_timeout(WAIT).unwrap().unwrap(), shown);
+}
+
+#[test]
+fn debug_copy_has_a_localized_platform_line_and_omits_host_details() {
+    let Some(desk) = Desk::open_otalk("diagnostics::debug_copy_has_a_localized_platform_line_and_omits_host_details") else { return };
+    olo_kit::words::set("de");
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut("local").unwrap();
+        host.label = "private label".into();
+        host.endpoint_raw = "ssh://private.example".into();
+        host.server_version = Some(olo_rex_client::ServerVersion { version: "0.9.3".into(), api_revision: 69, commit: "private commit".into(), ..Default::default() });
+    }
+    let platform = format!("Plattform · {} ({})", std::env::consts::OS, std::env::consts::ARCH);
+    for (action, count) in [("client.version.copy", 0), ("client.debug.copy", 1)] {
+        assert_eq!(desk.run(action), Value::Null);
+        let (tx, rx) = std::sync::mpsc::channel();
+        olo_kit::clipboard::paste_item(move |item| tx.send(item.and_then(|i| i.text())).unwrap());
+        let text = rx.recv_timeout(WAIT).unwrap().unwrap();
+        assert_eq!(text.lines().filter(|line| *line == platform).count(), count);
+        assert!(text.contains(env!("CARGO_PKG_VERSION")) && text.contains("0.9.3"));
+        assert!(!text.contains("private") && text.len() < 512);
+    }
 }
 
 #[test]

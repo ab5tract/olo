@@ -164,6 +164,9 @@ impl Request {
             self.begin()?;
             return undo(hub, host, ctrl, ep).await;
         }
+        if matches!(self.edit, Edit::Refresh) {
+            return self.refresh_sessions(hub, host, ctrl, ep).await;
+        }
         let view = view.ok_or("The session closed.")?;
         if matches!(self.edit, Edit::Resize { .. } | Edit::Balance) {
             let latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
@@ -289,18 +292,6 @@ impl Request {
             refreshed?;
             return Ok(value);
         }
-        if matches!(self.edit, Edit::Refresh) {
-            refresh(hub, host, ctrl, ep, sid).await?;
-            // A newer view can win the race with this reply. Report success
-            // only while the same client still has the requested session.
-            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-            let h =
-                state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl) && !c.is_closed())).ok_or("The host or its connection changed. Choose the host again.")?;
-            if !h.sessions.contains_key(sid) {
-                return Err("The session closed.".into());
-            }
-            return Ok(json!({"session_id":sid}));
-        }
         // A pinned window can be showing a different tab from the session.
         let latest;
         let window = if let Edit::Restore { tab, layers } = &self.edit {
@@ -377,6 +368,102 @@ impl Request {
         let value = result?;
         refreshed?;
         Ok(value)
+    }
+
+    /// Read the whole list from the selected host. Keep the old list
+    /// intact until every result has the requested session identity.
+    async fn refresh_sessions(&self, hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint) -> Reply {
+        let sid = self.pin.session.as_str();
+        let order = |h: &HostRuntime| h.session_summaries.iter().map(|row| row.session_id.clone()).collect::<Vec<_>>();
+        let (before, attached) = {
+            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
+            (order(h), h.sessions.keys().cloned().collect::<HashSet<_>>())
+        };
+        self.begin()?;
+        let listed = ctrl.session_list().await.map_err(|e| e.to_string())?;
+        {
+            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.hosts.get(host).is_none_or(|h| listed.seq < h.list_seq || h.control.as_ref().is_none_or(|c| !c.same_connection(ctrl)) || order(h) != before) {
+                return Err("The session changed. Select the tab again.".into());
+            }
+        }
+        let mut rows = listed.payload;
+        let mut ids = HashSet::new();
+        if rows.iter().any(|row| row.session_id.is_empty() || !ids.insert(row.session_id.clone())) {
+            return Err("The session changed. Select the tab again.".into());
+        }
+
+        // Bound simultaneous requests even for a host with many tabs.
+        let mut views = Vec::with_capacity(rows.len());
+        for batch in rows.chunks(8) {
+            self.allowed(ctrl)?;
+            let mut pending = tokio::task::JoinSet::new();
+            for row in batch {
+                let id = row.session_id.clone();
+                let attach = if attached.contains(&id) {
+                    None
+                } else {
+                    let read = hub.attach_from_list(host, ctrl, &id, listed.seq).map_err(|e| e.to_string())?;
+                    Some(read.ok_or("The session changed. Select the tab again.")?)
+                };
+                let ctrl = ctrl.clone();
+                pending.spawn(async move {
+                    let (view, seq) = if let Some(read) = attach {
+                        let v = read.await.map_err(|e| e.to_string())?;
+                        if ctrl.client_id().is_some_and(|client| client != v.payload.client_id) {
+                            return Err("The host reconnected.".to_owned());
+                        }
+                        (v.payload.view, v.seq)
+                    } else {
+                        let v = ctrl.session_view(&id).await.map_err(|e| e.to_string())?;
+                        (v.payload, v.seq)
+                    };
+                    Ok((id, view, seq))
+                });
+            }
+            while let Some(result) = pending.join_next().await {
+                let (id, view, seq) = result.map_err(|e| e.to_string())??;
+                if view.session_id != id {
+                    return Err("The session changed. Select the tab again.".into());
+                }
+                views.push((view, seq));
+            }
+        }
+        self.allowed(ctrl)?;
+        {
+            let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            let h = state.hosts.get_mut(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl) && !c.is_closed())).ok_or("The host reconnected.")?;
+            if order(h) != before || listed.seq < h.list_seq {
+                return Err("The session changed. Select the tab again.".into());
+            }
+            // install_view rejects stale revisions. Preserve the names
+            // from those newer events while updating the server order.
+            for row in &mut rows {
+                if let Some(current) = h.sessions.get(&row.session_id) {
+                    row.label.clone_from(&current.label);
+                }
+            }
+            h.list_seq = listed.seq;
+            h.session_summaries = rows;
+            h.sessions.retain(|id, _| ids.contains(id));
+            h.check_marks();
+            state.retain_blocks(|key| key.host_key != host || ids.contains(&key.session_id));
+            state.update_links(host, None);
+            state.bump_topology();
+        }
+        if views.is_empty() {
+            (hub.notify)(HubNotice::StateChanged);
+        }
+        for (view, seq) in views {
+            hub.ingest_session(host, ctrl, ep, view, seq, &[]).await;
+        }
+        let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl) && !c.is_closed())).ok_or("The host reconnected.")?;
+        if !sid.is_empty() && !h.sessions.contains_key(sid) {
+            return Err("The session closed.".into());
+        }
+        Ok(json!({"session_id":(!sid.is_empty()).then_some(sid)}))
     }
 
     /// Once admitted, finish the action and reconcile its result even
@@ -1775,6 +1862,164 @@ mod presentation_tests {
     use super::*;
 
     #[test]
+    fn an_older_recovery_cannot_attach_a_session_omitted_by_a_newer_list() {
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+            let mut h = HostRuntime::test_connected("lab", HashMap::new());
+            h.control = Some(ctrl.clone());
+            hub.state.lock().unwrap().hosts.insert("lab".into(), h);
+            let snapshot = hub.inner.recover_sessions("lab", &ctrl);
+            tokio::pin!(snapshot);
+            let answer = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let (call, reply) = tokio::select! {
+                        result = &mut snapshot => break result.unwrap(),
+                        Some(rpc) = wire.recv() => rpc,
+                    };
+                    assert_eq!(call["method"], "session.bootstrap", "A newer list omitted the session");
+                    // The control fixture numbers replies zero. While the old
+                    // bootstrap is pending, Refresh Sessions installs list 8.
+                    hub.state.lock().unwrap().hosts.get_mut("lab").unwrap().list_seq = 8;
+                    reply.send(json!({
+                        "client_id":"fixture", "server_status":{"instance_id":"lab","pid":1},
+                        "attach_all":{"sessions":[{"session_id":"gone"}]}
+                    })).unwrap();
+                }
+            }).await.unwrap();
+            assert!(answer.rows.is_empty() && answer.views.is_empty());
+            assert!(wire.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn refresh_sessions_reconciles_the_selected_host_even_before_its_first_session() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["selected", "empty", "event", "incomplete", "interrupted", "abandoned", "older"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let view = |id: &str, revision: u64, label: &str| SessionView {
+                    session_id: id.into(), revision, label: label.into(), ..Default::default()
+                };
+                let initial = view("s", 1, "Here");
+                let empty = case == "empty";
+                let old = if empty { Vec::new() } else { vec![initial.clone(), view("other", 1, "Before"), view("gone", 1, "Gone")] };
+                let mut host = HostRuntime::test_connected("lab", HashMap::new());
+                for session in old {
+                    host.session_summaries.push(SessionSummary { session_id: session.session_id.clone(), label: session.label.clone() });
+                    host.sessions.insert(session.session_id.clone(), session);
+                }
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                {
+                    let mut state = hub.state.lock().unwrap();
+                    state.hosts.insert("lab".into(), host);
+                    state.hosts.insert("elsewhere".into(), HostRuntime::test_connected("elsewhere", HashMap::from([("s".into(), view("s", 1, "Unrelated"))])));
+                }
+                let target = if empty { SessionView::default() } else { initial };
+                let mut answer = Some(hub.workspace_edit("lab", &target, Edit::Refresh, None));
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                let work = job.run(&hub.inner, "lab", &ctrl, &endpoint);
+                tokio::pin!(work);
+                let mut reads = HashSet::new();
+                tokio::time::timeout(Duration::from_secs(4), async {
+                    loop {
+                        let (call, reply) = tokio::select! {
+                            _ = &mut work => break,
+                            Some(rpc) = wire.recv() => rpc,
+                        };
+                        let method = call["method"].as_str().unwrap();
+                        let id = call["payload"]["session_id"].as_str().unwrap_or_default();
+                        assert!(reads.insert((method.to_owned(), id.to_owned())), "Duplicate request {call}");
+                        assert!(case != "older" || method == "session.list", "A stale list started a read");
+                        let result = match method {
+                            "session.list" => {
+                                if case == "older" {
+                                    hub.state.lock().unwrap().hosts.get_mut("lab").unwrap().list_seq = 8;
+                                }
+                                if case == "event" {
+                                    let mut state = hub.state.lock().unwrap();
+                                    let host = state.hosts.get_mut("lab").unwrap();
+                                    host.session_summaries.push(SessionSummary { session_id: "newer".into(), label: "Arrived".into() });
+                                    host.sessions.insert("newer".into(), view("newer", 1, "Arrived"));
+                                }
+                                let rows = if empty { vec!["found"] } else { vec!["other", "s", "found"] };
+                                json!({"sessions":rows.iter().map(|id| json!({"session_id":id})).collect::<Vec<_>>()})
+                            }
+                            "session.view" if id == "s" => json!(view("s", 2, "Here")),
+                            "session.view" if id == "other" => json!(view("other", 2, "After")),
+                            "session.attach" if case == "interrupted" && id == "found" => {
+                                json!({"$test_rpc_error":{"code":"not_found","message":"Gone","status":404}})
+                            }
+                            "session.attach" if id == "found" => {
+                                if case == "abandoned" {
+                                    drop(answer.take());
+                                }
+                                let returned = if case == "incomplete" { "wrong" } else { "found" };
+                                json!({"client_id":"fixture","view":view(returned, 1, "New")})
+                            }
+                            _ => panic!("Unexpected request {call}"),
+                        };
+                        reply.send(result).unwrap();
+                    }
+                }).await.unwrap();
+                let result = match answer {
+                    Some(answer) => answer.await,
+                    None => {
+                        assert_eq!(case, "abandoned");
+                        Err("The caller left".into())
+                    }
+                };
+                let state = hub.state.lock().unwrap();
+                assert_eq!(state.hosts["elsewhere"].sessions["s"].label, "Unrelated");
+                let h = &state.hosts["lab"];
+                let labels: Vec<_> = h.session_summaries.iter().map(|s| s.label.as_str()).collect();
+                match case {
+                    "selected" => {
+                        assert_eq!(result.unwrap(), json!({"session_id":"s"}));
+                        assert_eq!(labels, ["After", "Here", "New"]);
+                        assert!(!h.sessions.contains_key("gone"));
+                        assert_eq!(h.sessions["other"].revision, 2);
+                    }
+                    "empty" => {
+                        assert_eq!(result.unwrap(), json!({"session_id":null}));
+                        assert_eq!(labels, ["New"]);
+                    }
+                    "event" => {
+                        assert!(result.is_err());
+                        assert_eq!(labels, ["Here", "Before", "Gone", "Arrived"]);
+                    }
+                    _ => {
+                        assert!(result.is_err());
+                        assert_eq!(labels, ["Here", "Before", "Gone"]);
+                    }
+                }
+            });
+        }
+    }
+
+
+    #[test]
+    fn a_list_reply_covers_older_reorders_but_keeps_later_events() {
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (ctrl, _wire) = hub.test_requests_at(Some(31)).await;
+            let mut host = HostRuntime::test_connected("lab", HashMap::new());
+            host.control = Some(ctrl.clone());
+            host.session_summaries = ["one", "two"].map(|id| SessionSummary { session_id: id.into(), label: id.into() }).into();
+            host.list_seq = 8;
+            hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+            for (seq, first) in [(7, "one"), (8, "one"), (9, "two")] {
+                let movement = ControlEvent::SessionMoved { session_id: "two".into(), before_session_id: Some("one".into()) };
+                hub.inner.handle_control_event("lab", &ctrl, &RexEndpoint::Unix(PathBuf::new()), seq, movement).await;
+                assert_eq!(hub.state.lock().unwrap().hosts["lab"].session_summaries[0].session_id, first);
+            }
+        });
+    }
+
+    #[test]
     fn refresh_keeps_the_newer_view_and_reports_a_lost_or_different_target() {
         let hub = RexHub::test_offline(|_| {});
         for case in ["current", "newer", "disconnected", "replaced", "closed", "wrong session"] {
@@ -1797,9 +2042,20 @@ mod presentation_tests {
                 let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
                 let endpoint = RexEndpoint::Unix(PathBuf::new());
                 let respond = async {
-                    let (call, reply) = tokio::time::timeout(Duration::from_secs(3), wire.recv()).await.unwrap().unwrap();
-                    assert_eq!(call["method"], "session.view");
-                    assert_eq!(call["payload"]["session_id"], "s");
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.list");
+                    reply.send(json!({"sessions":[{"session_id":"s"},{"session_id":"other"}]})).unwrap();
+                    let mut target = None;
+                    for _ in 0..2 {
+                        let (call, reply) = tokio::time::timeout(Duration::from_secs(3), wire.recv()).await.unwrap().unwrap();
+                        assert_eq!(call["method"], "session.view");
+                        match call["payload"]["session_id"].as_str().unwrap() {
+                            "other" => reply.send(json!(view("other", 1, "keep"))).unwrap(),
+                            "s" => assert!(target.replace(reply).is_none()),
+                            _ => panic!("Unexpected request {call}"),
+                        }
+                    }
+                    let reply = target.unwrap();
                     let mut state = hub.state.lock().unwrap();
                     let h = state.hosts.get_mut("lab").unwrap();
                     match case {

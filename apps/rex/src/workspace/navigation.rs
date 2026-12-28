@@ -405,6 +405,9 @@ mod tests {
         desk.hub.rt.block_on(async {
             let peer = async {
                 let (call, reply) = wire.recv().await.unwrap();
+                assert_eq!(call["method"], "session.list");
+                reply.send(json!({"sessions":[{"session_id":"s"}]})).unwrap();
+                let (call, reply) = wire.recv().await.unwrap();
                 assert_eq!(call["method"], "session.view");
                 assert_eq!(call["payload"]["session_id"], "s");
                 desk.hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.insert("s".into(), view(3, "latest"));

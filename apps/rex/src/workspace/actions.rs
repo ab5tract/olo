@@ -16,6 +16,29 @@ pub(crate) use last::{LastTab, exited};
 use olo_rex_client::SessionView;
 
 impl RexWindow {
+    /// Close only the selection the workspace last drew. Resolving a
+    /// missing session by index here could close its neighbor instead.
+    pub(super) fn close_workspace_selection(&self, terminal_focus: bool) -> Option<ProviderRun> {
+        let selected = wins().map.get(&self.id)?.selection.clone();
+        let tab = selected.tab.as_deref()?;
+        let session = {
+            let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+            state.hosts.get(&selected.host).filter(|h| h.conn_state == HostConnState::Connected)
+                .and_then(|h| h.sessions.get(selected.session.as_ref()?)).cloned()
+        };
+        let Some(view) = session.filter(|s| {
+            self.active_host == selected.host
+                && self.active_session == selected.session
+                && s.active_window().or_else(|| s.windows.first()).is_some_and(|w| w.window_id == tab)
+                && selected_block(s) == selected.block.as_deref()
+                && self.elsewhere(s).is_none()
+        }) else {
+            return Some(ProviderRun::refused("The selected tab or pane changed."));
+        };
+        let scope = if terminal_focus && selected.block.is_some() { workspace::Close::Pane } else { workspace::Close::Tab };
+        Some(close(&selected.host, &view, scope, None, olo_kit::agent::invoking()))
+    }
+
     pub(super) fn workspace_action(
         &mut self,
         provider: &str,
@@ -95,6 +118,10 @@ impl RexWindow {
                 };
                 return Some(close(&host, &session, scope, remote, origin.is_some() || olo_kit::agent::invoking()));
             }
+            "session.refresh" => {
+                let selected = SessionView { session_id: self.active_session.clone().unwrap_or_default(), ..Default::default() };
+                return Some(ProviderRun::pending(hub.workspace_edit(&self.active_host, &selected, Edit::Refresh, remote)));
+            }
             "session.undo_close" => {
                 let host = self.active_host.clone();
                 let answer = hub.workspace_edit(&host, &SessionView::default(), Edit::Undo, remote);
@@ -169,7 +196,6 @@ impl RexWindow {
                 return Some(ProviderRun::pending(hub.workspace_edit(&host, &view, edit, remote)));
             }
             "pane.move_to_new_tab" if remote.is_none() => Edit::MoveToNewTab,
-            "session.refresh" => Edit::Refresh,
             "pane.resize" => Edit::Resize { direction: direction().to_owned(), percent: arg("amount").and_then(Value::as_f64).unwrap_or(5.) },
             "pane.balance" => Edit::Balance,
             "pane.float" => Edit::Float,

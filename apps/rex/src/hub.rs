@@ -2795,6 +2795,14 @@ impl SessionSnapshot {
     /// From the answer to `session.bootstrap`, however it was asked
     /// (by itself, or with the connection's hello).
     async fn from_bootstrap(ctrl: &ControlClient, bootstrap: Result<olo_rex_client::RpcResult<olo_rex_client::BootstrapResponse>, olo_rex_client::RexError>) -> Result<Self, olo_rex_client::RexError> {
+        Self::with_recovery(ctrl, bootstrap, None).await
+    }
+
+    async fn with_recovery(
+        ctrl: &ControlClient,
+        bootstrap: Result<olo_rex_client::RpcResult<olo_rex_client::BootstrapResponse>, olo_rex_client::RexError>,
+        recovery: Option<(&RexHubInner, &str)>,
+    ) -> Result<Self, olo_rex_client::RexError> {
         let mut snapshot = match bootstrap {
             Ok(r) => {
                 let b = r.payload;
@@ -2813,18 +2821,26 @@ impl SessionSnapshot {
         };
         // (Asked together, not one after another: a round trip of the
         // link for all of them, where it was one for each session.)
-        let asked: Vec<_> = snapshot
-            .rows
-            .iter()
-            .filter(|row| !snapshot.views.iter().any(|(v, _)| v.session_id == row.session_id))
-            .map(|row| {
+        let mut asked = Vec::new();
+        for row in &snapshot.rows {
+            if snapshot.views.iter().any(|(v, _)| v.session_id == row.session_id) {
+                continue;
+            }
+            let task = if let Some((hub, host)) = recovery {
+                let Some(read) = hub.attach_from_list(host, ctrl, &row.session_id, snapshot.seq)? else {
+                    return Ok(Self { seq: snapshot.seq, rows: Vec::new(), views: Vec::new(), tickets: Vec::new() });
+                };
+                tokio::spawn(read)
+            } else {
                 let (ctrl, id) = (ctrl.clone(), row.session_id.clone());
                 tokio::spawn(async move { ctrl.session_attach(&id).await })
-            })
-            .collect();
-        for attached in asked {
+            };
+            asked.push((&row.session_id, task));
+        }
+        for (id, attached) in asked {
             match attached.await.map_err(|e| olo_rex_client::RexError::Closed(format!("attaching a session: {e}")))? {
-                Ok(r) => snapshot.views.push((r.payload.view, r.seq)),
+                Ok(r) if r.payload.view.session_id == *id => snapshot.views.push((r.payload.view, r.seq)),
+                Ok(_) => return Err(olo_rex_client::RexError::Protocol("session.attach returned another session".into())),
                 // Removed since the list. Its ordered destruction event follows.
                 Err(olo_rex_client::RexError::Api(e)) if e.status == 404 => {}
                 Err(e) => return Err(e),
@@ -2959,6 +2975,9 @@ pub struct HostRuntime {
     tailscale_seq: u64,
     pub synced_hosts: Vec<HostRecord>,
     stream_routes: stream_routes::Routes,
+    /// Manual refresh covers list events only. Other event streams
+    /// still need their own gap checks and acknowledgments.
+    list_seq: u64,
     pub session_summaries: Vec<SessionSummary>,
     pub sessions: HashMap<String, SessionView>,
     pending_marks: Option<Box<manual_marks::ManualMarks>>,
@@ -3167,6 +3186,7 @@ impl HostRuntime {
     }
 
     fn clear_protocol(&mut self) {
+        self.list_seq = 0;
         self.placement = Default::default();
         self.audio = Default::default();
         self.capabilities = None;
@@ -3226,6 +3246,7 @@ impl HostRuntime {
             tailscale_seq: 0,
             synced_hosts: Vec::new(),
             stream_routes: Default::default(),
+            list_seq: 0,
             session_summaries: sessions.iter().map(|s| SessionSummary { session_id: s.session_id.clone(), label: s.label.clone() }).collect(),
             sessions: sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect(),
             pending_marks: None,
@@ -3293,6 +3314,7 @@ impl HostRuntime {
             tailscale_seq: 0,
             synced_hosts: Vec::new(),
             stream_routes: Default::default(),
+            list_seq: 0,
             session_summaries: Vec::new(),
             sessions,
             pending_marks: None,
@@ -5114,6 +5136,7 @@ impl RexHub {
                 tailscale_seq: 0,
                 synced_hosts: Vec::new(),
                 stream_routes: Default::default(),
+                list_seq: 0,
                 session_summaries: Vec::new(),
                 sessions: HashMap::new(),
                 pending_marks: None,
@@ -5184,6 +5207,7 @@ impl RexHub {
                         tailscale_seq: 0,
                         synced_hosts: Vec::new(),
                         stream_routes: Default::default(),
+                        list_seq: 0,
                         session_summaries: Vec::new(),
                         sessions: HashMap::new(),
                         pending_marks: None,
@@ -6023,6 +6047,7 @@ impl RexHub {
             tailscale_seq: 0,
             synced_hosts: Vec::new(),
             stream_routes: Default::default(),
+            list_seq: 0,
             session_summaries: sessions.iter().map(|s| SessionSummary { session_id: s.session_id.clone(), label: s.label.clone() }).collect(),
             sessions: sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect(),
             pending_marks: None,
@@ -6434,6 +6459,7 @@ impl RexHub {
                     tailscale_seq: 0,
                     synced_hosts: Vec::new(),
                     stream_routes: Default::default(),
+                    list_seq: 0,
                     session_summaries: Vec::new(),
                     sessions: HashMap::new(),
                     pending_marks: None,
@@ -14169,6 +14195,31 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         }
     }
 
+    /// Check the connection and list number in the same critical section
+    /// that queues the attachment. Only the reply waits for the network.
+    fn attach_from_list(
+        &self,
+        host: &str,
+        ctrl: &ControlClient,
+        id: &str,
+        seq: u64,
+    ) -> Result<Option<impl Future<Output = Result<olo_rex_client::RpcResult<olo_rex_client::AttachResponse>, olo_rex_client::RexError>> + Send + 'static + use<>>, olo_rex_client::RexError> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))) else {
+            return Err(olo_rex_client::RexError::Closed("The host reconnected.".into()));
+        };
+        if seq < h.list_seq {
+            return Ok(None);
+        }
+        let read = ctrl.send_raw("session.attach", Some(json!({"session_id":id})))?;
+        Ok(Some(async move { olo_rex_client::answered("session.attach", read.await) }))
+    }
+
+    async fn recover_sessions(&self, host_key: &str, ctrl: &ControlClient) -> Result<SessionSnapshot, olo_rex_client::RexError> {
+        let bootstrap = ctrl.session_bootstrap("all", None, None, &[]).await;
+        SessionSnapshot::with_recovery(ctrl, bootstrap, Some((self, host_key))).await
+    }
+
     /// Re-read the resources that can change between two numbered envelopes.
     /// A fresh bootstrap also reinstalls subscriptions. Its membership watermark
     /// prevents events already represented in this snapshot from undoing it.
@@ -14176,9 +14227,10 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         // (Asked together: one round trip of the link, not four.)
         let overrides = keymap::overrides(host_key, &self.state.lock().unwrap_or_else(|e| e.into_inner()).settings.keymap_overrides);
         let actions = keymap::register_actions_for(ctrl.api_revision());
-        let (snapshot, server, hosts, keymap) = tokio::join!(SessionSnapshot::read(ctrl, &[]), ctrl.server_status(), ctrl.hosts_list(), keymap::negotiate(ctrl, host_key, &actions, &overrides));
+        let (snapshot, server, hosts, keymap) = tokio::join!(self.recover_sessions(host_key, ctrl), ctrl.server_status(), ctrl.hosts_list(), keymap::negotiate(ctrl, host_key, &actions, &overrides));
         let (snapshot, server, hosts, (keymap, desktop)) = (snapshot?, server?, hosts?, keymap?);
         let rows = snapshot.rows;
+        let mut views = snapshot.views;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(h) = st.hosts.get_mut(host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))) else { return Ok(snapshot.seq) };
@@ -14192,14 +14244,23 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             h.tailscale_seq = server.seq;
             h.tailscale = server.payload.tailscale.clone();
             h.server_status = Some(server.payload);
-            let ids: HashSet<_> = rows.iter().map(|r| r.session_id.as_str()).collect();
-            h.sessions.retain(|id, _| ids.contains(id.as_str()));
-            h.session_summaries = rows.clone();
-            h.check_marks();
-            st.retain_blocks(|b| b.host_key != host_key || ids.contains(b.session_id.as_str()));
-            st.bump_topology();
+            if snapshot.seq >= h.list_seq {
+                if crate::alternate::profile().is_some() {
+                    h.list_seq = snapshot.seq;
+                }
+                let ids: HashSet<_> = rows.iter().map(|r| r.session_id.as_str()).collect();
+                h.sessions.retain(|id, _| ids.contains(id.as_str()));
+                h.session_summaries = rows.clone();
+                h.check_marks();
+                st.retain_blocks(|b| b.host_key != host_key || ids.contains(b.session_id.as_str()));
+                st.bump_topology();
+            } else {
+                // Refresh covered the list while recovery was in flight.
+                // Recover metadata only for the current sessions.
+                views = h.sessions.values().cloned().map(|view| (view, 0)).collect();
+            }
         }
-        for (view, seq) in snapshot.views {
+        for (view, seq) in views {
             let session_id = view.session_id.clone();
             let ids: Vec<_> = view.windows.iter().flat_map(|w| w.all_blocks()).filter(|b| files::terminal(b) && files::attaches(b, Some(ctrl))).map(|b| b.block_id.clone()).collect();
             self.ingest_session(host_key, ctrl, ep, view, seq, &[]).await;
@@ -14257,6 +14318,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     let Some(h) = st.hosts.get_mut(host_key) else { return };
+                    if seq != 0 && seq <= h.list_seq {
+                        return;
+                    }
                     if !h.session_summaries.iter().any(|row| row.session_id == s.session_id) {
                         h.session_summaries.push(s.clone());
                     }
@@ -14272,6 +14336,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 let Some(host) = st.hosts.get_mut(host_key) else {
                     return;
                 };
+                if seq != 0 && seq <= host.list_seq {
+                    return;
+                }
                 move_session(&mut host.session_summaries, &session_id, before_session_id.as_deref());
                 drop(st);
                 (self.notify)(HubNotice::StateChanged);
@@ -14281,6 +14348,11 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(h) = st.hosts.get_mut(host_key) {
+                        // A later list already includes this session after
+                        // Undo. Still clean up genuinely departed sessions.
+                        if seq != 0 && seq <= h.list_seq && h.session_summaries.iter().any(|row| row.session_id == session_id) {
+                            return;
+                        }
                         h.sessions.remove(&session_id);
                         h.pending_focus.remove(&session_id);
                         h.pending_placements.remove(&session_id);

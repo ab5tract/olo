@@ -91,6 +91,13 @@ impl RexWindow {
                     cx.invalidate();
                 } else if self.presentation.pinned.is_some() {
                     return self.window_action("app.close_window", cx);
+                } else if crate::alternate::profile().is_some() {
+                    if !self.presentation.ghost
+                        && let Some(outcome) = self.close_workspace_selection(self.terminals_shown.get() && self.focus.is_focused(cx))
+                    {
+                        return Some(outcome);
+                    }
+                    return self.window_action("app.close_window", cx);
                 } else if self.terminals_shown.get() && self.focus.is_focused(cx) && self.focused_block_key().is_some() {
                     return self.workspace_action("pane.close", None, None, None, None, cx);
                 } else {
@@ -201,6 +208,10 @@ pub(super) fn diagnostics(host: &crate::hub::HostRuntime, debug: bool) -> String
         line(olo_kit::tr!("Selected API {}", host.api_revision()));
     }
     if debug {
+        if crate::alternate::profile().is_some() {
+            // The build target is enough. Never read the machine's name or system files.
+            line(format!("{} · {} ({})", olo_kit::words::tr("Platform"), std::env::consts::OS, std::env::consts::ARCH));
+        }
         let tabs: usize = host.sessions.values().map(|s| s.windows.len()).sum();
         let panes: usize = host.sessions.values().flat_map(|s| &s.windows).map(|w| w.all_blocks().count()).sum();
         line(olo_kit::tr!("{} sessions, {} tabs, {} panes", host.sessions.len(), tabs, panes));
@@ -431,5 +442,49 @@ mod tests {
         state.observed(true);
         assert_eq!(result.try_recv().unwrap(), json!({"fullscreen":true}));
         assert!(state.fullscreen.is_none());
+    }
+
+    #[test]
+    fn contextual_close_asks_about_the_selected_tab_when_the_sidebar_has_focus() {
+        use crate::ui::client_tests::{Desk, select_copy_test_pane};
+        use olo_kit::lint::drawn;
+        let Some(desk) = Desk::open_otalk("ui::windows::tests::contextual_close_asks_about_the_selected_tab_when_the_sidebar_has_focus") else { return };
+        let original = select_copy_test_pane(&desk);
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                assert!(matches!(v.run_command("client.sidebar.filter.focus", None, cx), ProviderRun::Ready(Ok(_))));
+            })
+            .unwrap();
+        });
+        let close = drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                assert!(!v.focus.is_focused(cx));
+                assert_eq!(v.focused_block_key().unwrap().block_id, "B");
+                v.run_command("client.close", None, cx)
+            })
+            .unwrap()
+        });
+        let wait = Duration::from_secs(3);
+        let end = Instant::now() + wait;
+        loop {
+            let canceled = olo_kit::ask_windows(wait, |cx| {
+                if cx.window_title().as_ref() != olo_kit::words::tr("Close Tab") {
+                    return None;
+                }
+                cx.request_close();
+                Some(())
+            });
+            if !canceled.is_empty() {
+                assert_eq!(canceled.len(), 1);
+                break;
+            }
+            assert!(desk.window.is_open() && Instant::now() < end, "Expected Close Tab in the original workspace");
+            std::thread::yield_now();
+        }
+        let error = desk.hub.rt.block_on(async { tokio::time::timeout(wait, close.finish()).await.unwrap().unwrap_err() });
+        assert_eq!(error.message, "The action was canceled.");
+        assert!(desk.window.is_open());
+        let selected = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap());
+        assert!(Arc::ptr_eq(&desk.hub.state.lock().unwrap().blocks[&selected], &original));
     }
 }

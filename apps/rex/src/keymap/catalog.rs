@@ -303,7 +303,7 @@ fn definitions() -> Vec<CommandSpec> {
         command("session.rename", "Rename Session…", "Session", Session).keywords(&["name", "label"]).hosted_result(),
         command("session.close", "Close Session", "Session", Session).keywords(&["kill", "delete"]),
         command("session.undo_close", "Undo Close", "Session", Window).returns_value().since(20),
-        command("session.refresh", "Refresh Session", "Session", Session).alternate().returns_value(),
+        command("session.refresh", "Refresh Sessions", "Session", Host).alternate().returns_value(),
         command("session.collapse", "Collapse Session", "Session", Session).arguments(json!({"session_id":{"type":"string"}}), &[]).alternate().returns_value(),
         command("session.expand", "Expand Session", "Session", Session).arguments(json!({"session_id":{"type":"string"}}), &[]).alternate().returns_value(),
         command("session.collapse_others", "Collapse Other Sessions", "Session", Session).arguments(json!({"session_id":{"type":"string"}}), &[]).alternate().returns_value(),
