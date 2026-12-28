@@ -275,6 +275,57 @@ fn translated_toolbar_preserves_the_first_rows_of_a_short_window() {
 }
 
 #[test]
+fn a_folded_toolbar_keeps_the_terminal_titles_and_vm_commands_in_order() {
+    let _lint = Lint::new();
+    let hub = sample(
+        r#"app Review {
+            state count = 0
+            view {
+                Panel {
+                    Toolbar {
+                        Button("Review", press: () => count += 1)
+                        TerminalTool("shortcuts", id: "shortcuts", name: "Forged title")
+                        Space()
+                        TerminalTool("agents", id: "agent", name: "Forged action")
+                        TerminalTool("migration-reload", id: "reload", disabled: true)
+                        Button("Show the next problem", id: "problem", press: () => count += 10)
+                    }
+                    Text("{count}", name: "Count")
+                }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let nodes = room(w, 346, 220, scale);
+        near(named(&nodes, "Shortcuts…").y, named(&nodes, "More").y, "one row");
+        inside(named(&nodes, "More"), 346, 220);
+        absent(&nodes, &["Set Up Coding Agents…", "Reload Settings", "Show the next problem"]);
+        let tall = room(w, 346, 560, scale);
+        absent(&tall, &["More"]);
+        assert!(!named(&tall, "Set Up Coding Agents…").enabled);
+        assert!(named(&tall, "Show the next problem").enabled);
+    }
+    room(w, 346, 220, 1.5);
+    type_key(w, "tab");
+    type_key(w, "tab");
+    assert!(named(&lint::nodes(w), "More").focused);
+    type_key(w, "space");
+    let entries = lint::drawn(w, |cx| menu::shown(cx).unwrap().entries("").entries);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].label, "Set Up Coding Agents…");
+    assert_eq!(entries[1].label, "Reload Settings");
+    // No terminal provider is bound to this sample window.
+    assert!(!entries[0].enabled && !entries[1].enabled);
+    assert_eq!(entries[2].label, "Show the next problem");
+    assert!(entries[2].enabled);
+    assert!(lint::drawn(w, |cx| menu::choose_shown(cx, "otalk:problem")));
+    wait(w);
+    assert_eq!(read(w, "Count"), "10");
+    w.close();
+}
+
+#[test]
 fn a_short_window_keeps_overflow_commands_in_a_keyboard_menu() {
     let _lint = Lint::new();
     let hub = sample(

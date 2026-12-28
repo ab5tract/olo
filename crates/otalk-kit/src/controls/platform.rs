@@ -8,13 +8,17 @@ mod themes;
 use super::*;
 use crate::{Foundation, HubEvent};
 use olo_kit::{Child, DropAccept, DropOffer, Dropped, Menu, Pixels, Point, View as _, WindowCx};
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub(crate) struct Platform {
     session: Option<Session>,
     binding: Option<Arc<()>>,
     pending: Option<String>,
+    menu_choice: Option<Box<(Instant, ToolChoice)>>,
     pub(crate) workspace: Option<olo_rex::NewWorkspace>,
     action: String,
     capture_on_open: bool,
@@ -92,6 +96,78 @@ fn terminal_body(view: &View, sheet: Option<&str>) -> bool {
     view.nodes.iter().any(|n| visible(n, sheet))
 }
 
+fn terminal_sheet(n: &Node) -> Option<olo_rex::TerminalSheet> {
+    let sheet = olo_rex::TerminalSheet::named(n.string("sheet"))?;
+    let data = n.string("data");
+    (data.is_empty() || (sheet == olo_rex::TerminalSheet::QuickApply && data.len() <= 1024)).then_some(sheet)
+}
+
+pub(super) fn terminal_title(n: &Node) -> &'static str {
+    terminal_sheet(n).map_or("Unavailable", |sheet| sheet.title())
+}
+
+// A direct button and the same tool in More must open the same sheet
+// on the same terminal, even if the user leaves the menu open.
+pub(super) struct TerminalTarget {
+    binding: Arc<()>,
+    origin: (u32, u32),
+    sheet: olo_rex::TerminalSheet,
+    data: String,
+}
+
+impl TerminalTarget {
+    fn available(n: &Node) -> bool {
+        n.kind == "TerminalTool" && !n.flag("away") && !n.flag("hidden") && !n.flag("disabled") && n.callbacks.is_empty()
+    }
+
+    fn new(n: &Node, binding: &Arc<()>) -> Option<Self> {
+        if !Self::available(n) {
+            return None;
+        }
+        Some(Self { sheet: terminal_sheet(n)?, binding: binding.clone(), origin: (n.start, n.end), data: n.string("data").to_owned() })
+    }
+
+    fn matches(&self, n: &Node, binding: &Arc<()>) -> bool {
+        Arc::ptr_eq(binding, &self.binding) && Self::available(n) && self.origin == (n.start, n.end) && terminal_sheet(n) == Some(self.sheet) && n.string("data") == self.data
+    }
+
+    pub(super) fn invoke(&self, platform: &Platform, n: &Node, cx: &mut WindowCx) {
+        if let (Some(binding), Some(Session::Terminal(pane))) = (&platform.binding, &platform.session)
+            && platform.layout_error.is_none()
+            && self.matches(n, binding)
+        {
+            pane.open_tool(self.sheet, &self.data, cx);
+        }
+    }
+}
+
+pub(super) struct ToolChoice {
+    pub(super) parent: String,
+    pub(super) caption: String,
+    pub(super) origin: (u32, u32),
+    pub(super) key: String,
+    pub(super) target: Arc<TerminalTarget>,
+    pub(super) revision: Option<String>,
+}
+
+impl ToolChoice {
+    fn tool<'a>(&self, row: &'a Node) -> Option<&'a Node> {
+        if row.kind != "Toolbar" || row.flag("hidden") || row.flag("secret") || self.origin != (row.start, row.end) || row.menu_caption() != self.caption {
+            return None;
+        }
+        row.children.iter().find(|n| n.key == self.key)
+    }
+
+    pub(super) fn invoke(&self, w: &Window, cx: &mut WindowCx) {
+        if self.revision == w.revision_id()
+            && let Some(row) = w.component_node(&self.parent)
+            && let Some(n) = self.tool(row)
+        {
+            self.target.invoke(&w.controls.platform, n, cx);
+        }
+    }
+}
+
 impl Platform {
     pub(crate) fn opening(&mut self, host: Foundation, window: u64, snapshot: bool, restarted: bool) {
         // The hub gives window 1 to the initial launch if it has no snapshot.
@@ -129,6 +205,7 @@ impl Platform {
         let Some(n) = slot(view, host) else {
             self.terminal_editor = false;
             self.binding = None;
+            self.menu_choice = None;
             self.session = None;
             self.action.clear();
             return;
@@ -271,37 +348,24 @@ impl Platform {
         }
     }
 
-    // The layer can offer one of these sheets. It cannot supply a
-    // command, a host or an invitation, or press the button itself.
-    pub(super) fn terminal_tool(&self, n: &Node, cx: &Cx<Window>) -> Element {
-        let Some(sheet) = olo_rex::TerminalSheet::named(n.string("sheet")) else {
-            return Button::new("Unavailable").enabled(false).into_element();
-        };
-        let body = n.string("data");
-        if !body.is_empty() && (sheet != olo_rex::TerminalSheet::QuickApply || body.len() > 1024) {
-            return Button::new("Unavailable").enabled(false).into_element();
+    pub(super) fn terminal_target(&self, n: &Node) -> Option<TerminalTarget> {
+        if self.layout_error.is_some() || !matches!(self.session, Some(Session::Terminal(_))) {
+            return None;
         }
-        let binding = self.binding.clone();
+        TerminalTarget::new(n, self.binding.as_ref()?)
+    }
+
+    // The layer can offer a sheet, but only the native control opens it.
+    pub(super) fn terminal_tool(&self, n: &Node, cx: &Cx<Window>) -> Element {
+        let button = Button::new(terminal_title(n));
+        let Some(target) = self.terminal_target(n) else {
+            return button.enabled(false).into_element();
+        };
         let key = n.key.clone();
-        let origin = (n.start, n.end);
-        let data = body.to_owned();
-        Button::new(sheet.title())
-            .enabled(!n.flag("disabled") && n.callbacks.is_empty() && matches!(self.session, Some(Session::Terminal(_))))
+        button
             .on_click(cx.listener(move |w, _, cx| {
-                let platform = &w.controls.platform;
-                if let (Some(old), Some(live), Some(Session::Terminal(pane))) = (&binding, &platform.binding, &platform.session)
-                    && Arc::ptr_eq(old, live)
-                    && platform.layout_error.is_none()
-                    && let Some(node) = w.component_node(&key)
-                    && node.kind == "TerminalTool"
-                    && !node.flag("hidden")
-                    && !node.flag("disabled")
-                    && node.callbacks.is_empty()
-                    && (node.start, node.end) == origin
-                    && olo_rex::TerminalSheet::named(node.string("sheet")) == Some(sheet)
-                    && node.string("data") == data
-                {
-                    pane.open_tool(sheet, &data, cx);
+                if let Some(node) = w.component_node(&key) {
+                    target.invoke(&w.controls.platform, node, cx);
                 }
             }))
             .into_element()
@@ -378,7 +442,30 @@ impl Platform {
         }
     }
 
-    pub(crate) fn active(&self, active: bool, cx: &mut WindowCx) {
+    // A popup delivers its command before it gives the keyboard back.
+    // Let the original workspace publish its focus before opening a tool.
+    pub(super) fn choose_tool(&mut self, choice: ToolChoice, cx: &mut WindowCx) {
+        self.menu_choice = Some(Box::new((Instant::now(), choice)));
+        if cx.is_window_active() {
+            self.finish_menu(true, cx);
+        }
+    }
+
+    fn finish_menu(&mut self, active: bool, cx: &mut WindowCx) {
+        let Some(pending) = self.menu_choice.take() else { return };
+        if active {
+            cx.after_flush(move |cx| {
+                let (when, choice) = *pending;
+                // A later visit to this window cannot approve a command.
+                if when.elapsed() <= Duration::from_millis(500) && cx.is_window_active() {
+                    cx.update_main_view(|w: &mut Window, cx| choice.invoke(w, cx));
+                }
+            });
+        }
+    }
+
+    pub(crate) fn active(&mut self, active: bool, cx: &mut WindowCx) {
+        self.finish_menu(active, cx);
         if let Some(Session::Terminal(p)) = &self.session {
             p.active(active, cx);
         }

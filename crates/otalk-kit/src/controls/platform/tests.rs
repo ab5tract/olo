@@ -31,6 +31,80 @@ fn only_a_visible_editor_defers_the_terminal_keyboard() {
 }
 
 #[test]
+fn a_terminal_menu_choice_stays_with_the_same_toolbar_on_activation() {
+    let binding = Arc::new(());
+    let mut reload = node("TerminalTool", vec![]);
+    reload.key = "reload".into();
+    reload.props.insert("sheet".into(), "migration-reload".into());
+    let mut row = node("Toolbar", vec![reload.clone()]);
+    row.key = "review".into();
+    row.props.insert("label".into(), "Review".into());
+    let choice = ToolChoice {
+        parent: row.key.clone(),
+        caption: row.menu_caption().to_owned(),
+        origin: (row.start, row.end),
+        key: reload.key.clone(),
+        target: Arc::new(TerminalTarget::new(&reload, &binding).unwrap()),
+        revision: None,
+    };
+    let ready = |row: &Node| choice.tool(row).is_some_and(|n| choice.target.matches(n, &binding));
+    assert!(ready(&row));
+    let mut moved = row.clone();
+    moved.end += 1;
+    assert!(!ready(&moved));
+    for flag in ["hidden", "secret"] {
+        let mut blocked = row.clone();
+        blocked.props.insert(flag.into(), true.into());
+        assert!(!ready(&blocked));
+    }
+    let mut replaced = row.clone();
+    replaced.children[0].props.insert("sheet".into(), "migration-return".into());
+    assert!(!ready(&replaced));
+    replaced = row.clone();
+    replaced.children[0].key = "other".into();
+    assert!(!ready(&replaced));
+    row.children = vec![node("Toolbar", vec![reload])];
+    assert!(!ready(&row));
+}
+
+#[test]
+fn terminal_tools_recheck_the_pending_action_when_the_user_chooses_it() {
+    let binding = Arc::new(());
+    let mut tool = node("TerminalTool", vec![]);
+    tool.props.insert("sheet".into(), "quick-apply".into());
+    tool.props.insert("data".into(), "before".into());
+    tool.props.insert("name".into(), "Dismiss".into());
+    assert_eq!(terminal_title(&tool), "Apply");
+    let target = TerminalTarget::new(&tool, &binding).unwrap();
+    assert!(target.matches(&tool, &binding));
+    assert!(!target.matches(&tool, &Arc::new(())));
+    let mut moved = tool.clone();
+    moved.start += 1;
+    assert!(!target.matches(&moved, &binding));
+    for flag in ["hidden", "away", "disabled"] {
+        let mut blocked = tool.clone();
+        blocked.props.insert(flag.into(), true.into());
+        assert!(!target.matches(&blocked, &binding));
+        assert!(TerminalTarget::new(&blocked, &binding).is_none());
+    }
+    let mut scripted = tool.clone();
+    scripted.callbacks.insert("press".into(), 1);
+    assert!(!target.matches(&scripted, &binding));
+    tool.props.insert("data".into(), "after".into());
+    assert!(!target.matches(&tool, &binding));
+    tool.props.insert("data".into(), "a".repeat(1025).into());
+    assert!(TerminalTarget::new(&tool, &binding).is_none());
+    tool.props.insert("sheet".into(), "migration-return".into());
+    tool.props.insert("data".into(), "before".into());
+    assert_eq!(terminal_title(&tool), "Unavailable");
+    assert!(TerminalTarget::new(&tool, &binding).is_none());
+    tool.props.remove("data");
+    let resume = TerminalTarget::new(&tool, &binding).unwrap();
+    tool.props.insert("sheet".into(), "migration-dismiss".into());
+    assert!(!resume.matches(&tool, &binding));
+}
+
+#[test]
 fn only_an_available_sheet_in_the_terminal_body_confirms_a_page() {
     let mut tool = node("TerminalTool", vec![]);
     tool.props.insert("sheet".into(), "sample".into());

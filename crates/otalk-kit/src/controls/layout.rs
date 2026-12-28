@@ -249,7 +249,7 @@ fn natural(n: &Node) -> f32 {
         "ThemeTool" => button_width(olo_rex::preferences::ThemeEdit::label(n.string("operation")).unwrap_or("Unavailable"), false),
         "ColorPicker" if n.flag("plane") => colors::side(false),
         "ColorPicker" => 160.,
-        "TerminalTool" => button_width(olo_rex::TerminalSheet::named(n.string("sheet")).map_or("Unavailable", |s| s.title()), false),
+        "TerminalTool" => button_width(platform::terminal_title(n), false),
         "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
         "Check" | "Switch" => check_box_width(n.string("label")),
         "Stepper" => stepper::width(n),
@@ -1258,7 +1258,7 @@ impl Controls {
                         root = root.child(components::remaining(n, commands, width, cx));
                         break;
                     }
-                    if c.kind == "Button" {
+                    if matches!(c.kind.as_str(), "Button" | "TerminalTool") {
                         commands += 1;
                     }
                     if folded && tab(c) {
