@@ -6,6 +6,54 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### Four complete days fit in the short list
+
+*18:36*
+
+At 2× each heading, strip and time entry fits in the horizontal half. The selection stays on Thursday’s Ferry entry.
+
+![Four complete days fit in the short list](2026-12-27/183620-four-complete-days-fit-in-the-short-list.png)
+
+### Half of Monday’s heading was missing
+
+*18:36*
+
+After a resize, Hours scrolled to the selected time entry and clipped Monday’s label and hours strip.
+
+![Half of Monday’s heading was missing](2026-12-27/183620-half-of-monday-s-heading-was-missing.png)
+
+### Quiz keeps the reviewed answer in view
+
+*18:36*
+
+The list shares the available space between whole rows. Both columns of the last card fit and the check mark stays beside the phrase.
+
+![Quiz keeps the reviewed answer in view](2026-12-27/183619-quiz-keeps-the-reviewed-answer-in-view.png)
+
+### The last answer vanished below the list
+
+*18:36*
+
+At 1.5× in a quarter-screen tile, the seven lines in Quiz needed less space than the list offered. The gaps pushed part of the final answer out of view.
+
+![The last answer vanished below the list](2026-12-27/183619-the-last-answer-vanished-below-the-list.png)
+
+### Union Bay fits beside the date
+
+*18:16*
+
+The toolbar borrows a little space from the gaps when that keeps a heading on one line. The date and actions stay on the same row.
+
+![Union Bay fits beside the date](2026-12-27/181654-union-bay-fits-beside-the-date.png)
+
+### The toolbar cut off Union Bay
+
+*18:16*
+
+Fieldbook had room for the whole place name at 1.25× in a vertical third. Fixed gaps left the last two letters out.
+
+![The toolbar cut off Union Bay](2026-12-27/181654-the-toolbar-cut-off-union-bay.png)
+
 ### A short form folds the calendar into its date field
 
 *17:29*
