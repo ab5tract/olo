@@ -1306,7 +1306,13 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
         let fresh = token_data.serial.as_ref().is_some_and(|(serial, _)| {
             self.seat.get_keyboard().is_some_and(|k| {
                 let focused = k.current_focus().and_then(|f| f.wl_surface().and_then(|s| s.client())).map(|c| c.id());
-                k.last_enter().is_some_and(|enter| serial.is_no_older_than(&enter)) && focused.is_some() && (focused == surface.client().map(|c| c.id()) || focused == maker)
+                let Some(enter) = k.last_enter() else { return false };
+                let Some(focused) = focused else { return false };
+                let receiver = surface.client().is_some_and(|c| c.id() == focused);
+                let sender = maker.as_ref() == Some(&focused);
+                // A key or click on a dismissed menu can bring forward
+                // one window on the same, still focused connection.
+                (serial.is_no_older_than(&enter) && (sender || receiver)) || (sender && receiver && self.menus.take_activation(&focused, *serial, enter))
             })
         });
         let handed = token_data.user_data.get::<HandedOn>().is_some();

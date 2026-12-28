@@ -2435,8 +2435,9 @@ impl PlatformWindow for WaylandWindow {
             // (Olo: the token knows this window, whatever is asked for
             // before it comes: `Dispatch<XdgActivationTokenV1, ObjectId>`.)
             let token = activation.get_activation_token(&state.globals.qh, state.surface.id());
-            // The serial isn't exactly important here, since the activation is probably going to be rejected anyway.
-            let serial = state.client.get_serial(SerialKind::MousePress);
+            // A keyboard command can raise a window after focus changed.
+            // The last mouse press may predate the new keyboard focus.
+            let serial = state.client.latest_press();
             token.set_app_id(app_id);
             token.set_serial(serial, &state.globals.seat);
             token.set_surface(&state.surface);

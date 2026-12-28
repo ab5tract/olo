@@ -973,6 +973,10 @@ impl WaylandClientStatePtr {
         self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
     }
 
+    pub fn latest_press(&self) -> u32 {
+        self.get_client().borrow().serial_tracker.latest_press()
+    }
+
     /// The text-input turned on afresh (`settle_ime`).
     pub fn enable_ime(&self) {
         self.settle_ime(true);
@@ -3498,7 +3502,7 @@ impl WaylandClientStatePtr {
         state.next_token_request += 1;
         state.token_requests.insert(id, done);
         let token = activation.get_activation_token(&state.globals.qh, id);
-        let serial = state.serial_tracker.get(SerialKind::MousePress);
+        let serial = state.serial_tracker.latest_press();
         token.set_serial(serial, &state.wl_seat);
         token.set_surface(surface);
         if let Some(app_id) = app_id {
