@@ -43,6 +43,11 @@ jato dev build -p olo-tracker
 jato dev test -p olo-tracker
 ```
 
+Stop a run at the first unexpected cache miss. Follow
+[Keeping dev builds warm](../../../docs/HACKING.md#keeping-dev-builds-warm)
+to identify what changed before retrying. Keep shared test code in
+separate test modules so test edits leave library builds reusable.
+
 Reserve full builds and full tests with `jato cargo` for actual release
 preparation. Otherwise use `jato cargo` only for a specific `jato dev` bug.
 Run `cargo metadata`, `cargo fmt` and custom Cargo aliases directly.

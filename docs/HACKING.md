@@ -1659,6 +1659,38 @@ and workaround. Use Cargo directly for `cargo metadata`,
 Jato doesn't support. If Jato is unavailable, use the matching Cargo
 command and report that fallback.
 
+#### Keeping dev builds warm
+
+The lead stops a build as soon as Jato misses work it should have
+reused. Read the miss reason. Use `JATO_LOG=debug` for the detailed
+record, including on versions that print no reasons by default.
+Cargo can print `Compiling` while Jato reports a hit.
+
+Compare the first miss with the preceding successful command. Record
+the Jato version, toolchain, target, package, features, profile and
+job count. Check which inputs changed. A changed compiler metadata
+file (`.rmeta`) can explain many misses further down the dependency
+graph. Trace it back to the first crate that changed. Fix the project
+input or give the Jato maintainer a small reproduction and the two
+commands. Leave shared cache entries in place. Confirm the repair on
+the same selection and check that an edit still runs the affected tests.
+
+* Keep the compiler environment stable. Pass a temporary helper path
+  or a language override to the test executable through Cargo’s
+  runner. See [panel-lint](../tools/dev/panel-lint) for the German pass.
+  Use the same `-j` for builds and tests. Cargo passes that count to
+  native build scripts as `NUM_JOBS`.
+* For a shared library use `#[cfg(test)] mod tests;` with a separate
+  source file. An inline test edit changes the file the library reads.
+  Load editable samples in the test. Embed files in a shipped binary
+  when it needs its own copy, as the OTalk host does.
+* Have generators read their tables at run time and name the inputs
+  in `cargo:rerun-if-changed` directives. A table edit can then run a
+  cached generator. Keep build scripts sensitive to every real input,
+  including new files in directories they enumerate.
+* For edits to OTalk app source, run [check-source](otalk/README.md#check-an-app-without-a-rust-build)
+  with the current host. Check the rebuilt bundle before shipping it.
+
 #### Finding the dev programs for tsession
 
 Jato dev chooses its own target directory and can replace it on the

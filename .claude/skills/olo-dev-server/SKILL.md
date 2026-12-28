@@ -55,6 +55,10 @@ Cargo command and report the fallback. Outside release preparation use
 `jato cargo` only for a specific Jato dev bug. Record the version,
 command, symptom and workaround.
 
+Stop on the first unexpected cache miss. Follow
+[Keeping dev builds warm](../../../docs/HACKING.md#keeping-dev-builds-warm).
+Keep the cache and report the cause before trying again.
+
 For performance work, build only the packages being measured with
 `jato dev build --profile release -p PKG`. Count instructions with
 `perf stat --no-scale -e instructions:u -p PID -- sleep 10` on a test

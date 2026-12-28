@@ -79,6 +79,18 @@ after corrections. Keep Cargo's own commands for `cargo metadata`,
 `cargo fmt`, custom aliases and actions Jato doesn't implement. If Jato
 is unavailable, use the matching Cargo command and report the fallback.
 
+Keep cacheable work reusable. Check the reasons for misses as the
+command runs. **Stop the build at the first unexpected miss.** Identify
+the input that changed, fix the Olo cause or send a reproducible case
+to the Jato maintainer before retrying. Keep the cache intact. A real
+source edit, a changed dependency or a first build can require work.
+Cargo’s `Compiling` lines alone say nothing about Jato hits.
+
+Keep tests for shared libraries in separate `#[cfg(test)]` modules.
+Read editable fixtures at test time. Keep job counts, profiles and
+features stable across edits. Follow [the cache guidance](docs/HACKING.md#keeping-dev-builds-warm)
+when a small change rebuilds unrelated code.
+
 Reserve `jato cargo` for final release tests and builds. The other
 exception is a specific Jato dev bug. Record the command, version,
 symptom and workaround, then use `jato cargo` for that operation. A

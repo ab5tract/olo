@@ -135,6 +135,27 @@ Add each affected package with `-p`. On a machine without Jato, use
 Run `/usr/bin/python3 -IB tools/tests/test_otalk.py` for the Python
 scripts and package selection.
 
+### Check an app without a Rust build
+
+For an app-only edit, run the current host against the source directory.
+This runs the package’s checks on the edited files. It leaves the
+installed app and its layers alone. Use a disposable profile for each
+standalone demo. From the checkout root, with the
+[dev programs](../HACKING.md#finding-the-dev-programs-for-tsession) available,
+try Screenshot.
+
+```sh
+host="$CARGO_TARGET_DIR/$TSESSION_PROFILE/otalk"
+scratch=$(mktemp -d /var/tmp/otalk-check.XXXXXXXX)
+"$host" --profile "$scratch/profile" check-source data/otalk/apps/screenshot
+```
+
+Repeat the last command after each edit. Remove the scratch directory
+when you finish. Apps with dependencies need a test profile that has
+the providers installed. Rebuild when the host or language changes.
+The bundled `demo` command uses the sources embedded at build time.
+Verify that copy with `tools/dev/otalk-pilot --binary "$host"`.
+
 ### Prepare a pilot archive
 
 When preparing the pilot for distribution, the lead builds the release
