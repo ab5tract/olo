@@ -24,6 +24,10 @@ pub(super) enum Topic {
 }
 
 impl Topic {
+    fn options(self) -> WindowOptions {
+        WindowOptions::new(self.title(), 480., 1.).dialog().fits_content()
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Build => "Running Server",
@@ -303,7 +307,7 @@ pub(super) fn open(key: &str, topic: Topic) {
     };
     let key = key.to_owned();
     let screen = sign_in::screen();
-    let options = WindowOptions::new(topic.title(), 480., 1.).dialog().fits_content();
+    let options = topic.options();
     crate::ui::open_tool_window(options, move |cx| {
         olo_kit::agent::protect(cx, true);
         let watched = client.clone();

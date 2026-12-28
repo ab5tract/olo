@@ -181,14 +181,14 @@ app Rex {
             if !hostPage.is_empty {
                 let pages = hostPages(hostFlags)
                 Panel(density: .compact) {
-                    Toolbar(density: .compact) {
+                    hostTools(hostPage, hostFlags)
+                    ActionBar(density: .compact) {
                         Choices(pages.map(p => hostPageTitle(p)), pages.index_of(hostPage) ?? 0,
                             presentation: .menu, name: "Host tools", id: "host-page", change: i => chooseHostPage(i))
                         Text(hostState(hostFlags), name: "Host status", id: "host-status")
                         Space()
                         Button("Done", id: "close-host-tools", press: () => hostPage = "")
                     }
-                    hostTools(hostPage, hostFlags)
                 }
             }
             if quickOpen { quickSettings() }

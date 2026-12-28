@@ -158,6 +158,113 @@ fn running_server_explains_missing_actions_without_asking_for_more_data() {
 }
 
 #[test]
+fn the_running_server_report_fits_a_small_screen_with_localized_limits() {
+    use olo_kit::{lint, theme, words};
+    use olo_rex_client::ApiRange;
+    use olo_theme::ThemeMode;
+
+    let test = "ui::host_tools::inspection::tests::the_running_server_report_fits_a_small_screen_with_localized_limits";
+    if !crate::ui::client_tests::isolated_in(test, false, Some("de")) {
+        return;
+    }
+    let mut lint = lint::Lint::new();
+    let root = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap()).join("test-profile");
+    crate::HostedRex::prepare(&root).unwrap();
+    let hub = RexHub::test_offline(|_| {});
+    words::set("de");
+    assert_eq!(words::tr("Unavailable"), "Nicht verfügbar");
+
+    // The smallest screen leaves 736 points under the tab and frame.
+    // Limit the width to the space the dialog asks for.
+    const ROOM: f32 = 736.;
+    lint::set_room_for_tests(Some(ROOM));
+    lint::set_room_across_for_tests(Some(480.));
+    let full = ApiRange { min: 1, max: 75 };
+    let cases = [
+        (ApiRange::pinned(31), full, 31, 1, "API 75 erforderlich. Der Client bot höchstens 31 an."),
+        (full, ApiRange { min: 1, max: 69 }, 69, 1, "API 75 erforderlich. Der Server unterstützt bis zu 69."),
+        (full, full, 69, 1, "API 75 erforderlich. Diese Verbindung verwendet 69."),
+        (full, full, 75, 0, ""),
+        (full, full, 75, 5, "Der Server hat diese Aktion nicht angeboten."),
+    ];
+    let heights = cases.map(|(offered, served, selected, missing, reason)| {
+        let (client, mut requests) = hub.rt.block_on(hub.test_requests_between(offered, served, selected)).unwrap();
+        if missing == 5 {
+            hub.rt.block_on(async {
+                let server = async {
+                    let (request, reply) = requests.recv().await.unwrap();
+                    assert_eq!(request["method"], "help.all");
+                    reply.send(json!({"methods":[{"name":"server.status"},{"name":"server.version"}]})).unwrap();
+                };
+                let (help, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client.call_raw("help.all", None), server) }).await.unwrap();
+                help.unwrap();
+            });
+        }
+        let status = ServerStatus { pid: 321, started_at: "2026-12-01T10:20:30+00:00".into(), session_count: 12, exit_empty: true, ..Default::default() };
+        let version = ServerVersion {
+            version: (if served.max == 69 { "1.1.0-preview.4" } else { "1.1.0-snapshot.3930" }).into(),
+            platform: "linux_amd64".into(),
+            commit: "b".repeat(40),
+            dirty: true,
+            ..Default::default()
+        };
+        let report = Report::new(Topic::Build, &client, true, build_rows(&status, Some(&version), &client.capabilities()));
+        assert_eq!(report.rows.len(), 11);
+        assert_eq!(report.unavailable.len(), missing);
+        assert!(report.unavailable.iter().all(|(label, why)| words::tr(*label) != *label && why.as_ref() == reason));
+        let Report { rows, unavailable } = report;
+
+        // Keep the report protected. Only use the window size, scroll
+        // extent and the kit’s layout checks. There is no live reader.
+        let disconnect = hub.spawn(async {});
+        let build = move |cx: &mut Cx<Inspection>| {
+            olo_kit::agent::protect(cx, true);
+            Inspection {
+                key: "fixture".into(),
+                client: client.clone(),
+                screen: None,
+                topic: Topic::Build,
+                result: Some(Ok(Report { rows: rows.clone(), unavailable: unavailable.clone() })),
+                request: None,
+                disconnect: disconnect.clone(),
+            }
+        };
+        let options = Topic::Build.options();
+        let issues = lint.window(&options, build.clone());
+        if let Some(issue) = issues.first() {
+            panic!("API {selected}, {missing} unavailable, {} at {}×, {}", issue.look, issue.scale, issue.kind);
+        }
+
+        let mut heights = Vec::new();
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            theme::set_standalone_mode(mode);
+            let window = olo_kit::open_window(options.clone(), build.clone());
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                lint::drawn(&window, move |cx| cx.set_headless_scale(scale));
+                lint::until_drawn(&window, "the report scale", move |_, cx| cx.scale_factor() == scale);
+                lint::settle(&window);
+                let (size, overflow) = lint::drawn(&window, |cx| (cx.viewport_size(), lint::frame_scroll(cx.window_id()).map(|(_, limit)| limit)));
+                let (width, height) = (f32::from(size.width), f32::from(size.height));
+                assert!((width - 480.).abs() <= 0.5 && height > 1. && height <= ROOM + 0.5, "API {selected} at {scale}×, {width} × {height}");
+                assert!(overflow.is_none_or(|s| f32::from(s.width) <= 0.5 && f32::from(s.height) <= 0.5), "API {selected} at {scale}× scrolled");
+                heights.push(height);
+            }
+            window.close();
+        }
+        assert!(requests.try_recv().is_err());
+        heights
+    });
+    lint::set_room_for_tests(None);
+    lint::set_room_across_for_tests(None);
+    let [client, server, connection, available, omitted] = heights;
+    for i in 0..available.len() {
+        for one in [&client, &server, &connection] {
+            assert!(available[i] < one[i] && one[i] < omitted[i], "the report must fit the number of unavailable actions");
+        }
+    }
+}
+
+#[test]
 fn a_catalog_without_diagnostics_prevents_the_optional_request() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {
