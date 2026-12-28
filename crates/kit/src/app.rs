@@ -1438,6 +1438,7 @@ pub fn run(app_id: &str, build: impl FnOnce(&mut AppCx)) {
     // may linger for the clipboard.)
     olo_interface::on_looper_exit(|| crate::roster::withdraw());
     olo_interface::run(app_id, |app| {
+        crate::kept::start(olo_interface::has_compositor());
         crate::agent::init();
         crate::upgrade::init();
         carry_messages(app);
