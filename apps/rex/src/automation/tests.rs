@@ -126,6 +126,29 @@ fn an_action_batch_waits_for_each_real_sidebar_change_and_stops_at_the_first_fai
 }
 
 #[test]
+fn the_palette_waits_for_focus_and_refuses_a_replaced_file_connection() {
+    use olo_kit::lint::{drawn, until_drawn};
+    let name = "ui::automation::tests::the_palette_waits_for_focus_and_refuses_a_replaced_file_connection";
+    let Some(desk) = client_tests::Desk::open_otalk(name) else { return };
+    let _block = client_tests::select_copy_test_pane(&desk);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    until_drawn(&desk.window, "Studio to gain focus", |view: &mut RexWindow, cx| view.window_active && cx.is_window_active());
+    let id = drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, _| view.id).unwrap());
+    let target = CommandTarget::capture(id).unwrap();
+    drawn(&desk.window, |cx| cx.headless_active(false));
+    until_drawn(&desk.window, "the palette to take focus", |view: &mut RexWindow, cx| !view.window_active && !cx.is_window_active());
+    let before = drawn(&desk.window, |cx| cx.asked_forward());
+    target.run("pane.insert_path".into(), None);
+    until_drawn(&desk.window, "the workspace activation request", move |_, cx| cx.asked_forward() != before);
+    let (replacement, _peer) = desk.hub.rt.block_on(desk.hub.test_requests());
+    desk.hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(replacement);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    until_drawn(&desk.window, "the pending file command to finish", |view, _| view.window_active && view.problem.is_some());
+    let reason = drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, cx| view.problem.as_ref().unwrap().1.as_ref().unwrap().0.read(cx).text().to_owned()).unwrap());
+    assert_eq!(reason, "The workspace changed. Choose the command again.");
+}
+
+#[test]
 fn opening_one_of_two_equal_session_names_is_visible_to_the_next_intent() {
     let Some(desk) = crate::ui::client_tests::Desk::open("ui::automation::tests::opening_one_of_two_equal_session_names_is_visible_to_the_next_intent") else { return };
     {

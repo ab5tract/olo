@@ -639,6 +639,45 @@ pub(crate) struct CommandTarget {
     config: Option<(Source, u64, String)>,
 }
 
+pub(super) struct PalettePicker {
+    owner: CommandTarget,
+    pane: crate::hub::files::Pane,
+    action: String,
+    args: Option<Value>,
+    activation: u64,
+    until: Instant,
+    timer: olo_kit::TimerId,
+}
+
+impl PalettePicker {
+    fn source(action: &str, view: &mut RexWindow) -> Option<crate::hub::files::Pane> {
+        let quick = matches!(action, "client.quick_look" | "files.quick_look");
+        if !quick && !matches!(action, "pane.insert_file" | "pane.insert_photo" | "pane.insert_path" | "pane.go_to_directory") {
+            return None;
+        }
+        let pane = the_hub().file_pane(&view.focused_block_key()?).ok()?;
+        (!quick || pane.is_terminal() && !pane.has_selection()).then_some(pane)
+    }
+}
+
+impl RexWindow {
+    pub(super) fn resume_palette_picker(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        let Some(request) = self.pending_picker.take() else { return };
+        cx.cancel(request.timer);
+        if last_activated() != self.id || request.activation != cx.asked_forward() || Instant::now() >= request.until || !cx.is_window_active() {
+            return;
+        }
+        if request.owner.check(self, &request.action) != Ok(keymap::KeyTarget::Client)
+            || request.pane.check().is_err()
+            || PalettePicker::source(&request.action, self).is_none_or(|pane| pane.key != request.pane.key)
+        {
+            ProviderRun::refused("The workspace changed. Choose the command again.").local(self.id);
+            return;
+        }
+        self.execute_action(&request.action, request.args, cx);
+    }
+}
+
 impl CommandTarget {
     pub(crate) fn palette_location(&self) -> Option<(&str, Option<&str>, Option<&str>)> {
         let from = &self.owner.selection;
@@ -666,8 +705,7 @@ impl CommandTarget {
         if self.owner.id != view.id || view.active_host != before.host || view.active_session != before.session {
             return Err(changed.into());
         }
-        if before.find_focused && keymap::action_spec(action).is_some_and(steps_find) && (!view.find_open || !view.terminals_shown.get() || view.pending_focus.is_some() || view.overlay.is_some())
-        {
+        if before.find_focused && keymap::action_spec(action).is_some_and(steps_find) && (!view.find_open || !view.terminals_shown.get() || view.pending_focus.is_some() || view.overlay.is_some()) {
             return Err(changed.into());
         }
         let target = app().keymap.target(action).ok_or("The selected command is no longer available.")?;
@@ -715,6 +753,23 @@ impl CommandTarget {
                 }
             };
             cx.activate_window();
+            // The palette still has focus until the compositor activates
+            // this window. Keep the original pane until that one activation.
+            if kind == keymap::KeyTarget::Client
+                && !(view.window_active && cx.is_window_active())
+                && let Some(pane) = PalettePicker::source(&action, view)
+            {
+                if let Some(previous) = view.pending_picker.take() {
+                    cx.cancel(previous.timer);
+                }
+                let patience = Duration::from_secs(2);
+                let activation = cx.asked_forward();
+                let timer = cx.after_do(patience, move |view, _| {
+                    let _ = view.pending_picker.take_if(|p| p.activation == activation);
+                });
+                view.pending_picker = Some(Box::new(PalettePicker { owner: target, pane, action, args, activation, until: Instant::now() + patience, timer }));
+                return;
+            }
             if matches!(kind, keymap::KeyTarget::Server | keymap::KeyTarget::Block) {
                 view.server_action(action, args, kind == keymap::KeyTarget::Block, "palette").local(view.id);
             } else {

@@ -1822,6 +1822,7 @@ pub struct RexWindow {
     pub askpass_field: Option<Child<TextField>>,
     pub preedit: Option<String>,
     pub window_active: bool,
+    pending_picker: Option<Box<automation::PalettePicker>>,
     terminal_focus: Option<terminal_actions::TerminalFocus>,
     copy_history: Option<Box<copy_history::Pending>>,
     pub dropping: bool,
@@ -3206,6 +3207,7 @@ impl RexWindow {
             askpass_field: None,
             preedit: None,
             window_active: cx.is_window_active(),
+            pending_picker: None,
             terminal_focus: None,
             copy_history: None,
             window_requests: Default::default(),
@@ -3293,6 +3295,7 @@ impl RexWindow {
             askpass_field,
             preedit: None,
             window_active: cx.is_window_active(),
+            pending_picker: None,
             terminal_focus: None,
             copy_history: None,
             window_requests: Default::default(),
@@ -7826,6 +7829,7 @@ impl View for RexWindow {
         self.activate_presentation(active, cx);
         self.window_active = active;
         if active && self.role == WinRole::Workspace {
+            self.resume_palette_picker(cx);
             automation::activated(self.id);
         }
         if !active {
