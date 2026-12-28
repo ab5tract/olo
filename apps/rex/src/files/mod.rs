@@ -21,6 +21,7 @@ pub(crate) use provider::{DragFolder, DragItems};
 pub(crate) use visible::VisibleLink;
 
 const CHANGED: &str = "That pane or its connection changed.";
+const NO_LINKS: &str = "This host can’t open links on this desktop.";
 const TERMINAL: &str = "com.superlogical.terminal";
 const MAX_ITEMS: usize = 4096;
 // Some desktop entries start one viewer process per file.
@@ -215,7 +216,7 @@ impl Pane {
         }
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let host = st.hosts.get(&self.key.host_key).ok_or(CHANGED)?;
-        if self.caller.as_ref().is_some_and(|c| !c.allowed(&st) || !st.settings.policy_for_host(&self.key.host_key, self.local).allow_open_url)
+        if self.caller.as_ref().is_some_and(|c| !c.allowed(&st))
             || self.ctrl.is_closed()
             || host.conn_state != HostConnState::Connected
             || host.host_instance_id != self.instance
@@ -234,6 +235,9 @@ impl Pane {
             })
         {
             return Err(CHANGED.into());
+        }
+        if self.caller.is_some() && !st.settings.policy_for_host(&self.key.host_key, self.local).allow_open_url {
+            return Err(NO_LINKS.into());
         }
         Ok(())
     }

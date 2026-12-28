@@ -2,7 +2,6 @@ use super::*;
 use crate::settings::otalk::{CustomSchemes, current};
 
 const BAD_URL: &str = "Enter a valid URL without hidden characters.";
-const NO_LINKS: &str = "This host can’t open links on this desktop.";
 const NO_FORWARD: &str = "This link needs a local server forward from its source host.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

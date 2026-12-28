@@ -155,6 +155,25 @@ fn stop_is_specific_to_a_transfer_and_removing_a_pane_cancels_a_blocked_read() {
 }
 
 #[test]
+fn a_current_pane_reports_the_missing_link_grant() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (ctrl, mut peer) = hub.test_requests().await;
+        let key = install(&hub, ctrl);
+        let mut policy = crate::settings::HostBridgePolicy::remote_default();
+        policy.allow_ui_remote_control = true;
+        hub.state.lock().unwrap().settings.host_policies.insert("work".into(), policy);
+        let pane = hub.file_pane(&key).unwrap().for_command(true).unwrap();
+        let uri = "rex-studio-test://paper/42";
+        assert_eq!(pane.url(uri).err().as_deref(), Some("This host can’t open links on this desktop."));
+        let (replacement, _next) = hub.test_requests().await;
+        hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(replacement);
+        assert_eq!(pane.url(uri).err().as_deref(), Some(CHANGED));
+        assert!(peer.try_recv().is_err());
+    });
+}
+
+#[test]
 fn revoking_either_grant_before_confirmation_prevents_the_download() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {
