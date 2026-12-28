@@ -167,7 +167,7 @@ impl RexHub {
             foreground,
             info: info.clone(),
             ctrl,
-            endpoint: h.endpoint.clone().ok_or(CHANGED)?,
+            endpoint: h.stream_endpoint().ok_or(CHANGED)?,
             instance: h.host_instance_id,
             server: auth.instance_id().or_else(|| status.map(|s| s.instance_id.clone())).unwrap_or_default(),
             label: h.label.clone(),

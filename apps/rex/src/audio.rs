@@ -73,11 +73,11 @@ impl Target {
         if ctrl.is_closed() || ctrl.client_id().is_none() || !host.sessions.contains_key(session) {
             return None;
         }
-        let endpoint = host.endpoint.clone()?;
+        let endpoint = host.endpoint.as_ref()?;
         let account = ctrl.capabilities().account();
         let account_name = account.as_deref().or(endpoint.account()).unwrap_or("Default account");
         let destination = format!("{} · {} · {}", clean(&endpoint.display()), clean(account_name), clean(session));
-        Some(Self { direction, window, host: host.key.clone(), session: session.to_owned(), destination, ctrl: ctrl.clone(), endpoint, account, protocol })
+        Some(Self { direction, window, host: host.key.clone(), session: session.to_owned(), destination, ctrl: ctrl.clone(), endpoint: host.stream_endpoint()?, account, protocol })
     }
 
     fn valid(&self, host: &HostRuntime) -> bool {

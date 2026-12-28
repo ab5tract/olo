@@ -185,7 +185,7 @@ impl RexHub {
                 .get(&pin.key)
                 .filter(|h| pin.matches(h) && h.session_summaries.iter().any(|s| s.session_id == session))
                 .ok_or("This connection or session changed. Check the host and try again.")?;
-            (host.control.clone().unwrap(), host.endpoint.clone().ok_or("The host disconnected.")?, host.server_status.as_ref().and_then(|s| s.host_id.clone()))
+            (host.control.clone().unwrap(), host.stream_endpoint().ok_or("The host disconnected.")?, host.server_status.as_ref().and_then(|s| s.host_id.clone()))
         };
         if let Some((port, target)) = request.ordinary() {
             begin()?;

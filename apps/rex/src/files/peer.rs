@@ -13,18 +13,11 @@ mod relay;
 #[path = "upload_test.rs"]
 mod interrupted;
 
-#[test]
-fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Result {
-    let Some(binary) = std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from) else {
-        eprintln!("Set OLO_REX_TEST_BIN to a trusted Rex binary to check file transfers.");
-        return Ok(());
-    };
-    assert!(binary.is_absolute() && binary.is_file());
+fn private_files(binary: &Path, test: &str) -> Option<String> {
     let mut parent = None;
-    let test = "hub::files::preview::peer::an_ordered_upload_and_a_cancelled_download_on_a_private_peer";
-    if let Some(log) = olo_kit::lint::own_program_with(test, |cmd| {
+    olo_kit::lint::own_program_with(test, |cmd| {
         let home = parent.insert(crate::test_dir::with_limit("rex-files-", 60));
-        cmd.env_clear().env("PATH", "/usr/bin:/bin").env("OLO_REX_TEST_BIN", &binary);
+        cmd.env_clear().env("PATH", "/usr/bin:/bin").env("OLO_REX_TEST_BIN", binary);
         for name in ["LD_LIBRARY_PATH", "RUST_MIN_STACK", "OLO_REX_TEST_REVISION"] {
             if let Some(value) = std::env::var_os(name) {
                 cmd.env(name, value);
@@ -34,7 +27,105 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
             cmd.env(name, home.path());
         }
         cmd.env("REX_SERVER_SOCKET", home.path().join("unused.sock")).env("OLO_REX_TRANSFER_PAUSE_MS", "5");
-    }) {
+    })
+}
+
+#[test]
+fn terminal_and_preview_streams_follow_the_selected_local_socket() -> scratch::Result {
+    const NAME: &str = "hub::files::preview::peer::terminal_and_preview_streams_follow_the_selected_local_socket";
+    let Some(binary) = std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("Set OLO_REX_TEST_BIN to a private Rex executable to check local streams.");
+        return Ok(());
+    };
+    let binary = binary.canonicalize()?;
+    if binary.starts_with("/usr") || binary.starts_with("/opt") {
+        eprintln!("Use a separate private executable for the local stream check.");
+        return Ok(());
+    }
+    if let Some(log) = private_files(&binary, NAME) {
+        assert!(log.contains("Verified the local terminal and preview on one private socket"));
+        println!("Verified the local terminal and preview on one private socket");
+        return Ok(());
+    }
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_DIR").unwrap());
+    assert_eq!(root, root.canonicalize()?);
+    assert!(root.file_name().unwrap().to_string_lossy().starts_with("rex-files-"));
+    assert_eq!(olo_xdg::cache_dir(), root.join("olo"));
+    let other = root.join("unused.sock");
+    assert_eq!(olo_rex_client::local_socket_candidates(), [other.clone()]);
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let listener = tokio::net::UnixListener::bind(&other)?;
+        let work = Box::pin(selected_streams(&hub, &root, binary));
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("a stream contacted a different local listener"),
+            answer = timeout(Duration::from_secs(20), work) => answer??,
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    println!("Verified the local terminal and preview on one private socket");
+    Ok(())
+}
+
+async fn selected_streams(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Result {
+    let server = scratch::Scratch::start_with(Some(binary)).await?.ok_or("No private server")?;
+    assert_eq!(server.dir.parent(), Some(root));
+    let (ctrl, _events) = server.connect().await?;
+    let (sid, _, bid) = server.session(&ctrl, "Selected socket").await?;
+    ctrl.session_bootstrap("all", Some(&sid), None, &[]).await?;
+    ctrl.block_creator_list().await?;
+    ctrl.session_own_block(&sid, &bid).await?;
+    ctrl.terminal_resize(&sid, &bid, 80, 24, None, None).await?;
+    let key = BlockKey { host_key: "local".into(), session_id: sid.clone(), block_id: bid };
+    let view = ctrl.session_view(&sid).await?.payload;
+    let mut host = HostRuntime::test_connected("local", HashMap::from([(sid.clone(), view)]));
+    host.is_local = true;
+    host.control = Some(ctrl.clone());
+    host.server_status = Some(ctrl.server_status().await?.payload);
+    host.endpoint = Some(RexEndpoint::Local { autostart: true });
+    host.server_socket = Some(server.sock.clone());
+    {
+        let mut state = hub.state.lock().unwrap();
+        let block = BlockRuntime::new(80, 24, &state.active_theme());
+        state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        state.hosts.insert(key.host_key.clone(), host);
+    }
+    let (send, receive) = tokio::sync::oneshot::channel();
+    hub.with_control("local", move |client, endpoint, _| async move {
+        let _ = send.send((client, endpoint));
+    })
+    .ok_or("No stream endpoint")?;
+    let (client, endpoint) = receive.await?;
+    assert!(ctrl.same_connection(&client));
+    let ticket = terminal_ticket(&client, &key).await?;
+    let mut terminal = open_terminal_stream(&endpoint).await?.hello(&ticket).await?;
+    let TerminalStreamFrame::Bytes(snapshot) = terminal.next_frame().await? else { return Err("Missing terminal snapshot".into()) };
+    assert!(snapshot.starts_with(b"GHOSTSNP"));
+
+    // Force a fresh transfer through the preview reader. Opening a local
+    // path through the UI could use the same filesystem without a stream.
+    let file = server.dir.join("home/selected.bin");
+    let expected: Vec<_> = (0..=255u8).cycle().take(131_073).collect();
+    fs::write(&file, &expected)?;
+    let pane = hub.file_pane(&key)?;
+    let preview = Box::pin(pane.transfer(pane.download(file.to_str().unwrap()))).await?;
+    assert_ne!(preview, file);
+    assert_eq!(fs::read(&preview)?, expected);
+    assert!(matches!(hub.state.lock().unwrap().hosts["local"].endpoint, Some(RexEndpoint::Local { autostart: true })));
+    ctrl.session_destroy(&sid).await?;
+    Ok(())
+}
+
+#[test]
+fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Result {
+    let Some(binary) = std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("Set OLO_REX_TEST_BIN to a trusted Rex binary to check file transfers.");
+        return Ok(());
+    };
+    assert!(binary.is_absolute() && binary.is_file());
+    let test = "hub::files::preview::peer::an_ordered_upload_and_a_cancelled_download_on_a_private_peer";
+    if let Some(log) = private_files(&binary, test) {
         assert!(log.contains("Checked the private file transfers"));
         assert!(log.contains("Stopped the second preview with no partial batch"));
         println!("Stopped the second preview with no partial batch");

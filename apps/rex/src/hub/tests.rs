@@ -120,6 +120,21 @@ fn what_a_host_is_offered_of_the_keys_is_said() {
 use super::*;
 
 #[test]
+fn companion_streams_follow_the_socket_chosen_for_this_control_connection() {
+    let mut host = HostRuntime::test_connected("local", HashMap::new());
+    host.endpoint = Some(RexEndpoint::Local { autostart: true });
+    host.server_socket = None;
+    assert!(host.stream_endpoint().is_none());
+    for name in ["first.sock", "second.sock"] {
+        host.server_socket = Some(name.into());
+        assert!(matches!(host.stream_endpoint(), Some(RexEndpoint::Unix(path)) if path == PathBuf::from(name)));
+        assert!(matches!(host.endpoint, Some(RexEndpoint::Local { autostart: true })));
+    }
+    host.endpoint = Some(RexEndpoint::Unix("chosen.sock".into()));
+    assert!(matches!(host.stream_endpoint(), Some(RexEndpoint::Unix(path)) if path == PathBuf::from("chosen.sock")));
+}
+
+#[test]
 fn a_manual_retry_belongs_to_one_stopped_stream_on_its_original_pane_and_connection() {
     let hub = RexHub::test_offline(|_| {});
     let (control, _wire) = hub.rt.block_on(hub.test_requests_at(Some(31)));

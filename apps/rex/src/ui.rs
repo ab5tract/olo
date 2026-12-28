@@ -1969,6 +1969,11 @@ impl RexWindow {
     /// Resolve the local Rex Unix socket path for `h` from cached state ONLY
     /// (zero UI-thread filesystem `stat()`/`exists()` calls — Neon #11.3).
     fn resolved_local_socket(h: &crate::hub::HostRuntime) -> Option<String> {
+        if h.control.is_some()
+            && let Some(socket) = &h.server_socket
+        {
+            return Some(socket.to_string_lossy().into_owned());
+        }
         if let Some(olo_rex_client::RexEndpoint::Unix(p)) = &h.endpoint {
             return Some(p.to_string_lossy().into_owned());
         }

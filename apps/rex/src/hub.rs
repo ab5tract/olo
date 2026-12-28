@@ -3194,6 +3194,15 @@ struct HeldPaneNotice {
 }
 
 impl HostRuntime {
+    /// Use the socket that completed the control handshake for every
+    /// companion stream. Keep the configured endpoint for host management.
+    pub(crate) fn stream_endpoint(&self) -> Option<RexEndpoint> {
+        match self.endpoint.as_ref()? {
+            RexEndpoint::Local { .. } => self.server_socket.clone().map(RexEndpoint::Unix),
+            endpoint => Some(endpoint.clone()),
+        }
+    }
+
     /// A disconnected host cannot authorize commands from an earlier welcome.
     pub fn api_revision(&self) -> u32 {
         self.control.as_ref().map_or(0, ControlClient::api_revision)
@@ -6246,7 +6255,7 @@ impl RexHub {
                 .into_iter()
                 .filter_map(|hk| {
                     let h = st.hosts.get(&hk)?;
-                    if h.conn_state == HostConnState::Connected { Some((hk, h.control.clone()?, h.endpoint.clone()?)) } else { None }
+                    if h.conn_state == HostConnState::Connected { Some((hk, h.control.clone()?, h.stream_endpoint()?)) } else { None }
                 })
                 .collect()
         };
@@ -6942,7 +6951,7 @@ impl RexHub {
     {
         let found = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.hosts.get(host_key).and_then(|h| Some((h.control.clone()?, h.endpoint.clone()?)))
+            st.hosts.get(host_key).and_then(|h| Some((h.control.clone()?, h.stream_endpoint()?)))
         };
         let (ctrl, ep) = found?;
         Some(self.rt.spawn(f(ctrl, ep, self.inner.clone())).abort_handle())
@@ -10788,7 +10797,7 @@ impl RexHubInner {
                         });
                     }
                     let Some(h) = st.hosts.get(host_key) else { return fail("this host isn't Rex's on the Olo desktop".into()) };
-                    let (Some(ctrl), Some(ep)) = (h.control.clone(), h.endpoint.clone()) else { return fail("this host isn't connected to the Olo desktop".into()) };
+                    let (Some(ctrl), Some(ep)) = (h.control.clone(), h.stream_endpoint()) else { return fail("this host isn't connected to the Olo desktop".into()) };
                     let Some(sid) = session_id.filter(|s| h.session_summaries.iter().any(|x| &x.session_id == s)).or_else(|| h.session_summaries.first().map(|s| s.session_id.clone())) else {
                         return fail("this host has no Rex session to forward through".into());
                     };
@@ -11269,7 +11278,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     ForwardState::Failed(why) => Err(why.clone()),
                 };
             }
-            st.hosts.get(host_key).and_then(|h| Some((h.control.clone()?, h.endpoint.clone()?))).ok_or_else(|| format!("host '{host_key}' is not connected"))?
+            st.hosts.get(host_key).and_then(|h| Some((h.control.clone()?, h.stream_endpoint()?))).ok_or_else(|| format!("host '{host_key}' is not connected"))?
         };
         self.create_forward(host_key, &ctrl, ep, session_id, remote_host.to_owned(), remote_port, 0, crate::forwards::Made::Link, false).await.map(|a| a.port())
     }
@@ -11978,6 +11987,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             let terminals_known = terminals_of(&self.state.lock().unwrap_or_else(|e| e.into_inner()).blocks, &host_key).max(panes_at_loss);
             let mut agent_issue = None;
             let connected = async {
+                // Resolve once before opening any speculative data streams.
+                // A second local listener can appear while the helper starts.
+                let endpoint = match &endpoint {
+                    RexEndpoint::Local { autostart } => RexEndpoint::Unix(olo_rex_client::discover_or_start_local_socket(*autostart).await?),
+                    ep => ep.clone(),
+                };
                 // The host is reached first (over SSH: signed in to):
                 // from here its streams are opened side by side. (Not
                 // before: a host that can't be reached, or whose key
@@ -12089,11 +12104,13 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 let client_id = ctrl.client_id().map(str::to_owned);
                 let token = ctrl.reconnect_token().map(str::to_owned);
                 let (status, version, hosts_resp, km_resp, boot) = (status.ok(), version.ok().map(|r| r.payload), hosts_resp.ok().map(|r| r.payload), km_resp.ok(), boot?);
-                Ok::<_, olo_rex_client::RexError>((ctrl, events, client_id, token, status, version, hosts_resp, km_resp, boot, spares, verified_ssh, sock))
+                Ok::<_, olo_rex_client::RexError>((ctrl, events, client_id, token, status, version, hosts_resp, km_resp, boot, spares, verified_ssh, sock, endpoint))
             }
             .await;
             match connected {
-                Ok((ctrl, mut events, client_id, token, status, version, hosts_resp, km_resp, boot, spares, verified_ssh, sock)) => {
+                Ok((ctrl, mut events, client_id, token, status, version, hosts_resp, km_resp, boot, spares, verified_ssh, sock, transport)) => {
+                    let configured = endpoint;
+                    let endpoint = transport;
                     let SessionSnapshot { seq: boot_seq, rows: summaries, views: initial_views, tickets: pre_tickets } = boot;
 
                     // Spawn one strictly-FIFO input writer task for this host connection so rapid
@@ -12315,7 +12332,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             h.conn_state = HostConnState::Connected;
                             h.connection_lost = None;
                             h.server_socket = sock.clone();
-                            h.endpoint = Some(endpoint.clone());
+                            h.endpoint = Some(configured);
                             h.verified_ssh = verified_ssh;
                             h.clear_protocol();
                             h.capabilities = Some(ctrl.capabilities());
@@ -13071,6 +13088,10 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 return;
             }
             let (ep, pre_ticket) = match start {
+                StreamStart::Open(RexEndpoint::Local { .. }, ticket) => {
+                    let Some(endpoint) = host.stream_endpoint() else { return };
+                    (endpoint, ticket)
+                }
                 StreamStart::Open(endpoint, ticket) => (endpoint, ticket),
                 StreamStart::Retry(expected, tab) => {
                     if g.has_ended() || !g.stream_retry.as_ref().is_some_and(|actual| Arc::ptr_eq(actual, expected)) {
@@ -13080,7 +13101,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     if window.window_id != tab || !panes_shown(window).contains(&bk.block_id.as_str()) || !files::attaches(info, Some(&ctrl)) {
                         return;
                     }
-                    let Some(endpoint) = host.endpoint.clone() else { return };
+                    let Some(endpoint) = host.stream_endpoint() else { return };
                     (endpoint, None)
                 }
             };
