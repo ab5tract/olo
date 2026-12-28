@@ -155,11 +155,19 @@ action changeInk(text: Text) for line rex.colors {
     keepSlot(colorSlot)
 }
 
+action applyChannels() for line rex.colors {
+    changeInk(hsl(channels[0], channels[1] / 100, channels[2] / 100).hex)
+}
+
 action editChannel(value: Num) for line rex.colors {
     channels[hslPart] = value
-    // Editing hue or saturation on black does not change the hex value.
-    // Keep both settings until the user raises the lightness.
-    changeInk(hsl(channels[0], channels[1] / 100, channels[2] / 100).hex)
+    applyChannels()
+}
+
+action editPlane(value: Color) for line rex.colors {
+    if value.strong > 0 { channels[0] = value.hue }
+    channels[1] = value.strong * 100
+    applyChannels()
 }
 
 action colorPage(page: Text) for line rex.colors {
@@ -290,17 +298,20 @@ view channelRamp(value: Int, limit: Int) for line rex.colors {
     Text(hex, color: swatchText(hex), fill: read_color(hex) ?? theme.text, mono: true, id: "channel-hex")
 }
 
+view colorPlane() for line rex.colors {
+    // Keep the selected hue and saturation even on black or white.
+    ColorPicker(hsl(channels[0], channels[1] / 100, 0.5), plane: true, id: "color-plane-{colorSlot}",
+        name: "Hue and saturation", change: editPlane,
+        tip: "Drag around the center to change hue. Drag out to increase saturation.")
+}
+
 view themeHsl() for line rex.colors {
     let limit = if hslPart == 0 { 359 } else { 100 }
     let value = min(round(channels[hslPart]), limit)
-    if window.short {
-        Row(gap: 12, align: .center, id: "channel-pair") {
-            Column(width: 112, gap: 6, align: .start) { channelNumber(value, limit) }
-            Toolbar(grow: 1, density: .compact) { channelRamp(value, limit) }
-        }
-    } else {
-        Toolbar(density: .compact) { channelNumber(value, limit) }
-        Toolbar(density: .compact) { channelRamp(value, limit) }
+    Row(gap: 6, align: .center, id: "channel-pair") {
+        colorPlane()
+        Column(gap: 6, align: .start) { channelNumber(value, limit) }
+        Toolbar(grow: 1, density: .compact) { channelRamp(value, limit) }
     }
 }
 

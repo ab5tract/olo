@@ -191,9 +191,35 @@ fn preferences(n: &Node) -> Result<Book, String> {
     Ok(book)
 }
 
+// No native surface, input field or ambient gesture can be nested in a
+// pane. A sheet still needs a click on its own provider-labelled button.
+fn pane_child(n: &Node) -> bool {
+    if n.props.contains_key("context") || n.props.contains_key("drag") {
+        return false;
+    }
+    match n.kind.as_str() {
+        "Button" => n.children.is_empty() && n.callbacks.keys().all(|name| name == "press"),
+        "TerminalTool" => {
+            n.children.is_empty()
+                && n.callbacks.is_empty()
+                && n.string("data").is_empty()
+                && olo_rex::TerminalSheet::named(n.string("sheet")).is_some_and(|sheet| !matches!(sheet, olo_rex::TerminalSheet::QuickApply | olo_rex::TerminalSheet::Host(..)))
+        }
+        "Text" | "Line" | "Bar" | "Space" => n.children.is_empty() && n.callbacks.is_empty(),
+        "Panel" | "Row" | "Column" | "Section" | "Toolbar" | "ActionBar" => n.callbacks.is_empty() && n.children.iter().all(pane_child),
+        _ => false,
+    }
+}
+
 impl Description {
     pub(super) fn read(n: &Node) -> Result<Self, String> {
-        children(n, &["Navigator", "WorkspaceArea", "StatusLine", "AppMenu", "KeyBindings", "CommandBrowser", "PreferenceBook"])?;
+        children(n, &["Navigator", "WorkspaceArea", "StatusLine", "AppMenu", "KeyBindings", "CommandBrowser", "PreferenceBook", "PaneContent"])?;
+        if let Some(content) = optional(n, "PaneContent")? {
+            children(content, &["Panel"])?;
+            if content.string("slot") != "setup" || !pane_child(one(content, "Panel")?) {
+                return Err("Use a display panel with buttons or terminal sheets in the setup pane.".into());
+            }
+        }
         let layout = TerminalLayout {
             resume: text(n, "resume"),
             navigator: optional(n, "Navigator")?.map(navigator).transpose()?,
@@ -263,6 +289,57 @@ mod tests {
     }
 
     #[test]
+    fn quick_terminal_editor_keeps_a_draft_separate_from_other_window_changes() {
+        use otalk_runtime::Runtime;
+        use serde_json::{Value, json};
+
+        fn node(vm: &mut Runtime, key: &str) -> Node {
+            vm.render(346., 220.).unwrap().walk().find(|n| n.key == key).unwrap().clone()
+        }
+
+        fn change(vm: &mut Runtime, key: &str, value: Value) {
+            let callback = node(vm, key).callbacks["change"];
+            vm.invoke(callback, &[value]).unwrap();
+        }
+
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let mut vm = Runtime::new(std::sync::Arc::new(package.effective(&[]).unwrap().compile(&[]).unwrap())).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        let mut saved = json!({"display":"Active","edge":"Top","sizing":"Medium","width":70,"height":50,"colors":"Inherit","controls":"Always","hide":false});
+        change(&mut vm, "workspace", format!("quick:{saved}").into());
+        change(&mut vm, "workspace", "quick-open".into());
+        assert!(node(&mut vm, "quick-apply").flag("disabled"));
+        change(&mut vm, "quick-display", 1.into());
+        change(&mut vm, "quick-edge", 3.into());
+        change(&mut vm, "quick-page", 1.into());
+        change(&mut vm, "quick-size", 3.into());
+        change(&mut vm, "quick-width", 64.into());
+        change(&mut vm, "quick-height", 40.into());
+        change(&mut vm, "quick-page", 3.into());
+        change(&mut vm, "quick-blur", true.into());
+        let tool = node(&mut vm, "quick-apply");
+        assert_eq!(tool.string("sheet"), "quick-apply");
+        assert!(tool.callbacks.is_empty() && !tool.flag("disabled"));
+        let request: Value = serde_json::from_str(tool.string("data")).unwrap();
+        assert_eq!(request["before"], saved);
+        assert_eq!(request["after"], json!({"display":"Pointer","edge":"Right","sizing":"Percent","width":64,"height":40,"colors":"Inherit","controls":"Always","hide":true}));
+        saved["edge"] = "Left".into();
+        change(&mut vm, "workspace", format!("quick:{saved}").into());
+        assert!(node(&mut vm, "quick-apply").flag("disabled"));
+        assert_eq!(vm.state()["quickDraft"]["edge"], "Right");
+        let restore = node(&mut vm, "quick-revert").callbacks["press"];
+        vm.invoke(restore, &[]).unwrap();
+        assert!(node(&mut vm, "quick-apply").flag("disabled"));
+        assert_eq!(vm.state()["quickDraft"], saved);
+        change(&mut vm, "quick-blur", true.into());
+        saved["hide"] = true.into();
+        change(&mut vm, "workspace", format!("quick:{saved}").into());
+        assert!(!node(&mut vm, "quick-done").flag("disabled"));
+        assert_eq!(vm.state()["quickBase"], saved);
+    }
+
+    #[test]
     fn moving_the_minimized_panes_only_accepts_a_known_corner() {
         let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
         let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
@@ -277,6 +354,74 @@ mod tests {
             let tree = vm.render(720., 560.).unwrap();
             assert_eq!(tree.walk().find(|n| n.kind == "PaneGrid").unwrap().string("corner"), expected);
         }
+    }
+
+    #[test]
+    fn the_same_setup_actions_move_into_the_active_pane_and_reflow() {
+        use otalk_runtime::Runtime;
+
+        fn send(vm: &mut Runtime, event: &str) {
+            let id = vm.last_view().walk().find(|n| n.kind == "TerminalLayout").unwrap().callbacks["change"];
+            vm.invoke(id, &[event.into()]).unwrap();
+        }
+
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
+        let mut vm = Runtime::new(std::sync::Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        vm.render(1080., 700.).unwrap();
+        send(&mut vm, "setup:welcome");
+        let inline = vm.render(1080., 700.).unwrap();
+        assert_eq!(inline.walk().filter(|n| n.key == "advance").count(), 1);
+        assert!(!inline.walk().any(|n| n.kind == "PaneContent"));
+        send(&mut vm, "pane:setup");
+        for (w, h, progress) in [(1080., 700., true), (346., 220., false), (1080., 700., true)] {
+            let tree = vm.render(w, h).unwrap();
+            let workspace = tree.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+            assert_eq!(Description::read(workspace).unwrap().layout.resume, "welcome");
+            assert_eq!(one(workspace, "PaneContent").unwrap().string("slot"), "setup");
+            assert_eq!(tree.walk().filter(|n| n.key == "step").count(), 1);
+            assert_eq!(tree.walk().filter(|n| n.key == "advance").count(), 1);
+            assert_eq!(tree.walk().any(|n| n.key == "setup-progress"), progress);
+        }
+        let next = vm.last_view().walk().find(|n| n.key == "advance").unwrap().callbacks["press"];
+        vm.invoke(next, &[]).unwrap();
+        let tree = vm.render(1080., 700.).unwrap();
+        let workspace = tree.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+        assert_eq!(Description::read(workspace).unwrap().layout.resume, "styling");
+        assert_eq!(tree.walk().find(|n| n.key == "setup-progress").unwrap().string("name"), "2 / 6");
+        assert!(tree.walk().any(|n| n.key == "setup-appearance"));
+        send(&mut vm, "pane:");
+        let inline = vm.render(1080., 700.).unwrap();
+        assert!(!inline.walk().any(|n| n.kind == "PaneContent" || n.key == "setup-progress"));
+        assert_eq!(inline.walk().filter(|n| n.key == "setup-appearance").count(), 1);
+    }
+
+    #[test]
+    fn a_pane_cannot_nest_native_surfaces_or_capture_other_controls() {
+        let mut layout = evaluated();
+        let mut content = Node { kind: "PaneContent".into(), ..Default::default() };
+        content.props.insert("slot".into(), "setup".into());
+        content.children.push(Node { kind: "Panel".into(), ..Default::default() });
+        layout.children.push(content.clone());
+        assert!(Description::read(&layout).is_ok());
+        layout.children.push(content);
+        assert!(Description::read(&layout).is_err());
+        layout.children.pop();
+        for kind in ["TerminalLayout", "FolderView", "Field", "CapturePreview", "PaneContent", "ThemeTool"] {
+            let mut tree = layout.clone();
+            tree.children.last_mut().unwrap().children[0].children.push(Node { kind: kind.into(), ..Default::default() });
+            assert!(Description::read(&tree).is_err(), "{kind}");
+        }
+        let mut tool = Node { kind: "TerminalTool".into(), ..Default::default() };
+        tool.props.insert("sheet".into(), "quick-apply".into());
+        layout.children.last_mut().unwrap().children[0].children.push(tool);
+        assert!(Description::read(&layout).is_err());
+        let panel = &mut layout.children.last_mut().unwrap().children[0];
+        panel.children.clear();
+        panel.callbacks.insert("press".into(), 1);
+        assert!(Description::read(&layout).is_err());
     }
 
     #[test]

@@ -329,6 +329,53 @@ fn a_direct_reveal_scrolls_to_the_last_setting_and_back_restores_the_search() {
 }
 
 #[test]
+fn play_uses_the_selected_activity_sound_and_volume_without_a_banner() {
+    use crate::attention::record::Sent;
+    let test = "ui::preferences::panel::tests::play_uses_the_selected_activity_sound_and_volume_without_a_banner";
+    let Some(desk) = crate::ui::client_tests::Desk::open_otalk(test) else { return };
+    let sound = "client.setting.notifications.activity.status_done";
+    let volume = "client.setting.notifications.activity.sound_volume";
+    let edit = |id: &'static str, args: Value| {
+        let run = lint::drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command(id, Some(args), cx)).unwrap());
+        desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), run.finish()).await.unwrap().unwrap_or_else(|e| panic!("{}", e.message)) })
+    };
+    edit("client.setting.notifications.activity.sounds", json!({"value":false}));
+    edit(volume, json!({"value":0.25}));
+    install(Ok(fixture())).unwrap();
+    open(Some(sound)).unwrap();
+    let window = PANEL.lock().unwrap().window.clone().unwrap();
+    let play = || {
+        let at = lint::drawn(&window, |cx| {
+            cx.agent_nodes().into_iter().find(|n| n.role == "Button" && n.enabled && n.name.as_ref().is_some_and(|s| s.as_ref() == words::tr("Play"))).unwrap().bounds.center()
+        });
+        for down in [true, false] {
+            lint::drawn(&window, move |cx| cx.headless_button(at, olo_kit::MouseButton::Left, down)).recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        lint::drawn(&window, |_| ());
+        crate::ui::app().attention.take_sent()
+    };
+    for (value, cue) in [
+        ("loading", "device-added"),
+        ("success", "complete"),
+        ("ready", "service-login"),
+        ("warning", "dialog-warning"),
+        ("error", "dialog-error"),
+        ("attention", "message-new-instant"),
+        ("tap", "bell"),
+    ] {
+        assert_eq!(edit(sound, json!({"sound_name":value}))["sound_name"], value);
+        assert_eq!(play(), [Sent::Cue(cue.into(), 0.25)]);
+    }
+    edit(volume, json!({"increase":1}));
+    assert_eq!(play(), [Sent::Cue("bell".into(), 0.30)]);
+    edit(volume, json!({"decrease":2}));
+    assert_eq!(play(), [Sent::Cue("bell".into(), 0.20)]);
+    edit(volume, json!({"reset":true}));
+    assert_eq!(play(), [Sent::Cue("bell".into(), 0.65)]);
+    window.close();
+}
+
+#[test]
 fn german_setting_values_leave_text_paths_and_action_arguments_alone() {
     let test = "ui::preferences::panel::tests::german_setting_values_leave_text_paths_and_action_arguments_alone";
     if !crate::ui::client_tests::isolated(test, false) {

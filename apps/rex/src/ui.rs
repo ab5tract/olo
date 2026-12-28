@@ -3104,6 +3104,7 @@ impl RexWindow {
         let terminals_shown = Rc::new(std::cell::Cell::new(true));
         let panes_view = cx.new_view(|_| PanesView {
             win_id: id,
+            content: None,
             session: None,
             pinned: restored.as_ref().and_then(|s| s.pinned.clone()),
             presented: None,
@@ -8049,6 +8050,7 @@ impl TextInput for RexWindow {
 /// Output arriving on `rex.data.terminal.v1` invalidates ONLY this child view at vsync!
 pub struct PanesView {
     win_id: WinId,
+    content: Option<onboarding::Content>,
     presented: Option<(olo_rex_client::ControlClient, String, String, String)>,
     pinned: Option<PinnedWorkspace>,
     session: Option<(String, String)>,
@@ -8195,8 +8197,22 @@ impl View for PanesView {
             };
             if fl.layer_kind() == LayerKind::Tiled {
                 let pane = match layout(vp_w, vp_h, cx) {
-                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, win_id, cx),
-                    None => render_single_pane(bk, &host_label, is_local, focused, surface.zoomed, surface.zoomed || surface.tree.is_some(), vp_w, &settings, &active_theme, &metrics, pad, win_id, cx),
+                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx),
+                    None => render_single_pane(
+                        bk,
+                        &host_label,
+                        is_local,
+                        focused,
+                        surface.zoomed,
+                        surface.zoomed || surface.tree.is_some(),
+                        (vp_w, vp_h),
+                        &settings,
+                        &active_theme,
+                        &metrics,
+                        pad,
+                        self,
+                        cx,
+                    ),
                 };
                 layer_stack = layer_stack.child(pane);
             } else {
@@ -8243,8 +8259,8 @@ impl View for PanesView {
                 };
                 let (press_bar, press_corner) = (front.clone(), front.clone());
                 let pane = match tree {
-                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, win_id, cx),
-                    None => render_single_pane(bk, &host_label, is_local, focused, zoomed, false, width, &settings, &active_theme, &metrics, pad, win_id, cx),
+                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, self, cx),
+                    None => render_single_pane(bk, &host_label, is_local, focused, zoomed, false, (width, height), &settings, &active_theme, &metrics, pad, self, cx),
                 };
                 let (moved_bar, moved_corner) = (moved.clone(), moved);
                 let (hk_move, sid_move, lid_move) = (hk.clone(), sid.clone(), lid.clone());
@@ -8405,13 +8421,13 @@ fn render_layout_node(
     active_theme: &TerminalTheme,
     metrics: &Metrics,
     pad: (f32, f32),
-    win_id: WinId,
+    panes: &PanesView,
     cx: &mut olo_kit::Cx<PanesView>,
 ) -> Element {
     if let Some(split) = &node.split {
         let (eff_horiz, ratio, before, after) = area.parts(split);
-        let before_el = render_layout_node(&split.before, before, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, win_id, cx);
-        let after_el = render_layout_node(&split.after, after, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, win_id, cx);
+        let before_el = render_layout_node(&split.before, before, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, panes, cx);
+        let after_el = render_layout_node(&split.after, after, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, panes, cx);
         let split_id = split.split_id.clone();
         let split_id_drag = split.split_id.clone();
         let hk_d = host_key.to_owned();
@@ -8515,7 +8531,7 @@ fn render_layout_node(
     {
         let bk = BlockKey { host_key: host_key.to_owned(), session_id: session_id.to_owned(), block_id: bid.clone() };
         let focused = focus == Some(bid.as_str());
-        return render_single_pane(bk, host_label, is_local, focused, false, true, area.width, settings, active_theme, metrics, pad, win_id, cx);
+        return render_single_pane(bk, host_label, is_local, focused, false, true, (area.width, area.height), settings, active_theme, metrics, pad, panes, cx);
     }
 
     div().size_full()
@@ -8594,14 +8610,16 @@ fn render_single_pane(
     focused: bool,
     zoomed: bool,
     has_splits: bool,
-    pane_w: f32,
+    size: (f32, f32),
     settings: &Settings,
     active_theme: &TerminalTheme,
     metrics: &Metrics,
     pad: (f32, f32),
-    win_id: WinId,
+    panes: &PanesView,
     cx: &mut olo_kit::Cx<PanesView>,
 ) -> Element {
+    let win_id = panes.win_id;
+    let pane_w = size.0;
     let hub = the_hub().clone();
     let br = {
         let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -8631,7 +8649,7 @@ fn render_single_pane(
 
     if creator_name == "com.superlogical.onboarding" {
         if crate::alternate::profile().is_some() {
-            return onboarding::pane(bk, focused, win_id);
+            return onboarding::pane(bk, focused, panes, size, cx);
         }
         let hk_ob = bk.host_key.clone();
         let sid_ob = bk.session_id.clone();

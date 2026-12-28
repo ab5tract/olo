@@ -100,6 +100,12 @@ fn setup_rpcs_follow_the_focused_block_and_never_cross_a_reconnect() {
             host.control = Some(control);
             hub.state.lock().unwrap().hosts.insert("local".into(), host);
             let first = Target::selected(&hub, "local", &view, false).unwrap();
+            let mut guide =
+                Guide { visit: Some(Visit { target: Arc::new(Target::selected(&hub, "local", &view, false).unwrap()), steps: Steps::default(), request: None, refresh: false }), ..Default::default() };
+            let draw: embedded::DrawPane = |_, _, _| None;
+            assert!(guide.content("terminal", draw).is_none());
+            let content = guide.content("setup", draw).unwrap();
+            assert!(content.owner.upgrade().unwrap().current(&hub));
             let (reply, _) = tokio::join!(first.request(&hub, None), async {
                 let (r, reply) = requests.recv().await.unwrap();
                 assert_eq!(r["method"], "com.superlogical.onboarding.state");
@@ -122,6 +128,7 @@ fn setup_rpcs_follow_the_focused_block_and_never_cross_a_reconnect() {
                 view.active_window_id = Some("other".into());
             }
             assert!(pinned.current(&hub));
+            assert!(!content.owner.upgrade().unwrap().current(&hub));
             assert_eq!(first.request(&hub, Some("migrate")).await, None);
             let mut shell = session();
             shell.windows[0].focused_block_id = Some("shell".into());
@@ -133,6 +140,10 @@ fn setup_rpcs_follow_the_focused_block_and_never_cross_a_reconnect() {
                 host.control = Some(next);
             }
             assert!(!first.same(&Target::selected(&hub, "local", &view, false).unwrap()));
+            assert!(!content.owner.upgrade().unwrap().current(&hub));
+            guide.visit = None;
+            assert!(content.owner.upgrade().is_none());
+            assert!(guide.content("setup", draw).is_none());
             assert_eq!(first.request(&hub, Some("finish")).await, None);
             assert!(requests.try_recv().is_err() && after.try_recv().is_err());
         })

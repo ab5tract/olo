@@ -5,7 +5,7 @@ view workspacePreferences() for line rex.preferences {
         PreferenceSection("Startup", id: "prefs-general", category: "General") {
             PreferenceItem("client.setting.interface.app_icon.selection", label: "App icon", editor: "choice", keywords: "launcher icon")
             PreferenceItem("client.setting.interface.app_icon.show_app_icon", label: "Show the app in Deskbar", editor: "choice", keywords: "launcher tray visibility")
-            PreferenceItem("client.setting.interface.launch.show_window", label: "Open a window at startup", editor: "switch", keywords: "login launch startup")
+            PreferenceItem("client.setting.interface.launch.show_window", label: "Open a window at startup", editor: "switch", keywords: "login launch startup quick terminal")
         }
         PreferenceSection("SSH", id: "prefs-remote", category: "Remote hosts") {
             PreferenceItem("client.setting.remote_hosts.ssh.custom_path", label: "Custom socket", editor: "text", keywords: "agent socket path", detail: "Enter an absolute socket path before choosing a custom SSH agent.")

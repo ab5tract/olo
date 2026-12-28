@@ -11,6 +11,7 @@ pub(super) struct Presentation {
     pub menus: Arc<[menu_provider::WorkspaceMenu]>,
     pub visits: HostVisits,
     pub last_host_tools: host_tools::Reported,
+    pub quick_layout: quick_terminal::layout::Watch,
     pub toolbar_hover: bool,
     pub toolbar_reveal: u64,
     pub toolbar_visible: bool,
@@ -25,6 +26,8 @@ pub(super) struct Presentation {
     pub(super) guide: onboarding::Guide,
     pub waiting: Option<(&'static str, tokio::sync::oneshot::Sender<()>)>,
 }
+
+pub(super) type DrawPane = fn(&str, (f32, f32), &mut WindowCx) -> Option<Element>;
 
 /// A session name or ID can be reused by a replacement server. Keep these
 /// visits in the workspace that saw them and on that connection only.
@@ -54,9 +57,10 @@ impl HostVisits {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TerminalSheet {
     Appearance,
+    QuickApply,
     Palette,
     Permissions,
     Shortcuts,
@@ -70,6 +74,7 @@ impl TerminalSheet {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "appearance" => Self::Appearance,
+            "quick-apply" => Self::QuickApply,
             "palette" => Self::Palette,
             "permissions" => Self::Permissions,
             "shortcuts" => Self::Shortcuts,
@@ -84,6 +89,7 @@ impl TerminalSheet {
         match self {
             Self::Host(_, title) => title,
             Self::Appearance => "Appearance…",
+            Self::QuickApply => "Apply",
             Self::Palette => "Command Palette…",
             Self::Permissions => "Host Permissions…",
             Self::Shortcuts => "Shortcuts…",
@@ -138,6 +144,21 @@ impl TerminalSurface {
 
     pub fn element(&self) -> Element {
         self.0.element()
+    }
+
+    /// Draw the current OTalk panel in its provider's pane. The callback
+    /// receives the public slot name and available space, never a block.
+    pub fn pane_content(&self, slot: &str, draw: fn(&str, (f32, f32), &mut WindowCx) -> Option<Element>, cx: &mut WindowCx) {
+        self.0.update(cx, |p, cx| {
+            let Some(view) = &p.panes_view else { return };
+            let content = p.presentation.guide.content(slot, draw);
+            if content.is_some() || view.read(cx).content.is_some() {
+                view.update(cx, |panes, cx| {
+                    panes.content = content;
+                    cx.invalidate();
+                });
+            }
+        });
     }
 
     pub fn menus(&self, cx: &mut WindowCx) -> Vec<Menu> {
@@ -196,6 +217,11 @@ impl TerminalSurface {
                 }
                 _ => return,
             };
+            // A wide window already shows the requested list beside the
+            // terminal. Keep the terminal in front if the window narrows.
+            if matches!(p.side_pane.panes(f32::from(cx.viewport_size().width), 460.), SidePanes::Both(_)) {
+                p.side_pane.show_rest();
+            }
             // Report the opening state once. After that, a VM reply can
             // trail a second sidebar toggle. Sending each reply back as
             // fresh input would keep the two views alternating.
@@ -206,9 +232,16 @@ impl TerminalSurface {
     }
 
     pub fn open_sheet(&self, sheet: TerminalSheet, cx: &mut WindowCx) {
+        self.open_tool(sheet, "", cx);
+    }
+
+    /// A click on the current workspace tool. Only Quick Terminal accepts
+    /// a payload, limited to its display and appearance choices.
+    pub fn open_tool(&self, sheet: TerminalSheet, data: &str, cx: &mut WindowCx) {
         self.0.update(cx, |p, cx| {
             let result = match sheet {
                 TerminalSheet::Host(id, _) => return p.open_host_tool(id, cx),
+                TerminalSheet::QuickApply => quick_terminal::layout::submit(p.id, data),
                 TerminalSheet::Appearance => preferences::open(Some("client.setting.interface.appearance.style")),
                 TerminalSheet::Palette => return p.execute_action("client.palette.toggle", None, cx),
                 TerminalSheet::Permissions => return p.execute_action("client.permissions", None, cx),
@@ -265,6 +298,7 @@ impl RexWindow {
 
     pub(super) fn report_navigation(&mut self, cx: &mut olo_kit::Cx<Self>) {
         self.report_host_tools(cx);
+        self.presentation.quick_layout.report(self.presentation.pinned.as_ref().is_some_and(PinnedWorkspace::quick), cx);
         let mode = self.navigation_mode();
         if self.presentation.last_navigation.replace(mode) != Some(mode) {
             cx.emit(mode.to_owned());
@@ -398,6 +432,16 @@ mod navigation_tests {
                 app.surface.configure(&mode, "", layout(&mode), cx);
                 app.surface.0.update(cx, |v, cx| {
                     assert_eq!(v.side_pane.collapsed(), mode == "focus");
+                    if mode == "sessions" {
+                        // After both replies, narrowing the workspace keeps the terminal.
+                        assert!(matches!(v.side_pane.panes(900., 460.), SidePanes::Both(_)));
+                        assert!(v.shows_terminals(346.));
+                        v.side_pane.toggle();
+                        assert!(!v.shows_terminals(346.));
+                        v.side_pane.toggle();
+                        assert!(v.shows_terminals(346.));
+                        assert!(matches!(v.side_pane.panes(900., 460.), SidePanes::Both(_)));
+                    }
                     v.report_navigation(cx);
                 });
             });

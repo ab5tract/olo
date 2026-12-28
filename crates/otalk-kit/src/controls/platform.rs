@@ -18,6 +18,7 @@ pub(crate) struct Platform {
     pub(crate) workspace: Option<olo_rex::NewWorkspace>,
     action: String,
     capture_on_open: bool,
+    pane_scroll: Option<(String, ScrollHandle)>,
     layout_error: Option<String>,
 }
 
@@ -166,7 +167,19 @@ impl Platform {
             });
         }
         match self.session.as_ref().unwrap() {
-            Session::Terminal(c) => c.configure(n.string("navigation"), n.string("setup"), layout.expect("checked terminal layout"), cx),
+            Session::Terminal(c) => {
+                let page = n.string("setup");
+                let slot = n.children.iter().find(|c| c.kind == "PaneContent").map_or("", |c| c.string("slot"));
+                if slot.is_empty() {
+                    self.pane_scroll = None;
+                } else if self.pane_scroll.as_ref().is_none_or(|(shown, _)| shown != page) {
+                    self.pane_scroll = Some((page.to_owned(), ScrollHandle::new()));
+                }
+                c.configure(n.string("navigation"), page, layout.expect("checked terminal layout"), cx);
+                // Changing the pane invalidates its native view. Do it when
+                // the VM presents a new view, never during a repaint.
+                c.pane_content(slot, Self::content, cx);
+            }
             Session::Files(c) => c.update(cx, |p, cx| p.configure(n.string("mode"), n.flag("navigator"), cx)),
             Session::Activity(c) => {
                 let sections = n.props.get("sections").and_then(Value::as_array).into_iter().flatten().take(32).filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
@@ -219,19 +232,57 @@ impl Platform {
         let Some(sheet) = olo_rex::TerminalSheet::named(n.string("sheet")) else {
             return Button::new("Unavailable").enabled(false).into_element();
         };
+        let body = n.string("data");
+        if !body.is_empty() && (sheet != olo_rex::TerminalSheet::QuickApply || body.len() > 1024) {
+            return Button::new("Unavailable").enabled(false).into_element();
+        }
         let binding = self.binding.clone();
+        let key = n.key.clone();
+        let origin = (n.start, n.end);
+        let data = body.to_owned();
         Button::new(sheet.title())
             .enabled(!n.flag("disabled") && n.callbacks.is_empty() && matches!(self.session, Some(Session::Terminal(_))))
             .on_click(cx.listener(move |w, _, cx| {
                 let platform = &w.controls.platform;
                 if let (Some(old), Some(live), Some(Session::Terminal(pane))) = (&binding, &platform.binding, &platform.session)
                     && Arc::ptr_eq(old, live)
-                    && w.component_view().is_some()
+                    && platform.layout_error.is_none()
+                    && let Some(node) = w.component_node(&key)
+                    && node.kind == "TerminalTool"
+                    && !node.flag("hidden")
+                    && !node.flag("disabled")
+                    && node.callbacks.is_empty()
+                    && (node.start, node.end) == origin
+                    && olo_rex::TerminalSheet::named(node.string("sheet")) == Some(sheet)
+                    && node.string("data") == data
                 {
-                    pane.open_sheet(sheet, cx);
+                    pane.open_tool(sheet, &data, cx);
                 }
             }))
             .into_element()
+    }
+
+    // The pane view lays itself out after the window. Draw the current
+    // panel with the window’s own listeners, using the split’s bounds.
+    fn content(slot: &str, (width, height): (f32, f32), cx: &mut WindowCx) -> Option<Element> {
+        cx.update_main_view(|w: &mut Window, cx| {
+            let platform = &w.controls.platform;
+            if platform.layout_error.is_some() {
+                return None;
+            }
+            let (_, scroll) = platform.pane_scroll.as_ref()?;
+            let view = w.component_view()?;
+            let layout = view.walk().find(|n| n.kind == "TerminalLayout")?;
+            let pane = layout.children.iter().find(|n| n.kind == "PaneContent" && n.string("slot") == slot)?;
+            let panel = pane.children.first()?;
+            let scroller = ScrollView::new(scroll).border(false).auto_hide(true).background(theme::palette().panel_background);
+            let width = (width - scroller.vertical_bar_space()).max(1.).min(panel.number("max_width").unwrap_or(f32::MAX));
+            let flow = Flow::root((width, height), false);
+            let page = w.controls.element(panel, false, false, &w.gestures, flow, cx);
+            let column = div().w_full().min_h(px(height)).flex().flex_col().items_center().justify_center().child(page.w_full());
+            Some(scroller.child(column).into_element())
+        })
+        .flatten()
     }
 
     pub(super) fn element(&self, n: &Node) -> Element {

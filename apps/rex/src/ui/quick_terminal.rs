@@ -9,6 +9,8 @@ use std::{
     sync::{LazyLock, RwLock},
 };
 
+pub(super) mod layout;
+
 const FILE: &str = "quick-terminal.json";
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -38,8 +40,7 @@ impl Address {
     }
 }
 
-/// A window's presentation is private to the native client. Neither its
-/// placement nor its server IDs are provided by the OTalk program.
+/// Only the native client selects the server, session and tab.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PinnedWorkspace {
     address: Address,
@@ -176,22 +177,24 @@ struct Preferences {
     chrome: Chrome,
     hide_on_blur: bool,
     size: Option<(u16, u16)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proportion: Option<(u8, u8)>,
+}
+
+impl Edge {
+    fn anchor(self) -> (bool, bool, bool, bool) {
+        (self == Self::Top, self == Self::Bottom, self == Self::Left, self == Self::Right)
+    }
 }
 
 impl Preferences {
     fn options(&self) -> WindowOptions {
         let (width, height) = self.size.unwrap_or((880, 380));
         let mut opts = WindowOptions::new("Quick Terminal", width.clamp(320, 1200) as f32, height.clamp(220, 740) as f32).no_parent().min_size(320.0, 220.0).restore_key("rex-quick");
-        let anchor = match self.edge {
-            Edge::Free => {
-                opts.keep_size = Some("rex-quick".into());
-                return opts.floating();
-            }
-            Edge::Top => (true, false, false, false),
-            Edge::Bottom => (false, true, false, false),
-            Edge::Left => (false, false, true, false),
-            Edge::Right => (false, false, false, true),
-        };
+        if self.edge == Edge::Free {
+            opts.keep_size = Some("rex-quick".into());
+            return opts.floating();
+        }
         let namespace = match self.display {
             Display::Active => "rex-quick-terminal-active",
             Display::Pointer => "rex-quick-terminal-pointer",
@@ -199,7 +202,7 @@ impl Preferences {
         };
         // The first activation releases the keyboard to OnDemand. A
         // click outside can then return focus to the previous window.
-        opts.layer(namespace, olo_kit::LayerShellLayer::Top, anchor).layer_options(|layer| layer.keyboard = olo_kit::LayerKeyboard::Exclusive)
+        opts.layer(namespace, olo_kit::LayerShellLayer::Top, self.edge.anchor()).layer_options(|layer| layer.keyboard = olo_kit::LayerKeyboard::Exclusive)
     }
 }
 
@@ -228,16 +231,26 @@ pub(crate) fn load_quick_terminal(dir: &Path) -> io::Result<()> {
     if prefs.target.as_ref().is_some_and(|t| !t.valid()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "The saved Quick Terminal tab is invalid."));
     }
+    if prefs.proportion.is_some_and(|(w, h)| !(10..=100).contains(&w) || !(10..=100).contains(&h)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The Quick Terminal size is invalid."));
+    }
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = prefs;
     Ok(())
+}
+
+fn write_preferences(dir: &Path, prefs: &Preferences) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(prefs)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The Quick Terminal settings file is too large."));
+    }
+    olo_kit::store::write_private(&dir.join(FILE), &bytes)
 }
 
 fn save() {
     let Some(dir) = crate::alternate::profile() else { return };
     the_hub().rt.spawn_blocking(move || {
         let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
-        let result = serde_json::to_vec_pretty(&preferences()).map_err(io::Error::from).and_then(|bytes| olo_kit::store::write_private(&dir.join(FILE), &bytes));
-        if let Err(e) = result {
+        if let Err(e) = write_preferences(dir, &preferences()) {
             tracing::warn!(%e, "Could not save Quick Terminal settings");
         }
     });
@@ -254,7 +267,13 @@ fn quick_window() -> Option<WindowHandle<RexWindow>> {
 
 fn reveal(window: WindowHandle<RexWindow>) {
     window.update(|w, cx| {
-        cx.activate_window();
+        if cx.is_shell_surface() && !cx.is_window_active() && w.presentation.pinned.as_ref().is_some_and(PinnedWorkspace::quick) {
+            // A visible layer no longer holds the keyboard after a click outside.
+            // Release it again on activation, as on the first presentation.
+            cx.set_layer_keyboard(olo_kit::LayerKeyboard::Exclusive);
+        } else {
+            cx.activate_window();
+        }
         w.focus.focus(cx);
     });
 }
@@ -558,11 +577,11 @@ impl Preferences {
             .submenu(
                 Menu::new("Size")
                     .item("Small", "quick.small")
-                    .checked(self.size == Some((560, 280)))
+                    .checked(self.proportion.is_none() && self.size == Some((560, 280)))
                     .item("Medium", "quick.medium")
-                    .checked(self.size.is_none())
+                    .checked(self.proportion.is_none() && self.size.is_none())
                     .item("Large", "quick.large")
-                    .checked(self.size == Some((1080, 600))),
+                    .checked(self.proportion.is_none() && self.size == Some((1080, 600))),
             )
             .submenu(
                 Menu::new("Colors")
@@ -587,6 +606,9 @@ impl Preferences {
     }
 
     fn change(&mut self, command: &str) -> bool {
+        if matches!(command, "quick.small" | "quick.medium" | "quick.large") {
+            self.proportion = None;
+        }
         match command {
             "quick.active" => self.display = Display::Active,
             "quick.pointer" => self.display = Display::Pointer,

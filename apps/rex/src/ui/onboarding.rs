@@ -1,5 +1,5 @@
 //! Keep the selected host block in sync with the setup panel in app.otalk.
-//! Only page names cross into the VM. A step never opens a tool or starts a program.
+//! The VM sees the slot and page names. A step never opens a tool or starts a program.
 
 use super::*;
 use olo_rex_client::{ControlClient, SessionView};
@@ -70,7 +70,8 @@ impl Target {
             && tab.is_some_and(|w| {
                 w.window_id == self.tab
                     && crate::workspace::focused(w) == Some(self.key.block_id.as_str())
-                    && w.find_block(&self.key.block_id).is_some_and(|b| b.creator_name == CREATOR && self.ctrl.capabilities().supports_block(b, "state"))
+                    && w.find_block(&self.key.block_id)
+                        .is_some_and(|b| b.creator_name == CREATOR && b.flavor == "com.superlogical.onboarding.onboarding" && self.ctrl.capabilities().supports_block(b, "state"))
             })
     }
 
@@ -219,7 +220,23 @@ enum Update {
     Lost(ControlClient),
 }
 
-pub(super) fn pane(key: BlockKey, focused: bool, id: WinId) -> Element {
+// Hold no control connection past the visit that supplied the page.
+pub(super) struct Content {
+    owner: std::sync::Weak<Target>,
+    draw: embedded::DrawPane,
+}
+
+pub(super) fn pane(key: BlockKey, focused: bool, panes: &PanesView, size: (f32, f32), cx: &mut WindowCx) -> Element {
+    if focused
+        && let Some(body) = &panes.content
+        && let Some(target) = body.owner.upgrade()
+        && target.key == key
+        && target.current(the_hub())
+        && let Some(panel) = (body.draw)("setup", size, cx)
+    {
+        return panel;
+    }
+    let id = panes.win_id;
     let label = if focused { "Get Started…" } else { "Focus Pane" };
     div().size_full().flex().items_center().justify_center().child(Button::new(label).on_click(move |_, _| {
         let Some(window) = wins().map.get(&id).filter(|slot| slot.selection.matches(&key.host_key, Some(&key.session_id), focused.then_some(key.block_id.as_str()))).map(|slot| slot.handle.clone())
@@ -255,6 +272,11 @@ pub(crate) fn changed(key: BlockKey, ctrl: &ControlClient, payload: Option<&Valu
 }
 
 impl Guide {
+    pub(super) fn content(&self, slot: &str, draw: embedded::DrawPane) -> Option<Content> {
+        let visit = self.visit.as_ref().filter(|_| slot == "setup")?;
+        Some(Content { owner: Arc::downgrade(&visit.target), draw })
+    }
+
     // Only an explicit Get Started request resumes a local page.
     // Server events and the frame acknowledgement keep their exact step.
     pub(super) fn remember(&mut self, page: &str) {
@@ -286,6 +308,11 @@ impl Guide {
             }
             self.visit = None;
             self.show("", cx);
+            if next.is_none() {
+                cx.emit("pane:".to_owned());
+            }
+        } else if next.is_some() {
+            cx.emit("pane:setup".to_owned());
         }
         if let Some(target) = next {
             let mut visit = Visit { target: Arc::new(target), steps: Steps::default(), request: None, refresh: false };
@@ -342,6 +369,7 @@ impl Guide {
                 if !target.current(the_hub()) {
                     self.visit = None;
                     self.show("", cx);
+                    cx.emit("pane:".to_owned());
                     cx.invalidate();
                     return;
                 }

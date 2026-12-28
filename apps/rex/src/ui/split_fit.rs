@@ -29,7 +29,7 @@ impl Minimum {
 #[derive(Clone, Copy)]
 pub(super) struct Area {
     pub width: f32,
-    height: f32,
+    pub height: f32,
     line: f32,
     stack: bool,
 }

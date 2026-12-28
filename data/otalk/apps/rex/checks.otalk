@@ -275,11 +275,31 @@ check rex.colors "Keep the hue on black until the lightness changes." {
     expect screen.text("channel-hex") == "#0000ff"
     expect screen.count("Workspace") == 1
     resize(760, 540)
-    expect !screen.has("channel-pair")
+    expect screen.has("channel-pair")
+    expect screen.has("Hue and saturation")
     expect screen.text("channel-hex") == "#0000ff"
     resize(346, 220)
     click("undo-ink")
     expect screen.text("channel-hex") == "#000000"
+}
+
+check rex.colors "Pick a hue on black before raising lightness." {
+    given themePage = "HSL"
+    given savedColors = ColorDraft(colors: filled(262, with: "#000000"))
+    given colorDraft = ColorDraft(colors: filled(262, with: "#000000"))
+    given hexDraft = "#000000"
+    resize(346, 220)
+    fill("Hue and saturation", with: "#0000ff")
+    expect screen.text("channel-hex") == "#000000"
+    expect screen.text("Hue") == "240"
+    click("Lightness")
+    fill("Lightness", with: "50")
+    expect screen.text("channel-hex") == "#0000ff"
+    resize(760, 540)
+    fill("Hue and saturation", with: "#ff0000")
+    expect screen.text("channel-hex") == "#ff0000"
+    click("undo-ink")
+    expect screen.text("channel-hex") == "#0000ff"
 }
 
 check rex.colors "Swap the last two colors and revert both." {
@@ -352,4 +372,52 @@ check rex.colors "Keep an unsaved theme through a short tile and ask before disc
     expect !screen.has("undo-ink")
     expect !screen.has("theme-search")
     expect screen.count("Workspace") == 1
+}
+
+check rex.quick "Choose an edge and display without replacing the terminal." {
+    given quickLoaded = true
+    click("quick-settings")
+    resize(346, 220)
+    expect screen.count("Workspace") == 1
+    click("Right")
+    click("Pointer")
+    expect screen.checked("Right")
+    expect screen.checked("Pointer")
+    click("Revert")
+    expect screen.checked("Top")
+    expect screen.checked("Active window")
+    click("quick-done")
+    expect !screen.has("quick-apply")
+    expect screen.count("Workspace") == 1
+}
+
+check rex.quick "Keep the percentage choices while moving between pages." {
+    given quickOpen = true
+    given quickLoaded = true
+    given quickPage = 1
+    resize(330, 207)
+    click("Percent of display")
+    expect screen.has("quick-width")
+    expect screen.has("quick-height")
+    click("When inactive")
+    click("Hide when inactive")
+    expect screen.checked("Hide when inactive")
+    click("Size")
+    expect screen.checked("Percent of display")
+    click("Defaults")
+    expect screen.checked("Medium")
+    expect !screen.has("quick-width")
+    click("When inactive")
+    expect !screen.checked("Hide when inactive")
+    expect screen.count("Workspace") == 1
+}
+
+check rex.quick "A floating window remembers its size." {
+    given quickLoaded = true
+    given quickOpen = true
+    given quickDraft = QuickLayout(edge: "Free")
+    expect !screen.has("quick-display")
+    click("Size")
+    expect screen.has("quick-free")
+    expect !screen.has("quick-size")
 }

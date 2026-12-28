@@ -306,6 +306,7 @@ impl Controls {
             | Control::NavigationAction
             | Control::HostTree
             | Control::ActivityList
+            | Control::PaneContent
             | Control::WorkspaceArea
             | Control::TabStrip
             | Control::Breadcrumbs

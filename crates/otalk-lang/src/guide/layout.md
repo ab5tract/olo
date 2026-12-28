@@ -560,6 +560,12 @@ offer pane actions and a taskbar for minimized panes. Use an empty
 `actions` list when the grid should have no header buttons. Keep the
 Find bar in the layout even when the user has no search open.
 
+Rex reports “pane:setup” when the focused pane can show Get Started and
+“pane:” when it leaves. Put one Panel in PaneContent("setup") under
+TerminalLayout. The setup-page layer target shows how to use Text, Bar,
+buttons and TerminalTool sheets in a pane. Leave that slot out to keep
+the pane’s Get Started button. An ordinary terminal keeps its inline guide.
+
 Use a `CommandPage` under the workspace's `CommandBrowser` for a group
 of related commands. A page can contain other pages. Rex keeps the
 query, selection and scroll position by page id. Give each page a

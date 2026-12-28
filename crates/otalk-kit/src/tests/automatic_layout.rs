@@ -2281,11 +2281,13 @@ const COMPONENTS: &str = r#"app Components {
             ThemeTool("load", data: "current", name: "Load", change: s => label=s)
             ActivityBrowser("Overview", ["Overview", "CPU"], change: s => label=s)
             TerminalTool("devices")
+            TerminalTool("quick-apply", data: to_text(label), name: "Apply")
             TerminalLayout(navigation: "sessions", setup: "welcome", resume: "welcome", change: s => label=s) {
                 Navigator(mode: "sessions") {
                     NavigationItem("Sessions", key: "sessions", icon: "terminal") { HostTree(preview_rows: 2); NavigationAction("Add Host…", command: "app.add_host") }
                     NavigationItem("Activity", key: "activity", icon: "pulse") { ActivityList(preview_rows: 4, minimap: true) }
                 }
+                PaneContent("setup") { Panel() { Text("Setup") } }
                 WorkspaceArea() {
                     TabStrip(new_tab: true, child_tabs: true, icons: true, orientation: "preference")
                     Breadcrumbs()
@@ -2389,6 +2391,7 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
         (LEDGER, "Hours A"),
         (DAY, "Booked"),
         (date_picker::LOG, calendar.as_str()),
+        (color_plane::CHANNELS, "Wheel"),
         (READINGS, "Spanish phrases"),
         (SUBJECTS, "Photo title"),
         (FIELDS, "Heading"),

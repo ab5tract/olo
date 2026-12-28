@@ -19,3 +19,4 @@ Work in local and remote terminals. Each window keeps its own view of the worksp
 - Choose a group to find commands, see shortcuts, or edit a binding. {rex.commands}
 - Search by page, label or setting ID. Revert undoes edits since opening Preferences. Defaults resets the chosen scope. {rex.preferences}
 - In Theme Colors you can try a palette, swap colors and undo edits. Save and Delete ask for confirmation. {rex.colors}
+- Quick Terminal Settings changes the position, size, colors and controls. Apply saves them. Hiding the window leaves its programs running. {rex.quick}

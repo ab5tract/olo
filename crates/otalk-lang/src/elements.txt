@@ -107,7 +107,7 @@ VolumePicker(action: Text, change: (Text) -> Nothing) | Choose a volume or folde
 UsageMap(action: Text, collector: Bool, change: (Text) -> Nothing) | Inspect a folder with an interactive ring chart, list and collector in DiskUsage.
 FolderView(mode: Text, navigator: Bool, change: (Text) -> Nothing) | Browse a folder with Tracker's native commands. Choose list, icons, mini or columns.
 ActivityBrowser(section: Text, sections: List<Text>, change: (Text) -> Nothing) | Show a named Activity page with a sidebar for the available sections.
-TerminalTool(sheet: Text) | requires sheet | Open a native terminal sheet from a user click. Use palette, appearance, agents, permissions, migration, devices or shortcuts.
+TerminalTool(sheet: Text, data: Text) | requires sheet | Open a native terminal sheet from a user click. Use palette, appearance, agents, permissions, migration, devices or shortcuts. Only quick-apply accepts data, a Quick Terminal layout edit.
 CapturePreview(window: Bool, border: Bool, pointer: Bool, delay: Int, filename: Text, format: Int, change: (Text) -> Nothing) | The current capture with its dimensions and status. Only native capture controls can take or save a picture.
 CaptureDestination() | The native save folder menu for the current capture.
 CaptureActions() | Trusted controls for copying, recording, taking and saving screenshots.
@@ -121,6 +121,7 @@ NavigationItem(label: Text, key: Text, icon: Text) { } | requires label key | Of
 NavigationAction(label: Text, command: Text) | requires label command | Add a user action to this list.
 HostTree(preview_rows: Int) | List the connected accounts, hosts, sessions and tabs. Set preview_rows to 1 through 6 for a pane preview on each tab.
 ActivityList(preview_rows: Int, minimap: Bool) | Show the current activity with search and scope controls. Set preview_rows to 1 through 6 for a pane preview. Enable minimap to show pane positions in each tab.
+PaneContent(slot: Text) { } | requires slot | Put a Panel inside a focused workspace pane. Rex offers "setup" for Get Started. Only display controls, buttons and existing terminal sheets are available.
 WorkspaceArea() { } | Arrange the active document, its tabs and contextual controls.
 TabStrip(new_tab: Bool, child_tabs: Bool, icons: Bool, orientation: Text) | Use preference, above, below, left or right. A saved side takes priority.
 Breadcrumbs() | Show the route back to a parent item.

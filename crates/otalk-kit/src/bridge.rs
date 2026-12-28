@@ -197,7 +197,7 @@ pub(crate) struct Window {
     game: bool,
     player: crate::tones::Player,
     silent_through: u64,
-    gestures: gestures::Gestures,
+    pub(crate) gestures: gestures::Gestures,
     access: Panel,
     picture: Option<Picture>,
     pending: Option<Arc<Snapshot>>,
