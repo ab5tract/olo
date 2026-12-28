@@ -2,6 +2,8 @@
 //! package. PackageKit checks its signature and asks for authorization.
 //! A change of repository or installation method belongs to the administrator.
 
+mod candidate;
+
 use olo_rex_client::{
     ControlClient, RexEndpoint, ServerVersion,
     manage::upgrade::{self, Activation, Channel, Installation, Runtime},
@@ -142,12 +144,7 @@ fn installed() -> Result<Installed, String> {
 
 fn choose(before: &Installed, updates: &[Package]) -> Result<(String, String), String> {
     let mut choices = updates.iter().filter_map(|p| {
-        let mut fields = p.id.split(';');
-        let (name, version, arch, repo) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
-        if name != "rex" || arch != before.arch || fields.next().is_some() || !matches!(repo, "rex" | "Rex" | "pkgs.superlogical.com") {
-            return None;
-        }
-        let version = upgrade::package_update(before.method, before.channel, &before.version, version)?;
+        let version = candidate::target(before.method, before.channel, &before.arch, &before.version, p)?;
         Some((p.id.clone(), version))
     });
     let first = choices.next().ok_or("PackageKit has no verified Rex update for this channel.")?;
