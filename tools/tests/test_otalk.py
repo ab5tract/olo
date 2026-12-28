@@ -21,6 +21,35 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_layout_capture_keeps_the_window_pixels_at_fractional_scale(self):
+        from PIL import Image
+        from struct import pack
+
+        driver = script("otalk-layouts")
+        with tempfile.TemporaryDirectory() as folder:
+            session = Mock(scratch=Path(folder), out=Path(folder))
+            width, height = 10, 9
+            pixels = bytes(range(4 * width)) * 4 + bytes(4 * width * 5)
+            data = pack("<II", width, height) + pixels
+
+            def save(op, *, path, format, as_shown):
+                self.assertEqual((op, format, as_shown), ("screenshot", "rgba", mode == "night"))
+                Path(path).write_bytes(data)
+
+            session.ipc.side_effect = save
+            window = {"frame": dict(x=1, y=2, width=4, height=3)}
+            for mode in ("light", "dark", "night"):
+                driver["Layouts"].frame_picture(session, mode, window, mode, 1.5)
+                with Image.open(Path(folder) / f"{mode}.png") as image:
+                    self.assertEqual(image.size, (6, 4))
+                    self.assertEqual(image.tobytes(), pixels[128:152] + bytes(72))
+                self.assertFalse((Path(folder) / "frame.rgba").exists())
+            for data in (b"short", pack("<II", width, height) + pixels[:-1], pack("<II", 0, height)):
+                with self.assertRaises(ValueError):
+                    driver["Layouts"].frame_picture(session, "invalid", window, mode, 1.5)
+                self.assertFalse((Path(folder) / "frame.rgba").exists())
+                self.assertFalse((Path(folder) / "invalid.png").exists())
+
     def test_upkeep_reads_the_visible_property_value_beside_its_caption(self):
         driver = script("otalk-layouts")
         area = dict(width=840, height=560)
