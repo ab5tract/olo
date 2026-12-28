@@ -346,6 +346,10 @@ pub(crate) struct FramePace {
     /// Number of the last input that needs the targets in the current
     /// layout. The stage sets it before posting to the window's looper.
     pub(crate) targeted: AtomicU64,
+    /// A press, release or drop still belongs to the displayed targets
+    /// when it arrives during a deferred draw. Wheel and pinch input
+    /// must leave that draw a chance to run.
+    pub(crate) last_action: AtomicU64,
 }
 
 /// How long a new size waits for the looper to lay out for it before
@@ -848,14 +852,16 @@ impl Stage {
         let number = self.input_sent();
         // Hover and drag previews follow whatever moves under the pointer.
         // An action belongs to what was there when it arrived.
-        if matches!(
+        let action = matches!(
             input,
             PlatformInput::MouseDown(_)
                 | PlatformInput::MouseUp(_)
-                | PlatformInput::ScrollWheel(_)
-                | PlatformInput::Pinch(_)
                 | PlatformInput::FileDrop(FileDropEvent::Submit { .. } | FileDropEvent::Contents { .. } | FileDropEvent::Dropped(_))
-        ) {
+        );
+        if action {
+            self.pace.last_action.store(number, Ordering::Release);
+        }
+        if action || matches!(input, PlatformInput::ScrollWheel(_) | PlatformInput::Pinch(_)) {
             self.pace.targeted.store(number, Ordering::Release);
         }
         self.link.send(WindowEvent::Input(input, number, command, keycode));

@@ -1874,9 +1874,13 @@ impl<'a> WindowCx<'a> {
         }
         // A busy looper tries to draw between messages. Keep the hit
         // targets for input already queued, or a press can select the
-        // row moving into place. Later input can't put this draw off.
+        // row moving into place. On a retry, a second press can already
+        // be waiting behind the first release. Keep its targets too,
+        // without extending the wait for a continuous scroll.
         if self.core.flush_after == 0 {
             self.core.flush_after = self.core.pace.targeted.load(std::sync::atomic::Ordering::Acquire);
+        } else if self.core.answered < self.core.pace.last_action.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
         }
         if self.core.answered < self.core.flush_after {
             return false;
