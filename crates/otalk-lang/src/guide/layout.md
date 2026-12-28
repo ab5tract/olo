@@ -142,8 +142,10 @@ Give a long button a `short` caption if one is clear. A toolbar of
 buttons measures the translated labels, then tries short captions and
 smaller text at the same button height. A short window can move trailing
 commands into **More**. The menu keeps the full names, checkmarks and
-disabled states. Keep fields, primary actions and destructive buttons
-in view. Those toolbars wrap when necessary.
+disabled states. Put the most useful action first. A `TerminalTool` in
+a toolbar keeps its native title and opens the same sheet from **More**.
+Keep fields, primary actions and destructive buttons in view. Those
+toolbars wrap when necessary.
 
 ## Translate a caption
 
@@ -573,13 +575,26 @@ unique id and keep the tree within 64 pages and six levels.
 In a `PreferenceBook`, use `category` to group related pages and
 `keywords` to make a control easy to find by another name.
 
-An optional ReportBook inside TerminalLayout arranges the protected
-Diagnostics window. Each ReportPage has a title and one or more
-ReportValue labels. Use each source once. Rex supplies client, server,
-state, api, client_min, client_max, server_max and routes. Developer mode
-adds sessions, tabs, panes and warnings. Pages with no available fields
-stay hidden. Reports accept no callbacks. Values stay in the native
-window, outside OTalk state and previews.
+An optional ReportBook inside TerminalLayout arranges up to four pages
+in the protected Diagnostics window. Give each ReportPage a title and
+one or more ReportValue labels. Use each source once. Rex takes a
+snapshot when the window opens. Reopen it to see changes.
+
+All users can see client, server, state, api, client_min, client_max,
+server_min, server_max and routes. Developer mode adds these sources.
+
+- managed, restart_count and exit_empty show whether a device policy
+  applies, how many settings need a restart and whether the server stops
+  when its last session closes. resumed describes the control connection.
+- listed_sessions counts entries in the host’s session list. sessions,
+  tabs and panes count loaded views. session_revision gives the active
+  session’s revision. warnings counts keyboard diagnostics.
+- stream_state describes the selected pane’s stream. frame_rows and
+  frame_images count rows and image placements in its last cached frame.
+  If the renderer is busy, the report shows these values as unavailable.
+
+Rex skips pages with no visible fields. Reports accept no callbacks.
+Values stay in the native window, outside OTalk state and previews.
 
 Give each view its own place in a noninteractive container. Leave the
 file menus and consent dialogs with their native owners. For a standalone

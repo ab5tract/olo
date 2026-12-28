@@ -18,6 +18,15 @@ pub(super) struct Minimum {
 }
 
 impl Minimum {
+    pub(super) fn fits(self, (width, height): (f32, f32)) -> bool {
+        width >= self.width && height >= self.height
+    }
+
+    pub(super) fn for_height(cell: (f32, f32), pad: (f32, f32), header: f32, scale: f32, available: f32) -> Self {
+        let regular = Self::new(cell, pad, header, scale);
+        if header > 0. && available < regular.height { Self::new(cell, pad, 0., scale) } else { regular }
+    }
+
     pub(super) fn new(cell: (f32, f32), pad: (f32, f32), header: f32, scale: f32) -> Self {
         // Metrics::grid_size clamps to two columns and one row even if
         // there is no space to draw them. Check the space before splitting.
@@ -80,6 +89,19 @@ mod tests {
 
     fn split(direction: olo_rex_client::SplitDirection, ratio: f64, before: LayoutNode, after: LayoutNode) -> LayoutNode {
         LayoutNode { rect: [0.; 4], block_id: None, split: Some(SplitNode { split_id: "split".into(), direction, ratio, before: Box::new(before), after: Box::new(after) }) }
+    }
+
+    #[test]
+    fn short_splits_give_the_last_visible_terminal_row_priority_over_headers() {
+        let pair = split(Horizontal, 0.5, pane("first"), pane("second"));
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let minimum = |h| Minimum::for_height((8., 16.), (6., 5.), 24., scale, h);
+            assert!(minimum(45.).fits((160., 45.)));
+            assert!(!minimum(45.).fits((160., 44.)));
+            assert!(!minimum(45.).fits((139., 45.)));
+            assert!(Area::fit(&pair, 346., 26., Some(minimum(26.))).is_some());
+            assert!(Area::fit(&pair, 346., 25., Some(minimum(25.))).is_none());
+        }
     }
 
     #[test]

@@ -224,16 +224,50 @@ fn workspaceLayout(mode: Text) -> WorkspaceLayout for lines rex.layout, rex.chro
 // @end
 
 
+// @id migration-review
 view migrationReview() for line rex.setup {
+    let compact = window.short && window.narrow
+    let review = migrationStatus == "problems" || migrationStatus == "unavailable"
+    let resumeFirst = !compact || migrationStatus == "loaded"
+    let retryFirst = !resumeFirst && !review && migrationStatus != "checking"
     Panel(density: .compact) {
-        Text(migrationMessage(migrationStatus), lines: 3, id: "migration-status")
-        let busy = migrationStatus == "checking"
+        if compact {
+            Text(migrationBrief(migrationStatus), lines: 2, id: "migration-brief")
+        } else {
+            Text(migrationMessage(migrationStatus), lines: 3, id: "migration-status")
+        }
         Toolbar(density: .compact) {
-            TerminalTool("migration-return", name: "Return to Setup", id: "migration-return", disabled: busy)
+            if resumeFirst { resumeSetupTool() }
+            if review {
+                TerminalTool("shortcuts", name: "Shortcuts…", id: "migration-shortcuts")
+            }
+            if retryFirst { reloadSettingsTool() }
             Space()
             TerminalTool("migration-dismiss", name: "Dismiss", id: "migration-dismiss")
-            TerminalTool("migration-reload", name: "Reload Settings", id: "migration-reload", disabled: busy || migrationStatus == "unavailable")
+            if !resumeFirst { resumeSetupTool() }
+            if !retryFirst && migrationStatus != "unavailable" { reloadSettingsTool() }
         }
+    }
+}
+// @end
+
+view resumeSetupTool() for line rex.setup {
+    TerminalTool("migration-return", name: "Return to Setup", id: "migration-return", disabled: migrationStatus == "checking")
+}
+
+view reloadSettingsTool() for line rex.setup {
+    TerminalTool("migration-reload", name: "Reload Settings", id: "migration-reload", disabled: migrationStatus == "checking")
+}
+
+fn migrationBrief(status: Text) -> Text for line rex.setup {
+    match status {
+        "checking" => "Checking the workspace…"
+        "unchanged" => "Same settings. Check the agent’s file."
+        "problems" => "Check Shortcuts ▸ More ▸ Next Problem."
+        "loaded" => "Settings loaded. No shortcut warnings."
+        "failed" => "Couldn’t confirm. Check the agent pane."
+        "unavailable" => "Check the bindings in Shortcuts."
+        _ => "Review first. Reload runs local Rex code."
     }
 }
 
@@ -241,10 +275,10 @@ fn migrationMessage(status: Text) -> Text for line rex.setup {
     match status {
         "checking" => "Checking the workspace…"
         "unchanged" => "Rex reloaded the same settings. Check which file the agent changed."
-        "problems" => "Rex found shortcut problems. Review them in Commands and Shortcuts."
+        "problems" => "Rex found shortcut problems. Open Shortcuts and choose More ▸ Next Problem."
         "loaded" => "Rex loaded the changed settings without reporting any shortcut problems."
         "failed" => "Rex couldn’t confirm the change. Check the agent pane before trying again."
-        "unavailable" => "This server can’t confirm a settings change. Check the shortcuts by hand."
+        "unavailable" => "This server can’t confirm a settings change. Open Shortcuts to check the current bindings."
         _ => "Review the agent’s changes first. Reload Settings runs your local Rex configuration."
     }
 }

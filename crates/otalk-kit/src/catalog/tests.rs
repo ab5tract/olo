@@ -30,7 +30,19 @@ fn german_report_captions_keep_the_native_field_sources() {
     assert_eq!(pages.iter().map(|n| n.props["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Versionen", "API", "Arbeitsbereich", "Routen"]);
     assert_eq!(pages[1].children[0].props["label"], "Ausgewählte API");
     assert_eq!(pages[1].children[0].props["source"], "api");
-    assert_eq!(pages[2].children[3].props["source"], "warnings");
+    let fields = pages.iter().flat_map(|page| &page.children).map(|v| (v.props["source"].as_str().unwrap(), v.props["label"].as_str().unwrap())).collect::<BTreeMap<_, _>>();
+    assert_eq!(fields["warnings"], "Tastaturdiagnosen");
+    assert_eq!(fields["server_min"], "Niedrigste Server-API");
+    assert_eq!(fields["managed"], "Verwaltetes Gerät");
+    assert_eq!(fields["exit_empty"], "Bei leerem Server beenden");
+    assert_eq!(fields["restart_count"], "Einstellungen mit Neustartbedarf");
+    assert_eq!(fields["listed_sessions"], "Aufgelistete Sitzungen");
+    assert_eq!(fields["sessions"], "Geladene Sitzungen");
+    assert_eq!(fields["session_revision"], "Revision der aktiven Sitzung");
+    assert_eq!(fields["resumed"], "Steuerverbindung fortgesetzt");
+    assert_eq!(fields["stream_state"], "Ausgewählter Datenstrom");
+    assert_eq!(fields["frame_rows"], "Zeilen im letzten Frame");
+    assert_eq!(fields["frame_images"], "Bildpositionen im letzten Frame");
 }
 
 #[test]
@@ -263,6 +275,60 @@ fn only_fixed_outcomes_can_use_a_catalog_case() {
     let mut next = vm.render(520., 380.).unwrap();
     words.translate(&mut next, vm.program());
     assert_eq!(next.nodes[4].label(), "Show");
+}
+
+#[test]
+fn german_rex_migration_offers_the_matching_recovery_on_the_same_workspace() -> Result<()> {
+    let (mut vm, mut words) = german_demo("rex")?;
+    vm.advance(0)?;
+    let mut view = vm.render(346., 220.)?;
+    for (status, review, reload) in [
+        ("waiting", false, Some(true)),
+        ("checking", false, Some(false)),
+        ("problems", true, Some(true)),
+        ("checking", false, Some(false)),
+        ("loaded", false, Some(true)),
+        ("unavailable", true, None),
+        ("idle", false, None),
+    ] {
+        let workspace = view.walk().find(|n| n.key == "workspace").unwrap();
+        vm.invoke(workspace.callbacks["change"], &[json!(format!("migration:{status}"))])?;
+        view = vm.render(346., 220.)?;
+        words.translate(&mut view, vm.program());
+        assert_eq!(view.walk().filter(|n| n.kind == "TerminalLayout").count(), 1);
+        let retry = view.walk().find(|n| n.key == "migration-reload");
+        assert_eq!(retry.map(|n| !n.flag("disabled")), reload, "{status}");
+        let shortcuts = view.walk().find(|n| n.key == "migration-shortcuts");
+        assert_eq!(shortcuts.is_some(), review, "{status}");
+        if let Some(button) = shortcuts {
+            assert_eq!(button.kind, "TerminalTool");
+            assert_eq!(button.string("sheet"), "shortcuts");
+            assert_eq!(button.string("name"), "Tastenkürzel …");
+            assert!(button.callbacks.is_empty() && button.string("data").is_empty());
+        }
+        if status != "idle" {
+            let first = match status {
+                "problems" | "unavailable" => "migration-shortcuts",
+                "checking" => "migration-dismiss",
+                "loaded" => "migration-return",
+                _ => "migration-reload",
+            };
+            let tool = view.walk().find(|n| n.kind == "TerminalTool" && n.key.starts_with("migration-")).unwrap();
+            assert_eq!(tool.key, first, "{status}");
+            assert!(!tool.flag("disabled"));
+        }
+        if status == "problems" {
+            assert_eq!(view.walk().find(|n| n.key == "migration-brief").unwrap().text(), "„Tastenkürzel“ ▸ „Mehr“ ▸ „Nächstes Problem“");
+            let mut wide = vm.render(840., 560.)?;
+            words.translate(&mut wide, vm.program());
+            assert!(wide.walk().find(|n| n.key == "migration-status").unwrap().text().contains("„Nächstes Problem“"));
+            let tools: Vec<_> = wide.walk().filter(|n| n.kind == "TerminalTool" && n.key.starts_with("migration-")).map(|n| n.key.as_str()).collect();
+            assert_eq!(tools, ["migration-return", "migration-shortcuts", "migration-dismiss", "migration-reload"]);
+            // The next callback must come from the most recent render.
+            view = wide;
+        }
+    }
+    Ok(())
 }
 
 #[test]

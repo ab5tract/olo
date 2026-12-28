@@ -62,10 +62,37 @@ check rex.setup "Move through setup without authorizing anything." {
 
 check rex.setup "Review a settings change without losing the workspace." {
     given migrationStatus = "problems"
+    expect screen.count("migration-shortcuts") == 1
     expect screen.has("migration-return")
     expect screen.has("migration-dismiss")
     expect screen.has("migration-reload")
-    expect screen.text("migration-status") == "Rex found shortcut problems. Review them in Commands and Shortcuts."
+    expect screen.text("migration-status") == "Rex found shortcut problems. Open Shortcuts and choose More ▸ Next Problem."
+    expect screen.count("workspace") == 1
+    resize(346, 220)
+    expect screen.text("migration-brief") == "Check Shortcuts ▸ More ▸ Next Problem."
+    expect screen.count("migration-shortcuts") == 1
+    expect screen.count("migration-return") == 1
+    expect screen.count("migration-dismiss") == 1
+    expect screen.count("migration-reload") == 1
+    expect screen.count("workspace") == 1
+    resize(840, 560)
+    expect screen.has("migration-status")
+    expect !screen.has("migration-brief")
+}
+
+check rex.setup "Review shortcuts when the server cannot check changes." {
+    given migrationStatus = "unavailable"
+    expect screen.count("migration-shortcuts") == 1
+    expect !screen.has("migration-reload")
+    expect screen.has("migration-dismiss")
+    expect screen.has("migration-return")
+    expect screen.count("workspace") == 1
+}
+
+check rex.setup "A successful reload clears the shortcut warning." {
+    given migrationStatus = "loaded"
+    expect !screen.has("migration-shortcuts")
+    expect screen.has("migration-reload")
     expect screen.count("workspace") == 1
 }
 
@@ -139,11 +166,15 @@ check rex.commands "Custom bindings can be found separately." {
 check rex.reports "Keep the report pages attached to the workspace after a layout change." {
     expect screen.has("reports-versions")
     expect screen.has("reports-selected")
+    expect screen.has("reports-server-min")
+    expect screen.has("reports-managed")
     expect screen.has("reports-streams")
     click("Focus")
     resize(346, 220)
     expect screen.count("reports-api") == 1
     expect screen.count("reports-warnings") == 1
+    expect screen.count("reports-revision") == 1
+    expect screen.count("reports-rows") == 1
 }
 
 check rex.preferences "Changing the window layout keeps its settings available." {

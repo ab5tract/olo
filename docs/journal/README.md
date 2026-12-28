@@ -6,6 +6,30 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-28
 
+### Reload Settings from More
+
+*10:16*
+
+When the setup controls need more room, OTalk puts the later commands in More. Reload Settings now waits for the workspace to regain focus. Once the shortcut warning clears, Return to Setup takes the first spot.
+
+![Reload Settings from More](2026-12-28/101648-reload-settings-from-more.png)
+
+### Room for the prompt in both panes
+
+*10:16*
+
+The same window now keeps the notice and its close button below the terminals. Showing or dismissing the notice leaves the programs at the same size.
+
+![Room for the prompt in both panes](2026-12-28/101648-room-for-the-prompt-in-both-panes.png)
+
+### A notice covered the split in Rex
+
+*10:16*
+
+Before the fix, at 1.5× the status row disappeared from this small window. The message about sending a prompt covered the divider and the last lines of both terminals.
+
+![A notice covered the split in Rex](2026-12-28/101648-a-notice-covered-the-split-in-rex.png)
+
 ### All Tabs in a tiled Rex window
 
 *08:32*

@@ -8,6 +8,8 @@ pub(super) struct Presentation {
     pub navigator: Option<navigation_rail::Navigator>,
     pub panes: WorkspaceArea,
     pub status_parts: Option<status_parts::StatusParts>,
+    pub compact_terminal: bool,
+    pub inline_notice: bool,
     pub menus: Arc<[menu_provider::WorkspaceMenu]>,
     pub visits: HostVisits,
     pub last_host_tools: host_tools::Reported,

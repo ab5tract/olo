@@ -5489,7 +5489,7 @@ impl RexWindow {
         let waiting = self.window_requests.review.pending();
         let compact_screen = active_screen_id.is_some() && f32::from(cx.viewport_size().height) < 300.0;
         let receiving = alternate && active && owns_keys && self.terminals_shown.get() && self.pending_focus.is_none();
-        let (terminal, copy_mode, target) = self
+        let (terminal, copy_mode, target, transfer) = self
             .focused_block_key()
             .and_then(|bk| {
                 let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -5500,7 +5500,8 @@ impl RexWindow {
                 } else {
                     None
                 };
-                Some((block.is_terminal, block.copy_mode.as_ref().map(CopyMode::status_text), target))
+                let transfer = status.shows(Kind::Transfer).then(|| block.upload_progress.clone()).flatten();
+                Some((block.is_terminal, block.copy_mode.as_ref().map(CopyMode::status_text), target, transfer))
             })
             .unwrap_or_default();
         if alternate {
@@ -5510,7 +5511,15 @@ impl RexWindow {
         let copy_mode = if self.copy_history.is_some() { Some(format!("{}  Esc", olo_kit::words::tr("Searching…"))) } else { copy_mode };
         let mut modes = mode_status::Modes::new(copy_mode);
         let sidebar_only = matches!(side_layout, SidePanes::Pane);
-        let show_status = waiting || self.problem.is_some() || !(compact_screen || status.is_empty()) || (sidebar_only && modes.active());
+        // The OTalk page can leave a short workspace inside a tall window.
+        // Keep the tab strip, heading and a readable row ahead of idle status.
+        let compact_terminal = alternate && terminal && self.presentation.compact_terminal && !sidebar_only;
+        // A heading takes the place of the terminal's top padding. Counting
+        // both can push the status row out at a fractional scale.
+        let pane_room = split_fit::header(preferences.as_deref()) + STATUS_ROW_H + m::TIGHT;
+        let status_threshold = frame.strip_height() + STATUS_ROW_H + 2. + style::line_pixels(scale) / scale + pane_room;
+        let notice_threshold = status_threshold + 2. * (m::TIGHT + m::LABEL_ROW);
+        let show_status = waiting || self.problem.is_some() || transfer.is_some() || !(compact_terminal || compact_screen || status.is_empty()) || (sidebar_only && modes.active());
         if !show_status {
             frame.place_modes(&mut modes);
         }
@@ -5708,10 +5717,12 @@ impl RexWindow {
 
         // Keep a floating notice inside the work area. The tab strip,
         // Find bar and pane controls are separate click targets.
+        let in_status = self.presentation.inline_notice && show_status && !waiting;
         let mut notice = preferences.as_deref().zip(self.floating_notice()).map(|(model, text)| {
             let available = if sidebar_only { total_w } else { frame.width(total_w - side_w) };
-            preferences::appearance::notice(model, text, self.notice.serial, available, cx)
+            preferences::appearance::notice(model, text, self.notice.serial, available, in_status, cx)
         });
+        let inline_notice = if in_status { notice.take() } else { None };
         let panes_el = if !sidebar_only && let Some(notice) = notice.take() {
             let header = sess_info
                 .as_ref()
@@ -5849,7 +5860,7 @@ impl RexWindow {
         // went with each word: the panes above it lost and regained a
         // row each time, which to a program in a terminal is the window
         // resized twice. The second design review.)
-        let line = match self.feedback_line(cx) {
+        let line = match inline_notice.or_else(|| self.feedback_line(cx)) {
             _ if waiting && self.problem.is_none() => {
                 StringView::new("Hide the Rex windows to review the update after transfers finish.").size(style::SMALL_SIZE).height(STATUS_ROW_H).cut(true).into_any_element()
             }
@@ -5869,11 +5880,17 @@ impl RexWindow {
             (g.follow, g.paused_unseen, g.streaming, !g.doc.entries.is_empty())
         });
         let indicators = (show_status && tr_status.is_none() && status.has_indicators()).then(|| self.host_has()).flatten();
-        let transfer = (show_status && status.shows(Kind::Transfer))
-            .then(|| self.focused_block_key())
-            .flatten()
-            .and_then(|bk| hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned())
-            .and_then(|b| b.lock().unwrap_or_else(|e| e.into_inner()).upload_progress.clone());
+        if alternate {
+            root = root.on_bounds_changed(cx.listener(move |w, bounds: &Bounds<Pixels>, cx| {
+                let compact = f32::from(bounds.size.height) < status_threshold;
+                let inline = f32::from(bounds.size.height) < notice_threshold;
+                if compact != w.presentation.compact_terminal || inline != w.presentation.inline_notice {
+                    w.presentation.compact_terminal = compact;
+                    w.presentation.inline_notice = inline;
+                    cx.invalidate();
+                }
+            }));
+        }
         let jump_live_cb = cx.msg(WinMsg::TranscriptDo(crate::transcript_view::TranscriptDo::JumpToLive));
         let transcript_tail_status = tr_status.and_then(|(follow, unseen, is_live_agent, has_entries)| {
             if !has_entries || !status.shows(Kind::Transcript) {
@@ -8411,13 +8428,13 @@ impl View for PanesView {
         });
 
         let focus = crate::workspace::focused(&win_view);
+        let area = self.area.get();
         let minimum = crate::alternate::profile().map(|_| {
             let model = crate::settings::otalk::current();
             preferences::appearance::follow_focus(hk, sid, &win_view, focus, &model, cx);
             let header = if settings.pane_header_behavior == BarBehavior::Always { split_fit::header(Some(&model)) } else { 0. };
-            split_fit::Minimum::new(metrics.cell, pad, header, scale)
+            split_fit::Minimum::for_height(metrics.cell, pad, header, scale, f32::from(area.height))
         });
-        let area = self.area.get();
         let vp_h = f32::from(area.height);
         let vp_w = if minimum.is_some() && f32::from(area.width) > 0. { f32::from(area.width) } else { self.width.unwrap_or_else(|| f32::from(cx.viewport_size().width)).max(200.) };
         let can_minimize = crate::workspace::surfaces(&win_view).nth(1).is_some();
@@ -9010,13 +9027,14 @@ fn render_single_pane(
     let git_info = hub.git_info_for(&bk, &pwd);
 
     let preferences = crate::alternate::profile().map(|_| crate::settings::otalk::current());
-    let show_header = (has_splits || zoomed) && settings.pane_header_behavior == BarBehavior::Always || (zoomed && preferences.is_none());
+    let header_h = split_fit::header(preferences.as_deref());
+    let room = preferences.is_none() || split_fit::Minimum::new(metrics.cell, pad, header_h, metrics.scale).fits(size);
+    let show_header = room && (has_splits || zoomed) && settings.pane_header_behavior == BarBehavior::Always || (zoomed && preferences.is_none());
     let hover = preferences.as_ref().is_some_and(|model| model.text("client.setting.interface.panes.headers") == "on_hover");
-    let temporary = !show_header && preferences.is_some() && {
+    let temporary = room && !show_header && preferences.is_some() && {
         let headers = cx.window_state::<preferences::appearance::Headers>();
         headers.revealed.as_ref() == Some(&bk) || (hover && headers.hovered.as_ref() == Some(&bk))
     };
-    let header_h = split_fit::header(preferences.as_deref());
     let header_el: Option<Element> = if show_header || temporary {
         // (What the pane is called: `hub::pane_title`.)
         let header_title = title.clone();

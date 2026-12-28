@@ -18,6 +18,10 @@ pub struct ReportBook(Vec<ReportPage>);
 
 static BOOK: Mutex<Option<ReportBook>> = Mutex::new(None);
 
+const PUBLIC: &[&str] = &["client", "server", "state", "api", "server_min", "server_max", "client_min", "client_max", "routes"];
+const DEVELOPER: &[&str] =
+    &["managed", "restart_count", "exit_empty", "resumed", "listed_sessions", "sessions", "tabs", "panes", "warnings", "session_revision", "stream_state", "frame_rows", "frame_images"];
+
 impl ReportBook {
     /// Validate the whole book before replacing a live workspace description.
     pub fn new(pages: Vec<ReportPage>) -> Result<Self, String> {
@@ -32,7 +36,7 @@ impl ReportBook {
                 return Err("Each report page needs its own title and at least one value.".into());
             }
             for (source, label) in &page.fields {
-                let known = matches!(source.as_str(), "client" | "server" | "state" | "api" | "server_max" | "client_min" | "client_max" | "sessions" | "tabs" | "panes" | "warnings" | "routes");
+                let known = PUBLIC.contains(&source.as_str()) || DEVELOPER.contains(&source.as_str());
                 if !known || !fields.insert(source) || !caption(label) {
                     return Err("Check the report labels and use each report source at most once.".into());
                 }
@@ -58,36 +62,101 @@ pub(super) enum Snapshot {
 
 const TITLE: &str = "Olo Rex Client Diagnostics";
 
+struct Stream {
+    state: &'static str,
+    frame: Option<(usize, usize)>,
+}
+
+impl Stream {
+    // Read one pane's last frame. Never wait for output or ask the renderer to draw.
+    fn selected(view: &RexWindow, state: &HubState, session: &olo_rex_client::SessionView) -> Option<Self> {
+        if !view.terminals_shown.get() || view.presentation.ghost || view.pending_focus.is_some() || view.active_screen.is_some() {
+            return None;
+        }
+        let block = match &view.presentation.pinned {
+            Some(pin) => {
+                if pin.location() != (view.active_host.as_str(), session.session_id.as_str()) {
+                    return None;
+                }
+                crate::workspace::focused(session.windows.iter().find(|w| w.window_id == pin.tab())?)?
+            }
+            None => selected_block(session)?,
+        };
+        let key = BlockKey { host_key: view.active_host.clone(), session_id: session.session_id.clone(), block_id: block.to_owned() };
+        let pane = state.blocks.get(&key)?.try_lock().ok()?;
+        if !pane.is_terminal {
+            return None;
+        }
+        let state = if pane.has_ended() {
+            tr("Ended")
+        } else if pane.stream_retry.is_some() {
+            tr("Failed")
+        } else if pane.data_connected && pane.input_ready {
+            tr("Ready")
+        } else {
+            tr("Waiting")
+        };
+        let frame = pane.frame.header.as_ref().map(|_| (pane.frame.order.len(), pane.frame.placements.len()));
+        Some(Self { state, frame })
+    }
+}
+
 impl Snapshot {
-    pub(super) fn new(host: &HostRuntime, developer: bool) -> Self {
+    pub(super) fn new(view: &RexWindow, state: &HubState, host: &HostRuntime, developer: bool) -> Self {
         let book = BOOK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(book) = &*book else { return Self::Summary(windows::diagnostics(host, developer)) };
-        let connected = host.conn_state == HostConnState::Connected;
-        let api = host.control.as_ref().filter(|_| connected).map(|c| c.capabilities());
+        let connected = host.conn_state == HostConnState::Connected && host.control.as_ref().is_none_or(|c| !c.is_closed());
+        let control = host.control.as_ref().filter(|_| connected);
+        let api = control.map(|c| c.capabilities());
+        let version = host.server_version.as_ref().filter(|_| connected);
+        let status = host.server_status.as_ref().filter(|_| connected && developer);
+        let policy = status.and_then(|s| s.device_policy.as_ref());
+        let session = view.active_session.as_ref().filter(|_| connected && developer).and_then(|sid| host.sessions.get(sid));
+        let stream = session.and_then(|s| Stream::selected(view, state, s));
+        let frame = stream.as_ref().and_then(|s| s.frame);
         let number = |n: Option<u32>| n.filter(|n| *n != 0).map_or_else(|| tr("Unknown").to_owned(), |n| n.to_string());
+        let flag = |value| match value {
+            Some(true) => tr("Yes").to_owned(),
+            Some(false) => tr("No").to_owned(),
+            None => tr("Not reported").to_owned(),
+        };
         let mut pages = Vec::new();
         for page in &book.0 {
             let mut rows = Vec::new();
             for (source, label) in &page.fields {
+                if !developer && !PUBLIC.contains(&source.as_str()) {
+                    continue;
+                }
                 let value = match source.as_str() {
                     "state" => tr(match host.conn_state {
-                        HostConnState::Connected => "Connected",
+                        HostConnState::Connected if connected => "Connected",
+                        HostConnState::Connected | HostConnState::Disconnected => "Disconnected",
                         HostConnState::Connecting => "Connecting…",
                         HostConnState::Reconnecting { .. } => "Reconnecting…",
-                        HostConnState::Disconnected => "Disconnected",
                         HostConnState::Error(_) => "Error",
                     })
                     .to_owned(),
                     "client" => env!("CARGO_PKG_VERSION").to_owned(),
-                    "server" => windows::server_number(host).unwrap_or_else(|| tr("Unknown")).to_owned(),
+                    "server" => windows::server_number(host).filter(|_| connected).unwrap_or_else(|| tr("Unknown")).to_owned(),
                     "api" => number(api.as_ref().map(|a| a.api_revision)),
                     "client_min" => number(api.as_ref().map(|a| a.offered.min)),
                     "client_max" => number(api.as_ref().map(|a| a.offered.max)),
-                    "server_max" => number(host.server_version.as_ref().filter(|_| connected).map(|v| v.api_revision).or_else(|| api.as_ref().map(|a| a.api_server_revision))),
-                    "sessions" if developer => host.sessions.len().to_string(),
-                    "tabs" if developer => host.sessions.values().map(|s| s.windows.len()).sum::<usize>().to_string(),
-                    "panes" if developer => host.sessions.values().flat_map(|s| &s.windows).map(|w| w.all_blocks().count()).sum::<usize>().to_string(),
-                    "warnings" if developer => host.keymap_diagnostics.len().to_string(),
+                    "server_min" => number(version.map(|v| v.api_min_revision).filter(|n| *n != 0).or_else(|| api.as_ref().map(|a| a.api_min_revision))),
+                    "server_max" => number(version.map(|v| v.api_revision).filter(|n| *n != 0).or_else(|| api.as_ref().map(|a| a.api_server_revision))),
+                    _ if !connected && DEVELOPER.contains(&source.as_str()) => tr("Unavailable").to_owned(),
+                    "managed" => flag(policy.map(|p| p.managed)),
+                    "restart_count" => policy.map_or_else(|| tr("Not reported").to_owned(), |p| p.restart_required.len().to_string()),
+                    "exit_empty" => flag(status.map(|s| s.exit_empty)),
+                    "resumed" => flag(control.and_then(|c| c.welcome.client.as_ref()).map(|c| c.resumed)),
+                    "listed_sessions" => host.session_summaries.len().to_string(),
+                    "session_revision" => session.map_or_else(|| tr("Unavailable").to_owned(), |s| s.revision.to_string()),
+                    "stream_state" => stream.as_ref().map_or_else(|| tr("Unavailable").to_owned(), |s| s.state.to_owned()),
+                    "frame_rows" => frame.map_or_else(|| tr("Unavailable").to_owned(), |(rows, _)| rows.to_string()),
+                    "frame_images" => frame.map_or_else(|| tr("Unavailable").to_owned(), |(_, images)| images.to_string()),
+                    "sessions" => host.sessions.len().to_string(),
+                    "tabs" => host.sessions.values().map(|s| s.windows.len()).sum::<usize>().to_string(),
+                    "panes" => host.sessions.values().flat_map(|s| &s.windows).map(|w| w.all_blocks().count()).sum::<usize>().to_string(),
+                    "warnings" => host.keymap_diagnostics.len().to_string(),
                     "routes" => {
                         let mut routes = String::new();
                         if connected {

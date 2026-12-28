@@ -936,6 +936,51 @@ fn input_split(desk: &Desk) -> (BlockKey, BlockKey) {
 }
 
 #[test]
+fn a_short_split_shows_its_notice_in_the_status_line_without_resizing() {
+    let Some((desk, _)) = shell("a_short_split_shows_its_notice_in_the_status_line_without_resizing") else { return };
+    input_split(&desk);
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            v.side_pane.set_collapsed(true);
+            v.presentation.status_parts = Some(status_parts::StatusParts::new([("grid".into(), String::new(), true)]).unwrap());
+            cx.invalidate();
+        })
+        .unwrap();
+    });
+    let grids = || drawn(&desk.window, |cx| cx.agent_nodes().into_iter().filter(|n| n.role == "Terminal").map(|n| n.bounds).collect::<Vec<_>>());
+    // The migration commands leave just under 115 points at 1.5×.
+    for (scale, height) in [1., 1.25, 1.5, 1.75, 2.].into_iter().flat_map(|scale| [(scale, 142.), (scale, 114.), (scale, 106.)]) {
+        let size = olo_kit::size(px(346.), px(height));
+        drawn(&desk.window, move |cx| {
+            cx.set_headless_scale(scale);
+            cx.resize_window(size);
+        });
+        olo_kit::lint::until_drawn(&desk.window, "a compact workspace", move |_: &mut RexWindow, cx| cx.scale_factor() == scale && !cx.resize_pending() && cx.viewport_size() == size);
+        redraw(&desk);
+        let before = grids();
+        assert_eq!(before.len(), 2);
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                v.notice.say("Prompt placed. Press Return in the terminal to send it.", Duration::from_secs(30));
+                cx.invalidate();
+            })
+            .unwrap();
+        });
+        assert_eq!(grids(), before);
+        let bottom = before.iter().map(|r| f32::from(r.bottom())).fold(0., f32::max);
+        drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            for prefix in [olo_kit::words::tr("Dismiss Notice"), "Prompt placed."] {
+                let row = nodes.iter().find(|n| n.name.as_ref().is_some_and(|s| s.starts_with(prefix))).unwrap();
+                assert!(row.bounds.top() >= px(bottom) && row.bounds.bottom() <= size.height, "{prefix} at {scale}: {:?}", row.bounds);
+            }
+        });
+        desk.run("client.notice.dismiss");
+        assert_eq!(grids(), before);
+    }
+}
+
+#[test]
 fn dismissing_a_notice_stays_inside_the_grid_clear_of_pane_and_tab_controls() {
     let Some((desk, _)) = shell("dismissing_a_notice_stays_inside_the_grid_clear_of_pane_and_tab_controls") else { return };
     input_split(&desk);

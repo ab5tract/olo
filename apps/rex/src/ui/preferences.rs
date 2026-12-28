@@ -133,12 +133,12 @@ fn setting(id: &str, args: Value) -> ProviderRun {
     }
 }
 
-pub(super) fn diagnostics(host: &str) -> ProviderRun {
+pub(super) fn diagnostics(view: &RexWindow) -> ProviderRun {
     let Some(hub) = app_hub() else { return ProviderRun::refused("Open a workspace to view diagnostics.") };
     let snapshot = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(host) = state.hosts.get(host) else { return ProviderRun::refused("The selected host is no longer available.") };
-        report::Snapshot::new(host, otalk::current().developer_mode())
+        let Some(host) = state.hosts.get(&view.active_host) else { return ProviderRun::refused("The selected host is no longer available.") };
+        report::Snapshot::new(view, &state, host, otalk::current().developer_mode())
     };
     snapshot.open();
     ProviderRun::done(Value::Null)

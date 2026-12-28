@@ -17,7 +17,7 @@ Work in local and remote terminals. Each window keeps its own view of the worksp
 - Menus follow the current selection. Changing tabs updates the live tab list. {rex.menus}
 - The app supplies defaults. Your keyboard profile, Rex bindings and saved shortcuts can override them. {rex.keys}
 - Choose a group to find commands, see shortcuts, or edit a binding. {rex.commands}
-- Diagnostics shows the selected host’s versions, connection and routes. Developer mode adds workspace counts. Reopen the report after a connection changes. {rex.reports}
+- Diagnostics shows host versions and routes. Developer mode adds server policy, sessions and frame counts. Reopen to refresh. {rex.reports}
 - Search by page, label or setting ID. Revert undoes edits since opening Preferences. Defaults resets the chosen scope. {rex.preferences}
 - In Theme Colors you can try a palette, swap colors and undo edits. Save and Delete ask for confirmation. {rex.colors}
 - Quick Terminal Settings controls placement, size and appearance. Set its desktop shortcut in Keyboard. Programs keep running while hidden. {rex.quick}

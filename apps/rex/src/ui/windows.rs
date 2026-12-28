@@ -158,7 +158,7 @@ impl RexWindow {
                 let id = self.id;
                 Some(ProviderRun::waiting(|permit| async move { tokio::task::spawn_blocking(move || toggle_visibility(id, &permit)).await.map_err(|e| e.to_string())? }))
             }
-            "app.diagnostics" if crate::alternate::profile().is_some() => Some(preferences::diagnostics(&self.active_host)),
+            "app.diagnostics" if crate::alternate::profile().is_some() => Some(preferences::diagnostics(self)),
             "app.diagnostics" => Some(blocking(|| {
                 preferences("rex", Some("diagnostics".into()))?;
                 Ok(Value::Null)
