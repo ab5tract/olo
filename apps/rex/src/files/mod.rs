@@ -40,11 +40,11 @@ fn leaf(s: &str) -> bool {
     clean(s) && !s.contains('/') && !matches!(s, "." | "..")
 }
 
-pub(super) fn terminal(b: &BlockInfo) -> bool {
+pub(crate) fn terminal(b: &BlockInfo) -> bool {
     b.creator_name == TERMINAL || (b.creator_name.is_empty() && b.flavor.starts_with("com.superlogical.terminal."))
 }
 
-pub(super) fn ready(b: &BlockInfo) -> bool {
+pub(crate) fn ready(b: &BlockInfo) -> bool {
     b.availability.as_ref().is_none_or(|a| a.is_ready())
 }
 

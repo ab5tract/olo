@@ -225,6 +225,57 @@ fn hosted_command_shift_searches_backwards_then_enters_copy_mode() {
 }
 
 #[test]
+fn a_shell_broadcast_skips_browser_and_viewer_input_in_a_mixed_tab() {
+    let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::a_shell_broadcast_skips_browser_and_viewer_input_in_a_mixed_tab") else { return };
+    let profile = crate::test_dir::new("rex-broadcast-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    crate::ui::client_tests::select_copy_test_pane(&desk);
+    let key = |id: &str| BlockKey { host_key: "work".into(), session_id: "S".into(), block_id: id.into() };
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        for (id, creator, flavor) in [("files", "fs", "browser"), ("image", "viewer", "file"), ("later", "terminal", "shell")] {
+            let name = format!("com.superlogical.{creator}");
+            let mut block = crate::hub::BlockRuntime::new(40, 12, &state.active_theme());
+            block.creator_name = name.clone();
+            block.data_connected = true;
+            block.input_ready = true;
+            state.blocks.insert(key(id), Arc::new(Mutex::new(block)));
+            let view = state.hosts.get_mut("work").unwrap().sessions.get_mut("S").unwrap();
+            view.active_window_id = Some("W".into());
+            view.windows[0].focused_block_id = Some("B".into());
+            view.windows[0].layers[0].blocks.push(olo_rex_client::BlockInfo {
+                block_id: id.into(),
+                creator_name: name.clone(),
+                flavor: format!("{name}.{flavor}"),
+                ui: vec!["terminal".into()],
+                ..Default::default()
+            });
+        }
+        let view = state.hosts.get_mut("work").unwrap().sessions.get_mut("S").unwrap();
+        view.windows[0].layers[0].layout = serde_json::from_value(json!({"split":{
+            "split_id":"row","direction":"vertical","ratio":0.5,
+            "before":{"split":{"split_id":"top","direction":"horizontal","ratio":0.5,"before":{"block_id":"B"},"after":{"block_id":"files"}}},
+            "after":{"split":{"split_id":"bottom","direction":"horizontal","ratio":0.5,"before":{"block_id":"image"},"after":{"block_id":"later"}}}
+        }}))
+        .unwrap();
+    }
+    app().broadcast_windows.insert(("work".into(), "S".into(), "W".into()));
+    let mut writes = desk.hub.test_terminal_writes("work");
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            assert_eq!(v.input_target_blocks(&key("B")), [key("B"), key("later")]);
+            assert!(v.input_target_blocks(&key("files")).is_empty());
+            assert!(v.input_target_blocks(&key("image")).is_empty());
+            let press = KeyDownEvent { keystroke: olo_kit::Keystroke::parse("j->j").unwrap(), is_held: false };
+            v.handle_terminal_key(&press, cx);
+            v.insert_text("雪", cx);
+        })
+        .unwrap();
+    });
+    assert_eq!(writes(), [json!(["S", "B", "j"]), json!(["S", "later", "j"]), json!(["S", "B", "雪"]), json!(["S", "later", "雪"]),]);
+}
+
+#[test]
 fn an_unbound_browser_key_reaches_its_provider_once_with_text_and_release() {
     let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::an_unbound_browser_key_reaches_its_provider_once_with_text_and_release") else { return };
     let profile = crate::test_dir::new("rex-provider-key-");
@@ -256,6 +307,7 @@ fn an_unbound_browser_key_reaches_its_provider_once_with_text_and_release() {
         cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "s".into()), cx)).unwrap();
     });
     desk.hub.test_action_queue(&control);
+    app().broadcast_windows.insert(("local".into(), "s".into(), "w".into()));
     app().keymap.rebuild(&[], &[], &[]);
     drawn(&desk.window, move |cx| {
         cx.update_main_view(|v: &mut RexWindow, cx| {
@@ -264,11 +316,50 @@ fn an_unbound_browser_key_reaches_its_provider_once_with_text_and_release() {
             v.handle_terminal_key(&pressed, cx);
             pressed.is_held = true;
             v.handle_terminal_key(&pressed, cx);
-            v.release_configured_key(&olo_kit::KeyUpEvent { keystroke: pressed.keystroke }, cx);
             v.insert_text("山川", cx);
         })
         .unwrap();
     });
+    // Keep the browser's physical press down while a shell gains focus.
+    // A repeat must reach neither pane. Send the release to the browser once.
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let mut shell = crate::hub::BlockRuntime::new(40, 12, &TerminalTheme::default());
+        shell.data_connected = true;
+        shell.input_ready = true;
+        let shell_key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "shell".into() };
+        state.blocks.insert(shell_key, Arc::new(Mutex::new(shell)));
+        let tab = &mut state.hosts.get_mut("local").unwrap().sessions.get_mut("s").unwrap().windows[0];
+        tab.layers[0].blocks.push(olo_rex_client::BlockInfo {
+            block_id: "shell".into(),
+            owner: Some(control.client_id().unwrap().to_owned()),
+            creator_name: "com.superlogical.terminal".into(),
+            flavor: "com.superlogical.terminal.shell".into(),
+            ui: vec!["terminal".into()],
+            ..Default::default()
+        });
+        tab.layers[0].layout = serde_json::from_value(json!({"split":{
+            "split_id":"pair","direction":"horizontal","ratio":0.5,
+            "before":{"block_id":"b"},"after":{"block_id":"shell"}
+        }}))
+        .unwrap();
+        tab.focused_block_id = Some("shell".into());
+    }
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            assert_eq!(v.focused_block_key().unwrap().block_id, "shell");
+            v.focus.focus(cx);
+        })
+        .unwrap();
+    });
+    let keystroke = || olo_kit::Keystroke::parse("j->j").unwrap();
+    let repeat = KeyDownEvent { keystroke: keystroke(), is_held: true };
+    drawn(&desk.window, move |cx| cx.headless_key_event(repeat)).recv_timeout(Duration::from_secs(3)).unwrap();
+    for _ in 0..2 {
+        let up = olo_kit::KeyUpEvent { keystroke: keystroke() };
+        drawn(&desk.window, move |cx| cx.headless_key_event(up)).recv_timeout(Duration::from_secs(3)).unwrap();
+    }
+    drawn(&desk.window, |_| ());
     let source = Source::capture(&desk.hub.state.lock().unwrap(), "local").unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel();
     assert!(desk.hub.queue_client_action(&source, async move {
@@ -276,7 +367,7 @@ fn an_unbound_browser_key_reaches_its_provider_once_with_text_and_release() {
     }));
     desk.hub.rt.block_on(async {
         tokio::time::timeout(Duration::from_secs(4), async {
-            for (phase, text) in [("press", "j"), ("repeat", "j"), ("release", ""), ("paste", "山川")] {
+            for (phase, text) in [("press", "j"), ("repeat", "j"), ("paste", "山川"), ("release", "")] {
                 let (request, reply) = loop {
                     let (request, reply) = requests.recv().await.unwrap();
                     if request["method"] != "com.superlogical.terminal.resize" {

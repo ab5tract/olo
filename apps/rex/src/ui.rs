@@ -4958,7 +4958,14 @@ impl RexWindow {
         if let Some((hk, sess)) = self.resolve_active_session()
             && let Some(w) = sess.active_window()
         {
-            return w.all_blocks().map(|b| BlockKey { host_key: hk.clone(), session_id: sess.session_id.clone(), block_id: b.block_id.clone() }).collect();
+            // A browser's navigation keys belong to the browser. A shell
+            // command can be broadcast only to other available terminals.
+            let hosted = crate::alternate::profile().is_some();
+            let accepts = |b: &olo_rex_client::BlockInfo| crate::hub::files::terminal(b) && crate::hub::files::ready(b);
+            if hosted && (hk != focused.host_key || sess.session_id != focused.session_id || !w.find_block(&focused.block_id).is_some_and(accepts)) {
+                return Vec::new();
+            }
+            return w.all_blocks().filter(|b| !hosted || accepts(b)).map(|b| BlockKey { host_key: hk.clone(), session_id: sess.session_id.clone(), block_id: b.block_id.clone() }).collect();
         }
         vec![focused.clone()]
     }
@@ -5745,6 +5752,10 @@ impl RexWindow {
                 }
             })
             .capture_key_down(cx.listener(|w, e: &KeyDownEvent, cx| {
+                if w.moved_provider_repeat(e, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(picker) = &mut w.overlay {
                     if e.keystroke.composing {
                         cx.stop_propagation();

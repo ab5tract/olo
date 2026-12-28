@@ -210,6 +210,18 @@ impl RexWindow {
         true
     }
 
+    // Releasing a key still belongs to its original pane, but holding
+    // it while switching focus must never type into a different pane.
+    pub(super) fn moved_provider_repeat(&mut self, event: &KeyDownEvent, cx: &mut olo_kit::Cx<Self>) -> bool {
+        if !event.is_held || crate::alternate::profile().is_none() {
+            return false;
+        }
+        let physical = cx.physical_keycode();
+        let workspace = self.overlay.is_none() && self.focus.is_focused(cx);
+        let held = &cx.window_state::<Held>().0;
+        held.iter().any(|key| matches!(key.route, KeyRoute::Provider(_)) && key.matches(&event.keystroke.key, physical) && (!workspace || self.focused_block_key().as_ref() != Some(&key.block)))
+    }
+
     pub(super) fn provider_key(&self, event: &KeyDownEvent, cmd: bool, block: BlockKey, owner: u64, cx: &mut olo_kit::Cx<Self>) {
         self.forward_key(event, cmd, cx.physical_keycode(), block, KeyRoute::Provider(owner), cx);
     }
