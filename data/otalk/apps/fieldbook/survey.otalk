@@ -54,14 +54,26 @@ enum Route { sightings, outings, open(index: Int), newSighting, edit(row: Sighti
 fn changed() -> Bool for line fieldbook.draft {
     if browsing { return !site.is_empty || day != todayText }
     if countInvalid { return true }
+    if staleSighting && currentLog != outingKey(outings[current]) { return true }
+    if staleSighting && let number = selected {
+        return !outings[current].log.contains(Sighting(number, draft.species, draft.count, draft.note))
+    }
     if selected == none { return draft != original }
     draft.count != original.count || draft.note != original.note || draft.species.trim() != original.species
+}
+
+fn outingKey(outing: Outing) -> Text for line fieldbook.outings {
+    "{outing.day.iso} {outing.site}"
 }
 
 action request(next: Route) for line fieldbook.draft {
     if pending != none { return }
     if changed() {
         pending = next
+        match next {
+            .open(index) => { destination = outingKey(outings[index]) }
+            _ => {}
+        }
         editing = true
     } else {
         follow(next)
@@ -77,6 +89,7 @@ action follow(next: Route) for lines fieldbook.draft, fieldbook.outings {
             site = ""
             todayText = today().iso
             day = todayText
+            useCalendar = true
         }
         .open(index) => {
             if current != index { removed = none }
@@ -101,8 +114,11 @@ action follow(next: Route) for lines fieldbook.draft, fieldbook.outings {
 
 action begin(next: Draft, show: Bool) for lines fieldbook.log, fieldbook.draft {
     browsing = false
+    logIndex = current
+    currentLog = outingKey(outings[current])
     editing = show
     original = next
+    staleSighting = false
     draft = next
     selected = none
     speciesKey = next.species.lower
@@ -144,15 +160,24 @@ action startOuting() for lines fieldbook.outings, fieldbook.limits {
     }
 }
 
+fn atCapacity() -> Bool for line fieldbook.limits {
+    outings[current].log.count >= 512 || outings.sum(of: o => o.log.count) >= 2048
+}
+
 fn full() -> Bool for line fieldbook.limits {
-    selected == none && (outings[current].log.count >= 512 || outings.sum(of: o => o.log.count) >= 2048)
+    selected == none && atCapacity()
 }
 
 fn canSave() -> Bool for lines fieldbook.log, fieldbook.correct, fieldbook.limits {
-    if countInvalid { return false }
+    if staleSighting || countInvalid { return false }
     if selected != none && !changed() { return false }
     let name = draft.species.trim()
     !name.is_empty && lineFits(name, 96) && lineFits(draft.note, 160) && !full()
+}
+
+action recordChange() for line fieldbook.remove {
+    bookChange += 1
+    windowChange = bookChange
 }
 
 action save() for lines fieldbook.log, fieldbook.correct {
@@ -167,14 +192,17 @@ action save() for lines fieldbook.log, fieldbook.correct {
         outings[current].serial += 1
         outings[current].log.add(Sighting(outings[current].serial, species, draft.count, draft.note))
     }
+    recordChange()
     removed = none
     begin(Draft(), true)
 }
 
 action removeSighting() for line fieldbook.remove {
+    if staleSighting { return }
     let number = selected else { return }
     let index = outings[current].log.position(row => row.number == number) else { return }
     removed = outings[current].log.remove(at: index)
+    recordChange()
     begin(Draft(), false)
 }
 
@@ -183,6 +211,7 @@ action restore() for line fieldbook.remove {
     let row = removed else { return }
     let index = outings[current].log.count(where: r => r.number < row.number)
     outings[current].log.insert(row, at: index)
+    recordChange()
     removed = none
 }
 

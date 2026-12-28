@@ -24,7 +24,9 @@ check fieldbook.outings "Reject an impossible date and match a site only on the 
     fill("Site", with: "  North Marsh ")
     fill("Date", with: "2026-02-29")
     press("Enter")
-    expect screen.has("Enter a date such as 2026-12-24.")
+    press("Ctrl+S")
+    expect screen.text("Date") == "2026-02-29"
+    expect screen.has("Start Outing")
     fill("Date", with: "2026-12-24")
     click("Start Outing")
     expect screen.text("Site") == "North Marsh"
@@ -474,4 +476,71 @@ check fieldbook.limits "A valid maximum saves once." {
     expect screen.text("Birds") == "1029 birds"
     expect screen.text("Species") == ""
     expect screen.text("Count") == "1"
+}
+
+check fieldbook.calendar "Browse to leap day and choose it without starting an outing." {
+    click("Outings")
+    fill("Site", with: "Cowen Park")
+    fill("Date", with: "2028-01-31")
+    press("Alt+Down")
+    press("PageDown")
+    press("Escape")
+    expect screen.text("Date") == "2028-01-31"
+    press("Alt+Down")
+    press("Enter")
+    expect screen.text("Date") == "2028-02-29"
+    expect screen.has("Start Outing")
+    press("Enter")
+    expect screen.text("Site") == "Cowen Park"
+    expect screen.text("Date") == "29 Feb 2028"
+    expect screen.text("Birds") == "0 birds"
+}
+
+check fieldbook.draft "Keep an unfinished date through confirmation and clear it on Discard." {
+    set_time(date(2028, 3, 1).at(12))
+    click("Outings")
+    fill("Date", with: "2028-02-")
+    click("Back to Log")
+    expect screen.has("Discard your draft?")
+    click("Keep Editing")
+    expect screen.text("Date") == "2028-02-"
+    click("Date")
+    type("29")
+    expect screen.text("Date") == "2028-02-29"
+    fill("Date", with: "29 Feb 2027")
+    click("Back to Log")
+    click("Discard")
+    click("Outings")
+    expect screen.text("Date") == "2028-03-01"
+}
+
+check fieldbook.keys "A hidden count waits for Resume before Ctrl+S can add a bird." {
+    resize(330, 207)
+    click("Totals")
+    click("Mallard")
+    click("Back")
+    expect !screen.has("Add Sighting")
+    press("Ctrl+S")
+    expect screen.text("Birds") == "34 birds"
+    click("Resume")
+    press("Ctrl+S")
+    click("Back")
+    expect screen.text("Birds") == "35 birds"
+}
+
+check fieldbook.keys "A hidden outing waits for Resume before Ctrl+S can start its log." {
+    resize(330, 207)
+    click("Outings")
+    click("New Outing")
+    fill("Site", with: "North marsh")
+    click("Back")
+    expect !screen.has("Start Outing")
+    press("Ctrl+S")
+    expect screen.has("Resume")
+    click("Resume")
+    expect screen.text("Site") == "North marsh"
+    press("Ctrl+S")
+    click("Back")
+    expect screen.text("Site") == "North marsh"
+    expect screen.has("No sightings yet")
 }

@@ -12,6 +12,9 @@ use otalk_runtime::{Cause, Edit, Host, Node, Query, Runtime, Thing, View};
 use otalk_store::{Change, Door, Find, Long, May, Parts, Request, Store, To, Who, door::Kept};
 use serde_json::{Value, json};
 
+#[path = "pilot/fieldbook.rs"]
+mod fieldbook;
+
 struct Session {
     actor: &'static str,
     door: Door,

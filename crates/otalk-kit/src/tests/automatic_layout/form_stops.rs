@@ -136,6 +136,49 @@ fn the_focused_channel_keeps_its_reading_after_tab_and_reflow() {
 }
 
 #[test]
+fn a_recovered_sighting_keeps_the_warning_and_back_button_while_tabbing_past_errors() {
+    let _lint = Lint::new();
+    let hub = open_source(concat!(include_str!("../../../../../data/otalk/apps/fieldbook/app.otalk"), "\n", include_str!("../../../../../data/otalk/apps/fieldbook/survey.otalk")));
+    let old = &hub.windows[&1];
+    let mut saved: serde_json::Value = serde_json::from_str(&on(old, |w, cx| w.save_state(cx)).unwrap()).unwrap();
+    old.close();
+    // The log changed after this window saved its original and draft.
+    saved["state"]["selected"] = json!(1);
+    saved["state"]["editing"] = json!(true);
+    saved["state"]["original"] = json!({"species":"Mallard","count":6,"note":"At the bend"});
+    saved["state"]["draft"] = json!({"species":"B".repeat(97),"count":6,"note":"N".repeat(161)});
+    saved["state"]["countInvalid"] = json!(true);
+    saved["inputs"] = json!({"count-0":{"draft":"1000","selection":{"start":0,"end":0},"offset":null,"focused":false}});
+    let mut next = Hub::new(hub.options.clone(), Proxy::new(|_| {}));
+    next.open(Some(serde_json::from_value(saved).unwrap()));
+    let w = &next.windows[&1];
+    wait(w);
+    for scale in SCALES {
+        room(w, 330, 207, scale);
+        for label in ["Species", "Count", "Note"] {
+            if label != "Species" {
+                type_key(w, "tab");
+            }
+            let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+            let field = part(&nodes, "TextInput", label);
+            assert!(field.focused, "{field:?}");
+            near(field.height, m::CONTROL_HEIGHT, "the focused field");
+            let back = part(&nodes, "Button", "Back");
+            near(back.height, m::CONTROL_HEIGHT, "Back");
+            assert!(back.enabled && back.clickable);
+            let warning = nodes.iter().find(|n| n.role == "Error" && n.name.as_deref().is_some_and(|s| s.starts_with("This sighting changed"))).unwrap();
+            assert!(!warning.offscreen && warning.height >= m::LABEL_ROW - 1., "{warning:?}");
+            inside(warning, 330, 207);
+            separate(warning, field);
+            separate(warning, back);
+        }
+        click_button(w, "Back");
+        click_button(w, "Resume");
+    }
+    w.close();
+}
+
+#[test]
 fn a_short_status_has_room_to_scroll_past_the_last_slider() {
     let _lint = Lint::new();
     let hub = open_source(MIXER);
