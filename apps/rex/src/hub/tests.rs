@@ -347,6 +347,25 @@ fn what_waits_is_written_together_in_order() {
 }
 
 #[test]
+fn a_terminal_notification_may_have_only_a_body() {
+    let mut pane = BlockRuntime::new(40, 12, &TerminalTheme::default());
+    let now = Instant::now();
+    let blank = serde_json::json!({"title":"  ", "body":"\n"});
+    assert!(pane.terminal_notice(1, now, false, &blank).is_none());
+    assert!(!pane.unread);
+    let invalid = serde_json::json!({"title":1, "body":"Message"});
+    assert!(pane.terminal_notice(2, now, false, &invalid).is_none());
+    assert!(!pane.unread);
+    let body = serde_json::json!({"body":"Reminder\n"});
+    assert_eq!(pane.terminal_notice(3, now, false, &body), Some((olo_kit::words::tr("Terminal").to_owned(), "Reminder".into())));
+    assert!(pane.unread);
+    let duplicate = serde_json::json!({"title":"", "body":"Reminder"});
+    assert!(pane.terminal_notice(4, now, false, &duplicate).is_none());
+    let other = serde_json::json!({"title":"", "body":"Event"});
+    assert_eq!(pane.terminal_notice(5, now, false, &other), Some((olo_kit::words::tr("Terminal").to_owned(), "Event".into())));
+}
+
+#[test]
 fn terminal_notices_only_merge_matching_messages_and_never_replay_muted_input() {
     let mut pane = BlockRuntime::new(40, 12, &TerminalTheme::default());
     let now = Instant::now();

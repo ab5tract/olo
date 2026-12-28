@@ -1138,11 +1138,18 @@ impl BlockRuntime {
             self.last_bell = Some(now);
             ("Terminal bell".to_owned(), crate::attention::terminal_text(&self.title))
         } else {
-            let title = crate::attention::terminal_text(payload.get("title")?.as_str()?);
+            let mut title = match payload.get("title") {
+                Some(text) => crate::attention::terminal_text(text.as_str()?),
+                None => String::new(),
+            };
+            let body = crate::attention::terminal_text(payload.get("body").and_then(Value::as_str).unwrap_or_default());
             if title.trim().is_empty() {
-                return None;
+                if body.trim().is_empty() {
+                    return None;
+                }
+                title = olo_kit::words::tr("Terminal").to_owned();
             }
-            (title, crate::attention::terminal_text(payload.get("body").and_then(Value::as_str).unwrap_or_default()))
+            (title, body)
         };
         self.marked_unread(None);
         let signature = olo_kit::style::key((bell, &title, &body));
