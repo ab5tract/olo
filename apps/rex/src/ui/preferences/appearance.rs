@@ -288,23 +288,48 @@ mod tests {
         let mut style = PaneStyle { program_background: true, ..Default::default() };
         for fill in [PaddingFill::Off, PaddingFill::Always, PaddingFill::Automatic] {
             style.padding_fill = fill;
-            assert_eq!(follows_program(&style), fill == PaddingFill::Automatic);
+            assert_eq!(follows_program(&style), fill != PaddingFill::Off);
         }
         style.program_background = false;
         assert!(!follows_program(&style));
         let mut block = crate::hub::BlockRuntime::new(40, 12, &TerminalTheme::default());
-        assert_eq!(program_background(&block), None);
+        assert_eq!(program_background(&block, PaddingFill::Automatic), None);
         for (bytes, expected) in [(b"\x1b[2J".as_slice(), None), (b"\x1b]11;#721f53\x07", Some(Rgb::new(114, 31, 83))), (b"ordinary output", Some(Rgb::new(114, 31, 83))), (b"\x1b]111\x07", None)] {
             block.terminal.vt_write(bytes);
             let _ = block.frame.capture(&mut block.render_state, &block.terminal).unwrap();
-            assert_eq!(program_background(&block), expected);
+            assert_eq!(program_background(&block, PaddingFill::Automatic), expected);
+            assert_eq!(program_background(&block, PaddingFill::Always), expected);
+            assert_eq!(program_background(&block, PaddingFill::Off), None);
         }
+        block.terminal.vt_write(b"\x1b[48;2;114;31;83m\x1b[2J\x1b[H");
+        let _ = block.frame.capture(&mut block.render_state, &block.terminal).unwrap();
+        assert_eq!(program_background(&block, PaddingFill::Automatic), None);
+        assert_eq!(program_background(&block, PaddingFill::Always), Some(Rgb::new(114, 31, 83)));
+        block.terminal.vt_write(b"\x1b[0mx");
+        let _ = block.frame.capture(&mut block.render_state, &block.terminal).unwrap();
+        assert_eq!(program_background(&block, PaddingFill::Always), None);
+    }
+
+    #[test]
+    fn bars_follow_the_terminal_theme_only_when_tint_is_enabled() {
+        let key = "client.setting.interface.appearance.tint";
+        let mut model = SettingsModel::from_native(&Settings::default());
+        let p = olo_theme::Palette::light();
+        let mut theme = TerminalTheme { selection_bg: Some(Rgb::new(64, 0, 0)), ..Default::default() };
+        let plain = Bars::new(&model, &theme).ground(&p);
+        model.apply(key, &serde_json::json!({})).unwrap();
+        let red = Bars::new(&model, &theme).ground(&p);
+        theme.selection_bg = Some(Rgb::new(0, 0, 64));
+        let blue = Bars::new(&model, &theme).ground(&p);
+        assert!(red[0] > blue[0] && red[2] < blue[2]);
+        model.apply(key, &serde_json::json!({})).unwrap();
+        assert_eq!(Bars::new(&model, &theme).ground(&p), plain);
     }
 
     #[test]
     fn header_tints_preserve_contrast_in_both_palettes() {
         for p in [olo_theme::Palette::light(), olo_theme::Palette::dark()] {
-            for tint in [false, true] {
+            for tint in [None, Some(Rgb::new(60, 90, 130))] {
                 let bars = Bars { tint, ..Default::default() };
                 let base = bars.ground(&p);
                 for bg in [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255), Rgb::new(114, 31, 83)] {
@@ -342,24 +367,25 @@ mod tests {
 }
 
 pub(in crate::ui) fn follows_program(style: &PaneStyle) -> bool {
-    style.program_background && style.padding_fill == PaddingFill::Automatic
+    style.program_background && style.padding_fill != PaddingFill::Off
 }
 
-pub(in crate::ui) fn program_background(block: &crate::hub::BlockRuntime) -> Option<Rgb> {
-    let (colors, _) = block.frame.header.as_ref()?;
-    (colors.background != block.current_theme.background).then_some(colors.background)
+pub(in crate::ui) fn program_background(block: &crate::hub::BlockRuntime, fill: PaddingFill) -> Option<Rgb> {
+    olo_rex_term::terminal_pane::padding_background(&block.frame, fill).filter(|&rgb| rgb != block.current_theme.background)
 }
 
 #[derive(Default, Clone, Copy, Hash)]
 pub(in crate::ui) struct Bars {
-    tint: bool,
+    tint: Option<Rgb>,
     gloss: bool,
     program: Option<Rgb>,
 }
 
 impl Bars {
-    pub(in crate::ui) fn new(model: &SettingsModel) -> Self {
-        Self { tint: model.flag("client.setting.interface.appearance.tint"), gloss: model.text("client.setting.interface.appearance.style") == "glass", program: None }
+    pub(in crate::ui) fn new(model: &SettingsModel, theme: &TerminalTheme) -> Self {
+        let accent = theme.selection_bg.or(theme.cursor).unwrap_or(theme.foreground);
+        let tint = model.flag("client.setting.interface.appearance.tint").then_some(accent);
+        Self { tint, gloss: model.text("client.setting.interface.appearance.style") == "glass", program: None }
     }
 
     pub(in crate::ui) fn with_program(self, program: Option<Rgb>) -> Self {
@@ -371,14 +397,16 @@ impl Bars {
     }
 
     pub(in crate::ui) fn ground(self, p: &olo_theme::Palette) -> olo_theme::Rgba {
-        let panel = if self.tint { olo_theme::mix(p.panel_background, p.keyboard_navigation, 0.10) } else { p.panel_background };
-        let Some(rgb) = self.program else { return panel };
-        // Keep the title and controls readable even if a terminal on
-        // the light desktop sets a black background, or vice versa.
-        for share in [0.20, 0.10, 0.05] {
-            let fill = olo_theme::mix(panel, [rgb.r, rgb.g, rgb.b, 255], share);
-            if olo_theme::contrast(p.panel_text, fill) >= 4.5 && olo_theme::contrast(p.control_text, fill) >= 4.5 {
-                return fill;
+        let mut panel = p.panel_background;
+        // A terminal can use a dark theme on a light desktop or vice versa.
+        for (color, share) in [(self.tint, 0.10), (self.program, 0.20)] {
+            let Some(rgb) = color else { continue };
+            for weight in [share, share * 0.5, share * 0.25] {
+                let fill = olo_theme::mix(panel, [rgb.r, rgb.g, rgb.b, 255], weight);
+                if olo_theme::contrast(p.panel_text, fill) >= 4.5 && olo_theme::contrast(p.control_text, fill) >= 4.5 {
+                    panel = fill;
+                    break;
+                }
             }
         }
         panel

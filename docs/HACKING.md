@@ -1944,6 +1944,9 @@ while it still shows the previous view. The review reports `resizing`
 until the worker delivers the new layout or the request fails. Use
 `Slider::name` when a shared caption row labels a slider. The control
 keeps its accessible name and undo label without a second painted title.
+When the row also draws the reading, pass the same formatted text to
+`Slider::external_value_text`. Agents then get the visible reading and
+the slider leaves the space above the track to the row.
 
 A `Stepper` uses two `olo_kit::widgets::buttons::step_button` controls and one
 native `TextField` with `text_field::Align::Center`. The field owns the

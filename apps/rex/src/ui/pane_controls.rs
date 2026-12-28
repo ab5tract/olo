@@ -408,7 +408,7 @@ impl RexWindow {
         let multiple = session.active_window().or_else(|| session.windows.first()).is_some_and(|w| w.all_blocks().count() > 1 || crate::workspace::zoomed(w));
         let (ground, ink) = if (multiple && settings.pane_header_behavior != BarBehavior::Hidden) || frame.crumbs.is_some() {
             let look = theme::palette();
-            let bars = preferences.map(preferences::appearance::Bars::new).unwrap_or_default();
+            let bars = preferences.map(|model| preferences::appearance::Bars::new(model, active_theme)).unwrap_or_default();
             (style::c(bars.ground(&look)), style::c(look.panel_text))
         } else {
             (hsla(active_theme.background), hsla(active_theme.foreground))

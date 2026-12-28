@@ -5338,7 +5338,7 @@ impl RexWindow {
         }
         // Sync Deskbar + window tab unread badge!
         let preferences = crate::alternate::profile().map(|_| crate::settings::otalk::current());
-        let bars = preferences.as_deref().map(preferences::appearance::Bars::new).unwrap_or_default();
+        let bars = preferences.as_deref().map(|model| preferences::appearance::Bars::new(model, &active_theme)).unwrap_or_default();
         let has_unread = if let Some(model) = preferences.as_ref() {
             let count = {
                 let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -5616,7 +5616,7 @@ impl RexWindow {
             let header = sess_info
                 .as_ref()
                 .and_then(|(_, sess)| sess.active_window().or_else(|| sess.windows.first()))
-                .is_some_and(|window| crate::workspace::zoomed(window) || settings.pane_header_behavior != BarBehavior::Hidden && window.all_blocks().nth(1).is_some());
+                .is_some_and(|window| settings.pane_header_behavior != BarBehavior::Hidden && (crate::workspace::zoomed(window) || window.all_blocks().nth(1).is_some()));
             let top = if header { split_fit::header(preferences.as_deref()) } else { 0. };
             panes_el.relative().child(frame.notice_area(top).child(notice))
         } else {
@@ -8418,7 +8418,7 @@ impl View for PanesView {
                 // (Named as every pane is, with the icon of what runs in it.)
                 let (fl_title, fl_activity, fl_runs) = float_said(&bk, &b.label, is_local);
                 let fl_help = crate::hub::help_of(&bk);
-                let bars = crate::alternate::profile().map(|_| preferences::appearance::Bars::new(&crate::settings::otalk::current())).unwrap_or_default();
+                let bars = crate::alternate::profile().map(|_| preferences::appearance::Bars::new(&crate::settings::otalk::current(), &active_theme)).unwrap_or_default();
                 let init_bounds = fl.bounds;
                 // Brought to the front and typed into: by a press anywhere on it.
                 let front: Rc<dyn Fn()> = {
@@ -8800,7 +8800,7 @@ fn render_single_pane(
             // what the countdown says.)
             g.watch.counting(Instant::now()).map(|(_, left)| left.as_secs_f32().ceil() as u64),
             g.runs_agent(),
-            if follow { preferences::appearance::program_background(&g) } else { None },
+            if follow { preferences::appearance::program_background(&g, metrics.style.padding_fill) } else { None },
         )
     };
 
@@ -8844,7 +8844,7 @@ fn render_single_pane(
     let git_info = hub.git_info_for(&bk, &pwd);
 
     let preferences = crate::alternate::profile().map(|_| crate::settings::otalk::current());
-    let show_header = (has_splits && settings.pane_header_behavior == BarBehavior::Always) || zoomed;
+    let show_header = (has_splits || zoomed) && settings.pane_header_behavior == BarBehavior::Always || (zoomed && preferences.is_none());
     let hover = preferences.as_ref().is_some_and(|model| model.text("client.setting.interface.panes.headers") == "on_hover");
     let temporary = !show_header && preferences.is_some() && {
         let headers = cx.window_state::<preferences::appearance::Headers>();
@@ -8874,7 +8874,7 @@ fn render_single_pane(
         let pane_help = crate::hub::help_of(&bk);
         let key = style::key((focused, pane_w as i32));
 
-        let bars = preferences.as_deref().map(preferences::appearance::Bars::new).unwrap_or_default().with_program(program);
+        let bars = preferences.as_deref().map(|model| preferences::appearance::Bars::new(model, active_theme)).unwrap_or_default().with_program(program);
         let head_bg = head_ground(focused, key, bars);
         let icon_el = head_icon(activity, pane_help.clone(), runs_agent || activity != AgentActivity::Idle);
         let title_el = head_title(title_paint.clone(), focused, bars);
@@ -9054,7 +9054,7 @@ fn render_single_pane(
         }
         // The header uses the last complete frame. A color change during
         // capture needs one more layout even if the shell goes quiet.
-        if watch_background && preferences::appearance::program_background(br_ref) != program {
+        if watch_background && preferences::appearance::program_background(br_ref, metrics_paint.style.padding_fill) != program {
             repaint.send(());
         }
         // What was typed here and is drawn ahead of the host's echo
