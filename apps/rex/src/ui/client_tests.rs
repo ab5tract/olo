@@ -877,3 +877,31 @@ fn callbacks_use_only_the_declared_server_during_the_action() {
         .expect("the callback must finish while client.action is still pending");
     });
 }
+
+#[test]
+fn leaving_the_activity_filter_returns_keys_to_the_workspace() {
+    let Some(desk) = Desk::open("leaving_the_activity_filter_returns_keys_to_the_workspace") else { return };
+    let profile = crate::test_dir::new("rex-filter-focus-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    desk.run("client.sidebar.activity.by_session");
+    desk.run("client.sidebar.filter.focus");
+    desk.key("h->h");
+    let focus = || {
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                let field = v.activity_search_field.as_ref().unwrap();
+                (v.focus.is_focused(cx), field.is_focused(cx), field.read(cx).text().to_owned())
+            })
+            .unwrap()
+        })
+    };
+    assert_eq!(focus(), (false, true, "h".to_owned()));
+    desk.run("client.sidebar.activity.toggle");
+    assert_eq!(focus(), (true, false, "h".to_owned()));
+    let binding = olo_rex_client::KeymapBinding { keys: vec!["ctrl+b".into(), "v".into()], action: "client.sidebar.toggle".into(), ..Default::default() };
+    app().keymap.rebuild(&[binding], &[], &[]);
+    desk.key("ctrl-b");
+    assert!(app().keymap.pending());
+    desk.key("escape");
+    assert!(!app().keymap.pending());
+}

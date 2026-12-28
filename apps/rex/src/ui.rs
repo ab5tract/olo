@@ -5220,6 +5220,14 @@ impl RexWindow {
         // Adaptive SidePane: never squeezes split terminals below 460 pt; folds cleanly in vertical thirds!
         let side_layout = self.side_pane.panes(total_w, 460.0);
         let side_w = side_layout.width();
+        // A hidden filter has no parent to receive the next terminal key.
+        // Leave the query in place and move focus before detaching the field.
+        if crate::alternate::profile().is_some()
+            && (settings.sidebar_mode != SidebarMode::Activity || matches!(side_layout, SidePanes::Rest))
+            && self.activity_search_field.as_ref().is_some_and(|field| field.is_focused(cx))
+        {
+            self.focus.focus(cx);
+        }
 
         let active_screen_id = self.active_screen.as_ref().map(|s| s.id.clone());
         // If narrow-window mode hid the center pane behind the sidebar while a
