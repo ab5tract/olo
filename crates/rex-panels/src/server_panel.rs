@@ -1100,6 +1100,8 @@ fn server_page(
         }
         if let Ok(plan) = &plan {
             lines.push(olo_kit::tr!("Available on this channel · {}", plan.candidate.version).into());
+        } else if let Some(reason) = &release.blocked {
+            lines.push(olo_kit::words::of(reason.clone()).to_string());
         } else if release.candidates.iter().all(|c| c.channel != current) {
             lines.push(olo_kit::words::tr("Couldn’t verify a release on this channel.").to_string());
         }

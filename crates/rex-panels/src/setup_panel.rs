@@ -241,7 +241,8 @@ pub fn render_setup_panel(setup: &crate::setup::Setup, phase: f32, on_do: impl F
             // (The window's title 2 points over its groups' headings, so the
             // eye starts at the top: Opus's look, "Heading sizes are flat".)
             let title = StringView::new(heading).bold(true).size(style::PLAIN_SIZE + 2.0).wrap(true);
-            col().child(title).child(list.pt(px(m::SPACING))).child(buttons().child(button("Back", SetupDo::Back)).child(button(go, SetupDo::Go).default(true)))
+            let foot = buttons().child(button("Back", SetupDo::Back).default(*ends_sessions)).child(button(go, SetupDo::Go).default(!*ends_sessions));
+            col().child(title).child(list.pt(px(m::SPACING))).child(foot)
         }
         // What needs the person: an alert.
         Stage::RootKey { keys, .. } if keys.is_empty() => AlertFrame::new("key")
