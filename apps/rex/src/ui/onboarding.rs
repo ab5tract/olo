@@ -1,8 +1,10 @@
 //! Keep the selected host block in sync with the setup panel in app.otalk.
-//! The VM sees the slot and page names. A step never opens a tool or starts a program.
+//! A page can show color and shortcut samples. It never opens a tool or starts a program.
 
 use super::*;
 use olo_rex_client::{ControlClient, SessionView};
+
+mod samples;
 
 #[cfg(test)]
 mod tests;
@@ -208,6 +210,7 @@ pub(super) struct Guide {
     resume: Option<Page>,
     visit: Option<Visit>,
     mirror: Mirror,
+    samples: samples::Samples,
 }
 
 #[derive(Clone)]
@@ -326,6 +329,9 @@ impl Guide {
         let (changed, next) = self.mirror.frame(page);
         if let Some(next) = next {
             cx.emit(format!("setup:{next}"));
+        }
+        if changed {
+            self.report_samples(cx);
         }
         if !changed || !current {
             return;

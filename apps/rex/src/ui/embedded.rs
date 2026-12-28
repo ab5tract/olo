@@ -67,6 +67,10 @@ pub enum TerminalSheet {
     Shortcuts,
     Agents,
     Migration,
+    MigrationAgent,
+    MigrationReload,
+    MigrationReturn,
+    MigrationDismiss,
     Devices,
     Host(&'static str, &'static str),
 }
@@ -82,6 +86,10 @@ impl TerminalSheet {
             "shortcuts" => Self::Shortcuts,
             "agents" => Self::Agents,
             "migration" => Self::Migration,
+            "migration-agent" => Self::MigrationAgent,
+            "migration-reload" => Self::MigrationReload,
+            "migration-return" => Self::MigrationReturn,
+            "migration-dismiss" => Self::MigrationDismiss,
             "devices" => Self::Devices,
             _ => return host_tools::named(name).map(|(id, title)| Self::Host(id, title)),
         })
@@ -98,6 +106,10 @@ impl TerminalSheet {
             Self::Shortcuts => "Shortcuts…",
             Self::Agents => "Set Up Coding Agents…",
             Self::Migration => "Import Settings…",
+            Self::MigrationAgent => "Ask an Agent…",
+            Self::MigrationReload => "Reload Settings",
+            Self::MigrationReturn => "Return to Setup",
+            Self::MigrationDismiss => "Dismiss",
             Self::Devices => "Pair a Device…",
         }
     }
@@ -261,6 +273,10 @@ impl TerminalSurface {
                 TerminalSheet::Shortcuts => return p.execute_action("client.shortcuts.edit", None, cx),
                 TerminalSheet::Agents => migration::agents(),
                 TerminalSheet::Migration => migration::open(),
+                TerminalSheet::MigrationAgent => crate::otalk::migration::assist(p.id, p.focused_block_key()),
+                TerminalSheet::MigrationReload => migration_review::reload(p, cx),
+                TerminalSheet::MigrationReturn => migration_review::return_to_setup(p, cx),
+                TerminalSheet::MigrationDismiss => return migration_review::clear(p, cx),
                 TerminalSheet::Devices => return p.execute_action("client.pair_device", None, cx),
             };
             if let Err(error) = result {
@@ -310,6 +326,7 @@ impl RexWindow {
     }
 
     pub(super) fn report_navigation(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        self.presentation.guide.report_samples(cx);
         self.report_host_tools(cx);
         self.presentation.quick_layout.report(self.presentation.pinned.as_ref().is_some_and(PinnedWorkspace::quick), cx);
         let mode = self.navigation_mode();

@@ -3,6 +3,32 @@ use super::*;
 use olo_protocol::Platform;
 
 #[test]
+fn setup_hints_follow_remaps_and_skip_ambiguous_or_stale_bindings() {
+    let mut profile = KeyboardProfile::builtin(Platform::Mac);
+    let id = "client.palette.toggle";
+    let bind = |keys: &str| KeymapBinding { action: id.into(), keys: vec![keys.into()], ..Default::default() };
+    let mut map = KeymapEngine::new(&[bind("ctrl+f8")], &[], &[]);
+    let key = |name: &str| name.parse::<Chord>().unwrap().label_in(&profile);
+    assert_eq!(map.shortcut_label(id, &profile), Some(key("Ctrl+F8")));
+    let before = map.generation;
+    map.rebuild(&[bind("ctrl+f7")], &[], &[]);
+    assert_ne!(map.generation, before);
+    assert_eq!(map.shortcut_label(id, &profile), Some(key("Ctrl+F7")));
+    map.rebuild(&[bind("ctrl+f7"), bind("ctrl+f7>d")], &[], &[]);
+    assert_eq!(map.shortcut_label(id, &profile), None);
+    map.rebuild(&[bind("select/ctrl+f7")], &[], &[]);
+    assert_eq!(map.shortcut_label(id, &profile), None);
+    map.rebuild(&[bind("ctrl+f7")], &[], &[]);
+    profile.shortcuts.insert("toggle-deskbar".into(), vec!["Ctrl+F7".to_owned()]);
+    assert_eq!(map.shortcut_label(id, &profile), None);
+    profile.shortcuts.clear();
+    map.use_desktop(&Desktop { generation: Some(u64::MAX), ..Default::default() });
+    assert_eq!(map.shortcut_label(id, &profile), None);
+    map.rebuild(&[], &[], &[]);
+    assert_eq!(map.shortcut_label(id, &profile), None);
+}
+
+#[test]
 fn defaults_use_the_local_profile_and_keep_private_shortcuts_off_other_hosts() {
     let conflicting = KeymapLayer { name: LAYER.into(), ..Default::default() };
     assert!(!wants_defaults(false, true, 75, &[]));

@@ -73,6 +73,8 @@ mod hints;
 mod host_actions;
 mod host_filter;
 mod migration;
+pub(crate) mod migration_review;
+pub(crate) use migration::SOURCES as MIGRATION_SOURCES;
 pub mod navigation_rail;
 mod notice;
 pub(crate) mod preferences;
@@ -1218,6 +1220,20 @@ pub(crate) fn otalk_target_ready(key: &BlockKey, window: &str) -> bool {
     shown && !app().broadcast_windows.contains(&(key.host_key.clone(), key.session_id.clone(), window.to_owned()))
 }
 
+pub(crate) fn migration_target_ready(id: WinId, key: &BlockKey, tab: &str) -> bool {
+    let shown = wins().map.get(&id).is_some_and(|slot| {
+        let s = &slot.selection;
+        slot.role == WinRole::Workspace && s.terminal && s.pinned.is_none() && s.tab.as_deref() == Some(tab) && s.matches(&key.host_key, Some(&key.session_id), Some(&key.block_id))
+    });
+    shown && !app().broadcast_windows.contains(&(key.host_key.clone(), key.session_id.clone(), tab.to_owned()))
+}
+
+pub(crate) fn placed_in_split(id: WinId, key: &BlockKey) {
+    if let Some(window) = wins().map.get(&id).filter(|w| w.selection.matches(&key.host_key, Some(&key.session_id), Some(&key.block_id))) {
+        window.handle.messenger().send(WinMsg::OtalkPlaced(key.clone()));
+    }
+}
+
 fn workspace() -> Option<WindowHandle<RexWindow>> {
     wins().map.iter().filter(|(_, s)| s.role == WinRole::Workspace && s.selection.pinned.is_none()).min_by_key(|(id, w)| (!w.selection.active, **id)).map(|(_, s)| s.handle.clone())
 }
@@ -1769,6 +1785,7 @@ pub struct RexWindow {
     pub role: WinRole,
     pub focus: FocusHandle,
     window_requests: windows::WindowRequests,
+    migration_review: migration_review::State,
     pub active_host: String,
     pub active_session: Option<String>,
     session_index: usize,
@@ -3248,6 +3265,7 @@ impl RexWindow {
             terminal_focus: None,
             copy_history: None,
             window_requests: Default::default(),
+            migration_review: Default::default(),
             dropping: false,
             file_drop: None,
             file_menu: files::FileMenu::default(),
@@ -3337,6 +3355,7 @@ impl RexWindow {
             terminal_focus: None,
             copy_history: None,
             window_requests: Default::default(),
+            migration_review: Default::default(),
             dropping: false,
             file_drop: None,
             file_menu: files::FileMenu::default(),
@@ -4643,6 +4662,7 @@ impl RexWindow {
         // User is actively typing into the terminal: cancel any stale pending reload restore (Neon #10).
         self.pending_restored_screen = None;
 
+        let mut setup_controls = false;
         // Copy mode owns the keyboard before shortcuts or terminal input.
         if let Some(bk) = self.focused_block_key() {
             let hub = the_hub().clone();
@@ -4650,6 +4670,7 @@ impl RexWindow {
             if let Some(br) = focused {
                 let cm_action = {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
+                    setup_controls = g.creator_name == onboarding::CREATOR && crate::alternate::profile().is_some();
                     // A literal find character or search query belongs to
                     // the copy cursor even when a shortcut uses that key.
                     if crate::alternate::profile().is_some() && g.copy_mode.as_ref().is_some_and(|cm| cm.pending.is_none() && cm.search_prompt.is_none()) {
@@ -4732,6 +4753,11 @@ impl RexWindow {
         }
         if !e.is_held {
             self.command_chord = None;
+        }
+        // Leave Tab, Shift+Tab and button activation to the guide. A
+        // modified shortcut such as Ctrl+Tab can still switch tabs.
+        if setup_controls && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && matches!(k.key.as_str(), "tab" | "enter" | "space") {
+            return;
         }
         let command = keymap::command_held(k);
         let cmd = keymap::cmd_held(k);
@@ -4831,7 +4857,7 @@ impl RexWindow {
             return;
         }
 
-        if e.keystroke.composing {
+        if setup_controls || e.keystroke.composing {
             return;
         }
         let terminal = keymap::terminal_key(e, cx);
@@ -5239,6 +5265,9 @@ impl RexWindow {
         }
         if focus_changed || active_changed {
             files::activation::changed();
+        }
+        if (focus_changed || !self.migration_review.reported()) && crate::alternate::profile().is_some() {
+            migration_review::changed(self, cx);
         }
         if focus_changed && self.presentation.navigator.is_some() {
             activity_window::selection_changed(self.id);
@@ -7102,6 +7131,7 @@ impl View for RexWindow {
             }
             WinMsg::Redraw => {
                 self.window_requests.review.changed();
+                migration_review::changed(self, cx);
                 if self.pending_restored_screen.is_some() {
                     self.try_restore_pending_screen(cx);
                 }
@@ -7993,6 +8023,7 @@ impl View for RexWindow {
     fn window_closing(&mut self, cx: &mut olo_kit::Cx<Self>) {
         self.stop_audio();
         self.window_requests.closing();
+        migration_review::clear(self, cx);
         if self.role == WinRole::Workspace {
             activity_window::close(self.id);
             self.cancel_keys(cx);
@@ -8093,6 +8124,11 @@ impl TextInput for RexWindow {
             let handled_cm = {
                 if let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned() {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
+                    // The input method can commit text without a key press.
+                    // Keep it out of Type in All Panes while setup has focus.
+                    if g.creator_name == onboarding::CREATOR && crate::alternate::profile().is_some() {
+                        return;
+                    }
                     if let Some(mut cm) = g.copy_mode.take() {
                         let key = if text.chars().nth(1).is_none() { text } else { "" };
                         let res = if crate::alternate::profile().is_some()

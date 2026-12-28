@@ -122,7 +122,7 @@ fn current(hub: &RexHub, target: &LocalAgent) -> Result<(), String> {
     if key.host_key != "local" || target.start_ticks.is_none() || !target.current(hub) {
         return Err(CHANGED.into());
     }
-    if !crate::ui::otalk_target_ready(key, &target.window_id) {
+    if !target.target_ready() {
         return Err("Show the selected pane and turn off Type in All Panes, or copy the request instead.".into());
     }
     if hub.help(key).any() {
@@ -132,6 +132,9 @@ fn current(hub: &RexHub, target: &LocalAgent) -> Result<(), String> {
 }
 
 fn inspect(hub: &RexHub, target: &LocalAgent) -> Result<Checked, String> {
+    if target.harness == Harness::OpenCode {
+        return Err(crate::otalk_tabs::opencode_copy_hint().into());
+    }
     if target.harness == Harness::Droid {
         return Err("Can’t confirm an empty input in Droid. Copy the prompt and paste it there.".into());
     }
@@ -140,7 +143,7 @@ fn inspect(hub: &RexHub, target: &LocalAgent) -> Result<Checked, String> {
     let block = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let host = state.hosts.get("local").ok_or(CHANGED)?;
-        if !host.sessions.get(&key.session_id).is_some_and(|view| selected(view, key, &target.window_id)) {
+        if !host.sessions.get(&key.session_id).is_some_and(|view| selected(view, key, &target.window_id) && target.split_current(&state, host, view)) {
             return Err(CHANGED.into());
         }
         state.blocks.get(key).cloned().ok_or(CHANGED)?
@@ -204,7 +207,7 @@ pub(crate) async fn prefill(hub: &Arc<RexHub>, target: Arc<LocalAgent>, text: &s
         return Err(CANCELLED.into());
     }
     let Ok(Ok((session, process, mode, status))) = live else { return Err(NOT_READY.into()) };
-    if !selected(&session.payload, key, &target.window_id) || !process.payload.foreground.as_ref().is_some_and(|fg| target.matches(fg)) {
+    if !selected(&session.payload, key, &target.window_id) || !target.same_split(&session.payload) || !process.payload.foreground.as_ref().is_some_and(|fg| target.matches(fg)) {
         return Err(CHANGED.into());
     }
     if !responsive(&mode.payload, &status.payload) {
@@ -238,7 +241,7 @@ async fn write_checked(hub: &RexHub, target: &LocalAgent, checked: Checked, data
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let host = state.hosts.get("local").ok_or(CHANGED)?;
         if !host.control.as_ref().is_some_and(|current| current.same_connection(control))
-            || !host.sessions.get(sid).is_some_and(|view| selected(view, key, &target.window_id))
+            || !host.sessions.get(sid).is_some_and(|view| selected(view, key, &target.window_id) && target.split_current(&state, host, view))
             || !state.blocks.get(key).is_some_and(|now| Arc::ptr_eq(&block, now))
         {
             return Err(CHANGED.into());
@@ -299,6 +302,7 @@ mod tests {
             assert!(!empty_prompt(harness, "$ ", "$ "));
         }
         assert!(!empty_prompt(Harness::Droid, codex, codex));
+        assert!(!empty_prompt(Harness::OpenCode, codex, codex));
         let hint = codex.replace("› ", "› Explain this codebase");
         assert!(!empty_prompt(Harness::Codex, &hint, &hint));
         assert!(empty_prompt(Harness::Codex, &hint, codex));

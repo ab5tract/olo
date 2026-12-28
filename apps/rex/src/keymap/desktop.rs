@@ -183,6 +183,30 @@ impl KeymapEngine {
         }
     }
 
+    // A short tip can show one unambiguous chord. The shortcut editor
+    // handles modes, sequences, arguments and block-specific overrides.
+    pub(crate) fn shortcut_label(&self, action: &str, profile: &KeyboardProfile) -> Option<String> {
+        if self.desktop.generation.is_some_and(|g| g != crate::alternate::keyboard_generation()) {
+            return None;
+        }
+        let root = self.modes.get("")?;
+        let letters = olo_protocol::letters::current();
+        let first = |keys: &[super::KeyChord]| keys.first()?.position(profile.command_key, &letters);
+        root.bindings.iter().find_map(|binding| {
+            if binding.target != super::KeyTarget::Client || binding.action != action || binding.args.is_some() || binding.keys.len() != 1 || binding.desktop || !binding.current() {
+                return None;
+            }
+            let chord = first(&binding.keys)?;
+            if root.blocked.iter().any(|keys| first(keys) == Some(chord)) || root.bindings.iter().any(|other| !std::ptr::eq(other, binding) && first(&other.keys) == Some(chord)) {
+                return None;
+            }
+            if shortcuts::entries().filter(|entry| entry.scope.is_none()).any(|entry| entry.keys(profile).iter().any(|keys| letters.press(keys.first) == Some(chord))) {
+                return None;
+            }
+            Some(letters.read(chord).first.label_in(profile))
+        })
+    }
+
     pub(crate) fn tab_removed(&self, step: i32) -> bool {
         matches!(step, -1 | 1) && self.desktop.generation == Some(crate::alternate::keyboard_generation()) && self.desktop.removed_tabs[usize::from(step < 0)]
     }

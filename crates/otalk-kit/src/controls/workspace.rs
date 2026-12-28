@@ -220,6 +220,10 @@ fn pane_child(n: &Node) -> bool {
                 && olo_rex::TerminalSheet::named(n.string("sheet"))
                     .is_some_and(|sheet| !matches!(sheet, olo_rex::TerminalSheet::QuickApply | olo_rex::TerminalSheet::QuickShortcut | olo_rex::TerminalSheet::Host(..)))
         }
+        "Icon" => {
+            let name = n.string("icon");
+            n.children.is_empty() && n.callbacks.is_empty() && !name.is_empty() && !name.contains('/') && !name.contains("..")
+        }
         "Text" | "Line" | "Bar" | "Space" => n.children.is_empty() && n.callbacks.is_empty(),
         "Panel" | "Row" | "Column" | "Section" | "Toolbar" | "ActionBar" => n.callbacks.is_empty() && n.children.iter().all(pane_child),
         _ => false,
@@ -445,6 +449,10 @@ mod tests {
             assert_eq!(one(workspace, "PaneContent").unwrap().string("slot"), "setup");
             assert_eq!(tree.walk().filter(|n| n.key == "step").count(), 1);
             assert_eq!(tree.walk().filter(|n| n.key == "advance").count(), 1);
+            let picture = tree.walk().find(|n| n.key == "setup-rex").unwrap();
+            assert_eq!(picture.string("icon"), "rex");
+            assert_eq!(picture.number("size"), Some(if progress { 48. } else { 24. }));
+            assert!(picture.callbacks.is_empty());
             assert_eq!(tree.walk().any(|n| n.key == "setup-progress"), progress);
         }
         let next = vm.last_view().walk().find(|n| n.key == "advance").unwrap().callbacks["press"];
@@ -458,6 +466,69 @@ mod tests {
         let inline = vm.render(1080., 700.).unwrap();
         assert!(!inline.walk().any(|n| n.kind == "PaneContent" || n.key == "setup-progress"));
         assert_eq!(inline.walk().filter(|n| n.key == "setup-appearance").count(), 1);
+    }
+
+    #[test]
+    fn setup_samples_follow_the_active_page_and_do_not_choose_any_tool() {
+        use otalk_runtime::Runtime;
+
+        fn send(vm: &mut Runtime, event: &str) {
+            let id = vm.last_view().walk().find(|n| n.kind == "TerminalLayout").unwrap().callbacks["change"];
+            vm.invoke(id, &[event.into()]).unwrap();
+            vm.render(1080., 700.).unwrap();
+        }
+
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
+        let mut vm = Runtime::new(std::sync::Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        vm.render(1080., 700.).unwrap();
+        send(&mut vm, "setup:styling");
+        send(&mut vm, r##"setup-ink:{"lightInk":"#112233","lightPaper":"#f3f5f7","darkInk":"#ffffff","darkPaper":"#182231"}"##);
+        let light = vm.last_view().walk().find(|n| n.key == "setup-light-sample").unwrap();
+        assert!(light.string("color").starts_with("#112233") && light.callbacks.is_empty());
+        send(&mut vm, "pane:setup");
+        let layout = vm.last_view().walk().find(|n| n.kind == "TerminalLayout").unwrap();
+        assert_eq!(Description::read(layout).unwrap().layout.resume, "styling");
+        let dark = vm.last_view().walk().find(|n| n.key == "setup-dark-sample").unwrap();
+        assert!(dark.string("fill").starts_with("#182231") && dark.callbacks.is_empty());
+        send(&mut vm, "setup:finish");
+        send(&mut vm, r#"setup-keys:{"palette":"Ctrl+F7","newWindow":"Ctrl+F8"}"#);
+        assert!(!vm.last_view().walk().any(|n| n.key == "setup-dark-sample"));
+        send(&mut vm, r#"setup-keys:{"palette":"Ctrl+F9","newWindow":""}"#);
+        assert!(!vm.last_view().walk().any(|n| n.key == "setup-window-title"));
+        let hint = vm.last_view().walk().find(|n| n.key == "setup-palette-chord").unwrap();
+        assert_eq!(hint.string("content"), "Ctrl+F9");
+        assert!(hint.callbacks.is_empty());
+        for (w, h, example) in [(346., 220., false), (1080., 700., true)] {
+            let tree = vm.render(w, h).unwrap();
+            let layout = tree.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+            assert_eq!(Description::read(layout).unwrap().layout.resume, "finish");
+            assert_eq!(tree.walk().any(|n| n.key == "setup-palette-chord"), example);
+            assert_eq!(tree.walk().filter(|n| n.kind == "TerminalTool").map(|n| n.string("sheet")).collect::<Vec<_>>(), ["shortcuts"]);
+        }
+        send(&mut vm, "setup:welcome");
+        send(&mut vm, r#"setup-keys:{"palette":"late","newWindow":""}"#);
+        send(&mut vm, "setup:finish");
+        assert!(!vm.last_view().walk().any(|n| n.key == "setup-palette-chord"));
+    }
+
+    #[test]
+    fn setup_icons_are_pictures_without_handlers() {
+        let mut icon = Node { kind: "Icon".into(), ..Default::default() };
+        icon.props.insert("icon".into(), "rex".into());
+        assert!(pane_child(&icon));
+        for callback in ["press", "context", "drag", "drop"] {
+            let mut interactive = icon.clone();
+            interactive.callbacks.insert(callback.into(), 1);
+            assert!(!pane_child(&interactive), "{callback}");
+        }
+        let mut path = icon.clone();
+        path.props.insert("icon".into(), "../rex.svg".into());
+        assert!(!pane_child(&path));
+        icon.children.push(Node { kind: "Button".into(), ..Default::default() });
+        assert!(!pane_child(&icon));
     }
 
     #[test]
@@ -542,13 +613,13 @@ mod tests {
         change(&mut restored, &next);
         render(&mut restored, "integrations", &["agents", "permissions"]);
         press(&mut restored, "advance");
-        render(&mut restored, "migrate", &["migration"]);
+        render(&mut restored, "migrate", &["migration", "migration-agent"]);
         press(&mut restored, "advance");
         render(&mut restored, "devices", &["devices"]);
         press(&mut restored, "advance");
         render(&mut restored, "finish", &["shortcuts"]);
         press(&mut restored, "review-import");
-        assert_eq!(render(&mut restored, "migrate", &["migration"]), "migrate");
+        assert_eq!(render(&mut restored, "migrate", &["migration", "migration-agent"]), "migrate");
         change(&mut restored, "welcome");
         assert_eq!(render(&mut restored, "welcome", &["palette"]), "welcome");
         change(&mut restored, "finish");

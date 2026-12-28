@@ -22,6 +22,13 @@ pub(super) struct Target {
     pub name: String,
     pub folder: PathBuf,
     pub available: bool,
+    pub installed_names: Option<bool>,
+}
+
+impl Target {
+    pub fn names(&self, draft: bool) -> bool {
+        self.installed_names.unwrap_or(self.available && draft)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -40,7 +47,33 @@ fn target(name: String, root: PathBuf) -> Target {
     let folder = root.join("skills/olo-rex");
     let available =
         fs::symlink_metadata(&folder).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && folder.ancestors().skip(1).find(|p| fs::symlink_metadata(p).is_ok()).is_some_and(plain_dir);
-    Target { name, folder, available }
+    let installed_names = if available { None } else { installed_names(&folder) };
+    Target { name, folder, available, installed_names }
+}
+
+// A match describes the existing instructions. Only the window that
+// installed the file gets a receipt for Undo.
+fn installed_names(folder: &Path) -> Option<bool> {
+    let entry = entry(folder).ok()?;
+    let Held::File(id) = entry.look().ok()? else { return None };
+    let naming = if id.size == SKILL.len() as u64 {
+        false
+    } else if id.size == (SKILL.len() + 1 + NAMING.len()) as u64 {
+        true
+    } else {
+        return None;
+    };
+    let file = entry.read_file().ok()?;
+    let meta = file.metadata().ok()?;
+    if meta.nlink() != 1 || Identity::of(&meta) != id {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(id.size + 1).read_to_end(&mut bytes).ok()?;
+    if bytes != instructions(naming).as_bytes() || entry.in_its_folder().is_err() || entry.look().ok()? != Held::File(id) {
+        return None;
+    }
+    Some(naming)
 }
 
 pub(super) fn detect(home: &Path, claude: Option<PathBuf>, codex: Option<PathBuf>, opencode: Option<PathBuf>) -> Vec<Target> {
@@ -204,6 +237,43 @@ mod tests {
         fs::write(&path, "edited").unwrap();
         assert!(receipt.undo().is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "edited");
+    }
+
+    #[test]
+    fn reopening_a_known_skill_shows_its_naming_choice_without_enabling_install() {
+        let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+        let home = dir.path();
+        fs::create_dir(home.join(".codex")).unwrap();
+        let scan = || detect(home, None, None, None).pop().unwrap();
+        let empty = scan();
+        assert!(empty.available && empty.names(true) && !empty.names(false));
+        let path = empty.folder.join("SKILL.md");
+        fs::create_dir_all(&empty.folder).unwrap();
+        for names in [false, true] {
+            let expected = instructions(names);
+            fs::write(&path, &expected).unwrap();
+            let existing = scan();
+            assert!(!existing.available);
+            assert_eq!(existing.installed_names, Some(names));
+            assert_eq!(existing.names(!names), names);
+            assert!(existing.install(!names).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+
+            let mut edited = expected.into_bytes();
+            edited[0] ^= 1;
+            fs::write(&path, &edited).unwrap();
+            assert_eq!(scan().installed_names, None);
+            assert_eq!(fs::read(&path).unwrap(), edited);
+        }
+        let copy = home.join("copy");
+        fs::write(&copy, instructions(true)).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&copy, &path).unwrap();
+        assert_eq!(scan().installed_names, None);
+        fs::remove_file(&path).unwrap();
+        symlink(&copy, &path).unwrap();
+        let linked = scan();
+        assert!(!linked.available && !linked.names(true) && linked.installed_names.is_none());
     }
 
     #[test]

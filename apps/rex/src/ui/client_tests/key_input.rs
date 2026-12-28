@@ -63,3 +63,69 @@ fn the_focused_pane_receives_word_keys_or_structured_keys_as_requested() {
         }
     }
 }
+
+#[test]
+fn setup_tab_and_composed_text_cannot_reach_a_broadcast_shell() {
+    let Some(desk) = Desk::start("key_input::setup_tab_and_composed_text_cannot_reach_a_broadcast_shell", 346., 220., true) else { return };
+    let shell = select_copy_test_pane(&desk);
+    {
+        let mut shell = shell.lock().unwrap();
+        shell.data_connected = true;
+        shell.input_ready = true;
+    }
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    olo_kit::lint::until_drawn(&desk.window, "a focused terminal", |v: &mut RexWindow, cx| v.focus.is_focused(cx) && v.terminal_focus.is_some());
+    let mut writes = desk.hub.test_terminal_writes("work");
+    desk.key("tab");
+    assert_eq!(writes(), [json!(["S", "B", "\t"])]);
+
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let session = state.hosts.get_mut("work").unwrap().sessions.get_mut("S").unwrap();
+        session.active_window_id = Some("W".into());
+        let tab = &mut session.windows[0];
+        tab.focused_block_id = Some("guide".into());
+        tab.tiled_zoomed_block_id = Some("guide".into());
+        let layer = &mut tab.layers[0];
+        layer.blocks.push(olo_rex_client::BlockInfo {
+            block_id: "guide".into(),
+            creator_name: onboarding::CREATOR.into(),
+            flavor: "com.superlogical.onboarding.onboarding".into(),
+            ..Default::default()
+        });
+        layer.layout = serde_json::from_value(json!({"split": {
+            "split_id": "pair", "direction": "horizontal", "ratio": 0.5, "before": {"block_id": "guide"}, "after": {"block_id": "B"}
+        }}))
+        .unwrap();
+        let mut guide = crate::hub::BlockRuntime::new(40, 10, &state.active_theme());
+        guide.creator_name = onboarding::CREATOR.into();
+        guide.is_terminal = false;
+        let key = BlockKey { host_key: "work".into(), session_id: "S".into(), block_id: "guide".into() };
+        state.blocks.insert(key, Arc::new(Mutex::new(guide)));
+    }
+    app().broadcast_windows.insert(("work".into(), "S".into(), "W".into()));
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            assert_eq!(v.focused_block_key().unwrap().block_id, "guide");
+            v.focus.focus(cx);
+            v.redraw_panes(cx);
+        })
+        .unwrap();
+    });
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("ら".into())));
+    // This workspace has no OTalk parent. Its guide offers the native
+    // Get Started button in place of the editable page.
+    let focused = || drawn(&desk.window, |cx| cx.agent_nodes().iter().any(|n| n.focused && n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_ref() == "Get Started…")));
+    for _ in 0..16 {
+        desk.key("tab");
+        if focused() {
+            break;
+        }
+    }
+    assert!(writes().is_empty(), "the guide broadcast text or Tab to the shell");
+    assert!(focused(), "Tab never reached the setup button");
+    desk.key("shift-tab");
+    desk.key("tab");
+    assert!(focused());
+    assert!(writes().is_empty());
+}

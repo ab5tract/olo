@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs::File, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 const LIMIT: u64 = 2 * 1024 * 1024;
-pub(super) const SOURCES: [&str; 8] = ["Ghostty", "Alacritty", "Kitty", "iTerm2", "WezTerm", "tmux", "Zellij", "Herdr"];
+pub(crate) const SOURCES: [&str; 8] = ["Ghostty", "Alacritty", "Kitty", "iTerm2", "WezTerm", "tmux", "Zellij", "Herdr"];
 
 #[derive(Debug, Clone)]
 pub(super) struct Change {
@@ -24,7 +24,7 @@ pub(super) fn apply(model: &mut SettingsModel, changes: &[Change], undo: bool) -
     for change in changes {
         let expected = if undo { &change.after } else { &change.before };
         if model.read(change.setting.id).as_ref() != Some(expected) {
-            return Err(format!("{} changed since the review. Choose the file again.", change.setting.title));
+            return Err(olo_kit::tr!("{} changed since the review. Choose the file again.", olo_kit::words::tr(change.setting.title)));
         }
     }
     for change in changes {

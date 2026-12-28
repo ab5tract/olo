@@ -38,6 +38,9 @@ app Rex {
     state previous = "sessions"
     state step = ""
     state setupPane = false
+    state migrationStatus = ""
+    state setupInk: SetupInk? = none
+    state setupKeys: SetupKeys? = none
     keep pausedSetup = "" "Last unfinished Get Started page"
 
     state hostFlags: List<Text> = []
@@ -63,6 +66,22 @@ app Rex {
     }
 
     action receive(event: Text) for lines rex.layout, rex.setup, rex.chrome, rex.hosts, rex.panes, rex.colors, rex.quick {
+        if event.starts_with("migration:") {
+            if event == "migration:idle" { migrationStatus = ""; return }
+            if migrationStatus.is_empty && step == "migrate" { pauseSetup() }
+            migrationStatus = event.drop(10)
+            return
+        }
+        if event.starts_with("setup-ink:") {
+            let colors: SetupInk? = from_text(event.drop(10))
+            if step == "styling" { setupInk = colors }
+            return
+        }
+        if event.starts_with("setup-keys:") {
+            let keys: SetupKeys? = from_text(event.drop(11))
+            if step == "finish" { setupKeys = keys }
+            return
+        }
         if event == "pane:setup" { setupPane = true; return }
         if event == "pane:" { setupPane = false; return }
         if event.starts_with("quick:") { receiveQuick(event.drop(6)); return }
@@ -91,6 +110,7 @@ app Rex {
             select(event)
             return
         }
+        let before = step
         step = match event {
             "setup:" => ""
             "setup:welcome" => "welcome"
@@ -101,15 +121,23 @@ app Rex {
             "setup:finish" => "finish"
             _ => step
         }
+        if before != step { clearSetupExamples() }
+    }
+
+    action clearSetupExamples() for line rex.setup {
+        setupInk = none
+        setupKeys = none
     }
 
     action pauseSetup() for line rex.setup {
+        clearSetupExamples()
         if setupPages().contains(step) { pausedSetup = step }
         step = ""
     }
 
     action moveStep(direction: Int) for line rex.setup {
         let pages = setupPages()
+        clearSetupExamples()
         let current = pages.index_of(step) ?? 0
         let next = current + direction
         if next < 0 || next >= pages.count { step = "" } else { step = pages[next] }
@@ -146,6 +174,9 @@ app Rex {
         }
         Column() {
             if !step.is_empty && !setupPane { setupStrip() }
+            if !migrationStatus.is_empty && step.is_empty && hostPage.is_empty && themePage.is_empty && !quickOpen {
+                migrationReview()
+            }
             if !hostPage.is_empty {
                 let pages = hostPages(hostFlags)
                 Panel(density: .compact) {
@@ -192,6 +223,31 @@ fn workspaceLayout(mode: Text) -> WorkspaceLayout for lines rex.layout, rex.chro
 // @end
 
 
+view migrationReview() for line rex.setup {
+    Panel(density: .compact) {
+        Text(migrationMessage(migrationStatus), lines: 3, id: "migration-status")
+        let busy = migrationStatus == "checking"
+        Toolbar(density: .compact) {
+            TerminalTool("migration-return", name: "Return to Setup", id: "migration-return", disabled: busy)
+            Space()
+            TerminalTool("migration-dismiss", name: "Dismiss", id: "migration-dismiss")
+            TerminalTool("migration-reload", name: "Reload Settings", id: "migration-reload", disabled: busy || migrationStatus == "unavailable")
+        }
+    }
+}
+
+fn migrationMessage(status: Text) -> Text for line rex.setup {
+    match status {
+        "checking" => "Checking the workspace…"
+        "unchanged" => "Rex reloaded the same settings. Check which file the agent changed."
+        "problems" => "Rex found shortcut problems. Review them in Commands and Shortcuts."
+        "loaded" => "Rex loaded the changed settings without reporting any shortcut problems."
+        "failed" => "Rex couldn’t confirm the change. Check the agent pane before trying again."
+        "unavailable" => "This server can’t confirm a settings change. Check the shortcuts by hand."
+        _ => "Review the agent’s changes first. Reload Settings runs your local Rex configuration."
+    }
+}
+
 view setupTools() for line rex.setup {
     if step == "welcome" { TerminalTool("palette", name: "Command Palette…", id: "setup-palette") }
     if step == "styling" { TerminalTool("appearance", name: "Appearance…", id: "setup-appearance") }
@@ -199,11 +255,15 @@ view setupTools() for line rex.setup {
         TerminalTool("agents", name: "Set Up Coding Agents…", id: "setup-agents")
         TerminalTool("permissions", name: "Host Permissions…", id: "setup-permissions")
     }
-    if step == "migrate" { TerminalTool("migration", name: "Import Settings…", id: "setup-migration") }
+    if step == "migrate" {
+        TerminalTool("migration", name: "Import Settings…", id: "setup-migration")
+        TerminalTool("migration-agent", name: "Ask an Agent…", id: "setup-assist")
+    }
     if step == "devices" { TerminalTool("devices", name: "Pair a Device…", id: "setup-devices") }
     if step == "finish" {
         TerminalTool("shortcuts", name: "Shortcuts…", id: "setup-shortcuts")
         Button("Return to Import", id: "review-import", press: () => {
+            clearSetupExamples()
             step = "migrate"
             pausedSetup = step
         })
@@ -216,10 +276,71 @@ view setupNavigation() for line rex.setup {
     Button(if step == "finish" { "Done" } else { "Next" }, kind: .main, id: "advance", press: () => moveStep(1))
 }
 
+view setupTitle(large: Bool) for line rex.setup {
+    if step == "welcome" {
+        Toolbar(density: .compact) {
+            Icon("rex", size: if large { 48 } else { 24 }, name: "Rex", id: "setup-rex")
+            if large { Text(heading(step), style: .title, lines: 2, name: "Setup", id: "step") }
+            else { Text(heading(step), emphasis: true, name: "Setup", id: "step") }
+        }
+    } else if large {
+        Text(heading(step), style: .title, lines: 2, name: "Setup", id: "step")
+    } else {
+        Text(heading(step), emphasis: true, name: "Setup", id: "step")
+    }
+}
+
+record SetupInk { lightInk: Text, lightPaper: Text, darkInk: Text, darkPaper: Text }
+record SetupKeys { palette: Text, newWindow: Text }
+
+view setupExamples() for line rex.setup {
+    if !window.short && !window.narrow {
+        if step == "styling" {
+            if let ink = setupInk {
+                Row(gap: 20, align: .center, wrap: true) {
+                    Row(gap: 6, align: .center) {
+                        Text("Light", id: "setup-light")
+                        Text("$ pwd", mono: true, width: 96, height: 26, align: .center,
+                            id: "setup-light-sample", name: "Light terminal sample",
+                            color: read_color(ink.lightInk) ?? theme.text, fill: read_color(ink.lightPaper) ?? theme.sunken)
+                    }
+                    Row(gap: 6, align: .center) {
+                        Text("Dark", id: "setup-dark")
+                        Text("$ pwd", mono: true, width: 96, height: 26, align: .center,
+                            id: "setup-dark-sample", name: "Dark terminal sample",
+                            color: read_color(ink.darkInk) ?? theme.text, fill: read_color(ink.darkPaper) ?? theme.sunken)
+                    }
+                }
+            }
+        }
+        if step == "finish" {
+            if let keys = setupKeys {
+                if !keys.palette.is_empty || !keys.newWindow.is_empty {
+                    Row(gap: 20, align: .center, wrap: true) {
+                        if !keys.palette.is_empty {
+                            Row(gap: 6, align: .center) {
+                                Text("Command Palette", id: "setup-palette-title")
+                                Text(keys.palette, emphasis: true, id: "setup-palette-chord", name: "Command Palette keys")
+                            }
+                        }
+                        if !keys.newWindow.is_empty {
+                            Row(gap: 6, align: .center) {
+                                Text("New Window", id: "setup-window-title")
+                                Text(keys.newWindow, emphasis: true, id: "setup-window-chord", name: "New Window keys")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 view setupStrip() for line rex.setup {
     Panel(density: .compact) {
-        Text(heading(step), emphasis: true, name: "Setup", id: "step")
+        setupTitle(false)
         Text(instructions(step), lines: 3, id: "instructions")
+        setupExamples()
         Toolbar() {
             setupTools()
             Space()
@@ -236,8 +357,15 @@ view setupPage() for line rex.setup {
         setupStrip()
     } else {
         Panel(density: .relaxed, max_width: 520) {
-            Text(heading(step), style: .title, lines: 2, name: "Setup", id: "step")
+            setupTitle(true)
             Text(instructions(step), lines: 6, id: "instructions")
+            if step == "welcome" {
+                Text("Close saves your place. Open Get Started to continue.", lines: 3, id: "setup-resume")
+            }
+            if step == "integrations" {
+                Text("Host Permissions lets you decide whether sessions on this host can read your clipboard or open links on this computer.", lines: 5, id: "setup-access")
+            }
+            setupExamples()
             Toolbar() { setupTools() }
             Bar(share: current * 1.0 / pages.count, steps: pages.count, name: "{current} / {pages.count}", id: "setup-progress")
             Toolbar() {
@@ -273,11 +401,11 @@ fn heading(step: Text) -> Text for line rex.setup {
 
 fn instructions(step: Text) -> Text for line rex.setup {
     match step {
-        "styling" => "Choose a theme and font. You can change them later in Olo Rex Client Preferences."
-        "integrations" => "Review agent instructions and host permissions separately. Setup won’t start an agent."
-        "migrate" => "Review appearance settings from a terminal configuration file. Rex skips shortcuts and commands."
+        "styling" => "Choose the window style, tab position and terminal colors in Appearance."
+        "integrations" => "Review agent instructions and host access separately. Next grants no access."
+        "migrate" => "Import colors and fonts from a file, or ask an agent to bring your shortcuts to Rex."
         "devices" => "Create an invitation, then compare the codes on both devices before you accept."
         "finish" => "Review your shortcuts or return to the import. Done closes this guide."
-        _ => "Find a command in the palette or choose Next to set up your workspace. Close saves your place."
+        _ => "Choose a look or import settings. Host access is optional."
     }
 }

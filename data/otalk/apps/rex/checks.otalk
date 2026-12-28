@@ -29,16 +29,21 @@ check rex.chrome "Keep the tabs when hiding the status line." {
 check rex.setup "Move through setup without authorizing anything." {
     given step = "welcome"
     expect screen.text("Setup") == "Welcome to Olo Rex Client"
+    expect screen.count("setup-rex") == 1
+    expect screen.text("instructions") == "Choose a look or import settings. Host access is optional."
     expect screen.has("setup-palette")
     click("Next")
     expect screen.text("Setup") == "Make the terminal easy to read"
     expect screen.has("setup-appearance")
+    expect !screen.has("setup-rex")
     click("Next")
     expect screen.has("setup-agents")
+    expect screen.text("instructions") == "Review agent instructions and host access separately. Next grants no access."
     expect screen.has("setup-permissions")
     click("Next")
     expect screen.text("Setup") == "Bring your settings"
     expect screen.has("setup-migration")
+    expect screen.has("setup-assist")
     click("Next")
     click("Back")
     click("Next")
@@ -52,6 +57,15 @@ check rex.setup "Move through setup without authorizing anything." {
     click("Next")
     click("Done")
     expect !screen.has("Setup")
+    expect screen.count("workspace") == 1
+}
+
+check rex.setup "Review a settings change without losing the workspace." {
+    given migrationStatus = "problems"
+    expect screen.has("migration-return")
+    expect screen.has("migration-dismiss")
+    expect screen.has("migration-reload")
+    expect screen.text("migration-status") == "Rex found shortcut problems. Review them in Commands and Shortcuts."
     expect screen.count("workspace") == 1
 }
 

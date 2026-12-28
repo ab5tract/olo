@@ -200,6 +200,7 @@ impl Held {
 
 #[derive(Default)]
 pub struct KeymapEngine {
+    pub(crate) generation: u64,
     modes: HashMap<String, Mode>,
     actions: Vec<KeymapAction>,
     mode_stack: Vec<ActiveMode>,
@@ -223,6 +224,7 @@ impl KeymapEngine {
 
     pub fn rebuild_with_actions(&mut self, bindings: &[KeymapBinding], modes: &[KeymapMode], diagnostics: &[KeymapDiagnostic], actions: &[KeymapAction]) {
         self.clear_pending();
+        self.generation = self.generation.wrapping_add(1);
         self.modes.clear();
         self.desktop = Desktop::default();
         self.configured = false;

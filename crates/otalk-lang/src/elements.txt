@@ -107,7 +107,7 @@ VolumePicker(action: Text, change: (Text) -> Nothing) | Choose a volume or folde
 UsageMap(action: Text, collector: Bool, change: (Text) -> Nothing) | Inspect a folder with an interactive ring chart, list and collector in DiskUsage.
 FolderView(mode: Text, navigator: Bool, change: (Text) -> Nothing) | Browse a folder with Tracker's native commands. Choose list, icons, mini or columns.
 ActivityBrowser(section: Text, sections: List<Text>, change: (Text) -> Nothing) | Show a named Activity page with a sidebar for the available sections.
-TerminalTool(sheet: Text, data: Text) | requires sheet | Open a native terminal sheet from a user click. Use palette, appearance, agents, permissions, migration, devices or shortcuts. Open the desktop Keyboard panel with quick-shortcut. Only quick-apply accepts data, a Quick Terminal layout edit.
+TerminalTool(sheet: Text, data: Text) | requires sheet | Open a native terminal sheet from a click. Use palette, appearance, agents, permissions, migration, migration-agent, devices or shortcuts. In a reviewed migration use migration-reload, migration-return or migration-dismiss. Open Keyboard with quick-shortcut. Only quick-apply accepts data, a Quick Terminal layout edit.
 CapturePreview(window: Bool, border: Bool, pointer: Bool, delay: Int, filename: Text, format: Int, change: (Text) -> Nothing) | The current capture with its dimensions and status. Only native capture controls can take or save a picture.
 CaptureDestination() | The native save folder menu for the current capture.
 CaptureActions() | Trusted controls for copying, recording, taking and saving screenshots.
