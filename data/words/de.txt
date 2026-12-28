@@ -38649,3 +38649,1098 @@ Nehmen Sie zuerst ein Bildschirmfoto auf.
 
 Taking a screenshot…
 Bildschirmfoto wird aufgenommen…
+
+0 for a free port
+0 für einen freien Port
+
+A pairing invitation is open on this computer.
+Auf diesem Computer ist eine Einladung zum Koppeln aktiv.
+
+Activation pending. The running server still uses another build.
+Aktivierung steht aus. Der Server läuft noch mit einem anderen Build.
+
+Active Window
+Aktives Fenster
+
+Alert sound
+Warnton
+
+Alt key
+Alt-Taste
+
+Always Show
+Immer zeigen
+
+Animation
+Animation
+
+App icon
+App-Symbol
+
+Ask the administrator of this Rex server to update it.
+Bitten Sie den Administrator dieses Rex-Servers, ihn zu aktualisieren.
+
+Ask the administrator to check the installed Rex package and its signed repository.
+Bitten Sie den Administrator, das installierte Rex-Paket und das zugehörige signierte Repository zu prüfen.
+
+Available on this channel · {}
+Auf diesem Kanal verfügbar · {}
+
+Balance Panes
+Bereiche gleichmäßig verteilen
+
+Balance splits automatically
+Geteilte Bereiche automatisch ausgleichen
+
+Blink interval
+Blinkintervall
+
+Bold and italic
+Fett und kursiv
+
+Bottom
+Unten
+
+Bright colors for bold text
+Helle Farben für fetten Text
+
+Cancel Update Review
+Update-Prüfung abbrechen
+
+Cancelled before changing Rex.
+Abgebrochen. Rex wurde nicht geändert.
+
+Change Channel
+Kanal wechseln
+
+Change Rex channel
+Rex-Kanal wechseln
+
+Channel:
+Kanal:
+
+Character spacing
+Zeichenabstand
+
+Check Rex’s signed repository configuration on the host.
+Prüfen Sie auf dem Host die Einstellungen für das signierte Rex-Repository.
+
+Check Server Update…
+Server-Update prüfen …
+
+Check for Updates…
+Nach Updates suchen …
+
+Check that both devices show the same code.
+Prüfen Sie, ob beide Geräte denselben Code anzeigen.
+
+Check the host and account before updating Rex.
+Prüfen Sie vor dem Rex-Update den Host und das Konto.
+
+Check the installation before updating Rex.
+Prüfen Sie die Installation, bevor Sie Rex aktualisieren.
+
+Check the installed and running versions before trying again.
+Prüfen Sie vor dem nächsten Versuch die installierte und die laufende Version.
+
+Check the release channel on the host.
+Prüfen Sie den Update-Kanal auf dem Host.
+
+Checking the installed program…
+Installiertes Programm wird geprüft …
+
+Checking the release and active work…
+Version und laufende Arbeiten werden geprüft …
+
+Choose File…
+Datei wählen …
+
+Choose Theme…
+Thema wählen …
+
+Choose Update Channel
+Update-Kanal wählen
+
+Choose a listener port above 1023 or use 0 for a free port.
+Wählen Sie einen Empfangsport über 1023 oder geben Sie 0 für einen freien Port ein.
+
+Choose a saved OTalk host.
+Wählen Sie einen in OTalk gespeicherten Host.
+
+Choose an absolute Unix socket path of at most 107 bytes.
+Wählen Sie einen absoluten Pfad zum Unix-Socket mit höchstens 107 Byte.
+
+Close Empty Session
+Leere Sitzung schließen
+
+Close Other Panes…
+Andere Bereiche schließen …
+
+Close Other Tabs…
+Andere Tabs schließen …
+
+Codes Match
+Codes stimmen überein
+
+Collapse Other Sessions
+Andere Sitzungen einklappen
+
+Collapse Session
+Sitzung einklappen
+
+Combined search
+Kombinierte Suche
+
+Confirm before closing
+Vor dem Schließen nachfragen
+
+Confirm the effect on active work and saved state before proceeding.
+Bestätigen Sie vor dem Fortfahren die Auswirkungen auf laufende Arbeiten und den gespeicherten Zustand.
+
+Connect to
+Verbinden mit
+
+Connect to Host…
+Mit Host verbinden …
+
+Connect to this host first to verify its identity.
+Verbinden Sie sich zuerst mit diesem Host, um seine Identität zu prüfen.
+
+Control Rex windows and panes
+Rex-Fenster und -Bereiche steuern
+
+Controls
+Steuerelemente
+
+Copy Diagnostics
+Diagnosedaten kopieren
+
+Copy Pane ID
+Bereichs-ID kopieren
+
+Copy Rex Configuration Path
+Pfad zur Rex-Konfiguration kopieren
+
+Copy Selection
+Auswahl kopieren
+
+Copy Version
+Version kopieren
+
+Copy on selection
+Beim Auswählen kopieren
+
+Copy to End of Line
+Bis zum Zeilenende kopieren
+
+Couldn’t check which Rex this account runs.
+Es ließ sich nicht feststellen, welche Rex-Installation dieses Konto verwendet.
+
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+Die Servereinstellungen konnten nicht gesichert werden. Bitten Sie den Administrator, vor dem Update eine Sicherung anzulegen.
+
+Couldn’t verify a release on this channel.
+Auf diesem Kanal konnte keine Version verifiziert werden.
+
+Create Invitation
+Einladung erstellen
+
+Create an invitation to connect Rex on another device.
+Erstellen Sie eine Einladung, um Rex auf einem anderen Gerät zu verbinden.
+
+Cursor blink
+Cursorblinken
+
+Cursor effect
+Cursoreffekt
+
+Cursor effects
+Cursoreffekte
+
+Cursor style
+Cursorform
+
+Custom socket
+Eigener Socket
+
+Dark colors
+Dunkle Farben
+
+Developer mode
+Entwicklermodus
+
+Disconnect from Host…
+Verbindung zum Host trennen …
+
+Dismiss Notice
+Hinweis schließen
+
+Display P3
+Display P3
+
+Download Selection…
+Auswahl herunterladen …
+
+Enter Copy Mode
+Kopiermodus starten
+
+Enter Repeat Count
+Anzahl der Wiederholungen eingeben
+
+Enter a loopback port or an absolute Unix socket path.
+Geben Sie einen Loopback-Port oder einen absoluten Pfad zum Unix-Socket ein.
+
+Expand Session
+Sitzung ausklappen
+
+Extended dark palette
+Erweiterte dunkle Palette
+
+Extended light palette
+Erweiterte helle Palette
+
+Fallback fonts
+Ersatzschriften
+
+File Browser
+Dateibrowser
+
+Fill the tab strip
+Tab-Leiste ausfüllen
+
+Filter Sidebar
+Seitenleiste filtern
+
+Filter by name…
+Nach Namen filtern …
+
+Filter commands
+Befehle filtern
+
+Find Character
+Zeichen suchen
+
+Find a command, shortcut or source…
+Befehl, Tastenkürzel oder Quelle suchen …
+
+Find a setting
+Einstellung suchen
+
+Float Pane
+Bereich schweben lassen
+
+Floating Window
+Schwebendes Fenster
+
+Focus Next Pane
+Fokus auf nächsten Bereich setzen
+
+Focus Pane
+Fokus auf Bereich setzen
+
+Focus Previous Pane
+Fokus auf vorherigen Bereich setzen
+
+Font smoothing
+Schriftglättung
+
+Font style
+Schriftstil
+
+Forward Key to Rex
+Taste an Rex weiterleiten
+
+Forward a Port…
+Port weiterleiten …
+
+Future updates will follow the selected channel.
+Künftige Updates kommen aus dem gewählten Kanal.
+
+Get Started…
+Erste Schritte …
+
+Go to Directory…
+Zum Ordner wechseln …
+
+Go to Pane…
+Zum Bereich wechseln …
+
+Go to Session
+Zur Sitzung wechseln
+
+Go to Tab
+Zum Tab wechseln
+
+Group Activity by Priority
+Aktivität nach Priorität gruppieren
+
+Group Activity by Session
+Aktivität nach Sitzung gruppieren
+
+Hide Status
+Status ausblenden
+
+Hide Tabs
+Tabs ausblenden
+
+Hide When Inactive
+Bei Inaktivität ausblenden
+
+Horizontal padding
+Horizontaler Innenabstand
+
+Host Permissions…
+Host-Berechtigungen …
+
+Import Theme…
+Thema importieren …
+
+Inactive background opacity
+Hintergrunddeckkraft (inaktiv)
+
+Inactive text opacity
+Textdeckkraft (inaktiv)
+
+Include the account in the address. Save other accounts as separate hosts.
+Geben Sie das Konto in der Adresse an. Speichern Sie weitere Konten als eigene Hosts.
+
+Increase text contrast
+Textkontrast erhöhen
+
+Insert File…
+Datei einfügen …
+
+Insert Path…
+Pfad einfügen …
+
+Insert Photo…
+Foto einfügen …
+
+Install for
+Installieren für
+
+Installed {} · {} · {}
+Installiert {} · {} · {}
+
+Installing Rex…
+Rex wird installiert …
+
+Keep recent paths
+Letzte Pfade merken
+
+Keep the window width
+Fensterbreite beibehalten
+
+Keyboard Shortcuts…
+Tastenkürzel …
+
+Leave Copy Mode
+Kopiermodus verlassen
+
+Ligatures
+Ligaturen
+
+Light colors
+Helle Farben
+
+Line height
+Zeilenhöhe
+
+Listen on
+Lauschen auf
+
+Listen on:
+Lauschen auf:
+
+Listener
+Empfangsadresse
+
+Local {} → {}
+Lokal {} → {}
+
+Manage Server…
+Server verwalten …
+
+Mark Tab Unread
+Tab als ungelesen markieren
+
+Minimize All Floating Panes
+Alle schwebenden Bereiche minimieren
+
+Minimize Floating Pane
+Schwebenden Bereich minimieren
+
+More names match. Type a longer prefix.
+Es gibt weitere Treffer. Geben Sie mehr Zeichen des Namens ein.
+
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+Rex ist mehrfach installiert. Wählen Sie vor dem Update, welche Kopie auf dem Host bleiben soll.
+
+Move Copy Cursor
+Kopiercursor bewegen
+
+Move Pane
+Bereich verschieben
+
+Move Pane Down
+Bereich nach unten verschieben
+
+Move Pane Left
+Bereich nach links verschieben
+
+Move Pane Right
+Bereich nach rechts verschieben
+
+Move Pane Up
+Bereich nach oben verschieben
+
+Move Pane to New Tab
+Bereich in neuen Tab verschieben
+
+Move Pane to Tab…
+Bereich in Tab verschieben …
+
+Move Tab
+Tab verschieben
+
+Move Tab to Next Session
+Tab in nächste Sitzung verschieben
+
+Move Tab to Previous Session
+Tab in vorherige Sitzung verschieben
+
+Name prefix
+Namensanfang
+
+New Session on Host…
+Neue Sitzung auf Host …
+
+New forward
+Neue Weiterleitung
+
+New session folder
+Ordner für neue Sitzungen
+
+Next List Item
+Nächster Listeneintrag
+
+Next Session
+Nächste Sitzung
+
+No changes to review.
+Keine Änderungen zu prüfen.
+
+No matching commands
+Keine passenden Befehle
+
+No matching settings.
+Keine passenden Einstellungen.
+
+No open session
+Keine offene Sitzung
+
+Notice position
+Position der Mitteilungen
+
+Olo Rex Client will install this build as {}.
+Olo Rex Client installiert diesen Build als {}.
+
+Open Command Palette
+Befehlspalette öffnen
+
+Open Folders in Rex
+Ordner in Rex öffnen
+
+Open Forward
+Weiterleitung öffnen
+
+Open Forward…
+Weiterleitung öffnen …
+
+Open Selection
+Auswahl öffnen
+
+Open URL
+URL öffnen
+
+Open a window at startup
+Beim Start ein Fenster öffnen
+
+Open forwards
+Offene Weiterleitungen
+
+Open shared sessions: {}.
+Offene gemeinsame Sitzungen: {}.
+
+Optional JSON object
+Optionales JSON-Objekt
+
+Other link types
+Andere Linktypen
+
+Outline animation
+Rahmenanimation
+
+Outline color
+Rahmenfarbe
+
+Outline opacity
+Deckkraft des Rahmens
+
+Outline the active pane
+Aktiven Bereich umrahmen
+
+Override the program cursor
+Cursor des Programms überschreiben
+
+PackageKit has no verified Rex update for this channel.
+PackageKit hat für diesen Kanal kein verifiziertes Rex-Update.
+
+Padding color
+Farbe des Innenrands
+
+Pair a Device…
+Gerät koppeln …
+
+Paired devices
+Gekoppelte Geräte
+
+Pane headers
+Kopfzeilen der Bereiche
+
+Pane icons per tab
+Bereichssymbole pro Tab
+
+Pane name
+Bereichsname
+
+Pane spacing
+Abstand zwischen Bereichen
+
+Paste Text
+Text einfügen
+
+Pin to Edge
+Am Rand anheften
+
+Placement and Appearance
+Position und Erscheinungsbild
+
+Play sounds
+Töne abspielen
+
+Port or Unix socket path
+Port oder Pfad zum Unix-Socket
+
+Prefer generated tab titles
+Automatisch erzeugte Tab-Titel bevorzugen
+
+Preferred Route
+Bevorzugte Route
+
+Preferred route
+Bevorzugte Route
+
+Preparing the update…
+Update wird vorbereitet …
+
+Previous List Item
+Vorheriger Listeneintrag
+
+Previous Session
+Vorherige Sitzung
+
+Primary
+Hauptbildschirm
+
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+Programme auf diesem Computer können {} auf {} über {} in der Sitzung „{}“ erreichen.
+
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+Programme auf {} können {} auf diesem Computer über {} in der Sitzung „{}“ erreichen.
+
+Quick Terminal
+Quick Terminal
+
+Quit Olo Rex Client
+Olo Rex Client beenden
+
+Recovery copy · {}
+Sicherungskopie · {}
+
+Refresh Session
+Sitzung aktualisieren
+
+Remote host
+Entfernter Host
+
+Remote {} → {}
+Entfernt {} → {}
+
+Remove Host…
+Host entfernen …
+
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+„{}“ ({}) aus den gespeicherten Hosts entfernen? Die Verbindung zum Host wird getrennt und seine Berechtigungen werden entzogen. Die Programme auf dem Host laufen weiter.
+
+Rename Pane…
+Bereich umbenennen …
+
+Repeat Character Search
+Zeichensuche wiederholen
+
+Repeat Search
+Suche wiederholen
+
+Replace my choices
+Meine Auswahl ersetzen
+
+Resize Pane
+Bereichsgröße ändern
+
+Restart Rex Server
+Rex-Server neu starten
+
+Restart Rex Server…
+Rex-Server neu starten …
+
+Return Tab
+Tab zurückholen
+
+Return to Workspace
+Zurück zur Arbeitsfläche
+
+Review Installation…
+Installation prüfen …
+
+Review Update When Idle…
+Update im Leerlauf prüfen …
+
+Review Update…
+Update prüfen …
+
+Review the cd command in the terminal, then press Return.
+Prüfen Sie den Befehl cd im Terminal und drücken Sie dann die Eingabetaste.
+
+Rex (otalk)
+Rex (otalk)
+
+Rex Commands and Shortcuts
+Rex-Befehle und Tastenkürzel
+
+Rex Diagnostics
+Rex-Diagnose
+
+Rex Preferences
+Rex-Einstellungen
+
+Rex did not publish a verified target for this host.
+Rex hat für diesen Host keine verifizierte Version veröffentlicht.
+
+Rex is installed. Activation is pending.
+Rex ist installiert. Die Aktivierung steht noch aus.
+
+Rex is running the installed build.
+Rex läuft mit dem installierten Build.
+
+Rex update unavailable
+Kein Rex-Update verfügbar
+
+Round selection corners
+Ecken der Auswahl abrunden
+
+Route {}
+Route {}
+
+Routes and Forwards
+Routen und Weiterleitungen
+
+Routes and Forwards…
+Routen und Weiterleitungen …
+
+Running servers keep their current build until they stop. Stopped services stay stopped.
+Laufende Server verwenden bis zum Beenden ihren aktuellen Build. Angehaltene Dienste bleiben angehalten.
+
+Running {} · API {} of {}
+Aktiv {} · API {} von {}
+
+SSH agent
+SSH-Agent
+
+Save a different account as a separate host.
+Speichern Sie ein anderes Konto als eigenen Host.
+
+Save everyone’s work before updating the shared server.
+Sichern Sie vor dem Update des gemeinsamen Servers die Arbeit aller Benutzer.
+
+Saved routes
+Gespeicherte Routen
+
+Saving the old configuration…
+Bisherige Konfiguration wird gesichert …
+
+Scan Again
+Erneut scannen
+
+Scan this code with Rex on the other device.
+Scannen Sie diesen Code mit Rex auf dem anderen Gerät.
+
+Scroll by Lines
+Zeilenweise scrollen
+
+Scroll by Pages
+Seitenweise scrollen
+
+Search in Copy Mode…
+Im Kopiermodus suchen …
+
+Select in Copy Mode
+Im Kopiermodus auswählen
+
+Selection background
+Hintergrund der Auswahl
+
+Selection text
+Text der Auswahl
+
+Session count unknown.
+Anzahl der Sitzungen unbekannt.
+
+Set Automatic Updates
+Automatische Updates einrichten
+
+Set Up Coding Agents…
+Coding-Agenten einrichten …
+
+Shell command
+Shell-Befehl
+
+Shell icons
+Shell-Symbole
+
+Shortcut
+Tastenkürzel
+
+Show Key Hints
+Tastenhinweise zeigen
+
+Show Pane Header
+Kopfzeile des Bereichs zeigen
+
+Show Status
+Status zeigen
+
+Show Tabs
+Tabs zeigen
+
+Show Toolbar
+Werkzeugleiste zeigen
+
+Show Update Status
+Update-Status zeigen
+
+Show Window
+Fenster zeigen
+
+Show a count in Deskbar
+Anzahl in der Deskbar zeigen
+
+Show activity in tabs
+Aktivität in Tabs zeigen
+
+Show copy feedback
+Hinweis nach dem Kopieren zeigen
+
+Show hidden
+Versteckte Einträge zeigen
+
+Show idle panes in Activity
+Inaktive Bereiche unter Aktivität zeigen
+
+Show on Hover
+Beim Zeigen mit der Maus einblenden
+
+Show or Hide Olo Rex Client
+Olo Rex Client ein- oder ausblenden
+
+Show or Hide Quick Terminal
+Quick Terminal ein- oder ausblenden
+
+Show shortcut hints
+Hinweise zu Tastenkürzeln zeigen
+
+Show system notifications
+Systemmitteilungen zeigen
+
+Show the app in Deskbar
+App in der Deskbar zeigen
+
+Show the toolbar
+Werkzeugleiste zeigen
+
+Sidebar text size
+Textgröße der Seitenleiste
+
+Smooth resizing
+Fenstergröße stufenlos ändern
+
+Smooth scrolling
+Weiches Scrollen
+
+Snapshot
+Snapshot
+
+Sound volume
+Lautstärke
+
+Split Left
+Nach links teilen
+
+Split Pane
+Bereich teilen
+
+Split Up
+Nach oben teilen
+
+Stable
+Stabil
+
+Still running another build · {}
+Noch mit anderem Build aktiv · {}
+
+Stop Forward
+Weiterleitung stoppen
+
+Stop Forwarding a Port…
+Portweiterleitung stoppen …
+
+Stop Forward…
+Weiterleitung stoppen …
+
+Stop {} for {}? All connections using this forward will close.
+{} für {} stoppen? Alle Verbindungen über diese Weiterleitung werden geschlossen.
+
+Swap Selection Ends
+Auswahlenden vertauschen
+
+Swipe to show the sidebar
+Seitenleiste durch Wischen einblenden
+
+Switch Appearance
+Erscheinungsbild wechseln
+
+Switch Hosts…
+Host wechseln …
+
+Switch Rex on {} to {}?
+Rex auf {} auf den Kanal {} umstellen?
+
+Switch Sessions…
+Sitzung wechseln …
+
+Switch Tab Position
+Tab-Position wechseln
+
+Synthesize missing faces
+Fehlende Schriftschnitte nachbilden
+
+Tab colors
+Tab-Farben
+
+Tab position
+Tab-Position
+
+Terminal Colors
+Terminalfarben
+
+Terminal alignment
+Terminalausrichtung
+
+Terminal notifications
+Terminalmitteilungen
+
+Text size
+Textgröße
+
+The account and administrator found different copies of Rex.
+Für das Konto und den Administrator wurden unterschiedliche Rex-Installationen gefunden.
+
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+Die über PATH gefundene Rex-Kopie dieses Kontos gehört zu keiner verwalteten Installation.
+
+The device list changed. Check the request again.
+Die Geräteliste hat sich geändert. Prüfen Sie die Anfrage erneut.
+
+The forward has stopped.
+Die Weiterleitung wurde gestoppt.
+
+The forward is open.
+Die Weiterleitung ist offen.
+
+The host didn’t report its installation and active work.
+Der Host hat keine Angaben zur Installation und zu laufenden Arbeiten übermittelt.
+
+The host needs curl or wget to check the release.
+Der Host benötigt curl oder wget, um die Version zu prüfen.
+
+The host, release or active work changed. Check the details and confirm again.
+Der Host, die Version oder die laufenden Arbeiten haben sich geändert. Prüfen und bestätigen Sie die Angaben erneut.
+
+The installation or running server changed. Check again before updating.
+Die Installation oder der laufende Server hat sich geändert. Prüfen Sie beides vor dem Update erneut.
+
+The installed copy of Rex didn’t report its version and commit.
+Die installierte Rex-Kopie hat ihre Version und ihren Commit nicht gemeldet.
+
+The installed package and program report different versions.
+Das installierte Paket und das Programm melden unterschiedliche Versionen.
+
+The installed version is unknown.
+Die installierte Version ist unbekannt.
+
+The invitation expired. Create another one to try again.
+Die Einladung ist abgelaufen. Erstellen Sie eine neue Einladung, um es erneut zu versuchen.
+
+The local server changed. Try again.
+Der lokale Server hat sich geändert. Versuchen Sie es erneut.
+
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+Der Anmeldedienst startet möglicherweise neu. Der Server jedes Kontos läuft weiter, bis alle zugehörigen Clients und Sitzungen geschlossen sind.
+
+The next connection will use this route.
+Die nächste Verbindung verwendet diese Route.
+
+The release version is unknown.
+Die Versionsnummer der Ausgabe ist unbekannt.
+
+The repository has an older build. Choose a channel explicitly to downgrade.
+Das Repository enthält einen älteren Build. Wählen Sie für ein Downgrade ausdrücklich einen Kanal aus.
+
+The running build hasn’t been verified.
+Der laufende Build wurde nicht verifiziert.
+
+The server identity changed. Open a new forward.
+Die Serveridentität hat sich geändert. Öffnen Sie eine neue Weiterleitung.
+
+This build of Rex is already installed.
+Dieser Rex-Build ist bereits installiert.
+
+This connection or session changed. Check the host and try again.
+Diese Verbindung oder Sitzung hat sich geändert. Prüfen Sie den Host und versuchen Sie es erneut.
+
+This host is no longer saved.
+Dieser Host ist nicht mehr gespeichert.
+
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+Sie wechseln zu einer älteren Version. Prüfen Sie zuerst, ob diese den gespeicherten Zustand lesen kann, oder stellen Sie eine kompatible Sicherung wieder her.
+
+This server does not offer pairing.
+Dieser Server unterstützt keine Kopplung.
+
+This tab is no longer available.
+Dieser Tab ist nicht mehr verfügbar.
+
+Toggle Activity View
+Aktivitätsansicht umschalten
+
+Toggle Full Screen
+Vollbild umschalten
+
+Top
+Oben
+
+Trackpad gestures
+Trackpad-Gesten
+
+Unavailable on this desktop.
+Auf diesem Desktop nicht verfügbar.
+
+Undo Close
+Schließen rückgängig machen
+
+Update Rex
+Rex aktualisieren
+
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+{} auf diesem Computer auf {} aktualisieren?\n{}\nInstalliert {} · Aktiv {} · API {}\nOffene Sitzungen über diese Verbindung · {}\n{}\nOTalk sichert die Einstellungen in seinem privaten Wiederherstellungsordner. PackageKit fordert Sie möglicherweise zur Autorisierung auf.
+
+Updating Rex as {}
+Rex wird als {} aktualisiert
+
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+Das Update kann den gemeinsamen Server neu starten und alle Programme darauf beenden. Sichern Sie zuerst die Arbeit aller Benutzer.
+
+Updating restarts the shared server and ends every program on it. {}
+Das Update startet den gemeinsamen Server neu und beendet alle Programme darauf. {}
+
+Upload Folder…
+Ordner hochladen …
+
+Use Rex Colors
+Rex-Farben verwenden
+
+Use Route
+Route verwenden
+
+Use Route…
+Route verwenden …
+
+Use This Tab
+Diesen Tab verwenden
+
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+Verwenden Sie einen Loopback-Port oder einen absoluten Pfad zum Unix-Socket. Mit 0 als Empfangsport wird ein freier Port gewählt.
+
+Use a tint
+Farbtönung verwenden
+
+Use the program background
+Hintergrund des Programms verwenden
+
+Use the terminal palette
+Terminalpalette verwenden
+
+Use this setting
+Diese Einstellung verwenden
+
+Use {} the next time you connect to {}? The current connection will stay open.
+{} bei der nächsten Verbindung zu {} verwenden? Die aktuelle Verbindung bleibt offen.
+
+Verifying Rex on the host…
+Rex wird auf dem Host geprüft …
+
+Verifying the download…
+Download wird verifiziert …
+
+Vertical padding
+Vertikaler Innenabstand
+
+Waiting for Rex programs to finish before reviewing the update.
+Die Update-Prüfung beginnt, sobald die Rex-Programme beendet sind.
+
+Waiting for input
+Warten auf Eingabe
+
+Waiting for the host.
+Warten auf den Host.
+
+Waiting for the local server…
+Warten auf den lokalen Server …
+
+When the last tab closes
+Beim Schließen des letzten Tabs
+
+Window style
+Fensterstil
+
+You can cancel before installation starts.
+Sie können abbrechen, bis die Installation beginnt.
+
+Your administrator has turned off pairing.
+Ihr Administrator hat das Koppeln deaktiviert.
+
+ctrl+b>s or resize/left
+ctrl+b>s oder resize/left
+
+{} · {} connections
+{} · {} Verbindungen

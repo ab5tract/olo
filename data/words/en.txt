@@ -12760,3 +12760,368 @@ Saved and copied to the clipboard
 Saved. Couldn’t copy to the clipboard.
 Take a screenshot first.
 Taking a screenshot…
+0 for a free port
+A pairing invitation is open on this computer.
+Activation pending. The running server still uses another build.
+Active Window
+Alert sound
+Alt key
+Always Show
+Animation
+App icon
+Ask the administrator of this Rex server to update it.
+Ask the administrator to check the installed Rex package and its signed repository.
+Available on this channel · {}
+Balance Panes
+Balance splits automatically
+Blink interval
+Bold and italic
+Bottom
+Bright colors for bold text
+Cancel Update Review
+Cancelled before changing Rex.
+Change Channel
+Change Rex channel
+Channel:
+Character spacing
+Check Rex’s signed repository configuration on the host.
+Check Server Update…
+Check for Updates…
+Check that both devices show the same code.
+Check the host and account before updating Rex.
+Check the installation before updating Rex.
+Check the installed and running versions before trying again.
+Check the release channel on the host.
+Checking the installed program…
+Checking the release and active work…
+Choose File…
+Choose Theme…
+Choose Update Channel
+Choose a listener port above 1023 or use 0 for a free port.
+Choose a saved OTalk host.
+Choose an absolute Unix socket path of at most 107 bytes.
+Close Empty Session
+Close Other Panes…
+Close Other Tabs…
+Codes Match
+Collapse Other Sessions
+Collapse Session
+Combined search
+Confirm before closing
+Confirm the effect on active work and saved state before proceeding.
+Connect to
+Connect to Host…
+Connect to this host first to verify its identity.
+Control Rex windows and panes
+Controls
+Copy Diagnostics
+Copy Pane ID
+Copy Rex Configuration Path
+Copy Selection
+Copy Version
+Copy on selection
+Copy to End of Line
+Couldn’t check which Rex this account runs.
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+Couldn’t verify a release on this channel.
+Create Invitation
+Create an invitation to connect Rex on another device.
+Cursor blink
+Cursor effect
+Cursor effects
+Cursor style
+Custom socket
+Dark colors
+Developer mode
+Disconnect from Host…
+Dismiss Notice
+Display P3
+Download Selection…
+Enter Copy Mode
+Enter Repeat Count
+Enter a loopback port or an absolute Unix socket path.
+Expand Session
+Extended dark palette
+Extended light palette
+Fallback fonts
+File Browser
+Fill the tab strip
+Filter Sidebar
+Filter by name…
+Filter commands
+Find Character
+Find a command, shortcut or source…
+Find a setting
+Float Pane
+Floating Window
+Focus Next Pane
+Focus Pane
+Focus Previous Pane
+Font smoothing
+Font style
+Forward Key to Rex
+Forward a Port…
+Future updates will follow the selected channel.
+Get Started…
+Go to Directory…
+Go to Pane…
+Go to Session
+Go to Tab
+Group Activity by Priority
+Group Activity by Session
+Hide Status
+Hide Tabs
+Hide When Inactive
+Horizontal padding
+Host Permissions…
+Import Theme…
+Inactive background opacity
+Inactive text opacity
+Include the account in the address. Save other accounts as separate hosts.
+Increase text contrast
+Insert File…
+Insert Path…
+Insert Photo…
+Install for
+Installed {} · {} · {}
+Installing Rex…
+Keep recent paths
+Keep the window width
+Keyboard Shortcuts…
+Leave Copy Mode
+Ligatures
+Light colors
+Line height
+Listen on
+Listen on:
+Listener
+Local {} → {}
+Manage Server…
+Mark Tab Unread
+Minimize All Floating Panes
+Minimize Floating Pane
+More names match. Type a longer prefix.
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+Move Copy Cursor
+Move Pane
+Move Pane Down
+Move Pane Left
+Move Pane Right
+Move Pane Up
+Move Pane to New Tab
+Move Pane to Tab…
+Move Tab
+Move Tab to Next Session
+Move Tab to Previous Session
+Name prefix
+New Session on Host…
+New forward
+New session folder
+Next List Item
+Next Session
+No changes to review.
+No matching commands
+No matching settings.
+No open session
+Notice position
+Olo Rex Client will install this build as {}.
+Open Command Palette
+Open Folders in Rex
+Open Forward
+Open Forward…
+Open Selection
+Open URL
+Open a window at startup
+Open forwards
+Open shared sessions: {}.
+Optional JSON object
+Other link types
+Outline animation
+Outline color
+Outline opacity
+Outline the active pane
+Override the program cursor
+PackageKit has no verified Rex update for this channel.
+Padding color
+Pair a Device…
+Paired devices
+Pane headers
+Pane icons per tab
+Pane name
+Pane spacing
+Paste Text
+Pin to Edge
+Placement and Appearance
+Play sounds
+Port or Unix socket path
+Prefer generated tab titles
+Preferred Route
+Preferred route
+Preparing the update…
+Previous List Item
+Previous Session
+Primary
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+Quick Terminal
+Quit Olo Rex Client
+Recovery copy · {}
+Refresh Session
+Remote host
+Remote {} → {}
+Remove Host…
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+Rename Pane…
+Repeat Character Search
+Repeat Search
+Replace my choices
+Resize Pane
+Restart Rex Server
+Restart Rex Server…
+Return Tab
+Return to Workspace
+Review Installation…
+Review Update When Idle…
+Review Update…
+Review the cd command in the terminal, then press Return.
+Rex (otalk)
+Rex Commands and Shortcuts
+Rex Diagnostics
+Rex Preferences
+Rex did not publish a verified target for this host.
+Rex is installed. Activation is pending.
+Rex is running the installed build.
+Rex update unavailable
+Round selection corners
+Route {}
+Routes and Forwards
+Routes and Forwards…
+Running servers keep their current build until they stop. Stopped services stay stopped.
+Running {} · API {} of {}
+SSH agent
+Save a different account as a separate host.
+Save everyone’s work before updating the shared server.
+Saved routes
+Saving the old configuration…
+Scan Again
+Scan this code with Rex on the other device.
+Scroll by Lines
+Scroll by Pages
+Search in Copy Mode…
+Select in Copy Mode
+Selection background
+Selection text
+Session count unknown.
+Set Automatic Updates
+Set Up Coding Agents…
+Shell command
+Shell icons
+Shortcut
+Show Key Hints
+Show Pane Header
+Show Status
+Show Tabs
+Show Toolbar
+Show Update Status
+Show Window
+Show a count in Deskbar
+Show activity in tabs
+Show copy feedback
+Show hidden
+Show idle panes in Activity
+Show on Hover
+Show or Hide Olo Rex Client
+Show or Hide Quick Terminal
+Show shortcut hints
+Show system notifications
+Show the app in Deskbar
+Show the toolbar
+Sidebar text size
+Smooth resizing
+Smooth scrolling
+Snapshot
+Sound volume
+Split Left
+Split Pane
+Split Up
+Stable
+Still running another build · {}
+Stop Forward
+Stop Forwarding a Port…
+Stop Forward…
+Stop {} for {}? All connections using this forward will close.
+Swap Selection Ends
+Swipe to show the sidebar
+Switch Appearance
+Switch Hosts…
+Switch Rex on {} to {}?
+Switch Sessions…
+Switch Tab Position
+Synthesize missing faces
+Tab colors
+Tab position
+Terminal Colors
+Terminal alignment
+Terminal notifications
+Text size
+The account and administrator found different copies of Rex.
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+The device list changed. Check the request again.
+The forward has stopped.
+The forward is open.
+The host didn’t report its installation and active work.
+The host needs curl or wget to check the release.
+The host, release or active work changed. Check the details and confirm again.
+The installation or running server changed. Check again before updating.
+The installed copy of Rex didn’t report its version and commit.
+The installed package and program report different versions.
+The installed version is unknown.
+The invitation expired. Create another one to try again.
+The local server changed. Try again.
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+The next connection will use this route.
+The release version is unknown.
+The repository has an older build. Choose a channel explicitly to downgrade.
+The running build hasn’t been verified.
+The server identity changed. Open a new forward.
+This build of Rex is already installed.
+This connection or session changed. Check the host and try again.
+This host is no longer saved.
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+This server does not offer pairing.
+This tab is no longer available.
+Toggle Activity View
+Toggle Full Screen
+Top
+Trackpad gestures
+Unavailable on this desktop.
+Undo Close
+Update Rex
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+Updating Rex as {}
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+Updating restarts the shared server and ends every program on it. {}
+Upload Folder…
+Use Rex Colors
+Use Route
+Use Route…
+Use This Tab
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+Use a tint
+Use the program background
+Use the terminal palette
+Use this setting
+Use {} the next time you connect to {}? The current connection will stay open.
+Verifying Rex on the host…
+Verifying the download…
+Vertical padding
+Waiting for Rex programs to finish before reviewing the update.
+Waiting for input
+Waiting for the host.
+Waiting for the local server…
+When the last tab closes
+Window style
+You can cancel before installation starts.
+Your administrator has turned off pairing.
+ctrl+b>s or resize/left
+{} · {} connections

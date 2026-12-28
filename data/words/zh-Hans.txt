@@ -38283,3 +38283,1098 @@ Take a screenshot first.
 
 Taking a screenshot…
 正在截屏…
+
+0 for a free port
+输入 0 自动选择空闲端口
+
+A pairing invitation is open on this computer.
+本机有一个有效的配对邀请。
+
+Activation pending. The running server still uses another build.
+新版本尚未生效。服务器仍在运行其他版本。
+
+Active Window
+当前窗口
+
+Alert sound
+提示音
+
+Alt key
+Alt 键
+
+Always Show
+始终显示
+
+Animation
+动画
+
+App icon
+应用图标
+
+Ask the administrator of this Rex server to update it.
+请联系此 Rex 服务器的管理员进行更新。
+
+Ask the administrator to check the installed Rex package and its signed repository.
+请管理员检查已安装的 Rex 软件包及其签名软件源。
+
+Available on this channel · {}
+此渠道提供的版本 · {}
+
+Balance Panes
+均分窗格
+
+Balance splits automatically
+拆分后自动均分窗格
+
+Blink interval
+闪烁间隔
+
+Bold and italic
+粗体和斜体
+
+Bottom
+底部
+
+Bright colors for bold text
+粗体文字使用亮色
+
+Cancel Update Review
+取消查看更新
+
+Cancelled before changing Rex.
+已取消，未更改 Rex。
+
+Change Channel
+更改渠道
+
+Change Rex channel
+更改 Rex 更新渠道
+
+Channel:
+渠道：
+
+Character spacing
+字符间距
+
+Check Rex’s signed repository configuration on the host.
+请检查主机上 Rex 签名软件源的配置。
+
+Check Server Update…
+检查服务器更新…
+
+Check for Updates…
+检查更新…
+
+Check that both devices show the same code.
+请确认两台设备显示的配对码相同。
+
+Check the host and account before updating Rex.
+更新 Rex 前，请核对主机和账户。
+
+Check the installation before updating Rex.
+更新 Rex 前，请检查安装情况。
+
+Check the installed and running versions before trying again.
+请先检查已安装的版本和正在运行的版本，然后重试。
+
+Check the release channel on the host.
+请检查主机上的发布渠道。
+
+Checking the installed program…
+正在检查已安装的程序…
+
+Checking the release and active work…
+正在检查发布版本和进行中的工作…
+
+Choose File…
+选择文件…
+
+Choose Theme…
+选择主题…
+
+Choose Update Channel
+选择更新渠道
+
+Choose a listener port above 1023 or use 0 for a free port.
+请选择大于 1023 的监听端口，或输入 0 自动选择空闲端口。
+
+Choose a saved OTalk host.
+请选择已保存的 OTalk 主机。
+
+Choose an absolute Unix socket path of at most 107 bytes.
+请选择不超过 107 字节的 Unix 套接字绝对路径。
+
+Close Empty Session
+关闭空会话
+
+Close Other Panes…
+关闭其他窗格…
+
+Close Other Tabs…
+关闭其他标签页…
+
+Codes Match
+配对码一致
+
+Collapse Other Sessions
+折叠其他会话
+
+Collapse Session
+折叠会话
+
+Combined search
+合并搜索
+
+Confirm before closing
+关闭前确认
+
+Confirm the effect on active work and saved state before proceeding.
+继续前，请确认对进行中的工作和已保存状态的影响。
+
+Connect to
+连接到
+
+Connect to Host…
+连接到主机…
+
+Connect to this host first to verify its identity.
+请先连接此主机以验证其身份。
+
+Control Rex windows and panes
+控制 Rex 窗口和窗格
+
+Controls
+控件
+
+Copy Diagnostics
+复制诊断信息
+
+Copy Pane ID
+复制窗格 ID
+
+Copy Rex Configuration Path
+复制 Rex 配置路径
+
+Copy Selection
+复制所选内容
+
+Copy Version
+复制版本号
+
+Copy on selection
+选中即复制
+
+Copy to End of Line
+复制到行尾
+
+Couldn’t check which Rex this account runs.
+无法确定此账户运行的是哪一份 Rex。
+
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+无法保存服务器设置。更新前，请让管理员先备份。
+
+Couldn’t verify a release on this channel.
+无法验证此渠道的发布版本。
+
+Create Invitation
+创建邀请
+
+Create an invitation to connect Rex on another device.
+创建邀请，让另一台设备上的 Rex 连接到本机。
+
+Cursor blink
+光标闪烁
+
+Cursor effect
+光标效果
+
+Cursor effects
+光标效果
+
+Cursor style
+光标样式
+
+Custom socket
+自定义套接字
+
+Dark colors
+深色配色
+
+Developer mode
+开发者模式
+
+Disconnect from Host…
+断开主机连接…
+
+Dismiss Notice
+关闭提示
+
+Display P3
+Display P3
+
+Download Selection…
+下载所选内容…
+
+Enter Copy Mode
+进入复制模式
+
+Enter Repeat Count
+输入重复次数
+
+Enter a loopback port or an absolute Unix socket path.
+请输入回环端口或 Unix 套接字的绝对路径。
+
+Expand Session
+展开会话
+
+Extended dark palette
+扩展深色调色板
+
+Extended light palette
+扩展浅色调色板
+
+Fallback fonts
+备用字体
+
+File Browser
+文件浏览器
+
+Fill the tab strip
+填满标签栏
+
+Filter Sidebar
+筛选侧边栏
+
+Filter by name…
+按名称筛选…
+
+Filter commands
+筛选命令
+
+Find Character
+查找字符
+
+Find a command, shortcut or source…
+查找命令、快捷键或来源…
+
+Find a setting
+查找设置
+
+Float Pane
+浮动窗格
+
+Floating Window
+浮动窗口
+
+Focus Next Pane
+聚焦下一个窗格
+
+Focus Pane
+聚焦窗格
+
+Focus Previous Pane
+聚焦上一个窗格
+
+Font smoothing
+字体平滑
+
+Font style
+字体样式
+
+Forward Key to Rex
+将按键转发给 Rex
+
+Forward a Port…
+转发端口…
+
+Future updates will follow the selected channel.
+今后将通过所选渠道获取更新。
+
+Get Started…
+开始使用…
+
+Go to Directory…
+前往目录…
+
+Go to Pane…
+前往窗格…
+
+Go to Session
+前往会话
+
+Go to Tab
+前往标签页
+
+Group Activity by Priority
+按优先级对活动分组
+
+Group Activity by Session
+按会话对活动分组
+
+Hide Status
+隐藏状态
+
+Hide Tabs
+隐藏标签页
+
+Hide When Inactive
+失去焦点时隐藏
+
+Horizontal padding
+水平内边距
+
+Host Permissions…
+主机权限…
+
+Import Theme…
+导入主题…
+
+Inactive background opacity
+非活动窗格背景不透明度
+
+Inactive text opacity
+非活动窗格文字不透明度
+
+Include the account in the address. Save other accounts as separate hosts.
+请在地址中写明账户。其他账户请分别保存为独立主机。
+
+Increase text contrast
+提高文字对比度
+
+Insert File…
+插入文件…
+
+Insert Path…
+插入路径…
+
+Insert Photo…
+插入照片…
+
+Install for
+安装对象
+
+Installed {} · {} · {}
+已安装 {} · {} · {}
+
+Installing Rex…
+正在安装 Rex…
+
+Keep recent paths
+保留最近使用的路径
+
+Keep the window width
+保持窗口宽度
+
+Keyboard Shortcuts…
+键盘快捷键…
+
+Leave Copy Mode
+退出复制模式
+
+Ligatures
+连字
+
+Light colors
+浅色配色
+
+Line height
+行高
+
+Listen on
+监听地址
+
+Listen on:
+监听地址：
+
+Listener
+监听器
+
+Local {} → {}
+本地 {} → {}
+
+Manage Server…
+管理服务器…
+
+Mark Tab Unread
+将标签页标为未读
+
+Minimize All Floating Panes
+最小化所有浮动窗格
+
+Minimize Floating Pane
+最小化浮动窗格
+
+More names match. Type a longer prefix.
+还有更多匹配的名称。请再输入几个开头字符。
+
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+已安装多份 Rex。更新前，请选择要在主机上保留哪一份。
+
+Move Copy Cursor
+移动复制光标
+
+Move Pane
+移动窗格
+
+Move Pane Down
+向下移动窗格
+
+Move Pane Left
+向左移动窗格
+
+Move Pane Right
+向右移动窗格
+
+Move Pane Up
+向上移动窗格
+
+Move Pane to New Tab
+将窗格移至新标签页
+
+Move Pane to Tab…
+将窗格移至标签页…
+
+Move Tab
+移动标签页
+
+Move Tab to Next Session
+将标签页移至下一个会话
+
+Move Tab to Previous Session
+将标签页移至上一个会话
+
+Name prefix
+名称前缀
+
+New Session on Host…
+在主机上新建会话…
+
+New forward
+新建转发
+
+New session folder
+新会话的文件夹
+
+Next List Item
+下一个列表项
+
+Next Session
+下一个会话
+
+No changes to review.
+没有需要查看的更改。
+
+No matching commands
+没有匹配的命令
+
+No matching settings.
+没有匹配的设置。
+
+No open session
+没有打开的会话
+
+Notice position
+提示位置
+
+Olo Rex Client will install this build as {}.
+Olo Rex Client 将以 {} 的身份安装此版本。
+
+Open Command Palette
+打开命令面板
+
+Open Folders in Rex
+在 Rex 中打开文件夹
+
+Open Forward
+开启转发
+
+Open Forward…
+开启转发…
+
+Open Selection
+打开所选内容
+
+Open URL
+打开网址
+
+Open a window at startup
+启动时打开窗口
+
+Open forwards
+已开启的转发
+
+Open shared sessions: {}.
+已打开的共享会话：{}。
+
+Optional JSON object
+可选的 JSON 对象
+
+Other link types
+其他链接类型
+
+Outline animation
+轮廓动画
+
+Outline color
+轮廓颜色
+
+Outline opacity
+轮廓不透明度
+
+Outline the active pane
+为当前窗格显示轮廓
+
+Override the program cursor
+覆盖程序的光标设置
+
+PackageKit has no verified Rex update for this channel.
+PackageKit 没有此渠道上经过验证的 Rex 更新。
+
+Padding color
+内边距颜色
+
+Pair a Device…
+配对设备…
+
+Paired devices
+已配对的设备
+
+Pane headers
+窗格标题栏
+
+Pane icons per tab
+每个标签页的窗格图标
+
+Pane name
+窗格名称
+
+Pane spacing
+窗格间距
+
+Paste Text
+粘贴文本
+
+Pin to Edge
+固定到屏幕边缘
+
+Placement and Appearance
+位置与外观
+
+Play sounds
+播放声音
+
+Port or Unix socket path
+端口或 Unix 套接字路径
+
+Prefer generated tab titles
+优先使用自动生成的标签页标题
+
+Preferred Route
+首选连接路径
+
+Preferred route
+首选连接路径
+
+Preparing the update…
+正在准备更新…
+
+Previous List Item
+上一个列表项
+
+Previous Session
+上一个会话
+
+Primary
+主显示器
+
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+本机程序将能访问 {}（位于主机 {}）。转发将使用 {}，所属会话为“{}”。
+
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+在 {} 上运行的程序将能访问本机的 {}。转发将使用 {}，所属会话为“{}”。
+
+Quick Terminal
+快捷终端
+
+Quit Olo Rex Client
+退出 Olo Rex Client
+
+Recovery copy · {}
+恢复副本 · {}
+
+Refresh Session
+刷新会话
+
+Remote host
+远程主机
+
+Remote {} → {}
+远程 {} → {}
+
+Remove Host…
+移除主机…
+
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+要从已保存的主机中移除“{}”（{}）吗？这会断开主机连接并撤销对它的授权。主机上的程序将继续运行。
+
+Rename Pane…
+重命名窗格…
+
+Repeat Character Search
+重复查找字符
+
+Repeat Search
+重复搜索
+
+Replace my choices
+替换我的选择
+
+Resize Pane
+调整窗格大小
+
+Restart Rex Server
+重启 Rex 服务器
+
+Restart Rex Server…
+重启 Rex 服务器…
+
+Return Tab
+将标签页移回原窗口
+
+Return to Workspace
+返回工作区
+
+Review Installation…
+查看安装详情…
+
+Review Update When Idle…
+空闲时查看更新…
+
+Review Update…
+查看更新…
+
+Review the cd command in the terminal, then press Return.
+请在终端中检查 cd 命令，然后按回车键。
+
+Rex (otalk)
+Rex (otalk)
+
+Rex Commands and Shortcuts
+Rex 命令和快捷键
+
+Rex Diagnostics
+Rex 诊断信息
+
+Rex Preferences
+Rex 偏好设置
+
+Rex did not publish a verified target for this host.
+Rex 未发布适用于此主机且经过验证的版本。
+
+Rex is installed. Activation is pending.
+Rex 已安装，尚未生效。
+
+Rex is running the installed build.
+Rex 正在运行已安装的版本。
+
+Rex update unavailable
+无法更新 Rex
+
+Round selection corners
+选区使用圆角
+
+Route {}
+连接路径 {}
+
+Routes and Forwards
+连接路径与转发
+
+Routes and Forwards…
+连接路径与转发…
+
+Running servers keep their current build until they stop. Stopped services stay stopped.
+正在运行的服务器在停止前仍使用当前版本。已停止的服务不会启动。
+
+Running {} · API {} of {}
+正在运行 {} · API {}（最高 {}）
+
+SSH agent
+SSH 代理
+
+Save a different account as a separate host.
+请将其他账户另存为独立主机。
+
+Save everyone’s work before updating the shared server.
+更新共享服务器前，请先保存所有人的工作。
+
+Saved routes
+已保存的连接路径
+
+Saving the old configuration…
+正在保存原配置…
+
+Scan Again
+重新扫描
+
+Scan this code with Rex on the other device.
+请用另一台设备上的 Rex 扫描此二维码。
+
+Scroll by Lines
+按行滚动
+
+Scroll by Pages
+按页滚动
+
+Search in Copy Mode…
+在复制模式中搜索…
+
+Select in Copy Mode
+在复制模式中选择
+
+Selection background
+选区背景
+
+Selection text
+选区文字
+
+Session count unknown.
+会话数量未知。
+
+Set Automatic Updates
+设置自动更新
+
+Set Up Coding Agents…
+设置编程智能体…
+
+Shell command
+Shell 命令
+
+Shell icons
+Shell 图标
+
+Shortcut
+快捷键
+
+Show Key Hints
+显示按键提示
+
+Show Pane Header
+显示窗格标题栏
+
+Show Status
+显示状态
+
+Show Tabs
+显示标签页
+
+Show Toolbar
+显示工具栏
+
+Show Update Status
+显示更新状态
+
+Show Window
+显示窗口
+
+Show a count in Deskbar
+在 Deskbar 中显示计数
+
+Show activity in tabs
+在标签页中显示活动
+
+Show copy feedback
+显示复制提示
+
+Show hidden
+显示隐藏项
+
+Show idle panes in Activity
+在“活动”中显示空闲窗格
+
+Show on Hover
+悬停时显示
+
+Show or Hide Olo Rex Client
+显示或隐藏 Olo Rex Client
+
+Show or Hide Quick Terminal
+显示或隐藏快捷终端
+
+Show shortcut hints
+显示快捷键提示
+
+Show system notifications
+显示系统通知
+
+Show the app in Deskbar
+在 Deskbar 中显示应用
+
+Show the toolbar
+显示工具栏
+
+Sidebar text size
+侧边栏文字大小
+
+Smooth resizing
+平滑调整大小
+
+Smooth scrolling
+平滑滚动
+
+Snapshot
+快照版
+
+Sound volume
+音量
+
+Split Left
+向左拆分
+
+Split Pane
+拆分窗格
+
+Split Up
+向上拆分
+
+Stable
+稳定版
+
+Still running another build · {}
+仍在运行其他版本 · {}
+
+Stop Forward
+停止转发
+
+Stop Forwarding a Port…
+停止端口转发…
+
+Stop Forward…
+停止转发…
+
+Stop {} for {}? All connections using this forward will close.
+要停止 {}（{}）吗？使用此转发的所有连接都将关闭。
+
+Swap Selection Ends
+交换选区两端
+
+Swipe to show the sidebar
+轻扫显示侧边栏
+
+Switch Appearance
+切换外观
+
+Switch Hosts…
+切换主机…
+
+Switch Rex on {} to {}?
+要将 {} 上的 Rex 切换到 {} 吗？
+
+Switch Sessions…
+切换会话…
+
+Switch Tab Position
+切换标签栏位置
+
+Synthesize missing faces
+合成缺少的字形样式
+
+Tab colors
+标签页颜色
+
+Tab position
+标签栏位置
+
+Terminal Colors
+终端颜色
+
+Terminal alignment
+终端对齐方式
+
+Terminal notifications
+终端通知
+
+Text size
+文字大小
+
+The account and administrator found different copies of Rex.
+当前账户和管理员找到了不同的 Rex 副本。
+
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+此账户的 PATH 中找到的 Rex 与受管理的版本不符。
+
+The device list changed. Check the request again.
+设备列表已更改。请重新核对请求。
+
+The forward has stopped.
+转发已停止。
+
+The forward is open.
+转发已开启。
+
+The host didn’t report its installation and active work.
+主机未报告安装情况和进行中的工作。
+
+The host needs curl or wget to check the release.
+主机需要 curl 或 wget 才能检查发布版本。
+
+The host, release or active work changed. Check the details and confirm again.
+主机、发布版本或进行中的工作已更改。请核对详情并重新确认。
+
+The installation or running server changed. Check again before updating.
+安装情况或正在运行的服务器已更改。更新前，请重新检查。
+
+The installed copy of Rex didn’t report its version and commit.
+已安装的 Rex 未报告版本和提交 ID。
+
+The installed package and program report different versions.
+已安装的软件包和程序报告的版本不一致。
+
+The installed version is unknown.
+已安装的版本未知。
+
+The invitation expired. Create another one to try again.
+邀请已过期。请新建邀请后重试。
+
+The local server changed. Try again.
+本地服务器已更改。请重试。
+
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+登录服务可能会重启。各账户的服务器将继续运行，直到该账户的客户端和会话全部关闭。
+
+The next connection will use this route.
+下次连接将使用此路径。
+
+The release version is unknown.
+发布版本未知。
+
+The repository has an older build. Choose a channel explicitly to downgrade.
+软件源中的版本较旧。如需降级，请手动选择渠道。
+
+The running build hasn’t been verified.
+尚未验证正在运行的版本。
+
+The server identity changed. Open a new forward.
+服务器身份已更改。请重新开启转发。
+
+This build of Rex is already installed.
+已安装此版本的 Rex。
+
+This connection or session changed. Check the host and try again.
+此连接或会话已更改。请检查主机后重试。
+
+This host is no longer saved.
+此主机已从保存的主机中移除。
+
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+这会降级 Rex。请先确认旧版能读取已保存的状态，或恢复兼容的备份。
+
+This server does not offer pairing.
+此服务器不支持配对。
+
+This tab is no longer available.
+此标签页已不可用。
+
+Toggle Activity View
+切换活动视图
+
+Toggle Full Screen
+切换全屏
+
+Top
+顶部
+
+Trackpad gestures
+触控板手势
+
+Unavailable on this desktop.
+此桌面上不可用。
+
+Undo Close
+撤销关闭
+
+Update Rex
+更新 Rex
+
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+要将本机上的 {} 更新到 {} 吗？\n{}\n已安装 {} · 正在运行 {} · API {}\n此连接中打开的会话 · {}\n{}\nOTalk 会将设置保存到自己的私有恢复文件夹中。PackageKit 可能会请求授权。
+
+Updating Rex as {}
+正在以 {} 的身份更新 Rex
+
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+更新可能会重启共享服务器，并结束上面运行的所有程序。请先保存所有人的工作。
+
+Updating restarts the shared server and ends every program on it. {}
+更新会重启共享服务器，并结束上面运行的所有程序。{}
+
+Upload Folder…
+上传文件夹…
+
+Use Rex Colors
+使用 Rex 配色
+
+Use Route
+使用此连接路径
+
+Use Route…
+使用此连接路径…
+
+Use This Tab
+使用此标签页
+
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+请使用回环端口或 Unix 套接字的绝对路径。监听端口填 0 可自动选择空闲端口。
+
+Use a tint
+使用色调
+
+Use the program background
+使用程序背景
+
+Use the terminal palette
+使用终端调色板
+
+Use this setting
+使用此设置
+
+Use {} the next time you connect to {}? The current connection will stay open.
+下次要通过 {} 连接到 {} 吗？当前连接将保持打开。
+
+Verifying Rex on the host…
+正在验证主机上的 Rex…
+
+Verifying the download…
+正在验证下载的文件…
+
+Vertical padding
+垂直内边距
+
+Waiting for Rex programs to finish before reviewing the update.
+正在等待 Rex 程序结束，之后将检查更新详情。
+
+Waiting for input
+等待输入
+
+Waiting for the host.
+正在等待主机响应。
+
+Waiting for the local server…
+正在等待本地服务器…
+
+When the last tab closes
+关闭最后一个标签页时
+
+Window style
+窗口样式
+
+You can cancel before installation starts.
+安装开始前可以取消。
+
+Your administrator has turned off pairing.
+管理员已关闭配对功能。
+
+ctrl+b>s or resize/left
+ctrl+b>s 或 resize/left
+
+{} · {} connections
+{} · {} 个连接

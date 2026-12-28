@@ -39384,3 +39384,1098 @@ Take a screenshot first.
 
 Taking a screenshot…
 Создание снимка экрана…
+
+0 for a free port
+0 для свободного порта
+
+A pairing invitation is open on this computer.
+На этом компьютере открыто приглашение к сопряжению.
+
+Activation pending. The running server still uses another build.
+Ожидается активация. На сервере пока работает другая сборка.
+
+Active Window
+Активное окно
+
+Alert sound
+Звук оповещения
+
+Alt key
+Клавиша Alt
+
+Always Show
+Всегда показывать
+
+Animation
+Анимация
+
+App icon
+Значок приложения
+
+Ask the administrator of this Rex server to update it.
+Попросите администратора обновить этот сервер Rex.
+
+Ask the administrator to check the installed Rex package and its signed repository.
+Попросите администратора проверить установленный пакет Rex и его подписанный репозиторий.
+
+Available on this channel · {}
+Доступно в этом канале · {}
+
+Balance Panes
+Выровнять размеры панелей
+
+Balance splits automatically
+Автоматически выравнивать размеры панелей
+
+Blink interval
+Интервал мигания
+
+Bold and italic
+Полужирный шрифт и курсив
+
+Bottom
+Снизу
+
+Bright colors for bold text
+Яркие цвета для полужирного текста
+
+Cancel Update Review
+Отменить просмотр обновления
+
+Cancelled before changing Rex.
+Действие отменено. Rex не изменён.
+
+Change Channel
+Сменить канал
+
+Change Rex channel
+Сменить канал Rex
+
+Channel:
+Канал:
+
+Character spacing
+Межсимвольный интервал
+
+Check Rex’s signed repository configuration on the host.
+Проверьте на узле настройки подписанного репозитория Rex.
+
+Check Server Update…
+Проверить обновления сервера…
+
+Check for Updates…
+Проверить обновления…
+
+Check that both devices show the same code.
+Проверьте, что на обоих устройствах один и тот же код.
+
+Check the host and account before updating Rex.
+Перед обновлением Rex проверьте узел и учётную запись.
+
+Check the installation before updating Rex.
+Перед обновлением Rex проверьте установку.
+
+Check the installed and running versions before trying again.
+Перед повторной попыткой проверьте, какая версия установлена и какая запущена.
+
+Check the release channel on the host.
+Проверьте канал выпусков на узле.
+
+Checking the installed program…
+Проверка установленной программы…
+
+Checking the release and active work…
+Проверка выпуска и выполняемых задач…
+
+Choose File…
+Выбрать файл…
+
+Choose Theme…
+Выбрать тему…
+
+Choose Update Channel
+Выбрать канал обновлений
+
+Choose a listener port above 1023 or use 0 for a free port.
+Для приёма соединений укажите порт с номером выше 1023 или введите 0, чтобы выбрать свободный порт.
+
+Choose a saved OTalk host.
+Выберите сохранённый узел OTalk.
+
+Choose an absolute Unix socket path of at most 107 bytes.
+Укажите абсолютный путь к сокету Unix длиной до 107 байт.
+
+Close Empty Session
+Закрыть пустой сеанс
+
+Close Other Panes…
+Закрыть остальные панели…
+
+Close Other Tabs…
+Закрыть остальные вкладки…
+
+Codes Match
+Коды совпадают
+
+Collapse Other Sessions
+Свернуть остальные сеансы
+
+Collapse Session
+Свернуть сеанс
+
+Combined search
+Общий поиск
+
+Confirm before closing
+Запрашивать подтверждение перед закрытием
+
+Confirm the effect on active work and saved state before proceeding.
+Прежде чем продолжить, проверьте, как это повлияет на текущие задачи и сохранённые данные.
+
+Connect to
+Подключиться к
+
+Connect to Host…
+Подключиться к узлу…
+
+Connect to this host first to verify its identity.
+Сначала подключитесь к этому узлу, чтобы проверить его подлинность.
+
+Control Rex windows and panes
+Управлять окнами и панелями Rex
+
+Controls
+Элементы управления
+
+Copy Diagnostics
+Скопировать данные диагностики
+
+Copy Pane ID
+Скопировать ID панели
+
+Copy Rex Configuration Path
+Скопировать путь к файлу настроек Rex
+
+Copy Selection
+Копировать выделенное
+
+Copy Version
+Скопировать версию
+
+Copy on selection
+Копировать при выделении
+
+Copy to End of Line
+Копировать до конца строки
+
+Couldn’t check which Rex this account runs.
+Не удалось определить, какая копия Rex запущена под этой учётной записью.
+
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+Не удалось сохранить настройки сервера. Перед обновлением попросите администратора создать резервную копию.
+
+Couldn’t verify a release on this channel.
+Не удалось проверить выпуск в этом канале.
+
+Create Invitation
+Создать приглашение
+
+Create an invitation to connect Rex on another device.
+Создайте приглашение, чтобы подключить Rex на другом устройстве.
+
+Cursor blink
+Мигание курсора
+
+Cursor effect
+Эффект курсора
+
+Cursor effects
+Эффекты курсора
+
+Cursor style
+Вид курсора
+
+Custom socket
+Свой сокет
+
+Dark colors
+Тёмные цвета
+
+Developer mode
+Режим разработчика
+
+Disconnect from Host…
+Отключиться от узла…
+
+Dismiss Notice
+Скрыть уведомление
+
+Display P3
+Display P3
+
+Download Selection…
+Скачать выделенное…
+
+Enter Copy Mode
+Войти в режим копирования
+
+Enter Repeat Count
+Ввести число повторов
+
+Enter a loopback port or an absolute Unix socket path.
+Укажите порт localhost или абсолютный путь к сокету Unix.
+
+Expand Session
+Развернуть сеанс
+
+Extended dark palette
+Расширенная тёмная палитра
+
+Extended light palette
+Расширенная светлая палитра
+
+Fallback fonts
+Запасные шрифты
+
+File Browser
+Файловый браузер
+
+Fill the tab strip
+Заполнять всю полосу вкладок
+
+Filter Sidebar
+Фильтр боковой панели
+
+Filter by name…
+Фильтр по имени…
+
+Filter commands
+Фильтр команд
+
+Find Character
+Найти символ
+
+Find a command, shortcut or source…
+Найти команду, сочетание клавиш или источник…
+
+Find a setting
+Найти настройку
+
+Float Pane
+Сделать панель плавающей
+
+Floating Window
+Плавающее окно
+
+Focus Next Pane
+Перейти к следующей панели
+
+Focus Pane
+Перейти к панели
+
+Focus Previous Pane
+Перейти к предыдущей панели
+
+Font smoothing
+Сглаживание шрифта
+
+Font style
+Начертание шрифта
+
+Forward Key to Rex
+Передать нажатие клавиши в Rex
+
+Forward a Port…
+Перенаправить порт…
+
+Future updates will follow the selected channel.
+Следующие обновления будут поступать из выбранного канала.
+
+Get Started…
+Начать работу…
+
+Go to Directory…
+Перейти к папке…
+
+Go to Pane…
+Перейти к панели…
+
+Go to Session
+Перейти к сеансу
+
+Go to Tab
+Перейти на вкладку
+
+Group Activity by Priority
+Группировать активность по приоритету
+
+Group Activity by Session
+Группировать активность по сеансам
+
+Hide Status
+Скрыть строку состояния
+
+Hide Tabs
+Скрыть вкладки
+
+Hide When Inactive
+Скрывать в неактивном окне
+
+Horizontal padding
+Отступы по горизонтали
+
+Host Permissions…
+Разрешения узла…
+
+Import Theme…
+Импортировать тему…
+
+Inactive background opacity
+Непрозрачность неактивного фона
+
+Inactive text opacity
+Непрозрачность неактивного текста
+
+Include the account in the address. Save other accounts as separate hosts.
+Укажите учётную запись в адресе. Другие учётные записи сохраняйте как отдельные узлы.
+
+Increase text contrast
+Повысить контрастность текста
+
+Insert File…
+Вставить файл…
+
+Insert Path…
+Вставить путь…
+
+Insert Photo…
+Вставить фото…
+
+Install for
+Установить для
+
+Installed {} · {} · {}
+Установлено {} · {} · {}
+
+Installing Rex…
+Установка Rex…
+
+Keep recent paths
+Запоминать недавние пути
+
+Keep the window width
+Сохранять ширину окна
+
+Keyboard Shortcuts…
+Сочетания клавиш…
+
+Leave Copy Mode
+Выйти из режима копирования
+
+Ligatures
+Лигатуры
+
+Light colors
+Светлые цвета
+
+Line height
+Высота строки
+
+Listen on
+Принимать соединения на
+
+Listen on:
+Принимать соединения на:
+
+Listener
+Адрес приёма
+
+Local {} → {}
+Локально {} → {}
+
+Manage Server…
+Управление сервером…
+
+Mark Tab Unread
+Пометить вкладку непрочитанной
+
+Minimize All Floating Panes
+Свернуть все плавающие панели
+
+Minimize Floating Pane
+Свернуть плавающую панель
+
+More names match. Type a longer prefix.
+Есть и другие совпадения. Введите ещё несколько символов имени.
+
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+Установлено несколько копий Rex. Перед обновлением выберите, какую копию оставить на узле.
+
+Move Copy Cursor
+Переместить курсор копирования
+
+Move Pane
+Переместить панель
+
+Move Pane Down
+Переместить панель вниз
+
+Move Pane Left
+Переместить панель влево
+
+Move Pane Right
+Переместить панель вправо
+
+Move Pane Up
+Переместить панель вверх
+
+Move Pane to New Tab
+Переместить панель на новую вкладку
+
+Move Pane to Tab…
+Переместить панель на вкладку…
+
+Move Tab
+Переместить вкладку
+
+Move Tab to Next Session
+Переместить вкладку в следующий сеанс
+
+Move Tab to Previous Session
+Переместить вкладку в предыдущий сеанс
+
+Name prefix
+Начало имени
+
+New Session on Host…
+Новый сеанс на узле…
+
+New forward
+Новое перенаправление
+
+New session folder
+Папка нового сеанса
+
+Next List Item
+Следующий элемент списка
+
+Next Session
+Следующий сеанс
+
+No changes to review.
+Нет изменений для просмотра.
+
+No matching commands
+Нет подходящих команд
+
+No matching settings.
+Нет подходящих настроек.
+
+No open session
+Нет открытого сеанса
+
+Notice position
+Положение уведомлений
+
+Olo Rex Client will install this build as {}.
+Olo Rex Client установит эту сборку от имени {}.
+
+Open Command Palette
+Открыть палитру команд
+
+Open Folders in Rex
+Открыть папки в Rex
+
+Open Forward
+Открыть перенаправление
+
+Open Forward…
+Открыть перенаправление…
+
+Open Selection
+Открыть выделенное
+
+Open URL
+Открыть URL
+
+Open a window at startup
+Открывать окно при запуске
+
+Open forwards
+Открытые перенаправления
+
+Open shared sessions: {}.
+Открыто общих сеансов: {}.
+
+Optional JSON object
+Необязательный объект JSON
+
+Other link types
+Другие типы ссылок
+
+Outline animation
+Анимация рамки
+
+Outline color
+Цвет рамки
+
+Outline opacity
+Непрозрачность рамки
+
+Outline the active pane
+Выделять активную панель рамкой
+
+Override the program cursor
+Заменять курсор программы
+
+PackageKit has no verified Rex update for this channel.
+В этом канале у PackageKit нет проверенного обновления Rex.
+
+Padding color
+Цвет отступов
+
+Pair a Device…
+Связать устройство…
+
+Paired devices
+Связанные устройства
+
+Pane headers
+Заголовки панелей
+
+Pane icons per tab
+Значки панелей на вкладке
+
+Pane name
+Имя панели
+
+Pane spacing
+Расстояние между панелями
+
+Paste Text
+Вставить текст
+
+Pin to Edge
+Закрепить у края
+
+Placement and Appearance
+Расположение и внешний вид
+
+Play sounds
+Воспроизводить звуки
+
+Port or Unix socket path
+Порт или путь к сокету Unix
+
+Prefer generated tab titles
+Использовать автоматические заголовки вкладок
+
+Preferred Route
+Предпочтительный маршрут
+
+Preferred route
+Предпочтительный маршрут
+
+Preparing the update…
+Подготовка обновления…
+
+Previous List Item
+Предыдущий элемент списка
+
+Previous Session
+Предыдущий сеанс
+
+Primary
+Основной
+
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+Программы на этом компьютере получат доступ к {} на узле {} через {} в сеансе «{}».
+
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+Программы на узле {} получат доступ к {} на этом компьютере через {} в сеансе «{}».
+
+Quick Terminal
+Быстрый терминал
+
+Quit Olo Rex Client
+Выйти из Olo Rex Client
+
+Recovery copy · {}
+Копия для восстановления · {}
+
+Refresh Session
+Обновить сеанс
+
+Remote host
+Удалённый узел
+
+Remote {} → {}
+Удалённо {} → {}
+
+Remove Host…
+Удалить узел…
+
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+Удалить «{}» ({}) из сохранённых узлов? Соединение с узлом закроется, а его разрешения будут отозваны. Программы на узле продолжат работу.
+
+Rename Pane…
+Переименовать панель…
+
+Repeat Character Search
+Повторить поиск символа
+
+Repeat Search
+Повторить поиск
+
+Replace my choices
+Заменить мои настройки
+
+Resize Pane
+Изменить размер панели
+
+Restart Rex Server
+Перезапустить сервер Rex
+
+Restart Rex Server…
+Перезапустить сервер Rex…
+
+Return Tab
+Вернуть вкладку
+
+Return to Workspace
+Вернуться в рабочее пространство
+
+Review Installation…
+Просмотреть параметры установки…
+
+Review Update When Idle…
+Просмотреть обновление после завершения программ…
+
+Review Update…
+Просмотреть обновление…
+
+Review the cd command in the terminal, then press Return.
+Проверьте команду cd в терминале и нажмите Enter.
+
+Rex (otalk)
+Rex (otalk)
+
+Rex Commands and Shortcuts
+Команды и сочетания клавиш Rex
+
+Rex Diagnostics
+Диагностика Rex
+
+Rex Preferences
+Настройки Rex
+
+Rex did not publish a verified target for this host.
+Rex не опубликовал проверенную сборку для этого узла.
+
+Rex is installed. Activation is pending.
+Rex установлен и ожидает активации.
+
+Rex is running the installed build.
+Запущена установленная сборка Rex.
+
+Rex update unavailable
+Обновление Rex недоступно
+
+Round selection corners
+Скруглять углы выделения
+
+Route {}
+Маршрут {}
+
+Routes and Forwards
+Маршруты и перенаправления
+
+Routes and Forwards…
+Маршруты и перенаправления…
+
+Running servers keep their current build until they stop. Stopped services stay stopped.
+Запущенные серверы продолжат работать на текущей сборке до остановки. Остановленные службы не запустятся.
+
+Running {} · API {} of {}
+Запущено {} · API {} из {}
+
+SSH agent
+SSH-агент
+
+Save a different account as a separate host.
+Сохраните другую учётную запись как отдельный узел.
+
+Save everyone’s work before updating the shared server.
+Перед обновлением общего сервера сохраните работу всех пользователей.
+
+Saved routes
+Сохранённые маршруты
+
+Saving the old configuration…
+Сохранение прежних настроек…
+
+Scan Again
+Сканировать ещё раз
+
+Scan this code with Rex on the other device.
+Отсканируйте этот код в Rex на другом устройстве.
+
+Scroll by Lines
+Прокрутка по строкам
+
+Scroll by Pages
+Прокрутка по страницам
+
+Search in Copy Mode…
+Поиск в режиме копирования…
+
+Select in Copy Mode
+Выделить в режиме копирования
+
+Selection background
+Фон выделения
+
+Selection text
+Текст выделения
+
+Session count unknown.
+Число сеансов неизвестно.
+
+Set Automatic Updates
+Настроить автоматические обновления
+
+Set Up Coding Agents…
+Настроить агентов для программирования…
+
+Shell command
+Команда оболочки
+
+Shell icons
+Значки оболочек
+
+Shortcut
+Сочетание клавиш
+
+Show Key Hints
+Показать подсказки по клавишам
+
+Show Pane Header
+Показать заголовок панели
+
+Show Status
+Показать строку состояния
+
+Show Tabs
+Показать вкладки
+
+Show Toolbar
+Показать панель инструментов
+
+Show Update Status
+Показать состояние обновления
+
+Show Window
+Показать окно
+
+Show a count in Deskbar
+Показывать счётчик в Deskbar
+
+Show activity in tabs
+Показывать активность на вкладках
+
+Show copy feedback
+Показывать уведомление о копировании
+
+Show hidden
+Показывать скрытые
+
+Show idle panes in Activity
+Показывать неактивные панели в разделе «Активность»
+
+Show on Hover
+Показывать при наведении
+
+Show or Hide Olo Rex Client
+Показать или скрыть Olo Rex Client
+
+Show or Hide Quick Terminal
+Показать или скрыть быстрый терминал
+
+Show shortcut hints
+Показывать подсказки по сочетаниям клавиш
+
+Show system notifications
+Показывать системные уведомления
+
+Show the app in Deskbar
+Показывать приложение в Deskbar
+
+Show the toolbar
+Показывать панель инструментов
+
+Sidebar text size
+Размер текста на боковой панели
+
+Smooth resizing
+Плавное изменение размера
+
+Smooth scrolling
+Плавная прокрутка
+
+Snapshot
+Промежуточная сборка
+
+Sound volume
+Громкость звука
+
+Split Left
+Разделить влево
+
+Split Pane
+Разделить панель
+
+Split Up
+Разделить вверх
+
+Stable
+Стабильный
+
+Still running another build · {}
+По-прежнему запущена другая сборка · {}
+
+Stop Forward
+Остановить перенаправление
+
+Stop Forwarding a Port…
+Остановить перенаправление порта…
+
+Stop Forward…
+Остановить перенаправление…
+
+Stop {} for {}? All connections using this forward will close.
+Остановить {} для {}? Все соединения через это перенаправление закроются.
+
+Swap Selection Ends
+Поменять местами границы выделения
+
+Swipe to show the sidebar
+Открывать боковую панель смахиванием
+
+Switch Appearance
+Сменить оформление
+
+Switch Hosts…
+Сменить узел…
+
+Switch Rex on {} to {}?
+Перевести Rex на узле {} на канал {}?
+
+Switch Sessions…
+Сменить сеанс…
+
+Switch Tab Position
+Изменить положение вкладок
+
+Synthesize missing faces
+Имитировать недостающие начертания
+
+Tab colors
+Цвета вкладок
+
+Tab position
+Положение вкладок
+
+Terminal Colors
+Цвета терминала
+
+Terminal alignment
+Выравнивание терминала
+
+Terminal notifications
+Уведомления терминала
+
+Text size
+Размер текста
+
+The account and administrator found different copies of Rex.
+У пользователя и администратора найдены разные копии Rex.
+
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+Копия Rex из PATH этой учётной записи не соответствует управляемой установке.
+
+The device list changed. Check the request again.
+Список устройств изменился. Проверьте запрос ещё раз.
+
+The forward has stopped.
+Перенаправление остановлено.
+
+The forward is open.
+Перенаправление открыто.
+
+The host didn’t report its installation and active work.
+Узел не передал сведения об установке и выполняемых задачах.
+
+The host needs curl or wget to check the release.
+Для проверки выпуска на узле нужен curl или wget.
+
+The host, release or active work changed. Check the details and confirm again.
+Изменился узел, выпуск или список выполняемых задач. Проверьте данные и подтвердите ещё раз.
+
+The installation or running server changed. Check again before updating.
+Установленная копия или работающий сервер изменились. Перед обновлением повторите проверку.
+
+The installed copy of Rex didn’t report its version and commit.
+Установленная копия Rex не сообщила версию и коммит.
+
+The installed package and program report different versions.
+Установленный пакет и программа сообщают разные версии.
+
+The installed version is unknown.
+Установленная версия неизвестна.
+
+The invitation expired. Create another one to try again.
+Срок действия приглашения истёк. Создайте новое и попробуйте ещё раз.
+
+The local server changed. Try again.
+Локальный сервер изменился. Повторите попытку.
+
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+Служба входа может перезапуститься. Сервер каждой учётной записи продолжит работу до закрытия всех её клиентов и сеансов.
+
+The next connection will use this route.
+При следующем подключении будет использован этот маршрут.
+
+The release version is unknown.
+Версия выпуска неизвестна.
+
+The repository has an older build. Choose a channel explicitly to downgrade.
+В репозитории более старая сборка. Чтобы вернуться к ней, выберите канал явно.
+
+The running build hasn’t been verified.
+Запущенная сборка не проверена.
+
+The server identity changed. Open a new forward.
+Идентификатор сервера изменился. Откройте новое перенаправление.
+
+This build of Rex is already installed.
+Эта сборка Rex уже установлена.
+
+This connection or session changed. Check the host and try again.
+Подключение или сеанс изменились. Проверьте узел и повторите попытку.
+
+This host is no longer saved.
+Этого узла больше нет в списке сохранённых.
+
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+Вы возвращаетесь к более старой версии. Убедитесь, что она читает сохранённые данные, или сначала восстановите совместимую резервную копию.
+
+This server does not offer pairing.
+Этот сервер не поддерживает сопряжение.
+
+This tab is no longer available.
+Эта вкладка больше недоступна.
+
+Toggle Activity View
+Показать или скрыть активность
+
+Toggle Full Screen
+Переключить полноэкранный режим
+
+Top
+Сверху
+
+Trackpad gestures
+Жесты на трекпаде
+
+Unavailable on this desktop.
+На этом рабочем столе недоступно.
+
+Undo Close
+Отменить закрытие
+
+Update Rex
+Обновить Rex
+
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+Обновить {} на этом компьютере до версии {}?\n{}\nУстановлено {} · Запущено {} · API {}\nОткрыто сеансов в этом подключении · {}\n{}\nOTalk сохранит настройки в своей закрытой папке для восстановления. PackageKit может запросить авторизацию.
+
+Updating Rex as {}
+Обновление Rex от имени {}
+
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+При обновлении общий сервер может перезапуститься и завершить все работающие на нём программы. Сначала сохраните работу всех пользователей.
+
+Updating restarts the shared server and ends every program on it. {}
+Обновление перезапустит общий сервер и завершит все работающие на нём программы. {}
+
+Upload Folder…
+Отправить папку…
+
+Use Rex Colors
+Использовать цвета Rex
+
+Use Route
+Использовать маршрут
+
+Use Route…
+Использовать маршрут…
+
+Use This Tab
+Использовать эту вкладку
+
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+Укажите порт localhost или абсолютный путь к сокету Unix. Чтобы выбрать свободный порт, введите 0 в поле приёма соединений.
+
+Use a tint
+Использовать оттенок
+
+Use the program background
+Использовать фон программы
+
+Use the terminal palette
+Использовать палитру терминала
+
+Use this setting
+Применить эту настройку
+
+Use {} the next time you connect to {}? The current connection will stay open.
+При следующем подключении использовать маршрут {} для узла {}? Текущее соединение останется открытым.
+
+Verifying Rex on the host…
+Проверка Rex на узле…
+
+Verifying the download…
+Проверка скачанного файла…
+
+Vertical padding
+Отступы по вертикали
+
+Waiting for Rex programs to finish before reviewing the update.
+Когда программы в Rex завершат работу, откроется окно обновления.
+
+Waiting for input
+Ожидание ввода
+
+Waiting for the host.
+Ожидание ответа узла.
+
+Waiting for the local server…
+Ожидание локального сервера…
+
+When the last tab closes
+При закрытии последней вкладки
+
+Window style
+Стиль окна
+
+You can cancel before installation starts.
+До начала установки можно отменить действие.
+
+Your administrator has turned off pairing.
+Администратор отключил сопряжение.
+
+ctrl+b>s or resize/left
+ctrl+b>s или resize/left
+
+{} · {} connections
+{} · Соединений: {}

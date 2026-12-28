@@ -38283,3 +38283,1098 @@ Take a screenshot first.
 
 Taking a screenshot…
 スクリーンショットを撮影中…
+
+0 for a free port
+0 で空きポートを自動選択
+
+A pairing invitation is open on this computer.
+このコンピューターからのペアリングの招待は有効です。
+
+Activation pending. The running server still uses another build.
+切り替え待ちです。サーバーはまだ別のビルドで動作しています。
+
+Active Window
+アクティブなウィンドウ
+
+Alert sound
+警告音
+
+Alt key
+Alt キー
+
+Always Show
+常に表示
+
+Animation
+アニメーション
+
+App icon
+アプリのアイコン
+
+Ask the administrator of this Rex server to update it.
+この Rex サーバーの管理者に更新を依頼してください。
+
+Ask the administrator to check the installed Rex package and its signed repository.
+管理者に、インストール済みの Rex パッケージとその署名付きリポジトリの確認を依頼してください。
+
+Available on this channel · {}
+このチャンネルで利用可能 · {}
+
+Balance Panes
+ペインのサイズを均等にする
+
+Balance splits automatically
+分割したペインのサイズを自動でそろえる
+
+Blink interval
+点滅間隔
+
+Bold and italic
+太字と斜体
+
+Bottom
+下
+
+Bright colors for bold text
+太字を明るい色で表示
+
+Cancel Update Review
+更新内容の確認をキャンセル
+
+Cancelled before changing Rex.
+Rex を変更する前にキャンセルしました。
+
+Change Channel
+チャンネルを変更
+
+Change Rex channel
+Rex のチャンネルを変更
+
+Channel:
+チャンネル:
+
+Character spacing
+文字間隔
+
+Check Rex’s signed repository configuration on the host.
+ホストで Rex の署名付きリポジトリの設定を確認してください。
+
+Check Server Update…
+サーバーの更新を確認…
+
+Check for Updates…
+アップデートを確認…
+
+Check that both devices show the same code.
+両方のデバイスに同じコードが表示されていることを確認してください。
+
+Check the host and account before updating Rex.
+Rex を更新する前に、ホストとアカウントを確認してください。
+
+Check the installation before updating Rex.
+Rex を更新する前に、インストール状況を確認してください。
+
+Check the installed and running versions before trying again.
+インストール済みのバージョンと実行中のバージョンを確認してから、もう一度お試しください。
+
+Check the release channel on the host.
+ホストのリリースチャンネルを確認してください。
+
+Checking the installed program…
+インストール済みのプログラムを確認中…
+
+Checking the release and active work…
+リリースと進行中の作業を確認中…
+
+Choose File…
+ファイルを選択…
+
+Choose Theme…
+テーマを選択…
+
+Choose Update Channel
+更新チャンネルを選択
+
+Choose a listener port above 1023 or use 0 for a free port.
+待ち受けポートには 1023 より大きい番号を指定してください。0 を指定すると空きポートを自動で選びます。
+
+Choose a saved OTalk host.
+保存済みの OTalk ホストを選択してください。
+
+Choose an absolute Unix socket path of at most 107 bytes.
+Unix ソケットには 107 バイト以内の絶対パスを指定してください。
+
+Close Empty Session
+空のセッションを閉じる
+
+Close Other Panes…
+ほかのペインを閉じる…
+
+Close Other Tabs…
+ほかのタブを閉じる…
+
+Codes Match
+コードが一致
+
+Collapse Other Sessions
+ほかのセッションを折りたたむ
+
+Collapse Session
+セッションを折りたたむ
+
+Combined search
+まとめて検索
+
+Confirm before closing
+閉じる前に確認
+
+Confirm the effect on active work and saved state before proceeding.
+続行する前に、進行中の作業と保存済みの状態への影響を確認してください。
+
+Connect to
+接続先
+
+Connect to Host…
+ホストに接続…
+
+Connect to this host first to verify its identity.
+まずこのホストに接続して、接続先が正しいことを確認してください。
+
+Control Rex windows and panes
+Rex のウィンドウとペインを操作
+
+Controls
+コントロール
+
+Copy Diagnostics
+診断情報をコピー
+
+Copy Pane ID
+ペイン ID をコピー
+
+Copy Rex Configuration Path
+Rex の設定ファイルのパスをコピー
+
+Copy Selection
+選択範囲をコピー
+
+Copy Version
+バージョンをコピー
+
+Copy on selection
+選択時にコピー
+
+Copy to End of Line
+行末までコピー
+
+Couldn’t check which Rex this account runs.
+このアカウントでどの Rex が実行されるか確認できませんでした。
+
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+サーバー設定を保存できませんでした。更新前に管理者にバックアップを依頼してください。
+
+Couldn’t verify a release on this channel.
+このチャンネルのリリースを検証できませんでした。
+
+Create Invitation
+招待を作成
+
+Create an invitation to connect Rex on another device.
+別のデバイスの Rex を接続するための招待を作成します。
+
+Cursor blink
+カーソルの点滅
+
+Cursor effect
+カーソルの効果
+
+Cursor effects
+カーソルの効果
+
+Cursor style
+カーソルのスタイル
+
+Custom socket
+カスタムソケット
+
+Dark colors
+ダーク配色
+
+Developer mode
+開発者モード
+
+Disconnect from Host…
+ホストから切断…
+
+Dismiss Notice
+通知を閉じる
+
+Display P3
+Display P3
+
+Download Selection…
+選択項目をダウンロード…
+
+Enter Copy Mode
+コピーモードに入る
+
+Enter Repeat Count
+繰り返し回数を入力
+
+Enter a loopback port or an absolute Unix socket path.
+ループバックポートまたは Unix ソケットの絶対パスを入力してください。
+
+Expand Session
+セッションを展開
+
+Extended dark palette
+拡張ダークパレット
+
+Extended light palette
+拡張ライトパレット
+
+Fallback fonts
+代替フォント
+
+File Browser
+ファイルブラウザー
+
+Fill the tab strip
+タブをタブバーの幅いっぱいに広げる
+
+Filter Sidebar
+サイドバーを絞り込む
+
+Filter by name…
+名前で絞り込む…
+
+Filter commands
+コマンドを絞り込む
+
+Find Character
+文字を検索
+
+Find a command, shortcut or source…
+コマンド、ショートカット、設定元を検索…
+
+Find a setting
+設定を検索
+
+Float Pane
+ペインをフローティング表示
+
+Floating Window
+フローティングウィンドウ
+
+Focus Next Pane
+次のペインにフォーカスを移す
+
+Focus Pane
+ペインにフォーカスを移す
+
+Focus Previous Pane
+前のペインにフォーカスを移す
+
+Font smoothing
+フォントのスムージング
+
+Font style
+フォントスタイル
+
+Forward Key to Rex
+キー入力を Rex に転送
+
+Forward a Port…
+ポートを転送…
+
+Future updates will follow the selected channel.
+以後の更新には選択したチャンネルを使います。
+
+Get Started…
+はじめに…
+
+Go to Directory…
+ディレクトリに移動…
+
+Go to Pane…
+ペインに移動…
+
+Go to Session
+セッションに移動
+
+Go to Tab
+タブに移動
+
+Group Activity by Priority
+アクティビティを優先度別にまとめる
+
+Group Activity by Session
+アクティビティをセッション別にまとめる
+
+Hide Status
+ステータスバーを隠す
+
+Hide Tabs
+タブを隠す
+
+Hide When Inactive
+非アクティブ時に隠す
+
+Horizontal padding
+左右の余白
+
+Host Permissions…
+ホストの権限…
+
+Import Theme…
+テーマを読み込む…
+
+Inactive background opacity
+非アクティブ時の背景の不透明度
+
+Inactive text opacity
+非アクティブ時の文字の不透明度
+
+Include the account in the address. Save other accounts as separate hosts.
+アドレスにアカウント名を含めてください。ほかのアカウントは別のホストとして保存してください。
+
+Increase text contrast
+文字のコントラストを高める
+
+Insert File…
+ファイルを挿入…
+
+Insert Path…
+パスを挿入…
+
+Insert Photo…
+写真を挿入…
+
+Install for
+インストール対象
+
+Installed {} · {} · {}
+インストール済み {} · {} · {}
+
+Installing Rex…
+Rex をインストール中…
+
+Keep recent paths
+最近使ったパスを記憶
+
+Keep the window width
+ウィンドウの幅を維持
+
+Keyboard Shortcuts…
+キーボードショートカット…
+
+Leave Copy Mode
+コピーモードを終了
+
+Ligatures
+合字
+
+Light colors
+ライト配色
+
+Line height
+行の高さ
+
+Listen on
+待ち受け先
+
+Listen on:
+待ち受け先:
+
+Listener
+リスナー
+
+Local {} → {}
+ローカル {} → {}
+
+Manage Server…
+サーバーを管理…
+
+Mark Tab Unread
+タブを未読にする
+
+Minimize All Floating Panes
+すべてのフローティングペインを最小化
+
+Minimize Floating Pane
+フローティングペインを最小化
+
+More names match. Type a longer prefix.
+ほかにも一致する名前があります。先頭の文字をさらに入力してください。
+
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+Rex が複数インストールされています。更新前に、どれをホストに残すか選んでください。
+
+Move Copy Cursor
+コピー用カーソルを移動
+
+Move Pane
+ペインを移動
+
+Move Pane Down
+ペインを下に移動
+
+Move Pane Left
+ペインを左に移動
+
+Move Pane Right
+ペインを右に移動
+
+Move Pane Up
+ペインを上に移動
+
+Move Pane to New Tab
+ペインを新しいタブに移動
+
+Move Pane to Tab…
+ペインをタブに移動…
+
+Move Tab
+タブを移動
+
+Move Tab to Next Session
+タブを次のセッションに移動
+
+Move Tab to Previous Session
+タブを前のセッションに移動
+
+Name prefix
+名前の先頭
+
+New Session on Host…
+ホストで新しいセッションを開始…
+
+New forward
+新しい転送
+
+New session folder
+新しいセッションのフォルダー
+
+Next List Item
+リストの次の項目
+
+Next Session
+次のセッション
+
+No changes to review.
+確認する変更はありません。
+
+No matching commands
+一致するコマンドがありません
+
+No matching settings.
+一致する設定がありません。
+
+No open session
+開いているセッションなし
+
+Notice position
+通知の位置
+
+Olo Rex Client will install this build as {}.
+Olo Rex Client は {} としてこのビルドをインストールします。
+
+Open Command Palette
+コマンドパレットを開く
+
+Open Folders in Rex
+Rex でフォルダーを開く
+
+Open Forward
+転送を開始
+
+Open Forward…
+転送を開始…
+
+Open Selection
+選択項目を開く
+
+Open URL
+URL を開く
+
+Open a window at startup
+起動時にウィンドウを開く
+
+Open forwards
+有効な転送
+
+Open shared sessions: {}.
+開いている共有セッションは {} 件です。
+
+Optional JSON object
+JSON オブジェクト（任意）
+
+Other link types
+その他のリンク形式
+
+Outline animation
+枠線のアニメーション
+
+Outline color
+枠線の色
+
+Outline opacity
+枠線の不透明度
+
+Outline the active pane
+アクティブなペインを枠で囲む
+
+Override the program cursor
+プログラムのカーソル設定を上書き
+
+PackageKit has no verified Rex update for this channel.
+このチャンネルには、PackageKit で検証済みの Rex アップデートがありません。
+
+Padding color
+余白の色
+
+Pair a Device…
+デバイスをペアリング…
+
+Paired devices
+ペアリング済みのデバイス
+
+Pane headers
+ペインヘッダー
+
+Pane icons per tab
+タブごとのペインアイコン数
+
+Pane name
+ペイン名
+
+Pane spacing
+ペインの間隔
+
+Paste Text
+テキストを貼り付ける
+
+Pin to Edge
+画面の端に固定
+
+Placement and Appearance
+配置と外観
+
+Play sounds
+サウンドを再生
+
+Port or Unix socket path
+ポートまたは Unix ソケットのパス
+
+Prefer generated tab titles
+自動生成したタブのタイトルを優先
+
+Preferred Route
+優先経路
+
+Preferred route
+優先経路
+
+Preparing the update…
+更新を準備中…
+
+Previous List Item
+リストの前の項目
+
+Previous Session
+前のセッション
+
+Primary
+メイン画面
+
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+このコンピューターのプログラムから {}（ホスト: {}）に、{}（セッション「{}」）経由で接続できるようになります。
+
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+{} 上のプログラムからこのコンピューターの {} に、{}（セッション「{}」）経由で接続できるようになります。
+
+Quick Terminal
+Quick Terminal
+
+Quit Olo Rex Client
+Olo Rex Client を終了
+
+Recovery copy · {}
+復元用コピー · {}
+
+Refresh Session
+セッションを更新
+
+Remote host
+リモートホスト
+
+Remote {} → {}
+リモート {} → {}
+
+Remove Host…
+ホストを削除…
+
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+保存済みホストから「{}」（{}）を削除しますか？ ホストとの接続を切り、付与した権限を取り消します。ホスト上のプログラムは実行を続けます。
+
+Rename Pane…
+ペインの名前を変更…
+
+Repeat Character Search
+文字検索を繰り返す
+
+Repeat Search
+検索を繰り返す
+
+Replace my choices
+自分の設定を上書き
+
+Resize Pane
+ペインのサイズを変更
+
+Restart Rex Server
+Rex サーバーを再起動
+
+Restart Rex Server…
+Rex サーバーを再起動…
+
+Return Tab
+タブを元に戻す
+
+Return to Workspace
+ワークスペースに戻る
+
+Review Installation…
+インストール内容を確認…
+
+Review Update When Idle…
+待機時に更新内容を確認…
+
+Review Update…
+更新内容を確認…
+
+Review the cd command in the terminal, then press Return.
+ターミナルで cd コマンドを確認してから Return キーを押してください。
+
+Rex (otalk)
+Rex (otalk)
+
+Rex Commands and Shortcuts
+Rex のコマンドとショートカット
+
+Rex Diagnostics
+Rex の診断情報
+
+Rex Preferences
+Rex の環境設定
+
+Rex did not publish a verified target for this host.
+このホスト向けの検証済みビルドは Rex から公開されていません。
+
+Rex is installed. Activation is pending.
+Rex をインストールしました。切り替え待ちです。
+
+Rex is running the installed build.
+Rex はインストール済みのビルドで動作しています。
+
+Rex update unavailable
+Rex の更新を利用できません
+
+Round selection corners
+選択範囲の角を丸くする
+
+Route {}
+経路 {}
+
+Routes and Forwards
+接続経路と転送
+
+Routes and Forwards…
+接続経路と転送…
+
+Running servers keep their current build until they stop. Stopped services stay stopped.
+実行中のサーバーは停止するまで現在のビルドを使います。停止中のサービスは起動しません。
+
+Running {} · API {} of {}
+実行中 {} · API {}（上限 {}）
+
+SSH agent
+SSH エージェント
+
+Save a different account as a separate host.
+別のアカウントは別のホストとして保存してください。
+
+Save everyone’s work before updating the shared server.
+共有サーバーを更新する前に、全員の作業を保存してください。
+
+Saved routes
+保存済みの経路
+
+Saving the old configuration…
+以前の設定を保存中…
+
+Scan Again
+もう一度スキャン
+
+Scan this code with Rex on the other device.
+もう一方のデバイスの Rex でこのコードをスキャンしてください。
+
+Scroll by Lines
+行単位でスクロール
+
+Scroll by Pages
+ページ単位でスクロール
+
+Search in Copy Mode…
+コピーモードで検索…
+
+Select in Copy Mode
+コピーモードで選択
+
+Selection background
+選択範囲の背景色
+
+Selection text
+選択範囲の文字色
+
+Session count unknown.
+セッション数は不明です。
+
+Set Automatic Updates
+自動更新を設定
+
+Set Up Coding Agents…
+コーディングエージェントを設定…
+
+Shell command
+シェルコマンド
+
+Shell icons
+シェルのアイコン
+
+Shortcut
+ショートカット
+
+Show Key Hints
+キーのヒントを表示
+
+Show Pane Header
+ペインヘッダーを表示
+
+Show Status
+ステータスバーを表示
+
+Show Tabs
+タブを表示
+
+Show Toolbar
+ツールバーを表示
+
+Show Update Status
+更新状況を表示
+
+Show Window
+ウィンドウを表示
+
+Show a count in Deskbar
+Deskbar に件数を表示
+
+Show activity in tabs
+タブにアクティビティを表示
+
+Show copy feedback
+コピー時に通知を表示
+
+Show hidden
+隠し項目を表示
+
+Show idle panes in Activity
+待機中のペインをアクティビティに表示
+
+Show on Hover
+ポインターを重ねたときに表示
+
+Show or Hide Olo Rex Client
+Olo Rex Client の表示を切り替える
+
+Show or Hide Quick Terminal
+Quick Terminal の表示を切り替える
+
+Show shortcut hints
+ショートカットのヒントを表示
+
+Show system notifications
+システム通知を表示
+
+Show the app in Deskbar
+Deskbar にアプリを表示
+
+Show the toolbar
+ツールバーを表示
+
+Sidebar text size
+サイドバーの文字サイズ
+
+Smooth resizing
+滑らかにサイズを変更
+
+Smooth scrolling
+滑らかにスクロール
+
+Snapshot
+スナップショット
+
+Sound volume
+音量
+
+Split Left
+左に分割
+
+Split Pane
+ペインを分割
+
+Split Up
+上に分割
+
+Stable
+安定版
+
+Still running another build · {}
+別のビルドを引き続き実行中 · {}
+
+Stop Forward
+転送を停止
+
+Stop Forwarding a Port…
+ポート転送を停止…
+
+Stop Forward…
+転送を停止…
+
+Stop {} for {}? All connections using this forward will close.
+{}（ホスト: {}）の転送を停止しますか？ この転送を使う接続はすべて切断されます。
+
+Swap Selection Ends
+選択範囲の始点と終点を入れ替える
+
+Swipe to show the sidebar
+スワイプしてサイドバーを表示
+
+Switch Appearance
+外観を切り替える
+
+Switch Hosts…
+ホストを切り替える…
+
+Switch Rex on {} to {}?
+{} の Rex を {} に切り替えますか？
+
+Switch Sessions…
+セッションを切り替える…
+
+Switch Tab Position
+タブの位置を切り替える
+
+Synthesize missing faces
+不足している書体を合成
+
+Tab colors
+タブの色
+
+Tab position
+タブの位置
+
+Terminal Colors
+ターミナルの配色
+
+Terminal alignment
+ターミナルの配置
+
+Terminal notifications
+ターミナルの通知
+
+Text size
+文字サイズ
+
+The account and administrator found different copies of Rex.
+このアカウントと管理者のアカウントで、別々の Rex 実行ファイルが見つかりました。
+
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+このアカウントの PATH で見つかった Rex は、管理対象のインストール先にあるものと一致しません。
+
+The device list changed. Check the request again.
+デバイス一覧が変わりました。リクエストをもう一度確認してください。
+
+The forward has stopped.
+転送を停止しました。
+
+The forward is open.
+転送を開始しました。
+
+The host didn’t report its installation and active work.
+ホストからインストール状況と進行中の作業の情報を取得できませんでした。
+
+The host needs curl or wget to check the release.
+リリースを確認するには、ホストに curl または wget が必要です。
+
+The host, release or active work changed. Check the details and confirm again.
+ホスト、リリース、または進行中の作業が変わりました。詳細を確認してから、もう一度承認してください。
+
+The installation or running server changed. Check again before updating.
+インストール状況または実行中のサーバーが変わりました。更新前にもう一度確認してください。
+
+The installed copy of Rex didn’t report its version and commit.
+インストール済みの Rex からバージョンとコミットを取得できませんでした。
+
+The installed package and program report different versions.
+インストール済みのパッケージとプログラムが示すバージョンが異なります。
+
+The installed version is unknown.
+インストール済みのバージョンは不明です。
+
+The invitation expired. Create another one to try again.
+招待の有効期限が切れました。新しい招待を作成して、もう一度お試しください。
+
+The local server changed. Try again.
+ローカルサーバーが変わりました。もう一度お試しください。
+
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+ログインサービスが再起動する場合があります。各アカウントのサーバーは、そのクライアントとセッションがすべて閉じるまで動作を続けます。
+
+The next connection will use this route.
+次回の接続にはこの経路を使います。
+
+The release version is unknown.
+リリースのバージョンは不明です。
+
+The repository has an older build. Choose a channel explicitly to downgrade.
+リポジトリには古いビルドがあります。ダウングレードするにはチャンネルを明示的に選択してください。
+
+The running build hasn’t been verified.
+実行中のビルドはまだ検証されていません。
+
+The server identity changed. Open a new forward.
+サーバーの識別情報が変わりました。新しい転送を開始してください。
+
+This build of Rex is already installed.
+このビルドの Rex はすでにインストールされています。
+
+This connection or session changed. Check the host and try again.
+この接続またはセッションが変わりました。ホストを確認して、もう一度お試しください。
+
+This host is no longer saved.
+このホストは保存済みの一覧にありません。
+
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+古いバージョンに戻します。先に、そのバージョンで保存済みの状態を読み込めることを確認するか、互換性のあるバックアップを復元してください。
+
+This server does not offer pairing.
+このサーバーはペアリングに対応していません。
+
+This tab is no longer available.
+このタブはもう利用できません。
+
+Toggle Activity View
+アクティビティ表示を切り替える
+
+Toggle Full Screen
+フルスクリーン表示を切り替える
+
+Top
+上
+
+Trackpad gestures
+トラックパッドのジェスチャー
+
+Unavailable on this desktop.
+このデスクトップでは利用できません。
+
+Undo Close
+閉じた項目を開き直す
+
+Update Rex
+Rex を更新
+
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+このコンピューターの {} を {} に更新しますか？\n{}\nインストール済み {} · 実行中 {} · API {}\nこの接続で開いているセッション数 · {}\n{}\nOTalk は専用の復元フォルダーに設定を保存します。PackageKit が認証を求める場合があります。
+
+Updating Rex as {}
+{} として Rex を更新中
+
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+更新により共有サーバーが再起動し、サーバー上のすべてのプログラムが終了する場合があります。先に全員の作業を保存してください。
+
+Updating restarts the shared server and ends every program on it. {}
+更新すると共有サーバーが再起動し、サーバー上のすべてのプログラムが終了します。{}
+
+Upload Folder…
+フォルダーをアップロード…
+
+Use Rex Colors
+Rex の配色を使用
+
+Use Route
+この経路を使用
+
+Use Route…
+この経路を使用…
+
+Use This Tab
+このタブを使用
+
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+ループバックポートまたは Unix ソケットの絶対パスを指定してください。待ち受けポートを 0 にすると、空きポートを自動で選びます。
+
+Use a tint
+色を重ねる
+
+Use the program background
+プログラムの背景色を使用
+
+Use the terminal palette
+ターミナルのパレットを使用
+
+Use this setting
+この設定を使用
+
+Use {} the next time you connect to {}? The current connection will stay open.
+次回は {} を使って {} に接続しますか？ 現在の接続は維持されます。
+
+Verifying Rex on the host…
+ホスト上の Rex を検証中…
+
+Verifying the download…
+ダウンロードしたファイルを検証中…
+
+Vertical padding
+上下の余白
+
+Waiting for Rex programs to finish before reviewing the update.
+Rex のプログラムが終了したら更新内容を確認します。
+
+Waiting for input
+入力待ち
+
+Waiting for the host.
+ホストの応答を待っています。
+
+Waiting for the local server…
+ローカルサーバーの応答を待っています…
+
+When the last tab closes
+最後のタブを閉じたとき
+
+Window style
+ウィンドウのスタイル
+
+You can cancel before installation starts.
+インストールが始まるまではキャンセルできます。
+
+Your administrator has turned off pairing.
+管理者がペアリングを無効にしています。
+
+ctrl+b>s or resize/left
+ctrl+b>s または resize/left
+
+{} · {} connections
+{} · 接続数 {}

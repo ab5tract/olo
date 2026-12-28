@@ -38649,3 +38649,1098 @@ Maak eerst een schermafbeelding.
 
 Taking a screenshot…
 Schermafbeelding maken…
+
+0 for a free port
+0 voor een vrije poort
+
+A pairing invitation is open on this computer.
+Op deze computer is een uitnodiging om te koppelen actief.
+
+Activation pending. The running server still uses another build.
+De activering is nog niet voltooid. De server gebruikt nog een andere build.
+
+Active Window
+Actief venster
+
+Alert sound
+Waarschuwingsgeluid
+
+Alt key
+Alt-toets
+
+Always Show
+Altijd tonen
+
+Animation
+Animatie
+
+App icon
+App-pictogram
+
+Ask the administrator of this Rex server to update it.
+Vraag de beheerder van deze Rex-server om de server bij te werken.
+
+Ask the administrator to check the installed Rex package and its signed repository.
+Vraag de beheerder om het geïnstalleerde Rex-pakket en de bijbehorende ondertekende pakketbron te controleren.
+
+Available on this channel · {}
+Beschikbaar op dit kanaal · {}
+
+Balance Panes
+Panelen gelijk verdelen
+
+Balance splits automatically
+Gesplitste panelen automatisch gelijk verdelen
+
+Blink interval
+Knipperinterval
+
+Bold and italic
+Vet en cursief
+
+Bottom
+Onder
+
+Bright colors for bold text
+Heldere kleuren voor vette tekst
+
+Cancel Update Review
+Updatecontrole annuleren
+
+Cancelled before changing Rex.
+Geannuleerd. Rex is niet gewijzigd.
+
+Change Channel
+Van kanaal wisselen
+
+Change Rex channel
+Van Rex-kanaal wisselen
+
+Channel:
+Kanaal:
+
+Character spacing
+Tekenafstand
+
+Check Rex’s signed repository configuration on the host.
+Controleer op de host de instellingen van de ondertekende Rex-pakketbron.
+
+Check Server Update…
+Serverupdate controleren…
+
+Check for Updates…
+Controleren op updates…
+
+Check that both devices show the same code.
+Controleer of beide apparaten dezelfde code tonen.
+
+Check the host and account before updating Rex.
+Controleer de host en het account voordat u Rex bijwerkt.
+
+Check the installation before updating Rex.
+Controleer de installatie voordat u Rex bijwerkt.
+
+Check the installed and running versions before trying again.
+Controleer de geïnstalleerde en de actieve versie voordat u het opnieuw probeert.
+
+Check the release channel on the host.
+Controleer het updatekanaal op de host.
+
+Checking the installed program…
+Geïnstalleerd programma controleren…
+
+Checking the release and active work…
+Versie en lopende taken controleren…
+
+Choose File…
+Bestand kiezen…
+
+Choose Theme…
+Thema kiezen…
+
+Choose Update Channel
+Updatekanaal kiezen
+
+Choose a listener port above 1023 or use 0 for a free port.
+Kies een luisterpoort boven 1023 of voer 0 in voor een vrije poort.
+
+Choose a saved OTalk host.
+Kies een in OTalk opgeslagen host.
+
+Choose an absolute Unix socket path of at most 107 bytes.
+Kies een absoluut pad van maximaal 107 bytes naar een Unix-socket.
+
+Close Empty Session
+Lege sessie sluiten
+
+Close Other Panes…
+Andere panelen sluiten…
+
+Close Other Tabs…
+Andere tabbladen sluiten…
+
+Codes Match
+Codes komen overeen
+
+Collapse Other Sessions
+Andere sessies samenvouwen
+
+Collapse Session
+Sessie samenvouwen
+
+Combined search
+Gecombineerd zoeken
+
+Confirm before closing
+Vragen vóór sluiten
+
+Confirm the effect on active work and saved state before proceeding.
+Bevestig de gevolgen voor lopende taken en de opgeslagen toestand voordat u doorgaat.
+
+Connect to
+Verbinden met
+
+Connect to Host…
+Verbinding maken met host…
+
+Connect to this host first to verify its identity.
+Maak eerst verbinding met deze host om zijn identiteit te controleren.
+
+Control Rex windows and panes
+Rex-vensters en -panelen bedienen
+
+Controls
+Bedieningselementen
+
+Copy Diagnostics
+Diagnostische gegevens kopiëren
+
+Copy Pane ID
+Paneel-ID kopiëren
+
+Copy Rex Configuration Path
+Pad naar Rex-configuratie kopiëren
+
+Copy Selection
+Selectie kopiëren
+
+Copy Version
+Versie kopiëren
+
+Copy on selection
+Kopiëren bij selecteren
+
+Copy to End of Line
+Tot het einde van de regel kopiëren
+
+Couldn’t check which Rex this account runs.
+Welke Rex-installatie dit account gebruikt, kon niet worden vastgesteld.
+
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+De serverinstellingen konden niet worden opgeslagen. Vraag de beheerder om vóór de update een reservekopie te maken.
+
+Couldn’t verify a release on this channel.
+Op dit kanaal kon geen versie worden geverifieerd.
+
+Create Invitation
+Uitnodiging maken
+
+Create an invitation to connect Rex on another device.
+Maak een uitnodiging om Rex op een ander apparaat te verbinden.
+
+Cursor blink
+Knipperen van cursor
+
+Cursor effect
+Cursoreffect
+
+Cursor effects
+Cursoreffecten
+
+Cursor style
+Cursorvorm
+
+Custom socket
+Aangepaste socket
+
+Dark colors
+Donkere kleuren
+
+Developer mode
+Ontwikkelaarsmodus
+
+Disconnect from Host…
+Verbinding met host verbreken…
+
+Dismiss Notice
+Melding sluiten
+
+Display P3
+Display P3
+
+Download Selection…
+Selectie downloaden…
+
+Enter Copy Mode
+Kopieermodus starten
+
+Enter Repeat Count
+Aantal herhalingen invoeren
+
+Enter a loopback port or an absolute Unix socket path.
+Voer een loopbackpoort of een absoluut pad naar een Unix-socket in.
+
+Expand Session
+Sessie uitvouwen
+
+Extended dark palette
+Uitgebreid donker palet
+
+Extended light palette
+Uitgebreid licht palet
+
+Fallback fonts
+Vervangende lettertypen
+
+File Browser
+Bestandsbrowser
+
+Fill the tab strip
+Tabbladbalk vullen
+
+Filter Sidebar
+Zijbalk filteren
+
+Filter by name…
+Filteren op naam…
+
+Filter commands
+Opdrachten filteren
+
+Find Character
+Teken zoeken
+
+Find a command, shortcut or source…
+Opdracht, sneltoets of bron zoeken…
+
+Find a setting
+Instelling zoeken
+
+Float Pane
+Paneel laten zweven
+
+Floating Window
+Zwevend venster
+
+Focus Next Pane
+Volgend paneel activeren
+
+Focus Pane
+Paneel activeren
+
+Focus Previous Pane
+Vorig paneel activeren
+
+Font smoothing
+Lettertypen gladstrijken
+
+Font style
+Letterstijl
+
+Forward Key to Rex
+Toets doorsturen naar Rex
+
+Forward a Port…
+Poort doorsturen…
+
+Future updates will follow the selected channel.
+Volgende updates komen via het gekozen kanaal.
+
+Get Started…
+Aan de slag…
+
+Go to Directory…
+Ga naar map…
+
+Go to Pane…
+Ga naar paneel…
+
+Go to Session
+Ga naar sessie
+
+Go to Tab
+Ga naar tabblad
+
+Group Activity by Priority
+Activiteit groeperen op prioriteit
+
+Group Activity by Session
+Activiteit groeperen op sessie
+
+Hide Status
+Status verbergen
+
+Hide Tabs
+Tabbladen verbergen
+
+Hide When Inactive
+Verbergen indien inactief
+
+Horizontal padding
+Horizontale binnenmarge
+
+Host Permissions…
+Hostrechten…
+
+Import Theme…
+Thema importeren…
+
+Inactive background opacity
+Achtergronddekking bij inactiviteit
+
+Inactive text opacity
+Tekstdekking bij inactiviteit
+
+Include the account in the address. Save other accounts as separate hosts.
+Neem het account op in het adres. Sla andere accounts op als afzonderlijke hosts.
+
+Increase text contrast
+Tekstcontrast verhogen
+
+Insert File…
+Bestand invoegen…
+
+Insert Path…
+Pad invoegen…
+
+Insert Photo…
+Foto invoegen…
+
+Install for
+Installeren voor
+
+Installed {} · {} · {}
+Geïnstalleerd {} · {} · {}
+
+Installing Rex…
+Rex installeren…
+
+Keep recent paths
+Recente paden onthouden
+
+Keep the window width
+Vensterbreedte behouden
+
+Keyboard Shortcuts…
+Sneltoetsen…
+
+Leave Copy Mode
+Kopieermodus verlaten
+
+Ligatures
+Ligaturen
+
+Light colors
+Lichte kleuren
+
+Line height
+Regelhoogte
+
+Listen on
+Luisteren op
+
+Listen on:
+Luisteren op:
+
+Listener
+Luisteradres
+
+Local {} → {}
+Lokaal {} → {}
+
+Manage Server…
+Server beheren…
+
+Mark Tab Unread
+Tabblad als ongelezen markeren
+
+Minimize All Floating Panes
+Alle zwevende panelen minimaliseren
+
+Minimize Floating Pane
+Zwevend paneel minimaliseren
+
+More names match. Type a longer prefix.
+Er zijn meer resultaten. Typ meer tekens van de naam.
+
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+Rex is meerdere keren geïnstalleerd. Kies vóór de update welke installatie u op de host wilt behouden.
+
+Move Copy Cursor
+Kopieercursor verplaatsen
+
+Move Pane
+Paneel verplaatsen
+
+Move Pane Down
+Paneel omlaag verplaatsen
+
+Move Pane Left
+Paneel naar links verplaatsen
+
+Move Pane Right
+Paneel naar rechts verplaatsen
+
+Move Pane Up
+Paneel omhoog verplaatsen
+
+Move Pane to New Tab
+Paneel naar nieuw tabblad verplaatsen
+
+Move Pane to Tab…
+Paneel naar tabblad verplaatsen…
+
+Move Tab
+Tabblad verplaatsen
+
+Move Tab to Next Session
+Tabblad naar volgende sessie verplaatsen
+
+Move Tab to Previous Session
+Tabblad naar vorige sessie verplaatsen
+
+Name prefix
+Begin van de naam
+
+New Session on Host…
+Nieuwe sessie op host…
+
+New forward
+Nieuwe doorsturing
+
+New session folder
+Map voor nieuwe sessies
+
+Next List Item
+Volgend lijstitem
+
+Next Session
+Volgende sessie
+
+No changes to review.
+Geen wijzigingen om te controleren.
+
+No matching commands
+Geen overeenkomende opdrachten
+
+No matching settings.
+Geen overeenkomende instellingen.
+
+No open session
+Geen geopende sessie
+
+Notice position
+Positie van meldingen
+
+Olo Rex Client will install this build as {}.
+Olo Rex Client installeert deze build als {}.
+
+Open Command Palette
+Opdrachtenpalet openen
+
+Open Folders in Rex
+Mappen openen in Rex
+
+Open Forward
+Doorsturing openen
+
+Open Forward…
+Doorsturing openen…
+
+Open Selection
+Selectie openen
+
+Open URL
+URL openen
+
+Open a window at startup
+Bij opstarten een venster openen
+
+Open forwards
+Open doorsturingen
+
+Open shared sessions: {}.
+Geopende gedeelde sessies: {}.
+
+Optional JSON object
+Optioneel JSON-object
+
+Other link types
+Andere typen koppelingen
+
+Outline animation
+Randanimatie
+
+Outline color
+Randkleur
+
+Outline opacity
+Dekking van de rand
+
+Outline the active pane
+Actief paneel omranden
+
+Override the program cursor
+Cursor van het programma vervangen
+
+PackageKit has no verified Rex update for this channel.
+PackageKit heeft geen geverifieerde Rex-update voor dit kanaal.
+
+Padding color
+Kleur van de binnenmarge
+
+Pair a Device…
+Apparaat koppelen…
+
+Paired devices
+Gekoppelde apparaten
+
+Pane headers
+Paneelkoppen
+
+Pane icons per tab
+Paneelpictogrammen per tabblad
+
+Pane name
+Paneelnaam
+
+Pane spacing
+Afstand tussen panelen
+
+Paste Text
+Tekst plakken
+
+Pin to Edge
+Aan rand vastmaken
+
+Placement and Appearance
+Positie en uiterlijk
+
+Play sounds
+Geluiden afspelen
+
+Port or Unix socket path
+Poort of pad naar Unix-socket
+
+Prefer generated tab titles
+Voorkeur voor automatisch gemaakte tabbladtitels
+
+Preferred Route
+Voorkeursroute
+
+Preferred route
+Voorkeursroute
+
+Preparing the update…
+Update voorbereiden…
+
+Previous List Item
+Vorig lijstitem
+
+Previous Session
+Vorige sessie
+
+Primary
+Hoofdscherm
+
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+Programma’s op deze computer kunnen {} op {} bereiken via {} in sessie ‘{}’.
+
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+Programma’s op {} kunnen {} op deze computer bereiken via {} in sessie ‘{}’.
+
+Quick Terminal
+Quick Terminal
+
+Quit Olo Rex Client
+Olo Rex Client afsluiten
+
+Recovery copy · {}
+Herstelkopie · {}
+
+Refresh Session
+Sessie vernieuwen
+
+Remote host
+Externe host
+
+Remote {} → {}
+Extern {} → {}
+
+Remove Host…
+Host verwijderen…
+
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+‘{}’ ({}) uit de opgeslagen hosts verwijderen? De verbinding met de host wordt verbroken en de verleende rechten worden ingetrokken. De programma’s op de host blijven actief.
+
+Rename Pane…
+Paneel hernoemen…
+
+Repeat Character Search
+Zoeken naar teken herhalen
+
+Repeat Search
+Zoekopdracht herhalen
+
+Replace my choices
+Mijn keuzes vervangen
+
+Resize Pane
+Grootte van paneel wijzigen
+
+Restart Rex Server
+Rex-server opnieuw starten
+
+Restart Rex Server…
+Rex-server opnieuw starten…
+
+Return Tab
+Tabblad terughalen
+
+Return to Workspace
+Terug naar werkblad
+
+Review Installation…
+Installatie controleren…
+
+Review Update When Idle…
+Update controleren bij inactiviteit…
+
+Review Update…
+Update controleren…
+
+Review the cd command in the terminal, then press Return.
+Controleer de opdracht cd in de terminal en druk op Enter.
+
+Rex (otalk)
+Rex (otalk)
+
+Rex Commands and Shortcuts
+Rex-opdrachten en sneltoetsen
+
+Rex Diagnostics
+Rex-diagnostiek
+
+Rex Preferences
+Rex-voorkeuren
+
+Rex did not publish a verified target for this host.
+Rex heeft geen geverifieerde versie voor deze host gepubliceerd.
+
+Rex is installed. Activation is pending.
+Rex is geïnstalleerd, maar nog niet geactiveerd.
+
+Rex is running the installed build.
+Rex gebruikt de geïnstalleerde build.
+
+Rex update unavailable
+Geen Rex-update beschikbaar
+
+Round selection corners
+Hoeken van selectie afronden
+
+Route {}
+Route {}
+
+Routes and Forwards
+Routes en doorsturingen
+
+Routes and Forwards…
+Routes en doorsturingen…
+
+Running servers keep their current build until they stop. Stopped services stay stopped.
+Actieve servers blijven hun huidige build gebruiken totdat ze stoppen. Gestopte diensten blijven gestopt.
+
+Running {} · API {} of {}
+Actief {} · API {} van {}
+
+SSH agent
+SSH-agent
+
+Save a different account as a separate host.
+Sla een ander account op als afzonderlijke host.
+
+Save everyone’s work before updating the shared server.
+Sla het werk van alle gebruikers op voordat u de gedeelde server bijwerkt.
+
+Saved routes
+Opgeslagen routes
+
+Saving the old configuration…
+Oude configuratie opslaan…
+
+Scan Again
+Opnieuw scannen
+
+Scan this code with Rex on the other device.
+Scan deze code met Rex op het andere apparaat.
+
+Scroll by Lines
+Per regel scrollen
+
+Scroll by Pages
+Per pagina scrollen
+
+Search in Copy Mode…
+Zoeken in kopieermodus…
+
+Select in Copy Mode
+Selecteren in kopieermodus
+
+Selection background
+Achtergrond van selectie
+
+Selection text
+Tekst van selectie
+
+Session count unknown.
+Aantal sessies onbekend.
+
+Set Automatic Updates
+Automatische updates instellen
+
+Set Up Coding Agents…
+Programmeeragenten instellen…
+
+Shell command
+Shellopdracht
+
+Shell icons
+Shellpictogrammen
+
+Shortcut
+Sneltoets
+
+Show Key Hints
+Toetstips tonen
+
+Show Pane Header
+Paneelkop tonen
+
+Show Status
+Status tonen
+
+Show Tabs
+Tabbladen tonen
+
+Show Toolbar
+Werkbalk tonen
+
+Show Update Status
+Updatestatus tonen
+
+Show Window
+Venster tonen
+
+Show a count in Deskbar
+Aantal in de Deskbar tonen
+
+Show activity in tabs
+Activiteit in tabbladen tonen
+
+Show copy feedback
+Kopieermelding tonen
+
+Show hidden
+Verborgen items tonen
+
+Show idle panes in Activity
+Inactieve panelen in Activiteit tonen
+
+Show on Hover
+Tonen bij aanwijzen
+
+Show or Hide Olo Rex Client
+Olo Rex Client tonen of verbergen
+
+Show or Hide Quick Terminal
+Quick Terminal tonen of verbergen
+
+Show shortcut hints
+Sneltoetstips tonen
+
+Show system notifications
+Systeemmeldingen tonen
+
+Show the app in Deskbar
+App in de Deskbar tonen
+
+Show the toolbar
+Werkbalk tonen
+
+Sidebar text size
+Tekstgrootte van zijbalk
+
+Smooth resizing
+Venstergrootte vloeiend wijzigen
+
+Smooth scrolling
+Vloeiend scrollen
+
+Snapshot
+Snapshot
+
+Sound volume
+Volume
+
+Split Left
+Links splitsen
+
+Split Pane
+Paneel splitsen
+
+Split Up
+Omhoog splitsen
+
+Stable
+Stabiel
+
+Still running another build · {}
+Nog actief met een andere build · {}
+
+Stop Forward
+Doorsturing stoppen
+
+Stop Forwarding a Port…
+Poortdoorsturing stoppen…
+
+Stop Forward…
+Doorsturing stoppen…
+
+Stop {} for {}? All connections using this forward will close.
+{} voor {} stoppen? Alle verbindingen via deze doorsturing worden gesloten.
+
+Swap Selection Ends
+Uiteinden van selectie omwisselen
+
+Swipe to show the sidebar
+Veeg om de zijbalk te tonen
+
+Switch Appearance
+Uiterlijk wisselen
+
+Switch Hosts…
+Van host wisselen…
+
+Switch Rex on {} to {}?
+Rex op {} omschakelen naar kanaal {}?
+
+Switch Sessions…
+Van sessie wisselen…
+
+Switch Tab Position
+Tabbladpositie wisselen
+
+Synthesize missing faces
+Ontbrekende letterstijlen nabootsen
+
+Tab colors
+Tabbladkleuren
+
+Tab position
+Tabbladpositie
+
+Terminal Colors
+Terminalkleuren
+
+Terminal alignment
+Uitlijning van terminal
+
+Terminal notifications
+Terminalmeldingen
+
+Text size
+Tekstgrootte
+
+The account and administrator found different copies of Rex.
+Voor dit account en de beheerder zijn verschillende Rex-installaties gevonden.
+
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+De kopie van Rex in het PATH van dit account hoort niet bij een beheerde installatie.
+
+The device list changed. Check the request again.
+De apparatenlijst is gewijzigd. Controleer het verzoek opnieuw.
+
+The forward has stopped.
+De doorsturing is gestopt.
+
+The forward is open.
+De doorsturing staat open.
+
+The host didn’t report its installation and active work.
+De host heeft geen informatie over de installatie en de lopende taken doorgegeven.
+
+The host needs curl or wget to check the release.
+De host heeft curl of wget nodig om de versie te controleren.
+
+The host, release or active work changed. Check the details and confirm again.
+De host, de versie of de lopende taken zijn gewijzigd. Controleer en bevestig de gegevens opnieuw.
+
+The installation or running server changed. Check again before updating.
+De installatie of de actieve server is gewijzigd. Controleer beide opnieuw vóór de update.
+
+The installed copy of Rex didn’t report its version and commit.
+De geïnstalleerde kopie van Rex heeft de versie en de commit niet gemeld.
+
+The installed package and program report different versions.
+Het geïnstalleerde pakket en het programma melden verschillende versies.
+
+The installed version is unknown.
+De geïnstalleerde versie is onbekend.
+
+The invitation expired. Create another one to try again.
+De uitnodiging is verlopen. Maak een nieuwe uitnodiging om het opnieuw te proberen.
+
+The local server changed. Try again.
+De lokale server is gewijzigd. Probeer het opnieuw.
+
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+De aanmeldingsdienst kan opnieuw starten. De server van elk account blijft actief totdat alle bijbehorende clients en sessies zijn gesloten.
+
+The next connection will use this route.
+De volgende verbinding gebruikt deze route.
+
+The release version is unknown.
+Het versienummer van de uitgave is onbekend.
+
+The repository has an older build. Choose a channel explicitly to downgrade.
+De pakketbron bevat een oudere build. Kies uitdrukkelijk een kanaal om terug te gaan naar een oudere versie.
+
+The running build hasn’t been verified.
+De actieve build is niet geverifieerd.
+
+The server identity changed. Open a new forward.
+De identiteit van de server is gewijzigd. Open een nieuwe doorsturing.
+
+This build of Rex is already installed.
+Deze build van Rex is al geïnstalleerd.
+
+This connection or session changed. Check the host and try again.
+Deze verbinding of sessie is gewijzigd. Controleer de host en probeer het opnieuw.
+
+This host is no longer saved.
+Deze host is niet meer opgeslagen.
+
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+U gaat terug naar een oudere versie. Controleer eerst of deze de opgeslagen toestand kan lezen of zet een compatibele reservekopie terug.
+
+This server does not offer pairing.
+Deze server ondersteunt geen koppeling.
+
+This tab is no longer available.
+Dit tabblad is niet meer beschikbaar.
+
+Toggle Activity View
+Activiteitsweergave in- of uitschakelen
+
+Toggle Full Screen
+Volledig scherm in- of uitschakelen
+
+Top
+Boven
+
+Trackpad gestures
+Trackpadgebaren
+
+Unavailable on this desktop.
+Niet beschikbaar op dit bureaublad.
+
+Undo Close
+Sluiten ongedaan maken
+
+Update Rex
+Rex bijwerken
+
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+{} op deze computer bijwerken naar {}?\n{}\nGeïnstalleerd {} · Actief {} · API {}\nOpen sessies via deze verbinding · {}\n{}\nOTalk slaat de instellingen op in zijn eigen afgeschermde herstelmap. PackageKit kan om toestemming vragen.
+
+Updating Rex as {}
+Rex bijwerken als {}
+
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+De update kan de gedeelde server opnieuw starten en alle programma’s erop beëindigen. Sla eerst het werk van alle gebruikers op.
+
+Updating restarts the shared server and ends every program on it. {}
+De update start de gedeelde server opnieuw en beëindigt alle programma’s erop. {}
+
+Upload Folder…
+Map uploaden…
+
+Use Rex Colors
+Rex-kleuren gebruiken
+
+Use Route
+Route gebruiken
+
+Use Route…
+Route gebruiken…
+
+Use This Tab
+Dit tabblad gebruiken
+
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+Gebruik een loopbackpoort of een absoluut pad naar een Unix-socket. Met 0 als luisterpoort wordt een vrije poort gekozen.
+
+Use a tint
+Kleurtint gebruiken
+
+Use the program background
+Achtergrond van programma gebruiken
+
+Use the terminal palette
+Terminalpalet gebruiken
+
+Use this setting
+Deze instelling gebruiken
+
+Use {} the next time you connect to {}? The current connection will stay open.
+{} gebruiken wanneer u opnieuw verbinding maakt met {}? De huidige verbinding blijft open.
+
+Verifying Rex on the host…
+Rex op de host controleren…
+
+Verifying the download…
+Download verifiëren…
+
+Vertical padding
+Verticale binnenmarge
+
+Waiting for Rex programs to finish before reviewing the update.
+De updatecontrole begint zodra de Rex-programma’s zijn afgesloten.
+
+Waiting for input
+Wachten op invoer
+
+Waiting for the host.
+Wachten op de host.
+
+Waiting for the local server…
+Wachten op de lokale server…
+
+When the last tab closes
+Bij het sluiten van het laatste tabblad
+
+Window style
+Vensterstijl
+
+You can cancel before installation starts.
+U kunt annuleren totdat de installatie begint.
+
+Your administrator has turned off pairing.
+Uw beheerder heeft koppelen uitgeschakeld.
+
+ctrl+b>s or resize/left
+ctrl+b>s of resize/left
+
+{} · {} connections
+{} · {} verbindingen

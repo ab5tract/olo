@@ -38650,3 +38650,1098 @@ Take a screenshot first.
 
 Taking a screenshot…
 स्क्रीनशॉट लिया जा रहा है…
+
+0 for a free port
+खाली पोर्ट के लिए 0
+
+A pairing invitation is open on this computer.
+इस कंप्यूटर पर डिवाइस जोड़ने का निमंत्रण खुला है।
+
+Activation pending. The running server still uses another build.
+सक्रिय करना बाक़ी है। सर्वर अभी दूसरा बिल्ड चला रहा है।
+
+Active Window
+सक्रिय विंडो
+
+Alert sound
+चेतावनी की ध्वनि
+
+Alt key
+Alt कुंजी
+
+Always Show
+हमेशा दिखाएँ
+
+Animation
+ऐनिमेशन
+
+App icon
+ऐप का आइकन
+
+Ask the administrator of this Rex server to update it.
+इस Rex सर्वर के व्यवस्थापक से इसे अपडेट करने को कहें।
+
+Ask the administrator to check the installed Rex package and its signed repository.
+व्यवस्थापक से इंस्टॉल किए गए Rex पैकेज और उसकी हस्ताक्षरित रिपॉज़िटरी की जाँच करने को कहें।
+
+Available on this channel · {}
+इस चैनल पर उपलब्ध · {}
+
+Balance Panes
+पैनल बराबर करें
+
+Balance splits automatically
+विभाजित पैनल अपने आप बराबर करें
+
+Blink interval
+झपकने का अंतराल
+
+Bold and italic
+बोल्ड और इटैलिक
+
+Bottom
+नीचे
+
+Bright colors for bold text
+बोल्ड टेक्स्ट के लिए चमकीले रंग
+
+Cancel Update Review
+अपडेट की समीक्षा रद्द करें
+
+Cancelled before changing Rex.
+Rex में बदलाव से पहले रद्द कर दिया गया।
+
+Change Channel
+चैनल बदलें
+
+Change Rex channel
+Rex का चैनल बदलें
+
+Channel:
+चैनल:
+
+Character spacing
+अक्षरों के बीच की जगह
+
+Check Rex’s signed repository configuration on the host.
+होस्ट पर Rex की हस्ताक्षरित रिपॉज़िटरी की सेटिंग जाँचें।
+
+Check Server Update…
+सर्वर का अपडेट जाँचें…
+
+Check for Updates…
+अपडेट जाँचें…
+
+Check that both devices show the same code.
+देखें कि दोनों डिवाइस पर एक ही कोड दिख रहा है।
+
+Check the host and account before updating Rex.
+Rex को अपडेट करने से पहले होस्ट और खाता जाँचें।
+
+Check the installation before updating Rex.
+Rex को अपडेट करने से पहले इंस्टॉलेशन जाँचें।
+
+Check the installed and running versions before trying again.
+फिर से कोशिश करने से पहले इंस्टॉल किए गए और चल रहे दोनों संस्करण जाँचें।
+
+Check the release channel on the host.
+होस्ट पर रिलीज़ चैनल जाँचें।
+
+Checking the installed program…
+इंस्टॉल किया गया प्रोग्राम जाँचा जा रहा है…
+
+Checking the release and active work…
+रिलीज़ और चल रहे काम की जाँच हो रही है…
+
+Choose File…
+फ़ाइल चुनें…
+
+Choose Theme…
+थीम चुनें…
+
+Choose Update Channel
+अपडेट चैनल चुनें
+
+Choose a listener port above 1023 or use 0 for a free port.
+सुनने के लिए 1023 से बड़ा पोर्ट चुनें या खाली पोर्ट के लिए 0 दें।
+
+Choose a saved OTalk host.
+सहेजा हुआ OTalk होस्ट चुनें।
+
+Choose an absolute Unix socket path of at most 107 bytes.
+Unix सॉकेट का पूरा पथ चुनें। यह 107 बाइट से लंबा न हो।
+
+Close Empty Session
+खाली सत्र बंद करें
+
+Close Other Panes…
+अन्य पैनल बंद करें…
+
+Close Other Tabs…
+अन्य टैब बंद करें…
+
+Codes Match
+कोड मेल खाते हैं
+
+Collapse Other Sessions
+अन्य सत्र समेटें
+
+Collapse Session
+सत्र समेटें
+
+Combined search
+संयुक्त खोज
+
+Confirm before closing
+बंद करने से पहले पुष्टि लें
+
+Confirm the effect on active work and saved state before proceeding.
+आगे बढ़ने से पहले पुष्टि करें कि चल रहे काम और सहेजी गई स्थिति पर क्या असर पड़ेगा।
+
+Connect to
+इससे जुड़ें
+
+Connect to Host…
+होस्ट से जुड़ें…
+
+Connect to this host first to verify its identity.
+इस होस्ट की पहचान जाँचने के लिए पहले इससे जुड़ें।
+
+Control Rex windows and panes
+Rex की विंडो और पैनल नियंत्रित करें
+
+Controls
+नियंत्रण
+
+Copy Diagnostics
+निदान की जानकारी कॉपी करें
+
+Copy Pane ID
+पैनल की आईडी कॉपी करें
+
+Copy Rex Configuration Path
+Rex की कॉन्फ़िगरेशन फ़ाइल का पथ कॉपी करें
+
+Copy Selection
+चयन कॉपी करें
+
+Copy Version
+संस्करण कॉपी करें
+
+Copy on selection
+चुनते ही कॉपी करें
+
+Copy to End of Line
+पंक्ति के अंत तक कॉपी करें
+
+Couldn’t check which Rex this account runs.
+पता नहीं चल सका कि यह खाता Rex की कौन सी कॉपी चला रहा है।
+
+Couldn’t save the server settings. Ask the administrator to make a backup before updating.
+सर्वर की सेटिंग सहेजी नहीं जा सकी। अपडेट से पहले व्यवस्थापक से बैकअप बनाने को कहें।
+
+Couldn’t verify a release on this channel.
+इस चैनल की रिलीज़ सत्यापित नहीं हो सकी।
+
+Create Invitation
+निमंत्रण बनाएँ
+
+Create an invitation to connect Rex on another device.
+दूसरे डिवाइस पर Rex से जुड़ने का निमंत्रण बनाएँ।
+
+Cursor blink
+कर्सर का झपकना
+
+Cursor effect
+कर्सर का प्रभाव
+
+Cursor effects
+कर्सर के प्रभाव
+
+Cursor style
+कर्सर की शैली
+
+Custom socket
+कस्टम सॉकेट
+
+Dark colors
+गहरे रंग
+
+Developer mode
+डेवलपर मोड
+
+Disconnect from Host…
+होस्ट से कनेक्शन तोड़ें…
+
+Dismiss Notice
+सूचना हटाएँ
+
+Display P3
+Display P3
+
+Download Selection…
+चयन डाउनलोड करें…
+
+Enter Copy Mode
+कॉपी मोड खोलें
+
+Enter Repeat Count
+दोहराने की संख्या दें
+
+Enter a loopback port or an absolute Unix socket path.
+लूपबैक पोर्ट या Unix सॉकेट का पूरा पथ दें।
+
+Expand Session
+सत्र फैलाएँ
+
+Extended dark palette
+गहरे रंगों का विस्तृत पैलेट
+
+Extended light palette
+हल्के रंगों का विस्तृत पैलेट
+
+Fallback fonts
+वैकल्पिक फ़ॉन्ट
+
+File Browser
+फ़ाइल ब्राउज़र
+
+Fill the tab strip
+टैब पट्टी भरें
+
+Filter Sidebar
+साइडबार फ़िल्टर करें
+
+Filter by name…
+नाम से फ़िल्टर करें…
+
+Filter commands
+कमांड फ़िल्टर करें
+
+Find Character
+अक्षर खोजें
+
+Find a command, shortcut or source…
+कमांड, शॉर्टकट या स्रोत खोजें…
+
+Find a setting
+सेटिंग खोजें
+
+Float Pane
+पैनल तैरता रखें
+
+Floating Window
+तैरती विंडो
+
+Focus Next Pane
+अगले पैनल पर फ़ोकस करें
+
+Focus Pane
+पैनल पर फ़ोकस करें
+
+Focus Previous Pane
+पिछले पैनल पर फ़ोकस करें
+
+Font smoothing
+फ़ॉन्ट के किनारे चिकने करें
+
+Font style
+फ़ॉन्ट की शैली
+
+Forward Key to Rex
+कुंजी Rex को भेजें
+
+Forward a Port…
+पोर्ट फ़ॉरवर्ड करें…
+
+Future updates will follow the selected channel.
+आगे के अपडेट चुने गए चैनल से मिलेंगे।
+
+Get Started…
+शुरू करें…
+
+Go to Directory…
+डायरेक्टरी में जाएँ…
+
+Go to Pane…
+पैनल पर जाएँ…
+
+Go to Session
+सत्र पर जाएँ
+
+Go to Tab
+टैब पर जाएँ
+
+Group Activity by Priority
+गतिविधियाँ प्राथमिकता के अनुसार बाँटें
+
+Group Activity by Session
+गतिविधियाँ सत्र के अनुसार बाँटें
+
+Hide Status
+स्थिति छिपाएँ
+
+Hide Tabs
+टैब छिपाएँ
+
+Hide When Inactive
+निष्क्रिय होने पर छिपाएँ
+
+Horizontal padding
+दाएँ-बाएँ की खाली जगह
+
+Host Permissions…
+होस्ट की अनुमतियाँ…
+
+Import Theme…
+थीम आयात करें…
+
+Inactive background opacity
+निष्क्रिय पैनल में पृष्ठभूमि की अपारदर्शिता
+
+Inactive text opacity
+निष्क्रिय पैनल में टेक्स्ट की अपारदर्शिता
+
+Include the account in the address. Save other accounts as separate hosts.
+पते में खाता शामिल करें। दूसरे खातों को अलग होस्ट के रूप में सहेजें।
+
+Increase text contrast
+टेक्स्ट का कंट्रास्ट बढ़ाएँ
+
+Insert File…
+फ़ाइल डालें…
+
+Insert Path…
+पथ डालें…
+
+Insert Photo…
+फ़ोटो डालें…
+
+Install for
+इसके लिए इंस्टॉल करें
+
+Installed {} · {} · {}
+इंस्टॉल किया गया {} · {} · {}
+
+Installing Rex…
+Rex इंस्टॉल हो रहा है…
+
+Keep recent paths
+हाल के पथ रखें
+
+Keep the window width
+विंडो की चौड़ाई बनाए रखें
+
+Keyboard Shortcuts…
+कीबोर्ड शॉर्टकट…
+
+Leave Copy Mode
+कॉपी मोड से बाहर निकलें
+
+Ligatures
+संयुक्त अक्षर
+
+Light colors
+हल्के रंग
+
+Line height
+पंक्ति की ऊँचाई
+
+Listen on
+यहाँ सुनें
+
+Listen on:
+यहाँ सुनें:
+
+Listener
+लिसनर
+
+Local {} → {}
+स्थानीय {} → {}
+
+Manage Server…
+सर्वर प्रबंधित करें…
+
+Mark Tab Unread
+टैब को अपठित चिह्नित करें
+
+Minimize All Floating Panes
+सभी तैरते पैनल छोटे करें
+
+Minimize Floating Pane
+तैरता पैनल छोटा करें
+
+More names match. Type a longer prefix.
+और नाम भी मेल खाते हैं। नाम के कुछ और अक्षर लिखें।
+
+More than one copy of Rex is installed. Choose which copy to keep on the host before updating.
+Rex की एक से ज़्यादा कॉपी इंस्टॉल हैं। अपडेट से पहले चुनें कि होस्ट पर कौन सी कॉपी रखनी है।
+
+Move Copy Cursor
+कॉपी कर्सर खिसकाएँ
+
+Move Pane
+पैनल खिसकाएँ
+
+Move Pane Down
+पैनल नीचे खिसकाएँ
+
+Move Pane Left
+पैनल बाएँ खिसकाएँ
+
+Move Pane Right
+पैनल दाएँ खिसकाएँ
+
+Move Pane Up
+पैनल ऊपर खिसकाएँ
+
+Move Pane to New Tab
+पैनल नए टैब में ले जाएँ
+
+Move Pane to Tab…
+पैनल टैब में ले जाएँ…
+
+Move Tab
+टैब खिसकाएँ
+
+Move Tab to Next Session
+टैब अगले सत्र में ले जाएँ
+
+Move Tab to Previous Session
+टैब पिछले सत्र में ले जाएँ
+
+Name prefix
+नाम के शुरुआती अक्षर
+
+New Session on Host…
+होस्ट पर नया सत्र…
+
+New forward
+नया पोर्ट फ़ॉरवर्ड
+
+New session folder
+नए सत्र का फ़ोल्डर
+
+Next List Item
+सूची का अगला आइटम
+
+Next Session
+अगला सत्र
+
+No changes to review.
+समीक्षा के लिए कोई बदलाव नहीं है।
+
+No matching commands
+कोई कमांड मेल नहीं खाती
+
+No matching settings.
+कोई सेटिंग मेल नहीं खाती।
+
+No open session
+कोई सत्र खुला नहीं है
+
+Notice position
+सूचना की जगह
+
+Olo Rex Client will install this build as {}.
+Olo Rex Client यह बिल्ड {} के रूप में इंस्टॉल करेगा।
+
+Open Command Palette
+कमांड पैलेट खोलें
+
+Open Folders in Rex
+फ़ोल्डर Rex में खोलें
+
+Open Forward
+पोर्ट फ़ॉरवर्ड शुरू करें
+
+Open Forward…
+पोर्ट फ़ॉरवर्ड शुरू करें…
+
+Open Selection
+चयन खोलें
+
+Open URL
+URL खोलें
+
+Open a window at startup
+शुरू होने पर विंडो खोलें
+
+Open forwards
+चालू पोर्ट फ़ॉरवर्ड
+
+Open shared sessions: {}.
+खुले साझा सत्र: {}।
+
+Optional JSON object
+वैकल्पिक JSON ऑब्जेक्ट
+
+Other link types
+अन्य तरह के लिंक
+
+Outline animation
+रूपरेखा का ऐनिमेशन
+
+Outline color
+रूपरेखा का रंग
+
+Outline opacity
+रूपरेखा की अपारदर्शिता
+
+Outline the active pane
+सक्रिय पैनल की रूपरेखा दिखाएँ
+
+Override the program cursor
+प्रोग्राम के कर्सर की जगह मेरा कर्सर दिखाएँ
+
+PackageKit has no verified Rex update for this channel.
+PackageKit में इस चैनल के लिए Rex का कोई सत्यापित अपडेट नहीं है।
+
+Padding color
+किनारों की खाली जगह का रंग
+
+Pair a Device…
+डिवाइस जोड़ें…
+
+Paired devices
+जोड़े गए डिवाइस
+
+Pane headers
+पैनल के हेडर
+
+Pane icons per tab
+हर टैब में पैनल के आइकन
+
+Pane name
+पैनल का नाम
+
+Pane spacing
+पैनल के बीच की जगह
+
+Paste Text
+टेक्स्ट पेस्ट करें
+
+Pin to Edge
+किनारे पर पिन करें
+
+Placement and Appearance
+जगह और रूप
+
+Play sounds
+ध्वनियाँ चलाएँ
+
+Port or Unix socket path
+पोर्ट या Unix सॉकेट का पथ
+
+Prefer generated tab titles
+अपने आप बने टैब शीर्षकों को प्राथमिकता दें
+
+Preferred Route
+पसंदीदा रूट
+
+Preferred route
+पसंदीदा रूट
+
+Preparing the update…
+अपडेट तैयार हो रहा है…
+
+Previous List Item
+सूची का पिछला आइटम
+
+Previous Session
+पिछला सत्र
+
+Primary
+मुख्य
+
+Programs on this computer will be able to reach {} on {} through {} in session “{}”.
+इस कंप्यूटर के प्रोग्राम सत्र “{3}” में {2} के ज़रिए {1} पर {0} तक पहुँच सकेंगे।
+
+Programs on {} will be able to reach {} on this computer through {} in session “{}”.
+{0} के प्रोग्राम सत्र “{3}” में {2} के ज़रिए इस कंप्यूटर पर {1} तक पहुँच सकेंगे।
+
+Quick Terminal
+त्वरित टर्मिनल
+
+Quit Olo Rex Client
+Olo Rex Client बंद करें
+
+Recovery copy · {}
+पुनर्प्राप्ति के लिए कॉपी · {}
+
+Refresh Session
+सत्र रीफ़्रेश करें
+
+Remote host
+दूरस्थ होस्ट
+
+Remote {} → {}
+दूरस्थ {} → {}
+
+Remove Host…
+होस्ट हटाएँ…
+
+Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.
+सहेजे गए होस्ट से “{}” ({}) हटाएँ? इससे होस्ट का कनेक्शन टूट जाएगा और उसकी अनुमतियाँ हट जाएँगी। उसके प्रोग्राम चलते रहेंगे।
+
+Rename Pane…
+पैनल का नाम बदलें…
+
+Repeat Character Search
+अक्षर फिर खोजें
+
+Repeat Search
+खोज दोहराएँ
+
+Replace my choices
+मेरे विकल्प बदलें
+
+Resize Pane
+पैनल का आकार बदलें
+
+Restart Rex Server
+Rex सर्वर रीस्टार्ट करें
+
+Restart Rex Server…
+Rex सर्वर रीस्टार्ट करें…
+
+Return Tab
+टैब वापस लाएँ
+
+Return to Workspace
+कार्यक्षेत्र में लौटें
+
+Review Installation…
+इंस्टॉलेशन की समीक्षा करें…
+
+Review Update When Idle…
+काम पूरा होने पर अपडेट की समीक्षा करें…
+
+Review Update…
+अपडेट की समीक्षा करें…
+
+Review the cd command in the terminal, then press Return.
+टर्मिनल में cd कमांड जाँचें, फिर Return दबाएँ।
+
+Rex (otalk)
+Rex (otalk)
+
+Rex Commands and Shortcuts
+Rex की कमांड और शॉर्टकट
+
+Rex Diagnostics
+Rex का निदान
+
+Rex Preferences
+Rex की वरीयताएँ
+
+Rex did not publish a verified target for this host.
+Rex ने इस होस्ट के लिए कोई सत्यापित बिल्ड प्रकाशित नहीं किया।
+
+Rex is installed. Activation is pending.
+Rex इंस्टॉल हो गया है। इसे सक्रिय करना बाक़ी है।
+
+Rex is running the installed build.
+Rex का इंस्टॉल किया गया बिल्ड चल रहा है।
+
+Rex update unavailable
+Rex का अपडेट उपलब्ध नहीं है
+
+Round selection corners
+चयन के कोने गोल करें
+
+Route {}
+रूट {}
+
+Routes and Forwards
+रूट और पोर्ट फ़ॉरवर्ड
+
+Routes and Forwards…
+रूट और पोर्ट फ़ॉरवर्ड…
+
+Running servers keep their current build until they stop. Stopped services stay stopped.
+चल रहे सर्वर बंद होने तक अपने मौजूदा बिल्ड पर रहेंगे। रुकी हुई सेवाएँ बंद रहेंगी।
+
+Running {} · API {} of {}
+चल रहा है {0} · API {2} में से {1}
+
+SSH agent
+SSH एजेंट
+
+Save a different account as a separate host.
+दूसरे खाते को अलग होस्ट के रूप में सहेजें।
+
+Save everyone’s work before updating the shared server.
+साझा सर्वर अपडेट करने से पहले सबका काम सहेजें।
+
+Saved routes
+सहेजे गए रूट
+
+Saving the old configuration…
+पुरानी कॉन्फ़िगरेशन सहेजी जा रही है…
+
+Scan Again
+फिर स्कैन करें
+
+Scan this code with Rex on the other device.
+दूसरे डिवाइस पर Rex से यह कोड स्कैन करें।
+
+Scroll by Lines
+पंक्तियों के हिसाब से स्क्रॉल करें
+
+Scroll by Pages
+पन्नों के हिसाब से स्क्रॉल करें
+
+Search in Copy Mode…
+कॉपी मोड में खोजें…
+
+Select in Copy Mode
+कॉपी मोड में चुनें
+
+Selection background
+चयन की पृष्ठभूमि
+
+Selection text
+चयन का टेक्स्ट
+
+Session count unknown.
+सत्रों की संख्या मालूम नहीं है।
+
+Set Automatic Updates
+अपने आप अपडेट करने का विकल्प सेट करें
+
+Set Up Coding Agents…
+कोडिंग एजेंट सेट अप करें…
+
+Shell command
+शेल कमांड
+
+Shell icons
+शेल के आइकन
+
+Shortcut
+शॉर्टकट
+
+Show Key Hints
+कुंजियों के संकेत दिखाएँ
+
+Show Pane Header
+पैनल का हेडर दिखाएँ
+
+Show Status
+स्थिति दिखाएँ
+
+Show Tabs
+टैब दिखाएँ
+
+Show Toolbar
+टूलबार दिखाएँ
+
+Show Update Status
+अपडेट की स्थिति दिखाएँ
+
+Show Window
+विंडो दिखाएँ
+
+Show a count in Deskbar
+Deskbar में संख्या दिखाएँ
+
+Show activity in tabs
+टैब में गतिविधि दिखाएँ
+
+Show copy feedback
+कॉपी होने की सूचना दिखाएँ
+
+Show hidden
+छिपी हुई फ़ाइलें दिखाएँ
+
+Show idle panes in Activity
+गतिविधि में निष्क्रिय पैनल दिखाएँ
+
+Show on Hover
+पॉइंटर ले जाने पर दिखाएँ
+
+Show or Hide Olo Rex Client
+Olo Rex Client दिखाएँ या छिपाएँ
+
+Show or Hide Quick Terminal
+त्वरित टर्मिनल दिखाएँ या छिपाएँ
+
+Show shortcut hints
+शॉर्टकट के संकेत दिखाएँ
+
+Show system notifications
+सिस्टम की सूचनाएँ दिखाएँ
+
+Show the app in Deskbar
+Deskbar में ऐप दिखाएँ
+
+Show the toolbar
+टूलबार दिखाएँ
+
+Sidebar text size
+साइडबार के टेक्स्ट का आकार
+
+Smooth resizing
+आकार बदलते समय झटके रोकें
+
+Smooth scrolling
+बिना झटके स्क्रॉल करें
+
+Snapshot
+स्नैपशॉट
+
+Sound volume
+ध्वनि की तीव्रता
+
+Split Left
+बाएँ विभाजित करें
+
+Split Pane
+पैनल विभाजित करें
+
+Split Up
+ऊपर विभाजित करें
+
+Stable
+स्थिर
+
+Still running another build · {}
+अब भी दूसरा बिल्ड चल रहा है · {}
+
+Stop Forward
+पोर्ट फ़ॉरवर्ड बंद करें
+
+Stop Forwarding a Port…
+पोर्ट फ़ॉरवर्ड करना बंद करें…
+
+Stop Forward…
+पोर्ट फ़ॉरवर्ड बंद करें…
+
+Stop {} for {}? All connections using this forward will close.
+{1} के लिए {0} बंद करें? इस पोर्ट फ़ॉरवर्ड का इस्तेमाल करने वाले सभी कनेक्शन बंद हो जाएँगे।
+
+Swap Selection Ends
+चयन के दोनों सिरों की अदला-बदली करें
+
+Swipe to show the sidebar
+साइडबार दिखाने के लिए स्वाइप करें
+
+Switch Appearance
+रूप बदलें
+
+Switch Hosts…
+होस्ट बदलें…
+
+Switch Rex on {} to {}?
+{} पर Rex का चैनल {} करें?
+
+Switch Sessions…
+सत्र बदलें…
+
+Switch Tab Position
+टैब की जगह बदलें
+
+Synthesize missing faces
+फ़ॉन्ट की अनुपलब्ध शैलियाँ बनाएँ
+
+Tab colors
+टैब के रंग
+
+Tab position
+टैब की जगह
+
+Terminal Colors
+टर्मिनल के रंग
+
+Terminal alignment
+टर्मिनल का संरेखण
+
+Terminal notifications
+टर्मिनल की सूचनाएँ
+
+Text size
+टेक्स्ट का आकार
+
+The account and administrator found different copies of Rex.
+खाते और व्यवस्थापक को Rex की अलग-अलग कॉपी मिलीं।
+
+The copy of Rex on this account’s PATH doesn’t match a managed installation.
+इस खाते के PATH में Rex की कॉपी किसी प्रबंधित इंस्टॉलेशन से मेल नहीं खाती।
+
+The device list changed. Check the request again.
+डिवाइस की सूची बदल गई है। अनुरोध फिर जाँचें।
+
+The forward has stopped.
+पोर्ट फ़ॉरवर्ड बंद हो गया है।
+
+The forward is open.
+पोर्ट फ़ॉरवर्ड चालू है।
+
+The host didn’t report its installation and active work.
+होस्ट ने अपने इंस्टॉलेशन और चल रहे काम की जानकारी नहीं दी।
+
+The host needs curl or wget to check the release.
+रिलीज़ की जाँच के लिए होस्ट पर curl या wget चाहिए।
+
+The host, release or active work changed. Check the details and confirm again.
+होस्ट, रिलीज़ या चल रहा काम बदल गया है। जानकारी जाँचें और फिर पुष्टि करें।
+
+The installation or running server changed. Check again before updating.
+इंस्टॉलेशन या चल रहा सर्वर बदल गया है। अपडेट से पहले दोबारा जाँचें।
+
+The installed copy of Rex didn’t report its version and commit.
+इंस्टॉल की गई Rex की कॉपी ने अपना संस्करण और कमिट नहीं बताया।
+
+The installed package and program report different versions.
+इंस्टॉल किए गए पैकेज और प्रोग्राम अलग-अलग संस्करण बता रहे हैं।
+
+The installed version is unknown.
+इंस्टॉल किया गया संस्करण मालूम नहीं है।
+
+The invitation expired. Create another one to try again.
+निमंत्रण की अवधि समाप्त हो गई। फिर कोशिश करने के लिए नया निमंत्रण बनाएँ।
+
+The local server changed. Try again.
+स्थानीय सर्वर बदल गया है। फिर कोशिश करें।
+
+The login service may restart. Each account keeps its running server until its clients and sessions close.
+लॉगिन सेवा रीस्टार्ट हो सकती है। हर खाते का सर्वर उसके क्लाइंट और सत्र बंद होने तक चलता रहेगा।
+
+The next connection will use this route.
+अगला कनेक्शन इस रूट का इस्तेमाल करेगा।
+
+The release version is unknown.
+रिलीज़ का संस्करण मालूम नहीं है।
+
+The repository has an older build. Choose a channel explicitly to downgrade.
+रिपॉज़िटरी में पुराना बिल्ड है। पुराना संस्करण इंस्टॉल करने के लिए चैनल ख़ुद चुनें।
+
+The running build hasn’t been verified.
+चल रहे बिल्ड का सत्यापन नहीं हुआ है।
+
+The server identity changed. Open a new forward.
+सर्वर की पहचान बदल गई है। नया पोर्ट फ़ॉरवर्ड शुरू करें।
+
+This build of Rex is already installed.
+Rex का यह बिल्ड पहले से इंस्टॉल है।
+
+This connection or session changed. Check the host and try again.
+कनेक्शन या सत्र बदल गया है। होस्ट जाँचें और फिर कोशिश करें।
+
+This host is no longer saved.
+यह होस्ट अब सहेजा हुआ नहीं है।
+
+This is a downgrade. Confirm that the older release can read your saved state, or restore a compatible backup first.
+आप पुराना संस्करण इंस्टॉल कर रहे हैं। पुष्टि करें कि वह सहेजी गई स्थिति पढ़ सकता है या पहले उसके अनुकूल बैकअप बहाल करें।
+
+This server does not offer pairing.
+इस सर्वर पर डिवाइस जोड़ने की सुविधा नहीं है।
+
+This tab is no longer available.
+यह टैब अब उपलब्ध नहीं है।
+
+Toggle Activity View
+गतिविधि दिखाएँ या छिपाएँ
+
+Toggle Full Screen
+पूर्ण स्क्रीन चालू या बंद करें
+
+Top
+ऊपर
+
+Trackpad gestures
+ट्रैकपैड के जेस्चर
+
+Unavailable on this desktop.
+इस डेस्कटॉप पर उपलब्ध नहीं है।
+
+Undo Close
+बंद करना पूर्ववत करें
+
+Update Rex
+Rex अपडेट करें
+
+Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.
+इस कंप्यूटर पर {} को {} में अपडेट करें?\n{}\nइंस्टॉल किया गया {} · चल रहा है {} · API {}\nइस कनेक्शन पर खुले सत्र · {}\n{}\nOTalk अपने निजी पुनर्प्राप्ति फ़ोल्डर में सेटिंग सहेजेगा। PackageKit अनुमति माँग सकता है।
+
+Updating Rex as {}
+{} के रूप में Rex अपडेट हो रहा है
+
+Updating can restart the shared server and end every program on it. Save everyone’s work first.
+अपडेट से साझा सर्वर रीस्टार्ट हो सकता है और उस पर चल रहे सभी प्रोग्राम बंद हो सकते हैं। पहले सबका काम सहेजें।
+
+Updating restarts the shared server and ends every program on it. {}
+अपडेट से साझा सर्वर रीस्टार्ट होगा और उस पर चल रहे सभी प्रोग्राम बंद हो जाएँगे। {}
+
+Upload Folder…
+फ़ोल्डर अपलोड करें…
+
+Use Rex Colors
+Rex के रंग इस्तेमाल करें
+
+Use Route
+रूट इस्तेमाल करें
+
+Use Route…
+रूट इस्तेमाल करें…
+
+Use This Tab
+यह टैब इस्तेमाल करें
+
+Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.
+लूपबैक पोर्ट या Unix सॉकेट का पूरा पथ दें। लिसनर पोर्ट 0 रखने पर खाली पोर्ट चुना जाएगा।
+
+Use a tint
+हल्का रंग दें
+
+Use the program background
+प्रोग्राम की पृष्ठभूमि इस्तेमाल करें
+
+Use the terminal palette
+टर्मिनल का पैलेट इस्तेमाल करें
+
+Use this setting
+यह सेटिंग इस्तेमाल करें
+
+Use {} the next time you connect to {}? The current connection will stay open.
+अगली बार {1} से जुड़ते समय {0} इस्तेमाल करें? मौजूदा कनेक्शन खुला रहेगा।
+
+Verifying Rex on the host…
+होस्ट पर Rex का सत्यापन हो रहा है…
+
+Verifying the download…
+डाउनलोड का सत्यापन हो रहा है…
+
+Vertical padding
+ऊपर और नीचे की खाली जगह
+
+Waiting for Rex programs to finish before reviewing the update.
+अपडेट की समीक्षा से पहले Rex के प्रोग्राम पूरे होने का इंतज़ार है।
+
+Waiting for input
+इनपुट का इंतज़ार है
+
+Waiting for the host.
+होस्ट का इंतज़ार है।
+
+Waiting for the local server…
+स्थानीय सर्वर का इंतज़ार है…
+
+When the last tab closes
+आख़िरी टैब बंद होने पर
+
+Window style
+विंडो की शैली
+
+You can cancel before installation starts.
+इंस्टॉलेशन शुरू होने से पहले आप रद्द कर सकते हैं।
+
+Your administrator has turned off pairing.
+आपके व्यवस्थापक ने डिवाइस जोड़ने की सुविधा बंद कर दी है।
+
+ctrl+b>s or resize/left
+ctrl+b>s या resize/left
+
+{} · {} connections
+{} · {} कनेक्शन
