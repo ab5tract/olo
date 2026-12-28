@@ -12,6 +12,9 @@ from pathlib import Path
 REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "otalk" / "rex"
 SIGNATURE = "400552c793d5fc8d488ac593f39afec43b516c4d859f94de54ae0466066fbf76"
 CONTRACT = ("id", "group", "setting_path", "arguments", "mac_keys", "minProperties")
+# These change the Mac app's release feed. On Olo the desktop handles
+# installation. Server channels have their own controls on either platform.
+APP_UPDATE_POLICY = {"client.update.set_channel", "client.update.set_automation"}
 DETAILS = "cf4776e3734b10dd15d3b4ac7117246cf275d23b0bc357c91ba153ce32d72ef1"
 DEEP_DIVE = "4aec158fb743e638715248b084684745a71a670f018e63d160e1ec3f5d07c04d"
 
@@ -142,6 +145,12 @@ def complete(row):
     return not row["remaining"] and all(row.get(key) for key in ("location", "user", "automation", "expected", "check", "observed"))
 
 
+def olo_registration(missing):
+    absent = set(missing)
+    return ([f"Missing Olo action {name}" for name in sorted(absent - APP_UPDATE_POLICY)]
+            + [f"Unexpected app update policy {name}" for name in sorted(APP_UPDATE_POLICY - absent)])
+
+
 def check_details(details, reference=None):
     """Preserve individual comparison cases as implementations change."""
     fixed = [{k: row[k] for k in ("id", "lines", "section", "behavior", "inferred")} for row in details.values()]
@@ -258,7 +267,9 @@ def accepts(spec, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inventory", action="store_true", help="Check declarations without signing off on behavior.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inventory", action="store_true", help="Check declarations without signing off on behavior.")
+    mode.add_argument("--olo", action="store_true", help="Check Olo's complete live command registration, aliases, argument types and shortcuts.")
     parser.add_argument("--report", type=Path, help="JSON from the command_report example")
     parser.add_argument("--actions", type=Path, help="JSON from rex -C CLIENT actions --json")
     parser.add_argument("--keymap", type=Path, help="Effective client.keymap response for this connection")
@@ -281,9 +292,11 @@ def main():
         parser.error("Supply the compiled report, live actions and effective keymap, or select --inventory.")
     if (options.actions or options.keymap) and not options.report:
         parser.error("A live comparison needs --report.")
-    verified = sum(complete(r) for r in rows.values())
+    applicable = set(rows) - APP_UPDATE_POLICY
+    verified = sum(complete(rows[name]) for name in applicable)
     closed = sum(complete(r) for r in workflows.values())
-    print(f"Mac 2522 has {len(rows)} actions including 88 settings. Verified {verified}/{len(rows)} outcomes and {closed}/{len(workflows)} workflow checks.")
+    print(f"Mac 2522 has {len(rows)} actions including 88 settings. Olo handles updates at the desktop level.")
+    print(f"Verified {verified}/{len(applicable)} applicable outcomes and {closed}/{len(workflows)} workflow checks.")
     if not options.report:
         return 0
     report = load(options.report)
@@ -293,10 +306,14 @@ def main():
     print(f"API {report['revision']} registers {len(rows) - len(missing)}/{len(rows)} reference IDs.")
     if missing:
         print("Unregistered " + ", ".join(missing))
+    if options.olo:
+        problems.extend(olo_registration(missing))
     for issue in problems:
         print(issue, file=sys.stderr)
+    if options.olo:
+        return int(bool(problems))
     return int(bool(problems) or not options.inventory and (
-        bool(missing) or verified != len(rows) or closed != len(workflows) or verified_details != len(details)))
+        bool(missing) or not all(map(complete, rows.values())) or closed != len(workflows) or verified_details != len(details)))
 
 
 if __name__ == "__main__":

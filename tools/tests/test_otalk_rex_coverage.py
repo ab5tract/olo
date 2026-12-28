@@ -11,6 +11,14 @@ CHECK = runpy.run_path(str(Path(__file__).resolve().parents[1] / "dev/otalk-rex-
 
 
 class MacReference(unittest.TestCase):
+    def test_only_the_two_mac_app_release_settings_are_omitted_on_olo(self):
+        verify = CHECK["olo_registration"]
+        rules = ["client.update.set_channel", "client.update.set_automation"]
+        self.assertEqual(verify(rules), [])
+        for missing in [[], rules[:1], rules + ["client.update.accept"], rules + ["client.quick_terminal.toggle"]]:
+            with self.subTest(missing=missing):
+                self.assertTrue(verify(missing))
+
     def test_the_detail_inventory_keeps_every_behavior_and_its_source(self):
         rows = CHECK["read_list"]("details")
         check = CHECK["check_details"]
