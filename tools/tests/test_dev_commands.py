@@ -126,7 +126,7 @@ exit "${STATUS:-0}"
 
             main = f"en 0 {prefix} -p olo-kit -p olo-preferences -p olo-diskbackup-app --features olo-kit/lint --lib --bins --test lint ui_lint"
             german = (f"de 1 {prefix} -p olo-kit -p olo-preferences -p olo-weather --features olo-kit/lint --lib --bins -- --exact --include-ignored "
-                      "lint::ui_lint_every_panel lint::ui_lint_display_automatic_choices_are_localized "
+                      "lint::ui_lint_every_panel lint::ui_lint_scheduled_night_mode lint::ui_lint_display_automatic_choices_are_localized "
                       "review::tests::ui_lint_words_checks_shown_copy_and_leaves_field_data_alone view::tests::ui_lint_narrow_forecast_shows_whole_titles_and_localized_days")
             if runner == "jato":
                 # Only the test executables should see the language switch.

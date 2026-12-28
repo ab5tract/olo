@@ -1111,11 +1111,16 @@ fn ui_lint_scheduled_night_mode() {
     let night = &mut settings.appearance.night_light;
     night.mode = olo_protocol::NightLightMode::Scheduled;
     night.gradual = true;
-    crate::prefs().settings = Some(settings.clone());
     let (w, h) = Panel::Appearance.size();
     let options = WindowOptions::new(Panel::Appearance.window_title(), w as f32, h as f32).fits_content();
-    let found = lint.window(&options, move |cx| PanelView::new(Panel::Appearance, settings.clone(), cx));
-    assert_clean("Appearance with a gradual shift", &found);
+    crate::appearance::read_pointer_themes(Vec::new).join().unwrap();
+    for pointer in [None, Some("Missing theme".to_owned())] {
+        let mut settings = settings.clone();
+        settings.appearance.pointer = pointer;
+        crate::prefs().settings = Some(settings.clone());
+        let found = lint.window(&options, move |cx| PanelView::new(Panel::Appearance, settings.clone(), cx));
+        assert_clean("Appearance with a gradual shift", &found);
+    }
 }
 
 /// AirPlay & Chromecast with a Chromecast chosen, and with a receiver

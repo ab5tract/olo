@@ -44,9 +44,11 @@ pub fn ui(ui: &mut Ui) {
     let divider = crate::form::divider_for(&["Schedule", "Pointer:", "For:", "From:"]).max(128.0);
     ui.small_notes(true);
     ui.settings_section("Theme", |ui| {
-        for (pref, label) in [(ThemePreference::Light, "Light"), (ThemePreference::Dark, "Dark"), (ThemePreference::Auto, "Automatic")] {
-            ui.radio(label, a.theme == pref, move |s| s.appearance.theme = pref);
-        }
+        ui.row(|ui| {
+            for (pref, label) in [(ThemePreference::Light, "Light"), (ThemePreference::Dark, "Dark"), (ThemePreference::Auto, "Automatic")] {
+                ui.radio(label, a.theme == pref, move |s| s.appearance.theme = pref);
+            }
+        });
     });
     let night = a.night_light.clone();
     ui.settings_section("Night Mode", |ui| {

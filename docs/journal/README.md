@@ -6,6 +6,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-28
 
+### Appearance fits a scheduled Night Mode
+
+*11:43*
+
+Light, Dark and Automatic share one row. The gradual shift controls, missing pointer warning and Close button now fit together on the smallest screen.
+
+![Appearance fits a scheduled Night Mode](2026-12-28/114313-appearance-fits-a-scheduled-night-mode.png)
+
 ### Watch a build from an OTalk panel
 
 *11:29*
