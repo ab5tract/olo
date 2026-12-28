@@ -1064,6 +1064,41 @@ async fn block_events_and_capture(server: &Scratch, version: &str, maximum: u32)
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "needs the four verified OLO_REX_TEST_BUILDS archives unpacked by version"]
+async fn pinned_focus_history_reverses_each_change_once() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        let (ctrl, _events) = server.connect_with_range(ApiRange::pinned(maximum)).await?;
+        assert_eq!(ctrl.server_version().await?.payload.version, version);
+        assert_eq!(ctrl.supports("server.focus_history.reverse"), maximum >= 69);
+        let (sid, tab, first) = server.session(&ctrl, "History").await?;
+        ctrl.session_attach(&sid).await?;
+        let shell = || Some(json!({"command":["/bin/bash"],"cwd":server.dir.join("home")}));
+        let second = ctrl.session_new_split(&sid, Some(&first), "down", shell()).await?.payload;
+        let second = second["block_ids"][0].as_str().ok_or("Missing second pane")?;
+        let third = ctrl.session_new_split(&sid, Some(second), "right", shell()).await?.payload;
+        let third = third["block_ids"][0].as_str().ok_or("Missing third pane")?;
+        for id in [first.as_str(), second, third] {
+            ctrl.session_focus_block(&sid, id).await?;
+        }
+        let mut cursor = None;
+        for target in [second, first.as_str()] {
+            let moved = ctrl.focus_history_reverse(&sid, cursor).await?.payload;
+            assert_eq!(moved["reversed"], true);
+            assert!(moved["session_id"].as_str() == Some(sid.as_str()) && moved["window_id"].as_str() == Some(tab.as_str()));
+            assert!(moved["block_id"].as_str() == Some(target));
+            cursor = Some(moved["cursor"].as_u64().ok_or("Missing next history cursor")?);
+            let view = ctrl.session_view(&sid).await?.payload;
+            assert!(view.active_window().is_some_and(|w| w.focused_block_id.as_deref() == Some(target)));
+        }
+        ctrl.session_destroy(&sid).await?;
+        eprintln!("PASS {version} reverse focus with cursor at {maximum}");
+    }
+    Ok(())
+}
+
 /// All six connections see the same private session. Hold the installed
 /// build fixed while crossing the Undo, tiled zoom and creation boundaries.
 #[tokio::test]

@@ -104,6 +104,33 @@ async fn welcome_must_be_in_both_ranges() {
 }
 
 #[tokio::test]
+async fn focus_history_chooses_one_advertised_route_and_keeps_the_cursor() {
+    const NEW: &str = "server.focus_history.reverse";
+    const OLD: &str = "focus_history.reverse";
+    for (revision, catalog, method) in [
+        (19, vec![OLD], OLD),
+        (64, vec![OLD, NEW], OLD),
+        (69, vec![OLD, NEW], NEW),
+        (75, vec![NEW], NEW),
+        (75, vec![OLD], OLD),
+    ] {
+        let (client, mut peer) = connected(revision).await;
+        let methods: Vec<Value> = catalog.into_iter().map(|name| json!({"name":name})).collect();
+        let (help, _) = exchange(&mut peer, client.call_raw("help.all", None), json!({"methods":methods})).await;
+        help.unwrap();
+        assert!(client.supports(method));
+        let (answer, request) = exchange(&mut peer, client.focus_history_reverse("fixture", Some(8)), json!({"reversed":false})).await;
+        assert_eq!(answer.unwrap().payload["reversed"], false);
+        assert_eq!(request["method"], method, "at API {revision}");
+        assert_eq!(request["payload"], json!({"session_id":"fixture","cursor":8}));
+    }
+    let (client, mut peer) = connected(75).await;
+    let (help, _) = exchange(&mut peer, client.call_raw("help.all", None), json!({"methods":[{"name":"session.view"}]})).await;
+    help.unwrap();
+    assert!(matches!(client.focus_history_reverse("fixture", None).await, Err(RexError::Unavailable(_))));
+}
+
+#[tokio::test]
 async fn close_intent_and_tiled_zoom_are_connection_local() {
     let ((old, mut old_peer), (new, mut new_peer)) = tokio::join!(connected(19), connected(75));
     assert!(!old.supports("client.undo_close"));

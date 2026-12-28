@@ -1036,7 +1036,10 @@ impl ControlClient {
         if let Some(cursor) = cursor {
             p["cursor"] = json!(cursor);
         }
-        self.call_raw("focus_history.reverse", Some(p)).await
+        // A successful step moves focus. Choose the name before sending
+        // and never retry a lost reply under the other name.
+        let method = if self.supports("server.focus_history.reverse") { "server.focus_history.reverse" } else { "focus_history.reverse" };
+        self.call_raw(method, Some(p)).await
     }
 
     pub async fn client_list(&self) -> Result<RpcResult<Vec<ConnectedClient>>, RexError> {
