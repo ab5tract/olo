@@ -27,15 +27,6 @@ checked in so that a build needs neither tree-sitter's CLI nor Node):
   Both languages use the string, interpolation and literal forms in
   `crates/otalk-lang/src/lex.rs`. A `.ply` file whose first line reads
   `ply` is a Polygon File Format mesh. Olo skips it.
-- `raku`: Raku (`.raku`, `.rakumod`, `.rakutest`, `.rakudoc`) and NQP
-  (`.nqp`). What a Raku token is depends on the tokens before it, so the
-  grammar is flat and every token comes from `src/scanner.c`, a lexer
-  written by hand. It tells a regex from a division and quoted words from
-  a comparison, and reads heredocs, Pod blocks, quote adverbs, the regexes
-  in a grammar's tokens and what a string interpolates. Its word lists
-  and many of its rules are vim-raku's (`LICENSE.vim-raku`). A `.t`,
-  `.pm`, `.pl` or `.pod` file is Raku's when its first line says so
-  (`use v6`, `unit class`, `=begin pod`, a `raku` or `perl6` `#!`).
 - `udev`: udev's rules.
 
 After changing a `grammar.js`, run `tools/dev/grammars`. It runs

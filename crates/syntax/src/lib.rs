@@ -56,7 +56,6 @@ mod kept {
         fn tree_sitter_gitignore() -> *const ();
         fn tree_sitter_just() -> *const ();
         fn tree_sitter_ply() -> *const ();
-        fn tree_sitter_raku() -> *const ();
         fn tree_sitter_udev() -> *const ();
     }
 
@@ -69,7 +68,6 @@ mod kept {
     pub const GITIGNORE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_gitignore) };
     pub const JUST: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_just) };
     pub const PLY: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_ply) };
-    pub const RAKU: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_raku) };
     pub const UDEV: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_udev) };
 }
 
@@ -560,7 +558,7 @@ pub static LANGUAGES: [Language; 83] = [
         aliases: ["py", "python3", "py3", "gyp"], ext: ["py", "pyi", "pyw", "gyp", "gypi", "bzl", "star", "bazel", "smk"], files: ["SConstruct", "SConscript", "BUILD", "WORKSPACE", "Snakefile", "Tiltfile", ".pythonstartup", ".pythonrc"], run: ["python", "python3", "python2", "pypy", "pypy3"]),
     lang!("r", "R", tree_sitter_r::LANGUAGE, tree_sitter_r::HIGHLIGHTS_QUERY,
         aliases: ["rscript"], ext: ["r"], files: [".Rprofile"], run: ["Rscript"]),
-    lang!("raku", "Raku", kept::RAKU, include_str!("../queries/raku.scm"),
+    lang!("raku", "Raku", tree_sitter_raku::LANGUAGE, tree_sitter_raku::HIGHLIGHTS_QUERY,
         aliases: ["perl6", "rakudo", "nqp"], ext: ["raku", "rakumod", "rakutest", "rakudoc", "pm6", "pl6", "p6", "pod6", "t6", "nqp"], files: [], run: ["raku", "rakudo", "perl6", "nqp"]),
     lang!("requirements", "Requirements", tree_sitter_requirements::LANGUAGE, tree_sitter_requirements::HIGHLIGHTS_QUERY,
         aliases: ["pip-requirements"], ext: [], files: ["requirements.txt", "requirements.in", "constraints.txt", "requirements*.txt", "requirements*.in", "*requirements.txt", "constraints*.txt"], run: []),
@@ -1359,7 +1357,7 @@ fn render<T>(delay: int[1..20]) -> str {
                 }
             }
             // The grammars of Olo's own read their samples whole.
-            if matches!(*id, "alloy" | "crumpet" | "dotenv" | "ebnf" | "gherkin" | "gitattributes" | "gitignore" | "otalk" | "ply" | "raku" | "udev") {
+            if matches!(*id, "alloy" | "crumpet" | "dotenv" | "ebnf" | "gherkin" | "gitattributes" | "gitignore" | "otalk" | "ply" | "udev") {
                 let tree = h.tree.as_ref().unwrap();
                 if tree.root_node().has_error() {
                     wrong.push(format!("{id}: its sample isn't read whole: {}", tree.root_node().to_sexp()));

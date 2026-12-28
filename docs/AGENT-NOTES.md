@@ -10294,39 +10294,22 @@ commands, use `jato dev build --export-executables DIR -p PKG` (without
 
 ## A grammar whose tokens all come from its scanner: Raku (2026-12-28)
 
-- **No Raku grammar could be dropped in.** `cargo search` has no
-  `tree-sitter-raku` crate. On GitHub, acrion's and justaperlhacker's
-  are the Perl grammar with a few Raku changes (the second generates a
-  57 MB `parser.c`, and its README lists heredocs, quote adverbs and
-  regex bodies as unread), and exercism's and rexylic's carry no licence.
-  `olo-syntax` runs tree-sitter queries only, so a TextMate grammar
-  (Atom's) or a Vim syntax file can't be loaded as it is.
-- **Raku's grammar is flat.** `grammars/raku/grammar.js` is
-  `repeat(_token)` over 22 external tokens. `src/scanner.c` is a lexer
-  written by hand that keeps the last token's kind and a stack of what it
-  is inside (a string, a regex, a Pod block, interpolated code). Such a
-  tree never holds an ERROR node. The word lists and many of the rules
-  are from vim-raku's `syntax/raku.vim` (MIT, `LICENSE.vim-raku`).
-- **A scanner here can include only `tree_sitter/parser.h`.**
+- **Raku's grammar is a crate of its own,**
+  [`tree-sitter-raku`](https://github.com/ab5tract/tree-sitter-raku). It
+  was written for Olo, because the Raku grammars on GitHub were Perl's
+  with a few changes or carried no licence. Change it there. Its
+  `test/README.md` has the checks, and its README the limits. Which files
+  are Raku's stays here, in `LANGUAGES` and `detect`.
+- **A scanner in `grammars/` can include only `tree_sitter/parser.h`.**
   `tools/dev/grammars` deletes `alloc.h` and `array.h` after it
   generates. `parser.h` defines a `SKIP` macro, so a scanner's own macro
   for skipping white space needs another name.
-- **Checking a scanner like this.** Build a driver from the tree-sitter
-  crate's own C (`~/.cargo/registry/src/*/tree-sitter-0.27.2/src/lib.c`
-  with `-Iinclude -Isrc`), the generated `parser.c` and the scanner,
-  with `-fsanitize=address,undefined`. Three checks found every fault
-  this scanner had:
-  1. Over real files (rakudo's `src`, `lib` and `t`: 3,014 of them),
-     the brackets the scanner names punctuation balance in each file. A
-     scanner that takes a `/` for a regex or a `<` for quoted words
-     swallows a bracket soon after. The files left unbalanced were
-     rakudo's `#?if` conditionals and tests of rare Unicode brackets.
-  2. The same files with bytes cut and delimiters inserted at random
-     (12,000 of them) give no sanitizer report, no empty token and no
-     byte outside a token.
-  3. After a random edit, parsing again from the old tree gives the tree
-     a fresh parse gives (24,000 edits). That holds only if `serialize`
-     writes all of the scanner's state.
+- **A flat grammar's tree never holds an ERROR node,** so a test that looks
+  for one proves nothing. Compare the kinds and texts of the tokens.
+- **Parsing again after an edit doesn't find state that `serialize` leaves
+  out.** Tree-sitter restores the state before every token, so a fresh
+  parse loses it too and the two trees agree. Compare a list of the tokens
+  from before the change with one from after it.
 - **Random bytes don't find slow shapes. Repeat one opener.** A second
   reader found what the fuzzing had not: `q:to[` repeated on one line
   took 32 s for 200 KB, and `/` then `< ` repeated took 62 s, since
