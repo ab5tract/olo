@@ -38,7 +38,7 @@ fn url_regex() -> &'static Regex {
 
 fn file_path_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?:^|[\s(\['"])((?:/|~\/|\.\.?\/)[\w./@+-]+(?::(\d+)(?::(\d+))?)?)"#).unwrap())
+    RE.get_or_init(|| Regex::new(r#"(?:^|[\s(\['"：，、（）［］｛｝【】「」『』〈〉《》])((?:/|~\/|\.\.?\/)[\w./@+-]+(?::(\d+)(?::(\d+))?)?)"#).unwrap())
 }
 
 /// A path read against a folder (`src/main.rs:12:5`, as a compiler names it; `.config/x`):
@@ -46,7 +46,7 @@ fn file_path_regex() -> &'static Regex {
 /// stop (the sentence's).
 fn relative_path_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?:^|[\s(\['"])((?:\.?[\w@+-][\w.@+-]*/)+(?:[\w.@+-]*[\w@+-])?(?::(\d+)(?::(\d+))?)?)"#).unwrap())
+    RE.get_or_init(|| Regex::new(r#"(?:^|[\s(\['"：，、（）［］｛｝【】「」『』〈〉《》])((?:\.?[\w@+-][\w.@+-]*/)+(?:[\w.@+-]*[\w@+-])?(?::(\d+)(?::(\d+))?)?)"#).unwrap())
 }
 
 /// Which paths a terminal's text has links for, besides its addresses.
@@ -229,11 +229,7 @@ pub fn link_finding(term: &GhosttyTerminal, col: u16, row: u16, paths: Paths) ->
         }
     }
     let osc8 = |r: usize, c: usize| {
-        if r == (row - top) as usize && c == col_i {
-            center_osc8.clone()
-        } else {
-            term.hyperlink_at_viewport(c as u16, top + r as u32)
-        }
+        if r == (row - top) as usize && c == col_i { center_osc8.clone() } else { term.hyperlink_at_viewport(c as u16, top + r as u32) }
     };
     hover_finding(&rows, (row - top) as usize, col_i, &osc8, paths).map(|mut hover| {
         hover.cells.iter_mut().for_each(|cell| cell.0 += top);
@@ -263,17 +259,7 @@ pub fn link_finding_in_frame(frame: &crate::frame::Frame, term: &GhosttyTerminal
         return None;
     }
     let to_chars = |r: &olo_rex_vt::RenderRow| -> (Vec<char>, bool) {
-        let chars = r
-            .cells
-            .iter()
-            .map(|c| {
-                if c.wide == olo_rex_vt::CellWide::SpacerTail {
-                    '\0'
-                } else {
-                    char::from_u32(c.codepoint).filter(|ch| *ch != '\0').unwrap_or(' ')
-                }
-            })
-            .collect();
+        let chars = r.cells.iter().map(|c| if c.wide == olo_rex_vt::CellWide::SpacerTail { '\0' } else { char::from_u32(c.codepoint).filter(|ch| *ch != '\0').unwrap_or(' ') }).collect();
         (chars, r.wrap)
     };
     let row_u32 = u32::from(row);
@@ -308,11 +294,7 @@ pub fn link_finding_in_frame(frame: &crate::frame::Frame, term: &GhosttyTerminal
     }
     let osc8 = |r: usize, c: usize| {
         let vy = (top + r as u32) as i32;
-        if frame_row(vy).and_then(|fr| fr.cells.get(c)).is_some_and(|cell| cell.hyperlink) {
-            term.hyperlink_at_viewport(c as u16, top + r as u32)
-        } else {
-            None
-        }
+        if frame_row(vy).and_then(|fr| fr.cells.get(c)).is_some_and(|cell| cell.hyperlink) { term.hyperlink_at_viewport(c as u16, top + r as u32) } else { None }
     };
     hover_finding(&rows, (row_u32 - top) as usize, col_i, &osc8, paths).map(|mut hover| {
         hover.cells.iter_mut().for_each(|cell| cell.0 += top);
@@ -331,14 +313,7 @@ pub fn hover_at(vis: &PaneVisualState, metrics: &Metrics, pad: (f32, f32), at: O
 }
 
 /// [`hover_at`] with an explicit `(frame.owner, frame.revision)` stamp for miss caching.
-pub fn hover_at_stamped(
-    vis: &PaneVisualState,
-    metrics: &Metrics,
-    pad: (f32, f32),
-    at: Option<Point<Pixels>>,
-    stamp: (u64, u64),
-    find: impl FnOnce(u16, u16) -> Option<Hover>,
-) -> bool {
+pub fn hover_at_stamped(vis: &PaneVisualState, metrics: &Metrics, pad: (f32, f32), at: Option<Point<Pixels>>, stamp: (u64, u64), find: impl FnOnce(u16, u16) -> Option<Hover>) -> bool {
     let found = match at {
         None => {
             vis.hover_miss.set(None);
@@ -937,6 +912,22 @@ mod tests {
     }
 
     #[test]
+    fn full_width_punctuation_separates_labels_from_terminal_paths() {
+        let mut term = GhosttyTerminal::new(64, 4).unwrap();
+        term.vt_write("位置：/work/main.rs:9:2\r\n場所，~/src/lib.rs\r\n参照【src/mod.rs】".as_bytes());
+        let mut frame = crate::frame::Frame::new();
+        frame.capture(&mut olo_rex_vt::RenderState::new().unwrap(), &term).unwrap();
+        for (row, policy, path, line, col) in [(0, Paths::Named, "/work/main.rs", Some(9), Some(2)), (1, Paths::Named, "~/src/lib.rs", None, None), (2, Paths::Relative, "src/mod.rs", None, None)] {
+            let link = link_finding(&term, 6, row, policy).unwrap();
+            assert_eq!(link.target, LinkTarget::FilePath { path: path.into(), line, col });
+            assert_eq!(link.cells.first(), Some(&(u32::from(row), 6)));
+            assert_eq!(link_finding_in_frame(&frame, &term, 8, row, policy), Some(link));
+            assert!(link_finding(&term, 4, row, policy).is_none());
+        }
+        assert!(link_finding(&term, 8, 2, Paths::Named).is_none());
+    }
+
+    #[test]
     fn hover_at_caches_misses_per_frame_and_frame_backed_finder_matches_term() {
         let mut term = GhosttyTerminal::new(80, 10).unwrap();
         term.vt_write(b"\x1b[1;1Hplain word  https://example.com/path  src/main.rs:12  \x1b]8;;https://osc8.test\x1b\\named\x1b]8;;\x1b\\");
@@ -948,11 +939,7 @@ mod tests {
         // 1. Frame-backed link_finding_in_frame matches term-backed link_finding across URL, path, OSC 8, word, and blank.
         for (col, row) in [(1u16, 0u16), (15, 0), (42, 0), (56, 0), (1, 2)] {
             for paths in [Paths::Named, Paths::Relative] {
-                assert_eq!(
-                    link_finding_in_frame(&frame, &term, col, row, paths),
-                    link_finding(&term, col, row, paths),
-                    "mismatch at ({col}, {row}) paths={paths:?}"
-                );
+                assert_eq!(link_finding_in_frame(&frame, &term, col, row, paths), link_finding(&term, col, row, paths), "mismatch at ({col}, {row}) paths={paths:?}");
             }
         }
 

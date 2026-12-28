@@ -12,8 +12,11 @@
 //! - Kitty graphics `RenderImage` texture cache (RGBA→BGRA) across all 3 Z-layers
 //!   (`BelowBackground`, `BelowText`, `AboveText`) with animation tick support.
 //! - Sub-row `Elastic` smooth scrolling reporting `g.note_scroll([0.0, seen, 0.0, max])`.
-//! - Search match highlights, Copy Mode cursor & visual overlay, Shine Animation on Copy,
-//!   and optional GPU Cursor Trail (0 CPU / 0 frames when Off or idle).
+//! - Search highlights, Copy Mode and an optional blinking cursor in the focused pane.
+
+mod drag;
+mod effects;
+pub use effects::FocusTrail;
 
 use std::{
     cell::{Cell as StdCell, RefCell},
@@ -26,7 +29,7 @@ use olo_rex_vt::{CellWide, CursorInfo, CursorStyle as VtCursorStyle, GhosttyTerm
 use crate::{
     copy_mode::CopyMode,
     links::Hover,
-    settings::{self, TermChoices},
+    settings::{self, PaddingFill, PaneStyle, SelectionColor, TermChoices},
     themes::{self, hsla},
 };
 
@@ -37,6 +40,10 @@ pub struct Metrics {
     pub size: f32,
     pub line_height: f32,
     pub char_spacing: f32,
+    pub padding: (f32, f32),
+    pub minimum_contrast: f32,
+    pub bold_is_bright: bool,
+    pub style: PaneStyle,
     pub cell: (f32, f32),
     pub advance: f32,
     pub baseline: f32,
@@ -46,13 +53,21 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn from_settings(scale: f32, settings: &impl TermChoices) -> Self {
-        // (Olo's fixed-width face, its own line height and spacing: the size is the one choice.)
-        Self::new(scale, None, settings.font_size().clamp(settings::TEXT_SIZES.0, settings::TEXT_SIZES.1), 1.0, 0.0)
+        let size = settings.font_size().clamp(settings::TEXT_SIZES.0, settings::TEXT_SIZES.1);
+        let mut metrics = Self::with_style(scale, settings.font_family().map(str::to_owned), size, settings.line_height(), settings.char_spacing(), settings.pane_style());
+        metrics.padding = settings.padding();
+        metrics.minimum_contrast = settings.minimum_contrast();
+        metrics.bold_is_bright = settings.bold_is_bright();
+        metrics
     }
 
     pub fn new(scale: f32, font_family: Option<String>, size: f32, line_height: f32, char_spacing: f32) -> Self {
+        Self::with_style(scale, font_family, size, line_height, char_spacing, PaneStyle::default())
+    }
+
+    fn with_style(scale: f32, font_family: Option<String>, size: f32, line_height: f32, char_spacing: f32, style: PaneStyle) -> Self {
         let ts = olo_kit::text_system();
-        let base_font = resolve_mono_font(font_family.as_deref(), FontWeight::NORMAL, false);
+        let base_font = pane_font(&style, font_family.as_deref(), false, false);
         let id = ts.resolve_font(&base_font);
         let fs = px(size);
         let advance = ts.advance(id, fs, 'M').map_or(size * 0.6, |a| f32::from(a.width));
@@ -63,7 +78,21 @@ impl Metrics {
         let snap = |v: f32| (v * scale).ceil().max(1.0) / scale;
         let cell = (snap((advance + char_spacing).max(4.0)), snap(row));
         let baseline = (((cell.1 - raw_row) / 2.0 + ascent) * scale).round() / scale;
-        Self { font_family, size, line_height, char_spacing, cell, advance, baseline, row: raw_row, scale }
+        Self {
+            font_family,
+            size,
+            line_height,
+            char_spacing,
+            cell,
+            advance,
+            baseline,
+            row: raw_row,
+            scale,
+            padding: settings::PADDING,
+            minimum_contrast: settings::MINIMUM_CONTRAST,
+            bold_is_bright: false,
+            style,
+        }
     }
 
     pub fn device_cell(&self) -> (u32, u32) {
@@ -85,13 +114,31 @@ impl Metrics {
     }
 }
 
-fn resolve_mono_font(family: Option<&str>, weight: FontWeight, italic: bool) -> Font {
-    let mut f = style::mono_font(weight);
+fn pane_raster(choices: &PaneStyle, bold: bool, italic: bool) -> olo_kit::FontRaster {
+    olo_kit::FontRaster { no_smoothing: !choices.smoothing, synthesize_bold: choices.synthesize && choices.bold && bold, synthesize_italic: choices.synthesize && choices.italic && italic }
+}
+
+fn drawing_face(g: &Painter, style: &PaneStyle, id: FontId, cell: GlyphStyle) -> FontId {
+    let raster = pane_raster(style, cell.bold, cell.italic);
+    if raster == olo_kit::FontRaster::default() { id } else { g.text_system().raster_face(id, raster) }
+}
+
+fn pane_font(choices: &PaneStyle, family: Option<&str>, bold: bool, italic: bool) -> Font {
+    let mut f = style::mono_font(if choices.bold && bold { FontWeight::BOLD } else { FontWeight::NORMAL });
     if let Some(name) = family.filter(|s| !s.trim().is_empty()) {
         f.family = name.trim().to_owned().into();
     }
-    if italic {
+    if choices.italic && italic {
         f.style = FontStyle::Italic;
+    } else if (!bold || !choices.bold)
+        && let Some(face) = choices.face.as_deref()
+    {
+        f.face_style = Some(face.to_owned().into());
+    }
+    if family.is_some() && !choices.ligatures {
+        static NO_LIGATURES: std::sync::LazyLock<olo_kit::FontFeatures> =
+            std::sync::LazyLock::new(|| olo_kit::FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0), ("clig".into(), 0)])));
+        f.features = NO_LIGATURES.clone();
     }
     f
 }
@@ -139,7 +186,11 @@ pub struct PaneVisualState {
     pub bounds: StdCell<Bounds<Pixels>>,
     pub shift: StdCell<f32>,
     pub drag_anchor: StdCell<Option<(u16, u16)>>,
+    selection_drag: StdCell<Option<drag::SelectionDrag>>,
     smooth: RefCell<SmoothScroll>,
+    blink: StdCell<Option<(std::time::Duration, (u16, u16))>>,
+    motion: effects::Track,
+    focus_trail: Option<std::rc::Rc<FocusTrail>>,
     /// Where the pointer last was over the pane (for when the key that
     /// opens a link goes down under a pointer at rest), and the link
     /// under it while that key is held: underlined, the pointer a hand.
@@ -157,9 +208,26 @@ pub struct PaneVisualState {
     /// The cell the pointer was last reported over, so a move within a
     /// cell tells the program nothing.
     pub reported_at: StdCell<Option<(u16, u16)>>,
+    pub reported_point: StdCell<Option<crate::mouse::ReportPoint>>,
 }
 
 impl PaneVisualState {
+    pub fn with_focus_trail(trail: std::rc::Rc<FocusTrail>) -> Self {
+        Self { focus_trail: Some(trail), ..Default::default() }
+    }
+
+    fn blink_at(&self, now: std::time::Duration, blink: Option<((u16, u16), u32)>) -> Option<(bool, f64)> {
+        let Some((pos, interval)) = blink else {
+            self.blink.set(None);
+            return None;
+        };
+        let since = self.blink.get().filter(|&(_, old)| old == pos).map_or(now, |(at, _)| at);
+        self.blink.set(Some((since, pos)));
+        let interval = u128::from(interval.clamp(100, 2000));
+        let elapsed = now.saturating_sub(since).as_millis();
+        Some(((elapsed / interval).is_multiple_of(2), (interval - elapsed % interval) as f64 / 1000.0))
+    }
+
     /// Drop any cached non-link hover result (e.g. after a host path lookup finishes).
     pub fn clear_hover_cache(&self) {
         self.hover_miss.set(None);
@@ -212,21 +280,16 @@ struct RowKey {
     default_bg: Rgb,
     selection_bg: Rgb,
     selection_fg: Option<Rgb>,
-    min_contrast: f32,
-    bold_is_bright: bool,
     palette_ansi: [Rgb; 16],
 }
 
 impl RowKey {
-    #[allow(clippy::too_many_arguments)]
-    fn matches(&self, m: &Metrics, default_fg: Rgb, default_bg: Rgb, selection_bg: Rgb, selection_fg: Option<Rgb>, min_contrast: f32, bold_is_bright: bool, palette_ansi: &[Rgb; 16]) -> bool {
+    fn matches(&self, m: &Metrics, default_fg: Rgb, default_bg: Rgb, selection_bg: Rgb, selection_fg: Option<Rgb>, palette_ansi: &[Rgb; 16]) -> bool {
         self.metrics == *m
             && self.default_fg == default_fg
             && self.default_bg == default_bg
             && self.selection_bg == selection_bg
             && self.selection_fg == selection_fg
-            && self.min_contrast == min_contrast
-            && self.bold_is_bright == bold_is_bright
             && self.palette_ansi == *palette_ansi
     }
 }
@@ -238,9 +301,22 @@ struct GlyphStyle {
     italic: bool,
 }
 
+struct CellBackground {
+    x: f32,
+    width: f32,
+    color: Hsla,
+    left: bool,
+    right: bool,
+}
+
+fn background_span(col: usize, cells: usize, cols: usize, cw: f32) -> (f32, f32) {
+    let x = col as f32 * cw;
+    (x, ((col + cells).min(cols) as f32 * cw - x).max(0.0))
+}
+
 struct CachedRow {
     revision: u64,
-    bgs: Vec<(f32, f32, Hsla)>,
+    bgs: Vec<CellBackground>,
     glyphs: Vec<Glyph>,
     emoji: bool,
     run: RefCell<GlyphRun>,
@@ -269,6 +345,7 @@ struct Run {
     style: GlyphStyle,
     starts: Vec<(usize, usize)>,
     next: usize,
+    fallback: Option<usize>,
 }
 
 /// All inputs required to paint one Rex terminal pane.
@@ -295,22 +372,51 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     visual.bounds.set(rect);
     olo_kit::review::own_grid(g, rect);
 
-    let pad = settings::PADDING;
+    let pad = m.padding;
     let (cw, ch) = m.cell;
     let line_px = (1.0 / m.scale).max(0.5);
 
+    let background_opacity = if focused { 1.0 } else { m.style.inactive_background };
+    let content_opacity = (!focused && m.style.inactive_content < 1.0).then_some(m.style.inactive_content);
     let Some((colors, cursor)) = &frame.header else {
-        g.paint_quad(olo_kit::fill(rect, hsla(theme.background)));
+        g.paint_quad(olo_kit::fill(rect, hsla(theme.background).opacity(background_opacity)));
         return None;
     };
     let rows = frame.order.len();
 
-    // What the program in the pane says its colours are, the padding
-    // around the text included (the palette's own where it says none).
+    // By default the surrounding padding takes the program's background.
     let default_bg = colors.background;
     let default_fg = colors.foreground;
     let bg_hsla = hsla(default_bg);
-    g.paint_quad(olo_kit::fill(rect, bg_hsla));
+    let grid_height = rows as f32 * ch;
+    let anchor = if m.style.terminal_anchor_bottom { ((f32::from(rect.size.height) - 2.0 * pad.1 - grid_height) * m.scale).round() / m.scale } else { 0.0 };
+    let edge = match m.style.padding_fill {
+        PaddingFill::Off => Some(style::c(olo_kit::theme::palette().panel_background)),
+        PaddingFill::Automatic if m.style.program_background => None,
+        PaddingFill::Automatic | PaddingFill::Always => Some(hsla(theme.background)),
+    };
+    if let Some(edge) = edge.filter(|&color| color != bg_hsla) {
+        let grid_width = f32::from(term.size().0) * cw;
+        let top = rect.top() + px(pad.1 + anchor);
+        let grid = Bounds::new(point(rect.left() + px(pad.0), top), size(px(grid_width), px(grid_height))).intersect(&rect);
+        if grid.is_empty() {
+            g.paint_quad(olo_kit::fill(rect, edge.opacity(background_opacity)));
+        } else {
+            for (left, top, right, bottom) in [
+                (rect.left(), rect.top(), rect.right(), grid.top()),
+                (rect.left(), grid.bottom(), rect.right(), rect.bottom()),
+                (rect.left(), grid.top(), grid.left(), grid.bottom()),
+                (grid.right(), grid.top(), rect.right(), grid.bottom()),
+            ] {
+                if left < right && top < bottom {
+                    g.paint_quad(olo_kit::fill(Bounds::new(point(left, top), size(right - left, bottom - top)), edge.opacity(background_opacity)));
+                }
+            }
+            g.paint_quad(olo_kit::fill(grid, bg_hsla.opacity(background_opacity)));
+        }
+    } else {
+        g.paint_quad(olo_kit::fill(rect, bg_hsla.opacity(background_opacity)));
+    }
 
     // Sub-row elastic scrollback offset.
     let sb = term.scrollbar();
@@ -319,7 +425,12 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     let (slide, max_scroll, seen_scroll, moving) = {
         let mut sm = visual.smooth.borrow_mut();
         let (at, max) = sm.sync(display_from_bottom, history, rows as f32 * ch, ch);
-        let (shown, moving) = sm.elastic.offset(at);
+        let (shown, moving) = if m.style.smooth_scroll {
+            sm.elastic.offset(at)
+        } else {
+            sm.pos = display_from_bottom as f32 * ch;
+            (at, false)
+        };
         let slide = sm.pos - display_from_bottom as f32 * ch + f32::from(shown.y - at.y);
         ((slide * m.scale).round() / m.scale, max, -f32::from(shown.y), moving)
     };
@@ -327,6 +438,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     if moving {
         g.paint_again_within(0.0);
     }
+    let slide = slide + anchor;
     visual.shift.set(slide);
 
     let origin = (f32::from(rect.left()) + pad.0, f32::from(rect.top()) + pad.1 + slide);
@@ -344,10 +456,10 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     }
     {
         let mut cache = visual.rows.borrow_mut();
-        let rebuild = cache.owner != frame.owner || !cache.key.as_ref().is_some_and(|k| k.matches(m, default_fg, default_bg, selection_bg, selection_fg, settings::MINIMUM_CONTRAST, false, &ansi16));
+        let rebuild = cache.owner != frame.owner || !cache.key.as_ref().is_some_and(|k| k.matches(m, default_fg, default_bg, selection_bg, selection_fg, &ansi16));
         if rebuild || cache.revision != frame.revision {
             if rebuild {
-                cache.key = Some(RowKey { metrics: m.clone(), default_fg, default_bg, selection_bg, selection_fg, min_contrast: settings::MINIMUM_CONTRAST, bold_is_bright: false, palette_ansi: ansi16 });
+                cache.key = Some(RowKey { metrics: m.clone(), default_fg, default_bg, selection_bg, selection_fg, palette_ansi: ansi16 });
                 cache.owner = frame.owner;
                 cache.by_id.clear();
                 cache.ascii = [None, None, None, None];
@@ -358,7 +470,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                 let (stamp, r) = (source.revision, &source.row);
                 cache.order.push(Some(*id));
                 if !cache.by_id.get(id).is_some_and(|cached| cached.revision == stamp) {
-                    let mut built = build_cached_row(g, &mut cache.ascii, r, m, default_fg, default_bg, selection_bg, selection_fg, &ansi16, settings::MINIMUM_CONTRAST, false);
+                    let mut built = build_cached_row(g, &mut cache.ascii, r, m, default_fg, default_bg, selection_bg, selection_fg, &ansi16, m.minimum_contrast, m.bold_is_bright);
                     built.revision = stamp;
                     cache.by_id.insert(*id, built);
                 }
@@ -376,19 +488,21 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     let ahead = predicted.and_then(|overlay| {
         let at = frame.order.iter().position(|id| frame.rows.get(id).is_some_and(|r| r.row.viewport_y == i32::from(overlay.row)))?;
         let row = crate::predict::predicted_row(&frame.rows[&frame.order[at]].row, overlay);
-        let built = build_cached_row(g, &mut visual.rows.borrow_mut().ascii, &row, m, default_fg, default_bg, selection_bg, selection_fg, &ansi16, settings::MINIMUM_CONTRAST, false);
+        let built = build_cached_row(g, &mut visual.rows.borrow_mut().ascii, &row, m, default_fg, default_bg, selection_bg, selection_fg, &ansi16, m.minimum_contrast, m.bold_is_bright);
         Some((at, built))
     });
 
     // The terminal's cursor, where what was typed ahead leaves it (a
     // caret the program draws is among the cells drawn ahead).
-    let caret = match predicted.filter(|overlay| !overlay.drawn && ahead.is_some()) {
+    let mut caret = match predicted.filter(|overlay| !overlay.drawn && ahead.is_some()) {
         Some(overlay) => CursorInfo { viewport_pos: Some((overlay.caret, overlay.row)), wide_tail: false, ..*cursor },
         None => *cursor,
     };
+    if let Some(shape) = m.style.cursor {
+        caret.style = shape;
+    }
 
-    // Paint inside clip mask of the pane rect.
-    g.with_content_mask(Some(ContentMask { bounds: rect }), |g| {
+    let contents = |g: &mut Painter| {
         // 1. Kitty graphics BelowBackground.
         paint_kitty_layer(g, frame, ImageLayer::BelowBackground, origin, (cw, ch), m.scale);
 
@@ -400,8 +514,15 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                     let Some(id) = maybe_id else { continue };
                     let Some(row) = ahead.as_ref().filter(|(at, _)| *at == r_idx).map(|(_, row)| row).or_else(|| cache.by_id.get(id)) else { continue };
                     let y = origin.1 + r_idx as f32 * ch;
-                    for &(x, w, color) in &row.bgs {
-                        g.paint_quad(olo_kit::fill(Bounds::new(point(px(origin.0 + x), px(y)), size(px(w), px(ch))), color));
+                    for bg in &row.bgs {
+                        let mut quad = olo_kit::fill(Bounds::new(point(px(origin.0 + bg.x), px(y)), size(px(bg.width), px(ch))), bg.color);
+                        if bg.left || bg.right {
+                            let radius = px(((ch / 4.).min(cw / 2.).min(3.) * m.scale).round() / m.scale);
+                            let left = if bg.left { radius } else { px(0.) };
+                            let right = if bg.right { radius } else { px(0.) };
+                            quad = quad.corner_radii(olo_kit::Corners { top_left: left, top_right: right, bottom_left: left, bottom_right: right });
+                        }
+                        g.paint_quad(quad);
                     }
                 }
                 // Kitty graphics BelowText (above cell backgrounds, under glyphs).
@@ -463,9 +584,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
             let mut link_fonts: [Option<Font>; 4] = [None, None, None, None];
             let mut link_font = |bold: bool, italic: bool| -> Font {
                 let idx = usize::from(bold) | (usize::from(italic) << 1);
-                link_fonts[idx]
-                    .get_or_insert_with(|| resolve_mono_font(m.font_family.as_deref(), if bold { FontWeight::BOLD } else { FontWeight::NORMAL }, italic))
-                    .clone()
+                link_fonts[idx].get_or_insert_with(|| pane_font(&m.style, m.font_family.as_deref(), bold, italic)).clone()
             };
             // (One line for each run of its cells on a row: a link may
             // lie over several rows.)
@@ -500,7 +619,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         {
             let x = origin.0 + cx as f32 * cw;
             let y = origin.1 + cy as f32 * ch;
-            let font = resolve_mono_font(m.font_family.as_deref(), FontWeight::NORMAL, false);
+            let font = pane_font(&m.style, m.font_family.as_deref(), false, false);
             let run = TextRun { len: text.len(), font, color: hsla(default_fg), background_color: None, underline: None, strikethrough: None, size: None };
             let shaped = g.text_system().shape_line(text.to_owned().into(), px(m.size), &[run], Some(px(cw)));
             let w = f32::from(shaped.width).max(cw);
@@ -512,6 +631,42 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         }
 
         // 8. Cursor (Copy Mode cursor takes precedence when active; else live terminal cursor).
+        let animate = m.style.blink_ms.is_some() || m.style.cursor_effect.is_some();
+        let position = if animate && focused && window_active && caret.visible && copy_mode.is_none() && preedit_advance == 0.0 {
+            caret.viewport_pos.filter(|&(col, row)| {
+                let at = point(px(origin.0 + f32::from(col) * cw), px(origin.1 + f32::from(row) * ch));
+                g.visible_bounds().intersects(&Bounds::new(at, size(px(cw), px(ch))))
+            })
+        } else {
+            None
+        };
+        // The painter’s clock can still show the last tick before a long
+        // idle. Start each new trail at the actual transition.
+        let now = if position.is_some() {
+            static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            EPOCH.get_or_init(std::time::Instant::now).elapsed()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let arrival = visual.focus_trail.as_ref().and_then(|trail| {
+            if !focused {
+                return None;
+            }
+            if let Some(at) = position.filter(|_| m.style.cursor_effect.is_some() && !caret.password_input) {
+                trail.arrival(frame.owner, at, origin, (cw, ch))
+            } else {
+                trail.clear();
+                None
+            }
+        });
+        if let Some((visible, delay)) = visual.blink_at(now, position.zip(m.style.blink_ms)) {
+            caret.visible = visible;
+            g.paint_again_within(delay);
+        }
+        let at = position.filter(|_| caret.visible && !caret.password_input);
+        if let Some(step) = visual.motion.step(now, frame.owner, at, m.style.cursor_effect, arrival) {
+            step.paint(g, origin, m, cursor_color, &ansi16);
+        }
         if let Some(cm) = copy_mode {
             let x = origin.0 + cm.col as f32 * cw;
             let y = origin.1 + cm.row as f32 * ch;
@@ -520,7 +675,8 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         } else {
             paint_cursor(g, &caret, origin, (cw, ch), preedit_advance, cursor_color, line_px, focused && window_active);
         }
-    });
+    };
+    g.with_content_mask(Some(ContentMask { bounds: rect }), |g| g.with_element_opacity(content_opacity, contents));
 
     // Compute IME cursor rect.
     caret.viewport_pos.map(|(cx, cy)| Bounds::new(point(px(origin.0 + cx as f32 * cw), px(origin.1 + cy as f32 * ch)), size(px(cw), px(ch))))
@@ -537,10 +693,6 @@ fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, c
     let x = origin.0 + col as f32 * cw + preedit_advance;
     let y = origin.1 + row as f32 * ch;
     let w = if cursor.wide_tail { cw * 2.0 } else { cw };
-
-    // (Steady, as Terminal's: a blinking cursor is two frames a second
-    // for as long as nothing happens. It blinked where the program asked,
-    // and could leave a trail.)
 
     // In a pane without the keyboard: an outline, as Terminal's, so the
     // pane shows where its cursor is and that it lives. (It was hidden:
@@ -581,6 +733,20 @@ fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, c
     }
 }
 
+fn selection_ends(selected: Option<(u16, u16)>, rounded: bool, col: usize, span: usize) -> (bool, bool) {
+    let Some((a, b)) = selected.filter(|_| rounded) else { return (false, false) };
+    (usize::from(a) >= col, usize::from(b) < col + span)
+}
+
+fn selected_colors(style: &PaneStyle, fg: Rgb, bg: Rgb, selection_fg: Option<Rgb>, selection_bg: Rgb) -> (Rgb, Rgb) {
+    let paint = |choice, theme| match choice {
+        SelectionColor::CellForeground => fg,
+        SelectionColor::CellBackground => bg,
+        SelectionColor::Theme => theme,
+    };
+    (paint(style.selection_fg, selection_fg.unwrap_or(fg)), paint(style.selection_bg, selection_bg))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_cached_row(
     g: &Painter,
@@ -597,7 +763,7 @@ fn build_cached_row(
 ) -> CachedRow {
     let (cw, ch) = m.cell;
     let line_px = (1.0 / m.scale).max(0.5);
-    let mut bgs: Vec<(f32, f32, Hsla)> = Vec::new();
+    let mut bgs: Vec<CellBackground> = Vec::new();
     let mut glyphs: Vec<Glyph> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     let mut shapes: Vec<Shape> = Vec::new();
@@ -625,12 +791,9 @@ fn build_cached_row(
             fg = ansi16[(idx + 8) as usize];
         }
         (fg, bg) = themes::cell_colors(fg, bg, cell.style.faint, cell.style.inverse);
-        let selected = row.selection.is_some_and(|(a, b)| (a as usize) <= col && col <= (b as usize));
-        if selected {
-            bg = selection_bg;
-            if let Some(sfg) = selection_fg {
-                fg = sfg;
-            }
+        let selected = row.selection.filter(|&(a, b)| usize::from(a) < col + span && col <= usize::from(b));
+        if selected.is_some() {
+            (fg, bg) = selected_colors(&m.style, fg, bg, selection_fg, selection_bg);
         }
 
         let primary_char = char::from_u32(cell.codepoint).unwrap_or(' ');
@@ -646,11 +809,15 @@ fn build_cached_row(
         }
 
         if bg != default_bg {
+            // A colour change inside the selection leaves a straight seam.
+            let (left, right) = selection_ends(selected, m.style.selection_corners, col, span);
+            let (x, width) = background_span(col, span, cols, cw);
             match (bgs.last_mut(), last_bg) {
-                (Some(prev), Some((end_col, prev_rgb))) if end_col == col && prev_rgb == bg => {
-                    prev.1 += span as f32 * cw;
+                (Some(prev), Some((end_col, prev_rgb))) if end_col == col && prev_rgb == bg && !left && !prev.right => {
+                    prev.width = x + width - prev.x;
+                    prev.right = right;
                 }
-                _ => bgs.push((col as f32 * cw, span as f32 * cw, hsla(bg))),
+                _ => bgs.push(CellBackground { x, width, color: hsla(bg), left, right }),
             }
             last_bg = Some((col + span, bg));
         }
@@ -697,7 +864,8 @@ fn build_cached_row(
         // with zero per-cell String, Run, or glyph-ID Vec allocations.
         if cell.grapheme.is_empty()
             && (0x21..=0x7e).contains(&cell.codepoint)
-            && let Some((font, id)) = ascii_glyph_one(g, ascii_table, m.font_family.as_deref(), st, cell.codepoint as u8)
+            && !(m.style.ligatures && m.font_family.is_some())
+            && let Some((font, id)) = ascii_glyph_one(g, ascii_table, m, st, cell.codepoint as u8)
         {
             if glyphs.is_empty() {
                 glyphs.reserve(cols);
@@ -714,21 +882,33 @@ fn build_cached_row(
             continue;
         }
 
+        let fallback = if m.style.fallbacks.is_empty() {
+            None
+        } else {
+            let has = |font: Font| g.text_system().glyph_for_char(g.text_system().resolve_font(&font), primary_char).is_some();
+            if has(pane_font(&m.style, m.font_family.as_deref(), st.bold, st.italic)) {
+                None
+            } else {
+                m.style.fallbacks.iter().position(|name| has(pane_font(&m.style, Some(name), st.bold, st.italic)))
+            }
+        };
         match runs.last_mut() {
-            Some(r) if r.style == st && r.next == col => {
+            Some(r) if r.style == st && r.next == col && r.fallback == fallback => {
                 r.starts.push((r.text.len(), col));
                 r.text.push_str(cluster);
                 r.next = col + span;
             }
-            _ => runs.push(Run { text: cluster.to_owned(), style: st, starts: vec![(0, col)], next: col + span }),
+            _ => runs.push(Run { text: cluster.to_owned(), style: st, starts: vec![(0, col)], next: col + span, fallback }),
         }
     }
 
-    for Run { text, style: st, starts, .. } in &runs {
-        let font = resolve_mono_font(m.font_family.as_deref(), if st.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, st.italic);
+    for Run { text, style: st, starts, next, fallback } in &runs {
+        let family = fallback.map(|i| m.style.fallbacks[i].as_str()).or(m.font_family.as_deref());
+        let font = pane_font(&m.style, family, st.bold, st.italic);
         let run = TextRun { len: text.len(), font, color: st.fg, background_color: None, underline: None, strikethrough: None, size: None };
         let layout = g.text_system().layout_line_now(text, px(m.size), &[run]);
         for shaped in &layout.runs {
+            let font = drawing_face(g, &m.style, shaped.font_id, *st);
             let monotonic = shaped.glyphs.windows(2).all(|w| w[0].index <= w[1].index);
             let mut cluster_base: Option<(usize, f32)> = None;
             for (gi, gl) in shaped.glyphs.iter().enumerate() {
@@ -742,36 +922,38 @@ fn build_cached_row(
                         gx
                     }
                 };
-                let wide_cell = row.cells.get(col).is_some_and(|c| c.wide == CellWide::Wide);
-                let adv = if wide_cell { 2.0 * cw } else { cw };
-                let next_pos = if monotonic {
-                    shaped.glyphs[gi + 1..].iter().find(|n| n.index > gl.index).map_or(layout.width, |n| n.position.x)
+                let later = if monotonic { &shaped.glyphs[gi + 1..] } else { &shaped.glyphs[..] };
+                let next_glyph = later.iter().find(|n| n.index > gl.index);
+                let next_pos = next_glyph.map_or(layout.width, |n| n.position.x);
+                let next_col = if m.style.ligatures && monotonic && layout.runs.len() == 1 {
+                    // A ligature can cover several cells. Centre it across all of them.
+                    next_glyph.and_then(|gl| starts.get(starts.partition_point(|&(at, _)| at < gl.index))).map_or(*next, |&(_, col)| col)
                 } else {
-                    shaped.glyphs.iter().find(|n| n.index > gl.index).map_or(layout.width, |n| n.position.x)
+                    starts.get(k + 1).map_or(*next, |&(_, col)| col)
                 };
+                let adv = next_col.saturating_sub(col).max(1) as f32 * cw;
                 let glyph_w = (f32::from(next_pos) - gx).max(0.0);
                 let centre = if (glyph_w - m.advance).abs() > 0.5 { ((adv - glyph_w) / 2.0 * m.scale).round() / m.scale } else { 0.0 };
-                glyphs.push(Glyph { x: col as f32 * cw + (gx - base) + centre, font: shaped.font_id, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
+                glyphs.push(Glyph { x: col as f32 * cw + (gx - base) + centre, font, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
             }
         }
     }
 
     for (col, text, st, span) in emoji_clusters {
-        let next_used = row.cells.get(col + 1).is_some_and(|c| {
-            !matches!(c.wide, CellWide::SpacerTail | CellWide::SpacerHead)
-                && !c.style.invisible
-                && c.codepoint != 0
-                && !(c.codepoint == u32::from(' ') && c.grapheme.is_empty())
-        });
+        let next_used = row
+            .cells
+            .get(col + 1)
+            .is_some_and(|c| !matches!(c.wide, CellWide::SpacerTail | CellWide::SpacerHead) && !c.style.invisible && c.codepoint != 0 && !(c.codepoint == u32::from(' ') && c.grapheme.is_empty()));
         let eff_span = if span == 1 && col + 1 < cols && !next_used { 2 } else { span };
-        let font = resolve_mono_font(m.font_family.as_deref(), if st.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, st.italic);
+        let font = pane_font(&m.style, m.font_family.as_deref(), st.bold, st.italic);
         let run = TextRun { len: text.len(), font, color: st.fg, background_color: None, underline: None, strikethrough: None, size: None };
         let layout = g.text_system().layout_line_now(&text, px(m.size), &[run]);
         let w = f32::from(layout.width);
         let x0 = col as f32 * cw + ((eff_span.min(2) as f32 * cw - w) / 2.0 * m.scale).round() / m.scale;
         for shaped in &layout.runs {
+            let font = drawing_face(g, &m.style, shaped.font_id, st);
             for gl in &shaped.glyphs {
-                glyphs.push(Glyph { x: x0 + f32::from(gl.position.x), font: shaped.font_id, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
+                glyphs.push(Glyph { x: x0 + f32::from(gl.position.x), font, id: gl.id, size: f32::from(shaped.font_size), color: st.fg, emoji: gl.is_emoji });
             }
         }
     }
@@ -781,12 +963,12 @@ fn build_cached_row(
 }
 
 #[inline]
-fn ascii_glyph_one(g: &Painter, table: &mut AsciiGlyphTable, family: Option<&str>, st: GlyphStyle, byte: u8) -> Option<(FontId, GlyphId)> {
+fn ascii_glyph_one(g: &Painter, table: &mut AsciiGlyphTable, metrics: &Metrics, st: GlyphStyle, byte: u8) -> Option<(FontId, GlyphId)> {
     let idx = usize::from(st.bold) | (usize::from(st.italic) << 1);
     let ts = g.text_system();
     let (font, slots) = table[idx].get_or_insert_with(|| {
-        let font = resolve_mono_font(family, if st.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, st.italic);
-        (ts.resolve_font(&font), Box::new([None; 95]))
+        let font = pane_font(&metrics.style, metrics.font_family.as_deref(), st.bold, st.italic);
+        (drawing_face(g, &metrics.style, ts.resolve_font(&font), st), Box::new([None; 95]))
     });
     let slot = &mut slots[usize::from(byte - 0x20)];
     let id = *slot.get_or_insert_with(|| ts.glyph_for_char(*font, char::from(byte)));
@@ -845,7 +1027,8 @@ pub fn rgba_to_render_image(rgba: &[u8], width: u32, height: u32) -> Option<Arc<
 
 fn wants_color_emoji(cluster: &str, wide: bool) -> bool {
     let Some(first) = cluster.chars().next() else { return false };
-    (wide && !first.is_ascii()) || cluster.contains('\u{FE0F}') || ('\u{1F1E6}'..='\u{1F1FF}').contains(&first)
+    // Wide spaces can carry a glyph in the chosen font or its fallback.
+    (wide && !first.is_ascii() && !first.is_whitespace()) || cluster.contains('\u{FE0F}') || ('\u{1F1E6}'..='\u{1F1FF}').contains(&first)
 }
 
 /// The underline of the cell `x` along its row and `w` wide, in one of the five styles.
@@ -939,25 +1122,98 @@ fn paint_shapes(g: &mut Painter, shapes: &[Shape], (ox, oy): (f32, f32)) {
 /// (0 none, 1 light, 2 heavy), by their Unicode names; the dashed ones (U+2504 to U+250B)
 /// are drawn apart, as dashes.
 const LINES: [[u8; 4]; 76] = [
-    [1, 1, 0, 0], [2, 2, 0, 0], [0, 0, 1, 1], [0, 0, 2, 2], // ─ ━ │ ┃
-    [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], // ┄ ┅ ┆ ┇ ┈ ┉ ┊ ┋
-    [0, 1, 0, 1], [0, 2, 0, 1], [0, 1, 0, 2], [0, 2, 0, 2], // ┌ ┍ ┎ ┏
-    [1, 0, 0, 1], [2, 0, 0, 1], [1, 0, 0, 2], [2, 0, 0, 2], // ┐ ┑ ┒ ┓
-    [0, 1, 1, 0], [0, 2, 1, 0], [0, 1, 2, 0], [0, 2, 2, 0], // └ ┕ ┖ ┗
-    [1, 0, 1, 0], [2, 0, 1, 0], [1, 0, 2, 0], [2, 0, 2, 0], // ┘ ┙ ┚ ┛
-    [0, 1, 1, 1], [0, 2, 1, 1], [0, 1, 2, 1], [0, 1, 1, 2], [0, 1, 2, 2], [0, 2, 2, 1], [0, 2, 1, 2], [0, 2, 2, 2], // ├ ┝ ┞ ┟ ┠ ┡ ┢ ┣
-    [1, 0, 1, 1], [2, 0, 1, 1], [1, 0, 2, 1], [1, 0, 1, 2], [1, 0, 2, 2], [2, 0, 2, 1], [2, 0, 1, 2], [2, 0, 2, 2], // ┤ ┥ ┦ ┧ ┨ ┩ ┪ ┫
-    [1, 1, 0, 1], [2, 1, 0, 1], [1, 2, 0, 1], [2, 2, 0, 1], [1, 1, 0, 2], [2, 1, 0, 2], [1, 2, 0, 2], [2, 2, 0, 2], // ┬ ┭ ┮ ┯ ┰ ┱ ┲ ┳
-    [1, 1, 1, 0], [2, 1, 1, 0], [1, 2, 1, 0], [2, 2, 1, 0], [1, 1, 2, 0], [2, 1, 2, 0], [1, 2, 2, 0], [2, 2, 2, 0], // ┴ ┵ ┶ ┷ ┸ ┹ ┺ ┻
-    [1, 1, 1, 1], [2, 1, 1, 1], [1, 2, 1, 1], [2, 2, 1, 1], [1, 1, 2, 1], [1, 1, 1, 2], [1, 1, 2, 2], [2, 1, 2, 1], // ┼ ┽ ┾ ┿ ╀ ╁ ╂ ╃
-    [1, 2, 2, 1], [2, 1, 1, 2], [1, 2, 1, 2], [2, 2, 2, 1], [2, 2, 1, 2], [2, 1, 2, 2], [1, 2, 2, 2], [2, 2, 2, 2], // ╄ ╅ ╆ ╇ ╈ ╉ ╊ ╋
+    [1, 1, 0, 0],
+    [2, 2, 0, 0],
+    [0, 0, 1, 1],
+    [0, 0, 2, 2], // ─ ━ │ ┃
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4], // ┄ ┅ ┆ ┇ ┈ ┉ ┊ ┋
+    [0, 1, 0, 1],
+    [0, 2, 0, 1],
+    [0, 1, 0, 2],
+    [0, 2, 0, 2], // ┌ ┍ ┎ ┏
+    [1, 0, 0, 1],
+    [2, 0, 0, 1],
+    [1, 0, 0, 2],
+    [2, 0, 0, 2], // ┐ ┑ ┒ ┓
+    [0, 1, 1, 0],
+    [0, 2, 1, 0],
+    [0, 1, 2, 0],
+    [0, 2, 2, 0], // └ ┕ ┖ ┗
+    [1, 0, 1, 0],
+    [2, 0, 1, 0],
+    [1, 0, 2, 0],
+    [2, 0, 2, 0], // ┘ ┙ ┚ ┛
+    [0, 1, 1, 1],
+    [0, 2, 1, 1],
+    [0, 1, 2, 1],
+    [0, 1, 1, 2],
+    [0, 1, 2, 2],
+    [0, 2, 2, 1],
+    [0, 2, 1, 2],
+    [0, 2, 2, 2], // ├ ┝ ┞ ┟ ┠ ┡ ┢ ┣
+    [1, 0, 1, 1],
+    [2, 0, 1, 1],
+    [1, 0, 2, 1],
+    [1, 0, 1, 2],
+    [1, 0, 2, 2],
+    [2, 0, 2, 1],
+    [2, 0, 1, 2],
+    [2, 0, 2, 2], // ┤ ┥ ┦ ┧ ┨ ┩ ┪ ┫
+    [1, 1, 0, 1],
+    [2, 1, 0, 1],
+    [1, 2, 0, 1],
+    [2, 2, 0, 1],
+    [1, 1, 0, 2],
+    [2, 1, 0, 2],
+    [1, 2, 0, 2],
+    [2, 2, 0, 2], // ┬ ┭ ┮ ┯ ┰ ┱ ┲ ┳
+    [1, 1, 1, 0],
+    [2, 1, 1, 0],
+    [1, 2, 1, 0],
+    [2, 2, 1, 0],
+    [1, 1, 2, 0],
+    [2, 1, 2, 0],
+    [1, 2, 2, 0],
+    [2, 2, 2, 0], // ┴ ┵ ┶ ┷ ┸ ┹ ┺ ┻
+    [1, 1, 1, 1],
+    [2, 1, 1, 1],
+    [1, 2, 1, 1],
+    [2, 2, 1, 1],
+    [1, 1, 2, 1],
+    [1, 1, 1, 2],
+    [1, 1, 2, 2],
+    [2, 1, 2, 1], // ┼ ┽ ┾ ┿ ╀ ╁ ╂ ╃
+    [1, 2, 2, 1],
+    [2, 1, 1, 2],
+    [1, 2, 1, 2],
+    [2, 2, 2, 1],
+    [2, 2, 1, 2],
+    [2, 1, 2, 2],
+    [1, 2, 2, 2],
+    [2, 2, 2, 2], // ╄ ╅ ╆ ╇ ╈ ╉ ╊ ╋
 ];
 
 /// The same of U+2574 to U+257F: half lines, and lines light one half and heavy the other.
 const HALVES: [[u8; 4]; 12] = [
-    [1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1], // ╴ ╵ ╶ ╷
-    [2, 0, 0, 0], [0, 0, 2, 0], [0, 2, 0, 0], [0, 0, 0, 2], // ╸ ╹ ╺ ╻
-    [1, 2, 0, 0], [0, 0, 1, 2], [2, 1, 0, 0], [0, 0, 2, 1], // ╼ ╽ ╾ ╿
+    [1, 0, 0, 0],
+    [0, 0, 1, 0],
+    [0, 1, 0, 0],
+    [0, 0, 0, 1], // ╴ ╵ ╶ ╷
+    [2, 0, 0, 0],
+    [0, 0, 2, 0],
+    [0, 2, 0, 0],
+    [0, 0, 0, 2], // ╸ ╹ ╺ ╻
+    [1, 2, 0, 0],
+    [0, 0, 1, 2],
+    [2, 1, 0, 0],
+    [0, 0, 2, 1], // ╼ ╽ ╾ ╿
 ];
 
 /// Box character `c` drawn in the cell at (`rx`, `ry`), `rw` × `rh`, on the device's pixel
@@ -1121,6 +1377,90 @@ fn draw_box(out: &mut Vec<Shape>, (rx, ry, rw, rh): (f32, f32, f32, f32), c: cha
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn ideographic_spaces_go_through_the_selected_fonts() {
+        assert!(!wants_color_emoji("\u{3000}", true));
+        assert!(!wants_color_emoji("\u{2003}", false));
+        assert!(wants_color_emoji("😃", true));
+    }
+
+    #[test]
+    fn isolated_edge_backgrounds_end_at_the_grid_boundary() {
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let cw = (7.0 * scale).ceil() / scale;
+            for (col, span) in [(0, 1), (79, 1), (78, 2), (79, 2)] {
+                let (x, width) = background_span(col, span, 80, cw);
+                assert_eq!((x * scale).round(), col as f32 * (7.0 * scale).ceil());
+                assert_eq!(((x + width) * scale).round(), (col + span).min(80) as f32 * (7.0 * scale).ceil());
+            }
+        }
+    }
+
+    #[test]
+    fn blink_stops_at_blur_and_restarts_visible_at_focus_or_after_motion() {
+        let visual = PaneVisualState::default();
+        let style = PaneStyle::default();
+        assert_eq!(style.blink_ms, None);
+        assert_eq!(style.cursor_effect, None);
+        assert!(!style.smooth_resize && !style.display_p3);
+        let at = Duration::from_millis;
+        let caret = Some(((3, 2), 500));
+        assert_eq!(visual.blink_at(at(0), None), None);
+        assert_eq!(visual.blink_at(at(30), caret), Some((true, 0.5)));
+        assert_eq!(visual.blink_at(at(530), caret), Some((false, 0.5)));
+        assert_eq!(visual.blink_at(at(625), None), None);
+        assert_eq!(visual.blink_at(at(640), caret), Some((true, 0.5)));
+        assert_eq!(visual.blink_at(at(1140), caret), Some((false, 0.5)));
+        assert_eq!(visual.blink_at(at(1150), Some(((4, 2), 500))), Some((true, 0.5)));
+    }
+
+    #[test]
+    fn rounding_only_changes_the_outer_ends_of_a_selection() {
+        let selected = Some((2, 6));
+        assert_eq!(selection_ends(selected, false, 2, 1), (false, false));
+        assert_eq!(selection_ends(selected, true, 2, 1), (true, false));
+        assert_eq!(selection_ends(selected, true, 3, 1), (false, false));
+        assert_eq!(selection_ends(selected, true, 5, 2), (false, true));
+        assert_eq!(selection_ends(Some((3, 3)), true, 2, 2), (true, true));
+    }
+
+    #[test]
+    fn both_selection_colors_come_from_the_original_cell() {
+        let (ink, paper, accent) = (Rgb::new(1, 2, 3), Rgb::new(4, 5, 6), Rgb::new(7, 8, 9));
+        assert_eq!(selected_colors(&PaneStyle::default(), ink, paper, None, accent), (ink, accent));
+        let invert = PaneStyle { selection_fg: SelectionColor::CellBackground, selection_bg: SelectionColor::CellForeground, ..Default::default() };
+        assert_eq!(selected_colors(&invert, ink, paper, Some(accent), accent), (paper, ink));
+    }
+
+    #[test]
+    fn pane_synthesis_respects_the_selected_emphasis() {
+        assert_eq!(pane_raster(&PaneStyle::default(), true, true), olo_kit::FontRaster::default());
+        let mut style = PaneStyle { synthesize: true, smoothing: false, ..Default::default() };
+        let raster = pane_raster(&style, true, true);
+        assert!(raster.no_smoothing && raster.synthesize_italic && raster.synthesize_bold);
+        style.bold = false;
+        style.smoothing = true;
+        let raster = pane_raster(&style, true, true);
+        assert!(!raster.no_smoothing && raster.synthesize_italic && !raster.synthesize_bold);
+        assert_eq!(pane_raster(&style, false, false), olo_kit::FontRaster::default());
+    }
+
+    #[test]
+    fn the_selected_face_can_disable_emphasis_and_ligatures() {
+        let choices = PaneStyle { face: Some("Medium".into()), bold: false, italic: false, ..Default::default() };
+        let font = pane_font(&choices, Some("Example Mono"), true, true);
+        assert_eq!(font.weight, FontWeight::NORMAL);
+        assert_eq!(font.style, FontStyle::Normal);
+        assert_eq!(font.face_style.as_ref().map(AsRef::<str>::as_ref), Some("Medium"));
+        assert_eq!(font.features.is_calt_enabled(), Some(false));
+    }
 }
 
 #[cfg(test)]

@@ -25,10 +25,120 @@ pub const PADDING: (f32, f32) = (olo_kit_base::metrics::WINDOW_INSET, 6.0);
 /// behind it.
 pub const MINIMUM_CONTRAST: f32 = 4.5;
 
+/// A selection can borrow either colour from the cell before selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionColor {
+    #[default]
+    Theme,
+    CellForeground,
+    CellBackground,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaddingFill {
+    Off,
+    #[default]
+    Automatic,
+    Always,
+}
+
+/// Built-in cursor effects drawn by the terminal. No shader files are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorEffect {
+    Warp,
+    Sweep,
+    Comet,
+    Blaze,
+    BlazeTapered,
+    BlazeNoTrail,
+    Rainbow,
+    Gradient,
+    Frozen,
+}
+
+/// Optional choices for the terminal renderer. The defaults preserve the native panes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneStyle {
+    pub face: Option<String>,
+    pub bold: bool,
+    pub italic: bool,
+    pub synthesize: bool,
+    pub smoothing: bool,
+    pub fallbacks: std::sync::Arc<[String]>,
+    pub ligatures: bool,
+    pub cursor: Option<olo_rex_vt::CursorStyle>,
+    pub blink_ms: Option<u32>,
+    pub cursor_effect: Option<(CursorEffect, std::time::Duration)>,
+    pub display_p3: bool,
+    pub smooth_resize: bool,
+    pub selection_fg: SelectionColor,
+    pub selection_bg: SelectionColor,
+    pub smooth_scroll: bool,
+    pub copy_on_select: bool,
+    pub selection_corners: bool,
+    pub inactive_background: f32,
+    pub inactive_content: f32,
+    pub padding_fill: PaddingFill,
+    pub program_background: bool,
+    pub terminal_anchor_bottom: bool,
+}
+
+impl Default for PaneStyle {
+    fn default() -> Self {
+        Self {
+            face: None,
+            bold: true,
+            italic: true,
+            synthesize: false,
+            smoothing: true,
+            fallbacks: Default::default(),
+            ligatures: false,
+            cursor: None,
+            blink_ms: None,
+            cursor_effect: None,
+            display_p3: false,
+            smooth_resize: false,
+            selection_fg: SelectionColor::Theme,
+            selection_bg: SelectionColor::Theme,
+            smooth_scroll: true,
+            copy_on_select: false,
+            selection_corners: false,
+            inactive_background: 1.0,
+            inactive_content: 1.0,
+            padding_fill: PaddingFill::Automatic,
+            program_background: true,
+            terminal_anchor_bottom: false,
+        }
+    }
+}
+
 /// The person's choices for their terminals, as an app keeps them.
 pub trait TermChoices {
     /// The text's size, in points.
     fn font_size(&self) -> f32;
+    fn pane_style(&self) -> PaneStyle {
+        PaneStyle::default()
+    }
+    fn font_family(&self) -> Option<&str> {
+        None
+    }
+    /// A multiple of the font's ascent plus descent.
+    fn line_height(&self) -> f32 {
+        1.0
+    }
+    /// Extra points between cells.
+    fn char_spacing(&self) -> f32 {
+        0.0
+    }
+    fn padding(&self) -> (f32, f32) {
+        PADDING
+    }
+    fn minimum_contrast(&self) -> f32 {
+        MINIMUM_CONTRAST
+    }
+    fn bold_is_bright(&self) -> bool {
+        false
+    }
     fn scheme_choice(&self) -> SchemeChoice;
     /// The colours for light and for dark, by their id among Olo's
     /// (`olo_theme::looks::terminal`); none: the look's own, followed.
