@@ -427,6 +427,26 @@ impl RenderState {
         }
     }
 
+    /// A program can change the default ink, paper or cursor without
+    /// touching a cell. Check those colors without copying the palette.
+    pub fn same_default_colors(&self, old: &RenderColors) -> Result<bool, VtError> {
+        self.finish_pending()?;
+        let read = |field| -> Result<Option<Rgb>, VtError> {
+            let mut color = ffi::GhosttyColorRgb::default();
+            // SAFETY: The three fields below each write a GhosttyColorRgb.
+            // The cursor can have no explicit color.
+            let result = unsafe { ffi::ghostty_render_state_get(self.raw, field, ptr::from_mut(&mut color).cast::<c_void>()) };
+            if field == ffi::GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR && result == ffi::GHOSTTY_NO_VALUE {
+                return Ok(None);
+            }
+            check(result)?;
+            Ok(Some(Rgb::from_ffi(color)))
+        };
+        Ok(read(ffi::GHOSTTY_RENDER_STATE_DATA_COLOR_BACKGROUND)? == Some(old.background)
+            && read(ffi::GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND)? == Some(old.foreground)
+            && read(ffi::GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR)? == old.cursor)
+    }
+
     pub fn colors(&self) -> RenderColors {
         let _ = self.finish_pending();
         let mut c = ffi::GhosttyRenderStateColors { size: mem::size_of::<ffi::GhosttyRenderStateColors>(), ..Default::default() };

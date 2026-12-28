@@ -77,9 +77,9 @@ impl Frame {
     fn extract(&mut self, state: &mut RenderState, retry: bool) -> Result<Vec<(u32, u64)>, VtError> {
         let dirty = state.dirty();
         let cursor = state.cursor();
-        // Fast path: when Ghostty reports Clean and no retry is pending, palette/colors
-        // cannot have changed since the previous capture (palette/theme updates mark Full).
-        if !retry && dirty == DirtyState::Clean && self.header.is_some() {
+        // Palette edits mark the rows dirty. OSC 10, 11 and 12 and their
+        // resets can change the defaults while the grid stays clean.
+        if !retry && dirty == DirtyState::Clean && let Some((old, _)) = &self.header && state.same_default_colors(old)? {
             let generation = state.image_placements_generation();
             let placements = if self.generation != Some(generation) { Some(state.extract_image_placements()?) } else { None };
             if placements.is_some() {
