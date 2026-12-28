@@ -41499,3 +41499,39 @@ Wait for Rex to finish the current step.
 
 Check the quotes and backslashes in the shell command.
 请检查 Shell 命令中的引号和反斜杠。
+
+Browse Files
+浏览文件
+
+Checking selected files…
+正在检查所选文件…
+
+Choose up to {} different files.
+最多可选择 {} 个不同的文件。
+
+Finish entering the password before previewing links.
+请先输完密码再预览链接。
+
+For remote panes, Quick Look lists only HTTPS links.
+对于远程窗格，快速查看只列出 HTTPS 链接。
+
+No links are visible in this pane.
+此窗格中没有可见的链接。
+
+Reading visible links…
+正在读取可见链接…
+
+Reduce the pane size to preview its links.
+请缩小窗格以预览其中的链接。
+
+Select files without folders.
+请只选择文件，不要包含文件夹。
+
+Show fewer links in the pane and try again.
+请减少窗格中显示的链接数量，然后重试。
+
+That link is no longer visible. Choose another link.
+此链接已不可见。请选择其他链接。
+
+Visible Links
+可见链接

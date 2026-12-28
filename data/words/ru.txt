@@ -42600,3 +42600,39 @@ Wait for Rex to finish the current step.
 
 Check the quotes and backslashes in the shell command.
 Проверьте кавычки и обратные косые черты в команде оболочки.
+
+Browse Files
+Обзор файлов
+
+Checking selected files…
+Проверка выбранных файлов…
+
+Choose up to {} different files.
+Выберите до {} разных файлов.
+
+Finish entering the password before previewing links.
+Завершите ввод пароля перед просмотром ссылок.
+
+For remote panes, Quick Look lists only HTTPS links.
+На удалённых панелях «Быстрый просмотр» показывает только ссылки HTTPS.
+
+No links are visible in this pane.
+На этой панели не видно ссылок.
+
+Reading visible links…
+Чтение видимых ссылок…
+
+Reduce the pane size to preview its links.
+Уменьшите размер панели, чтобы просмотреть ссылки.
+
+Select files without folders.
+Выберите только файлы, без папок.
+
+Show fewer links in the pane and try again.
+Оставьте на панели меньше ссылок и повторите попытку.
+
+That link is no longer visible. Choose another link.
+Эту ссылку больше не видно. Выберите другую.
+
+Visible Links
+Видимые ссылки

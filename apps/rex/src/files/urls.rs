@@ -66,6 +66,13 @@ fn route(raw: &str, local: bool, names: &[&str], schemes: CustomSchemes) -> Resu
     }
 }
 
+// The preview list never offers a custom handler or a forwarded port.
+pub(super) fn preview_web(raw: &str, local: bool) -> bool {
+    (local || raw.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("https")))
+        && olo_kit::links::Policy::WebOnly.allows(raw)
+        && matches!(route(raw, local, &[], CustomSchemes::Never), Ok(Route::Web))
+}
+
 impl Pane {
     pub(crate) fn url(&self, url: &str) -> Result<Request, String> {
         self.check()?;

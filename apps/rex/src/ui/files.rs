@@ -1,8 +1,9 @@
 //! Native pickers return their choice to the request that opened them.
 #[path = "../files/activation.rs"]
 pub(super) mod activation;
+mod preview_links;
 use super::*;
-use crate::hub::files::{BrowserInput, Directory, PREVIEW_LIMIT, Pane, PathAction};
+use crate::hub::files::{BrowserInput, Directory, PREVIEW_LIMIT, Pane, PathAction, VisibleLink};
 use crate::ui::automation::Permit;
 use olo_kit::{
     Cx,
@@ -171,7 +172,7 @@ fn choose_files(pane: Pane, photo: bool) -> ProviderRun {
 }
 
 fn choose_path(pane: Pane, action: PathAction) -> ProviderRun {
-    if !pane.is_terminal() || !pane.supports("list_dir") {
+    if !pane.is_terminal() || (!pane.supports("list_dir") && !(action == PathAction::Preview && pane.offers_links())) {
         return ProviderRun::unsupported("This pane doesn’t support folder browsing.");
     }
     let title = match action {
@@ -191,6 +192,7 @@ fn choose_path(pane: Pane, action: PathAction) -> ProviderRun {
         match prompt.answer().await? {
             Pick::Path(path, file) => pane.use_path(action, path, file).await?,
             Pick::Files(paths, index) => pane.preview_files(paths, index).await?,
+            Pick::Link(link) => pane.preview_link(link).await?,
         }
         Ok(Value::Null)
     })
@@ -199,12 +201,14 @@ fn choose_path(pane: Pane, action: PathAction) -> ProviderRun {
 enum Pick {
     Path(String, bool),
     Files(Vec<String>, usize),
+    Link(VisibleLink),
 }
 
 enum Choice {
     Changed,
     Enter,
     Loaded(u64, Result<Directory, String>),
+    Links(u64, Result<Vec<VisibleLink>, String>),
     Forgotten(u64, Result<Vec<(String, bool)>, String>),
     Refine(u64),
 }
@@ -255,6 +259,7 @@ struct PathPicker {
     hidden: bool,
     directory: Option<Directory>,
     visible: Vec<Row>,
+    links: Option<preview_links::Page>,
     forgetting: bool,
     history_error: Option<String>,
     empty: String,
@@ -283,17 +288,25 @@ impl PathPicker {
             hidden: false,
             directory: None,
             visible: vec![],
+            links: None,
             forgetting: false,
             history_error: None,
             empty: String::new(),
             serial: 0,
             load: None,
         };
-        this.load(cx);
+        if action == PathAction::Preview && this.pane.offers_links() && !this.can_browse() {
+            this.show_links(cx);
+        } else {
+            this.load(cx);
+        }
         this
     }
 
     fn load(&mut self, cx: &mut Cx<Self>) {
+        if self.links.is_some() {
+            return;
+        }
         if let Some(task) = self.load.take() {
             task.abort();
         }
@@ -361,6 +374,9 @@ impl PathPicker {
     }
 
     fn choose(&mut self, index: Option<usize>, enter: bool, cx: &mut Cx<Self>) {
+        if self.links.is_some() {
+            return;
+        }
         let Some(dir) = &self.directory else { return };
         if let Some(start) = self.preview_start() {
             let Ok(start) = start else { return };
@@ -398,7 +414,13 @@ impl View for PathPicker {
             return;
         }
         match msg {
-            Choice::Changed => {
+            Choice::Links(n, result) if n == self.serial => {
+                self.load = None;
+                if let Some(page) = self.links.as_mut() {
+                    page.loaded(result);
+                }
+            }
+            Choice::Changed if self.links.is_none() => {
                 let prefix = self.field.read(cx).text().to_owned();
                 if prefix == self.prefix {
                     return;
@@ -414,7 +436,7 @@ impl View for PathPicker {
                     self.filter();
                 }
             }
-            Choice::Enter => {
+            Choice::Enter if self.links.is_none() => {
                 if !self.visible.is_empty() {
                     self.choose(Some(self.list.selected_row().unwrap_or(0)), self.action != PathAction::Insert, cx);
                 }
@@ -459,6 +481,9 @@ impl View for PathPicker {
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let width = f32::from(cx.viewport_size().width) - 2. * m::WINDOW_INSET;
+        if let Some(page) = &self.links {
+            return self.link_page(page, width, cx);
+        }
         let rows = ColumnListView::new(
             cx,
             "rex-directory",
@@ -524,7 +549,14 @@ impl View for PathPicker {
                     cx.request_close();
                 }
             }))
-            .child(StringView::new(self.pane.destination()).bold(true).cut(true))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(m::SPACING))
+                    .child(div().flex_1().min_w_0().child(StringView::new(self.pane.destination()).bold(true).cut(true)))
+                    .children((self.action == PathAction::Preview && self.pane.offers_links()).then(|| Button::new("Visible Links").on_click(cx.listener(|v: &mut Self, _, cx| v.show_links(cx))))),
+            )
             .child(
                 div()
                     .flex()

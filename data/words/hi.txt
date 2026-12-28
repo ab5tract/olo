@@ -41866,3 +41866,39 @@ Rex का मौजूदा चरण पूरा होने तक प्�
 
 Check the quotes and backslashes in the shell command.
 शेल कमांड में उद्धरण चिह्न और बैकस्लैश जाँचें।
+
+Browse Files
+फ़ाइलें ब्राउज़ करें
+
+Checking selected files…
+चुनी हुई फ़ाइलों की जाँच हो रही है…
+
+Choose up to {} different files.
+अधिकतम {} अलग-अलग फ़ाइलें चुनें।
+
+Finish entering the password before previewing links.
+लिंक का पूर्वावलोकन देखने से पहले पासवर्ड पूरा लिखें।
+
+For remote panes, Quick Look lists only HTTPS links.
+दूरस्थ पैनल में “झटपट देखें” सिर्फ़ HTTPS लिंक दिखाता है।
+
+No links are visible in this pane.
+इस पैनल में कोई लिंक नहीं दिख रहा है।
+
+Reading visible links…
+दिख रहे लिंक पढ़े जा रहे हैं…
+
+Reduce the pane size to preview its links.
+लिंक का पूर्वावलोकन देखने के लिए पैनल छोटा करें।
+
+Select files without folders.
+फ़ोल्डर चुने बिना सिर्फ़ फ़ाइलें चुनें।
+
+Show fewer links in the pane and try again.
+पैनल में कम लिंक दिखाएँ और फिर कोशिश करें।
+
+That link is no longer visible. Choose another link.
+वह लिंक अब नहीं दिख रहा है। कोई दूसरा लिंक चुनें।
+
+Visible Links
+दिख रहे लिंक

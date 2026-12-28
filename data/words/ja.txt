@@ -41499,3 +41499,39 @@ Rex が現在の手順を終えるまでお待ちください。
 
 Check the quotes and backslashes in the shell command.
 シェルコマンドの引用符とバックスラッシュを確認してください。
+
+Browse Files
+ファイルを参照
+
+Checking selected files…
+選択したファイルを確認中…
+
+Choose up to {} different files.
+異なるファイルを {} 個まで選んでください。
+
+Finish entering the password before previewing links.
+リンクをプレビューする前にパスワードの入力を完了してください。
+
+For remote panes, Quick Look lists only HTTPS links.
+リモートペインのクイックルックには HTTPS リンクのみが表示されます。
+
+No links are visible in this pane.
+このペインにはリンクが表示されていません。
+
+Reading visible links…
+表示中のリンクを読み込み中…
+
+Reduce the pane size to preview its links.
+リンクをプレビューするには、ペインを小さくしてください。
+
+Select files without folders.
+フォルダを除いてファイルだけを選んでください。
+
+Show fewer links in the pane and try again.
+ペインに表示するリンクを減らしてから、もう一度お試しください。
+
+That link is no longer visible. Choose another link.
+このリンクは表示されなくなりました。別のリンクを選んでください。
+
+Visible Links
+表示中のリンク

@@ -41870,3 +41870,39 @@ Aguarde o Rex concluir a etapa atual.
 
 Check the quotes and backslashes in the shell command.
 Verifique as aspas e as barras invertidas no comando do shell.
+
+Browse Files
+Procurar arquivos
+
+Checking selected files…
+Verificando os arquivos selecionados…
+
+Choose up to {} different files.
+Escolha até {} arquivos diferentes.
+
+Finish entering the password before previewing links.
+Termine de digitar a senha antes de pré-visualizar os links.
+
+For remote panes, Quick Look lists only HTTPS links.
+Nos painéis remotos, a Visualização rápida mostra apenas links HTTPS.
+
+No links are visible in this pane.
+Não há links visíveis neste painel.
+
+Reading visible links…
+Lendo os links visíveis…
+
+Reduce the pane size to preview its links.
+Reduza o tamanho do painel para pré-visualizar os links.
+
+Select files without folders.
+Selecione arquivos sem incluir pastas.
+
+Show fewer links in the pane and try again.
+Mostre menos links no painel e tente novamente.
+
+That link is no longer visible. Choose another link.
+Esse link não está mais visível. Escolha outro.
+
+Visible Links
+Links visíveis

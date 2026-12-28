@@ -41865,3 +41865,39 @@ Wacht tot Rex de huidige stap heeft voltooid.
 
 Check the quotes and backslashes in the shell command.
 Controleer de aanhalingstekens en backslashes in de shellopdracht.
+
+Browse Files
+Door bestanden bladeren
+
+Checking selected files…
+Geselecteerde bestanden controleren…
+
+Choose up to {} different files.
+Kies maximaal {} verschillende bestanden.
+
+Finish entering the password before previewing links.
+Vul eerst het wachtwoord in om een voorbeeld van de koppelingen te bekijken.
+
+For remote panes, Quick Look lists only HTTPS links.
+In externe panelen toont Snelle weergave alleen HTTPS-koppelingen.
+
+No links are visible in this pane.
+In dit paneel zijn geen koppelingen zichtbaar.
+
+Reading visible links…
+Zichtbare koppelingen lezen…
+
+Reduce the pane size to preview its links.
+Verklein het paneel om een voorbeeld van de koppelingen te bekijken.
+
+Select files without folders.
+Selecteer bestanden zonder mappen.
+
+Show fewer links in the pane and try again.
+Toon minder koppelingen in het paneel en probeer het opnieuw.
+
+That link is no longer visible. Choose another link.
+Deze koppeling is niet meer zichtbaar. Kies een andere.
+
+Visible Links
+Zichtbare koppelingen

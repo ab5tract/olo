@@ -12,11 +12,13 @@ mod provider;
 mod tree;
 mod upload;
 mod urls;
+mod visible;
 
 pub(crate) use paths::{Directory, PathAction};
 pub(crate) use pointer::BrowserInput;
 pub(crate) use preview::CacheEntry;
 pub(crate) use provider::{DragFolder, DragItems};
+pub(crate) use visible::VisibleLink;
 
 const CHANGED: &str = "That pane or its connection changed.";
 const TERMINAL: &str = "com.superlogical.terminal";
@@ -265,7 +267,7 @@ impl Pane {
 
     pub(crate) fn can_preview(&self, selected: bool) -> bool {
         if self.is_terminal() {
-            (selected || self.supports("list_dir")) && (self.local || self.supports("download_begin"))
+            (!selected && self.offers_links()) || ((selected || self.supports("list_dir")) && (self.local || self.supports("download_begin")))
         } else {
             self.supports("selected") && (self.local || self.can_copy_tree(false))
         }
