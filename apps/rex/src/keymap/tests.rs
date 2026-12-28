@@ -161,6 +161,56 @@ fn a_repeat_cannot_choose_a_different_command_or_escape_into_the_next_pane() {
     assert!(!engine.release(&e.keystroke, Some(32)));
 }
 
+#[path = "../../../../crates/rex/tests/scratch/mod.rs"]
+mod scratch;
+
+#[tokio::test]
+#[ignore = "needs the verified preview and snapshot builds in OLO_REX_TEST_BUILDS"]
+async fn pinned_keymaps_resolve_browser_keys_and_palette_visibility() -> scratch::Result {
+    use olo_rex_client::{ApiRange, KeymapLayer};
+
+    let root = std::path::PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, revision) in [("1.1.0-preview.4", 69), ("1.1.0-snapshot.3927", 75), ("1.1.0-snapshot.3930", 75)] {
+        let server = scratch::Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("No private server")?;
+        let (ctrl, _events) = server.connect_with_range(ApiRange::pinned(revision)).await?;
+        assert_eq!(ctrl.server_version().await?.payload.version, version);
+        let layers = [KeymapLayer { name: "Fixture".into(), bindings: vec![binding(&["j"], "window.new")], ..Default::default() }];
+        let defaults = [KeymapAction { name: "window.new".into(), title: Some("New Window".into()), kind: Some("client".into()), ..Default::default() }];
+        // Action keys describe the block's defaults. The binding list
+        // determines whether the client should consume a matching key.
+        let resolved = ctrl.client_keymap(&defaults, &[], &[]).await?.payload;
+        let actions = resolved.actions.as_deref().ok_or("No server actions")?;
+        let mut engine = KeymapEngine::default();
+        engine.rebuild_with_actions(&resolved.bindings, resolved.modes.as_deref().unwrap_or_default(), &resolved.diagnostics, actions);
+        let next = "com.superlogical.fs.select_next";
+        let key = actions.iter().find(|a| a.name == next).ok_or("Missing browser action")?;
+        assert!(key.keys.iter().any(|key| key.key == "j"));
+        assert_eq!(key.no_palette, revision == 75);
+        assert_eq!(engine.target(next), Some(KeyTarget::Block));
+        if revision == 75 {
+            assert!(engine.server_actions().any(|a| a.name == "com.superlogical.fs.go_parent"));
+            assert!(!engine.server_actions().any(|a| a.name == next));
+            assert!(engine.server_actions().all(|a| !a.no_palette));
+        }
+        let select = |engine: &mut KeymapEngine, creator| engine.handle_event(&event("j"), false, None, Some(creator), |_, _| true);
+        assert!(matches!(select(&mut engine, "com.superlogical.fs"), KeyMatch::Passthrough));
+        assert!(matches!(select(&mut engine, "com.superlogical.viewer"), KeyMatch::Passthrough));
+
+        // The browser and viewer both advertise j. An explicit client
+        // assignment must not gain an extra scope from those display keys.
+        let bound = ctrl.client_keymap(&defaults, &[], &layers).await?.payload;
+        let assigned = bound.bindings.iter().find(|b| b.keys == ["j"]).ok_or("Missing explicit key assignment")?;
+        assert!(assigned.block_type.is_none() && assigned.action == "window.new");
+        engine.rebuild_with_actions(&bound.bindings, bound.modes.as_deref().unwrap_or_default(), &bound.diagnostics, bound.actions.as_deref().unwrap_or_default());
+        for creator in ["com.superlogical.fs", "com.superlogical.viewer", "com.superlogical.terminal"] {
+            assert!(matches!(select(&mut engine, creator), KeyMatch::Execute { target: KeyTarget::Client, action, .. } if action == "window.new"));
+        }
+        ctrl.close();
+        eprintln!("PASS {version} browser key precedence and application palette at {revision}");
+    }
+    Ok(())
+}
+
 #[test]
 fn only_the_matching_block_gets_a_scoped_key_and_hidden_methods_stay_out_of_the_palette() {
     let mut engine = KeymapEngine::default();
