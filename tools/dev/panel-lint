@@ -13,6 +13,8 @@
 # for the kit's forms and DiskBackup's window alone, a panel taller than the
 # smallest screen got through, and the settings index wasn't checked.
 set -eu
+trap 'exit 130' INT
+trap 'exit 143' TERM
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CFG="$PWD/.cargo/config.toml"
 [ -f "$CFG" ] || CFG="$ROOT/.cargo/config.toml"
@@ -45,12 +47,18 @@ if [ "$split" = 0 ]; then
     # shellcheck disable=SC2086
     set -- "$@" -- $test_args
 fi
-# Keep the project profile for native windows.
 run_lint() {
     if command -v jato >/dev/null 2>&1; then
-        action=$1
-        shift
-        jato dev "$action" --cargo-profile "$@"
+        # Jato can reuse a pass across shell language changes. Run explicit
+        # catalog checks live, along with any run that writes a file.
+        if [ "${OLO_WRITE_SETTINGS+x}" ] || [ -n "${OLO_WORDS_SEEN:-}" ] ||
+           [ -n "${OLO_LANGUAGE:-}" ] || [ -n "${OLO_LINT_WORDS:-}" ]; then
+            case " $* " in
+                *" --nocapture "*|*" --no-capture "*) ;;
+                *) set -- "$@" --nocapture ;;
+            esac
+        fi
+        jato dev "$@"
     else
         cargo "$@"
     fi
@@ -62,7 +70,33 @@ if [ "${OLO_LANGUAGE:-en}" = en ] && [ "$split" = 0 ] && [ -z "${OLO_WORDS_SEEN:
     result=0
     # shellcheck disable=SC2086
     run_lint $cargo_args "$@" || result=$?
-    OLO_LANGUAGE=de OLO_LINT_WORDS=1 run_lint test -p olo-kit -p olo-preferences -p olo-weather --features olo-kit/lint --tests \
+    # An interrupted build cancels both language passes.
+    if [ "$result" -ge 128 ]; then
+        exit "$result"
+    fi
+    # Keep Cargo's NUM_JOBS stable for native build scripts. The
+    # second pass must also respect the caller's limit on busy hosts.
+    jobs=
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+        case "$1" in
+            -j|--jobs) shift; jobs=${1-} ;;
+            -j*) jobs=${1#-j} ;;
+            --jobs=*) jobs=${1#--jobs=} ;;
+        esac
+        shift
+    done
+    # A language change in the compiler environment invalidates Jato's
+    # cache. Give the German settings to the test programs alone.
+    if command -v jato >/dev/null 2>&1; then
+        set -- --config 'target."cfg(unix)".runner=["/usr/bin/env","OLO_LANGUAGE=de","OLO_LINT_WORDS=1"]'
+    else
+        set --
+        export OLO_LANGUAGE=de OLO_LINT_WORDS=1
+    fi
+    if [ -n "$jobs" ]; then
+        set -- "$@" -j "$jobs"
+    fi
+    run_lint test "$@" -p olo-kit -p olo-preferences -p olo-weather --features olo-kit/lint --lib --bins \
         -- --exact --include-ignored lint::ui_lint_every_panel lint::ui_lint_display_automatic_choices_are_localized \
         review::tests::ui_lint_words_checks_shown_copy_and_leaves_field_data_alone view::tests::ui_lint_narrow_forecast_shows_whole_titles_and_localized_days || result=$?
     exit "$result"

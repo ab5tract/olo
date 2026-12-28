@@ -17,8 +17,9 @@ runtime folder can reach the person's files under `jato dev test -p PKG`. Two of
 Rex's tests replaced the account's palette index with an empty one
 (found-8, 2026-12-09).
 
-Build the test programs with `jato dev test --cargo-profile --no-run`, or `cargo test
---no-run` without Jato. Run each program in its package folder with HOME,
+Build the test programs with `jato dev test --no-run` or `cargo test --no-run`
+without Jato. The workspace pass keeps the project's profile.
+Run each program in its package folder with HOME,
 XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, XDG_STATE_HOME and
 XDG_RUNTIME_DIR set to empty folders under TMPDIR (default /var/tmp).
 Allow up to 56 bytes for TMPDIR. Linux has 107 bytes for a Unix socket
@@ -75,7 +76,9 @@ MAX_TMPDIR_BYTES = 107 - 15 - 36
 
 def programs(packages, repo, manifest=None, workspace=False):
     """(label, package folder, executable) of each test program of `packages`."""
-    runner = ["jato", "dev", "test", "--cargo-profile"] if shutil.which("jato") else ["cargo", "test"]
+    runner = ["jato", "dev", "test"] if shutil.which("jato") else ["cargo", "test"]
+    if workspace and runner[0] == "jato":
+        runner.append("--cargo-profile")
     args = [*runner, "--no-run", "--message-format=json"]
     if manifest:
         args.extend(["--manifest-path", manifest])
@@ -152,9 +155,9 @@ def populated(repo, folder, exe, root):
     # The test has Cargo's target/tmp path compiled into it. Jato dev
     # picks its own target even when the caller sets CARGO_TARGET_DIR.
     binary = Path(exe)
-    if binary.match("debug/deps/*"):
+    if binary.match("debug/deps/*") or binary.match("jato-dev/deps/*"):
         target = binary.parents[2]
-    elif binary.match("debug/build/*/*/out/*"):
+    elif binary.match("debug/build/*/*/out/*") or binary.match("jato-dev/build/*/*/out/*"):
         target = binary.parents[5]
     else:
         target = (repo / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()

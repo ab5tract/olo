@@ -1,5 +1,6 @@
 """Test Cargo command selection without building a project or starting a desktop."""
 
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -81,6 +82,62 @@ esac
         finally:
             driver.unlink()
 
+    def test_panel_lint_draws_the_panels_and_german_windows(self):
+        for name in ("dirname", "sed"):
+            (self.root / name).symlink_to(shutil.which(name))
+        tool = self.tools / "panel-lint"
+        driver = """#!/bin/sh
+printf '%s %s %s\\n' "${OLO_LANGUAGE:-en}" "${OLO_LINT_WORDS:-0}" "$*"
+exit "${STATUS:-0}"
+"""
+        for runner, prefix in [("jato", "dev test"), ("cargo", "test")]:
+            binary = self.root / runner
+            binary.write_text(driver)
+            binary.chmod(0o700)
+
+            def commands(*args, **env):
+                result = subprocess.run(["/bin/sh", tool, *args], cwd=self.root, check=True, text=True,
+                                        capture_output=True, env=dict(PATH=str(self.root), **env))
+                return result.stdout.splitlines()
+
+            main = f"en 0 {prefix} -p olo-kit -p olo-preferences -p olo-diskbackup-app --features olo-kit/lint --lib --bins --test lint ui_lint"
+            german = (f"de 1 {prefix} -p olo-kit -p olo-preferences -p olo-weather --features olo-kit/lint --lib --bins -- --exact --include-ignored "
+                      "lint::ui_lint_every_panel lint::ui_lint_display_automatic_choices_are_localized "
+                      "review::tests::ui_lint_words_checks_shown_copy_and_leaves_field_data_alone view::tests::ui_lint_narrow_forecast_shows_whole_titles_and_localized_days")
+            if runner == "jato":
+                # Only the test executables should see the language switch.
+                config = 'target."cfg(unix)".runner=["/usr/bin/env","OLO_LANGUAGE=de","OLO_LINT_WORDS=1"]'
+                german = german.replace("de 1 dev test", f"en 0 dev test --config {config}")
+            full = main + " -- --include-ignored"
+            live = " --nocapture" if runner == "jato" else ""
+            self.assertEqual(commands("--no-fail-fast"), [main + " --no-fail-fast -- --include-ignored", german])
+            for code in (130, 143):
+                with self.assertRaises(subprocess.CalledProcessError) as stopped:
+                    commands(STATUS=str(code))
+                self.assertEqual(stopped.exception.returncode, code)
+                self.assertEqual(stopped.exception.stdout.splitlines(), [full])
+            for jobs in (("-j", "3"), ("--jobs", "3"), ("--jobs=3",), ("-j3",)):
+                self.assertEqual(commands(*jobs), [
+                    main + " " + " ".join(jobs) + " -- --include-ignored",
+                    german.replace(" -p olo-kit", " -j 3 -p olo-kit"),
+                ])
+            self.assertEqual(commands(OLO_LANGUAGE="fr"), [full.replace("en 0 ", "fr 0 ") + live])
+            self.assertEqual(commands("--", "--exact", "labels", OLO_LINT_WORDS="1"), [
+                full.replace("en 0 ", "en 1 ") + " --exact labels" + live,
+            ])
+            self.assertEqual(commands(OLO_WRITE_SETTINGS="1"), [full + live, german + live])
+            self.assertEqual(commands(OLO_WORDS_SEEN="list"), [full + live])
+            self.assertEqual(commands("--", "--nocapture", OLO_WRITE_SETTINGS=""), [full + " --nocapture"])
+            self.assertEqual(commands("--", "--exact", "lint::ui_lint_settings_index", OLO_WRITE_SETTINGS=""), [full + " --exact lint::ui_lint_settings_index" + live])
+            binary.unlink()
+
+    def test_panel_lint_includes_every_integration_target_with_layout_tests(self):
+        root = self.tools.parents[1]
+        for package in ("crates/kit", "apps/preferences", "apps/diskbackup"):
+            for source in (root / package / "tests").rglob("*.rs"):
+                if source != root / "crates/kit/tests/lint.rs":
+                    self.assertNotRegex(source.read_text(), r"\b(?:fn|mod)\s+\w*ui_lint", f"Include {source} in the ui-lint alias")
+
     def test_races_run_only_the_selected_package_with_output(self):
         tool = self.root / "tools/dev/race-tests"
         tool.parent.mkdir(parents=True)
@@ -90,8 +147,12 @@ esac
         other.mkdir()
         (other / "Cargo.toml").write_text('[package]\nname = "other"\n')
         (other / "lib.rs").write_text('#[ignore = "race: reads"]\nfn load() {}\n')
-        for jato, runner in [(True, "jato dev test --cargo-profile"), (False, "cargo test")]:
-            self.assertEqual(self.commands(tool, ["demo"], jato), [f"{runner} -p demo save -- --ignored --nocapture"])
+        (self.root / "second.rs").write_text('#[ignore = "race: alters"]\nfn change() {}\n')
+        (self.root / "target/generated.rs").write_text('#[ignore = "race: stale"]\nfn stale() {}\n')
+        for jato, runner in [(True, "jato dev test"), (False, "cargo test")]:
+            self.assertEqual(self.commands(tool, ["demo"], jato), [
+                f"{runner} -p demo --no-fail-fast -- --ignored --nocapture --test-threads=1 change save"
+            ])
 
     def test_release_suite_builds_then_runs_live_in_the_same_profile(self):
         git = self.root / "git"
@@ -135,10 +196,10 @@ class StayHome(unittest.TestCase):
             repo = Path(tmp)
             target = repo / "managed"
             (target / "tmp").mkdir(parents=True)
-            for layout in ["deps", "build/helper/hash/out"]:
-                home = repo / layout
+            for profile, layout in product(("debug", "jato-dev"), ("deps", "build/helper/hash/out")):
+                home = repo / profile / layout
                 home.mkdir(parents=True)
-                exe = target / "debug" / layout / "demo"
+                exe = target / profile / layout / "demo"
                 command, env = populated(repo, repo, str(exe), home)
                 self.assertEqual(env["CARGO_TARGET_TMPDIR"], str(target / "tmp"))
                 self.assertIn(target / "tmp", command)
@@ -150,7 +211,7 @@ class StayHome(unittest.TestCase):
         record = dict(reason="compiler-artifact", executable="/target/test",
                       profile=dict(test=True), manifest_path=str(root / manifest),
                       target=dict(kind=["lib"], name="helper"))
-        for binary, runner in [("/bin/jato", ["jato", "dev", "test", "--cargo-profile"]), (None, ["cargo", "test"])]:
+        for binary, runner in [("/bin/jato", ["jato", "dev", "test"]), (None, ["cargo", "test"])]:
             with self.subTest(runner=runner), patch("shutil.which", return_value=binary), patch("subprocess.run") as build:
                 build.return_value.returncode = 0
                 build.return_value.stdout = json.dumps(record) + "\n"
@@ -159,6 +220,10 @@ class StayHome(unittest.TestCase):
                     *runner, "--no-run", "--message-format=json", "--manifest-path", manifest, "-p", "helper",
                 ])
                 self.assertEqual(found, [("tools/helper lib helper", root / "tools/helper", "/target/test")])
+                programs([], root, workspace=True)
+                self.assertEqual(build.call_args.args[0], [
+                    *runner, *(["--cargo-profile"] if binary else []), "--no-run", "--message-format=json", "--workspace",
+                ])
 
 
 class SessionCommands(unittest.TestCase):

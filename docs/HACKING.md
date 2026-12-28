@@ -1680,6 +1680,11 @@ the same selection and check that an edit still runs the affected tests.
   runner. See [panel-lint](../tools/dev/panel-lint) for the German pass.
   Use the same `-j` for builds and tests. Cargo passes that count to
   native build scripts as `NUM_JOBS`.
+* Recent Jato builds ignore inherited shell variables when checking
+  for a previous pass. For a test that reads a mode from the shell,
+  include the variable in `JATO_KEY_ENV` on every run or run it live
+  with `-- --nocapture`. Declare build script inputs with
+  `cargo:rerun-if-env-changed`. Never rely on a new shell to force a run.
 * For a shared library use `#[cfg(test)] mod tests;` with a separate
   source file. An inline test edit changes the file the library reads.
   Load editable samples in the test. Embed files in a shipped binary
@@ -9985,8 +9990,9 @@ run, its name saying what it guards:
 #[ignore = "race: the store's lock is given up on, by repetition"]
 ```
 
-`tools/dev/race-tests [PACKAGE…]` runs each marked test through
-`jato dev test --cargo-profile -p PACKAGE NAME -- --ignored --nocapture`.
+`tools/dev/race-tests [PACKAGE…]` groups marked tests by package.
+It uses `jato dev test` with `--ignored --nocapture --test-threads=1`
+so each race runs live and finishes before the next begins.
 The lead runs them on request when a change touches that code,
 never as a loop and never before every commit (Ben, 2026-11-30: "make the
 race test part of a race test group or something that only runs when
@@ -11882,8 +11888,12 @@ couldn't measure idle work.
 **Focused layout tests.** If inspecting a picture reveals a layout fault
 that passed the lint, add a check and show it fails on the old layout.
 The lead runs `tools/dev/panel-lint` explicitly when a change affects
-these layouts. It runs the `ui_lint` tests, including the live ones,
-with `jato dev test --cargo-profile`.
+these layouts. It runs `jato dev test` on the libraries, application
+binaries and the kit’s `lint` integration tests. Keep the alias in
+`.cargo/config.toml` in sync when adding another integration test
+target with `ui_lint` cases. The script adds `--nocapture` when you
+choose a language, check catalog entries, collect words or write the
+settings index. Each of those checks needs a live run.
 The `cargo ui-lint` alias ends with `-- --include-ignored` because
 the default package run skips Preferences' live rendering tests.
 From 2026-11-30 to 2026-12-02 the alias ran them
