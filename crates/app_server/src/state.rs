@@ -550,6 +550,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub last_window_infos: Vec<olo_protocol::WindowInfo>,
     /// Remembered window places (see `layout`).
     pub layout: Vec<crate::layout::Placement>,
+    pub(crate) panel_positions: crate::shell::panel_positions::PanelPositions,
     /// "Upgrading Olo" over every display while a restart brings the
     /// windows back (`veil.rs`).
     pub veil: Option<crate::veil::Veil>,
@@ -2159,6 +2160,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             bundles: crate::layout::load_bundles(),
             window_marks: Default::default(),
             layout: crate::layout::load(),
+            panel_positions: Default::default(),
             veil: None,
             closing_stack: None,
             launches: Launches::default(),

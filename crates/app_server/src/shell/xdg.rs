@@ -206,6 +206,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
             self.clear_fullscreen_surface(surface.wl_surface(), None);
             return;
         };
+        self.remember_panel_position(&window);
         window.meta().fullscreen.set(false);
         self.clear_fullscreen_surface(surface.wl_surface(), None);
         // Its alerts and dialogs, going after it, are remembered as over
@@ -783,7 +784,7 @@ fn menus_of<S: PartialEq>(ended: bool, root: Option<&S>, taking: Option<&S>) -> 
 /// Where `frame` goes to be in `area` as far as it can, moved, not made
 /// smaller: its right and bottom edges brought in, then its left and top
 /// (one wider or taller than the area at the area's left or top).
-fn kept_in(frame: smithay::utils::Rectangle<i32, smithay::utils::Logical>, area: smithay::utils::Rectangle<i32, smithay::utils::Logical>) -> smithay::utils::Point<i32, smithay::utils::Logical> {
+pub(super) fn kept_in(frame: smithay::utils::Rectangle<i32, smithay::utils::Logical>, area: smithay::utils::Rectangle<i32, smithay::utils::Logical>) -> smithay::utils::Point<i32, smithay::utils::Logical> {
     held_in(frame, area, 0)
 }
 
@@ -1740,6 +1741,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.place_under_pointer(surface);
         let launch = window.meta().launch_place.borrow_mut().take();
         let act = if launch.is_none() { self.act_step_rule(window) } else { None };
+        let ordinary = launch.is_none() && act.is_none();
         if let Some((display, workspace)) = launch {
             let to = self.space.outputs().find(|o| o.name() == display).cloned();
             if let Some(to) = to {
@@ -1750,8 +1752,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         } else {
             self.place_on_app_workspace(surface);
         }
-        self.place_with_act(window, act);
-        self.place_in_middle(surface, window, act);
+        if !ordinary || !self.reopen_panel(window) {
+            self.place_with_act(window, act);
+            self.place_in_middle(surface, window, act);
+        }
         self.place_by_app_pin(surface);
         self.place_beside_deskbar(surface);
         // New (not one coming back as it was): it glows a moment, if asked.

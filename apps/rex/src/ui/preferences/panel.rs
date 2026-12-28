@@ -46,7 +46,7 @@ pub(super) fn install(book: Result<Book, String>) -> Result<(), String> {
 }
 
 fn options(layout: &Layout) -> WindowOptions {
-    WindowOptions::new(of_text(&layout.source.title), 552., 464.).floating().min_size(330., 207.).keep_size("rex-client-preferences")
+    WindowOptions::new(of_text(&layout.source.title), 552., 464.).floating().min_size(330., 207.).keep_frame("rex-client-preferences")
 }
 
 pub(crate) fn open(focus: Option<&str>) -> Result<(), String> {
@@ -647,15 +647,9 @@ impl View for Panel {
             }
         }));
         let list = if compact { list.no_header() } else { list };
-        let mut panel = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p(px(pad))
-            .gap(px(if compact { m::TIGHT } else { m::STACK }))
-            .capture_key_down(cx.listener(Self::navigation_key))
-            .child(self.toolbar(cx))
-            .child(div().flex_1().min_h_0().child(list));
+        let gap = if compact { m::TIGHT } else { m::STACK };
+        let mut panel =
+            div().size_full().flex().flex_col().p(px(pad)).gap(px(gap)).capture_key_down(cx.listener(Self::navigation_key)).child(self.toolbar(cx)).child(div().flex_1().min_h_0().child(list));
         if let Some(index) = self.selected {
             let s = self.layout.entries[index].setting;
             let group = of_text(&self.layout.section(index).title);
@@ -689,6 +683,10 @@ impl View for Panel {
                 cx.invalidate();
             }));
             let mut buttons = div().flex().flex_wrap().flex_shrink_0().items_center().gap(px(m::TIGHT)).child(scope);
+            // Apply finishes the draft. Keep the reset controls in a separate section.
+            if matches!(self.layout.item(index).editor, Editor::Text | Editor::Palette) {
+                buttons = buttons.mt(px(m::SECTION - gap));
+            }
             let socket_for = self.socket_for.filter(|_| matches!(self.scope, Scope::Setting) && s.id == agents::SOCKET);
             let (defaults, revert) = match socket_for {
                 Some(_) => model.socket_buttons(socket_for),

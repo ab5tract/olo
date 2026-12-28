@@ -70,6 +70,7 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
     let layout = Arc::new(Layout::new(book).unwrap());
     let spec = options(&layout);
     assert_eq!(spec.keep_size.as_ref().map(|s| s.as_str()), Some("rex-client-preferences"));
+    assert!(spec.floating && spec.keep_position);
     for (width, height) in [spec.size, spec.min_size.unwrap()] {
         let layout = layout.clone();
         let window = olo_kit::open_window(WindowOptions::new("Preferences", width, height), move |cx| Panel::new(layout, None, cx));
@@ -137,7 +138,13 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
                 }
             }
             find("ComboBox", "Section");
-            find("ComboBox", "Scope");
+            let scope = find("ComboBox", "Scope");
+            if matches!(setting.kind, Kind::Text(_)) {
+                let apply = find("Button", "Apply");
+                let gap = scope.y - (apply.y + apply.height);
+                assert!(gap >= m::SECTION - 0.5, "{id} leaves only {gap} pt after Apply at {width} × {height}");
+                assert!(scope.y + scope.height <= height, "{id} clips the scope picker");
+            }
             if id == SIZE || id == SPACING {
                 if id == SPACING {
                     assert_eq!(editor.height, m::CONTROL_HEIGHT);

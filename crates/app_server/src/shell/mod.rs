@@ -50,6 +50,7 @@ pub mod glow;
 mod grabs;
 pub mod groups;
 pub mod modes;
+pub(crate) mod panel_positions;
 pub mod pip;
 pub mod reshape;
 pub mod rounds;

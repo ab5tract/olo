@@ -3909,6 +3909,15 @@ lint ignores kept sizes. Kept: Activity Monitor (and its inspectors),
 Logs, Disk Usage, Notifications' History, Passwords, Telegram,
 StyledEdit's documents, Token Manager, DriveSetup, Doctor, Agent Screens.
 
+For an independent floating panel, `.floating().keep_frame("preferences")`
+also remembers where the user moved it. The name must be unique within
+the app, with no spaces and at most 128 bytes. On the current desktop,
+app_server keeps offsets in points from the top left of the usable area.
+It fits the panel on the display where it opens. A temporary fit on a
+smaller display leaves the chosen offset intact. The cache holds eight
+positions per app and 64 in total. Only the size persists when app_server
+exits.
+
 Closing (or reverting, or moving on from) something with changes not
 saved asks the same question everywhere: `widgets::ask_to_save(cx, app,
 name, Leaving::Closing, then)`, "Save changes to “name” before closing?"
