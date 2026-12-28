@@ -41825,3 +41825,45 @@ Due elementi trascinati hanno lo stesso nome.
 
 You don’t have permission to read that folder.
 Non hai il permesso di leggere questa cartella.
+
+Another window changed the saved colors. Reload them before saving.
+I colori salvati sono cambiati in un’altra finestra. Ricaricali prima di salvare.
+
+Choose a theme for the selected appearance.
+Scegli un tema per l’aspetto selezionato.
+
+Choose a theme with a name.
+Scegli un tema che abbia un nome.
+
+Enter a theme name of up to 128 bytes without an equals sign.
+Inserisci un nome di tema di massimo 128 byte senza il segno di uguale.
+
+That name is in use. Choose another name.
+Questo nome è già in uso. Scegline un altro.
+
+The theme must contain UTF-8 text.
+Il tema deve contenere testo in UTF-8.
+
+You can keep up to {} custom themes. Delete one before adding another.
+Puoi conservare fino a {} temi personalizzati. Eliminane uno prima di aggiungerne un altro.
+
+no Ghostty theme color entries found
+Nessun colore di tema Ghostty trovato.
+
+no iTerm2 color entries found in plist
+Nessun colore di iTerm2 trovato nel file plist.
+
+“{}” already exists. Import the new theme as “{}”?
+“{}” esiste già. Vuoi importare il nuovo tema come “{}”?
+
+Reload Settings
+Ricarica impostazioni
+
+Return to Setup
+Torna alla configurazione
+
+The migration workspace changed. Open setup again.
+L’area di lavoro per la migrazione è cambiata. Riapri la configurazione.
+
+Wait for Rex to finish the current step.
+Attendi che Rex completi il passaggio attuale.

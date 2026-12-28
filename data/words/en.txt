@@ -13817,3 +13817,17 @@ This server can only accept files on its own host.
 This server can’t receive file contents.
 Two dragged items have the same name.
 You don’t have permission to read that folder.
+Another window changed the saved colors. Reload them before saving.
+Choose a theme for the selected appearance.
+Choose a theme with a name.
+Enter a theme name of up to 128 bytes without an equals sign.
+That name is in use. Choose another name.
+The theme must contain UTF-8 text.
+You can keep up to {} custom themes. Delete one before adding another.
+no Ghostty theme color entries found
+no iTerm2 color entries found in plist
+“{}” already exists. Import the new theme as “{}”?
+Reload Settings
+Return to Setup
+The migration workspace changed. Open setup again.
+Wait for Rex to finish the current step.

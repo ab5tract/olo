@@ -129,12 +129,61 @@ fn importing_a_theme_reveals_the_matching_palette_and_preserves_the_other() {
     for (name, color, id) in [("Day", "#ffffff", light), ("Night", "#111111", dark)] {
         let file = dir.path().join(name);
         std::fs::write(&file, format!("background = {color}\nforeground = #555555")).unwrap();
-        let (effect, changed) = theme_edit(file)(&mut model).unwrap();
+        let (effect, changed) = theme_edit(model.review_import(&file).unwrap())(&mut model).unwrap();
         assert_eq!(effect, Effect::Palette);
         assert_eq!(changed, id);
     }
     assert_eq!(model.value(light), "Day");
     assert_eq!(model.value(dark), "Night");
+    let (_, revealed) = theme_edit(model.review_import(&dir.path().join("Day")).unwrap())(&mut model).unwrap();
+    assert_eq!(revealed, light, "Selecting the same file from Dark colors still reveals Light colors");
+}
+
+#[test]
+fn a_late_import_keeps_the_active_edit_and_clears_only_its_own_error() {
+    let test = "ui::preferences::panel::tests::a_late_import_keeps_the_active_edit_and_clears_only_its_own_error";
+    if !crate::ui::client_tests::isolated(test, false) {
+        return;
+    }
+    let _lint = lint::Lint::new();
+    let layout = Arc::new(Layout::new(fixture()).unwrap());
+    let light = "client.setting.themes.light.palette";
+    let dark = "client.setting.themes.dark.palette";
+    let row = layout.position(light).unwrap();
+    let window = olo_kit::open_window(options(&layout), move |cx| Panel::new(layout, Some(row), cx));
+    lint::drawn(&window, move |cx| {
+        cx.update_main_view(|v: &mut Panel, cx| {
+            v.importing = Some(light);
+            v.message(Event::Imported(Err("Invalid file".into())), cx);
+            assert!(v.import_problem.is_some());
+            v.problem = Some("Incomplete color".into());
+            v.importing = Some(light);
+            v.message(Event::Imported(Ok(json!(light))), cx);
+            assert!(v.import_problem.is_none());
+            assert_eq!(v.problem.as_deref(), Some("Incomplete color"));
+            v.problem = None;
+
+            let draft = "1=#032";
+            v.importing = Some(light);
+            v.field.update(cx, |field, cx| field.set_text(draft, cx));
+            v.draft = Some(draft.into());
+            v.message(Event::Imported(Ok(json!(dark))), cx);
+            assert_eq!(v.selected, Some(row));
+            assert_eq!(v.draft.as_deref(), Some(draft));
+            assert_eq!(v.field.read(cx).text(), draft);
+
+            v.importing = Some(light);
+            v.message(Event::Select(dark), cx);
+            v.message(Event::Imported(Err("Invalid file".into())), cx);
+            assert!(v.importing.is_none() && v.import_problem.is_none());
+            assert_eq!(v.selected, v.layout.position(dark));
+            v.importing = Some(dark);
+            v.message(Event::Imported(Ok(json!(light))), cx);
+            assert_eq!(v.selected, Some(row));
+        })
+        .unwrap()
+    });
+    window.close();
 }
 
 #[test]

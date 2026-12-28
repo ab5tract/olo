@@ -59,6 +59,114 @@ fn a_theme_survives_a_profile_upgrade_another_selection_and_a_rename() {
 }
 
 #[test]
+fn imported_palettes_remain_selectable_after_revert_and_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    model.begin_edit();
+    let light = root.path().join("Orchard.ghostty");
+    let dark = root.path().join("Evening.itermcolors");
+    std::fs::write(&light, "background = #fff8dc\nforeground = #220e06\npalette = 17=#784322\npalette = 17=#0ad728").unwrap();
+    std::fs::write(
+        &dark,
+        concat!(
+            "<plist><dict><key>Background Color</key><dict>",
+            "<key>Red Component</key><real>0.1</real><key>Green Component</key><real>0.2</real>",
+            "<key>Blue Component</key><real>0.3</real></dict></dict></plist>"
+        ),
+    )
+    .unwrap();
+    for path in [light, dark] {
+        assert_eq!(model.import_theme(&path).unwrap(), Effect::Palette);
+        std::fs::remove_file(path).unwrap();
+    }
+    let selected = model.choices.palettes.clone();
+    assert_eq!(model.text(LIGHT), "Orchard");
+    assert_eq!(model.text(DARK), "Evening");
+    assert!(model.flag(EXT_LIGHT) && !model.flag(EXT_DARK));
+    model.revert("themes").unwrap();
+    assert_eq!(model.text(LIGHT), "");
+    assert_eq!(model.text(DARK), "");
+    model.save(root.path()).unwrap();
+
+    let mut restored = SettingsModel::load(root.path(), &native).unwrap();
+    assert_eq!(restored.custom_names(false).collect::<Vec<_>>(), ["Orchard"]);
+    assert_eq!(restored.custom_names(true).collect::<Vec<_>>(), ["Evening"]);
+    restored.change_theme("orchard", ThemeMode::Light).unwrap();
+    restored.change_theme("EVENING", ThemeMode::Dark).unwrap();
+    assert_eq!(restored.choices.palettes, selected);
+    assert!(restored.flag(EXT_LIGHT) && !restored.flag(EXT_DARK));
+    let draft = loaded(&mut restored, "saved:Orchard");
+    assert_eq!(draft.kept, [17]);
+    assert_eq!(draft.colors[ROLES + 17], "#0ad728");
+    assert!(restored.change_theme("Orchard", ThemeMode::Dark).is_err());
+    assert_eq!(restored.choices.palettes, selected);
+}
+
+#[test]
+fn importing_over_a_saved_name_never_replaces_it_without_approval() {
+    let root = tempfile::tempdir().unwrap();
+    let mut model = SettingsModel::from_native(&Settings::default());
+    let path = root.path().join("Harbor.ghostty");
+    std::fs::write(&path, "background = #fcf9d3\nforeground = #421200").unwrap();
+    model.import_theme(&path).unwrap();
+    let saved = model.choices.clone();
+    model.import_theme(&path).unwrap();
+    assert_eq!(model.choices, saved);
+    for name in ["Harbor", "HARbor", "Classic Light", "beos-dark", "a=b", "Bad\u{202e}name"] {
+        let path = root.path().join(name);
+        std::fs::write(&path, "background = #221012\nforeground = #ffffff").unwrap();
+        assert!(model.import_theme(&path).is_err(), "{name}");
+        assert_eq!(model.choices, saved);
+    }
+    for i in 1..LIMIT {
+        let next = root.path().join(format!("Island {i}"));
+        std::fs::copy(&path, &next).unwrap();
+        model.import_theme(&next).unwrap();
+    }
+    model.import_theme(&path).unwrap();
+    let full = model.choices.clone();
+    let extra = root.path().join("One more");
+    std::fs::copy(&path, &extra).unwrap();
+    assert!(model.import_theme(&extra).is_err());
+    model.import_theme(&path).unwrap();
+    assert_eq!(model.choices, full);
+}
+
+#[test]
+fn approved_import_keeps_both_palettes_and_uses_only_the_reviewed_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    let path = dir.path().join("Orchard.ghostty");
+    std::fs::write(&path, "background = #ffffff\nforeground = #142536").unwrap();
+    model.import_theme(&path).unwrap();
+    model.begin_edit();
+    let first = model.choices.palettes[LIGHT].clone();
+    let before = model.choices.clone();
+    std::fs::write(&path, "background = #fff8dc\nforeground = #223344").unwrap();
+    let review = model.review_import(&path).unwrap();
+    assert!(review.confirmation().unwrap().contains("Orchard (2)"));
+    assert_eq!(model.choices, before);
+    std::fs::remove_file(path).unwrap();
+    let stale = review.clone();
+    assert_eq!(review.apply(&mut model).unwrap(), LIGHT);
+    let second = model.choices.palettes[LIGHT].clone();
+    assert_eq!(second.background.to_hex(), "#fff8dc");
+    let accepted = model.choices.clone();
+    assert!(stale.apply(&mut model).is_err());
+    assert_eq!(model.choices, accepted);
+    model.revert("themes").unwrap();
+    assert_eq!(model.choices.palettes[LIGHT], first);
+    model.save(dir.path()).unwrap();
+    let mut reopened = SettingsModel::load(dir.path(), &native).unwrap();
+    reopened.change_theme("Orchard (2)", ThemeMode::Light).unwrap();
+    assert_eq!(reopened.choices.palettes[LIGHT], second);
+    reopened.change_theme("Orchard", ThemeMode::Light).unwrap();
+    assert_eq!(reopened.choices.palettes[LIGHT], first);
+}
+
+#[test]
 fn an_invalid_or_outdated_editor_cannot_replace_either_palette() {
     let mut model = SettingsModel::from_native(&Settings::default());
     let mut draft = loaded(&mut model, "dark");

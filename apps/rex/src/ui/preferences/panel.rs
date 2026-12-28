@@ -83,6 +83,8 @@ enum Event {
     Changed,
     Select(&'static str),
     Theme(Option<PathBuf>),
+    Review(Result<Box<otalk::ThemeImport>, String>),
+    Accept(Box<otalk::ThemeImport>),
     Imported(Result<Value, String>),
     Finished(&'static str, Result<Value, String>),
 }
@@ -148,7 +150,8 @@ struct Panel {
     rows: Vec<usize>,
     selected: Option<usize>,
     scope: Scope,
-    importing: bool,
+    importing: Option<&'static str>,
+    import_problem: Option<String>,
     draft: Option<String>,
     problem: Option<String>,
 }
@@ -173,12 +176,10 @@ fn summary(s: &Setting, value: &Value) -> String {
     }
 }
 
-fn theme_edit(path: PathBuf) -> Edit {
+fn theme_edit(import: otalk::ThemeImport) -> Edit {
     Box::new(move |model| {
-        let slots = ["client.setting.themes.light.palette", "client.setting.themes.dark.palette"].map(|id| (id, model.read(id)));
-        let effect = model.import_theme(&path)?;
-        let changed = slots.into_iter().find_map(|(id, before)| (model.read(id) != before).then_some(id));
-        Ok((effect, json!(changed)))
+        let selected = import.apply(model)?;
+        Ok((Effect::Palette, json!(selected)))
     })
 }
 
@@ -212,7 +213,8 @@ impl Panel {
             rows: Vec::new(),
             selected: None,
             scope: Scope::Setting,
-            importing: false,
+            importing: None,
+            import_problem: None,
             draft: None,
             problem: None,
         };
@@ -259,6 +261,7 @@ impl Panel {
             self.field.update(cx, |field, cx| field.clear_secret(cx));
             self.selected = next;
             self.problem = None;
+            self.import_problem = None;
             self.draft = None;
         }
         if let Some(row) = row {
@@ -316,12 +319,13 @@ impl Panel {
     }
 
     fn choose_theme(&mut self, cx: &mut Cx<Self>) {
+        let Some(index) = self.selected else { return };
         let Some(home) = crate::hub::local_home() else {
-            self.problem = Some(olo_kit::words::tr("Rex couldn’t find your home folder.").into());
+            self.import_problem = Some(olo_kit::words::tr("Rex couldn’t find your home folder.").into());
             cx.invalidate();
             return;
         };
-        self.importing = true;
+        self.importing = Some(self.layout.entries[index].setting.id);
         let target = cx.messenger();
         let prompt = olo_kit::words::tr("Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.");
         file_panel::show("Import Theme…", FilePanel::open(home).message(prompt), move |answer| {
@@ -367,7 +371,7 @@ impl Panel {
                     .child(div().min_w_0().flex_1().child(TextControl::new(cx, &self.field).error(self.problem.is_some())))
                     .child(Button::new("Apply").enabled(self.draft.is_some()).on_click(cx.listener(|v: &mut Self, _, cx| v.accept(cx))));
                 if item.editor == Editor::Palette {
-                    row = row.child(Button::new("Import Theme…").enabled(!self.importing).on_click(cx.listener(|v: &mut Self, _, cx| v.choose_theme(cx))));
+                    row = row.child(Button::new("Import Theme…").enabled(self.importing.is_none()).on_click(cx.listener(|v: &mut Self, _, cx| v.choose_theme(cx))));
                 }
                 row
             }
@@ -413,35 +417,48 @@ impl View for Panel {
                 cx.set_window_title(of_text(&self.layout.source.title));
                 self.filter(focused, cx);
             }
-            Event::Theme(path) => {
-                let Some(path) = path else {
-                    self.importing = false;
-                    cx.invalidate();
-                    return;
-                };
+            Event::Theme(None) => {
+                self.importing = None;
+                cx.invalidate();
+            }
+            Event::Theme(Some(path)) => {
+                cx.work(move || otalk::current().review_import(&path).map(Box::new), Event::Review);
+            }
+            Event::Review(Err(error)) => self.message(Event::Imported(Err(error)), cx),
+            Event::Review(Ok(import)) => {
+                if let Some(question) = import.confirmation() {
+                    let target = cx.messenger();
+                    widgets::alert::open_protected_alert("Import Theme…", "warning", &question, &["Keep Both", "Cancel"], move |choice| {
+                        target.send(if choice == Some(0) { Event::Accept(import.clone()) } else { Event::Theme(None) });
+                    });
+                } else {
+                    self.message(Event::Accept(import), cx);
+                }
+            }
+            Event::Accept(import) => {
                 let target = cx.messenger();
                 if let Err(error) = enqueue(
-                    theme_edit(path),
+                    theme_edit(*import),
                     Box::new(move |result| {
                         target.send(Event::Imported(result));
                     }),
                 ) {
-                    self.importing = false;
-                    self.problem = Some(error);
-                    cx.invalidate();
+                    self.message(Event::Imported(Err(error)), cx);
                 }
             }
             Event::Imported(result) => {
-                self.importing = false;
-                match result {
-                    Ok(Value::String(id)) if self.selected.is_some_and(|i| self.layout.item(i).editor == Editor::Palette) => {
-                        if let Some(index) = self.layout.position(&id) {
-                            self.message(Event::Select(self.layout.entries[index].setting.id), cx);
-                            return;
-                        }
+                let source = self.importing.take();
+                // The file may finish loading after a new edit or a change of row.
+                if self.selected.is_some_and(|i| source == Some(self.layout.entries[i].setting.id)) {
+                    self.import_problem = result.as_ref().err().map(|error| olo_kit::words::of_said(error));
+                    if self.draft.is_none()
+                        && self.problem.is_none()
+                        && let Ok(Value::String(id)) = result
+                        && let Some(index) = self.layout.position(&id)
+                    {
+                        self.message(Event::Select(self.layout.entries[index].setting.id), cx);
+                        return;
                     }
-                    Ok(_) => {}
-                    Err(error) => self.problem = Some(olo_kit::words::of_said(&error)),
                 }
                 self.sync(cx);
             }
@@ -543,7 +560,7 @@ impl View for Panel {
                 }
             }
             panel = panel.child(self.editor(index, &value, cx));
-            if let Some(problem) = &self.problem {
+            if let Some(problem) = self.problem.as_ref().or(self.import_problem.as_ref()) {
                 panel = panel.child(widgets::inline_error(problem.clone()));
             }
             let scope = MenuField::new("reset-scope", vec!["Setting".into(), group, "All".into()], self.scope as usize).name("Scope").on_change(cx.listener(|v: &mut Self, index: &usize, cx| {

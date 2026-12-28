@@ -42555,3 +42555,45 @@ Two dragged items have the same name.
 
 You don’t have permission to read that folder.
 У вас нет прав на чтение этой папки.
+
+Another window changed the saved colors. Reload them before saving.
+Сохранённые цвета изменились в другом окне. Перед сохранением загрузите их заново.
+
+Choose a theme for the selected appearance.
+Выберите тему для указанного режима оформления.
+
+Choose a theme with a name.
+Выберите тему с именем.
+
+Enter a theme name of up to 128 bytes without an equals sign.
+Введите имя темы длиной до 128 байт без знака равенства.
+
+That name is in use. Choose another name.
+Это имя уже занято. Выберите другое.
+
+The theme must contain UTF-8 text.
+Файл темы должен содержать текст в кодировке UTF-8.
+
+You can keep up to {} custom themes. Delete one before adding another.
+Можно сохранить до {} собственных тем. Чтобы добавить новую, удалите одну из них.
+
+no Ghostty theme color entries found
+Цвета темы Ghostty не найдены.
+
+no iTerm2 color entries found in plist
+В файле plist нет цветов iTerm2.
+
+“{}” already exists. Import the new theme as “{}”?
+Тема «{}» уже есть. Импортировать новую тему под именем «{}»?
+
+Reload Settings
+Перезагрузить настройки
+
+Return to Setup
+Вернуться к настройке
+
+The migration workspace changed. Open setup again.
+Рабочая область переноса изменилась. Откройте настройку ещё раз.
+
+Wait for Rex to finish the current step.
+Дождитесь, пока Rex завершит текущий шаг.

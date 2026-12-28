@@ -268,6 +268,22 @@ fn invalid_or_newer_profiles_are_never_replaced() {
 }
 
 #[test]
+fn setup_colors_match_the_selected_palettes_without_saving_or_changing_the_scheme() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = SettingsModel::from_native(&Settings::default());
+    for (name, ink, paper) in [("Light", "#173c5c", "#f2f4f8"), ("Dark", "#d2eeff", "#243647")] {
+        let path = dir.path().join(name);
+        fs::write(&path, format!("background = {paper}\nforeground = {ink}")).unwrap();
+        model.import_theme(&path).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+    let before = model.choices.clone();
+    assert_eq!(model.sample_colors(&olo_theme::Palette::light()), [["#173c5c", "#f2f4f8"], ["#d2eeff", "#243647"]]);
+    assert!(model.choices == before);
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
 fn theme_edits_preview_revert_and_survive_without_the_file() {
     let root = tempfile::tempdir().unwrap();
     let native = Settings::default();

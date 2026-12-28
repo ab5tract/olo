@@ -41820,3 +41820,45 @@ Twee versleepte items hebben dezelfde naam.
 
 You don’t have permission to read that folder.
 U hebt geen toestemming om deze map te lezen.
+
+Another window changed the saved colors. Reload them before saving.
+De opgeslagen kleuren zijn in een ander venster gewijzigd. Laad ze opnieuw voordat je ze opslaat.
+
+Choose a theme for the selected appearance.
+Kies een thema voor de geselecteerde weergave.
+
+Choose a theme with a name.
+Kies een thema met een naam.
+
+Enter a theme name of up to 128 bytes without an equals sign.
+Geef het thema een naam van maximaal 128 bytes zonder gelijkteken.
+
+That name is in use. Choose another name.
+Die naam is al in gebruik. Kies een andere naam.
+
+The theme must contain UTF-8 text.
+Het thema moet tekst in UTF-8 bevatten.
+
+You can keep up to {} custom themes. Delete one before adding another.
+Je kunt maximaal {} eigen thema’s bewaren. Verwijder er een voordat je er nog een toevoegt.
+
+no Ghostty theme color entries found
+Geen kleuren voor een Ghostty-thema gevonden.
+
+no iTerm2 color entries found in plist
+Geen iTerm2-kleuren in het plist-bestand gevonden.
+
+“{}” already exists. Import the new theme as “{}”?
+“{}” bestaat al. Het nieuwe thema importeren als “{}”?
+
+Reload Settings
+Instellingen herladen
+
+Return to Setup
+Terug naar configuratie
+
+The migration workspace changed. Open setup again.
+De werkruimte voor de migratie is gewijzigd. Open de configuratie opnieuw.
+
+Wait for Rex to finish the current step.
+Wacht tot Rex de huidige stap heeft voltooid.

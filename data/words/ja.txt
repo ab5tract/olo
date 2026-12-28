@@ -41454,3 +41454,45 @@ Two dragged items have the same name.
 
 You don’t have permission to read that folder.
 このフォルダを読み取る権限がありません。
+
+Another window changed the saved colors. Reload them before saving.
+別のウィンドウで保存済みの色が変更されました。保存する前に再読み込みしてください。
+
+Choose a theme for the selected appearance.
+選択した外観に合うテーマを選んでください。
+
+Choose a theme with a name.
+名前の付いたテーマを選んでください。
+
+Enter a theme name of up to 128 bytes without an equals sign.
+テーマ名は 128 バイト以内で、等号を使わずに入力してください。
+
+That name is in use. Choose another name.
+この名前は使用中です。別の名前を選んでください。
+
+The theme must contain UTF-8 text.
+テーマには UTF-8 のテキストが必要です。
+
+You can keep up to {} custom themes. Delete one before adding another.
+カスタムテーマは {} 個まで保存できます。追加する前に 1 つ削除してください。
+
+no Ghostty theme color entries found
+Ghostty テーマの色が見つかりません。
+
+no iTerm2 color entries found in plist
+plist ファイルに iTerm2 の色が見つかりません。
+
+“{}” already exists. Import the new theme as “{}”?
+「{}」はすでにあります。新しいテーマを「{}」として読み込みますか？
+
+Reload Settings
+設定を再読み込み
+
+Return to Setup
+セットアップに戻る
+
+The migration workspace changed. Open setup again.
+移行用のワークスペースが変わりました。セットアップを開き直してください。
+
+Wait for Rex to finish the current step.
+Rex が現在の手順を終えるまでお待ちください。

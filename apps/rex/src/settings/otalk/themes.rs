@@ -37,6 +37,15 @@ impl SettingsModel {
         self.preview_for(native, look, self.effective_dark(look.mode))
     }
 
+    /// The two configured terminal samples need only the ink and paper.
+    pub(crate) fn sample_colors(&self, look: &Palette) -> [[String; 2]; 2] {
+        let native = Settings::default();
+        [false, true].map(|dark| {
+            let sample = self.preview_for(&native, look, dark);
+            [sample.foreground.to_hex(), sample.background.to_hex()]
+        })
+    }
+
     /// The editor can load the other appearance without changing this window.
     pub(super) fn preview_for(&self, native: &Settings, look: &Palette, dark: bool) -> TerminalTheme {
         let (key, ext) = if dark { (DARK, EXT_DARK) } else { (LIGHT, EXT_LIGHT) };
@@ -62,6 +71,14 @@ impl SettingsModel {
 
     /// Load a bounded Ghostty or iTerm palette on the action worker.
     pub fn import_theme(&mut self, path: &Path) -> Result<Effect, String> {
+        let request = self.review_import(path)?;
+        if request.conflict() {
+            return Err("That name is in use. Choose another name.".into());
+        }
+        request.apply(self).map(|_| Effect::Palette)
+    }
+
+    pub(crate) fn review_import(&self, path: &Path) -> Result<super::ThemeImport, String> {
         let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control)).ok_or("Choose a theme with a name.")?;
         let bytes = profile::read_file(path, MAX_THEME_BYTES as u64).map_err(|e| e.to_string())?;
         let text = std::str::from_utf8(&bytes).map_err(|_| "The theme must contain UTF-8 text.")?;
@@ -70,11 +87,21 @@ impl SettingsModel {
         } else {
             parse_ghostty_theme(name, text)?
         };
-        let (id, ext) = if colors.is_light() { (LIGHT, EXT_LIGHT) } else { (DARK, EXT_DARK) };
-        self.choices.values.insert(id.into(), json!(name));
-        self.choices.values.insert(ext.into(), json!(colors.extended_palette));
-        self.choices.palettes.insert(id.into(), colors);
-        Ok(Effect::Palette)
+        // Keep the indices the file explicitly set, including colors equal to xterm.
+        let mut kept = Vec::new();
+        if colors.extended_palette {
+            let mut seen = [false; 256];
+            for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+                if key.trim() == "palette"
+                    && let Some((index, _)) = parse_palette_entry(value.trim().trim_matches('"'))
+                    && index >= 16
+                    && !std::mem::replace(&mut seen[index as usize], true)
+                {
+                    kept.push(index);
+                }
+            }
+        }
+        super::ThemeImport::new(self, colors, kept)
     }
 
     pub fn change_theme(&mut self, name: &str, mode: ThemeMode) -> Result<Effect, String> {

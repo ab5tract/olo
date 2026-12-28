@@ -41821,3 +41821,45 @@ Two dragged items have the same name.
 
 You don’t have permission to read that folder.
 आपको यह फ़ोल्डर पढ़ने की अनुमति नहीं है।
+
+Another window changed the saved colors. Reload them before saving.
+दूसरी विंडो में सहेजे गए रंग बदल गए हैं। सहेजने से पहले उन्हें फिर से लोड करें।
+
+Choose a theme for the selected appearance.
+चुने हुए रूप के लिए थीम चुनें।
+
+Choose a theme with a name.
+नाम वाली थीम चुनें।
+
+Enter a theme name of up to 128 bytes without an equals sign.
+थीम के लिए 128 बाइट तक का नाम लिखें। उसमें बराबर का चिह्न न डालें।
+
+That name is in use. Choose another name.
+यह नाम पहले से इस्तेमाल में है। कोई दूसरा नाम चुनें।
+
+The theme must contain UTF-8 text.
+थीम में UTF-8 टेक्स्ट होना चाहिए।
+
+You can keep up to {} custom themes. Delete one before adding another.
+आप अपनी बनाई हुई ज़्यादा से ज़्यादा {} थीम रख सकते हैं। नई थीम जोड़ने से पहले एक हटाएँ।
+
+no Ghostty theme color entries found
+Ghostty की थीम के रंग नहीं मिले।
+
+no iTerm2 color entries found in plist
+plist फ़ाइल में iTerm2 के रंग नहीं मिले।
+
+“{}” already exists. Import the new theme as “{}”?
+“{}” पहले से मौजूद है। नई थीम को “{}” नाम से आयात करें?
+
+Reload Settings
+सेटिंग फिर लोड करें
+
+Return to Setup
+सेटअप पर लौटें
+
+The migration workspace changed. Open setup again.
+माइग्रेशन का कार्यस्थान बदल गया है। सेटअप फिर से खोलें।
+
+Wait for Rex to finish the current step.
+Rex का मौजूदा चरण पूरा होने तक प्रतीक्षा करें।

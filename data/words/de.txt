@@ -41820,3 +41820,45 @@ Zwei gezogene Objekte haben denselben Namen.
 
 You don’t have permission to read that folder.
 Sie haben keine Leseberechtigung für diesen Ordner.
+
+Another window changed the saved colors. Reload them before saving.
+Die gespeicherten Farben wurden in einem anderen Fenster geändert. Laden Sie sie vor dem Speichern neu.
+
+Choose a theme for the selected appearance.
+Wählen Sie ein Thema für das gewählte Erscheinungsbild.
+
+Choose a theme with a name.
+Wählen Sie ein Thema mit einem Namen.
+
+Enter a theme name of up to 128 bytes without an equals sign.
+Geben Sie einen Themennamen mit höchstens 128 Byte und ohne Gleichheitszeichen ein.
+
+That name is in use. Choose another name.
+Dieser Name ist schon vergeben. Wählen Sie einen anderen Namen.
+
+The theme must contain UTF-8 text.
+Das Thema muss Text in UTF-8 enthalten.
+
+You can keep up to {} custom themes. Delete one before adding another.
+Sie können bis zu {} eigene Themen speichern. Löschen Sie eines, bevor Sie ein weiteres hinzufügen.
+
+no Ghostty theme color entries found
+Keine Farben für ein Ghostty-Thema gefunden.
+
+no iTerm2 color entries found in plist
+Die Plist enthält keine iTerm2-Farben.
+
+“{}” already exists. Import the new theme as “{}”?
+„{}“ ist schon vorhanden. Das neue Thema als „{}“ importieren?
+
+Reload Settings
+Einstellungen neu laden
+
+Return to Setup
+Zur Einrichtung
+
+The migration workspace changed. Open setup again.
+Der Arbeitsbereich für die Übernahme hat sich geändert. Öffnen Sie die Einrichtung erneut.
+
+Wait for Rex to finish the current step.
+Warten Sie, bis Rex den aktuellen Schritt abgeschlossen hat.

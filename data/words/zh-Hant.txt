@@ -41454,3 +41454,45 @@ Two dragged items have the same name.
 
 You don’t have permission to read that folder.
 你沒有讀取這個資料夾的權限。
+
+Another window changed the saved colors. Reload them before saving.
+其他視窗已變更儲存的顏色。請先重新載入再儲存。
+
+Choose a theme for the selected appearance.
+請選擇符合所選外觀的佈景主題。
+
+Choose a theme with a name.
+請選擇有名稱的佈景主題。
+
+Enter a theme name of up to 128 bytes without an equals sign.
+請輸入不超過 128 位元組且不含等號的佈景主題名稱。
+
+That name is in use. Choose another name.
+這個名稱已有人使用。請選擇其他名稱。
+
+The theme must contain UTF-8 text.
+佈景主題檔必須包含 UTF-8 文字。
+
+You can keep up to {} custom themes. Delete one before adding another.
+最多可保留 {} 個自訂佈景主題。請先刪除一個再新增。
+
+no Ghostty theme color entries found
+找不到 Ghostty 佈景主題的顏色。
+
+no iTerm2 color entries found in plist
+在 plist 檔案中找不到 iTerm2 的顏色。
+
+“{}” already exists. Import the new theme as “{}”?
+「{}」已存在。要以「{}」為名稱匯入新的佈景主題嗎？
+
+Reload Settings
+重新載入設定
+
+Return to Setup
+返回設定精靈
+
+The migration workspace changed. Open setup again.
+移轉工作區已變更。請重新開啟設定精靈。
+
+Wait for Rex to finish the current step.
+請等 Rex 完成目前的步驟。

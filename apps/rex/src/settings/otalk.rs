@@ -19,6 +19,7 @@ pub use catalog::SETTINGS;
 pub(crate) use contract::SOUNDS;
 pub use contract::{Channels, Kind, spec};
 pub use library::ThemeEdit;
+pub(crate) use library::ThemeImport;
 pub(crate) use profile::initialized;
 pub use profile::{current, initialize, update};
 pub use themes::resolve_theme;

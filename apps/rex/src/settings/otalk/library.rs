@@ -100,6 +100,59 @@ fn builtin(name: &str) -> bool {
     [ThemeMode::Light, ThemeMode::Dark].into_iter().any(|mode| looks::terminals(looks::DEFAULT, mode).iter().any(|t| t.id.eq_ignore_ascii_case(name) || t.name.eq_ignore_ascii_case(name)))
 }
 
+/// The dialog names the exact colors read on the worker. An approval
+/// never reopens the file or authorizes an overwrite.
+#[derive(Clone)]
+pub(crate) struct ThemeImport {
+    colors: TerminalTheme,
+    kept: Vec<u8>,
+    original: Option<String>,
+    stamp: String,
+}
+
+impl ThemeImport {
+    pub(super) fn new(model: &SettingsModel, mut colors: TerminalTheme, kept: Vec<u8>) -> Result<Self, String> {
+        if !valid_name(&colors.name) {
+            return Err("Enter a theme name of up to 128 bytes without an equals sign.".into());
+        }
+        let mut original = None;
+        if let Some(saved) = model.custom_by_name(&colors.name) {
+            colors.name.clone_from(&saved.name);
+            if saved != colors {
+                if model.choices.custom_themes.len() >= LIMIT {
+                    return Err(format!("You can keep up to {LIMIT} custom themes. Delete one before adding another."));
+                }
+                let name = (2..=LIMIT + 1)
+                    .map(|i| {
+                        let suffix = format!(" ({i})");
+                        let end = saved.name.floor_char_boundary((128 - suffix.len()).min(saved.name.len()));
+                        format!("{}{}", saved.name[..end].trim_end(), suffix)
+                    })
+                    .find(|n| model.custom_by_name(n).is_none() && !builtin(n))
+                    .ok_or("That name is in use. Choose another name.")?;
+                original = Some(saved.name);
+                colors.name = name;
+            }
+        }
+        Ok(Self { colors, kept, original, stamp: model.color_stamp() })
+    }
+
+    pub(super) fn conflict(&self) -> bool {
+        self.original.is_some()
+    }
+
+    pub(crate) fn confirmation(&self) -> Option<String> {
+        self.original.as_ref().map(|name| olo_kit::tr!("“{}” already exists. Import the new theme as “{}”?", name, self.colors.name))
+    }
+
+    pub(crate) fn apply(self, model: &mut SettingsModel) -> Result<&'static str, String> {
+        if self.stamp != model.color_stamp() {
+            return Err("Another window changed the saved colors. Reload them before saving.".into());
+        }
+        model.keep_import(self.colors, self.kept)
+    }
+}
+
 impl SettingsModel {
     pub(super) fn check_library(&self) -> Result<(), String> {
         let themes = &self.choices.custom_themes;
@@ -137,6 +190,38 @@ impl SettingsModel {
         self.choices.values.insert(key.to_owned(), json!(colors.name));
         self.choices.values.insert(ext.to_owned(), json!(colors.extended_palette));
         self.choices.palettes.insert(key.to_owned(), colors);
+    }
+
+    fn keep_import(&mut self, mut colors: TerminalTheme, kept: Vec<u8>) -> Result<&'static str, String> {
+        let id = if colors.is_light() { LIGHT } else { DARK };
+        if let Some(saved) = self.custom_by_name(&colors.name) {
+            colors.name.clone_from(&saved.name);
+            if colors == saved {
+                self.select_custom(saved);
+                return Ok(id);
+            }
+        }
+        self.save_custom(SavedTheme { colors, kept, harmonious: true }, "")?;
+        Ok(id)
+    }
+
+    fn save_custom(&mut self, theme: SavedTheme, original: &str) -> Result<(), String> {
+        let name = &theme.colors.name;
+        if !valid_name(name) {
+            return Err("Enter a theme name of up to 128 bytes without an equals sign.".into());
+        }
+        let folded = name.to_lowercase();
+        if builtin(name) || self.choices.custom_themes.keys().any(|key| key != original && key.to_lowercase() == folded) {
+            return Err("That name is in use. Choose another name.".into());
+        }
+        if !original.is_empty() {
+            self.remove_custom(original)?;
+        } else if self.choices.custom_themes.len() >= LIMIT {
+            return Err(format!("You can keep up to {LIMIT} custom themes. Delete one before adding another."));
+        }
+        self.select_custom(theme.colors.clone());
+        self.choices.custom_themes.insert(name.clone(), theme);
+        Ok(())
     }
 
     fn remove_custom(&mut self, name: &str) -> Result<(), String> {
@@ -289,17 +374,7 @@ impl ThemeEdit {
                     return Err("Another window changed the saved colors. Reload them before saving.".into());
                 }
                 let name = colors.name.clone();
-                let folded = name.to_lowercase();
-                if builtin(&name) || model.choices.custom_themes.keys().any(|key| *key != draft.original && key.to_lowercase() == folded) {
-                    return Err("That name is in use. Choose another name.".into());
-                }
-                if !draft.original.is_empty() {
-                    model.remove_custom(&draft.original)?;
-                } else if model.choices.custom_themes.len() >= LIMIT {
-                    return Err(format!("You can keep up to {LIMIT} custom themes. Delete one before adding another."));
-                }
-                model.select_custom(colors.clone());
-                model.choices.custom_themes.insert(name.clone(), SavedTheme { colors, kept: draft.kept, harmonious: draft.harmonious });
+                model.save_custom(SavedTheme { colors, kept: draft.kept, harmonious: draft.harmonious }, &draft.original)?;
                 Ok((Effect::Palette, model.open_colors(&format!("saved:{name}"))?))
             }
         }

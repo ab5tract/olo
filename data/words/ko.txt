@@ -41454,3 +41454,45 @@ Two dragged items have the same name.
 
 You don’t have permission to read that folder.
 이 폴더를 읽을 권한이 없습니다.
+
+Another window changed the saved colors. Reload them before saving.
+다른 창에서 저장된 색상이 변경되었습니다. 저장하기 전에 다시 불러오세요.
+
+Choose a theme for the selected appearance.
+선택한 화면 모양에 맞는 테마를 선택하세요.
+
+Choose a theme with a name.
+이름이 있는 테마를 선택하세요.
+
+Enter a theme name of up to 128 bytes without an equals sign.
+테마 이름은 등호 없이 128바이트 이내로 입력하세요.
+
+That name is in use. Choose another name.
+이미 사용 중인 이름입니다. 다른 이름을 선택하세요.
+
+The theme must contain UTF-8 text.
+테마에 UTF-8 텍스트가 있어야 합니다.
+
+You can keep up to {} custom themes. Delete one before adding another.
+사용자 지정 테마는 최대 {}개까지 저장할 수 있습니다. 더 추가하려면 하나를 삭제하세요.
+
+no Ghostty theme color entries found
+Ghostty 테마 색상을 찾지 못했습니다.
+
+no iTerm2 color entries found in plist
+plist 파일에서 iTerm2 색상을 찾지 못했습니다.
+
+“{}” already exists. Import the new theme as “{}”?
+“{}” 테마가 이미 있습니다. 새 테마를 “{}”(으)로 가져올까요?
+
+Reload Settings
+설정 다시 불러오기
+
+Return to Setup
+초기 설정으로 돌아가기
+
+The migration workspace changed. Open setup again.
+마이그레이션 작업 공간이 변경되었습니다. 초기 설정을 다시 여세요.
+
+Wait for Rex to finish the current step.
+Rex가 현재 단계를 마칠 때까지 기다리세요.
