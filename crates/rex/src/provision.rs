@@ -174,7 +174,9 @@ pub struct Facts {
 
 /// The script a host answers with: `key=value` lines, read by
 /// [`Facts::parse`]. POSIX sh; it changes nothing.
-pub const PROBE: &str = r#"os=$(uname -s); printf 'os=%s\n' "$os"
+pub const PROBE: &str = concat!(
+    include_str!("manage/version.sh"),
+    r#"os=$(uname -s); printf 'os=%s\n' "$os"
 [ -r /etc/os-release ] && . /etc/os-release; printf 'distro=%s\n' "${ID:-}"; printf 'distro_name=%s\n' "${PRETTY_NAME:-${NAME:-}}"
 [ -e /usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service ] && echo polkit=1
 printf 'user=%s\n' "$(id -un)"; printf 'uid=%s\n' "$(id -u)"; printf 'groups=%s\n' "$(id -Gn)"
@@ -188,9 +190,9 @@ if [ -n "$rex" ]; then
    for d in /usr/bin /usr/local/bin "$HOME/.local/bin" $PATH; do
      if [ -x "$d/rex" ] && ! [ "$d/rex" -ef "$rex" ]; then echo multiple=1; break; fi
    done)
-  details=$("$rex" version 2>/dev/null)
-  printf 'version=%s\n' "$(printf '%s\n' "$details" | head -n 1)"
-  printf 'commit=%s\n' "$(printf '%s\n' "$details" | sed -n 's/^commit: //p' | head -n 1)"
+  if rex_build "$rex"; then
+    printf 'version=%s\ncommit=%s\n' "$rex_release" "$rex_commit"
+  fi
 fi
 printf 'rex=%s\n' "$rex"
 repo=
@@ -225,7 +227,8 @@ printf 'rexshell=%s\n' "$(getent passwd rex 2>/dev/null | cut -d: -f7)"
 if command -v curl >/dev/null 2>&1; then echo fetch=curl; elif command -v wget >/dev/null 2>&1; then echo fetch=wget; fi
 if [ -r /etc/rex/accounts.jsonc ]; then printf 'accounts=%s\n' "$(base64 < /etc/rex/accounts.jsonc | tr -d '\n')"; elif [ -e /etc/rex/accounts.jsonc ]; then echo accounts=unreadable; fi
 true
-"#;
+"#
+);
 
 impl Facts {
     /// What [`PROBE`] printed.

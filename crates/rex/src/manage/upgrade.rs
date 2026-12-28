@@ -141,7 +141,7 @@ struct Artifact {
     size: u64,
 }
 
-fn hex(s: &str, n: usize) -> bool {
+pub(super) fn hex(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -293,7 +293,7 @@ impl Runtime {
             return Activation::Pending;
         }
         // A lower negotiated revision is normal for an older client.
-        if self.selected == 0 || self.selected > self.maximum || verified_build(version).is_some_and(|(known, max)| known == commit && max != self.maximum) {
+        if !hex(commit, 40) || self.selected == 0 || self.selected > self.maximum || verified_build(version).is_some_and(|(known, max)| known == commit && max != self.maximum) {
             return Activation::Unverified;
         }
         Activation::Active
@@ -546,7 +546,8 @@ impl Plan {
         ]
         .map(shell_word)
         .join(" ");
-        format!("sh -c {} olo-rex-update {args}", shell_word(include_str!("update.sh")))
+        const UPDATE: &str = concat!(include_str!("version.sh"), include_str!("update.sh"));
+        format!("sh -c {} olo-rex-update {args}", shell_word(UPDATE))
     }
 }
 

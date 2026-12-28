@@ -230,7 +230,9 @@ impl Server {
 /// of the host's; with `CHECK` set before it, it has the package
 /// manager ask Rex's own repository what is there (apt: that source's
 /// lists alone, read again), so that a newer version is known of.
-pub const MORE: &str = r#"for u in rex-login-server.service rex.service; do
+pub const MORE: &str = concat!(
+    include_str!("manage/version.sh"),
+    r#"for u in rex-login-server.service rex.service; do
   if systemctl is-active --quiet "$u" 2>/dev/null; then printf 'began.%s=%s\n' "$u" "$(systemctl show -p ActiveEnterTimestampMonotonic --value "$u" 2>/dev/null)"; fi
   if systemctl is-failed --quiet "$u" 2>/dev/null; then
     printf 'failed.%s=1\n' "$u"
@@ -246,7 +248,7 @@ if command -v runuser >/dev/null 2>&1; then
   ps -eo user:32=,args= 2>/dev/null | awk '$2 ~ /(^|\/)rex$/ && $3 == "server" && $4 == "run" { at = ""; for (i = 5; i < NF; i++) if ($i == "--listen") at = $(i + 1); print $1, at }' | sort -u | while read -r u at; do
     if open=$(runuser -u "$u" -- rex --autostart=false --timeout 5s ${at:+-S "$at"} ls -q 2>/dev/null); then
       printf 'sessions=%s:%s\n' "$u" "$(printf '%s' "$open" | grep -c .)"
-      if v=$(runuser -u "$u" -- rex --autostart=false --timeout 5s ${at:+-S "$at"} api call server.version 2>/dev/null); then
+      if v=$(rex_report runuser -u "$u" -- rex --autostart=false --timeout 5s ${at:+-S "$at"} api call server.version 2>/dev/null); then
         printf 'running=%s:%s\n' "$u" "$(printf '%s' "$v" | tr -d '\n')"
       fi
     fi
@@ -269,7 +271,8 @@ elif command -v rpm >/dev/null 2>&1; then
   fi
 fi
 true
-"#;
+"#
+);
 
 impl Server {
     /// Keep the exact index candidate for comparing with the release feed.
@@ -301,6 +304,8 @@ impl Server {
                 "running" => {
                     if let Some((account, json)) = value.split_once(':')
                         && let Ok(v) = serde_json::from_str::<crate::ServerVersion>(json)
+                        && !v.version.is_empty()
+                        && upgrade::hex(&v.commit, 40)
                     {
                         let runtime = upgrade::Runtime { version: v.version, commit: v.commit, maximum: v.api_revision, selected: 0 };
                         self.upgrade.accounts.push((account.to_owned(), runtime));

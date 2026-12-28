@@ -139,7 +139,8 @@ fn outer(pins: &Path, previous: &str) -> Result {
     if Path::new("/usr/lib/systemd/system").is_dir() {
         run.arg("--ro-bind").arg(dir.join("empty")).arg("/usr/lib/systemd/system");
     }
-    for tool in ["bash", "sh", "uname", "id", "getent", "readlink", "mkdir", "cp", "mktemp", "sha256sum", "cut", "chmod", "tar", "gzip", "wc", "head", "sed", "grep", "rm", "ln", "mv"] {
+    for tool in ["bash", "sh", "uname", "id", "getent", "readlink", "mkdir", "cp", "mktemp", "sha256sum", "cut", "chmod", "tar", "gzip", "wc", "head", "timeout", "tr", "sed", "grep", "rm", "ln", "mv"]
+    {
         let path = format!("/usr/bin/{tool}");
         run.args(["--ro-bind", &path, &path]);
     }

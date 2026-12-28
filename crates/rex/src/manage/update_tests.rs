@@ -70,6 +70,12 @@ async fn independently_restarted_login_accounts_report_only_the_remaining_older_
     updated.add(&activated("alice"));
     updated.add(&activated("bo"));
     assert_eq!(updated.upgrade.pending_accounts().count(), 0);
+    for commit in ["short".to_owned(), "x".repeat(40)] {
+        updated.add(&format!("running=other:{{\"rex_version\":\"1.0.1\",\"commit\":\"{commit}\",\"api_revision\":31}}\n"));
+        assert_eq!(updated.upgrade.accounts.len(), 2);
+        let invalid = upgrade::Runtime { version: "1.0.1".into(), commit: commit.clone(), maximum: 31, selected: 31 };
+        assert_eq!(invalid.activation_against("1.0.1", &commit), Activation::Unverified);
+    }
     assert_eq!(host.receipt.len(), 1);
 }
 
@@ -372,6 +378,50 @@ async fn an_interrupted_or_unverified_package_transaction_never_retries() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn ssh_version_reader_rejects_partial_oversized_or_ambiguous_reports() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = crate::script_dir();
+    let binary = scratch.path().join("rex");
+    let read = |body: &str| {
+        fs::write(&binary, format!("#!/bin/sh\n[ \"$1\" = version ] || exit 9\n{body}\n")).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let probe = concat!(include_str!("version.sh"), "\nrex_build \"$1\" || exit 1\nprintf '%s\\n%s\\n' \"$rex_release\" \"$rex_commit\"");
+        std::process::Command::new("/bin/sh").env_clear().env("PATH", "/usr/bin:/bin").args(["-c", probe, "probe"]).arg(&binary).output().unwrap()
+    };
+
+    let report = format!("rex 1.0.1\ncommit: {STABLE}\n");
+    let print = format!("printf '%s' '{report}'");
+    let room = 65536 - report.len();
+    let exact = read(&format!("{print}\nprintf '%{room}s' ''"));
+    assert!(exact.status.success());
+    assert_eq!(exact.stdout, format!("rex 1.0.1\n{STABLE}\n").as_bytes());
+    for body in [
+        format!("{print}\nprintf '%{}s' ''", room + 1),
+        format!("{print}\nprintf '\\000'"),
+        format!("{print}\necho 'commit: {STABLE}'"),
+        format!("{print}\nexit 7"),
+        print.replace(STABLE, "a"),
+        print.replace(STABLE, &"x".repeat(40)),
+    ] {
+        let rejected = read(&body);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "runs the five-second managed host deadline"]
+fn ssh_version_deadline_includes_waiting_for_the_program_to_exit() {
+    let command = concat!(include_str!("version.sh"), "\nrex_report /bin/sh -c 'printf partial; exec 1>&-; exec /usr/bin/sleep 20'");
+    let result = std::process::Command::new("/bin/sh").env_clear().env("PATH", "/usr/bin:/bin").args(["-c", command]).output().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn personal_install_and_update_verify_the_archive_without_starting_a_service() {
     use sha2::{Digest, Sha256};
@@ -386,7 +436,7 @@ async fn personal_install_and_update_verify_the_archive_without_starting_a_servi
     let home = scratch.path();
     let tools = home.join("tools");
     fs::create_dir(&tools).unwrap();
-    for name in ["sh", "mkdir", "cp", "mktemp", "sha256sum", "cut", "chmod", "tar", "gzip", "wc", "head", "sed", "grep", "rm", "ln", "mv"] {
+    for name in ["sh", "mkdir", "cp", "mktemp", "sha256sum", "cut", "chmod", "tar", "gzip", "wc", "head", "timeout", "tr", "sed", "grep", "rm", "ln", "mv"] {
         symlink(format!("/usr/bin/{name}"), tools.join(name)).unwrap();
     }
     executable(&tools.join("id"), "#!/bin/sh\necho 1000\n");
@@ -402,10 +452,7 @@ cp "$HOME/release" "$2"
     let settings = home.join(".config/rex/settings");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(&settings, "leave this intact").unwrap();
-    let cancel = AtomicBool::new(false);
-    for (version, commit, switch) in [("1.0.1", STABLE, None), ("1.1.0-snapshot.3930", SNAPSHOT, Some(Channel::Snapshot))] {
-        let previous = fs::read(&target).ok();
-        let program = format!("#!/bin/sh\n[ \"$1\" = version ] || exit 1\necho 'rex {version}'\necho 'commit: {commit}'\n");
+    let stage = |host: &mut Machine<'_>, program: &str| {
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         let mut header = tar::Header::new_gnu();
         header.set_size(program.len() as u64);
@@ -415,6 +462,26 @@ cp "$HOME/release" "$2"
         let archive = tar.into_inner().unwrap().finish().unwrap();
         host.size = archive.len();
         host.sha = Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
+        archive
+    };
+    let cancel = AtomicBool::new(false);
+    for (version, commit, switch) in [("1.0.1", STABLE, None), ("1.1.0-snapshot.3930", SNAPSHOT, Some(Channel::Snapshot))] {
+        let previous = fs::read(&target).ok();
+        let program = format!("#!/bin/sh\n[ \"$1\" = version ] || exit 1\necho 'rex {version}'\necho 'commit: {commit}'\n");
+        // The declared size and hash match these archives. A plausible prefix
+        // alone must never replace the installed executable.
+        if previous.is_some() {
+            for bad in ["printf '%65536s' ''", "printf 'commit: \\n'", "printf 'rex 1.0.1\\n'", "exit 9"] {
+                let archive = stage(&mut host, &format!("{program}{bad}\n"));
+                fs::write(home.join("release"), archive).unwrap();
+                let plan = look(&mut host, true).await.unwrap().update_plan(switch).unwrap();
+                let failure = upgrade::apply(&mut host, &plan, true, &cancel, &mut |_| {}).await.unwrap_err();
+                assert!(failure.why.contains("verifying the download"), "{failure}");
+                assert_eq!(fs::read(&target).ok(), previous);
+                assert_eq!(fs::read_to_string(&settings).unwrap(), "leave this intact");
+            }
+        }
+        let archive = stage(&mut host, &program);
         let before = look(&mut host, true).await.unwrap();
         let plan = before.update_plan(switch).unwrap();
         assert_eq!(plan.method, Installation::User);

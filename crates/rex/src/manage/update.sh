@@ -20,9 +20,8 @@ case "$method" in
 esac
 if [ "$method" != --user ]; then [ "$(id -u)" = 0 ] || exit 1; fi
 check_version() {
-    report=$("$1" version)
-    [ "$(printf '%s\n' "$report" | head -n 1)" = "rex $2" ]
-    [ "$(printf '%s\n' "$report" | sed -n 's/^commit: //p')" = "$3" ]
+    rex_build "$1" || return 1
+    [ "$rex_release" = "rex $2" ] && [ "$rex_commit" = "$3" ]
 }
 check_previous() {
     [ ! -L "$bin/rex" ]

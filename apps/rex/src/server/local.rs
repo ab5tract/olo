@@ -73,6 +73,35 @@ fn source(method: Installation, text: &str) -> Option<Channel> {
     Channel::parse(name)
 }
 
+// Check the entire reply before accepting the version or commit. An executable
+// can close its output pipe without exiting, so the deadline covers both.
+async fn build_commit(exe: &Path, version: &str, deadline: std::time::Duration) -> Result<String, &'static str> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt as _;
+    const LIMIT: usize = 64 * 1024;
+
+    let probe = async {
+        let mut child = tokio::process::Command::new(exe).arg("version").env_clear().stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| ADMIN)?;
+        let mut bytes = Vec::new();
+        let n = child.stdout.take().ok_or(ADMIN)?.take((LIMIT + 1) as u64).read_to_end(&mut bytes).await.map_err(|_| ADMIN)?;
+        if n > LIMIT || !child.wait().await.map_err(|_| ADMIN)?.success() {
+            return Err(ADMIN);
+        }
+        let report = std::str::from_utf8(&bytes).map_err(|_| ADMIN)?;
+        let mut lines = report.lines();
+        if report.contains('\0') || lines.next().and_then(|l| l.strip_prefix("rex ")) != Some(version) || lines.any(|l| l.starts_with("rex ")) {
+            return Err(ADMIN);
+        }
+        let mut commits = report.lines().filter(|line| line.starts_with("commit:"));
+        let commit = commits.next().and_then(|line| line.strip_prefix("commit: ")).ok_or(ADMIN)?;
+        if commits.next().is_some() || commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ADMIN);
+        }
+        Ok(commit.to_owned())
+    };
+    tokio::time::timeout(deadline, probe).await.map_err(|_| ADMIN)?
+}
+
 fn installed() -> Result<Installed, String> {
     let metadata = fs::symlink_metadata(EXE).map_err(|_| ADMIN)?;
     if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
@@ -105,14 +134,10 @@ fn installed() -> Result<Installed, String> {
         return Err(ADMIN.into());
     }
     let version = upgrade::package_version(method, package.version()).ok_or(ADMIN)?;
-    let output = std::process::Command::new(EXE).arg("version").env_clear().stdin(std::process::Stdio::null()).output().map_err(|_| ADMIN)?;
-    let report = String::from_utf8(output.stdout).map_err(|_| ADMIN)?;
-    let commit = report.lines().find_map(|line| line.strip_prefix("commit: ")).filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())).ok_or(ADMIN)?;
-    if !output.status.success() || report.lines().next().and_then(|line| line.strip_prefix("rex ")) != Some(version.as_str()) {
-        return Err(ADMIN.into());
-    }
+    // PackageKit and filesystem checks run in spawn_blocking.
+    let commit = tokio::runtime::Handle::current().block_on(build_commit(Path::new(EXE), &version, std::time::Duration::from_secs(5)))?;
     let units = UNITS.iter().map(|name| systemd::unit_state(name).map_err(|_| ADMIN)).collect::<Result<Vec<_>, _>>()?;
-    Ok(Installed { method, channel, source: repo, id: package.id, arch, version, commit: commit.to_owned(), units })
+    Ok(Installed { method, channel, source: repo, id: package.id, arch, version, commit, units })
 }
 
 fn choose(before: &Installed, updates: &[Package]) -> Result<(String, String), String> {
@@ -312,6 +337,43 @@ pub(crate) async fn apply(plan: Plan, cancel: Arc<AtomicBool>, progress: impl Fn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn package_version_needs_one_complete_bounded_report_and_a_successful_exit() {
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+        let private = crate::test_dir::with_limit("rx-", 70);
+        let exe = private.path().join("rex");
+        let script = |body: &str| {
+            fs::write(&exe, format!("#!/bin/sh\n[ \"$1\" = version ] || exit 8\n{body}\n")).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let commit = "a".repeat(40);
+        let report = format!("rex 1.0.1\ncommit: {commit}\n");
+        let print = format!("printf '%s' '{report}'");
+        let room = 65536 - report.len();
+        let probe = || build_commit(&exe, "1.0.1", Duration::from_secs(5));
+        script(&format!("{print}\nprintf '%{room}s' ''"));
+        assert_eq!(probe().await.unwrap(), commit);
+        for body in [
+            format!("{print}\nprintf '%{}s' ''", room + 1),
+            format!("{print}\nprintf '\\000'"),
+            format!("{print}\necho 'commit: {commit}'"),
+            format!("{print}\necho 'rex 1.0.1'"),
+            format!("{print}\nexit 3"),
+            print.replace("1.0.1", "1.0.2"),
+            print.replace(&commit, "a"),
+            print.replace(&commit, &"x".repeat(40)),
+        ] {
+            script(&body);
+            assert_eq!(probe().await.unwrap_err(), ADMIN);
+        }
+        for close in ["", "exec 1>&-"] {
+            script(&format!("{print}\n{close}\nexec /usr/bin/sleep 10"));
+            let hung = build_commit(&exe, "1.0.1", Duration::from_millis(200));
+            assert_eq!(tokio::time::timeout(Duration::from_secs(2), hung).await.unwrap().unwrap_err(), ADMIN);
+        }
+    }
 
     #[test]
     fn a_replaced_or_custom_local_connection_cannot_confirm_package_activation() {

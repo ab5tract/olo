@@ -244,7 +244,7 @@ impl Packages {
             run.arg("--bind").arg(root.join(dir)).arg(target);
         }
         run.arg("--ro-bind").arg(root.join("tools")).arg("/tools");
-        for tool in ["sh", "id", "cat", "cmp", "cp", "cut", "grep", "head", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum", "basename", "dirname"] {
+        for tool in ["sh", "id", "cat", "cmp", "cp", "cut", "grep", "head", "timeout", "tr", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum", "basename", "dirname"] {
             let path = format!("/usr/bin/{tool}");
             run.args(["--ro-bind", &path, &path]);
         }
