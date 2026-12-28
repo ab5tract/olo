@@ -154,3 +154,84 @@ fn bulk_close_never_expands_its_scope_after_the_first_reply_and_keeps_partial_un
         }
     }
 }
+
+#[test]
+fn balance_after_close_yields_to_a_newer_drag() {
+    let Some(hub) = crate::ui::workspace_actions::transfer_fixture("hub::workspace_dispatch::close_checks::balance_after_close_yields_to_a_newer_drag") else { return };
+    hub.rt.block_on(async {
+        for case in ["off", "drag", "event", "wrong-id", "replaced", "balanced"] {
+            tokio::time::timeout(Duration::from_secs(4), close_middle(&hub, case)).await.unwrap();
+        }
+    });
+}
+
+async fn close_middle(hub: &Arc<RexHub>, case: &str) {
+    const BALANCE: &str = "client.setting.interface.splits_focus.autobalance";
+    crate::settings::otalk::update(|settings| settings.apply(BALANCE, &json!({"value":case != "off"}))).unwrap();
+    let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+    let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+    let ep = RexEndpoint::Unix(PathBuf::new());
+    let mut host = HostRuntime::test_connected("lab", HashMap::new());
+    host.control = Some(ctrl.clone());
+    host.window_tx = Some(tx);
+    host.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Test".into() });
+    hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+
+    let layout = |closed, revision, ratio: f64| {
+        let mut server = snapshot(false, closed, case == "replaced" && closed > 0);
+        server.revision = revision;
+        server.windows[0].layers[0].layout.as_mut().unwrap().split.as_mut().unwrap().ratio = ratio;
+        server
+    };
+    let mut server = layout(0, 1, 2. / 3.);
+    hub.inner.ingest_session("lab", &ctrl, &ep, server.clone(), 1, &[]).await;
+    let plan = workspace::Closing::at(&server, None, Some("a"), false).unwrap();
+    let response = hub.workspace_edit("lab", &server, Edit::Close(plan), None);
+    let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+    let worker = job.run(&hub.inner, "lab", &ctrl, &ep);
+    tokio::pin!(worker);
+    loop {
+        let (call, reply) = tokio::select! {
+            _ = &mut worker => break,
+            Some(rpc) = wire.recv() => rpc,
+        };
+        let args = &call["payload"];
+        assert_eq!(args["session_id"], "s");
+        let answer = match call["method"].as_str().unwrap() {
+            "session.view" => json!(server),
+            "block.close" => {
+                assert_eq!(server.revision, 1);
+                assert_eq!(args["block_id"], "a");
+                server = layout(1, 2, 2. / 3.);
+                if case == "drag" {
+                    server = layout(1, 3, 0.72);
+                } else if case == "event" {
+                    // The event reaches Rex before the older view reply.
+                    hub.inner.ingest_session("lab", &ctrl, &ep, layout(1, 3, 0.72), 3, &[]).await;
+                }
+                json!({"revision":2,"block_id":if case == "wrong-id" { "gone" } else { "a" }})
+            }
+            "session.resize_pane" => {
+                assert_eq!(case, "balanced");
+                assert_eq!(server.revision, 2);
+                assert_eq!(args, &json!({"session_id":"s","before_block_id":"k","after_block_id":"b","direction":"horizontal","ratio":0.5}));
+                server = layout(1, 3, 0.5);
+                json!({"revision":3})
+            }
+            _ => panic!("Unexpected request {call}"),
+        };
+        reply.send(answer).unwrap();
+    }
+    assert_eq!(response.await.unwrap()["revision"], 2);
+    let state = hub.state.lock().unwrap();
+    let live = &state.hosts["lab"].sessions["s"];
+    assert!(live.find_block("a").is_none());
+    assert_eq!(
+        live.windows[0].layers[0].layout.as_ref().unwrap().split.as_ref().unwrap().ratio,
+        match case {
+            "balanced" => 0.5,
+            "drag" | "event" => 0.72,
+            _ => 2. / 3.,
+        }
+    );
+}

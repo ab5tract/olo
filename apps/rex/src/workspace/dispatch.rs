@@ -256,6 +256,12 @@ impl Request {
                     h.remember_close(ctrl, links, &partial, until);
                 }
             }
+            if plan.scope == workspace::Close::Pane
+                && let [closed] = plan.panes.as_slice()
+                && let Ok(answer) = &result
+            {
+                self.balance_closed(hub, host, ctrl, &current, closed, answer).await;
+            }
             if plan.scope == workspace::Close::Session && result.is_ok() {
                 return result;
             }
@@ -402,6 +408,50 @@ impl Request {
             *confirmed += 1;
         }
         Ok(last)
+    }
+
+    /// A drag can reach the server while Close is pending. Balance only
+    /// the surviving panes at the revision the last change confirmed.
+    async fn balance_closed(&self, hub: &RexHubInner, host: &str, ctrl: &ControlClient, before: &SessionView, closed: &str, answer: &Value) {
+        let Some((window, layer, _)) = before.find_block(closed) else { return };
+        if layer.blocks.len() < 3 || answer["block_id"].as_str() != Some(closed) || !workspace::preferences().autobalance {
+            return;
+        }
+        let Some(pane) = layer.blocks.iter().find(|b| b.block_id != closed).map(|b| b.block_id.as_str()) else { return };
+        let survivors: std::collections::HashSet<_> = layer.blocks.iter().map(|b| b.block_id.as_str()).filter(|&id| id != closed).collect();
+        let mut revision = answer["revision"].as_u64();
+        let mut previous = before.revision;
+        let sid = &before.session_id;
+        let mut adjusted = std::collections::HashSet::new();
+        while let Some(expected) = revision.filter(|r| *r > previous) {
+            let Ok(reply) = ctrl.session_view(sid).await else { return };
+            let view = reply.payload;
+            if view.session_id != *sid || view.revision != expected || view.find_block(closed).is_some() {
+                return;
+            }
+            let Some((tab, current, _)) = view.find_block(pane) else { return };
+            if window.window_id != tab.window_id || layer.layer_id != current.layer_id || current.blocks.iter().map(|b| b.block_id.as_str()).collect::<std::collections::HashSet<_>>() != survivors {
+                return;
+            }
+            let mut changes = workspace::balance(tab, pane).into_iter();
+            let Some((split, ratio)) = changes.next() else { return };
+            if !adjusted.insert(split.clone()) || self.allowed(ctrl).is_err() {
+                return;
+            }
+            {
+                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let local = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).and_then(|h| h.sessions.get(sid));
+                if local.is_none_or(|v| v.revision > expected) {
+                    return;
+                }
+            }
+            let Ok(resized) = ctrl.session_resize_in_view(&view, pane, &split, ratio).await else { return };
+            if changes.len() == 0 {
+                return;
+            }
+            previous = expected;
+            revision = resized.payload["revision"].as_u64();
+        }
     }
 
     fn divider_edits(&self, view: &SessionView) -> Result<Vec<(String, f64)>, String> {
