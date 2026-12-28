@@ -220,6 +220,7 @@ impl ClipboardGrant {
 pub(crate) struct ClipboardWrite {
     grant: ClipboardGrant,
     stamp: u64,
+    local_copies: u64,
     text: String,
 }
 
@@ -232,11 +233,12 @@ impl std::fmt::Debug for ClipboardWrite {
 impl ClipboardWrite {
     pub(super) fn new(grant: ClipboardGrant, text: String) -> Self {
         let stamp = CLIPBOARD_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
-        Self { grant, stamp, text }
+        Self { grant, stamp, local_copies: olo_kit::clipboard::copies(), text }
     }
 
     fn current(&self, state: &Mutex<HubState>) -> bool {
-        self.stamp == CLIPBOARD_WRITES.load(std::sync::atomic::Ordering::Relaxed) && self.grant.current(state)
+        // Copies from other views in this process also supersede the request.
+        self.stamp == CLIPBOARD_WRITES.load(std::sync::atomic::Ordering::Relaxed) && self.local_copies == olo_kit::clipboard::copies() && self.grant.current(state)
     }
 
     pub(crate) fn into_text(self, hub: &RexHub) -> Option<String> {

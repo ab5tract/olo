@@ -1030,7 +1030,7 @@ fn queued_host_copies_observe_clipboard_revocation_before_writing() {
     drawn(&desk.window, |_| ());
     assert_eq!(copied(), "second");
 
-    for source in ["bridge", "selection"] {
+    for source in ["bridge", "selection", "later copy"] {
         desk.hub.state.lock().unwrap().settings.host_policies.get_mut("local").unwrap().allow_remote_control = true;
         let (ready, paused) = std::sync::mpsc::channel();
         let (resume, wait) = std::sync::mpsc::channel();
@@ -1045,10 +1045,16 @@ fn queued_host_copies_observe_clipboard_revocation_before_writing() {
         } else {
             desk.event("session_event", event("old selection"));
         }
-        desk.hub.state.lock().unwrap().settings.host_policies.get_mut("local").unwrap().allow_remote_control = false;
+        let expected = if source == "later copy" {
+            olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string("new local copy".into()));
+            "new local copy"
+        } else {
+            desk.hub.state.lock().unwrap().settings.host_policies.get_mut("local").unwrap().allow_remote_control = false;
+            "second"
+        };
         resume.send(()).unwrap();
         drawn(&desk.window, |_| ());
-        assert_eq!(copied(), "second", "{source}");
+        assert_eq!(copied(), expected, "{source}");
     }
 }
 
