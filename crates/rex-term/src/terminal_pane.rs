@@ -422,6 +422,21 @@ pub struct PanePaintArgs<'a> {
     pub predicted: Option<&'a crate::predict::Overlay>,
 }
 
+// Smooth resize can keep the previous frame on screen after the terminal
+// has rewrapped. Clear the motion history while those grids differ. The
+// caret still paints and blinks on the held frame.
+fn cursor_motion_at(position: Option<(u16, u16)>, smooth_resize: bool, frame: &crate::frame::Frame, term: &GhosttyTerminal) -> Option<(u16, u16)> {
+    let at = position?;
+    if smooth_resize {
+        let (cols, rows) = term.size();
+        let first = frame.rows.get(frame.order.first()?)?;
+        if frame.order.len() != usize::from(rows) || first.row.cells.len() != usize::from(cols) {
+            return None;
+        }
+    }
+    Some(at)
+}
+
 /// Paint one terminal pane into `rect` and return cursor bounds (in window pixels) for IME positioning.
 pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>, visual: &PaneVisualState) -> Option<Bounds<Pixels>> {
     let PanePaintArgs { term, frame, theme, metrics: m, focused, window_active, copy_mode, search_matches, hover_link, preedit, predicted } = args;
@@ -727,11 +742,12 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         } else {
             std::time::Duration::ZERO
         };
+        let motion = if m.style.cursor_effect.is_some() || look.glide.is_some() { cursor_motion_at(position, m.style.smooth_resize, frame, term) } else { None };
         let arrival = visual.focus_trail.as_ref().and_then(|trail| {
             if !focused {
                 return None;
             }
-            if let Some(at) = position.filter(|_| m.style.cursor_effect.is_some() && !caret.password_input) {
+            if let Some(at) = motion.filter(|_| m.style.cursor_effect.is_some() && !caret.password_input) {
                 trail.arrival(frame.owner, at, origin, (cw, ch))
             } else {
                 trail.clear();
@@ -742,7 +758,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
             caret.visible = visible;
             g.paint_again_within(delay);
         }
-        let at = position.filter(|_| caret.visible && !caret.password_input);
+        let at = motion.filter(|_| caret.visible && !caret.password_input);
         if let Some(step) = visual.motion.step(now, frame.owner, at, m.style.cursor_effect, arrival) {
             step.paint(g, origin, m, cursor_color, &ansi16);
         }
@@ -1478,133 +1494,7 @@ fn draw_box(out: &mut Vec<Shape>, (rx, ry, rw, rh): (f32, f32, f32, f32), c: cha
 }
 
 #[cfg(test)]
-mod appearance_tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn ideographic_spaces_go_through_the_selected_fonts() {
-        assert!(!wants_color_emoji("\u{3000}", true));
-        assert!(!wants_color_emoji("\u{2003}", false));
-        assert!(wants_color_emoji("😃", true));
-    }
-
-    #[test]
-    fn rounded_fills_keep_the_same_straight_edges_as_flat_cells() {
-        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
-            for origin in [263., 73., -17., 0.] {
-                let first = cell_start(origin, scale);
-                let cell = (10. * scale).ceil() / scale;
-                for offset in [0., 1., 3., 74., 77., 79.] {
-                    let start = (first + offset * cell) * scale;
-                    let flat = (origin + offset * cell) * scale;
-                    assert!((start - start.round()).abs() < 0.001);
-                    assert!(start.round() + 0.5 >= flat - 0.001 && start.round() - 0.5 < flat);
-                }
-            }
-        }
-        // At the color change in a five-cell selection on a 1.5× grid.
-        assert_eq!(cell_start(263., 1.5) * 1.5 + 77. * 15., 1549.);
-    }
-
-    #[test]
-    fn isolated_edge_backgrounds_end_at_the_grid_boundary() {
-        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
-            let cw = (7.0 * scale).ceil() / scale;
-            for (col, span) in [(0, 1), (79, 1), (78, 2), (79, 2)] {
-                let (x, width) = background_span(col, span, 80, cw);
-                assert_eq!((x * scale).round(), col as f32 * (7.0 * scale).ceil());
-                assert_eq!(((x + width) * scale).round(), (col + span).min(80) as f32 * (7.0 * scale).ceil());
-            }
-        }
-    }
-
-    #[test]
-    fn cursor_strokes_follow_device_pixels_and_default_to_the_existing_shape() {
-        let native = CursorLook::default();
-        assert_eq!(native.radius(8., 17.), px(0.));
-        for scale in [1., 1.25, 1.5, 1.75, 2.] {
-            let line = 1. / scale;
-            assert_eq!(native.stroke(line, 2.), (2., 1.));
-            for width in [0.5, 1., 1.5, 2., 2.5, 3.] {
-                let look = CursorLook { thickness: Some(width), rounded: true, ..native };
-                let (drawn, alpha) = look.stroke(line, 2.);
-                assert!((drawn * alpha * scale - width).abs() < 0.001);
-                assert!(look.radius(drawn, 17.) <= px(drawn * 0.5));
-            }
-        }
-    }
-
-    #[test]
-    fn blink_stops_at_blur_and_restarts_visible_at_focus_or_after_motion() {
-        let visual = PaneVisualState::default();
-        let style = PaneStyle::default();
-        assert_eq!(style.blink_ms, None);
-        assert_eq!(style.cursor_effect, None);
-        assert!(!style.smooth_resize && !style.display_p3);
-        let at = Duration::from_millis;
-        let caret = Some(((3, 2), 500));
-        assert_eq!(visual.blink_at(at(0), None), None);
-        assert_eq!(visual.blink_at(at(30), caret), Some((true, 0.5)));
-        assert_eq!(visual.blink_at(at(530), caret), Some((false, 0.5)));
-        assert_eq!(visual.blink_at(at(625), None), None);
-        assert_eq!(visual.blink_at(at(640), caret), Some((true, 0.5)));
-        assert_eq!(visual.blink_at(at(1140), caret), Some((false, 0.5)));
-        assert_eq!(visual.blink_at(at(1150), Some(((4, 2), 500))), Some((true, 0.5)));
-    }
-
-    #[test]
-    fn changing_the_blink_interval_starts_a_full_visible_period() {
-        let visual = PaneVisualState::default();
-        let at = Duration::from_millis;
-        let bar = |ms| Some(((2, 5), ms));
-        assert_eq!(visual.blink_at(at(0), bar(500)), Some((true, 0.5)));
-        assert_eq!(visual.blink_at(at(720), bar(500)), Some((false, 0.28)));
-        assert_eq!(visual.blink_at(at(750), bar(700)), Some((true, 0.7)));
-        assert_eq!(visual.blink_at(at(1450), bar(700)), Some((false, 0.7)));
-    }
-
-    #[test]
-    fn rounding_only_changes_the_outer_ends_of_a_selection() {
-        let selected = Some((2, 6));
-        assert_eq!(selection_ends(selected, false, 2, 1), (false, false));
-        assert_eq!(selection_ends(selected, true, 2, 1), (true, false));
-        assert_eq!(selection_ends(selected, true, 3, 1), (false, false));
-        assert_eq!(selection_ends(selected, true, 5, 2), (false, true));
-        assert_eq!(selection_ends(Some((3, 3)), true, 2, 2), (true, true));
-    }
-
-    #[test]
-    fn both_selection_colors_come_from_the_original_cell() {
-        let (ink, paper, accent) = (Rgb::new(1, 2, 3), Rgb::new(4, 5, 6), Rgb::new(7, 8, 9));
-        assert_eq!(selected_colors(&PaneStyle::default(), ink, paper, None, accent), (ink, accent));
-        let invert = PaneStyle { selection_fg: SelectionColor::CellBackground, selection_bg: SelectionColor::CellForeground, ..Default::default() };
-        assert_eq!(selected_colors(&invert, ink, paper, Some(accent), accent), (paper, ink));
-    }
-
-    #[test]
-    fn pane_synthesis_respects_the_selected_emphasis() {
-        assert_eq!(pane_raster(&PaneStyle::default(), true, true), olo_kit::FontRaster::default());
-        let mut style = PaneStyle { synthesize: true, smoothing: false, ..Default::default() };
-        let raster = pane_raster(&style, true, true);
-        assert!(raster.no_smoothing && raster.synthesize_italic && raster.synthesize_bold);
-        style.bold = false;
-        style.smoothing = true;
-        let raster = pane_raster(&style, true, true);
-        assert!(!raster.no_smoothing && raster.synthesize_italic && !raster.synthesize_bold);
-        assert_eq!(pane_raster(&style, false, false), olo_kit::FontRaster::default());
-    }
-
-    #[test]
-    fn the_selected_face_can_disable_emphasis_and_ligatures() {
-        let choices = PaneStyle { face: Some("Medium".into()), bold: false, italic: false, ..Default::default() };
-        let font = pane_font(&choices, Some("Example Mono"), true, true);
-        assert_eq!(font.weight, FontWeight::NORMAL);
-        assert_eq!(font.style, FontStyle::Normal);
-        assert_eq!(font.face_style.as_ref().map(AsRef::<str>::as_ref), Some("Medium"));
-        assert_eq!(font.features.is_calt_enabled(), Some(false));
-    }
-}
+mod appearance_tests;
 
 #[cfg(test)]
 mod image_tests {
