@@ -1661,22 +1661,46 @@ command and report that fallback.
 
 #### Finding the dev programs for tsession
 
-Jato dev chooses its own target directory. It ignores `CARGO_TARGET_DIR`
-and rejects `--target-dir` and `--artifact-dir`. Get the path from the
-`olo-app-server` executable in Cargo's build messages, then export it
-for [tsession](../tools/dev/tsession) and `tools/dev/ui-lint --dev`.
-This Bash example builds OTalk and its headless session tools. Replace
-`olo-otalk` with the package you need for a different app.
+Jato dev chooses its own target directory and can replace it on the
+next build. For [tsession](../tools/dev/tsession) and `tools/dev/ui-lint --dev`,
+use `--export-executables` if `jato --help` lists it. This keeps builds
+and tests in the same compiler cache. The [export helper](../tools/dev/dev-artifacts)
+puts the programs beside one another so they can find their helpers.
+`tools/dev/otalk --build` and `tools/dev/test-changed` do this automatically.
+
+This Bash example builds OTalk and its headless session tools. Change
+both the package (`olo-otalk`) and the executable (`otalk`) for another app.
 
 ```bash
-target=$(
+target=$(mktemp -d /var/tmp/olo-dev.XXXXXXXX) &&
+/usr/bin/python3 -IB - "$target" <<'PY' &&
+import runpy, sys
+from pathlib import Path
+export = runpy.run_path("tools/dev/dev-artifacts")["export_executables"]
+export(["jato", "dev", "build", "-p", "app_server", "-p", "olo-session",
+        "-p", "olo-bus", "-p", "olo-fakesound", "-p", "olo-otalk"],
+       Path(sys.argv[1]) / "jato-dev",
+       ["olo-app-server", "olo-session", "olo-bus", "olo-fakesound", "otalk"],
+       cwd=Path.cwd())
+PY
+export CARGO_TARGET_DIR="$target" TSESSION_PROFILE=jato-dev
+```
+
+Remove the temporary directory once the test desktop stops. With
+older Jato, get the path from Cargo's build messages instead and
+finish using the programs before running another Jato command.
+`--message-format` can cause a cold build because Jato has to return
+paths that work outside its shared checkout.
+
+```bash
+bin_dir=$(
     set -o pipefail
-    jato dev build --cargo-profile --message-format=json-render-diagnostics \
+    jato dev build --message-format=json-render-diagnostics \
         -p app_server -p olo-session -p olo-bus -p olo-preview -p olo-fakesound -p olo-otalk |
         /usr/bin/python3 -IB -c '
 import json, sys
 from pathlib import Path
-root = None
+folder = None
 for line in sys.stdin:
     if not line.startswith("{"):
         continue
@@ -1686,18 +1710,19 @@ for line in sys.stdin:
     program = message.get("executable")
     if program and "bin" in message["target"]["kind"]:
         path = Path(program)
-        if path.is_absolute() and path.parts[-2:] == ("debug", "olo-app-server"):
-            root = path.parent.parent
-if root is None:
+        if path.is_absolute() and path.name == "olo-app-server" and path.parent.name in ("jato-dev", "debug"):
+            folder = path.parent
+if folder is None:
     sys.exit("No olo-app-server executable in the build output")
-print(root)'
-) && export CARGO_TARGET_DIR="$target"
+print(folder)'
+) && export CARGO_TARGET_DIR="${bin_dir%/*}" TSESSION_PROFILE="${bin_dir##*/}"
 ```
 
-Continue only if the command succeeds. The two parent directories take
-you from `debug/olo-app-server` to the target directory. Use a private
-profile. Leave the person's desktop and the host's live agent services
-alone.
+Continue only if the command succeeds. Keep the profile
+(`jato-dev` or `debug`) and directory together for the whole test.
+Add `--cargo-profile` if the check depends on the workspace's
+optimization settings. Use a private desktop and leave live sessions
+and agent services alone.
 
 #### Build costs and toolchain
 

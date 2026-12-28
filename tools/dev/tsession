@@ -63,9 +63,12 @@ the desktop ID. It sends SIGKILL to survivors after 3 s, waits for
 them to exit and clears the session's files in the runtime directory.
 Runs as the repo owner when invoked as root. Programs come from
 target/debug by default. TSESSION_PROFILE=release selects target/release.
-For Jato dev builds, add --message-format=json-render-diagnostics to the
-build command. Set CARGO_TARGET_DIR to the directory above debug or
-release in the reported executable path.
+For Jato dev builds, see “Finding the dev programs for tsession” in
+docs/HACKING.md. Prefer --export-executables when available. Older Jato
+reports paths with --message-format=json-render-diagnostics.
+Set TSESSION_PROFILE to the executable’s parent directory
+name (jato-dev, debug or release) and CARGO_TARGET_DIR to the directory
+above it. Use the same settings for start and run.
 """
 import fcntl, glob, json, math, os, pwd, re, runpy, select, shlex, shutil, signal, socket, stat, subprocess, sys, time
 from contextlib import ExitStack, contextmanager, suppress
@@ -87,15 +90,16 @@ BASE, RUNTIME = PATHS["paths"](OWNER.pw_uid)
 # still running there are found too.
 OLD_BASES = [] if PATHS["PRIVATE"] else ["/tmp/olo-dev", "/tmp/tabula-dev"]
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
-# Which build sessions and `run` use: debug, or release to measure speed
-# (tools/dev/bench).
-PROFILE = os.environ.get("TSESSION_PROFILE", "debug")
+# A manual run keeps the debug default. Build hints can suggest the
+# faster Jato profile unless the caller picked a particular directory.
+REQUESTED_PROFILE = os.environ.get("TSESSION_PROFILE")
+PROFILE = REQUESTED_PROFILE or "debug"
 DESKTOP_ID = "OLO_TEST_DESKTOP_ID"
 START_HANG_GUARD = 75
 KILL_HANG_GUARD = 75
 
 def build_command(package):
-    return PATHS["build_hint"]([package], PROFILE)
+    return PATHS["build_hint"]([package], REQUESTED_PROFILE)
 
 
 # A D-Bus daemon for each session's own session bus (busd, `cargo install

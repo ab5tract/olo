@@ -97,14 +97,15 @@ leave normal startup, default handlers and the person’s data alone.
 
 The lead runs Rust commands and larger tests in the shared checkout.
 For a private headless run, `/usr/bin/python3 tools/dev/otalk --build`
-builds the host and session tools with `jato dev` and finds the executables
-for that run. It leaves the calling shell’s environment unchanged.
+builds the host and session tools with `jato dev`. When Jato supports
+`--export-executables`, the script keeps a private copy for the test
+and removes it when the desktop stops. It leaves the calling shell’s
+environment unchanged.
 
 For separate tools, use [HACKING’s target discovery example](../HACKING.md#finding-the-dev-programs-for-tsession).
-Add `-p olo-activity -p olo-screenshot` when you need the desktop helpers.
-Export the discovered target as `CARGO_TARGET_DIR` before running the
-scripts. The host is `$CARGO_TARGET_DIR/debug/otalk`. Jato dev chooses
-the build location and rejects `--target-dir`.
+For the desktop helpers add the packages and executables `olo-activity`
+and `olo-screenshot` to the example. The host is
+`$CARGO_TARGET_DIR/$TSESSION_PROFILE/otalk`.
 
 - `/usr/bin/python3 tools/dev/otalk --build --story --reload` starts a private headless desktop, exercises the Hours change, collects window trees, reviews and pictures and ends that desktop. The command prints the directory containing the evidence.
 - `/usr/bin/python3 tools/dev/otalk experimental --build --reload` starts with OTalk off. It switches the setting while the Command Palette is open, clicks the checkbox in Preferences and checks the O menu. It also checks that Hours keeps its registration across a reload and that an opening or running app prevents the switch from turning off.
@@ -116,14 +117,16 @@ the build location and rejects `--target-dir`.
 - For [performance measurements](MEASUREMENTS.md#reproduce-a-measurement), `/usr/bin/python3 -IB tools/dev/otalk-cost --windows 2 --typing --watch` times editor saves on a private release desktop. It checks the typed note in the focused window and the project order, subtotals and calculation in both windows. Add `--profiles 25 --edits 1` to measure first edits across 25 new profiles.
 - `/usr/bin/python3 tools/dev/otalk --build billing` and `/usr/bin/python3 tools/dev/otalk --build notebook` use the same visual checks. Use `--sample blank` for the empty profiles.
 - `/usr/bin/python3 tools/dev/ui-lint --dev --tiles --all-themes otalk` checks the pilot windows at the standard tile sizes.
-- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to check all thirteen packages in an empty home.
+- `/usr/bin/python3 tools/dev/otalk-pilot` checks the manifests, dependency paths, release inputs and embedded example files. Add `--binary PATH` to check all 17 sample apps in an empty home.
 - `/usr/bin/python3 -IB tools/dev/otalk-game --tiles --menus --scenes` plays Sam on a private desktop with a test speaker. It switches to DeskCalc with Super+Tab, adds Kite Hollow, checks jump height and visits the dedication. A test edit adds shortcuts to the animals, pizza, water and flagpole in the disposable profile. Build the matching Palette beside app_server for the menu check.
-- `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes` resizes running apps, checks the controls and saves pictures. Add `--language de` for the German Hours and Billing layouts. Use `tools/dev/otalk-embedded --desktop-menus` with the same build of Deskbar and Command Palette to check the title tab, both Deskbar menus and search.
+- `/usr/bin/python3 -IB tools/dev/otalk-layouts --matrix --tiles --small --all-sizes` resizes running apps, checks the controls and saves pictures. Add `--language de` for German layouts in Hours, Billing, Pantry, Fieldbook, Roster, Quiz, Mixer, Clatter, Upkeep, Calculator and Screenshot. Use `tools/dev/otalk-embedded --desktop-menus` with the same build of Deskbar and Command Palette to check the title tab, both Deskbar menus and search.
 
 For the game, run `otalk guide games`. For the host and examples,
 use `jato dev test -p olo-otalk -p otalk-examples TESTNAME` with the
-affected packages and test filter. Use `jato dev test --cargo-profile -p otalk-kit --lib`
-for the native gallery. Report any tests Jato skips.
+affected packages and test filter. Run the native gallery with
+`jato dev test -p otalk-kit --lib the_native_gallery`. Add `--cargo-profile`
+to compare with the workspace's optimization settings. Report any tests
+Jato skips.
 Check the source with `cargo fmt -p olo-otalk -- --check`,
 `jato dev check -p olo-otalk --all-targets` and
 `jato dev clippy -p olo-otalk --all-targets --no-deps -- -D warnings`.

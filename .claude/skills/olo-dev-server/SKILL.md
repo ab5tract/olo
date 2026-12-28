@@ -41,11 +41,14 @@ the test filter.
 ```sh
 jato dev check -p PKG --all-targets
 jato dev test -p PKG TESTNAME
-jato dev build --cargo-profile -p PKG -p app_server -p olo-bus -p olo-preview -p olo-fakesound
+jato dev build -p PKG
 ```
 
-For headless checks, [find the dev programs](../../../docs/HACKING.md#finding-the-dev-programs-for-tsession)
-from Cargo's build messages and export `CARGO_TARGET_DIR` for `tsession`.
+For headless checks, [build the app and helpers together](../../../docs/HACKING.md#finding-the-dev-programs-for-tsession).
+Prefer `--export-executables` when Jato offers it. The programs survive
+the next build. Older Jato can report paths with `--message-format`.
+Export the executable's parent directory name as `TSESSION_PROFILE`
+and its parent path as `CARGO_TARGET_DIR`.
 Use `--cargo-profile` on the dev action when the project's profile matters. Report tests Jato skipped. Keep `cargo metadata`, `cargo fmt`
 and custom aliases on Cargo. If Jato is unavailable, use the matching
 Cargo command and report the fallback. Outside release preparation use

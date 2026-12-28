@@ -985,7 +985,7 @@ def main():
         assert os.getppid() == int(os.environ["R3_PARENT_PID"])
         Run(a.scratch).mount_test(a.mount_test)
         return
-    assert PROFILE in ("debug", "release")
+    assert PROFILE in ("debug", "jato-dev", "release")
     assert not a.scratch
     assert os.geteuid() != 0 and PROGRAM.is_file() and (ROOT / "tools/dev/tsession").exists()
     out = a.out.resolve() if a.out else Path(tempfile.mkdtemp(prefix="otalk-faults-", dir=WORK))

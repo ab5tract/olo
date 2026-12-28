@@ -22,6 +22,41 @@ class TestRunners(unittest.TestCase):
         (self.root / "Cargo.toml").write_text('[package]\nname = "demo"\n')
         (self.root / "target").mkdir()
 
+    def test_export_checks_every_program_before_moving_the_first(self):
+        export = runpy.run_path(str(self.tools / "dev-artifacts"))["export_executables"]
+        for mistake in ("duplicate", "not executable", "missing", "wrong directory", "link"):
+            with self.subTest(mistake=mistake):
+                folder = self.root / mistake / "jato-dev"
+                batch = folder / "new"
+                one, two = batch / "a/otalk", batch / "b/olo-session"
+
+                def build(args, **kwargs):
+                    self.assertEqual(args[-2:], ["--export-executables", str(folder)])
+                    for path in (one, two):
+                        path.parent.mkdir(parents=True)
+                        path.touch(mode=0o700)
+                    programs = [dict(name=p.name, path=str(p)) for p in (one, two)]
+                    if mistake == "duplicate":
+                        programs.append(programs[0])
+                    if mistake == "not executable":
+                        two.chmod(0o600)
+                    if mistake == "missing":
+                        programs.pop()
+                    if mistake == "link":
+                        two.unlink()
+                        two.symlink_to(one)
+                    directory = self.root if mistake == "wrong directory" else batch
+                    return Mock(stdout=json.dumps(dict(directory=str(directory), executables=programs)))
+
+                with patch("subprocess.run", side_effect=build) as run:
+                    with self.assertRaises(ValueError):
+                        export(["jato", "dev", "build"], folder, [one.name, two.name], cwd=self.root)
+                    self.assertTrue(one.is_file())
+                    self.assertFalse((folder / one.name).exists())
+                    with self.assertRaises(FileExistsError):
+                        export(["jato", "dev", "build"], folder, [one.name], cwd=self.root)
+                    run.assert_called_once()
+
     def commands(self, tool, args, jato, phases=((),)):
         # Only the stand-ins are on PATH. A release run records the test
         # program on disk, so let the driver stand in for that file too.
@@ -127,6 +162,45 @@ class StayHome(unittest.TestCase):
 
 
 class SessionCommands(unittest.TestCase):
+    def test_session_suggests_the_fast_build_and_uses_the_reported_folder(self):
+        tool = Path(__file__).resolve().parents[1] / "dev/tsession"
+        with patch.dict(os.environ, TSESSION_BUSD="unused", CARGO_TARGET_DIR="/build/tree"):
+            for profile in (None, "jato-dev"):
+                if profile:
+                    os.environ["TSESSION_PROFILE"] = profile
+                else:
+                    os.environ.pop("TSESSION_PROFILE", None)
+                session = runpy.run_path(str(tool))
+                self.assertEqual(session["PROFILE"], profile or "debug")
+                with patch("shutil.which", return_value="/bin/jato"):
+                    hint = session["build_command"]("app_server")
+                    self.assertIn("jato dev build -p app_server --message-format=json-render-diagnostics", hint)
+                    self.assertIn("TSESSION_PROFILE", hint)
+                    self.assertIn("CARGO_TARGET_DIR", hint)
+                with patch("shutil.which", return_value=None):
+                    hint = session["build_command"]("app_server")
+                    self.assertTrue(hint.startswith("cargo build -p app_server"))
+                    if profile:
+                        self.assertIn("TSESSION_PROFILE=debug", hint)
+
+    def test_lint_follows_the_fast_profile_only_under_dev(self):
+        tool = Path(__file__).resolve().parents[1] / "dev/ui-lint"
+        with patch.dict(os.environ, CARGO_TARGET_DIR="/build/tree"), patch("shutil.which", return_value="/bin/jato"):
+            for requested, flags, selected, command in [
+                (None, ["--dev"], "debug", "jato dev build"),
+                ("jato-dev", ["--dev"], "jato-dev", "jato dev build"),
+                ("jato-dev", [], "release", "jato dev build --profile release"),
+                ("debug", ["--dev"], "debug", "jato dev build --cargo-profile"),
+            ]:
+                with self.subTest(requested=requested, flags=flags), patch.object(sys, "argv", ["ui-lint", *flags]):
+                    if requested:
+                        os.environ["TSESSION_PROFILE"] = requested
+                    else:
+                        os.environ.pop("TSESSION_PROFILE", None)
+                    lint = runpy.run_path(str(tool))
+                    self.assertEqual(lint["PROFILE"], selected)
+                    self.assertTrue(lint["build_line"](["olo-app-server"]).startswith(f"{command} -p app_server "))
+
     def test_lint_and_session_suggest_the_selected_build_or_override(self):
         tools = Path(__file__).resolve().parents[1] / "dev"
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp, patch.dict(os.environ, TSESSION_DIR=tmp, CARGO_TARGET_DIR=tmp):

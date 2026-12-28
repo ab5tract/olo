@@ -68,12 +68,13 @@ APP selects an app by its --list name, its directory under apps/ or
 "prefs:PANEL". Case and spaces don't count. An app's name includes
 its other windows. For example, "armada" includes "Armada's Hosts".
 
-While editing, use --dev. Build the selected apps and the programs
-they need with `jato dev build --cargo-profile -p app_server -p
-olo-preview -p olo-fakesound -p PACKAGE --message-format=json-render-diagnostics`.
-Add `-p olo-dnf-fake` for OS Updates. Set CARGO_TARGET_DIR to the directory
-above debug in the app's executable path. Without --dev the lint reads
-release builds. See "The layout lint" in docs/HACKING.md.
+While editing, use --dev. Follow “Finding the dev programs for tsession”
+in docs/HACKING.md to build the selected apps and their helpers together.
+Use `-p app_server -p olo-preview -p olo-fakesound -p PACKAGE`. Add `-p olo-dnf-fake`
+for OS Updates or `--cargo-profile` for the workspace dev profile.
+Set TSESSION_PROFILE to the app's parent directory name (jato-dev or debug)
+and CARGO_TARGET_DIR to the directory above it. Without --dev the lint
+reads release builds. See "The layout lint" in docs/HACKING.md.
 """
 import hashlib, json, os, runpy, secrets, signal, socket, struct, subprocess, sys, threading, time
 from typing import NamedTuple
@@ -86,7 +87,11 @@ BASE, RUNTIME = PATHS["paths"](os.getuid())
 # lints in PID namespaces of their own had the same name, and one removed the other's
 # folder.)
 RUN = secrets.token_hex(4)
-PROFILE = "debug" if "--dev" in sys.argv[1:] else "release"
+DEV = "--dev" in sys.argv[1:]
+PROFILE = "release"
+if DEV:
+    PROFILE = "jato-dev" if os.environ.get("TSESSION_PROFILE") == "jato-dev" else "debug"
+HINT_PROFILE = None if DEV and "TSESSION_PROFILE" not in os.environ else PROFILE
 # Read the same programs as tsession.
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
 
@@ -1401,7 +1406,7 @@ def build_line(programs):
         for n in names:
             owner.setdefault(n, package)
     packages = list(dict.fromkeys(owner.get(p, p) for p in programs))
-    return PATHS["build_hint"](packages, PROFILE)
+    return PATHS["build_hint"](packages, HINT_PROFILE)
 
 
 def signature(exe, screen, scales, show_review, tiles=False, language=None):
@@ -2830,7 +2835,7 @@ def self_test():
     holds; and Armada as the tree built it, seeded with a person of this computer's
     account's name: an error the lint finds on its windows and says without the name (or,
     where that name is a word of the seed's, the run's one line saying it isn't looked
-    for). Armada is built in the profile asked first (jato dev build --cargo-profile -p olo-armada -p
+    for). Armada is built in the profile asked first (jato dev build -p olo-armada -p
     app_server -p olo-fakesound -p olo-armadad, then ui-lint --dev --self-test); where it
     isn't, that case fails in words, with the line that builds it."""
     import tempfile
@@ -2850,12 +2855,17 @@ def self_test():
         os.symlink(program, os.path.join(path, "jato"))
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET")}
         env.update(HOME=home, CARGO_TARGET_DIR=target, PATH=f"{path}:/usr/bin:/bin")
-        lint = lambda: subprocess.run(["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if PROFILE == "debug" else []), name], env=env, capture_output=True, text=True, timeout=300)
+        lint = lambda: subprocess.run(["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if DEV else []), name], env=env, capture_output=True, text=True, timeout=300)
         checks = []
         first = lint()
-        build = "jato dev build " + ("--profile release" if PROFILE == "release" else "--cargo-profile")
-        hint = (f"{build} -p {program} -p app_server -p olo-fakesound --message-format=json-render-diagnostics. "
-                f"Set CARGO_TARGET_DIR to the directory above {PROFILE} in the reported executable path")
+        if HINT_PROFILE in (None, "jato-dev"):
+            hint = (f"jato dev build -p {program} -p app_server -p olo-fakesound --message-format=json-render-diagnostics. "
+                    "Set TSESSION_PROFILE to the reported executable’s parent directory name (jato-dev or debug) "
+                    "and CARGO_TARGET_DIR to the directory above it")
+        else:
+            build = "jato dev build " + ("--profile release" if PROFILE == "release" else "--cargo-profile")
+            hint = (f"{build} -p {program} -p app_server -p olo-fakesound --message-format=json-render-diagnostics. "
+                    f"Set CARGO_TARGET_DIR to the directory above {PROFILE} in the reported executable path")
         said = f"{name}: not linted: {program}, olo-app-server, olo-fakesound aren’t built in {os.path.join(target, PROFILE)} ({hint}), and never run from the PATH"
         lines = first.stdout.splitlines()
         checks.append((f"an app the tree hasn't built, with a program of its name on the PATH: {lines}, exit {first.returncode}", first.returncode == 1 and lines == [said, "ui-lint: 1 errors"] and not os.path.exists(mark)))
@@ -2894,14 +2904,14 @@ def self_test():
             # name this case's words are not to say.)
             folder = os.path.join(TARGET, PROFILE)
             folder = os.path.relpath(folder, ROOT) if folder.startswith(ROOT + os.sep) else folder
-            checks.append((f"{case}: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built in {folder}: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if PROFILE == 'debug' else ''} --self-test", False))
+            checks.append((f"{case}: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built in {folder}: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if DEV else ''} --self-test", False))
         else:
             os.makedirs(os.path.join(scratch, "home-named"))
             # (Its folder in one of its own, so what is left in it is found: a run's folder is
             # named by the run, not its process.)
             named_in = os.path.join(scratch, "n" if account in scratch.split(os.sep) else account)
             os.makedirs(named_in)
-            args = ["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if PROFILE == "debug" else []), "--no-cache", "--scales", "1", "Armada"]
+            args = ["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if DEV else []), "--no-cache", "--scales", "1", "Armada"]
             fixture_env = {**{k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "ARMADA_PEOPLE")},
                            "HOME": os.path.join(scratch, "home-named"), "UI_LINT_WORK_IN": named_in}
             self_test_hang_guard = 30 * 60
@@ -2966,14 +2976,14 @@ def language_cases(scratch):
     kept as clean), then with --language de in the same home (the English run's result
     never stands for it: the button's words found past the window, every line saying "in
     de", and it fails). Each a (what, ok)."""
-    me = [sys.executable, os.path.abspath(__file__), *(["--dev"] if PROFILE == "debug" else [])]
+    me = [sys.executable, os.path.abspath(__file__), *(["--dev"] if DEV else [])]
     base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "UI_LINT_WORK_IN", "OLO_LANGUAGE", "OLO_DATA")}
     refused = subprocess.run([*me, "--language", "xx", "Speed Test"], env=base, capture_output=True, text=True, timeout=60)
     checks = [(f"--language with no catalog for it: exit {refused.returncode}, {refused.stderr.strip()[-100:]}",
                refused.returncode == 2 and refused.stderr.startswith("ui-lint: --language takes one of de, en, ") and refused.stderr.rstrip().endswith("(data/words), not 'xx'"))]
     missing = unbuilt(next(s for s in apps(scratch) if s[0] == "Speed Test"))
     if missing:
-        return checks + [(f"Speed Test in a catalog of the self-test's: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if PROFILE == 'debug' else ''} --self-test", False)]
+        return checks + [(f"Speed Test in a catalog of the self-test's: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if DEV else ''} --self-test", False)]
     data = os.path.join(scratch, "data")
     os.makedirs(os.path.join(data, "words"))
     words = ("Die Messung der Übertragungsgeschwindigkeit in beide Richtungen jetzt sofort beginnen und dabei "
@@ -3610,8 +3620,8 @@ def looks_self_test(scratch, missing):
     checks.append((f"--layouts refused without --tiles and for a layout it hasn't: {[(r.returncode, r.stderr.strip()[-90:]) for r in refused]}",
                    all(r.returncode == 2 and "--layouts takes --tiles and some of: zoomed, a vertical half" in r.stderr for r in refused) and "(not 'a sixth')" in refused[1].stderr))
     if missing:
-        return checks + [(f"lint-looks' cases on Armada: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if PROFILE == 'debug' else ''} --self-test", False)]
-    me = [sys.executable, os.path.abspath(__file__), *(["--dev"] if PROFILE == "debug" else [])]
+        return checks + [(f"lint-looks' cases on Armada: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if DEV else ''} --self-test", False)]
+    me = [sys.executable, os.path.abspath(__file__), *(["--dev"] if DEV else [])]
     base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "UI_LINT_WORK_IN", "CARGO_TARGET_DIR", "ARMADA_LINT_SOCKET_WAIT")}
 
     def left(work_in):
@@ -3983,7 +3993,7 @@ m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ui_lint", l
 loader.exec_module(m)
 run = ("3024x1964", "1,1.5,2")
 print(json.dumps({s[0]: [m.cache_key(s[0], *run, False, False), m.signature(s[1][0], *run, False, False)] for s in m.apps(home) if s[0].split("'s ", 1)[0] == "Armada"}))
-""", os.path.abspath(__file__), home, *(["--dev"] if PROFILE == "debug" else [])], env=env, capture_output=True, text=True, timeout=60)
+""", os.path.abspath(__file__), home, *(["--dev"] if DEV else [])], env=env, capture_output=True, text=True, timeout=60)
     made = json.loads(probe.stdout or "{}")
     entries = list(made)
     window = "Olo Agent Armada"

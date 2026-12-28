@@ -68,9 +68,11 @@ jato dev run -p PACKAGE -- ARGS
 jato dev bench -p PACKAGE
 ```
 
-Use `--cargo-profile` on the dev action when the project's profile
-matters, for example `jato dev test --cargo-profile -p otalk-kit --lib`
-for the native gallery. Dev can reuse passing test executables. Report
+Stay on Jato’s fast development profile across edits. Add
+`--cargo-profile` when the check needs the project’s settings.
+Each change of profile can rebuild dependencies. Use the executable paths Jato reports
+for [private desktop tests](docs/HACKING.md#finding-the-dev-programs-for-tsession).
+Dev can reuse passing test executables. Report
 skips accurately. Use `tools/dev/test-changed` for focused coverage and
 `tools/dev/ui-lint --dev` for live UI checks. Retest affected cases
 after corrections. Keep Cargo's own commands for `cargo metadata`,

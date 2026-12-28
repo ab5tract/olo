@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import socket
 import subprocess
@@ -29,6 +30,7 @@ def options():
     parser.add_argument("--sample", choices=["atlas", "rae", "blank"])
     parser.add_argument("--out", type=Path, help="new directory for pictures, trees and reports")
     parser.add_argument("--build", action="store_true", help="build otalk and the headless session first")
+    parser.add_argument("--cargo-profile", action="store_true", help="use the workspace dev profile for --build when the check needs its settings")
     parser.add_argument("--screen", default="2560x1600")
     parser.add_argument("--reload", action="store_true", help="restart the session after collecting pictures")
     parser.add_argument("--story", action="store_true", help="type into Hours, preview, activate, undo and redo")
@@ -38,24 +40,37 @@ def options():
         args.sample = "blank" if args.controls else "atlas"
     if args.controls and (args.app != "hours" or args.sample != "blank" or args.story):
         parser.error("--controls requires Hours with the blank sample and cannot run alongside --story")
-    if args.build and PROFILE not in ("debug", "release"):
-        parser.error("--build needs TSESSION_PROFILE=debug or release")
+    if args.cargo_profile and not args.build:
+        parser.error("--cargo-profile requires --build")
+    if args.build and PROFILE not in ("debug", "jato-dev", "release"):
+        parser.error("--build needs TSESSION_PROFILE=debug, jato-dev or release")
     if args.story and (args.app != "hours" or args.sample != "atlas"):
         parser.error("--story needs Hours and the atlas sample")
     return args
 
 
-def build(experimental=False):
+def build(scratch, experimental=False, cargo_profile=False):
     jato = shutil.which("jato")
     command = ["jato", "dev", "build"] if jato else ["cargo", "build"]
+    profiles = ("debug",)
     if PROFILE == "release":
         command.append("--release")
-    elif jato:
+        profiles = ("release",)
+    elif jato and cargo_profile:
         command.append("--cargo-profile")
-    command += ["--message-format=json-render-diagnostics", "-p", "olo-otalk", "-p", "app_server",
-                "-p", "olo-session", "-p", "olo-bus", "-p", "olo-fakesound", "-p", "olo-preview"]
-    if experimental:
-        command += ["-p", "olo-preferences", "-p", "olo-deskbar", "-p", "olo-palette"]
+    elif jato:
+        # Jato can fall back to Cargo's debug directory.
+        profiles = ("jato-dev", "debug")
+    controls = ["olo-preferences", "olo-deskbar", "olo-palette"] if experimental else []
+    packages = ["olo-otalk", "app_server", "olo-session", "olo-bus", "olo-fakesound", "olo-preview", *controls]
+    selected = [arg for package in packages for arg in ("-p", package)]
+    if jato:
+        artifacts = runpy.run_path(str(Path(__file__).with_name("dev-artifacts")))
+        if artifacts["supports_export"]():
+            required = ["otalk", "olo-app-server", "olo-session", "olo-bus", "olo-fakesound", *controls]
+            exported = artifacts["export_executables"](command + selected, scratch / profiles[0], required, cwd=ROOT)
+            return exported["otalk"]
+    command += ["--message-format=json-render-diagnostics", *selected]
     result = subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
     # Jato can put the desktop in a different target directory from Cargo's.
     for line in result.stdout.splitlines():
@@ -65,9 +80,10 @@ def build(experimental=False):
         target = message["target"]
         if target["name"] == "otalk" and "bin" in target["kind"]:
             program = Path(message["executable"])
-            if program.is_absolute() and program.parts[-2:] == (PROFILE, "otalk"):
+            if program.is_absolute() and program.name == "otalk" and program.parent.name in profiles:
                 return program
-    raise SystemExit(f"The build did not report an executable for {PROFILE}/otalk.")
+    expected = " or ".join(f"{profile}/otalk" for profile in profiles)
+    raise SystemExit(f"The build did not report an executable for {expected}.")
 
 
 class Session:
@@ -86,7 +102,7 @@ class Session:
             (scratch / child).mkdir(mode=0o700)
             self.env[key] = str(scratch / child)
         self.env.update(TSESSION_DIR=str(scratch), TSESSION_TREE_ONLY="1", TMPDIR=str(scratch),
-                        CARGO_TARGET_DIR=str(program.parent.parent), TSESSION_PROFILE=PROFILE,
+                        CARGO_TARGET_DIR=str(program.parent.parent), TSESSION_PROFILE=program.parent.name,
                         OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0",
                         OLO_REX_AGENTS_DIR=str(scratch / "agents"), REX_SERVER_SOCKET="unix://" + str(scratch / "no-rex"))
 
@@ -718,13 +734,14 @@ class Session:
                 self.kit("stop")
 
 
-def main():
-    args = options()
-    program = build(args.app == "experimental") if args.build else PROGRAM
+def exercise(args, scratch):
+    program = build(scratch, args.app == "experimental", args.cargo_profile) if args.build else PROGRAM
     if not program.is_file():
         if args.build:
             raise SystemExit(f"The build reported {program}, but the file is missing.")
         raise SystemExit(f"Build {program} first or run tools/dev/otalk --build.")
+    if args.build:
+        print(f"Using {program}", flush=True)
     out = args.out
     if out:
         out = out.resolve()
@@ -732,8 +749,13 @@ def main():
     else:
         out = Path(tempfile.mkdtemp(prefix="otalk-review-", dir="/var/tmp"))
     print(f"Reports and pictures in {out}", flush=True)
+    Session(scratch, out, program).exercise(args)
+
+
+def main():
+    args = options()
     with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ot-") as scratch:
-        Session(Path(scratch), out, program).exercise(args)
+        exercise(args, Path(scratch))
 
 
 if __name__ == "__main__":
