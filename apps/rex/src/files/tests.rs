@@ -35,6 +35,54 @@ pub(crate) fn install(hub: &RexHub, ctrl: ControlClient) -> BlockKey {
 }
 
 #[test]
+fn a_provider_becoming_unavailable_stops_work_and_preserves_the_pane() {
+    use tokio::sync::oneshot;
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (old, _earlier) = hub.test_requests_at(Some(75)).await;
+        let (current, _requests) = hub.test_requests_at(Some(75)).await;
+        let key = install(&hub, current.clone());
+        let pane = hub.file_pane(&key).unwrap();
+        let (stream, mut closed) = oneshot::channel();
+        let (transfer, mut stopped) = oneshot::channel();
+        {
+            let mut runtime = pane.block.lock().unwrap();
+            runtime.is_terminal = true;
+            runtime.input_ready = true;
+            runtime.data_cancel = Some(stream);
+            runtime.file_stop = Some((Uuid::new_v4(), transfer));
+        }
+        let change = |availability: Value| {
+            olo_rex_client::ControlEvent::parse(
+                "session_event",
+                json!({
+                    "session_id":"S","event":{"type":"block_availability_changed","payload":{"block_id":"B","availability":availability}}
+                }),
+            )
+        };
+        let starting = json!({"state":"starting","reason":"provider_starting","message":"Waiting for the test provider"});
+        Box::pin(hub.inner.handle_control_event("work", &old, &pane.endpoint, 1, change(starting.clone()))).await;
+        pane.check().unwrap();
+        assert!(matches!(closed.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        assert!(matches!(stopped.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+
+        Box::pin(hub.inner.handle_control_event("work", &current, &pane.endpoint, 2, change(starting))).await;
+        assert!(matches!(closed.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+        assert!(matches!(stopped.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+        assert!(pane.check().is_err());
+        Box::pin(hub.inner.handle_control_event("work", &old, &pane.endpoint, 3, change(Value::Null))).await;
+        assert_eq!(hub.file_pane(&key).err().as_deref(), Some("Waiting for the test provider"));
+        let state = hub.state.lock().unwrap();
+        let (window, layer, _) = state.hosts["work"].sessions["S"].find_block("B").unwrap();
+        assert_eq!(window.window_id, "W");
+        assert_eq!(layer.layer_id, "L");
+        assert!(Arc::ptr_eq(&state.blocks[&key], &pane.block));
+        let runtime = pane.block.lock().unwrap();
+        assert!(!runtime.input_ready && !runtime.is_terminal);
+    });
+}
+
+#[test]
 fn directory_listings_use_the_original_pane_and_reject_a_late_answer() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {

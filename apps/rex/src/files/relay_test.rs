@@ -69,9 +69,33 @@ pub(super) async fn exercise(hub: &RexHub, root: &Path, source: &Pane, from: (u1
     assert_eq!(inbox.read_dir()?.count(), 2, "the drop left extra files inside Inbox");
     assert!(subfolder.read_dir()?.next().is_none());
     assert!(source.job_id().is_none() && target.job_id().is_none());
+    if ctrl.api_revision() >= 64 && ctrl.supports("com.superlogical.viewer.drop") {
+        Box::pin(viewer_drop(hub, source, from, &target, &server.dir.join("home/Viewer.txt"))).await?;
+        assert_eq!(fs::read(original)?, data);
+    }
     stream.close_clean().await;
     ctrl.session_destroy(&sid).await?;
     println!("Checked interrupted data streams and a fresh drop");
+    Ok(())
+}
+
+async fn viewer_drop(hub: &RexHub, source: &Pane, from: (u16, u16), target: &Pane, seed: &Path) -> scratch::Result {
+    // Start with different content in the receiving home. The source
+    // path is outside that server's mount namespace.
+    fs::write(seed, b"Before transfer\n")?;
+    let item = olo_rex_client::OpenItem { kind: "file".into(), name: "Viewer.txt".into(), path: seed.to_str().unwrap().into(), mime: Some("text/plain".into()), ..Default::default() };
+    let opened = target.ctrl.session_open_items(&target.key.session_id, &target.key.block_id, &[item], 0).await?.payload;
+    assert_eq!(opened.flavor, "com.superlogical.viewer.file");
+    let (viewer, mut grid) = Box::pin(provider_grid(hub, target, &opened.block_id, "com.superlogical.viewer")).await?;
+    assert!(viewer.can_drop() && !viewer.ctrl.same_connection(&source.ctrl));
+    let to = grid.find(&viewer, "Before transfer").await?;
+    let drag = source.begin_drag(from).await?;
+    Box::pin(viewer.drop_from(source.clone(), drag, to)).await?;
+    grid.find(&viewer, "ZZZZZZZZ").await?;
+    assert_eq!(fs::read(seed)?.as_slice(), b"Before transfer\n");
+    assert!(viewer.job_id().is_none() && source.job_id().is_none());
+    grid.stream.close_clean().await;
+    println!("Verified viewer content from another private browser");
     Ok(())
 }
 

@@ -169,6 +169,72 @@ async fn select_last(ctrl: &ControlClient, sid: &str, browser: &str, wanted: &Op
 // The snapshot documents client.action with missing rename arguments as
 // a block-initiated prompt. Only disposable files in the guest are involved.
 #[tokio::test]
+#[ignore = "needs the verified private preview and snapshot servers"]
+async fn browser_folder_changes_follow_the_selected_api() -> Result {
+    for (version, maximum) in PINNED_BUILDS {
+        if maximum < 61 {
+            continue;
+        }
+        let server = start(version).await?;
+        let owner = pinned(&server, version, maximum).await?;
+        owner.block_creator_list().await?;
+        let (sid, bid, items) = browser(&server, &owner).await?;
+        let _stream = attach_ui(&server, &owner, &sid, &bid).await?;
+        select_last(&owner, &sid, &bid, &items[1]).await?;
+
+        let older = pinned(&server, version, 60).await?;
+        older.session_attach(&sid).await?;
+        let (reader, mut events) = server.connect_with_range(ApiRange::pinned(61)).await?;
+        reader.session_bootstrap("all", Some(&sid), None, &[]).await?;
+        reader.block_creator_list().await?;
+        let report = |client: &ControlClient| {
+            let client = client.clone();
+            let request = json!({"session_id":sid, "block_id":bid, "method":"pwd"});
+            async move { client.call::<TerminalPwd>("block.method", Some(request)).await }
+        };
+        let old_report = match report(&older).await {
+            Ok(reply) => reply.payload.pwd.is_some(),
+            Err(RexError::Api(_)) => false,
+            Err(other) => return Err(other.into()),
+        };
+        let parent = server.dir.join("home");
+        let path_is = |name: &str, folder: &std::path::Path| name.trim_end_matches('/').ends_with(folder.to_str().unwrap());
+        let description = reader.session_describe_block(&sid, &bid).await?.payload;
+        let advertised = description.api.as_ref().is_some_and(|api| api.methods.contains_key("pwd"));
+        let before = match report(&reader).await {
+            Ok(reply) => reply.payload.pwd,
+            Err(RexError::Api(err)) if !advertised => {
+                eprintln!("{version} API 61 browser has no pwd method in its catalog, block.method returned {}", err.status);
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(path) = &before {
+            assert!(path_is(path, &parent.join("Reading")));
+        }
+        call(&owner, &sid, &bid, "com.superlogical.fs.go_parent", None).await?;
+        let changed = event(&mut events, |ev| {
+            matches!(ev,
+                ControlEvent::BlockEvent { session_id, block_id, name, payload, .. }
+                if session_id == &sid && block_id == &bid && name == "pwd_changed"
+                    && payload["pwd"].as_str().is_some_and(|pwd| path_is(pwd, &parent))
+            )
+        })
+        .await?;
+        let ControlEvent::BlockEvent { payload, .. } = changed else { unreachable!() };
+        if advertised || before.is_some() {
+            let after = report(&reader).await?.payload.pwd.ok_or("Missing new folder")?;
+            assert!(path_is(&after, &parent));
+            assert!(payload["pwd"].as_str() == Some(after.as_str()));
+        }
+        assert!(items.iter().all(|item| std::path::Path::new(&item.path).is_file()));
+        owner.session_destroy(&sid).await?;
+        eprintln!("PASS {version} API 61 browser pwd_changed reached the parent, method={} advertised={advertised} API60_method={old_report}", before.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "needs verified snapshot builds in OLO_REX_TEST_BUILDS"]
 async fn pinned_browser_rename_prompt_targets_its_origin() -> Result {
     for (version, maximum) in PINNED_BUILDS {

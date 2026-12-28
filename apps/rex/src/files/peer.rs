@@ -49,6 +49,9 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
         if log.contains("Checked interrupted data streams and a fresh drop") {
             println!("Checked interrupted data streams and a fresh drop between private Rex browsers");
         }
+        if log.contains("Verified viewer content from another private browser") {
+            println!("Verified viewer content from another private browser");
+        }
         if log.contains("Interrupted second uploads before insertion") {
             println!("Interrupted second uploads before insertion with Stop and connection loss");
         }
@@ -312,55 +315,75 @@ async fn browser(hub: &RexHub, terminal: &Pane, source: &Path, name: &str) -> sc
     let layout = json!({"block":{"flavor":"com.superlogical.fs.browser","options":{"working_dir":source}}});
     let created = ctrl.call_raw("session.new_window", Some(json!({"session_id":sid,"layout":layout,"focus":true}))).await?;
     let bid = created.payload["block_ids"][0].as_str().ok_or("No browser in the window")?;
+    let (pane, mut grid) = Box::pin(provider_grid(hub, terminal, bid, "com.superlogical.fs")).await?;
+    assert!(!pane.local && pane.offers_files());
+    let at = grid.find(&pane, name).await?;
+    Ok((pane, at, grid.stream))
+}
+
+struct ProviderGrid {
+    stream: TerminalDataStream<olo_rex_client::RexStream>,
+    attachment: Option<crate::attach::Attachment>,
+    apc: InlineApcDemuxer,
+}
+
+// A terminal presentation can belong to a browser or viewer. Read its
+// grid without invoking the shell provider's resize or format methods.
+async fn provider_grid(hub: &RexHub, terminal: &Pane, bid: &str, creator: &str) -> scratch::Result<(Pane, ProviderGrid)> {
+    let ctrl = &terminal.ctrl;
+    let sid = &terminal.key.session_id;
     ctrl.session_own_block(sid, bid).await?;
     let view = ctrl.session_view(sid).await?.payload;
     let key = BlockKey { block_id: bid.into(), ..terminal.key.clone() };
     {
         let mut st = hub.state.lock().unwrap();
         let mut block = BlockRuntime::new(80, 24, &st.active_theme());
-        block.creator_name = "com.superlogical.fs".into();
+        block.creator_name = creator.into();
         st.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
         st.hosts.get_mut(&key.host_key).unwrap().sessions.insert(sid.clone(), view);
     }
     let pane = hub.file_pane(&key)?;
-    assert!(!pane.local && pane.offers_files());
-    // A browser has a terminal presentation but its creator does not own
-    // terminal.resize or terminal.format. Read the live grid as the app does.
+    assert_eq!(pane.info.creator_name, creator);
     let ticket = terminal_ticket(ctrl, &key).await?;
-    let mut stream = open_terminal_stream(&pane.endpoint).await?.hello(&ticket).await?;
-    let mut attachment = Some(crate::attach::Attachment::snapshot());
-    let mut apc = InlineApcDemuxer::new(stream.welcome.channel_nonce);
-    let at = timeout(Duration::from_secs(4), async {
-        loop {
-            let TerminalStreamFrame::Bytes(chunk) = stream.next_frame().await? else { return Err("The browser closed".into()) };
-            let mut block = pane.block.lock().unwrap();
-            let live = if let Some(attach) = &mut attachment {
-                let Some(screen) = attach.push(&chunk)? else { continue };
-                block.restore_terminal(screen.terminal.ok_or("The browser sent no grid")?)?;
-                attachment = None;
-                screen.live
-            } else {
-                std::borrow::Cow::Borrowed(chunk.as_slice())
-            };
-            for event in apc.try_push(&live)? {
-                match event {
-                    DemuxItem::Vt(bytes) => block.live_output(&bytes),
-                    DemuxItem::Apc(control) => {
-                        let _ = block.inline(control, ctrl.client_id())?;
+    let stream = open_terminal_stream(&pane.endpoint).await?.hello(&ticket).await?;
+    let apc = InlineApcDemuxer::new(stream.welcome.channel_nonce);
+    Ok((pane, ProviderGrid { stream, apc, attachment: Some(crate::attach::Attachment::snapshot()) }))
+}
+
+impl ProviderGrid {
+    async fn find(&mut self, pane: &Pane, name: &str) -> scratch::Result<(u16, u16)> {
+        let Self { stream, attachment, apc } = self;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let TerminalStreamFrame::Bytes(chunk) = stream.next_frame().await? else { return Err("The presentation closed".into()) };
+                let mut block = pane.block.lock().unwrap();
+                let live = if let Some(attach) = attachment.as_mut() {
+                    let Some(screen) = attach.push(&chunk)? else { continue };
+                    block.restore_terminal(screen.terminal.ok_or("The presentation sent no grid")?)?;
+                    *attachment = None;
+                    screen.live
+                } else {
+                    std::borrow::Cow::Borrowed(chunk.as_slice())
+                };
+                for event in apc.try_push(&live)? {
+                    match event {
+                        DemuxItem::Vt(bytes) => block.live_output(&bytes),
+                        DemuxItem::Apc(control) => {
+                            let _ = block.inline(control, pane.ctrl.client_id())?;
+                        }
+                    }
+                }
+                for row in 0..block.terminal.size().1 {
+                    let text = block.terminal.viewport_row_text(u32::from(row));
+                    if let Some((margin, _)) = text.split_once(name) {
+                        return Ok::<_, Box<dyn std::error::Error>>(((margin.chars().count() + 3) as u16, row));
                     }
                 }
             }
-            for row in 0..block.terminal.size().1 {
-                let text = block.terminal.viewport_row_text(u32::from(row));
-                if let Some((margin, _)) = text.split_once(name) {
-                    return Ok::<_, Box<dyn std::error::Error>>(((margin.chars().count() + 3) as u16, row));
-                }
-            }
-        }
-    })
-    .await
-    .map_err(|_| format!("The browser did not show {name}"))??;
-    Ok((pane, at, stream))
+        })
+        .await
+        .map_err(|_| format!("The presentation did not show {name}"))?
+    }
 }
 
 async fn folder_round_trip(pane: &Pane, folder: &str, root: &Path) -> scratch::Result {
