@@ -153,7 +153,10 @@ pub fn show(st: &mut State, name: &str) -> Option<Page> {
 
 fn show_host(st: &mut State, name: &str) -> Option<Page> {
     let rest = name.strip_prefix("host:")?;
-    let (id, tab) = rest.split_once(':').map_or((rest, None), |(id, tab)| (id, Some(tab.trim())));
+    // Host Permissions appends its page name to the entire saved ID.
+    // Other host commands keep their original first separator.
+    let parts = rest.rsplit_once(':').filter(|(_, tab)| tab.trim().eq_ignore_ascii_case("permissions")).or_else(|| rest.split_once(':'));
+    let (id, tab) = parts.map_or((rest, None), |(id, tab)| (id, Some(tab.trim())));
     st.connection_only = false;
     st.selected = if id.is_empty() || id == "local" { Selection::Local } else { Selection::Host(id.to_owned()) };
     // (Its server is looked after from the page's Rex tab: shown behind
@@ -909,6 +912,23 @@ mod tests {
         assert!(st.inspector(&[RexHost { moved_to: Some("other".into()), ..host }]).is_none());
         assert!(st.detail.is_none());
         assert!(!st.connection_only);
+    }
+
+    #[test]
+    fn permissions_follow_the_full_saved_host_id() {
+        let mut state = State::default();
+        for host in ["host", "host:server-update", "office:account", "host:permissions"] {
+            assert_eq!(show(&mut state, &format!("host:{host}:permissions")), Some(Page::Hosts));
+            assert_eq!(state.selected, Selection::Host(host.into()));
+            assert_eq!(state.detail, Some(1));
+            assert!(state.live.tab_wanted.is_none());
+        }
+        assert_eq!(show(&mut state, "host:local:permissions"), Some(Page::Hosts));
+        assert_eq!(state.selected, Selection::Local);
+        assert_eq!(state.detail, Some(1));
+        assert_eq!(show(&mut state, "host:office:files"), Some(Page::Hosts));
+        assert_eq!(state.selected, Selection::Host("office".into()));
+        assert_eq!(state.live.tab_wanted.as_deref(), Some("Files"));
     }
 
     #[test]
