@@ -1896,7 +1896,10 @@ elsewhere (`/var/tmp/...`) are the person who made them's to remove.
 The [otalk pilot](otalk/PILOT.md) is an opt-in host for new apps. The
 examples in `data/otalk/apps` have an app manifest, rules in `spec.md`,
 source, checks and catalogs. The Rust bridge is in `crates/otalk-kit`.
-The binary is named `otalk` so the normal Olo installer leaves it out.
+Cargo builds `otalk`. The standalone pilot keeps that name. Olo installs
+the host as `olo-otalk` so earlier updaters can install it in one step.
+The host embeds the example sources, including Rex. Neither installation
+nor an upgrade adds an app to a profile or registers a launcher.
 
 **Preferences ▸ Experimental ▸ Enable OTalk** starts off. The desktop
 stores the choice in `Settings.otalk_enabled`. Older clients can omit
@@ -1910,8 +1913,19 @@ The headless OTalk tests opt in on their own private desktop.
 With OTalk enabled, the desktop session and Armada both install
 the [otalk skill](../.claude/skills/otalk/SKILL.md).
 It covers creating an app, changing a running one and replying to an
-in-app request. A separately running agent uses the pilot's `client`
-command on the computer with the named profile.
+in-app request. A separately running agent uses the same host’s `client` command
+on the computer with the named profile.
+
+The [OTalk Rex client](otalk/rex/README.md) keeps the terminal surface
+mounted while its OTalk layout changes. Terminal tools can open a review.
+Only the native review can start an agent or place a prompt in a pane.
+Keep those checks on the original window, session and connection. A
+new process, recycled pane ID or replacement connection needs a new
+review. A setup-page event must never start a tool. Use the private
+`tools/dev/otalk-rex --client` desktop for these checks. The
+`migration-agent` and `migration-copy` cases record input bytes in
+stand-ins for local programs. The `quick` case checks that a resident
+client quits after its drafts reach disk and reconnects to the same shell.
 
 Run `/usr/bin/python3 tools/dev/otalk experimental --build --reload`
 to test the preference on a new desktop with a registered Hours app.

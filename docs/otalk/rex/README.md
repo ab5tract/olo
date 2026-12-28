@@ -39,16 +39,60 @@ Settings** lets you choose the display, position and size. Apply saves
 those choices. If another window saves a change first, choose Revert
 to read the new settings.
 
-The desktop shortcut starts `otalk open rex --quick-terminal`. It needs
-Rex installed in the desktop profile (`$XDG_DATA_HOME/olo/otalk`, normally
-`~/.local/share/olo/otalk`). In that profile, choose **Shortcut** in
+The desktop shortcut starts `olo-otalk open rex --quick-terminal`.
+It uses the default profile (`$XDG_DATA_HOME/olo/otalk`, normally
+`~/.local/share/olo/otalk`). To add Rex there, first export the examples
+to a new folder. Run `install` only if that profile has no Rex yet.
+
+```sh
+olo-otalk samples "$HOME/otalk-examples"
+olo-otalk install "$HOME/otalk-examples/apps/rex"
+olo-otalk open rex
+```
+
+Opening Rex can connect to your server. To keep the example separate,
+use a [new profile](../PILOT.md#try-olo-rex-client-in-otalk) instead.
+
+In the default profile, choose **Shortcut** in
 Quick Terminal Settings and open **Keyboard Shortcuts**. Select **Show
 or Hide Quick Terminal**, press Return and type the keys. The shortcut
 starts unassigned. Turning off OTalk in **Preferences ▸ Experimental**
 keeps the assignment and releases the keys.
 
 A separate `--profile` has its own terminal. Use its app menu or
-`otalk --profile "$profile" open rex --quick-terminal` to reach it.
+`olo-otalk --profile "$profile" open rex --quick-terminal` to reach it.
+The standalone pilot uses `bin/otalk`. Use the executable that opened
+your workspace for the `otalk` commands in the examples below.
+
+## Setup and shortcut migration
+
+The [walkthrough](../PILOT.md#try-olo-rex-client-in-otalk) explains
+the two import choices. The OTalk guide shows the selected light and
+dark palettes and the effective shortcuts. A shared setup pane follows
+the server's step and generation. An ordinary workspace can also show
+the guide above its terminal.
+
+`TerminalTool("migration")` opens the appearance preview.
+`TerminalTool("migration-agent")` opens a separate prompt editor. A
+source change saves the previous draft for the life of that editor.
+The chooser lists supported local programs. It never searches running
+panes for a destination. A manual click on **Open Split** creates one
+terminal to the right of the original pane. The program starts in the
+profile's private `rex/terminal/migration-review` folder. A lost reply
+doesn't trigger a second launch.
+
+The editor checks the window, session, pane, connection and foreground
+process before offering placement. **Place in Pane** sends a single
+bracketed paste into an empty editor. The user submits it in the
+terminal. OpenCode always uses **Copy Prompt**.
+
+The guide receives `migration:` events for the original split. It can
+offer **Reload Settings**, **Return to Setup** and **Dismiss**. Reload
+can execute the user's Rex configuration. It requires an explicit
+click. A successful reply alone cannot establish that the shortcuts
+changed. The client checks the configuration identity, generation,
+hash, published keymap and diagnostics. Dismiss closes the review
+without touching the terminal or its program.
 
 ## What the checks cover
 
@@ -120,15 +164,28 @@ Undo history and runs on its own.
 | --- | --- |
 | `close` | Seven protected close operations, cancellation before each approval, nine Undo results and the original shell identities |
 | `close-input` | Close the selected tab by key and another tab by its close button. Cancel and retry each request. |
+| `tab-undo`, `tab-confirm`, `tab-exit`, `tab-status` | Exercise expiry, close confirmation, a foreground program ending normally and each close setting during a job. |
+| `tab-controls`, `tab-balance` | Move the pointer through two panes, open a menu, drag the divider, split and close the middle pane. |
+| `tab-rename`, `tab-picker` | Change the selected tab while a rename is open, then distinguish repeated names by ID. |
+| `tab-shell`, `tab-folders` | Correct an invalid command and check which directory each new shell actually uses after a rename. |
+| `tab-vanished`, `tab-missing` | Remove an empty fixture folder under a live shell, then try an unavailable default folder in a fresh run. Check New Tab and both split directions. |
+| `tab-burst`, `tab-return` | Open tabs in rapid succession. Detach a tab and return it after closing its old window or reloading the desktop. |
+| `tab-idle`, `tab-unread` | Compare an unused shell with one waiting for input. Mark a finished job unread and cancel its close. |
+| `tab-floats`, `tab-reveal` | Float, minimize, restore and reveal panes while checking their original processes. |
 | `groups` | Move a group of tabs and check the selected child, its original shell and the parent tab |
 | `child-exit` | Let a child finish normally while another session has focus. Check that clicking the group returns to its parent. |
 | `peers` | Two clients change focus and resize a shared tab. Check the visible grids and the minimized panes. |
 | `hosts` | Reject a stale link, rename the saved host, cancel a connection, switch hosts, disconnect and reconnect |
+| `update-review` | Open both commands against a local build, cancel each confirmation and verify that the shell and offer are unchanged. |
+| `update-accept`, `update-install` | Confirm Install & Reload on separate private desktops. Check the three replaced programs, original tab and shell, app permissions and restart flag. |
 | `restart` | Cancel a busy review, open Software Update twice, replace the private executable and check the restart flag |
 | `panes` | Resize and balance a split, change direction, zoom a pane, minimize a float and visit the tenth tab |
-| `quick` | A cold keyboard launch, shortcut preview, two displays and competing edits in two workspaces |
+| `quick` | Launch from the keyboard, remove a virtual display and open a link to a panel over a different workspace. |
+| `quick-remote` | Pin a running job on a second server. Refuse a connection, reconnect and remove the saved host. |
+| `quick-reload` | Dismiss settings, check focus, reload both windows and compare the frames and original shells. |
 | `workspace` | Quick Terminal placement, visibility and size while the attached shell keeps running |
 | `activity` | A waiting child, a separate window, returning to the sidebar, the exact pane selected and Deskbar state |
+| `notifications` | Compare the banner, activation target and private speaker samples. Change Do Not Disturb, sound levels and desktop permissions. |
 | `files` | File and photo selection, stale paths, clipboard contents and receipts from the private viewer |
 | `drag` | Pointer drag from a file browser to Tracker, source identity, permissions and the delivered bytes |
 | `remote-drag` | Drag from a second private server into Tracker with a different file of the same name on the first server. |
@@ -142,24 +199,41 @@ Undo history and runs on its own.
 | `key-owners` | Palette ownership in two workspaces, modes in separate clients and competing shortcut edits |
 | `settings` | All 88 settings, reset and revert, a new client process and changes to the rendered terminal |
 | `appearance` | Exercise font keys, temporary controls, full screen, gestures and themes across two windows. |
+| `appearance-restart` | Check both grids at the maximum font size, eight corner clicks, the sidebar, a saved palette and tinted bars across four launches. |
+| `effects` | Measure cursor periods, motion, selection, scrolling, Find and application mouse reports in an isolated terminal. |
+| `terminal-input` | Use `--scale 1.75` for Alt, AltGr, composition, pinch gestures and text smoothing in two private profiles. |
+| `terminal-resize` | At `--scale 1.5`, drag a divider while the program is silent, then compare line breaks, mouse reports and typed input after it redraws. |
+| `split-input`, `split-motion` | Click the edges of a split and its divider. Track both focus outlines through a resize and compare text, images, selection and pane backgrounds. |
 | `rendering` | Check palette entries, padding, cursor shape, selection and font changes against the terminal pixels. |
 | `agents` | Preview a skill, cancel, install, compare the file with the preview and undo in a disposable home. |
 | `setup` | Check all six setup pages. When run alone, follow the shared page in a server pane and resize it. |
+| `migration` | Review a conflicting size, cancel, import, then undo. Check that the input file, grants and tabs are unchanged. |
+| `migration-agent`, `migration-copy` | Compare every input byte in a private split. Choose a stand-in with `--migration-agent claude`, `codex` or `pi`. The copy case uses OpenCode. |
 | `themes` | A private draft, RGB and HSL editing, compact layouts, cancellation, save, restart and delete |
+| `theme-panes`, `theme-indexed`, `tab-marks` | Import a palette into two terminals, edit numbered colors, then check crowded tab strips and unread indicators. |
 | `layer` | A live edit to the navigator and its reversal with the same surface and shell |
 
 The driver lists the cases that need a fresh desktop in `STANDALONE`.
 Run each of those by itself. Include `olo-tracker` for drag and remote-drag,
-`olo-preferences` for hosts, quick or restart and `olo-session` for sessions
-or reload. The SSH case uses the OpenSSH test tools in an isolated network
+`olo-preferences` for hosts, quick, setup or restart and `olo-session` for sessions,
+tab-return, quick-reload or reload. The remote-files case needs `olo-pbcopy`. The notifications
+case needs `olo-notifications` and `olo-fakesound`.
+The SSH case uses the OpenSSH test tools in an isolated network
 with its own account, socket, home and keys.
 
 The restart case uses a copy of
 the executable. It changes the release offer while two shells are busy,
 cancels the review and checks the new offer in About Olo Desktop.
 It then replaces that copy and checks that the same process still owns
-the original tabs. This test has no installation supervisor. Release QA
-must verify installation and reload separately.
+the original tabs. This test has no installation supervisor.
+
+The three `update-` cases also need `olo-preferences`, `olo-session`
+and `olo-release`. Each runs a headless session with private copies of
+the current dev build. The test gives three copies older timestamps so
+the supervisor offers to replace them. Only `update-accept` and
+`update-install` click Install & Reload after checking the source and
+the confirmation window. The installer reads a local folder. Release
+QA still checks the jump from an earlier archive separately.
 
 ## Local automation
 
