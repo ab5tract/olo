@@ -145,6 +145,15 @@ impl CopyMode {
     }
 
     pub fn handle_key_with_modifiers(&mut self, term: &mut GhosttyTerminal, key: &str, text: Option<&str>, mods: Modifiers) -> CopyModeAction {
+        let result = self.handle_key_for_clipboard(term, key, text, mods);
+        if matches!(result, CopyModeAction::Yank(_)) {
+            let _ = term.clear_selection();
+        }
+        result
+    }
+
+    /// Leave a yank selected until the display accepts the copy.
+    pub fn handle_key_for_clipboard(&mut self, term: &mut GhosttyTerminal, key: &str, text: Option<&str>, mods: Modifiers) -> CopyModeAction {
         if let Some((forward, mut query)) = self.search_prompt.take() {
             match key {
                 "escape" => return CopyModeAction::Continue,
@@ -181,11 +190,20 @@ impl CopyMode {
             return CopyModeAction::Continue;
         }
         let Some(command) = key_command(key, text, mods) else { return CopyModeAction::Continue };
-        self.apply(term, command)
+        self.apply_for_clipboard(term, command)
     }
 
     /// The caller creates the mode on entry and releases it after Exit or Yank.
     pub fn apply(&mut self, term: &mut GhosttyTerminal, command: CopyCommand) -> CopyModeAction {
+        let result = self.apply_for_clipboard(term, command);
+        if matches!(result, CopyModeAction::Yank(_)) {
+            let _ = term.clear_selection();
+        }
+        result
+    }
+
+    /// As with handle_key_for_clipboard, the caller clears an accepted yank.
+    pub fn apply_for_clipboard(&mut self, term: &mut GhosttyTerminal, command: CopyCommand) -> CopyModeAction {
         let (cols, rows) = term.size();
         if cols == 0 || rows == 0 {
             return CopyModeAction::Exit;
@@ -226,11 +244,13 @@ impl CopyMode {
                     let _ = term.set_viewport_selection((self.col, self.row), (self.line_end(term).max(self.col), self.row), false);
                 } else if self.visual.is_none() {
                     let _ = term.select_line_at_viewport(self.col, self.row);
-                } else {
-                    self.sync_selection(term);
+                } else if !term.copy_selection_retained() {
+                    let _ = term.clear_selection();
+                    return CopyModeAction::Exit;
                 }
+                // The terminal owns the live selection. Restoring the old
+                // row numbers here could select unrelated output.
                 let text = term.selection_text().ok().flatten().unwrap_or_default();
-                let _ = term.clear_selection();
                 return CopyModeAction::Yank(text);
             }
             CopyCommand::Search { forward } => {
@@ -348,9 +368,9 @@ impl CopyMode {
         let start = ar.min(sb.total.saturating_sub(1)) as u32;
         let end = (sb.offset + u64::from(self.row)) as u32;
         let selection = if kind == VisualKind::Line {
-            term.set_screen_selection((0, start.min(end)), (cols.saturating_sub(1), end.max(start)), false)
+            term.set_copy_selection((0, start.min(end)), (cols.saturating_sub(1), end.max(start)), false)
         } else {
-            term.set_screen_selection((ac.min(cols.saturating_sub(1)), start), (self.col, end), kind == VisualKind::Block)
+            term.set_copy_selection((ac.min(cols.saturating_sub(1)), start), (self.col, end), kind == VisualKind::Block)
         };
         if selection.is_err() {
             let _ = term.clear_selection();

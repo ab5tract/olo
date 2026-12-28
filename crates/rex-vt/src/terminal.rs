@@ -146,6 +146,18 @@ impl Shared {
 struct OwnedTerminal {
     raw: ffi::GhosttyTerminal,
     shared: Arc<Shared>,
+    // Only a visual Copy Mode selection owns a reference. Always take
+    // the terminal lock before the slot and free it before the terminal.
+    copy_start: Mutex<Option<ffi::GhosttyTrackedGridRef>>,
+}
+
+impl OwnedTerminal {
+    fn clear_copy_start_locked(&self) {
+        if let Some(cell) = self.copy_start.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // SAFETY: Removing the owned handle transfers it to this call once.
+            unsafe { ffi::ghostty_tracked_grid_ref_free(cell) };
+        }
+    }
 }
 // SAFETY: all wrapper access, including native destruction and dependent search
 // or snapshot operations, takes shared.access. The allocator has no thread affinity.
@@ -187,7 +199,7 @@ impl GhosttyTerminal {
         if raw.is_null() {
             return Err(VtError::InvalidValue);
         }
-        Ok(Self { owner: Arc::new(OwnedTerminal { raw, shared }) })
+        Ok(Self { owner: Arc::new(OwnedTerminal { raw, shared, copy_start: Mutex::new(None) }) })
     }
 
     /// Adopt a native terminal.
@@ -198,7 +210,7 @@ impl GhosttyTerminal {
     /// any thread, and already be registered. There must be no
     /// outstanding search, decoder or other unsynchronized user of the handle.
     pub unsafe fn from_raw(raw: ffi::GhosttyTerminal) -> Self {
-        Self { owner: Arc::new(OwnedTerminal { raw, shared: Shared::new() }) }
+        Self { owner: Arc::new(OwnedTerminal { raw, shared: Shared::new(), copy_start: Mutex::new(None) }) }
     }
 
     pub(crate) fn shared(&self) -> &Arc<Shared> {
@@ -580,6 +592,7 @@ impl GhosttyTerminal {
     /// Clear any active terminal selection.
     pub fn clear_selection(&mut self) -> Result<(), VtError> {
         let _access = self.shared().change();
+        self.owner.clear_copy_start_locked();
         // SAFETY: NULL is the documented request to clear the selection on the locked terminal.
         check(unsafe { ffi::ghostty_terminal_set(self.raw(), ffi::GHOSTTY_TERMINAL_OPT_SELECTION, ptr::null()) })
     }
@@ -592,6 +605,34 @@ impl GhosttyTerminal {
     /// Inclusive selection in the full screen, with row zero at the start of scrollback.
     pub fn set_screen_selection(&mut self, start: (u16, u32), end: (u16, u32), rectangle: bool) -> Result<(), VtError> {
         self.select_cells(ffi::GHOSTTY_POINT_TAG_SCREEN, start, end, rectangle)
+    }
+
+    /// Pin the earliest selected cell. Ghostty can clip the display highlight
+    /// to the new first row when all the selected rows have left history.
+    pub fn set_copy_selection(&mut self, start: (u16, u32), end: (u16, u32), rectangle: bool) -> Result<(), VtError> {
+        self.set_screen_selection(start, end, rectangle)?;
+        let (x, y) = if start.1 <= end.1 { start } else { end };
+        let mut point = ffi::GhosttyPoint { tag: ffi::GHOSTTY_POINT_TAG_SCREEN, ..Default::default() };
+        point.value.coordinate = ffi::GhosttyPointCoordinate { x, y };
+        let _access = self.lock();
+        let mut saved = self.owner.copy_start.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cell) = *saved {
+            // SAFETY: This handle belongs to this terminal. The lock excludes both writes and destruction.
+            check(unsafe { ffi::ghostty_tracked_grid_ref_set(cell, self.raw(), point) })
+        } else {
+            let mut cell = ptr::null_mut();
+            // SAFETY: The selected screen coordinate was validated above and the output is writable.
+            check(unsafe { ffi::ghostty_terminal_grid_ref_track(self.raw(), point, &mut cell) })?;
+            *saved = Some(cell);
+            Ok(())
+        }
+    }
+
+    pub fn copy_selection_retained(&self) -> bool {
+        let _access = self.lock();
+        let Some(cell) = *self.owner.copy_start.lock().unwrap_or_else(|e| e.into_inner()) else { return false };
+        // SAFETY: The terminal and its tracked reference are held under the same lock.
+        unsafe { ffi::ghostty_tracked_grid_ref_has_value(cell) }
     }
 
     fn select_cells(&mut self, tag: ffi::GhosttyPointTag, start: (u16, u32), end: (u16, u32), rectangle: bool) -> Result<(), VtError> {
@@ -705,6 +746,12 @@ impl GhosttyTerminal {
         // SAFETY: The selection contains endpoints obtained from this same terminal without an intervening mutation.
         check(unsafe { ffi::ghostty_terminal_set(self.raw(), ffi::GHOSTTY_TERMINAL_OPT_SELECTION, ptr::from_ref(&sel).cast::<c_void>()) })?;
         Ok(true)
+    }
+
+    /// Compare on the same terminal to discard delayed selection updates
+    /// after a write, resize or new selection.
+    pub fn revision(&self) -> u64 {
+        *self.lock()
     }
 
     /// Whether anything is selected, asked without reading it out (a
@@ -1292,6 +1339,7 @@ impl VtEngine for GhosttyTerminal {
 impl Drop for OwnedTerminal {
     fn drop(&mut self) {
         let _access = self.shared.lock();
+        self.clear_copy_start_locked();
         // SAFETY: this is the last owner, the allocator is live, and search operations are excluded.
         unsafe { ffi::ghostty_terminal_free(self.raw) };
     }

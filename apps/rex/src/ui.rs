@@ -82,6 +82,7 @@ mod shortcuts;
 pub(crate) mod sign_in;
 mod split_fit;
 mod terminal_actions;
+mod terminal_copy;
 mod updates;
 mod windows;
 #[path = "workspace/actions.rs"]
@@ -4256,22 +4257,7 @@ impl RexWindow {
                     hub.create_floating_layer(&hk, &sess.session_id, [0.16, 0.16, 0.68, 0.68]);
                 }
             }
-            "terminal.copy" => {
-                if let Some(bk) = self.focused_block_key() {
-                    let sel = {
-                        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.blocks.get(&bk).and_then(|br| br.lock().unwrap_or_else(|e| e.into_inner()).terminal.selection_text().ok().flatten())
-                    };
-                    if let Some(txt) = sel.filter(|s| !s.is_empty()) {
-                        let visible = cx.window_state::<PaneVisuals>().0.get(&bk).map(Rc::as_ref);
-                        if copy_selection(self.id, txt, visible) {
-                            self.redraw_panes(cx);
-                        } else {
-                            cx.invalidate();
-                        }
-                    }
-                }
-            }
+            "terminal.copy" => self.copy_terminal_selection().local(self.id),
             "terminal.paste" => self.paste_clipboard(cx).local(self.id),
             "terminal.select_all" => {
                 if let Some(bk) = self.focused_block_key()
@@ -4629,25 +4615,26 @@ impl RexWindow {
                             run.local(self.id);
                             CopyModeAction::Continue
                         } else {
-                            cm.handle_key_with_modifiers(&mut g.terminal, &e.keystroke.key, e.keystroke.key_char.as_deref(), mods)
+                            cm.handle_key_for_clipboard(&mut g.terminal, &e.keystroke.key, e.keystroke.key_char.as_deref(), mods)
                         };
                         match res {
                             CopyModeAction::Continue => {
                                 g.copy_mode = Some(cm);
-                                Some(CopyModeAction::Continue)
+                                Some(None)
                             }
-                            other => {
+                            CopyModeAction::Exit => {
                                 let _ = g.terminal.clear_selection();
-                                Some(other)
+                                Some(None)
                             }
+                            CopyModeAction::Yank(text) => Some(Some(terminal_copy::Copy::yank(&bk, &mut g, text))),
                         }
                     } else {
                         None
                     }
                 };
-                if let Some(act) = cm_action {
-                    if let CopyModeAction::Yank(txt) = act {
-                        copy_to_clipboard(self.id, txt);
+                if let Some(yank) = cm_action {
+                    if let Some(copy) = yank {
+                        copy.send(self.id, |_| {});
                     }
                     self.redraw_panes(cx);
                     cx.stop_propagation();
@@ -8006,7 +7993,7 @@ impl TextInput for RexWindow {
                             run.local(self.id);
                             CopyModeAction::Continue
                         } else {
-                            cm.handle_key(&mut g.terminal, key, Some(text), false, false)
+                            cm.handle_key_for_clipboard(&mut g.terminal, key, Some(text), Default::default())
                         };
                         match res {
                             CopyModeAction::Continue => {
@@ -8017,10 +8004,7 @@ impl TextInput for RexWindow {
                                 let _ = g.terminal.clear_selection();
                                 Some(None)
                             }
-                            CopyModeAction::Yank(y) => {
-                                let _ = g.terminal.clear_selection();
-                                Some(Some(y))
-                            }
+                            CopyModeAction::Yank(text) => Some(Some(terminal_copy::Copy::yank(&bk, &mut g, text))),
                         }
                     } else {
                         None
@@ -8030,8 +8014,8 @@ impl TextInput for RexWindow {
                 }
             };
             if let Some(maybe_yank) = handled_cm {
-                if let Some(y) = maybe_yank {
-                    copy_to_clipboard(self.id, y);
+                if let Some(copy) = maybe_yank {
+                    copy.send(self.id, |_| {});
                 }
                 self.redraw_panes(cx);
                 return;
@@ -8588,33 +8572,6 @@ fn link_tip(cx: &mut olo_kit::WindowCx, vis: &PaneVisualState, metrics: &Metrics
     olo_kit::tip::hover(cx, KEY, links::tip_address(&address), anchor, true);
 }
 
-fn copy_to_clipboard(window: WinId, text: String) {
-    // A Copy Mode yank may already have cleared its selection.
-    copy_selection(window, text, None);
-}
-
-fn copy_selection(window: WinId, text: String, visible: Option<&PaneVisualState>) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    crate::hub::copy_terminal_text(text);
-    if crate::alternate::profile().is_none() {
-        return false;
-    }
-    let settings = crate::settings::otalk::current();
-    if !settings.flag("client.setting.terminal.selection.play_animation_on_copy") {
-        return false;
-    }
-    if let Some(slot) = wins().map.get(&window) {
-        slot.handle.messenger().send(WinMsg::Said("Copied to the clipboard.".into()));
-    }
-    if let (Some(visual), Some(duration)) = (visible, settings.animation_time()) {
-        visual.confirm_copy(duration);
-        return true;
-    }
-    false
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_single_pane(
     bk: BlockKey,
@@ -9062,10 +9019,10 @@ fn render_single_pane(
             let selected = if e.click_count == 2 { g.terminal.select_word_at_viewport(col, u32::from(row)) } else { g.terminal.select_line_at_viewport(col, u32::from(row)) };
             vis_mouse.drag_anchor.set(None);
             if metrics_mouse.style.copy_on_select && selected == Ok(true) {
-                let text = g.terminal.selection_text().ok().flatten();
+                let copy = terminal_copy::Copy::selected(&bk_mouse, &g);
                 drop(g);
-                if let Some(text) = text {
-                    copy_selection(win_id, text, Some(&vis_mouse));
+                if let Some(copy) = copy {
+                    copy.send(win_id, |_| {});
                 }
             }
         } else {
@@ -9332,11 +9289,9 @@ fn render_single_pane(
                 // Ben, 2026-11-24: "a tab will open with some text selected
                 // for no obvious reason"; the second investigator found it.)
                 if button == MouseButton::Left && vis_up.drag_anchor.take().is_some() && metrics_up.style.copy_on_select {
-                    let text = br_up.lock().unwrap_or_else(|e| e.into_inner()).terminal.selection_text().ok().flatten();
-                    if let Some(text) = text
-                        && copy_selection(win_id, text, Some(&vis_up))
-                    {
-                        cx.invalidate_owner();
+                    let copy = terminal_copy::Copy::selected(&bk_up, &br_up.lock().unwrap_or_else(|e| e.into_inner()));
+                    if let Some(copy) = copy {
+                        copy.send(win_id, |_| {});
                     }
                 }
                 let cell = metrics_up.cell_at(vis_up.bounds.get(), pad, e.position, vis_up.shift.get());

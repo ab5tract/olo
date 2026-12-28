@@ -2351,9 +2351,9 @@ const CLIPBOARD_MOST: u64 = 8 << 20;
 static CLIPBOARD_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A copy made here supersedes a longer clipboard read still in flight from the host.
-pub(crate) fn copy_terminal_text(text: String) {
+pub(crate) fn copy_terminal_text(text: String, then: impl FnOnce(bool) + Send + 'static) {
     CLIPBOARD_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(text));
+    olo_kit::clipboard::write_then(olo_kit::ClipboardItem::new_string(text), then);
 }
 
 /// How long the sending of Olo's helper to a host is waited for before
@@ -15895,6 +15895,19 @@ mod tests {
     type Exchange = (Value, tokio::sync::oneshot::Sender<Value>);
 
     impl RexHub {
+        pub(crate) fn test_attach_while_finding(&self, block: &Arc<Mutex<BlockRuntime>>, snapshot: &[u8]) {
+            let screen = crate::attach::Attachment::snapshot().push(snapshot).unwrap().unwrap();
+            let generation = {
+                let mut b = block.lock().unwrap();
+                b.restore_terminal(screen.terminal.unwrap()).unwrap();
+                b.live_output(&screen.live);
+                assert!(b.finding);
+                b.find_generation
+            };
+            let _guard = self.rt.enter();
+            self.inner.search_on_worker(block.clone(), generation);
+        }
+
         pub(crate) async fn test_requests(&self) -> (ControlClient, tokio::sync::mpsc::UnboundedReceiver<Exchange>) {
             self.test_requests_at(None).await
         }

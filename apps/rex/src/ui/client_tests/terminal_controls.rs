@@ -23,6 +23,47 @@ fn edit(desk: &Desk, id: &'static str, args: Value) -> Value {
 }
 
 #[test]
+fn the_find_field_steps_through_a_replacement_snapshot_and_its_first_live_line() {
+    let Some((desk, block)) = shell("the_find_field_steps_through_a_replacement_snapshot_and_its_first_live_line") else { return };
+    block.lock().unwrap().terminal.vt_write(b"green old");
+    desk.run("client.find.open");
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("green".into())));
+    let check = |index, total, line: &str| {
+        let label = find_said("green", total, Some(index), None);
+        olo_kit::lint::until_drawn(&desk.window, "the new Find count", move |_, cx| {
+            let nodes = cx.agent_nodes();
+            nodes.iter().any(|n| n.role == "Label" && n.name.as_ref().is_some_and(|s| s.as_ref() == label))
+                && nodes.iter().any(|n| n.role == "TextInput" && n.focused && n.value.as_ref().is_some_and(|s| s.as_ref() == "green"))
+        });
+        let b = block.lock().unwrap();
+        assert!(!b.finding);
+        assert_eq!(b.search.selected_index(), Some(index));
+        let hit = b.search.viewport_matches(&b.terminal).into_iter().find(|hit| hit.selected).unwrap();
+        assert_eq!(b.terminal.viewport_row_text(hit.start_row).trim_end(), line);
+    };
+    check(0, 1, "green old");
+    let (cols, rows) = block.lock().unwrap().terminal.size();
+    let mut terminal = olo_rex_vt::GhosttyTerminal::new(cols, rows).unwrap();
+    terminal.vt_write(b"green first\r\n");
+    terminal.vt_write(&b"sample\r\n".repeat(320));
+    let mut snapshot = terminal.encode_snapshot().unwrap();
+    snapshot.extend_from_slice(b"green last");
+    desk.hub.test_attach_while_finding(&block, &snapshot);
+    check(0, 2, "green last");
+    desk.run("client.find.next");
+    check(1, 2, "green first");
+    desk.run("client.find.previous");
+    check(0, 2, "green last");
+    desk.key("escape");
+    let mut b = block.lock().unwrap();
+    assert_eq!(b.search.total_matches(), 0);
+    b.terminal.vt_write(b"\r\nnewer");
+    assert_eq!(b.terminal.scrollbar().display_offset_from_bottom(), 0);
+    let (_, row) = b.terminal.active_cursor().unwrap();
+    assert_eq!(b.terminal.viewport_row_text(u32::from(row)).trim_end(), "newer");
+}
+
+#[test]
 fn terminal_pages_stop_at_both_ends_and_zero_keeps_the_visible_row() {
     let Some((desk, block)) = shell("terminal_pages_stop_at_both_ends_and_zero_keeps_the_visible_row") else { return };
     let rows = {
@@ -76,20 +117,30 @@ fn find_and_page_commands_act_on_the_visible_transcript_and_leave_the_terminal_a
     let transcript = crate::activity_watch::active_transcript().unwrap();
     {
         let mut log = transcript.lock().unwrap();
-        log.doc.entries = (1..=80).map(|id| match id {
-            80 => TranscriptEntry::Thinking { id, summary: "Last".into(), text: "jade south".into(), timestamp: String::new() },
-            _ => TranscriptEntry::Message {
-                id, speaker: Speaker::Assistant, label: "Build".into(), timestamp: String::new(),
-                segments: vec![BodySegment::Text(if id == 1 { "jade north".to_owned() } else { format!("log entry {id}") })],
-            },
-        }).collect();
+        log.doc.entries = (1..=80)
+            .map(|id| match id {
+                80 => TranscriptEntry::Thinking { id, summary: "Last".into(), text: "jade south".into(), timestamp: String::new() },
+                _ => TranscriptEntry::Message {
+                    id,
+                    speaker: Speaker::Assistant,
+                    label: "Build".into(),
+                    timestamp: String::new(),
+                    segments: vec![BodySegment::Text(if id == 1 { "jade north".to_owned() } else { format!("log entry {id}") })],
+                },
+            })
+            .collect();
         log.generation += 1;
     }
     redraw(&desk);
-    let position = || drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, _| {
-        let scroll = &view.transcript_scroll;
-        (-f32::from(scroll.offset().y), f32::from(scroll.max_offset().height))
-    }).unwrap());
+    let position = || {
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|view: &mut RexWindow, _| {
+                let scroll = &view.transcript_scroll;
+                (-f32::from(scroll.offset().y), f32::from(scroll.max_offset().height))
+            })
+            .unwrap()
+        })
+    };
     desk.run("client.scroll.top");
     let (y, max) = position();
     assert!(y.abs() < 1. && max > 0., "{y} of {max}");
@@ -131,4 +182,303 @@ fn find_and_page_commands_act_on_the_visible_transcript_and_leave_the_terminal_a
     let b = block.lock().unwrap();
     assert_eq!(b.search.total_matches(), 0);
     assert_eq!(b.terminal.scrollbar().offset, 5);
+}
+
+fn clipboard_text() -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    olo_kit::clipboard::paste_item(move |item| tx.send(item.and_then(|i| i.text())).unwrap());
+    rx.recv_timeout(WAIT).unwrap().unwrap()
+}
+
+fn cell(desk: &Desk, col: u16, row: u16) -> Point<Pixels> {
+    drawn(&desk.window, move |cx| {
+        let key = cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap();
+        let settings = the_hub().state.lock().unwrap().settings.clone();
+        let m = Metrics::from_settings(cx.scale_factor(), &settings);
+        let visual = &cx.window_state::<PaneVisuals>().0[&key];
+        let bounds = visual.bounds.get();
+        let x = bounds.left() + px(m.padding.0 + (f32::from(col) + 0.5) * m.cell.0);
+        let y = bounds.top() + px(m.padding.1 + visual.shift.get() + (f32::from(row) + 0.5) * m.cell.1);
+        let at = point(x, y);
+        assert!(bounds.contains(&at), "cell {col},{row} at {at:?} outside {bounds:?}");
+        assert_eq!(m.cell_at(bounds, m.padding, at, visual.shift.get()), (col, row));
+        at
+    })
+}
+
+fn left(desk: &Desk, at: Point<Pixels>, down: bool, clicks: usize) {
+    drawn(&desk.window, move |cx| cx.headless_clicks(at, MouseButton::Left, down, Default::default(), clicks)).recv_timeout(WAIT).unwrap();
+    drawn(&desk.window, |_| ());
+}
+
+#[test]
+fn copy_on_select_handles_double_clicks_a_wrapped_drag_and_release_outside_the_pane() {
+    let Some((desk, block)) = shell("copy_on_select_handles_double_clicks_a_wrapped_drag_and_release_outside_the_pane") else { return };
+    drawn(&desk.window, |cx| cx.set_headless_scale(1.25));
+    olo_kit::lint::until_drawn(&desk.window, "fractional scale", |_, cx| cx.scale_factor() == 1.25);
+    let automatic = "client.setting.terminal.selection.copy_on_select";
+    edit(&desk, automatic, json!({"value":false}));
+    let cols = {
+        let mut b = block.lock().unwrap();
+        let cols = b.terminal.size().0;
+        b.terminal.vt_write(b"\r\n\r\njade amber\r\n");
+        b.terminal.vt_write(&vec![b'x'; usize::from(cols - 2)]);
+        b.terminal.vt_write("界e\u{301}nd".as_bytes());
+        cols
+    };
+    redraw(&desk);
+    let selected = || block.lock().unwrap().terminal.selection_text().unwrap();
+    let at = cell(&desk, 2, 2);
+    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string("before".into()));
+    desk.run("pane.select_all");
+    assert!(selected().unwrap().contains("jade amber"));
+    left(&desk, at, true, 1);
+    left(&desk, at, false, 1);
+    assert_eq!(selected(), None);
+    for down in [true, false] {
+        left(&desk, at, down, 2);
+    }
+    assert_eq!(selected().as_deref(), Some("jade"));
+    assert_eq!(clipboard_text(), "before");
+    edit(&desk, automatic, json!({"value":true}));
+    for (clicks, expected) in [(2, "amber"), (3, "jade amber")] {
+        let word = cell(&desk, 7, 2);
+        for down in [true, false] {
+            left(&desk, word, down, clicks);
+        }
+        assert_eq!(selected().unwrap().trim_end(), expected);
+        assert_eq!(clipboard_text().trim_end(), expected);
+    }
+
+    let from = cell(&desk, cols - 2, 3);
+    let to = cell(&desk, 0, 4);
+    left(&desk, from, true, 1);
+    drawn(&desk.window, move |cx| cx.headless_move(to, Some(MouseButton::Left), Default::default())).recv_timeout(WAIT).unwrap();
+    drawn(&desk.window, |_| ());
+    assert_eq!(selected().as_deref(), Some("界e\u{301}"));
+    assert_eq!(clipboard_text().trim_end(), "jade amber");
+    left(&desk, point(px(1.), px(1.)), false, 1);
+    assert_eq!(clipboard_text(), "界e\u{301}");
+    assert_eq!(selected().as_deref(), Some("界e\u{301}"));
+}
+
+fn second_tab(desk: &Desk, data: &[u8]) -> (BlockKey, BlockKey) {
+    let original = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap());
+    let mut other = original.clone();
+    other.block_id = "second".into();
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let session = state.hosts.get_mut(&original.host_key).unwrap().sessions.get_mut(&original.session_id).unwrap();
+        let mut tab = session.windows[0].clone();
+        tab.window_id = "next".into();
+        tab.focused_block_id = Some(other.block_id.clone());
+        tab.layers[0].blocks[0].block_id.clone_from(&other.block_id);
+        session.windows.push(tab);
+        let mut next = BlockRuntime::new(80, 24, &state.active_theme());
+        next.terminal.vt_write(data);
+        state.blocks.insert(other.clone(), Arc::new(Mutex::new(next)));
+    }
+    (original, other)
+}
+
+#[test]
+fn the_visible_find_query_follows_the_active_tab_and_returns_to_the_original_hit() {
+    let Some((desk, block)) = shell("the_visible_find_query_follows_the_active_tab_and_returns_to_the_original_hit") else { return };
+    block.lock().unwrap().terminal.vt_write(b"jade original");
+    let (original, other) = second_tab(&desk, b"jade early\r\njade late");
+    let switch = |tab: &str| {
+        desk.hub.state.lock().unwrap().hosts.get_mut(&original.host_key).unwrap().sessions.get_mut(&original.session_id).unwrap().active_window_id = Some(tab.into());
+        redraw(&desk);
+    };
+    let hit = |key: &BlockKey, total, index, line: &str| {
+        let count = find_said("jade", total, Some(index), None);
+        olo_kit::lint::until_drawn(&desk.window, "Find in the selected tab", move |_, cx| cx.agent_nodes().iter().any(|n| n.role == "Label" && n.name.as_ref().is_some_and(|s| s.as_ref() == count)));
+        let current = drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                assert!(v.find_open);
+                assert_eq!(v.find_field.as_ref().unwrap().read(cx).text(), "jade");
+                v.focused_block_key().unwrap()
+            })
+            .unwrap()
+        });
+        assert_eq!(&current, key);
+        let active = desk.hub.state.lock().unwrap().blocks[&current].clone();
+        let b = active.lock().unwrap();
+        assert_eq!(b.search.selected_index(), Some(index));
+        let row = b.search.viewport_matches(&b.terminal).into_iter().find(|m| m.selected).unwrap().start_row;
+        assert_eq!(b.terminal.viewport_row_text(row).trim_end(), line);
+    };
+    desk.run("client.find.open");
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("jade".into())));
+    hit(&original, 1, 0, "jade original");
+    switch("next");
+    hit(&other, 2, 0, "jade late");
+    desk.run("client.find.next");
+    hit(&other, 2, 1, "jade early");
+    desk.run("client.find.previous");
+    hit(&other, 2, 0, "jade late");
+    switch("W");
+    hit(&original, 1, 0, "jade original");
+}
+
+#[test]
+fn copy_and_copy_id_keep_the_source_when_the_tab_switches_before_the_next_draw() {
+    let Some((desk, block)) = shell("copy_and_copy_id_keep_the_source_when_the_tab_switches_before_the_next_draw") else { return };
+    block.lock().unwrap().terminal.vt_write(b"first");
+    let (original, other) = second_tab(&desk, b"second");
+    let run_and_switch = |action: &'static str, window: &'static str| {
+        let run = drawn(&desk.window, move |cx| {
+            cx.update_main_view(|view: &mut RexWindow, cx| {
+                let run = view.run_command(action, None, cx);
+                let key = view.focused_block_key().unwrap();
+                the_hub().state.lock().unwrap().hosts.get_mut(&key.host_key).unwrap().sessions.get_mut(&key.session_id).unwrap().active_window_id = Some(window.into());
+                view.message(WinMsg::Redraw, cx);
+                run
+            })
+            .unwrap()
+        });
+        let result = desk.hub.rt.block_on(async { tokio::time::timeout(WAIT, run.finish()).await.unwrap().unwrap_or_else(|e| panic!("{action}: {}", e.message)) });
+        drawn(&desk.window, |_| ());
+        result
+    };
+    let current = || drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap());
+    desk.run("pane.select_all");
+    assert_eq!(run_and_switch("pane.copy", "next"), Value::Null);
+    assert_eq!(current(), other);
+    assert_eq!(clipboard_text().trim_end(), "first");
+    assert_eq!(run_and_switch("pane.copy_id", "W"), "second");
+    assert_eq!(current(), original);
+    assert_eq!(clipboard_text(), "second");
+}
+
+fn do_copy(desk: &Desk, id: &'static str) -> Result<Value, String> {
+    let run = drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command(id, None, cx)).unwrap());
+    desk.hub.rt.block_on(async { tokio::time::timeout(WAIT, run.finish()).await.unwrap().map_err(|e| e.message) })
+}
+
+fn copy_notice(desk: &Desk) -> bool {
+    drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.notice.text().is_some_and(|s| s.as_ref() == "Copied to the clipboard.")).unwrap())
+}
+
+fn copy_fixture(test: &str) -> Option<(Desk, Arc<Mutex<BlockRuntime>>)> {
+    let (desk, block) = shell(test)?;
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    edit(&desk, "client.setting.terminal.selection.play_animation_on_copy", json!({"value":true}));
+    block.lock().unwrap().terminal.vt_write(b"north south");
+    redraw(&desk);
+    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string("before".into()));
+    assert_eq!(clipboard_text(), "before");
+    Some((desk, block))
+}
+
+#[test]
+fn a_refused_copy_keeps_the_selection_and_never_announces_success() {
+    let Some((desk, block)) = copy_fixture("a_refused_copy_keeps_the_selection_and_never_announces_success") else { return };
+    block.lock().unwrap().terminal.set_viewport_selection((0, 0), (4, 0), false).unwrap();
+    olo_kit::clipboard::headless_refuse(true);
+    let result = do_copy(&desk, "pane.copy");
+    assert_eq!(clipboard_text(), "before");
+    assert!(!copy_notice(&desk));
+    assert_eq!(result.unwrap_err(), "The display did not accept the copy.");
+    assert_eq!(block.lock().unwrap().terminal.selection_text().unwrap().as_deref(), Some("north"));
+    olo_kit::clipboard::headless_refuse(false);
+    desk.run("client.notice.dismiss");
+    assert_eq!(do_copy(&desk, "pane.copy").unwrap(), Value::Null);
+    assert_eq!(clipboard_text(), "north");
+    assert!(copy_notice(&desk));
+}
+
+#[test]
+fn yanking_and_automatic_copy_keep_the_highlight_if_the_display_declines() {
+    let Some((desk, block)) = copy_fixture("yanking_and_automatic_copy_keep_the_highlight_if_the_display_declines") else { return };
+    let selected = || block.lock().unwrap().terminal.selection_text().unwrap();
+    edit(&desk, "client.setting.terminal.selection.copy_on_select", json!({"value":true}));
+    olo_kit::clipboard::headless_refuse(true);
+    let word = cell(&desk, 7, 0);
+    for down in [true, false] {
+        left(&desk, word, down, 2);
+    }
+    assert_eq!(clipboard_text(), "before");
+    assert_eq!(selected().as_deref(), Some("south"));
+    assert!(!copy_notice(&desk));
+    desk.run("client.notice.dismiss");
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("v->v");
+    desk.key("l->l");
+    let result = do_copy(&desk, "pane.copy_mode.yank");
+    assert_eq!(clipboard_text(), "before");
+    assert_eq!(selected().as_deref(), Some("no"));
+    assert_eq!(result.unwrap_err(), "The display did not accept the copy.");
+    assert!(!copy_notice(&desk));
+    desk.run("client.notice.dismiss");
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("v->v");
+    desk.key("y->y");
+    assert_eq!(clipboard_text(), "before");
+    assert_eq!(selected().as_deref(), Some("n"));
+    assert!(!copy_notice(&desk));
+}
+
+#[test]
+fn an_accepted_yank_clears_its_highlight_and_feedback_follows_the_switch() {
+    let Some((desk, block)) = copy_fixture("an_accepted_yank_clears_its_highlight_and_feedback_follows_the_switch") else { return };
+    for enabled in [false, true] {
+        edit(&desk, "client.setting.terminal.selection.play_animation_on_copy", json!({"value":enabled}));
+        desk.run("pane.copy_mode.enter");
+        desk.key("g->g");
+        assert_eq!(do_copy(&desk, "pane.copy_mode.copy_to_line_end").unwrap(), Value::Null);
+        assert_eq!(clipboard_text(), "north south");
+        assert_eq!(copy_notice(&desk), enabled);
+        let b = block.lock().unwrap();
+        assert!(!b.terminal.has_selection());
+        assert!(b.copy_mode.is_none());
+    }
+}
+
+#[test]
+fn a_visual_yank_does_not_copy_the_row_that_replaced_evicted_history() {
+    let Some((desk, block)) = copy_fixture("a_visual_yank_does_not_copy_the_row_that_replaced_evicted_history") else { return };
+    {
+        let mut b = block.lock().unwrap();
+        b.terminal.set_scrollback_lines(128).unwrap();
+        b.terminal.vt_write(&b"\r\nfiller".repeat(64));
+    }
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("v->v");
+    desk.key("l->l");
+    let visible = {
+        let mut b = block.lock().unwrap();
+        assert_eq!(b.terminal.selection_text().unwrap().as_deref(), Some("no"));
+        b.terminal.vt_write(&b"\r\nreplacement".repeat(4096));
+        assert!(b.terminal.scrollbar().total < 4096);
+        assert_eq!(b.terminal.viewport_row_text(0).trim_end(), "replacement");
+        b.terminal.selection_text().unwrap()
+    };
+    let result = do_copy(&desk, "pane.copy_mode.yank");
+    assert_eq!(clipboard_text(), "before", "highlight after eviction: {visible:?}, result: {result:?}");
+    assert!(result.is_err());
+    assert!(!copy_notice(&desk));
+}
+
+#[test]
+fn a_late_yank_reply_neither_clears_nor_flashes_a_new_selection() {
+    let Some((desk, block)) = copy_fixture("a_late_yank_reply_neither_clears_nor_flashes_a_new_selection") else { return };
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("v->v");
+    desk.key("l->l");
+    let terminal = block.clone();
+    let run = drawn(&desk.window, move |cx| {
+        let run = cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("pane.copy_mode.yank", None, cx)).unwrap();
+        // Change the selection before the looper can handle the display reply.
+        terminal.lock().unwrap().terminal.set_viewport_selection((6, 0), (10, 0), false).unwrap();
+        run
+    });
+    desk.hub.rt.block_on(async { tokio::time::timeout(WAIT, run.finish()).await.unwrap().map_err(|e| e.message).unwrap() });
+    assert_eq!(clipboard_text(), "no");
+    assert_eq!(block.lock().unwrap().terminal.selection_text().unwrap().as_deref(), Some("south"));
+    assert!(!copy_notice(&desk));
 }

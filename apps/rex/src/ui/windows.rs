@@ -158,7 +158,7 @@ pub(super) fn copy(text: String) -> ProviderRun {
 
 pub(super) fn copy_returning(text: String, result: Value) -> ProviderRun {
     let (tx, rx) = oneshot::channel();
-    olo_kit::clipboard::write_then(olo_kit::ClipboardItem::new_string(text), move |accepted| {
+    crate::hub::copy_terminal_text(text, move |accepted| {
         let _ = tx.send(accepted);
     });
     copy_reply(rx, result)

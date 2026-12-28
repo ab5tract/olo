@@ -219,8 +219,8 @@ impl RexWindow {
         let provider = command.provider;
         match provider {
             "terminal.paste" => return Some(self.paste_clipboard(cx)),
-            "terminal.copy"
-            | "terminal.select_all"
+            "terminal.copy" => return Some(self.copy_terminal_selection()),
+            "terminal.select_all"
             | "terminal.select_output"
             | "terminal.find"
             | "terminal.find_next"
@@ -299,18 +299,19 @@ impl RexWindow {
                     self.redraw_panes(cx);
                     return Some(run);
                 }
-                let result = apply_copy(&mut g, action);
-                drop(g);
-                match result {
-                    Ok(CopyModeAction::Yank(text)) => {
-                        copy_to_clipboard(self.id, text);
+                let copy = match apply_copy(&mut g, action) {
+                    Ok(CopyModeAction::Yank(text)) => Some(terminal_copy::Copy::yank(&key, &mut g, text)),
+                    Ok(CopyModeAction::Continue | CopyModeAction::Exit) => None,
+                    Err(reason) => {
+                        drop(g);
+                        self.redraw_panes(cx);
+                        return Some(ProviderRun::refused(reason));
                     }
-                    Ok(CopyModeAction::Continue | CopyModeAction::Exit) => {}
-                    Err(reason) => return Some(ProviderRun::refused(reason)),
-                }
+                };
+                drop(g);
                 self.focus.focus(cx);
                 self.redraw_panes(cx);
-                return Some(ProviderRun::done(Value::Null));
+                return Some(copy.map_or_else(|| ProviderRun::done(Value::Null), |copy| copy.run(self.id)));
             }
         };
         drop(g);
@@ -612,9 +613,11 @@ pub(super) fn apply_copy(g: &mut crate::hub::BlockRuntime, action: CopyCommand) 
     let Some(mut cm) = g.copy_mode.take() else {
         return if action == CopyCommand::Exit { Ok(CopyModeAction::Exit) } else { Err("Enter Copy Mode first.") };
     };
-    let result = cm.apply(&mut g.terminal, action);
+    let result = if crate::alternate::profile().is_some() { cm.apply_for_clipboard(&mut g.terminal, action) } else { cm.apply(&mut g.terminal, action) };
     if result == CopyModeAction::Continue {
         g.copy_mode = Some(cm);
+    } else if action == CopyCommand::Yank && result == CopyModeAction::Exit {
+        return Err("The pane or selection changed.");
     }
     Ok(result)
 }
@@ -771,10 +774,13 @@ mod tests {
                     pair = requests.recv() => pair.unwrap(),
                 };
                 assert_eq!(request["method"], "block.event");
-                assert_eq!(request["payload"], json!({
-                    "session_id":"test","block_id":"paste",
-                    "event":{"type":"key","payload":{"action":"press","key":"key_u","text":"","mods":"ctrl","consumed_mods":"","unshifted_codepoint":117,"composing":false}}
-                }));
+                assert_eq!(
+                    request["payload"],
+                    json!({
+                        "session_id":"test","block_id":"paste",
+                        "event":{"type":"key","payload":{"action":"press","key":"key_u","text":"","mods":"ctrl","consumed_mods":"","unshifted_codepoint":117,"composing":false}}
+                    })
+                );
                 reply.send(json!({"accepted":true})).unwrap();
                 assert_eq!(first.await.map_err(|e| e.message), Ok(json!({"accepted":true})));
                 assert!(second.finish().await.unwrap_err().message.contains("disconnected"));

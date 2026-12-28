@@ -16,8 +16,8 @@ impl RexWindow {
             return None;
         }
         match provider {
-            "pane.link.copy" => Some(match files::activation::copy_pane_link(self) {
-                Ok(()) => ProviderRun::done(Value::Null),
+            "pane.link.copy" => Some(match files::activation::current_pane_link(self) {
+                Ok(link) => windows::copy(link),
                 Err(message) => ProviderRun::refused(message),
             }),
             "client.toolbar.reveal" => Some(self.reveal_toolbar(cx)),

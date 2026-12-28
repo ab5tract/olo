@@ -57,6 +57,40 @@ fn selection_and_swap_keep_a_scrolled_out_anchor() {
 }
 
 #[test]
+fn the_display_can_acknowledge_a_yank_without_rereading_the_selection() {
+    let (mut term, mut cm) = pane(16, 3, "n n");
+    type_text(&mut cm, &mut term, "v");
+    assert_eq!(cm.handle_key_for_clipboard(&mut term, "y", Some("y"), Default::default()), CopyModeAction::Yank("n".into()));
+    let before = term.revision();
+    assert!(term.has_selection());
+    assert_eq!(term.selection_text().unwrap().as_deref(), Some("n"));
+    assert_eq!(term.revision(), before);
+    term.set_viewport_selection((2, 0), (2, 0), false).unwrap();
+    assert_eq!(term.selection_text().unwrap().as_deref(), Some("n"));
+    assert_ne!(term.revision(), before);
+    assert_eq!(cm.apply_for_clipboard(&mut term, CopyCommand::CopyToLineEnd), CopyModeAction::Yank("n n".into()));
+    assert_eq!(term.selection_text().unwrap().as_deref(), Some("n n"));
+    assert_eq!(cm.apply(&mut term, CopyCommand::CopyToLineEnd), CopyModeAction::Yank("n n".into()));
+    assert!(!term.has_selection());
+}
+
+#[test]
+fn a_one_cell_yank_follows_live_output_until_the_row_leaves_history() {
+    for evict in [false, true] {
+        let (mut term, mut cm) = pane(24, 6, "north");
+        term.set_scrollback_lines(128).unwrap();
+        type_text(&mut cm, &mut term, "v");
+        assert!(term.copy_selection_retained());
+        term.vt_write(&b"\r\nreplacement".repeat(if evict { 4096 } else { 8 }));
+        assert_eq!(term.copy_selection_retained(), !evict);
+        let result = cm.apply(&mut term, CopyCommand::Yank);
+        assert_eq!(result, if evict { CopyModeAction::Exit } else { CopyModeAction::Yank("n".into()) });
+        assert!(!term.has_selection());
+        assert!(!term.copy_selection_retained());
+    }
+}
+
+#[test]
 fn search_uses_grapheme_columns_across_soft_wraps_and_reverses() {
     let (mut t, mut cm) = pane(8, 4, "é界e\u{301} abcdef abc");
     type_text(&mut cm, &mut t, "/abc");

@@ -168,14 +168,10 @@ fn pane_link(state: &HubState, key: &BlockKey) -> Result<String, String> {
     link.encode()
 }
 
-pub(in crate::ui) fn copy_pane_link(view: &RexWindow) -> Result<(), String> {
+pub(in crate::ui) fn current_pane_link(view: &RexWindow) -> Result<String, String> {
     let key = view.current_destination().and_then(|target| target.block()).ok_or(CHANGED)?;
-    let link = {
-        let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
-        pane_link(&state, &key)?
-    };
-    copy_to_clipboard(view.id, link);
-    Ok(())
+    let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+    pane_link(&state, &key)
 }
 
 type Done = Box<dyn FnOnce(Result<(), String>) + Send>;

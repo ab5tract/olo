@@ -25,6 +25,9 @@ impl ProviderError {
 pub(crate) enum ProviderRun {
     Ready(Result<Value, ProviderError>),
     Pending(Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>),
+    // The display has the request. Its callback handles local feedback
+    // only if the original terminal and selection are still visible.
+    TerminalCopy(tokio::sync::oneshot::Receiver<bool>, automation::Permit),
 }
 
 impl ProviderRun {
@@ -64,13 +67,17 @@ impl ProviderRun {
         match self {
             Self::Ready(result) => result,
             Self::Pending(work) => work.await.map_err(ProviderError::failed),
+            Self::TerminalCopy(receipt, permit) => {
+                let accepted = receipt.await.map_err(|_| ProviderError::failed("The display did not confirm the copy."))?;
+                terminal_copy::result(accepted, &permit).map_err(ProviderError::failed)
+            }
         }
     }
 
     pub(super) fn local(self, window: WinId) {
         let report = move |error: ProviderError| Feedback::start(window).problem("Couldn’t run the Rex command.", error.message);
         match self {
-            Self::Ready(Ok(_)) => {}
+            Self::Ready(Ok(_)) | Self::TerminalCopy(..) => {}
             Self::Ready(Err(error)) => report(error),
             Self::Pending(_) => {
                 the_hub().rt.spawn(async move {

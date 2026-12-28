@@ -35,7 +35,7 @@ impl Input {
             Self::Action(action) => terminal_actions::apply_copy(block, action),
             Self::Key(k, text, mods) => {
                 let mut cm = block.copy_mode.take().ok_or("Copy Mode closed.")?;
-                let result = cm.handle_key_with_modifiers(&mut block.terminal, &k, text.as_deref(), mods);
+                let result = cm.handle_key_for_clipboard(&mut block.terminal, &k, text.as_deref(), mods);
                 if result == CopyModeAction::Continue {
                     block.copy_mode = Some(cm);
                 }
@@ -48,6 +48,7 @@ impl Input {
 struct Request {
     input: Input,
     permit: automation::Permit,
+    local: bool,
     done: oneshot::Sender<Result<Value, String>>,
 }
 
@@ -103,7 +104,7 @@ impl RexWindow {
         }
         let pending = self.copy_history.get_or_insert_with(|| Box::new(Pending { key: key.clone(), owner: state.frame.owner, current: Arc::new(()), requests: VecDeque::new() }));
         let (done, result) = oneshot::channel();
-        pending.requests.push_back(Request { input, permit, done });
+        pending.requests.push_back(Request { input, permit, local, done });
         if let Some(plan) = plan {
             pending.run(plan, block, cx);
         }
@@ -158,9 +159,13 @@ impl RexWindow {
             }
             let result = request.input.apply(&mut g);
             if let Ok(CopyModeAction::Yank(text)) = result {
+                let copy = terminal_copy::Copy::yank(&pending.key, &mut g, text);
                 drop(g);
-                copy_to_clipboard(self.id, text);
-                let _ = request.done.send(Ok(Value::Null));
+                copy.send(self.id, move |accepted| {
+                    // The terminal reports a refused local copy at the original selection.
+                    let result = if request.local { Ok(Value::Null) } else { terminal_copy::result(accepted, &request.permit) };
+                    let _ = request.done.send(result);
+                });
                 return;
             }
             let _ = request.done.send(result.map(|_| Value::Null).map_err(str::to_owned));
