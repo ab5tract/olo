@@ -94,8 +94,20 @@ step() { :; }
 lap() { :; }
 say() { echo "$*"; }
 fail() { echo "$*"; exit 7; }
-in_image() { test "$CASE" != build-fails; }
-guest() { "$@"; }
+in_image() {
+    test "$CASE" != build-fails &&
+    test -f "$mounted/check" &&
+    test -s "$mounted/source.tar"
+}
+guest() {
+    if [ "$1" = mktemp ]; then
+        # The guest's home belongs to the fixture too.
+        [ "$2" = -d ] && [ "$3" = /home/sam/olo-upgrade.XXXXXXXX ] || return 1
+        mktemp -d "$WORK/guest.XXXXXXXX"
+    else
+        "$@"
+    fi
+}
 WORK=$PWD
 REPO=$PWD
 LOG=$WORK/log
@@ -111,6 +123,8 @@ VERSION=candidate
 import os, sys
 case = os.environ["CASE"]
 if sys.argv[1] == "prepare":
+    with open(sys.argv[3], "xb") as source:
+        source.write(b"stand-in source archive")
     print("v2026.12.10.3", "1" * 40)
     sys.exit(int(case == "missing-tag"))
 assert sys.argv[1] == "run" and sys.argv[3] == os.path.join(os.getcwd(), "this archive")
@@ -124,8 +138,9 @@ sys.exit(int(case == "failed-after-output"))
                     with self.subTest(case=case, machine=machine):
                         result = subprocess.run(["bash", "-c", harness], cwd=tmp, capture_output=True, text=True,
                                                 env=dict(os.environ, CASE=case, MACHINE=machine))
-                        self.assertEqual(result.returncode, 0 if case == "ok" else 7, result.stderr)
+                        self.assertEqual(result.returncode, 0 if case == "ok" else 7, result.stdout + result.stderr)
                         self.assertEqual(list(Path(tmp).glob("upgrade.*")), [])
+                        self.assertEqual(list(Path(tmp).glob("guest.*")), [])
 
 
 if __name__ == "__main__":
