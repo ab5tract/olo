@@ -282,6 +282,50 @@ fn reopening_find_searches_the_retained_query_without_an_edit() {
 }
 
 #[test]
+fn reopening_find_shows_and_selects_the_first_match_after_layout() {
+    let Some(desk) = Desk::open("reopening_find_shows_and_selects_the_first_match_after_layout") else { return };
+    let profile = crate::test_dir::new("rex-find-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let block = select_copy_test_pane(&desk);
+    {
+        let mut b = block.lock().unwrap();
+        b.terminal.vt_write(b"jadeoslo\r\n");
+        b.terminal.vt_write(&b"sample\r\n".repeat(320));
+        b.terminal.vt_write(b"jadepune\r\nready");
+    }
+    let hit = |index: usize| {
+        let count = ["1 of 2", "2 of 2"][index];
+        let deadline = Instant::now() + WAIT;
+        while !drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            nodes.iter().any(|n| n.role == "TextInput" && n.focused && n.value.as_ref().is_some_and(|s| s.as_ref() == "jade"))
+                && nodes.iter().any(|n| n.role == "Label" && n.name.as_ref().is_some_and(|s| s.as_ref() == count))
+        }) {
+            assert!(Instant::now() < deadline, "Find did not show {count}.");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let b = block.lock().unwrap();
+        assert!(!b.finding);
+        assert_eq!(b.search.selected_index(), Some(index));
+        let selected = b.search.viewport_matches(&b.terminal).into_iter().find(|m| m.selected).expect("Find should highlight the current match.");
+        assert_eq!(b.terminal.viewport_row_text(selected.start_row).trim_end(), ["jadepune", "jadeoslo"][index]);
+    };
+    desk.run("client.find.open");
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("jade".into())));
+    hit(0);
+    desk.key("escape");
+    assert_eq!(block.lock().unwrap().search.total_matches(), 0);
+    desk.run("client.scroll.bottom");
+    desk.run("client.find.open");
+    hit(0);
+
+    desk.key("enter");
+    hit(1);
+    drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::Redraw, cx)).unwrap());
+    hit(1);
+}
+
+#[test]
 fn prompt_answers_reach_the_asking_connection() {
     let Some(mut desk) = Desk::open("prompt_answers_reach_the_asking_connection") else { return };
     desk.grant(true);

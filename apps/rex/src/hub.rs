@@ -938,8 +938,14 @@ impl BlockRuntime {
         if self.geometry == Some(geometry) {
             return Ok(false);
         }
+        let selected = self.find_query.is_some() && !self.finding && self.search.selected_index().is_some();
         self.terminal.resize(cols, rows, cw, ch)?;
         self.geometry = Some(geometry);
+        // Ghostty can drop the current hit on the first feed after reflow.
+        // Refresh here once, before paint reads the viewport highlights.
+        if selected && self.search.feed().is_ok() && self.search.selected_index().is_none() && self.search.total_matches() > 0 {
+            let _ = self.search.select_next();
+        }
         Ok(true)
     }
     fn status_event(&mut self, seq: u64, change: StatusUpdate) {
@@ -17051,6 +17057,38 @@ mod tests {
         assert!(block.resize_for_view((61, 20, 8, 16), true, now));
         block.other_size_owner = true;
         assert_eq!(block.held(now, true), None);
+    }
+
+    #[test]
+    fn a_shorter_find_grid_keeps_a_real_hit_through_the_first_viewport_refresh() {
+        let mut b = BlockRuntime::new(114, 40, &TerminalTheme::default());
+        b.resize(114, 40, 7, 15).unwrap();
+        b.terminal.vt_write(b"jadeoslo\r\n");
+        b.terminal.vt_write(&b"sample\r\n".repeat(320));
+        b.terminal.vt_write(b"jadepune\r\n  box-box peach\r\na_a_a_a_a\r\nf(o)z\r\n\r\nzulu\r\nlima\r\nready");
+        b.set_find_query(Some("jade")).unwrap();
+        while !b.find_step(b.find_generation).unwrap() {}
+        let hit = |b: &BlockRuntime, index: usize| {
+            let visible = b.search.viewport_matches(&b.terminal);
+            assert_eq!(b.search.total_matches(), 2);
+            assert_eq!(b.search.selected_index(), Some(index));
+            let row = visible.iter().find(|m| m.selected).expect("the current hit must be highlighted").start_row;
+            assert_eq!(b.terminal.viewport_row_text(row).trim_end(), ["jadepune", "jadeoslo"][index]);
+        };
+        hit(&b, 0);
+        assert!(b.resize(114, 38, 7, 15).unwrap());
+        hit(&b, 0);
+        b.live_output(b"\r\x1b[Kready");
+        hit(&b, 0);
+        assert!(b.search.select_next().unwrap());
+        hit(&b, 1);
+        assert!(!b.resize(114, 38, 7, 15).unwrap());
+        hit(&b, 1);
+        assert!(b.resize(114, 38, 14, 30).unwrap());
+        hit(&b, 1);
+        b.set_find_query(None).unwrap();
+        assert!(b.resize(114, 40, 7, 15).unwrap());
+        assert_eq!(b.search.selected_index(), None);
     }
 
     #[test]
