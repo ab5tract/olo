@@ -161,6 +161,15 @@ impl TerminalSurface {
         self.0.element()
     }
 
+    /// A dismissed OTalk editor may have left the frame holding the keyboard.
+    /// Let Find, prompts and other focused controls keep it.
+    pub fn resume_if_unfocused(&self, cx: &mut WindowCx) {
+        let workspace = self.0.read(cx);
+        if workspace.terminals_shown.get() && can_focus_otalk(workspace.overlay.is_some(), workspace.find_open, workspace.pending_focus.as_ref()) {
+            self.0.focus_if_none(cx);
+        }
+    }
+
     /// Draw the current OTalk panel in its provider's pane. The callback
     /// receives the public slot name and available space, never a block.
     pub fn pane_content(&self, slot: &str, draw: fn(&str, (f32, f32), &mut WindowCx) -> Option<Element>, cx: &mut WindowCx) {

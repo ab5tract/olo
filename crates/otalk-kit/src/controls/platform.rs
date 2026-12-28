@@ -18,6 +18,7 @@ pub(crate) struct Platform {
     pub(crate) workspace: Option<olo_rex::NewWorkspace>,
     action: String,
     capture_on_open: bool,
+    terminal_editor: bool,
     pane_scroll: Option<(String, ScrollHandle)>,
     layout_error: Option<String>,
 }
@@ -68,6 +69,23 @@ pub(crate) fn slot(view: &View, host: Foundation) -> Option<&Node> {
     nodes.next().is_none().then_some(first)
 }
 
+// Only controls in the body can leave the keyboard behind. Skip menu
+// commands and the workspace description, including all its preferences.
+fn terminal_editor(view: &View) -> bool {
+    fn visible(n: &Node) -> bool {
+        if n.flag("away") || n.flag("hidden") {
+            return false;
+        }
+        match n.kind.as_str() {
+            "Title" | "Commands" => false,
+            "TerminalLayout" => n.children.iter().any(|child| child.kind == "PaneContent" && visible(child)),
+            "TerminalTool" => true,
+            _ => !n.callbacks.is_empty() || n.needs_row_tab_order() || n.children.iter().any(visible),
+        }
+    }
+    view.nodes.iter().any(visible)
+}
+
 impl Platform {
     pub(crate) fn opening(&mut self, host: Foundation, window: u64, snapshot: bool, restarted: bool) {
         // The hub gives window 1 to the initial launch if it has no snapshot.
@@ -103,6 +121,7 @@ impl Platform {
         let request_capture = self.take_capture_request();
         self.layout_error = None;
         let Some(n) = slot(view, host) else {
+            self.terminal_editor = false;
             self.binding = None;
             self.session = None;
             self.action.clear();
@@ -179,6 +198,25 @@ impl Platform {
                 // Changing the pane invalidates its native view. Do it when
                 // the VM presents a new view, never during a repaint.
                 c.pane_content(slot, Self::content, cx);
+                let open = terminal_editor(view);
+                if std::mem::replace(&mut self.terminal_editor, open) && !open {
+                    // The old editor can still own the keyboard until the
+                    // frame removes it. Check the live binding after layout.
+                    let binding = self.binding.clone().unwrap();
+                    cx.after_flush(move |cx| {
+                        cx.update_main_view(|w: &mut Window, cx| {
+                            let platform = &w.controls.platform;
+                            if !platform.terminal_editor
+                                && platform.layout_error.is_none()
+                                && platform.binding.as_ref().is_some_and(|live| Arc::ptr_eq(live, &binding))
+                                && w.component_view().is_some()
+                                && let Some(Session::Terminal(surface)) = &platform.session
+                            {
+                                surface.resume_if_unfocused(cx);
+                            }
+                        });
+                    });
+                }
             }
             Session::Files(c) => c.update(cx, |p, cx| p.configure(n.string("mode"), n.flag("navigator"), cx)),
             Session::Activity(c) => {

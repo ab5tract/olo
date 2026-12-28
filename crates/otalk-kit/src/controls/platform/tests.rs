@@ -7,6 +7,30 @@ fn view(nodes: Vec<Node>) -> View {
 }
 
 #[test]
+fn only_a_visible_editor_defers_the_terminal_keyboard() {
+    let mut button = node("Button", vec![]);
+    button.callbacks.insert("press".into(), 1);
+    let commands = node("Commands", vec![button.clone()]);
+    let preferences = node("Preferences", vec![button.clone()]);
+    let mut layout = node("TerminalLayout", vec![preferences]);
+    layout.callbacks.insert("change".into(), 2);
+    let body = |children: Vec<Node>| view(vec![commands.clone(), node("Column", children)]);
+    assert!(!terminal_editor(&body(vec![layout.clone()])));
+    let mut readonly = node("Field", vec![]);
+    assert!(terminal_editor(&body(vec![readonly.clone(), layout.clone()])));
+    readonly.props.insert("hidden".into(), Value::Bool(true));
+    assert!(!terminal_editor(&body(vec![readonly, layout.clone()])));
+    let mut panel = node("Panel", vec![button]);
+    assert!(terminal_editor(&body(vec![panel.clone(), layout.clone()])));
+    panel.props.insert("away".into(), Value::Bool(true));
+    assert!(!terminal_editor(&body(vec![panel.clone(), layout.clone()])));
+    let tools = node("Panel", vec![node("TerminalTool", vec![])]);
+    assert!(terminal_editor(&body(vec![panel, tools.clone(), layout.clone()])));
+    layout.children.push(node("PaneContent", vec![tools]));
+    assert!(terminal_editor(&body(vec![layout])));
+}
+
+#[test]
 fn only_the_first_frame_of_a_new_screenshot_window_requests_a_picture() {
     for (host, id, snapshot, restarted, asks) in [
         (Foundation::Capture, 1, false, false, true),
