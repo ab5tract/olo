@@ -167,16 +167,11 @@ fn rows_passed_over_are_the_rows_taken_again() {
             assert_eq!(cells(&fa), cells(&fb), "after {:?}", String::from_utf8_lossy(bytes));
             cells(&fb)
         };
-        // A mark joined to a letter that has one already: the cell's
-        // word is the same, what it shows isn't. (The engine doesn't
-        // say the row changed when a mark arrives in a write of its
-        // own, so neither frame shows it yet: TODO, "A mark joined
-        // later".) Then the screen scrolls a line, the engine makes
-        // every row again, and the mark is there: a row with a
-        // grapheme in it is taken, whatever its words.
+        // A second mark changes the cluster even when its packed cell is unchanged.
         let rows = look("\x1b[6;1He\u{301}".as_bytes());
         assert_eq!(rows[5][0].grapheme, "e\u{301}");
-        look("\u{302}".as_bytes());
+        let rows = look("\u{302}".as_bytes());
+        assert_eq!(rows[5][0].grapheme, "e\u{301}\u{302}");
         let rows = look(b"\x1b[12;1H\r\nfoot");
         assert_eq!(rows[4][0].grapheme, "e\u{301}\u{302}");
         look(b"\x1b[2J\x1b[H");

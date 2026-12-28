@@ -234,18 +234,7 @@ fn cursor_outside_viewport_and_optional_colors() {
     assert!(rows[0].cells.iter().all(|cell| cell.bg.is_none()));
 }
 
-/// A mark that joins a letter in a write of its own changes what the
-/// row shows, and the engine doesn't say so: its print path for a
-/// zero-width character (grapheme clustering off, as it is unless a
-/// program asks) appends to the cell before without marking the row
-/// dirty (`Terminal.zig`, `print`, "Attach zero-width characters": no
-/// `cursorMarkDirty()` before `appendGrapheme`, where the clustering
-/// path has one). The render state keeps the row as it was until
-/// something else changes it: an accent typed after its letter shows
-/// one key late. One line in the engine and the library built again
-/// (TODO, "A mark joined later"); until then this fails.
 #[test]
-#[ignore = "the engine doesn't mark a row dirty when a zero-width character joins a cell: TODO, \"A mark joined later\""]
 fn a_mark_joined_later_is_seen() {
     let mut t = GhosttyTerminal::new(20, 4).unwrap();
     let mut r = RenderState::new().unwrap();
@@ -262,6 +251,66 @@ fn a_mark_joined_later_is_seen() {
     let seen = look(&mut t, "\u{302}".as_bytes());
     assert_eq!(t.viewport_row_text(0), "e\u{301}\u{302}");
     assert_eq!(seen, "e\u{301}\u{302}");
+}
+
+#[test]
+fn a_mark_joined_later_matches_a_single_write_even_across_utf8_boundaries() {
+    for (base, suffix) in [
+        ("e", "\u{301}"),
+        ("e\u{301}", "\u{302}"),
+        ("界", "\u{301}"),
+        ("x", "\u{200d}"),
+        ("♥", "\u{fe0f}"),
+        ("1234567x", "\u{327}"),
+    ] {
+        let mut reference = GhosttyTerminal::new(8, 3).unwrap();
+        reference.vt_write(format!("{base}{suffix}").as_bytes());
+        let mut whole = RenderState::new().unwrap();
+        whole.update(&reference).unwrap();
+        let expected = whole.extract_rows(&whole.colors().palette, false).unwrap();
+        let mut term = GhosttyTerminal::new(8, 3).unwrap();
+        let mut render = RenderState::new().unwrap();
+        term.vt_write(base.as_bytes());
+        render.update(&term).unwrap();
+        render.clean().unwrap();
+        for (index, byte) in suffix.bytes().enumerate() {
+            let _ = term.vt_write_answering(&[byte], 0);
+            render.update(&term).unwrap();
+            if index + 1 < suffix.len() {
+                render.clean().unwrap();
+            }
+        }
+        assert_eq!(term.viewport_row_text(0), reference.viewport_row_text(0), "{base:?} + {suffix:?}");
+        assert_eq!(render.cursor().viewport_pos, whole.cursor().viewport_pos);
+        let split = render.extract_rows(&render.colors().palette, false).unwrap();
+        assert_eq!(split[0].cells.len(), expected[0].cells.len());
+        for (actual, expected) in split[0].cells.iter().zip(&expected[0].cells) {
+            assert_eq!(actual, expected, "{base:?} + {suffix:?}");
+        }
+        render.clean().unwrap();
+        render.update(&term).unwrap();
+        assert_eq!(render.dirty(), DirtyState::Clean);
+    }
+}
+
+#[test]
+fn a_mark_joined_later_does_not_rewrite_a_pending_capture() {
+    let mut term = GhosttyTerminal::new(20, 4).unwrap();
+    let mut render = RenderState::new().unwrap();
+    render.set_overscan(1, 2).unwrap();
+    term.vt_write("e\u{301}".as_bytes());
+    render.begin_update(&term).unwrap();
+    term.vt_write("\u{302}".as_bytes());
+    render.end_update().unwrap();
+    let glyph = |render: &mut RenderState| {
+        let rows = render.extract_rows(&render.colors().palette, true).unwrap();
+        rows.iter().find(|row| row.viewport_y == 0).unwrap().cells.first().map(|cell| cell.grapheme.clone())
+    };
+    assert_eq!(glyph(&mut render).as_deref(), Some("e\u{301}"));
+    render.clean().unwrap();
+    render.update(&term).unwrap();
+    assert_eq!(glyph(&mut render).as_deref(), Some("e\u{301}\u{302}"));
+    assert_eq!(render.cursor().viewport_pos, Some((1, 0)));
 }
 
 /// What a program draws now is read from the active screen, whatever
