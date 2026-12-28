@@ -8758,6 +8758,23 @@ fn link_tip(cx: &mut olo_kit::WindowCx, vis: &PaneVisualState, metrics: &Metrics
     olo_kit::tip::hover(cx, KEY, links::tip_address(&address), anchor, true);
 }
 
+fn paint_attaching(g: &mut Painter, rect: Bounds<Pixels>, message: &'static str) {
+    let width = f32::from(rect.size.width) - 2.0 * m::TIGHT;
+    let height = f32::from(rect.size.height).min(m::LABEL_ROW + 2.0 * m::TIGHT);
+    if width <= 2.0 * m::TIGHT || height < m::LABEL_ROW {
+        return;
+    }
+    let font = style::ui_font(FontWeight::NORMAL);
+    let size = style::PLAIN_SIZE;
+    let natural = f32::from(style::text_width(message, size, font.clone())) + 2.0 * m::SPACING;
+    let panel = style::snap_centred(g, rect.center(), natural.min(width), height);
+    let palette = theme::palette();
+    style::fill_rect(g, panel, style::c(palette.panel_background));
+    style::frame_rect(g, panel, style::well_rim(&palette, 1.3));
+    let label = if natural <= width { message } else { olo_kit::words::tr("Connecting…") };
+    style::label_fit(g, panel.center().x, panel.center().y, style::Align::Center, label, size, font, style::c(palette.panel_text), panel.size.width - px(2.0 * m::TIGHT));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_single_pane(
     bk: BlockKey,
@@ -9066,6 +9083,10 @@ fn render_single_pane(
         if let Some(at) = wake {
             hub_paint.wake_predictions(&br_paint, br_ref, &bk_paint, at);
         }
+        // A host can be connected while this terminal is still restoring its screen.
+        // Match writer_for_key without taking the hub lock during paint.
+        let enabled = !hosted || !br_ref.is_terminal || (br_ref.data_connected && br_ref.input_ready);
+        let attaching = !enabled && !br_ref.has_ended();
         let ime_rect = terminal_pane::paint_pane(
             g,
             rect,
@@ -9075,17 +9096,17 @@ fn render_single_pane(
                 theme: &theme_paint,
                 metrics: &metrics_paint,
                 focused,
-                window_active: input.receiving(),
+                window_active: enabled && input.receiving(),
                 copy_mode: copy_mode.as_ref(),
                 search_matches: &search_matches,
                 hover_link: hover.as_ref(),
-                preedit: input.preedit.as_deref().filter(|_| focused && input.receiving() && !br_ref.password_prompt),
-                predicted: predicted.as_ref().filter(|_| !br_ref.password_prompt && input.preedit.is_none()),
+                preedit: input.preedit.as_deref().filter(|_| enabled && focused && input.receiving() && !br_ref.password_prompt),
+                predicted: predicted.as_ref().filter(|_| enabled && !br_ref.password_prompt && input.preedit.is_none()),
             },
             &vis_paint,
         );
         if let Some(ime) = &ime {
-            ime.set(ime_rect.filter(|_| !br_ref.password_prompt && copy_mode.is_none()).map(|mut bounds| {
+            ime.set(ime_rect.filter(|_| enabled && !br_ref.password_prompt && copy_mode.is_none()).map(|mut bounds| {
                 bounds.origin = bounds.origin + g.scrolled_by();
                 bounds
             }));
@@ -9099,7 +9120,12 @@ fn render_single_pane(
         };
         g.set_cursor_style(pointer, rect);
 
-        g.agent(agent::Node { role: "Terminal", name: Some(said_paint.clone().into()), bounds: rect, focused: focused && input.owns_keys, enabled: true, clickable: false, ..Default::default() });
+        let value = attaching.then(|| {
+            let message = olo_kit::words::tr("Attaching terminal stream…");
+            paint_attaching(g, rect, message);
+            message.into()
+        });
+        g.agent(agent::Node { role: "Terminal", name: Some(said_paint.clone().into()), value, bounds: rect, focused: focused && input.owns_keys, enabled, busy: attaching, ..Default::default() });
     })
     .size_full()
     // The link under the pointer, while the key that opens one is held

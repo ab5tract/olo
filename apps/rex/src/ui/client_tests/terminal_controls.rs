@@ -23,6 +23,39 @@ fn edit(desk: &Desk, id: &'static str, args: Value) -> Value {
 }
 
 #[test]
+fn a_focused_terminal_waits_for_its_screen_and_drops_early_keys() {
+    let Some((desk, block)) = shell("a_focused_terminal_waits_for_its_screen_and_drops_early_keys") else { return };
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    olo_kit::lint::until_drawn(&desk.window, "a focused terminal", |v: &mut RexWindow, cx| v.focus.is_focused(cx) && v.terminal_focus.is_some());
+    let mut writes = desk.hub.test_terminal_writes("work");
+    let step = |connected, ready, ended| {
+        {
+            let mut pane = block.lock().unwrap();
+            pane.data_connected = connected;
+            pane.input_ready = ready;
+            pane.ended = ended;
+        }
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::Screens, cx)).unwrap());
+        drawn(&desk.window, |cx| {
+            let pane = cx.agent_nodes().into_iter().find(|n| n.role == "Terminal" && n.focused).unwrap();
+            (pane.enabled, pane.busy, pane.value.as_ref().map(|s| s.to_string()))
+        })
+    };
+    let waiting = (false, true, Some(olo_kit::words::tr("Attaching terminal stream…").to_owned()));
+    assert_eq!(step(true, false, false), waiting);
+    desk.key("tab");
+    assert!(writes().is_empty());
+    assert_eq!(step(true, true, false), (true, false, None));
+    assert!(writes().is_empty());
+    desk.key("tab");
+    assert_eq!(writes(), [json!(["S", "B", "\t"])]);
+    assert_eq!(step(false, true, false), waiting);
+    desk.key("tab");
+    assert!(writes().is_empty());
+    assert_eq!(step(true, false, true), (false, false, None));
+}
+
+#[test]
 fn an_output_burst_paints_the_latest_row_once_after_the_initial_draw() {
     let Some((desk, block)) = shell("an_output_burst_paints_the_latest_row_once_after_the_initial_draw") else { return };
     let before = {

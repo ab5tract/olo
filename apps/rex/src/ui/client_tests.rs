@@ -196,6 +196,11 @@ pub(super) fn select_copy_test_pane(desk: &Desk) -> Arc<Mutex<crate::hub::BlockR
         host.session_summaries.push(olo_rex_client::SessionSummary { session_id: target.session_id.clone(), label: "Studio".into() });
         state.blocks[&target].clone()
     };
+    {
+        let mut pane = block.lock().unwrap();
+        pane.data_connected = true;
+        pane.input_ready = true;
+    }
     drawn(&desk.window, move |cx| {
         cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession(target.host_key, target.session_id), cx)).unwrap();
     });

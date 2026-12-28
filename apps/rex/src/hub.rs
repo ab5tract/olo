@@ -5704,6 +5704,7 @@ impl RexHub {
         br_build.process = Some(demo_process("zsh"));
         br_build.pwd = "/home/you/olo/rex".to_owned();
         br_build.data_connected = true;
+        br_build.input_ready = true;
         br_build.terminal.vt_write(
             concat!(
                 "\x1b[1;36myou@olo\x1b[0m \x1b[1;34m~/olo/rex\x1b[0m \x1b[33m(rex-client)\x1b[0m % cargo test -p olo-rex\r\n",
@@ -5735,6 +5736,7 @@ impl RexHub {
         br_agent.program_statuses =
             vec![ProgramStatusRecord { state: "working".into(), msg: Some("Running visual QA on the terminal pane's renderer at 1x, 1.5x and 2x".into()), ..Default::default() }];
         br_agent.data_connected = true;
+        br_agent.input_ready = true;
         br_agent.terminal.vt_write(
             concat!(
                 "\x1b[1;35m◆ Claude Code\x1b[0m \x1b[2mv2.1 · rex-client\x1b[0m\r\n",
@@ -5753,6 +5755,7 @@ impl RexHub {
         br_shell.process = Some(demo_process("node"));
         br_shell.pwd = "/home/you/olo/rex".to_owned();
         br_shell.data_connected = true;
+        br_shell.input_ready = true;
         br_shell.ports.ports.push(olo_rex_client::PortEntry {
             port: 3000,
             protocol: "tcp".to_owned(),
@@ -5776,6 +5779,7 @@ impl RexHub {
         br_logs.title = "rex server logs".to_owned();
         br_logs.pwd = "/home/you".to_owned();
         br_logs.data_connected = true;
+        br_logs.input_ready = true;
         br_logs.terminal.vt_write(b"\x1b[2m2026-11-21T14:00:01Z\x1b[0m \x1b[32mINFO\x1b[0m rex_server: listening on unix:///run/user/1000/rex/server.sock (rev 19)\r\n");
         st.blocks.insert(BlockKey { host_key: "local".into(), session_id: "demo-main".into(), block_id: "demo-logs".into() }, Arc::new(Mutex::new(br_logs)));
 
@@ -5786,6 +5790,7 @@ impl RexHub {
         br_sub1.agent_activity = AgentActivity::Working;
         br_sub1.program_statuses = vec![ProgramStatusRecord { state: "working".into(), msg: Some("Checking action schemas in keymap.rs".into()), ..Default::default() }];
         br_sub1.data_connected = true;
+        br_sub1.input_ready = true;
         br_sub1.terminal.vt_write(
             concat!(
                 "\x1b[1;35m◆ Claude Code\x1b[0m \x1b[2mclaude-opus-5-5 · effort: max\x1b[0m\r\n",
@@ -5803,6 +5808,7 @@ impl RexHub {
         br_sub1a.agent_activity = AgentActivity::Blocked;
         br_sub1a.program_statuses = vec![ProgramStatusRecord { state: "blocked".into(), msg: Some("Approve editing bridge_skill.md?".into()), ..Default::default() }];
         br_sub1a.data_connected = true;
+        br_sub1a.input_ready = true;
         br_sub1a.terminal.vt_write(
             concat!(
                 "\x1b[1;36m◈ Antigravity\x1b[0m \x1b[2mgemini-4-neon · effort: xhigh\x1b[0m\r\n",
@@ -5820,6 +5826,7 @@ impl RexHub {
         br_sub2.agent_activity = AgentActivity::Done;
         br_sub2.program_statuses = vec![ProgramStatusRecord { state: "done".into(), msg: Some("4 new subagent tests passed".into()), ..Default::default() }];
         br_sub2.data_connected = true;
+        br_sub2.input_ready = true;
         br_sub2.terminal.vt_write(
             concat!(
                 "\x1b[1;34m● Codex\x1b[0m \x1b[2mgpt-5.4-codex · effort: high\x1b[0m\r\n",
@@ -5942,6 +5949,7 @@ impl RexHub {
             br_sub3.title = "tail — Build Log".to_owned();
             br_sub3.pwd = "/home/you/olo/rex".to_owned();
             br_sub3.data_connected = true;
+            br_sub3.input_ready = true;
             br_sub3
                 .terminal
                 .vt_write(concat!("   Compiling olo-rex-link v0.1.0\r\n", "   Compiling olo-rex v0.1.0\r\n", "    Finished `dev` profile [optimized + debuginfo] target(s) in 41.07s\r\n").as_bytes());
@@ -6004,6 +6012,7 @@ impl RexHub {
         let mut shell = BlockRuntime::new(110, 32, &theme);
         shell.title = "Remote shell".into();
         shell.data_connected = true;
+        shell.input_ready = true;
         shell.terminal.vt_write(b"api-prod: service ready\r\n");
         st.blocks.insert(BlockKey { host_key: "dev-box".into(), session_id: remote.session_id.clone(), block_id: "remote-shell".into() }, Arc::new(Mutex::new(shell)));
         let demo_host = |key: &str, label: &str, endpoint: &str, conn_state: HostConnState, sessions: Vec<SessionView>| HostRuntime {
@@ -13008,6 +13017,19 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         }
     }
 
+    // Resuming a quiet terminal can change whether it accepts input
+    // without producing a single byte. Refresh that pane on either edge.
+    fn stream_input(&self, key: &BlockKey, block: &Mutex<BlockRuntime>, attached: bool) {
+        let changed = {
+            let mut b = block.lock().unwrap_or_else(|e| e.into_inner());
+            let ready = attached && b.data_connected && !b.has_ended();
+            std::mem::replace(&mut b.input_ready, ready) != ready
+        };
+        if changed {
+            (self.notify)(HubNotice::BlockOutput(key.clone()));
+        }
+    }
+
     fn spawn_block_data_stream(self: &Arc<Self>, ctrl: ControlClient, ep: RexEndpoint, bk: BlockKey, br: Arc<Mutex<BlockRuntime>>, pre_ticket: Option<String>) {
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
         // (Whose its streams are, read as this connection is seen to be
@@ -13235,7 +13257,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                 // (No keys while the screen they'd be typed
                                 // against is the old stream's, until the new
                                 // one's comes: Astra R2 #5.)
-                                br.lock().unwrap_or_else(|e| e.into_inner()).input_ready = false;
+                                inner.stream_input(&bk, &br, false);
                                 let anew = async {
                                     let (ticket, opened) = tokio::join!(terminal_ticket(&ctrl, &bk), open_terminal_stream(&ep));
                                     let (ticket, opened) = (ticket?, opened?);
@@ -13328,7 +13350,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         Ok(TerminalStreamFrame::Closed { .. }) | Err(_) => {
                             // The control connection is still the pane's. Keep every partial parser
                             // and resume from the number of bytes the old reader actually accepted.
-                            br.lock().unwrap_or_else(|e| e.into_inner()).input_ready = false;
+                            inner.stream_input(&bk, &br, false);
                             inner.leave_stream(&bk, &owner, task, &stream);
                             let previous = stream.welcome;
                             let received = stream.bytes_received;
@@ -13362,8 +13384,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             if attachment.is_some() {
                                 first_screen_by = tokio::time::Instant::now() + first_screen_quiet();
                             } else {
-                                let mut block = br.lock().unwrap_or_else(|e| e.into_inner());
-                                block.input_ready = !block.has_ended();
+                                inner.stream_input(&bk, &br, true);
                             }
                             continue;
                         }
@@ -13510,7 +13531,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     break 'attach;
                 }
                 // (No keys go to a pane with no stream: none is seen go in.)
-                br.lock().unwrap_or_else(|e| e.into_inner()).input_ready = false;
+                inner.stream_input(&bk, &br, false);
                 // A stream that showed the pane long enough is a new
                 // failure's first; one that ended as it began, or never
                 // showed it however long it lasted, one more in a row.
@@ -13525,11 +13546,14 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             }
             inner.note_route(&bk, &ctrl, task, None);
             let mut block = br.lock().unwrap_or_else(|e| e.into_inner());
-            block.input_ready = false;
+            let was_ready = std::mem::take(&mut block.input_ready);
             block.data_connected = false;
             // A provider can recover while its previous stream is still closing.
             let restart = block.data_cancel.is_none() && block.is_terminal;
             drop(block);
+            if was_ready {
+                (inner.notify)(HubNotice::BlockOutput(bk.clone()));
+            }
             if restart {
                 inner.spawn_block_data_stream(ctrl, session_endpoint, bk, br, None);
             }

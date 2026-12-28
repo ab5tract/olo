@@ -119,6 +119,32 @@ fn what_a_host_is_offered_of_the_keys_is_said() {
 
 use super::*;
 
+#[test]
+fn a_quiet_stream_refreshes_its_pane_only_when_input_readiness_changes() {
+    let key = BlockKey { host_key: "local".into(), session_id: "studio".into(), block_id: "desk".into() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hub = RexHub::test_offline(move |notice| {
+        if let HubNotice::BlockOutput(key) = notice {
+            tx.send(key).unwrap();
+        }
+    });
+    let block = Mutex::new(BlockRuntime::new(80, 24, &TerminalTheme::default()));
+    hub.inner.stream_input(&key, &block, true);
+    assert!(!block.lock().unwrap().input_ready && rx.try_recv().is_err());
+    block.lock().unwrap().data_connected = true;
+    for ready in [true, false, true] {
+        hub.inner.stream_input(&key, &block, ready);
+        assert_eq!(rx.try_recv().unwrap(), key);
+        assert_eq!(block.lock().unwrap().input_ready, ready);
+        hub.inner.stream_input(&key, &block, ready);
+        assert!(rx.try_recv().is_err());
+    }
+    block.lock().unwrap().ended = true;
+    hub.inner.stream_input(&key, &block, true);
+    assert_eq!(rx.try_recv().unwrap(), key);
+    assert!(!block.lock().unwrap().input_ready && rx.try_recv().is_err());
+}
+
 /// A reference's host is this computer (`local`) for its own panes,
 /// a host's label where that names it alone, its key where the label
 /// is another's too, empty, or the reserved name; none for a host
