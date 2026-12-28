@@ -360,7 +360,7 @@ impl View for Panel {
                     super::sign_in::network_login(title, &message);
                 }
             })));
-        } else if self.requested.is_none() && self.host.key == "local" {
+        } else if self.requested.is_none() && self.host.key == "local" && local::available() {
             status = status.child(div().flex_1()).child(Button::new("Check Server Update…").enabled(!self.busy).on_click(cx.listener(|v: &mut Self, _, cx| v.check(cx))));
         } else if self.requested.is_none() && super::managed_host(the_hub(), &self.host.key).is_some() {
             status = status.child(div().flex_1()).child(Button::new("Manage Server…").enabled(!self.busy).on_click(cx.listener(|v: &mut Self, _, _| server::open(&v.host.key, false))));

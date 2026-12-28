@@ -270,6 +270,49 @@ impl Runner for Machine<'_> {
 }
 
 #[tokio::test]
+async fn a_published_release_waits_for_the_same_candidate_in_the_package_index() {
+    struct Index {
+        host: Machine<'static>,
+        candidate: Option<u32>,
+    }
+    impl Runner for Index {
+        fn rex_scope(&self) -> Option<RexScope> {
+            self.host.rex_scope()
+        }
+
+        async fn run(&mut self, root: bool, command: &str, said: &mut (dyn FnMut(&str) + Send)) -> Result<Ran, Failed> {
+            let mut reply = self.host.run(root, command, said).await?;
+            if command.contains("uname -s") {
+                let previous = upgrade::verified_build("1.1.0-snapshot.3927").unwrap().0;
+                reply.stdout = reply.stdout.replace(SNAPSHOT, previous).replace("snapshot.3930", "snapshot.3927");
+            } else if command.contains("ActiveEnterTimestampMonotonic") && !command.contains(" olo-rex-update ") {
+                let package = |n| format!("1.1.0~alpha.{n}{}", if self.host.rpm { "-1" } else { "" });
+                let next = self.candidate.map(package).unwrap_or_else(|| "(none)".into());
+                reply.stdout = format!("checked=1\ninstalled={}\ncandidate={next}\n", package(3927));
+            }
+            reply.output.clone_from(&reply.stdout);
+            Ok(reply)
+        }
+    }
+    for rpm in [false, true] {
+        let mut runner = Index { host: Machine { rpm, before: Some(Channel::Snapshot), ..Default::default() }, candidate: Some(3930) };
+        let ready = look(&mut runner, true).await.unwrap();
+        let plan = ready.update_plan(None).unwrap();
+        assert!(ready.checked && ready.newer.is_some());
+        assert_eq!(plan.candidate.commit, SNAPSHOT);
+        for candidate in [Some(3927), None, Some(3926), Some(3929), Some(3931)] {
+            runner.candidate = candidate;
+            let state = look(&mut runner, true).await.unwrap();
+            assert!(!state.checked && state.newer.is_none(), "rpm={rpm} candidate={candidate:?}");
+            assert!(state.update_plan(None).is_err());
+            assert!(state.update_plan(Some(Channel::Stable)).unwrap().downgrade);
+            assert!(upgrade::apply(&mut runner, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.is_err());
+            assert!(runner.host.receipt.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_a_confirmed_package_can_replace_the_active_shared_server() {
     for rpm in [false, true] {
         let mut host = Machine { shared: true, sessions: 3, rpm, ..Default::default() };

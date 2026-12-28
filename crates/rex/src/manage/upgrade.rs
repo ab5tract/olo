@@ -272,21 +272,31 @@ impl Upgrade {
     }
 
     pub fn activation(&self) -> Activation {
-        match &self.running {
-            Some(running) if running.version != self.version => Activation::Pending,
-            Some(running) if self.commit.is_empty() || running.commit.is_empty() => Activation::Unverified,
-            Some(running) if running.commit == self.commit => {
-                // A lower negotiated revision is normal for an older client.
-                // A contradictory or absent server maximum is not proof of activation.
-                if running.selected == 0 || running.selected > running.maximum || verified_build(&self.version).is_some_and(|(commit, max)| commit == self.commit && max != running.maximum) {
-                    Activation::Unverified
-                } else {
-                    Activation::Active
-                }
-            }
-            Some(_) => Activation::Pending,
-            None => Activation::Unverified,
+        self.running.as_ref().map_or(Activation::Unverified, |running| running.activation_against(&self.version, &self.commit))
+    }
+}
+
+impl Runtime {
+    /// The connected process and installed program can be different
+    /// during a personal or login service upgrade.
+    pub fn activation_against(&self, version: &str, commit: &str) -> Activation {
+        if version.is_empty() || self.version.is_empty() {
+            return Activation::Unverified;
         }
+        if self.version != version {
+            return Activation::Pending;
+        }
+        if commit.is_empty() || self.commit.is_empty() {
+            return Activation::Unverified;
+        }
+        if self.commit != commit {
+            return Activation::Pending;
+        }
+        // A lower negotiated revision is normal for an older client.
+        if self.selected == 0 || self.selected > self.maximum || verified_build(version).is_some_and(|(known, max)| known == commit && max != self.maximum) {
+            return Activation::Unverified;
+        }
+        Activation::Active
     }
 }
 
@@ -426,7 +436,7 @@ async fn fetch_release(runner: &mut impl Runner, root: bool, how: Fetch, archite
     Candidate::read(channel, architecture, got.stdout_only())
 }
 
-pub(super) async fn discover(runner: &mut impl Runner, server: &mut Server, check: bool) {
+pub(super) async fn discover(runner: &mut impl Runner, server: &mut Server, check: bool, package: Option<&str>) {
     let root = &server.facts;
     let state = &mut server.upgrade;
     state.address = runner.management_address();
@@ -465,7 +475,7 @@ pub(super) async fn discover(runner: &mut impl Runner, server: &mut Server, chec
     } else if let Some(candidate) = current {
         // The public feed and the signed package index can roll over at
         // different times. Never advertise one and install the other.
-        if !server.checked || server.newer.as_ref().is_some_and(|v| v != &candidate.package(method)) {
+        if !server.checked || package != Some(candidate.package(method).as_str()) {
             server.checked = false;
             server.newer = None;
             state.candidates.retain(|c| Some(c.channel) != state.channel);

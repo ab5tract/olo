@@ -272,8 +272,9 @@ true
 "#;
 
 impl Server {
-    /// What [`MORE`] printed, added to the facts.
-    fn add(&mut self, output: &str) {
+    /// Keep the exact index candidate for comparing with the release feed.
+    /// A missing or unchanged candidate is distinct from a newer package.
+    fn add<'a>(&mut self, output: &'a str) -> Option<&'a str> {
         let mut candidate = None;
         let (mut began, mut ended, mut uptime) = ((None, None), (None, None), None);
         for line in output.lines() {
@@ -315,7 +316,7 @@ impl Server {
                     }
                 }
                 "installed" if !value.is_empty() => self.installed = Some(value.to_owned()),
-                "candidate" if !value.is_empty() && value != "(none)" => candidate = Some(value.to_owned()),
+                "candidate" if !value.is_empty() && value != "(none)" => candidate = Some(value),
                 _ => {}
             }
         }
@@ -324,7 +325,8 @@ impl Server {
         self.upgrade.service_starts = [began.1, began.0];
         (self.login_up, self.shared_up) = (up(began.0), up(began.1));
         (self.login_ended, self.shared_ended) = (up(ended.0), up(ended.1));
-        self.newer = candidate.filter(|c| self.installed.as_deref().is_some_and(|i| upgrade::newer(i, c)));
+        self.newer = candidate.filter(|c| self.installed.as_deref().is_some_and(|i| upgrade::newer(i, c))).map(str::to_owned);
+        candidate
     }
 }
 
@@ -355,8 +357,8 @@ pub async fn look(runner: &mut impl Runner, check: bool) -> Result<Server, Faile
     let script = format!("DISTRO={distro}\nCHECK={}\n{MORE}", if check { "1" } else { "" });
     let ran = runner.run_bounded(true, &format!("sh -c {}", shell_word(&script)), 1024 * 1024, 64 * 1024, &mut |_| {}).await?;
     if ran.ok() && !ran.truncated {
-        server.add(ran.stdout_only());
-        upgrade::discover(runner, &mut server, check).await;
+        let candidate = server.add(ran.stdout_only());
+        upgrade::discover(runner, &mut server, check, candidate).await;
     } else {
         server.upgrade.blocked = Some("The host didn’t report its installation and active work.".into());
     }

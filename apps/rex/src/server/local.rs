@@ -3,8 +3,8 @@
 //! A change of repository or installation method belongs to the administrator.
 
 use olo_rex_client::{
-    ControlClient,
-    manage::upgrade::{self, Channel, Installation},
+    ControlClient, RexEndpoint, ServerVersion,
+    manage::upgrade::{self, Activation, Channel, Installation, Runtime},
 };
 use olo_system::{
     packages::{self, Package, Progress},
@@ -132,11 +132,35 @@ fn choose(before: &Installed, updates: &[Package]) -> Result<(String, String), S
     Ok(first)
 }
 
+fn local(host: &crate::hub::HostRuntime) -> Option<&ControlClient> {
+    if !host.is_local || host.server_socket.is_none() || !matches!(host.endpoint, Some(RexEndpoint::Local { autostart: true })) || host.conn_state != crate::hub::HostConnState::Connected {
+        return None;
+    }
+    host.control.as_ref().filter(|ctrl| !ctrl.is_closed())
+}
+
 fn control() -> Result<ControlClient, String> {
     let hub = crate::ui::app_hub().ok_or(CHANGED)?;
     let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-    let host = state.hosts.get("local").filter(|h| h.is_local && h.server_socket.is_some()).ok_or(CHANGED)?;
-    host.control.clone().ok_or_else(|| CHANGED.into())
+    state.hosts.get("local").and_then(local).cloned().ok_or_else(|| CHANGED.into())
+}
+
+pub(crate) fn available() -> bool {
+    crate::alternate::profile().is_some() && control().is_ok()
+}
+
+fn activation(version: &str, commit: &str, requested: &ControlClient, current: Option<&ControlClient>, reply: ServerVersion) -> Activation {
+    if !current.is_some_and(|c| !c.is_closed() && c.same_connection(requested)) {
+        return Activation::Unverified;
+    }
+    let runtime = Runtime { version: reply.version, commit: reply.commit, maximum: reply.api_revision, selected: requested.api_revision() };
+    runtime.activation_against(version, commit)
+}
+
+async fn running(installed: &Installed) -> Activation {
+    let Ok(client) = control() else { return Activation::Unverified };
+    let Ok(Ok(reply)) = tokio::time::timeout(std::time::Duration::from_secs(8), client.server_version()).await else { return Activation::Unverified };
+    activation(&installed.version, &installed.commit, &client, control().ok().as_ref(), reply.payload)
 }
 
 pub(crate) async fn check() -> Result<Plan, String> {
@@ -277,14 +301,45 @@ pub(crate) async fn apply(plan: Plan, cancel: Arc<AtomicBool>, progress: impl Fn
     .await
     .map_err(|_| "Check the installed and running versions before trying again.")??;
     let (after, recovery) = updated;
-    let active = if let Ok(ctrl) = control() { ctrl.server_version().await.is_ok_and(|v| v.payload.version == after.version && v.payload.commit == after.commit) } else { false };
-    let status = if active { "Rex is running the installed build." } else { "Rex is installed. Activation is pending." };
+    let status = match running(&after).await {
+        Activation::Active => "Rex is running the installed build.",
+        Activation::Pending => "Rex is installed. Activation is pending.",
+        Activation::Unverified => "The running build hasn’t been verified.",
+    };
     Ok(format!("{} · {}\n{}", after.version, olo_kit::words::tr(status), recovery.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_or_custom_local_connection_cannot_confirm_package_activation() {
+        use crate::hub::{HostRuntime, RexHub};
+
+        let hub = RexHub::test_offline(|_| {});
+        let (checked, _first) = hub.rt.block_on(hub.test_requests_at(Some(19)));
+        let (replacement, _next) = hub.rt.block_on(hub.test_requests_at(Some(75)));
+        let mut host = HostRuntime::test_connected("local", Default::default());
+        host.is_local = true;
+        host.control = Some(checked.clone());
+        host.server_socket = Some("/fixture/server.sock".into());
+        host.endpoint = Some(RexEndpoint::Local { autostart: true });
+        let candidate = "1.1.0-snapshot.3930";
+        let (commit, maximum) = upgrade::verified_build(candidate).unwrap();
+        let reply = |api_revision| ServerVersion { version: candidate.into(), commit: commit.into(), api_revision, ..Default::default() };
+        assert_eq!(activation(candidate, commit, &checked, local(&host), reply(maximum)), Activation::Active);
+        assert_eq!(activation(candidate, commit, &checked, local(&host), reply(69)), Activation::Unverified);
+        assert_eq!(activation(candidate, "different", &checked, local(&host), reply(maximum)), Activation::Pending);
+
+        host.control = Some(replacement.clone());
+        assert_eq!(activation(candidate, commit, &checked, local(&host), reply(maximum)), Activation::Unverified);
+        assert_eq!(activation(candidate, commit, &replacement, local(&host), reply(maximum)), Activation::Active);
+        host.endpoint = Some(RexEndpoint::Unix("/fixture/other.sock".into()));
+        assert!(local(&host).is_none());
+        host.endpoint = Some(RexEndpoint::Local { autostart: false });
+        assert!(local(&host).is_none());
+    }
 
     #[test]
     fn trusted_update_pins_the_package_id_and_keeps_the_configured_channel() {
