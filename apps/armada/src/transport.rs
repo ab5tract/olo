@@ -673,6 +673,7 @@ impl ArmadaConn {
                 | Request::ActivitySearch { .. }
                 | Request::ActivityMark { .. }
                 | Request::ActivityDetail { .. }
+                | Request::AgentMessages { .. }
                 | Request::ProfileGet { .. }
                 | Request::ProfileSave { .. }
                 | Request::PresenceUpdate { .. }
@@ -6121,9 +6122,10 @@ pub(crate) mod test_rpc {
             place: None,
             about: None,
             files: Vec::new(),
+            reply_to: None,
         };
         assert!(!ArmadaConn::use_navigation_line(&send_req), "Send must stay off NavigationLine");
-        assert!(!ArmadaConn::use_navigation_line(&Request::PastedRemove { tree_id: "t".into(), handle: "a".into(), names: vec!["x".into()], all: false }));
+        assert!(!ArmadaConn::use_navigation_line(&Request::PastedRemove { tree_id: "t".into(), handle: "a".into(), agent_id: None, names: vec!["x".into()], all: false }));
         assert!(!ArmadaConn::use_navigation_line(&Request::VerbSetEffort { tree_id: "t".into(), handle: "a".into(), effort: olo_armada_proto::Effort::High }));
         assert!(!ArmadaConn::use_navigation_line(&Request::AgentList { tree_id: Some("t".into()), tag: None, include_screens: true }));
         assert!(ArmadaConn::use_navigation_line(&Request::AgentList { tree_id: Some("t".into()), tag: None, include_screens: false }));
@@ -6408,6 +6410,7 @@ pub(crate) mod test_rpc {
         let mut put_stream = conn.open_files(olo_armada_proto::files::FileAsk::Put {
             tree_id: "t".into(),
             handle: "a".into(),
+            agent_id: None,
             name: "x.bin".into(),
             size: 64 * 1024,
             confirms: true,

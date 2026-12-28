@@ -435,6 +435,7 @@ impl CodexWaitPty {
                 place: None,
                 about: None,
                 files: Vec::new(),
+                reply_to: None,
             },
         );
         let Some(ResponseData::Receipts(mut receipts)) = reply.data else { panic!("expected a receipt: {:?}", reply.error) };
@@ -973,9 +974,14 @@ fn codex_rate_limit_keeps_the_model_and_delivers_the_waiting_message() {
         let keys = rig.keys();
         let written = String::from_utf8_lossy(&keys);
         assert!(written.starts_with('2') && written.contains("\r2"), "{written:?}");
-        assert_eq!(written.matches("Continue the report.").count(), 1, "{written:?}");
-        assert_eq!(written.matches("Check the totals too.").count(), 2, "{written:?}");
-        assert_eq!(keys.iter().filter(|&&key| key == b'\r').count(), 2, "{keys:?}");
+        // (Each under its sender's line.)
+        assert_eq!(written.matches("]\nContinue the report.").count(), 1, "{written:?}");
+        assert_eq!(written.matches("]\nCheck the totals too.").count(), 2, "{written:?}");
+        // (A turn's end with no reply to them is said once too, by itself or with the message
+        // sent next.)
+        let reminded = written.matches("a person waits for your reply").count();
+        let returns = keys.iter().filter(|&&key| key == b'\r').count();
+        assert!(reminded <= 2 && (2..=2 + reminded).contains(&returns), "{written:?}");
         assert!(events_of(&rig.eng, EventKind::QuestionNeeded).is_empty());
         assert_eq!(rig.count(), 0);
         assert_eq!(rig.rate_limit_count(), 2);
@@ -1046,7 +1052,7 @@ fn codex_rate_limit_changed_choice_waits_for_terminal_input() {
     assert_eq!(rig.all_queued_bytes(), b"2");
     rig.eng.turn_clock(1);
     rig.wait_for_redraw_check();
-    let sent = String::from_utf8(rig.all_queued_bytes()).unwrap();
+    let sent = unasked(&String::from_utf8(rig.all_queued_bytes()).unwrap());
     assert!(sent.starts_with("2[Message from dana, a person,"), "delivery after the original pause: {sent:?}");
     assert!(sent.ends_with("Continue when ready.\r"));
     assert_eq!(sent.matches("Continue when ready.").count(), 1);
@@ -1075,7 +1081,7 @@ fn codex_delivery_yields_to_a_key_before_the_paste_or_before_return() {
         rig.wait_for_redraw_check();
         let bytes = rig.all_queued_bytes();
         if after_paste {
-            let draft = String::from_utf8(bytes.clone()).unwrap();
+            let draft = unasked(&String::from_utf8(bytes.clone()).unwrap());
             assert!(draft.ends_with("Continue when ready.2"), "{draft:?}");
             assert!(!draft.contains('\r'));
             rig.eng.turn_clock(10_000);

@@ -63,6 +63,7 @@ mod blocks;
 mod press;
 // (A pin's words that may hold links.)
 mod words;
+pub(crate) use words::web_tip;
 // (A pin's lists: their meters, and the items past `show` folded.)
 mod rows;
 // (The board: its bands, each pin's look, a pin folded to its line.)
@@ -829,6 +830,8 @@ pub enum PinsMsg {
     Sent {
         serial: u64,
         sent: Result<Option<olo_armada_proto::SendReceipt>, Option<(String, String)>>,
+        /// Not sent, what may still be in the owner's folder of the files that went with it.
+        left: pin_attach::FilesByBlock,
     },
     /// The person's Got It to what a pin asks of them.
     GotIt(PinOf, String),
@@ -1059,6 +1062,7 @@ impl ArmadaApp {
                     }
                 }
                 let owner = info.owner.clone();
+                let owner_id = self.agents.iter().find(|a| a.tree_id == tree_id && a.handle == owner).and_then(|a| self.id_for_files(&a.agent_id));
                 let Some(conn) = self.conn.clone() else {
                     self.say(olo_kit::tr!("Not connected to olo-armadad.").to_owned(), true, cx);
                     cx.invalidate();
@@ -1081,29 +1085,31 @@ impl ArmadaApp {
                     cx.work(
                         move || {
                             let mut request = request;
+                            let mut left = pin_attach::FilesByBlock::new();
                             // (Its files put in the owner's folder first, by block: one that can't
-                            // be sends none of the press, and nothing is left there.)
-                            let put = match pin_attach::put_press_files(&conn, &tree_id, &owner, files, &told) {
+                            // be sends none of the press.)
+                            let put = match pin_attach::put_press_files(&conn, &tree_id, &owner, owner_id.as_deref(), files, &told) {
                                 Ok(put) => put,
-                                Err(why) => return Err(Some((pin_attach::FILES_NOT_PUT.to_owned(), why))),
+                                Err((why, left)) => return (Err(Some((pin_attach::FILES_NOT_PUT.to_owned(), why))), left),
                             };
                             if let Request::PinAction { attached, .. } = &mut request {
                                 attached.clone_from(&put);
                             }
-                            match conn.call_reply(request) {
+                            let sent = match conn.call_reply(request) {
                                 Ok(reply) if reply.ok => Ok(receipt_of(reply)),
                                 Ok(reply) => {
                                     // (Refused: its files, put for it alone, taken away again.)
-                                    pin_attach::take_press_files(&conn, &tree_id, put);
+                                    left = pin_attach::take_press_files(&conn, &tree_id, owner_id.as_deref(), put);
                                     Err(Some((reply.error_code.unwrap_or_default(), reply.error.unwrap_or_else(|| "daemon error".into()))))
                                 }
                                 Err(trouble) => {
                                     messenger.send(Msg::CallTrouble(from, trouble));
                                     Err(None)
                                 }
-                            }
+                            };
+                            (sent, left)
                         },
-                        move |sent| Msg::Pins(PinsMsg::Sent { serial, sent }),
+                        move |(sent, left)| Msg::Pins(PinsMsg::Sent { serial, sent, left }),
                     );
                     cx.invalidate();
                     return;
@@ -1118,7 +1124,7 @@ impl ArmadaApp {
                 let serial = self.pins_pane.local_press(&info, &action, Some((grid, row)), button, None, Vec::new());
                 // (A row's press carries no files: they go with the pin's own buttons.)
                 let request = Request::PinAction { tree_id, name: pin, action, values: Value::Object(values), attached: None, grid: u32::try_from(grid).ok(), ticked: None };
-                cx.work(move || send_press(&conn, request, &messenger, from), move |sent| Msg::Pins(PinsMsg::Sent { serial, sent }));
+                cx.work(move || send_press(&conn, request, &messenger, from), move |sent| Msg::Pins(PinsMsg::Sent { serial, sent, left: Default::default() }));
                 cx.invalidate();
             }
             PinsMsg::Tick { pin, id, action, on } => {
@@ -1143,14 +1149,14 @@ impl ArmadaApp {
                 let (messenger, from) = (cx.messenger(), Arc::downgrade(&conn));
                 // (Nor any file attached to the pin: those go with its own buttons.)
                 let request = Request::PinAction { tree_id, name: pin, action, values, attached: None, grid: None, ticked: Some(on) };
-                cx.work(move || send_press(&conn, request, &messenger, from), move |sent| Msg::Pins(PinsMsg::Sent { serial, sent }));
+                cx.work(move || send_press(&conn, request, &messenger, from), move |sent| Msg::Pins(PinsMsg::Sent { serial, sent, left: Default::default() }));
                 cx.invalidate();
             }
-            PinsMsg::Sent { serial, sent } => {
+            PinsMsg::Sent { serial, sent, left } => {
                 // (What went with it gone from its blocks; not sent, back on them, and why
                 // said there: not at its button too. Its pin gone meanwhile, as well.)
                 let went = sent.as_ref().map(|_| ()).map_err(Clone::clone);
-                let said = self.press_files_ended(serial, &went, cx);
+                let said = self.press_files_ended(serial, &went, left, cx);
                 let Some(own) = self.pins_pane.locals.get(&serial) else { return };
                 let (of, empties) = (own.of.clone(), own.empties.clone());
                 if said {
@@ -1604,7 +1610,7 @@ impl ArmadaApp {
 
     /// Whether the board is: the tab in front, with the Comments pane not in the board's place.
     fn board_in_front(&self, cx: &Cx<Self>) -> bool {
-        self.pins_in_front(cx) && !(self.pins_pane.comments.shown && self.pins_pane.comments.alone)
+        self.pins_in_front(cx) && !(self.pins_pane.comments.shown && self.pins_pane.comments.alone) && !self.messages_instead(crate::message_row::MessageFrom::Pins)
     }
 
     /// The Pins tab came in front, in the window the person is using: the pins it shows are
@@ -1915,10 +1921,11 @@ impl ArmadaApp {
     }
 
     /// The tab: its head across it; under it Find's bar, what is updating, the board and the
-    /// message bar (`bar`, with its height, where there is room for one), one over another,
+    /// message bar (`bar`, with what is over it, how tall they are, and whether that takes the
+    /// board's place; where there is room for one), one over another,
     /// and beside them the Comments pane, to the tab's foot. Where that would leave the board
     /// too narrow, the pane alone, with the way back.
-    pub(crate) fn build_pins_tab(&mut self, cx: &mut Cx<Self>, bar: Option<(Element, f32)>, avail_w: f32, avail_h: f32) -> Element {
+    pub(crate) fn build_pins_tab(&mut self, cx: &mut Cx<Self>, bar: Option<(Element, f32, bool)>, avail_w: f32, avail_h: f32) -> Element {
         // (Drawn for this person: a pause of theirs is "by you".)
         self.pins_pane.keys.clear();
         self.pane_knows_host();
@@ -1987,7 +1994,7 @@ impl ArmadaApp {
         let pane = beside.then(|| self.comments_pane(cx, comments::PANE_W, pane_h));
         let board_w = self.board_width(width).unwrap_or(width);
         // (What the board has of the tab's height, with the message bar under it.)
-        let board_h = avail_h - bar.as_ref().map_or(0.0, |(_, h)| h + m::STACK);
+        let board_h = avail_h - bar.as_ref().map_or(0.0, |(_, h, _)| *h);
         let updating: Vec<_> = self.pins.iter().filter_map(|pin| Some((pin, pin.updating.as_ref()?))).collect();
         let updates = (known && !updating.is_empty()).then(|| self.pins_pane.update_rows(&updating, board_w, board_h));
         let find = self.pins_find_bar(cx, board_w);
@@ -2001,17 +2008,14 @@ impl ArmadaApp {
         } else {
             self.pins_board_well(cx, board_w)
         };
-        let column = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(m::STACK))
-            .children(find)
-            .children(updates)
-            .child(div().flex_1().min_h_0().w_full().child(board))
-            .children(bar.map(|(bar, _)| bar));
+        let mut column = div().flex_1().min_w_0().h_full().flex().flex_col();
+        if bar.as_ref().is_some_and(|(_, _, instead)| *instead) {
+            // (The board isn't on screen, nor are its pins.)
+            self.pins_pane.glimpsed.clear();
+        } else {
+            column = column.child(div().flex_1().min_h_0().w_full().flex().flex_col().gap(px(m::STACK)).children(find).children(updates).child(div().flex_1().min_h_0().w_full().child(board)));
+        }
+        let column = column.children(bar.map(|(bar, ..)| bar));
         let body = div().flex_1().min_h_0().w_full().flex().flex_row().gap(px(comments::PANE_GAP)).child(column).children(pane);
         div().size_full().flex().flex_col().gap(px(m::STACK)).child(head).child(body).into_element()
     }
@@ -3697,7 +3701,8 @@ mod tests {
     /// pin ([`REFUSED`]), tells each to `asked`, and serves `items` (by item id) to a
     /// `FileAsk::Get`, telling each item asked for to `fetched` (`TREE/ITEM` where it is
     /// asked of a project other than t); a file put (`FileAsk::Put`) it takes whole, its
-    /// path said as the daemon's is, telling `put HANDLE/NAME` there.
+    /// path said as the daemon's is, telling `put HANDLE/NAME` there, but for one named
+    /// "refused…".
     pub(super) fn pins_host(sock: &std::path::Path, items: Vec<(String, Vec<u8>)>, refuse: usize) -> (HostFeed<Request>, HostFeed<String>) {
         pins_host_saying(sock, items, refuse, |_| None)
     }
@@ -3708,8 +3713,8 @@ mod tests {
     pub(super) type HostSays = fn(&Request) -> Option<Result<ResponseData, &'static str>>;
 
     /// See [`HostSays`].
-    const HUNG_UP: &str = "";
-    const CODES: [&str; 4] = [COMMENT_CHANGED, "db_error", "busy", "daemon_unreachable"];
+    pub(super) const HUNG_UP: &str = "";
+    const CODES: [&str; 5] = [COMMENT_CHANGED, "db_error", "busy", "daemon_unreachable", olo_armada_proto::PIN_PRESS_NOT_SENT];
 
     /// [`pins_host`] with the test's own answers (`says`) to the requests it has one for.
     pub(super) fn pins_host_saying(
@@ -3758,9 +3763,11 @@ mod tests {
                         let line = line.trim_end_matches(['\r', '\n']).to_owned();
                         if let Some(header) = line.strip_prefix(&format!("{FILES_HEADER} ")) {
                             if let Ok(FileHeader { ask: FileAsk::Put { handle, name, size, .. }, .. }) = serde_json::from_str::<FileHeader>(header) {
-                                let _ = out.write_all(b"{\"ok\":true}\n");
+                                let refused = name.starts_with("refused");
+                                let first = if refused { serde_json::json!({ "ok": false, "code": "io", "error": "the disk is full" }) } else { serde_json::json!({ "ok": true }) };
+                                let _ = out.write_all(format!("{first}\n").as_bytes());
                                 let mut bytes = vec![0u8; usize::try_from(size).unwrap_or(0)];
-                                if reader.read_exact(&mut bytes).is_err() {
+                                if reader.read_exact(&mut bytes).is_err() || refused {
                                     return;
                                 }
                                 let _ = got.send(format!("put {handle}/{name}"));
@@ -3790,6 +3797,8 @@ mod tests {
                             (_, Some(Err(HUNG_UP))) => return,
                             (_, Some(Err(why))) => olo_armada_proto::RpcReply::err(env.id, if CODES.contains(&why) { why } else { "daemon_error" }, why),
                             (Request::InboxList { .. }, None) => olo_armada_proto::RpcReply::ok(env.id, ResponseData::Inbox(Vec::new())),
+                            // (Asked for its Activity, by a window that has not read its status yet.)
+                            (Request::DeliveryList { .. }, None) => olo_armada_proto::RpcReply::ok(env.id, ResponseData::Deliveries(Vec::new())),
                             _ => olo_armada_proto::RpcReply::ok(env.id, ResponseData::Ok),
                         };
                         let _ = tx.send(env.request);
@@ -4580,6 +4589,7 @@ mod tests {
                 tree_id: "site".into(),
                 tab: MainTab::Pins,
                 also: None,
+                agent: None,
                 item_id: "deploy".into(),
                 from: "b-x".into(),
                 title: title.into(),

@@ -41,11 +41,15 @@
 1 couldn’t be cloned
 1 day before
 1 extent
+1 ended job it asked for: its record and its log
 1 failed
+1 file on its pins: it goes (the pins stay)
 1 hour
 1 hour before
+1 message it was never given, shown in Activity as not delivered
 1 minute
 1 needs you
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
 1 request running
 1 request today
 1 screen
@@ -1501,6 +1505,7 @@ Couldn't search for devices.
 Couldn’t Inspect {}
 Couldn’t Paste the Picture
 Couldn’t Read Project
+Couldn’t Read the Messages
 Couldn’t Sign In to {}@{}
 Couldn’t Verify Sudo Password
 Couldn’t add the host
@@ -1863,6 +1868,7 @@ Done: {}
 Don’t Allow
 Don’t Cancel
 Don’t Make It
+Don’t Reply to {}
 Don’t Save
 Don’t Trust
 Don’t Trust Folder
@@ -2237,6 +2243,7 @@ Files on a host aren’t changed from here yet.
 Files to send with your message: each is put in the agent’s own folder, and the message tells it where.
 Files with these extensions are this kind wherever Olo looks at them, and open in its app. An extension another kind had is this one's now.
 Files your agents send, pins they make, and what they need from you appear here.
+Files: {}
 File…
 Fill It In
 Fill Password…
@@ -2584,6 +2591,7 @@ Hide Comments
 Hide Deskbar
 Hide Details
 Hide List
+Hide Messages
 Hide Others
 Hide Preview
 Hide Sidebar
@@ -2935,12 +2943,15 @@ Mail didn’t quit: a reply wasn’t sent (its card says why).
 Mail didn’t quit: the service couldn’t be told ({}).
 Mail quits once the message being sent has gone.
 Main display only
+Message Menu
+Message to {}
 Menu key
 Mirror Preview
 Moving the Vault
 New items are shared with this project’s agents.
 Next Camera
 Next New Comment
+Next New Reply
 Next Pin That Asks
 No Camera
 No Comments Yet
@@ -2986,6 +2997,7 @@ Photo
 Private Key
 Public Key
 Reading fields…
+Reading the messages…
 Recorded Conversation · {}
 Recording {}
 Release keyboard capture
@@ -2999,6 +3011,8 @@ Reopen
 Reopen Pin
 Reply withheld
 Reply withheld by the provider
+Replying to
+Replying to {}: {}
 Reported Conversation · {}
 Resolve
 Resolve Pin
@@ -3028,13 +3042,18 @@ Share Screen and Control
 Share with project’s agents
 Show Comments
 Show Fewer
+Show Messages
 Show Pins
+Show in Activity
+Show in {}
 Show the pin
 Show {n} More
+Show {n} More Lines
 Start Recording
 Take Photo
 Tapped alone:
 That camera isn’t connected.
+That message is archived, or the host no longer has it.
 The Hyper key (✦) includes Shift
 The Hyper key (✦) includes ⇧ Shift
 The Vault service and its passwords and keys stay on this host.
@@ -3091,7 +3110,10 @@ attachments, sections and tags
 can't reach the sound server
 can't record
 couldn’t read its attachment “{}”: {}
+last words in its terminal
+new
 no windows open
+reply to {}
 sections
 sections and tags
 the camera gave no picture before the video ended
@@ -3116,8 +3138,11 @@ Update the Service
 {n} comments
 {n} interrupted downloads
 {n} matches
+{n} messages in this thread
 {n} new
 {n} new comments
+{n} new replies
+{n} new replies out of sight
 {n} pins changed since you last looked
 {n} playing and shown on TVs. Click to pause or stop them.
 {n} updating
@@ -3377,6 +3402,18 @@ Try a language, a country or a layout’s name.
 Olo couldn’t read this computer’s list of keyboard layouts.
 {n} layouts
 {n} layouts. Search finds rare ones too.
+{} ended jobs it asked for: their records and their logs
+{} files on its pins: they go (the pins stay)
+{} is in the middle of a step
+{} messages it was never given, shown in Activity as not delivered
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+{} replied
+{} replied to {}: {}
+{} sent a message
+{} sent {n} replies
+{} to {}
+{} wrote to {}: {}
+{} → you: message
 {} is kept for Olo Rescue. Choose other keys.
 {} is kept for quitting Olo in an emergency. Choose other keys.
 {} is kept for switching to a text console. Choose other keys.
@@ -3393,6 +3430,7 @@ The login screen uses this computer’s layout, {}.
 This computer’s keyboard is {}
 Olo is set to English (US).
 Keep English (US)
+{}’s replies show here.
 “Release keyboard capture” always needs keys. It still has {}.
 “{}” uses these keys on this layout.
 No key types {} on this layout.
@@ -4034,7 +4072,8 @@ No admin SSH account has been chosen.
 No agent selected.
 No agents
 No agents in this project.
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+The host didn’t confirm the message to {} ({}): it may not have been sent.
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 No app opens these
 No app opens these yet: add one.
@@ -4206,6 +4245,7 @@ Not running: Codex starts it with its first window.
 Not saved on this computer
 Not saved: {}
 Not sent to {} at {}: {}
+Not sent. {}
 Not sent: {}
 Not set
 Not set up
@@ -6390,6 +6430,8 @@ The loss is a number, in percent.
 The main window in its place; the others stack around it.
 The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
+The message to {} wasn’t sent ({}).
+What you wrote now goes to {}.
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 The microphone can’t be recorded ({}).
 The model
@@ -6643,6 +6685,7 @@ This host’s Olo Agent Armada is older. Update it to change an agent’s harnes
 This host’s Olo Agent Armada is older. Update it to upload files.
 This host’s Olo Agent Armada is older: only files are shown. To update it, choose {}.
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
 This host’s Olo Agent Armada is older: update it to see its files.
 This host’s Olo Agent Armada is older: update it with {} to install skills from here.
 This host’s Vault can’t keep attachments or tags yet. To bring them too, set it up with “Set Up…” before you import.
@@ -7773,14 +7816,22 @@ its bytes aren’t the ones its pin names
 its clock as the driver has it, up to {} MHz
 its clock up to {} MHz
 its disk has {}
+its folder of the daemon’s
+its history in Activity, with its messages and replies, until the project’s retention deletes them
 its host answered something else
+its jobs’ logs (jobs)
 its key couldn’t be read
 its ports: {}
+its record: its settings and what was shared with it
 its record isn’t there
+its rules, as its harness is given them (rules)
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
 its session has ended.
 its shells have all ended
+its temporary folder
 its turn
 its updates are failing
+its working folder, {}, and all in it
 it’s a link, and its name comes from the launcher it leads to
 just now
 kache is stopped
@@ -7998,6 +8049,7 @@ the daemon answered something else
 the daemon didn’t say why
 the desktop stays with its display
 the fans {}{}
+the files put for it to read (files)
 the host answered something else than the item
 the host couldn’t be reached
 the host didn't answer
@@ -8029,6 +8081,7 @@ the newest {}
 the newest {} found
 the package {}
 the phone didn't take it: {}
+the pictures of pins drawn for it (pins)
 the power profiles daemon, through {}
 the recording failed
 the request failed
@@ -8045,6 +8098,9 @@ the subordinate ids Set Up gave {}
 the system's power profiles daemon
 the unfinished backup
 the window server
+the ~/.ssh of its own an older build gave it (ssh)
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
 the {} didn't get going: {}
 then “{}” in front
 there isn’t one for {}
@@ -8114,6 +8170,7 @@ web app
 website
 what came isn’t what was sent (its SHA-256 differs)
 what holds it back
+what {} keeps of its own in the account’s home (its conversations among it)
 when it yields
 when its turn ends
 where the scheduler puts it
@@ -8499,6 +8556,8 @@ The histories and pictures of {} will be deleted. Each screen’s Chrome profile
 {} is installed  ·  up to date
 {} is installed  ·  {} is available
 {} is no longer in this project: nothing can be sent to it.
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+{} has left the project. To send this to {} instead, close the reply.
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {} is preventing it
 {} is preventing it ({})
@@ -8982,6 +9041,7 @@ Olo couldn’t restore the previous settings for {}. Check the display settings.
 “{}” isn’t in reach. Is it nearby, unlocked, with Bluetooth on?
 “{}” isn’t taking this computer’s connection. On the phone, open its Bluetooth settings and tap this computer’s name there; if it isn’t listed, pair the two again.
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
 “{}” needs you
 “{}” no longer has a “{}” field: choose another field.
 “{}” no longer updates itself, until its updates are resumed.
@@ -12243,7 +12303,6 @@ The document closed before the copy could be saved.
 The document’s file couldn’t be read, so the copy wasn’t saved.
 The document’s file couldn’t be read, so nothing was exported.
 StyledEdit is about to restart for an upgrade, so nothing was exported. Export again after it restarts.
-
 StyledEdit was still reading, saving or exporting the document, so nothing was exported.
 The document closed before it could be exported.
 Import stopped part-way
@@ -12487,6 +12546,7 @@ The {n} edited videos are exported beside the originals as the MP4s shown.
 It closes once it’s sent.
 It couldn't be disconnected.
 {} · Recorder
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {} is using this computer
 {} is signing in

@@ -130,8 +130,14 @@ SSH鍵 1個
 1 extent
 1 エクステント
 
+1 ended job it asked for: its record and its log
+このエージェントが依頼した終了済みのジョブ 1 件：記録とログ
+
 1 failed
 1 件失敗
+
+1 file on its pins: it goes (the pins stay)
+このエージェントのピンにあるファイル 1 件：削除されます（ピンは残ります）
 
 1 hour
 1時間
@@ -139,11 +145,17 @@ SSH鍵 1個
 1 hour before
 1時間前
 
+1 message it was never given, shown in Activity as not delivered
+このエージェントに届かなかったメッセージ 1 件。アクティビティに「届きませんでした」と表示されます
+
 1 minute
 1分
 
 1 needs you
 1 件の対応待ち
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+このエージェントのピン 1 件は自動で更新されなくなります：ソースが削除されます（ピンは今のまま残ります）
 
 1 request running
 実行中のリクエスト 1件
@@ -4510,6 +4522,9 @@ Couldn’t Paste the Picture
 Couldn’t Read Project
 プロジェクトを読み込めませんでした
 
+Couldn’t Read the Messages
+メッセージを読み込めませんでした
+
 Couldn’t Sign In to {}@{}
 {}@{} にサインインできませんでした
 
@@ -5595,6 +5610,9 @@ Don’t Cancel
 
 Don’t Make It
 作成しない
+
+Don’t Reply to {}
+{}への返信をやめる
 
 Don’t Save
 保存しない
@@ -6718,6 +6736,9 @@ Oloはこの拡張子を持つファイルを指定の種類として認識し�
 Files your agents send, pins they make, and what they need from you appear here.
 エージェントが送ったファイル、作ったピン、あなたに求めていることがここに表示されます。
 
+Files: {}
+ファイル：{}
+
 File…
 ファイル…
 
@@ -7758,6 +7779,9 @@ Hide Details
 
 Hide List
 一覧を隠す
+
+Hide Messages
+メッセージを隠す
 
 Hide Others
 他を隠す
@@ -8812,6 +8836,12 @@ Mail quits once the message being sent has gone.
 Main display only
 メインディスプレイのみ
 
+Message Menu
+メッセージのメニュー
+
+Message to {}
+{}へのメッセージ
+
 Menu key
 メニューキー
 
@@ -8829,6 +8859,9 @@ Next Camera
 
 Next New Comment
 次の新しいコメント
+
+Next New Reply
+次の新しい返信
 
 Next Pin That Asks
 次の確認を求めるピン
@@ -8965,6 +8998,9 @@ Public Key
 Reading fields…
 フィールドを読み込み中…
 
+Reading the messages…
+メッセージを読み込み中…
+
 Recorded Conversation · {}
 記録された会話 · {}
 
@@ -9003,6 +9039,12 @@ Reply withheld
 
 Reply withheld by the provider
 プロバイダーが応答を差し止めました
+
+Replying to
+返信先
+
+Replying to {}: {}
+{}への返信：{}
 
 Reported Conversation · {}
 報告された会話 · {}
@@ -9091,14 +9133,26 @@ Show Comments
 Show Fewer
 表示を減らす
 
+Show Messages
+メッセージを表示
+
 Show Pins
 ピンを表示
+
+Show in Activity
+アクティビティで表示
+
+Show in {}
+{}で表示
 
 Show the pin
 ピンを表示
 
 Show {n} More
 other: ほか {n} 件を表示
+
+Show {n} More Lines
+other: ほか {n} 行を表示
 
 Start Recording
 録画を開始
@@ -9111,6 +9165,9 @@ Tapped alone:
 
 That camera isn’t connected.
 そのカメラは接続されていません。
+
+That message is archived, or the host no longer has it.
+そのメッセージはアーカイブ済みか、もうホストにありません。
 
 The Hyper key (✦) includes Shift
 Hyperキー（✦）にShiftを含める
@@ -9280,8 +9337,17 @@ can't record
 couldn’t read its attachment “{}”: {}
 添付項目「{}」を読めませんでした：{}
 
+last words in its terminal
+ターミナルでの最後の言葉
+
+new
+新着
+
 no windows open
 開いているウィンドウなし
+
+reply to {}
+{}への返信
 
 sections
 セクション
@@ -9355,11 +9421,20 @@ other: 中断されたダウンロード{n}件
 {n} matches
 other: {n} 件の一致
 
+{n} messages in this thread
+other: このやり取りのメッセージ {n} 件
+
 {n} new
 other: {n} 件の新着
 
 {n} new comments
 other: {n} 件の新しいコメント
+
+{n} new replies
+other: 新しい返信 {n} 件
+
+{n} new replies out of sight
+other: 見えていない新しい返信 {n} 件
 
 {n} pins changed since you last looked
 other: 前回確認してから {n} 件のピンに変更あり
@@ -10138,6 +10213,42 @@ other: {n}件の配列
 {n} layouts. Search finds rare ones too.
 other: {n}件の配列。検索ではまれな配列も見つかります。
 
+{} ended jobs it asked for: their records and their logs
+このエージェントが依頼した終了済みのジョブ {} 件：記録とログ
+
+{} files on its pins: they go (the pins stay)
+このエージェントのピンにあるファイル {} 件：削除されます（ピンは残ります）
+
+{} is in the middle of a step
+{}は作業の途中です
+
+{} messages it was never given, shown in Activity as not delivered
+このエージェントに届かなかったメッセージ {} 件。アクティビティに「届きませんでした」と表示されます
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+このエージェントのピン {} 件は自動で更新されなくなります：ソースが削除されます（ピンは今のまま残ります）
+
+{} replied
+{}が返信しました
+
+{} replied to {}: {}
+{}が{}に返信しました：{}
+
+{} sent a message
+{}がメッセージを送りました
+
+{} sent {n} replies
+other: {}が返信を {n} 件送りました
+
+{} to {}
+{}から{}へ
+
+{} wrote to {}: {}
+{}が{}に書きました：{}
+
+{} → you: message
+{} → あなた: メッセージ
+
 {} is kept for Olo Rescue. Choose other keys.
 {}は Olo Rescue 専用です。別のキーを選んでください。
 
@@ -10185,6 +10296,9 @@ Olo は英語 (US)に設定されています。
 
 Keep English (US)
 英語 (US)のままにする
+
+{}’s replies show here.
+{}の返信はここに表示されます。
 
 “Release keyboard capture” always needs keys. It still has {}.
 「キーボードのキャプチャを解除」には必ずキーが必要です。{}のままです。
@@ -12109,8 +12223,11 @@ No agents
 No agents in this project.
 このプロジェクトにエージェントはいません。
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-{} へのメッセージに応答がありませんでした（{}）。送信されていない可能性があります。書いた内容は下書きに戻してあります。
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+{} へのメッセージについてホストの確認が得られませんでした（{}）。送信されていない可能性があります。書いた内容は下書きに戻してあります。
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+{} へのメッセージについてホストの確認が得られませんでした（{}）。送信されていない可能性があります。
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 アプリが項目を使うには許可が必要です。要求時に「常に許可」を選ぶと、次回から確認せずに使えます。許可はここで取り消せます。
@@ -12624,6 +12741,9 @@ Not saved: {}
 
 Not sent to {} at {}: {}
 {} に送信できませんでした（{}）: {}
+
+Not sent. {}
+送信していません。{}
 
 Not sent: {}
 送信していません：{}
@@ -19177,6 +19297,12 @@ The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 {} へのメッセージは送信されませんでした（{}）。書いた内容は下書きに戻してあります。
 
+The message to {} wasn’t sent ({}).
+{} へのメッセージは送信されませんでした（{}）。
+
+What you wrote now goes to {}.
+書いた内容の宛先は{}になりました。
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 メッセージは {} に渡されませんでした（{}）。書いた内容は下書きに戻してあります。
 
@@ -19935,6 +20061,9 @@ This host’s Olo Agent Armada is older: only files are shown. To update it, cho
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 このホストの Olo Agent Armada は古いため、メッセージにファイルを添えて送るには {} で更新してください。
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+このホストの Olo Agent Armada は古いため、これを返信として送るには {} で更新してください。メッセージとして送るには、返信を閉じてください。
 
 This host’s Olo Agent Armada is older: update it to see its files.
 このホストの Olo Agent Armada は古いバージョンです。ファイルを見るにはアップデートしてください。
@@ -23326,8 +23455,17 @@ its clock up to {} MHz
 its disk has {}
 ディスクに{}あります
 
+its folder of the daemon’s
+デーモンにあるこのエージェントのフォルダー
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+アクティビティの履歴（メッセージと返信を含む）。プロジェクトの保持期間が過ぎると削除されます
+
 its host answered something else
 ホストが別の応答を返しました
+
+its jobs’ logs (jobs)
+ジョブのログ（jobs）
 
 its key couldn’t be read
 鍵を読めませんでした
@@ -23335,8 +23473,17 @@ its key couldn’t be read
 its ports: {}
 ポート：{}
 
+its record: its settings and what was shared with it
+このエージェントの記録：設定と、共有されていたもの
+
 its record isn’t there
 記録がありません
+
+its rules, as its harness is given them (rules)
+プログラムに渡されるこのエージェントのルール（rules）
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+画面の状態：ブラウザーのプロファイル（サインインを含む）（xdg-state）
 
 its session has ended.
 セッションが終了しました。
@@ -23344,11 +23491,17 @@ its session has ended.
 its shells have all ended
 すべてのシェルが終了しました
 
+its temporary folder
+このエージェントの一時フォルダー
+
 its turn
 順番
 
 its updates are failing
 更新が失敗しています
+
+its working folder, {}, and all in it
+作業フォルダー（{}）とその中身すべて
 
 it’s a link, and its name comes from the launcher it leads to
 リンクのため、名前はリンク先のランチャーのものです
@@ -24001,6 +24154,9 @@ the desktop stays with its display
 the fans {}{}
 ファン {}{}
 
+the files put for it to read (files)
+このエージェントが読むために置かれたファイル（files）
+
 the host answered something else than the item
 ホストは項目ではないものを返しました
 
@@ -24094,6 +24250,9 @@ the package {}
 the phone didn't take it: {}
 電話が受け付けませんでした：{}
 
+the pictures of pins drawn for it (pins)
+このエージェントのために描かれたピンの画像（pins）
+
 the power profiles daemon, through {}
 電源プロファイルサービス（{}経由）
 
@@ -24141,6 +24300,15 @@ the unfinished backup
 
 the window server
 ウィンドウサーバー
+
+the ~/.ssh of its own an older build gave it (ssh)
+以前のバージョンが作ったこのエージェント専用の ~/.ssh（ssh）
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+以前のバージョンが作ったこのエージェント専用の ~/.ssh（秘密鍵 1 個を含む）（ssh）
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+以前のバージョンが作ったこのエージェント専用の ~/.ssh（秘密鍵 {} 個を含む）（ssh）
 
 the {} didn't get going: {}
 {}が起動しませんでした：{}
@@ -24348,6 +24516,9 @@ what came isn’t what was sent (its SHA-256 differs)
 
 what holds it back
 速度を制限している要因
+
+what {} keeps of its own in the account’s home (its conversations among it)
+{} がアカウントのホームに自分で保存しているもの（会話を含む）
 
 when it yields
 自ら譲ったとき
@@ -25503,6 +25674,12 @@ Passwordsの{}で、Passwordsがロックされるまで元に戻せます。
 
 {} is no longer in this project: nothing can be sent to it.
 {}はもうこのプロジェクトにいません。何も送れません。
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+これは、プロジェクトを離れた以前の{}への返信です。新しいエージェントに送るには、返信を閉じてください。
+
+{} has left the project. To send this to {} instead, close the reply.
+{}はプロジェクトを離れました。代わりに{}に送るには、返信を閉じてください。
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {}は割り当てを使い切りました。Token Managerには代わりに使える同じ種類のアカウントがありません：追加してください（「{}」）。
@@ -26952,6 +27129,9 @@ other: このウィンドウで「{}」とほか{n}個のプログラムが実�
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 「{}」は閉じた可能性があります：Olo Rex Client が確認できませんでした。
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+「{}」が {} のフォルダーにまだ残っているかもしれません。そこに貼り付けたファイルをすべて削除するには、{} を開いて {} を選びます。
 
 “{}” needs you
 「{}」が対応を待っています
@@ -37464,6 +37644,9 @@ It couldn't be disconnected.
 
 {} · Recorder
 {} · 画面記録
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+{}が {} のフォルダーにまだ残っているかもしれません。そこに貼り付けたファイルをすべて削除するには、{} を開いて {} を選びます。
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {}が {} のフォルダーにまだ残っているかもしれません。エージェント ▸ 貼り付けたファイルを削除… で削除できます。

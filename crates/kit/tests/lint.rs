@@ -69,7 +69,7 @@ impl View for Linked {
         let written = self.kind == LinkKind::Web;
         let text = if written { self.target.to_owned() } else { "the notes".to_owned() };
         let link = WordsLink { range: 0..text.len(), target: self.target.into(), tip: self.target.into(), kind: self.kind, written };
-        let words = Words { text, links: vec![link], quiet: Vec::new() };
+        let words = Words { text, links: vec![link], quiet: Vec::new(), code: Vec::new() };
         self.link.update(cx, |link, cx| link.set(words, LinkLook { width: self.width, ..Default::default() }, cx));
         div().size_full().p(px(m::WINDOW_INSET)).child(div().w(px(self.width)).child(&self.link))
     }

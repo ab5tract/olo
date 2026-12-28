@@ -4125,7 +4125,7 @@ pub fn codex_delivery(screen: &str, id: &str) -> CodexDelivery {
         }
         let words = lines.iter().flat_map(|line| line.split_whitespace()).collect::<String>();
         let header = words.trim_start_matches(['↳', '›', '»']);
-        (header.starts_with("[Messagefrom") || header.starts_with("[OloAgentArmada")) && header.split_inclusive(']').next().is_some_and(|h| h.ends_with(&marker))
+        (header.starts_with("[Messagefrom") || header.starts_with("[Replyfrom") || header.starts_with("[OloAgentArmada")) && header.split_inclusive(']').next().is_some_and(|h| h.ends_with(&marker))
     };
     above = codex_pending_lists(above, |kind, mut rest| {
         while !rest.is_empty() {

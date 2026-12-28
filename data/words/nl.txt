@@ -133,8 +133,14 @@ other: +{n}
 1 extent
 1 extent
 
+1 ended job it asked for: its record and its log
+1 beëindigde job waar hij om vroeg: het record en het logboek
+
 1 failed
 1 mislukt
+
+1 file on its pins: it goes (the pins stay)
+1 bestand op zijn pins: het wordt verwijderd (de pins blijven)
 
 1 hour
 1 uur
@@ -142,11 +148,17 @@ other: +{n}
 1 hour before
 1 uur van tevoren
 
+1 message it was never given, shown in Activity as not delivered
+1 bericht dat hij nooit heeft gekregen, in Activiteit getoond als niet bezorgd
+
 1 minute
 1 minuut
 
 1 needs you
 1 heeft u nodig
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+1 van zijn pins werkt zichzelf niet meer bij: de bron wordt verwijderd (de pin blijft zoals hij is)
 
 1 request running
 1 actief verzoek
@@ -4538,6 +4550,9 @@ Kan de afbeelding niet plakken
 Couldn’t Read Project
 Project kon niet worden gelezen
 
+Couldn’t Read the Messages
+Berichten konden niet worden gelezen
+
 Couldn’t Sign In to {}@{}
 Kan niet aanmelden bij {}@{}
 
@@ -5632,6 +5647,9 @@ Niet annuleren
 
 Don’t Make It
 Niet maken
+
+Don’t Reply to {}
+Niet antwoorden aan {}
 
 Don’t Save
 Niet opslaan
@@ -6764,6 +6782,9 @@ Olo herkent bestanden met deze extensies als dit type en opent ze in de bijbehor
 Files your agents send, pins they make, and what they need from you appear here.
 Bestanden die uw agents sturen, pins die ze maken en wat ze van u nodig hebben, verschijnen hier.
 
+Files: {}
+Bestanden: {}
+
 File…
 Bestand…
 
@@ -7804,6 +7825,9 @@ Details verbergen
 
 Hide List
 Lijst verbergen
+
+Hide Messages
+Berichten verbergen
 
 Hide Others
 Anderen verbergen
@@ -8864,6 +8888,12 @@ Mail stopt zodra het bericht dat wordt verzonden weg is.
 Main display only
 Alleen hoofdscherm
 
+Message Menu
+Berichtmenu
+
+Message to {}
+Bericht aan {}
+
 Menu key
 Menutoets
 
@@ -8881,6 +8911,9 @@ Volgende camera
 
 Next New Comment
 Volgende nieuwe reactie
+
+Next New Reply
+Volgend nieuw antwoord
 
 Next Pin That Asks
 Volgende pin die iets vraagt
@@ -9017,6 +9050,9 @@ Openbare sleutel
 Reading fields…
 Velden lezen…
 
+Reading the messages…
+Berichten worden gelezen…
+
 Recorded Conversation · {}
 Vastgelegd gesprek · {}
 
@@ -9055,6 +9091,12 @@ Antwoord tegengehouden
 
 Reply withheld by the provider
 Antwoord tegengehouden door de aanbieder
+
+Replying to
+Antwoord aan
+
+Replying to {}: {}
+Antwoord aan {}: {}
 
 Reported Conversation · {}
 Gemeld gesprek · {}
@@ -9145,8 +9187,17 @@ Reacties tonen
 Show Fewer
 Minder tonen
 
+Show Messages
+Berichten tonen
+
 Show Pins
 Pins tonen
+
+Show in Activity
+In Activiteit tonen
+
+Show in {}
+In {} tonen
 
 Show the pin
 Pin tonen
@@ -9154,6 +9205,10 @@ Pin tonen
 Show {n} More
 one: Nog {n} tonen
 other: Nog {n} tonen
+
+Show {n} More Lines
+one: Nog {n} regel tonen
+other: Nog {n} regels tonen
 
 Start Recording
 Opname starten
@@ -9166,6 +9221,9 @@ Alleen aangetikt:
 
 That camera isn’t connected.
 Die camera is niet aangesloten.
+
+That message is archived, or the host no longer has it.
+Dat bericht is gearchiveerd, of de host heeft het niet meer.
 
 The Hyper key (✦) includes Shift
 De Hyper-toets (✦) omvat Shift
@@ -9336,8 +9394,17 @@ opnemen lukt niet
 couldn’t read its attachment “{}”: {}
 de bijlage ‘{}’ kon niet worden gelezen: {}
 
+last words in its terminal
+laatste woorden in zijn terminal
+
+new
+nieuw
+
 no windows open
 geen vensters open
+
+reply to {}
+antwoord aan {}
 
 sections
 secties
@@ -9416,6 +9483,10 @@ other: {n} onderbroken downloads
 one: {n} overeenkomst
 other: {n} overeenkomsten
 
+{n} messages in this thread
+one: {n} bericht in dit gesprek
+other: {n} berichten in dit gesprek
+
 {n} new
 one: {n} nieuw
 other: {n} nieuw
@@ -9423,6 +9494,14 @@ other: {n} nieuw
 {n} new comments
 one: {n} nieuwe reactie
 other: {n} nieuwe reacties
+
+{n} new replies
+one: {n} nieuw antwoord
+other: {n} nieuwe antwoorden
+
+{n} new replies out of sight
+one: {n} nieuw antwoord buiten beeld
+other: {n} nieuwe antwoorden buiten beeld
 
 {n} pins changed since you last looked
 one: {n} pin gewijzigd sinds u voor het laatst keek
@@ -10208,6 +10287,43 @@ other: {n} indelingen
 one: {n} indeling. Zoeken vindt ook zeldzame.
 other: {n} indelingen. Zoeken vindt ook zeldzame.
 
+{} ended jobs it asked for: their records and their logs
+{} beëindigde jobs waar hij om vroeg: de records en de logboeken
+
+{} files on its pins: they go (the pins stay)
+{} bestanden op zijn pins: ze worden verwijderd (de pins blijven)
+
+{} is in the middle of a step
+{} is midden in een stap
+
+{} messages it was never given, shown in Activity as not delivered
+{} berichten die hij nooit heeft gekregen, in Activiteit getoond als niet bezorgd
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+{} van zijn pins werken zichzelf niet meer bij: de bronnen worden verwijderd (de pins blijven zoals ze zijn)
+
+{} replied
+{} heeft geantwoord
+
+{} replied to {}: {}
+{} heeft {} geantwoord: {}
+
+{} sent a message
+{} heeft een bericht gestuurd
+
+{} sent {n} replies
+one: {} heeft {n} antwoord gestuurd
+other: {} heeft {n} antwoorden gestuurd
+
+{} to {}
+{} aan {}
+
+{} wrote to {}: {}
+{} schreef aan {}: {}
+
+{} → you: message
+{} → jij: bericht
+
 {} is kept for Olo Rescue. Choose other keys.
 {} is gereserveerd voor Olo Rescue. Kies andere toetsen.
 
@@ -10255,6 +10371,9 @@ Olo is ingesteld op Engels (VS).
 
 Keep English (US)
 Engels (VS) behouden
+
+{}’s replies show here.
+Antwoorden van {} verschijnen hier.
 
 “Release keyboard capture” always needs keys. It still has {}.
 ‘Toetsenbord vrijgeven’ heeft altijd toetsen nodig. Het blijft {}.
@@ -12179,8 +12298,11 @@ Geen agents
 No agents in this project.
 Geen agents in dit project.
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-Er kwam geen antwoord op het bericht aan {} ({}): het is misschien niet verzonden, en wat u schreef staat weer in zijn concept.
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+De host heeft het bericht aan {} niet bevestigd ({}): het is misschien niet verzonden, en wat u schreef staat weer in zijn concept.
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+De host heeft het bericht aan {} niet bevestigd ({}): het is misschien niet verzonden.
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 Een app heeft toestemming nodig om een onderdeel op te vragen. Kies Altijd goedkeuren om ook volgende verzoeken toe te staan. U kunt die toestemming hier intrekken.
@@ -12694,6 +12816,9 @@ Niet opgeslagen: {}
 
 Not sent to {} at {}: {}
 Niet verzonden naar {} om {}: {}
+
+Not sent. {}
+Niet verzonden. {}
 
 Not sent: {}
 Niet verzonden: {}
@@ -19264,6 +19389,12 @@ Het menu, de actieve apps, het systeemvak en de klok.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 Het bericht aan {} is niet verzonden ({}): wat u schreef staat weer in zijn concept.
 
+The message to {} wasn’t sent ({}).
+Het bericht aan {} is niet verzonden ({}).
+
+What you wrote now goes to {}.
+Wat u schreef gaat nu naar {}.
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 Het bericht is niet aan {} gegeven ({}): wat u schreef staat weer in zijn concept.
 
@@ -20034,6 +20165,9 @@ De Olo Agent Armada van deze host is ouder: alleen bestanden worden getoond. Kie
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 De Olo Agent Armada van deze host is ouder: werk hem bij met {} om bestanden met een bericht te sturen.
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+De Olo Agent Armada van deze host is ouder: werk hem bij met {} om dit als antwoord te sturen. Sluit het antwoord om het als bericht te sturen.
 
 This host’s Olo Agent Armada is older: update it to see its files.
 Olo Agent Armada op deze host is ouder: werk het bij om de bestanden te zien.
@@ -23437,8 +23571,17 @@ klokfrequentie tot {} MHz
 its disk has {}
 de schijf heeft {}
 
+its folder of the daemon’s
+zijn map bij de daemon
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+zijn geschiedenis in Activiteit, met zijn berichten en antwoorden, tot ze na de bewaartermijn van het project worden verwijderd
+
 its host answered something else
 de host antwoordde iets anders
+
+its jobs’ logs (jobs)
+de logboeken van zijn jobs (jobs)
 
 its key couldn’t be read
 de sleutel kon niet worden gelezen
@@ -23446,8 +23589,17 @@ de sleutel kon niet worden gelezen
 its ports: {}
 poorten: {}
 
+its record: its settings and what was shared with it
+zijn record: zijn instellingen en wat met hem is gedeeld
+
 its record isn’t there
 het verslag is er niet
+
+its rules, as its harness is given them (rules)
+zijn regels, zoals zijn programma ze krijgt (rules)
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+de staat van zijn schermen: de profielen van hun browsers, inclusief aanmeldingen (xdg-state)
 
 its session has ended.
 de sessie is beëindigd.
@@ -23455,11 +23607,17 @@ de sessie is beëindigd.
 its shells have all ended
 alle shells zijn afgesloten
 
+its temporary folder
+zijn tijdelijke map
+
 its turn
 zijn beurt
 
 its updates are failing
 de updates mislukken
+
+its working folder, {}, and all in it
+zijn werkmap, {}, met alles erin
 
 it’s a link, and its name comes from the launcher it leads to
 het is een koppeling, en de naam komt van de starter waarnaar die leidt
@@ -24119,6 +24277,9 @@ het bureaublad blijft bij het eigen scherm
 the fans {}{}
 de ventilatoren {}{}
 
+the files put for it to read (files)
+de bestanden die voor hem zijn klaargezet om te lezen (files)
+
 the host answered something else than the item
 de host antwoordde iets anders dan het item
 
@@ -24215,6 +24376,9 @@ het pakket {}
 the phone didn't take it: {}
 de telefoon heeft het geweigerd: {}
 
+the pictures of pins drawn for it (pins)
+de afbeeldingen van pins die voor hem zijn getekend (pins)
+
 the power profiles daemon, through {}
 de dienst voor energieprofielen, via {}
 
@@ -24262,6 +24426,15 @@ de onvoltooide back-up
 
 the window server
 de vensterserver
+
+the ~/.ssh of its own an older build gave it (ssh)
+zijn eigen ~/.ssh, gemaakt door een oudere versie (ssh)
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+zijn eigen ~/.ssh, gemaakt door een oudere versie, met 1 privésleutel (ssh)
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+zijn eigen ~/.ssh, gemaakt door een oudere versie, met {} privésleutels (ssh)
 
 the {} didn't get going: {}
 {} startte niet: {}
@@ -24471,6 +24644,9 @@ wat aankwam is niet wat werd gestuurd (de SHA-256 verschilt)
 
 what holds it back
 wat dit vertraagt
+
+what {} keeps of its own in the account’s home (its conversations among it)
+wat {} zelf bewaart in de thuismap van het account (waaronder zijn gesprekken)
 
 when it yields
 als het voorrang geeft
@@ -25766,6 +25942,12 @@ De geschiedenis en afbeeldingen van {} worden verwijderd. De Chrome-profielen en
 
 {} is no longer in this project: nothing can be sent to it.
 {} hoort niet meer bij dit project: er kan niets naartoe gestuurd worden.
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+Dit is een antwoord aan een eerdere {}, die het project heeft verlaten. Sluit het antwoord om het naar de nieuwe te sturen.
+
+{} has left the project. To send this to {} instead, close the reply.
+{} heeft het project verlaten. Sluit het antwoord om dit in plaats daarvan naar {} te sturen.
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {} heeft geen quotum meer, en de Token Manager heeft geen ander account van die soort om het over te nemen: voeg er een toe (‘{}’).
@@ -27220,6 +27402,9 @@ Ongeldige begintijd ‘{}’. Probeer 14:30 of 2:30 PM.
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 ‘{}’ is misschien gesloten: Olo Rex Client kon het niet bevestigen.
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+Misschien staat ‘{}’ nog in de map van {}. Open {} en kies {} om alle daar geplakte bestanden te verwijderen.
 
 “{}” needs you
 ‘{}’ heeft u nodig
@@ -37821,6 +38006,9 @@ De verbinding verbreken is mislukt.
 
 {} · Recorder
 {} · Schermrecorder
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+Misschien staan {} nog in de map van {}. Open {} en kies {} om alle daar geplakte bestanden te verwijderen.
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 Misschien staan er nog {} in de map van {}: Agent ▸ Geplakte bestanden verwijderen… verwijdert ze.

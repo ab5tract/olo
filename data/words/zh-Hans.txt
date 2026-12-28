@@ -130,8 +130,14 @@ other: 另有 {n} 项
 1 extent
 1 个分段
 
+1 ended job it asked for: its record and its log
+1 个由它发起、已结束的作业：记录和日志
+
 1 failed
 1 项失败
+
+1 file on its pins: it goes (the pins stay)
+它的置顶上的 1 个文件：会被删除（置顶保留）
 
 1 hour
 1 小时
@@ -139,11 +145,17 @@ other: 另有 {n} 项
 1 hour before
 1 小时前
 
+1 message it was never given, shown in Activity as not delivered
+1 条它从未收到的消息，在活动中显示为未送达
+
 1 minute
 1 分钟
 
 1 needs you
 1 个需要你处理
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+它的 1 个置顶不再自动更新：来源会被删除（置顶保持原样）
 
 1 request running
 1 个请求运行中
@@ -4510,6 +4522,9 @@ Couldn’t Paste the Picture
 Couldn’t Read Project
 无法读取项目
 
+Couldn’t Read the Messages
+无法读取消息
+
 Couldn’t Sign In to {}@{}
 无法登录 {}@{}
 
@@ -5595,6 +5610,9 @@ Don’t Cancel
 
 Don’t Make It
 不创建
+
+Don’t Reply to {}
+不回复 {}
 
 Don’t Save
 不保存
@@ -6718,6 +6736,9 @@ Olo 会根据这些扩展名识别文件类型，并用相应应用打开。如�
 Files your agents send, pins they make, and what they need from you appear here.
 智能体发送的文件、创建的置顶以及需要您处理的事项都会显示在这里。
 
+Files: {}
+文件：{}
+
 File…
 文件…
 
@@ -7758,6 +7779,9 @@ Hide Details
 
 Hide List
 隐藏列表
+
+Hide Messages
+隐藏消息
 
 Hide Others
 隐藏其他
@@ -8812,6 +8836,12 @@ Mail quits once the message being sent has gone.
 Main display only
 仅主显示器
 
+Message Menu
+消息菜单
+
+Message to {}
+发给 {} 的消息
+
 Menu key
 菜单键
 
@@ -8829,6 +8859,9 @@ Next Camera
 
 Next New Comment
 下一条新评论
+
+Next New Reply
+下一条新回复
 
 Next Pin That Asks
 下一个提问的置顶
@@ -8965,6 +8998,9 @@ Public Key
 Reading fields…
 正在读取字段…
 
+Reading the messages…
+正在读取消息…
+
 Recorded Conversation · {}
 已记录的对话 · {}
 
@@ -9003,6 +9039,12 @@ Reply withheld
 
 Reply withheld by the provider
 提供方扣留了回复
+
+Replying to
+回复
+
+Replying to {}: {}
+回复 {}：{}
 
 Reported Conversation · {}
 已报告的对话 · {}
@@ -9091,14 +9133,26 @@ Show Comments
 Show Fewer
 收起
 
+Show Messages
+显示消息
+
 Show Pins
 显示置顶
+
+Show in Activity
+在活动中显示
+
+Show in {}
+在 {} 中显示
 
 Show the pin
 显示置顶
 
 Show {n} More
 other: 显示另外 {n} 项
+
+Show {n} More Lines
+other: 显示另外 {n} 行
 
 Start Recording
 开始录制
@@ -9111,6 +9165,9 @@ Tapped alone:
 
 That camera isn’t connected.
 那台相机没有连接。
+
+That message is archived, or the host no longer has it.
+该消息已归档，或主机上已没有它。
 
 The Hyper key (✦) includes Shift
 Hyper 键（✦）包含 Shift
@@ -9280,8 +9337,17 @@ can't record
 couldn’t read its attachment “{}”: {}
 无法读取其附件“{}”：{}
 
+last words in its terminal
+它在终端里的最后几句话
+
+new
+新
+
 no windows open
 没有打开的窗口
+
+reply to {}
+回复 {}
 
 sections
 节
@@ -9355,11 +9421,20 @@ other: {n} 个中断的下载
 {n} matches
 other: {n} 个匹配
 
+{n} messages in this thread
+other: 此对话中有 {n} 条消息
+
 {n} new
 other: {n} 项新内容
 
 {n} new comments
 other: {n} 条新评论
+
+{n} new replies
+other: {n} 条新回复
+
+{n} new replies out of sight
+other: {n} 条新回复不在视野内
 
 {n} pins changed since you last looked
 other: 自您上次查看后有 {n} 个置顶项更改
@@ -10138,6 +10213,42 @@ other: {n} 种布局
 {n} layouts. Search finds rare ones too.
 other: {n} 种布局。搜索还能找到罕见布局。
 
+{} ended jobs it asked for: their records and their logs
+{} 个由它发起、已结束的作业：记录和日志
+
+{} files on its pins: they go (the pins stay)
+它的置顶上的 {} 个文件：会被删除（置顶保留）
+
+{} is in the middle of a step
+{} 正在进行一个步骤
+
+{} messages it was never given, shown in Activity as not delivered
+{} 条它从未收到的消息，在活动中显示为未送达
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+它的 {} 个置顶不再自动更新：来源会被删除（置顶保持原样）
+
+{} replied
+{} 已回复
+
+{} replied to {}: {}
+{} 回复了 {}：{}
+
+{} sent a message
+{} 发来一条消息
+
+{} sent {n} replies
+other: {} 发来 {n} 条回复
+
+{} to {}
+{} 发给 {}
+
+{} wrote to {}: {}
+{} 写给 {}：{}
+
+{} → you: message
+{} → 你：消息
+
 {} is kept for Olo Rescue. Choose other keys.
 {}保留给 Olo Rescue。请选择其他键。
 
@@ -10185,6 +10296,9 @@ Olo 目前设置为英语（美国）。
 
 Keep English (US)
 保留英语（美国）
+
+{}’s replies show here.
+{} 的回复显示在这里。
 
 “Release keyboard capture” always needs keys. It still has {}.
 “释放键盘”必须有按键。仍使用{}。
@@ -12109,8 +12223,11 @@ No agents
 No agents in this project.
 此项目中没有代理。
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-发给 {} 的消息没有收到回应（{}）：它可能没有发出，您写的内容已放回它的草稿。
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+主机没有确认发给 {} 的消息（{}）：它可能没有发出，您写的内容已放回它的草稿。
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+主机没有确认发给 {} 的消息（{}）：它可能没有发出。
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 应用必须先请求授权才能访问项目。请求出现时，选择“始终批准”即可长期授权，之后可在这里撤销。
@@ -12624,6 +12741,9 @@ Not saved: {}
 
 Not sent to {} at {}: {}
 未能发送给 {}（{}）：{}
+
+Not sent. {}
+未发送。{}
 
 Not sent: {}
 未发送：{}
@@ -19177,6 +19297,12 @@ The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 发给 {} 的消息未发送（{}）：您写的内容已放回它的草稿。
 
+The message to {} wasn’t sent ({}).
+发给 {} 的消息未发送（{}）。
+
+What you wrote now goes to {}.
+您写的内容现在会发给 {}。
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 消息未交给 {}（{}）：您写的内容已放回它的草稿。
 
@@ -19935,6 +20061,9 @@ This host’s Olo Agent Armada is older: only files are shown. To update it, cho
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 此主机上的 Olo Agent Armada 版本较旧：要随消息发送文件，请用 {} 更新它。
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+此主机上的 Olo Agent Armada 版本较旧：要将此内容作为回复发送，请用 {} 更新它。要作为消息发送，请关闭回复。
 
 This host’s Olo Agent Armada is older: update it to see its files.
 此主机的 Olo Agent Armada 版本较旧：更新它以查看其文件。
@@ -23326,8 +23455,17 @@ its clock up to {} MHz
 its disk has {}
 其磁盘上有 {}
 
+its folder of the daemon’s
+它在守护进程中的文件夹
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+它在活动中的历史记录，包括消息和回复，直到项目的保留期限过后删除
+
 its host answered something else
 它的主机给出了其他回答
+
+its jobs’ logs (jobs)
+它的作业日志（jobs）
 
 its key couldn’t be read
 无法读取其密钥
@@ -23335,8 +23473,17 @@ its key couldn’t be read
 its ports: {}
 其端口：{}
 
+its record: its settings and what was shared with it
+它的记录：设置以及与它共享的内容
+
 its record isn’t there
 它的记录不在
+
+its rules, as its harness is given them (rules)
+它的规则，即交给其程序的内容（rules）
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+它的屏幕的状态：浏览器配置文件，包括登录信息（xdg-state）
 
 its session has ended.
 其会话已结束。
@@ -23344,11 +23491,17 @@ its session has ended.
 its shells have all ended
 其所有 shell 均已结束
 
+its temporary folder
+它的临时文件夹
+
 its turn
 轮到它
 
 its updates are failing
 更新一直失败
+
+its working folder, {}, and all in it
+它的工作文件夹 {} 及其中的所有内容
 
 it’s a link, and its name comes from the launcher it leads to
 它是链接，名称来自它指向的启动器
@@ -24001,6 +24154,9 @@ the desktop stays with its display
 the fans {}{}
 风扇{}{}
 
+the files put for it to read (files)
+放在那里供它读取的文件（files）
+
 the host answered something else than the item
 主机回答的不是该条目
 
@@ -24094,6 +24250,9 @@ the package {}
 the phone didn't take it: {}
 手机未接受：{}
 
+the pictures of pins drawn for it (pins)
+为它绘制的置顶图片（pins）
+
 the power profiles daemon, through {}
 电源配置服务，经由 {}
 
@@ -24141,6 +24300,15 @@ the unfinished backup
 
 the window server
 窗口服务器
+
+the ~/.ssh of its own an older build gave it (ssh)
+旧版本为它创建的专用 ~/.ssh（ssh）
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+旧版本为它创建的专用 ~/.ssh，含 1 个私钥（ssh）
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+旧版本为它创建的专用 ~/.ssh，含 {} 个私钥（ssh）
 
 the {} didn't get going: {}
 {} 未能启动：{}
@@ -24348,6 +24516,9 @@ what came isn’t what was sent (its SHA-256 differs)
 
 what holds it back
 限制因素
+
+what {} keeps of its own in the account’s home (its conversations among it)
+{} 自行保存在该账户主目录中的内容（包括它的对话）
 
 when it yields
 主动让出时
@@ -25503,6 +25674,12 @@ The histories and pictures of {} will be deleted. Each screen’s Chrome profile
 
 {} is no longer in this project: nothing can be sent to it.
 {} 已不在此项目中：无法向它发送任何内容。
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+这是对之前那个 {} 的回复，它已离开项目。要发给新的代理，请关闭回复。
+
+{} has left the project. To send this to {} instead, close the reply.
+{} 已离开项目。要改为发给 {}，请关闭回复。
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {} 的配额已用完，Token Manager 中也没有同类的其他账户可以接替：请添加一个（“{}”）。
@@ -26952,6 +27129,9 @@ other: “{}”和另外 {n} 个程序仍在此窗口中运行。仍要关闭吗
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 “{}”可能已关闭：Olo Rex Client 无法确认。
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+“{}”可能还留在 {} 的文件夹中。若要移除粘贴到那里的所有文件，请打开 {}，然后选择 {}。
 
 “{}” needs you
 “{}”需要你处理
@@ -37464,6 +37644,9 @@ It couldn't be disconnected.
 
 {} · Recorder
 {} · 屏幕录制
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+{}可能还留在 {} 的文件夹中。若要移除粘贴到那里的所有文件，请打开 {}，然后选择 {}。
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {}可能还留在 {} 的文件夹中：用智能体 ▸ 移除粘贴的文件… 移除它们。

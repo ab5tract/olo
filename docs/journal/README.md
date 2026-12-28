@@ -680,6 +680,14 @@ At 1×, the display badge and tab title used plain coverage for letter edges. In
 
 ![Window text before the change](2026-12-27/032935-window-text-before-the-change.png)
 
+### Armada: A reply goes only to the agent it answers
+
+*01:41*
+
+A reply being written stays with its agent whatever is selected on Status or Agent Pins. b-suite has left the project here, so Send is off, and the line over the bar says how to send the words to b-refunds instead. A message that could not be sent is kept apart when something else was begun in its bar since: a row over the bar says so and has Edit Message.
+
+![Armada: A reply goes only to the agent it answers](2026-12-27/014149-armada-a-reply-goes-only-to-the-agent-it-answers.png)
+
 ### Screen Saver: the password lock counts from its start
 
 *01:25*
@@ -963,6 +971,18 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 *06:27* — Drag a running app along Deskbar to change its place, in a corner column or in a row. A blue line shows where it will go, and Escape puts it back. Dragged 24 points past Deskbar's edge, it is a link to its program as before.
 
 ![Deskbar: drag running apps into another order](2026-12-26/062732-deskbar-drag-running-apps-into-another-order.png)
+
+### Armada: Agents answer messages
+
+*05:16* — An agent answers a message with “oa reply”, and the answer comes back to the person who wrote. The line over the message bar has the newest message and how many replies are new. It opens the conversations, under the terminal on an agent's page and in place on Status and Agent Pins, and the divider sets how tall they are. A row in the sidebar counts its agent's new replies.
+
+![Armada: Agents answer messages](2026-12-26/051634-armada-agents-answer-messages.png)
+
+### Armada: Conversations in Activity
+
+*05:16* — Activity has a Messages filter, and its preview shows the conversation of the message selected: that one in full with where it stands, the others a line each. The messages of an agent that is removed stay here until the project's retention deletes them. One the agent was never given has a red cross and says “Not delivered: b-left has left the project”, and Remove Agent counts those before it removes anything.
+
+![Armada: Conversations in Activity](2026-12-26/051631-armada-conversations-in-activity.png)
 
 ### Hours keeps the week total in view
 

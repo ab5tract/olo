@@ -130,8 +130,14 @@ SSH 키 1개
 1 extent
 1 익스텐트
 
+1 ended job it asked for: its record and its log
+이 에이전트가 요청한 끝난 작업 1개: 기록과 로그
+
 1 failed
 1개 실패
+
+1 file on its pins: it goes (the pins stay)
+이 에이전트의 핀에 있는 파일 1개: 삭제됩니다(핀은 남습니다)
 
 1 hour
 1시간
@@ -139,11 +145,17 @@ SSH 키 1개
 1 hour before
 1시간 전
 
+1 message it was never given, shown in Activity as not delivered
+이 에이전트가 받지 못한 메시지 1개. 활동에 전달되지 않음으로 표시됩니다
+
 1 minute
 1분
 
 1 needs you
 1개가 응답을 기다림
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+이 에이전트의 핀 1개가 더 이상 스스로 업데이트되지 않습니다: 소스가 삭제됩니다(핀은 그대로 남습니다)
 
 1 request running
 실행 중인 요청 1건
@@ -4510,6 +4522,9 @@ Couldn’t Paste the Picture
 Couldn’t Read Project
 프로젝트를 읽을 수 없습니다
 
+Couldn’t Read the Messages
+메시지를 읽을 수 없습니다
+
 Couldn’t Sign In to {}@{}
 {}@{}에 로그인할 수 없음
 
@@ -5595,6 +5610,9 @@ Don’t Cancel
 
 Don’t Make It
 만들지 않음
+
+Don’t Reply to {}
+{}에게 답장하지 않기
 
 Don’t Save
 저장 안 함
@@ -6718,6 +6736,9 @@ Olo는 이 확장자를 가진 파일을 어디서든 이 종류로 인식하고
 Files your agents send, pins they make, and what they need from you appear here.
 에이전트가 보낸 파일, 만든 핀, 그리고 사용자에게 필요한 것이 여기에 표시됩니다.
 
+Files: {}
+파일: {}
+
 File…
 파일…
 
@@ -7758,6 +7779,9 @@ Hide Details
 
 Hide List
 목록 가리기
+
+Hide Messages
+메시지 숨기기
 
 Hide Others
 나머지 가리기
@@ -8812,6 +8836,12 @@ Mail quits once the message being sent has gone.
 Main display only
 주 디스플레이만
 
+Message Menu
+메시지 메뉴
+
+Message to {}
+{}에게 보낸 메시지
+
 Menu key
 메뉴 키
 
@@ -8829,6 +8859,9 @@ Next Camera
 
 Next New Comment
 다음 새 댓글
+
+Next New Reply
+다음 새 답장
 
 Next Pin That Asks
 다음 묻는 핀
@@ -8965,6 +8998,9 @@ Public Key
 Reading fields…
 필드 읽는 중…
 
+Reading the messages…
+메시지를 읽는 중…
+
 Recorded Conversation · {}
 기록된 대화 · {}
 
@@ -9003,6 +9039,12 @@ Reply withheld
 
 Reply withheld by the provider
 제공자가 응답을 보류함
+
+Replying to
+답장 대상
+
+Replying to {}: {}
+{}에게 답장: {}
 
 Reported Conversation · {}
 보고된 대화 · {}
@@ -9091,14 +9133,26 @@ Show Comments
 Show Fewer
 간략히 보기
 
+Show Messages
+메시지 보기
+
 Show Pins
 핀 보기
+
+Show in Activity
+활동에서 보기
+
+Show in {}
+{}에서 보기
 
 Show the pin
 핀 보기
 
 Show {n} More
 other: {n}개 더 보기
+
+Show {n} More Lines
+other: {n}줄 더 보기
 
 Start Recording
 녹화 시작
@@ -9111,6 +9165,9 @@ Tapped alone:
 
 That camera isn’t connected.
 그 카메라는 연결되어 있지 않습니다.
+
+That message is archived, or the host no longer has it.
+이 메시지는 보관되었거나 호스트에 더 이상 없습니다.
 
 The Hyper key (✦) includes Shift
 Hyper 키(✦)에 Shift 포함
@@ -9280,8 +9337,17 @@ can't record
 couldn’t read its attachment “{}”: {}
 첨부 항목 “{}”을(를) 읽을 수 없습니다: {}
 
+last words in its terminal
+터미널에 남긴 마지막 말
+
+new
+새 메시지
+
 no windows open
 열린 창 없음
+
+reply to {}
+{}에게 답장
 
 sections
 섹션
@@ -9355,11 +9421,20 @@ other: 중단된 다운로드 {n}개
 {n} matches
 other: {n}개 일치
 
+{n} messages in this thread
+other: 이 대화의 메시지 {n}개
+
 {n} new
 other: 새 항목 {n}개
 
 {n} new comments
 other: 새 댓글 {n}개
+
+{n} new replies
+other: 새 답장 {n}개
+
+{n} new replies out of sight
+other: 보이지 않는 새 답장 {n}개
 
 {n} pins changed since you last looked
 other: 마지막으로 본 이후 핀 {n}개 변경됨
@@ -10138,6 +10213,42 @@ other: 배열 {n}개
 {n} layouts. Search finds rare ones too.
 other: 배열 {n}개. 검색하면 드문 배열도 찾을 수 있습니다.
 
+{} ended jobs it asked for: their records and their logs
+이 에이전트가 요청한 끝난 작업 {}개: 기록과 로그
+
+{} files on its pins: they go (the pins stay)
+이 에이전트의 핀에 있는 파일 {}개: 삭제됩니다(핀은 남습니다)
+
+{} is in the middle of a step
+{}은(는) 단계를 진행하는 중
+
+{} messages it was never given, shown in Activity as not delivered
+이 에이전트가 받지 못한 메시지 {}개. 활동에 전달되지 않음으로 표시됩니다
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+이 에이전트의 핀 {}개가 더 이상 스스로 업데이트되지 않습니다: 소스가 삭제됩니다(핀은 그대로 남습니다)
+
+{} replied
+{}의 답장
+
+{} replied to {}: {}
+{}이(가) {}에게 답장함: {}
+
+{} sent a message
+{}이(가) 메시지를 보냄
+
+{} sent {n} replies
+other: {}이(가) 답장 {n}개를 보냄
+
+{} to {}
+{} → {}
+
+{} wrote to {}: {}
+{}이(가) {}에게 씀: {}
+
+{} → you: message
+{} → 나: 메시지
+
 {} is kept for Olo Rescue. Choose other keys.
 {}: Olo Rescue 전용 키입니다. 다른 키를 선택하세요.
 
@@ -10185,6 +10296,9 @@ Olo는 영어 (미국) 배열로 설정되어 있습니다.
 
 Keep English (US)
 영어 (미국) 유지
+
+{}’s replies show here.
+{}의 답장이 여기에 표시됩니다.
 
 “Release keyboard capture” always needs keys. It still has {}.
 “키보드 캡처 해제”에는 항상 키가 필요합니다. 현재 키는 그대로 {}입니다.
@@ -12109,8 +12223,11 @@ No agents
 No agents in this project.
 이 프로젝트에 에이전트가 없습니다.
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-{}에게 보낸 메시지에 응답이 없었습니다({}). 전송되지 않았을 수 있으며, 작성한 내용은 초안으로 돌려 두었습니다.
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+{}에게 보낸 메시지를 호스트가 확인해 주지 않았습니다({}). 전송되지 않았을 수 있으며, 작성한 내용은 초안으로 돌려 두었습니다.
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+{}에게 보낸 메시지를 호스트가 확인해 주지 않았습니다({}). 전송되지 않았을 수 있습니다.
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 앱은 먼저 요청해야 항목에 접근할 수 있습니다. 요청 시 ‘항상 승인’을 선택하면 계속 허용하며 여기서 허가를 취소할 수 있습니다.
@@ -12624,6 +12741,9 @@ Not saved: {}
 
 Not sent to {} at {}: {}
 {}에게 보내지 못함({}): {}
+
+Not sent. {}
+보내지 못했습니다. {}
 
 Not sent: {}
 보내지 못했습니다: {}
@@ -19177,6 +19297,12 @@ The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 {}에게 보낸 메시지가 전송되지 않았습니다({}). 작성한 내용은 초안으로 돌려 두었습니다.
 
+The message to {} wasn’t sent ({}).
+{}에게 보낸 메시지가 전송되지 않았습니다({}).
+
+What you wrote now goes to {}.
+작성한 내용은 이제 {}에게 갑니다.
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 메시지가 {}에게 전달되지 않았습니다({}). 작성한 내용은 초안으로 돌려 두었습니다.
 
@@ -19935,6 +20061,9 @@ This host’s Olo Agent Armada is older: only files are shown. To update it, cho
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 이 호스트의 Olo Agent Armada는 이전 버전입니다. 메시지와 함께 파일을 보내려면 {}(으)로 업데이트하세요.
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+이 호스트의 Olo Agent Armada는 이전 버전입니다. 이것을 답장으로 보내려면 {}(으)로 업데이트하세요. 메시지로 보내려면 답장을 닫으세요.
 
 This host’s Olo Agent Armada is older: update it to see its files.
 이 호스트의 Olo Agent Armada가 이전 버전입니다. 파일을 보려면 업데이트하세요.
@@ -23326,8 +23455,17 @@ its clock up to {} MHz
 its disk has {}
 디스크에 {} 있음
 
+its folder of the daemon’s
+데몬에 있는 이 에이전트의 폴더
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+활동에 남은 기록(메시지와 답장 포함). 프로젝트의 보관 기간이 지나면 삭제됩니다
+
 its host answered something else
 호스트가 다른 응답을 보냈습니다
+
+its jobs’ logs (jobs)
+작업 로그(jobs)
 
 its key couldn’t be read
 키를 읽을 수 없습니다
@@ -23335,8 +23473,17 @@ its key couldn’t be read
 its ports: {}
 포트: {}
 
+its record: its settings and what was shared with it
+에이전트 기록: 설정과 이 에이전트에 공유된 항목
+
 its record isn’t there
 기록이 없음
+
+its rules, as its harness is given them (rules)
+프로그램에 전달되는 이 에이전트의 규칙(rules)
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+화면의 상태: 브라우저 프로필(로그인 포함)(xdg-state)
 
 its session has ended.
 세션이 종료되었습니다.
@@ -23344,11 +23491,17 @@ its session has ended.
 its shells have all ended
 모든 셸이 종료됨
 
+its temporary folder
+이 에이전트의 임시 폴더
+
 its turn
 차례
 
 its updates are failing
 업데이트가 실패하고 있음
+
+its working folder, {}, and all in it
+작업 폴더({})와 그 안의 모든 것
 
 it’s a link, and its name comes from the launcher it leads to
 링크이므로 이름은 연결된 실행기의 이름을 따릅니다
@@ -24001,6 +24154,9 @@ the desktop stays with its display
 the fans {}{}
 팬 {}{}
 
+the files put for it to read (files)
+이 에이전트가 읽도록 놓아둔 파일(files)
+
 the host answered something else than the item
 호스트가 항목이 아닌 다른 것을 응답했습니다
 
@@ -24094,6 +24250,9 @@ the package {}
 the phone didn't take it: {}
 휴대전화가 거부함: {}
 
+the pictures of pins drawn for it (pins)
+이 에이전트를 위해 그린 핀 그림(pins)
+
 the power profiles daemon, through {}
 {}을 통한 전원 프로필 데몬
 
@@ -24141,6 +24300,15 @@ the unfinished backup
 
 the window server
 창 서버
+
+the ~/.ssh of its own an older build gave it (ssh)
+이전 버전이 만들어 준 이 에이전트 전용 ~/.ssh(ssh)
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+이전 버전이 만들어 준 이 에이전트 전용 ~/.ssh, 개인 키 1개 포함(ssh)
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+이전 버전이 만들어 준 이 에이전트 전용 ~/.ssh, 개인 키 {}개 포함(ssh)
 
 the {} didn't get going: {}
 {} 시작 실패: {}
@@ -24348,6 +24516,9 @@ what came isn’t what was sent (its SHA-256 differs)
 
 what holds it back
 제약 요인
+
+what {} keeps of its own in the account’s home (its conversations among it)
+{}에서 계정의 홈에 직접 보관하는 것(대화 포함)
 
 when it yields
 스스로 양보할 때
@@ -25503,6 +25674,12 @@ Passwords의 {}(으)로 Passwords가 잠길 때까지 되돌릴 수 있습니다
 
 {} is no longer in this project: nothing can be sent to it.
 {}은(는) 더 이상 이 프로젝트에 없습니다. 아무것도 보낼 수 없습니다.
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+이 답장은 프로젝트를 떠난 이전 {}에게 보내는 것입니다. 새 에이전트에게 보내려면 답장을 닫으세요.
+
+{} has left the project. To send this to {} instead, close the reply.
+{}이(가) 프로젝트를 떠났습니다. 대신 {}에게 보내려면 답장을 닫으세요.
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {}의 할당량이 소진되었고, Token Manager에는 대신 쓸 같은 종류의 다른 계정이 없습니다: 계정을 추가하세요(“{}”).
@@ -26952,6 +27129,9 @@ Tracker에서 ‘{}’ 항목을 표시할 수 없습니다. {}
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 ‘{}’이(가) 닫혔을 수 있습니다: Olo Rex Client가 확인하지 못했습니다.
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+‘{}’ 파일이 {} 폴더에 아직 남아 있을 수 있습니다. 그 폴더에 붙여넣은 파일을 모두 제거하려면 {} 에이전트를 열고 {} 항목을 선택하세요.
 
 “{}” needs you
 ‘{}’이(가) 응답을 기다림
@@ -37464,6 +37644,9 @@ It couldn't be disconnected.
 
 {} · Recorder
 {} · 화면 기록기
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+{} 파일이 {} 폴더에 아직 남아 있을 수 있습니다. 그 폴더에 붙여넣은 파일을 모두 제거하려면 {} 에이전트를 열고 {} 항목을 선택하세요.
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {}가 {} 폴더에 아직 남아 있을 수 있습니다. 에이전트 ▸ 붙여넣은 파일 제거…로 제거할 수 있습니다.

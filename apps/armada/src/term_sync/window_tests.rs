@@ -98,13 +98,15 @@ impl PtyHost {
                         };
                         let k = kind.map(|attach| counts[usize::from(attach)].fetch_add(1, Ordering::SeqCst));
                         let blocked = matches!(env.request, Request::AgentStop { .. } | Request::PtyDetach { .. }).then(|| gate.lock().unwrap().take()).flatten();
+                        // (A window that has not read the host's status asks for its Activity so.)
+                        let at_once = if matches!(env.request, Request::DeliveryList { .. }) { ResponseData::Deliveries(Vec::new()) } else { ResponseData::Ok };
                         let _ = tx.send(env.request);
                         if let Some(wait) = blocked {
                             wait.recv_timeout(WAIT).unwrap();
                             return;
                         }
                         let reply = match kind.zip(k) {
-                            None => RpcReply::ok(env.id, ResponseData::Ok),
+                            None => RpcReply::ok(env.id, at_once),
                             Some(key) => {
                                 let (lock, came) = &*held;
                                 let until = Instant::now() + Duration::from_secs(30);
@@ -2132,7 +2134,7 @@ mod clipboard {
         let (w, mut host, _dir) = window("paths", &["a", "b"]);
         let writer = start(&w);
         let done = |partial| ask(&w, move |app, cx| {
-            let target = Target { host: app.host_key(), tree_id: "t".into(), handle: "a".into(), pty_id: Some("a".into()), into: Dest::Terminal };
+            let target = Target { host: app.host_key(), tree_id: "t".into(), handle: "a".into(), agent_id: None, pty_id: Some("a".into()), into: Dest::Terminal };
             let mut result = Uploaded::default();
             result.paths.push("/a/picture.png".into());
             if partial { result.failed = Some("second.png.".into()); }
@@ -2248,7 +2250,7 @@ mod clipboard {
         host.snapshot(0, "a", "ready", 1);
         answered_all(&w);
         let done = |pty: &'static str| ask(&w, move |app, cx| {
-            let target = Target { host: app.host_key(), tree_id: "t".into(), handle: "a".into(), pty_id: Some(pty.into()), into: Dest::Terminal };
+            let target = Target { host: app.host_key(), tree_id: "t".into(), handle: "a".into(), agent_id: None, pty_id: Some(pty.into()), into: Dest::Terminal };
             let mut result = Uploaded::default();
             result.paths.push("/a/picture.png".into());
             app.toast = None;

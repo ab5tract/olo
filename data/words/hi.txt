@@ -133,8 +133,14 @@ other: +{n} और
 1 extent
 1 एक्सटेंट
 
+1 ended job it asked for: its record and its log
+इसका माँगा हुआ 1 पूरा हो चुका जॉब: उसका रिकॉर्ड और उसका लॉग
+
 1 failed
 1 विफल
+
+1 file on its pins: it goes (the pins stay)
+इसके पिन पर 1 फ़ाइल: वह हटाई जाती है (पिन बने रहते हैं)
 
 1 hour
 1 घंटा
@@ -142,11 +148,17 @@ other: +{n} और
 1 hour before
 1 घंटे पहले
 
+1 message it was never given, shown in Activity as not delivered
+1 संदेश जो इसे कभी नहीं मिला, गतिविधि में “नहीं पहुँचाया” के रूप में दिखता है
+
 1 minute
 1 मिनट
 
 1 needs you
 1 को आपकी ज़रूरत है
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+इसका 1 पिन अब अपने आप अपडेट नहीं होता: उसका स्रोत हटाया जाता है (पिन जैसा है वैसा रहता है)
 
 1 request running
 1 अनुरोध चल रहा है
@@ -4538,6 +4550,9 @@ Couldn’t Paste the Picture
 Couldn’t Read Project
 प्रोजेक्ट पढ़ा नहीं जा सका
 
+Couldn’t Read the Messages
+संदेश पढ़े नहीं जा सके
+
 Couldn’t Sign In to {}@{}
 {}@{} में लॉगिन नहीं हो सका
 
@@ -5632,6 +5647,9 @@ Don’t Cancel
 
 Don’t Make It
 न बनाएँ
+
+Don’t Reply to {}
+{} को जवाब न दें
 
 Don’t Save
 न सहेजें
@@ -6764,6 +6782,9 @@ Files with these extensions are this kind wherever Olo looks at them, and open i
 Files your agents send, pins they make, and what they need from you appear here.
 आपके एजेंट जो फ़ाइलें भेजते हैं, जो पिन बनाते हैं, और उन्हें आपसे जो चाहिए, वह यहाँ दिखता है।
 
+Files: {}
+फ़ाइलें: {}
+
 File…
 फ़ाइल…
 
@@ -7804,6 +7825,9 @@ Hide Details
 
 Hide List
 सूची छिपाएँ
+
+Hide Messages
+संदेश छिपाएँ
 
 Hide Others
 बाकी छिपाएँ
@@ -8864,6 +8888,12 @@ Mail quits once the message being sent has gone.
 Main display only
 केवल मुख्य डिस्प्ले
 
+Message Menu
+संदेश का मेनू
+
+Message to {}
+{} के लिए संदेश
+
 Menu key
 Menu कुंजी
 
@@ -8881,6 +8911,9 @@ Next Camera
 
 Next New Comment
 अगली नई टिप्पणी
+
+Next New Reply
+अगला नया जवाब
 
 Next Pin That Asks
 अगला पिन जो पूछता है
@@ -9017,6 +9050,9 @@ Public Key
 Reading fields…
 फ़ील्ड पढ़ रहे हैं…
 
+Reading the messages…
+संदेश पढ़े जा रहे हैं…
+
 Recorded Conversation · {}
 दर्ज बातचीत · {}
 
@@ -9055,6 +9091,12 @@ Reply withheld
 
 Reply withheld by the provider
 प्रदाता ने जवाब रोक लिया
+
+Replying to
+जवाब इनको:
+
+Replying to {}: {}
+{} को जवाब: {}
 
 Reported Conversation · {}
 बताई गई बातचीत · {}
@@ -9145,8 +9187,17 @@ Show Comments
 Show Fewer
 कम दिखाएँ
 
+Show Messages
+संदेश दिखाएँ
+
 Show Pins
 पिन दिखाएँ
+
+Show in Activity
+गतिविधि में दिखाएँ
+
+Show in {}
+{} में दिखाएँ
 
 Show the pin
 पिन दिखाएँ
@@ -9154,6 +9205,10 @@ Show the pin
 Show {n} More
 one: {n} और दिखाएँ
 other: {n} और दिखाएँ
+
+Show {n} More Lines
+one: {n} और पंक्ति दिखाएँ
+other: {n} और पंक्तियाँ दिखाएँ
 
 Start Recording
 रिकॉर्डिंग शुरू करें
@@ -9166,6 +9221,9 @@ Tapped alone:
 
 That camera isn’t connected.
 वह कैमरा जुड़ा नहीं है।
+
+That message is archived, or the host no longer has it.
+यह संदेश संग्रहीत है, या होस्ट के पास यह अब नहीं है।
 
 The Hyper key (✦) includes Shift
 Hyper कुंजी (✦) में Shift भी शामिल है
@@ -9336,8 +9394,17 @@ can't record
 couldn’t read its attachment “{}”: {}
 उसका अटैचमेंट “{}” पढ़ा नहीं जा सका: {}
 
+last words in its terminal
+अपने टर्मिनल में आख़िरी शब्द
+
+new
+नया
+
 no windows open
 कोई विंडो खुली नहीं
+
+reply to {}
+{} को जवाब
 
 sections
 खंड
@@ -9416,6 +9483,10 @@ other: {n} रुकी हुई डाउनलोड
 one: {n} मिलान
 other: {n} मिलान
 
+{n} messages in this thread
+one: इस बातचीत में {n} संदेश
+other: इस बातचीत में {n} संदेश
+
 {n} new
 one: {n} नया
 other: {n} नए
@@ -9423,6 +9494,14 @@ other: {n} नए
 {n} new comments
 one: {n} नई टिप्पणी
 other: {n} नई टिप्पणियाँ
+
+{n} new replies
+one: {n} नया जवाब
+other: {n} नए जवाब
+
+{n} new replies out of sight
+one: {n} नया जवाब नज़र से बाहर
+other: {n} नए जवाब नज़र से बाहर
 
 {n} pins changed since you last looked
 one: पिछली बार देखने के बाद से {n} पिन बदला
@@ -10208,6 +10287,43 @@ other: {n} लेआउट
 one: {n} लेआउट। खोज में कम इस्तेमाल होने वाले भी मिलते हैं।
 other: {n} लेआउट। खोज में कम इस्तेमाल होने वाले भी मिलते हैं।
 
+{} ended jobs it asked for: their records and their logs
+इसके माँगे हुए {} पूरे हो चुके जॉब: उनके रिकॉर्ड और उनके लॉग
+
+{} files on its pins: they go (the pins stay)
+इसके पिन पर {} फ़ाइलें: वे हटाई जाती हैं (पिन बने रहते हैं)
+
+{} is in the middle of a step
+{} एक कदम के बीच में है
+
+{} messages it was never given, shown in Activity as not delivered
+{} संदेश जो इसे कभी नहीं मिले, गतिविधि में “नहीं पहुँचाया” के रूप में दिखते हैं
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+इसके {} पिन अब अपने आप अपडेट नहीं होते: उनके स्रोत हटाए जाते हैं (पिन जैसे हैं वैसे रहते हैं)
+
+{} replied
+{} ने जवाब दिया
+
+{} replied to {}: {}
+{} ने {} को जवाब दिया: {}
+
+{} sent a message
+{} ने एक संदेश भेजा
+
+{} sent {n} replies
+one: {} ने {n} जवाब भेजा
+other: {} ने {n} जवाब भेजे
+
+{} to {}
+{} से {} को
+
+{} wrote to {}: {}
+{} ने {} को लिखा: {}
+
+{} → you: message
+{} → आप: संदेश
+
 {} is kept for Olo Rescue. Choose other keys.
 {} Olo Rescue के लिए आरक्षित है। दूसरी कुंजियाँ चुनें।
 
@@ -10255,6 +10371,9 @@ Olo अभी English (US) पर सेट है।
 
 Keep English (US)
 English (US) ही रखें
+
+{}’s replies show here.
+{} के जवाब यहाँ दिखते हैं।
 
 “Release keyboard capture” always needs keys. It still has {}.
 “कीबोर्ड मुक्त करें” के लिए कुंजियाँ हमेशा ज़रूरी हैं। इसमें अब भी {} है।
@@ -12179,8 +12298,11 @@ No agents
 No agents in this project.
 इस प्रोजेक्ट में कोई एजेंट नहीं है।
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-{} को भेजे संदेश का कोई जवाब नहीं आया ({}): हो सकता है वह भेजा न गया हो, और आपने जो लिखा था वह उसके ड्राफ़्ट में वापस है।
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+होस्ट ने {} को भेजे संदेश की पुष्टि नहीं की ({}): हो सकता है वह भेजा न गया हो, और आपने जो लिखा था वह उसके ड्राफ़्ट में वापस है।
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+होस्ट ने {} को भेजे संदेश की पुष्टि नहीं की ({}): हो सकता है वह भेजा न गया हो।
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 कोई भी ऐप बिना पूछे आइटम नहीं ले सकता। अनुरोध आने पर “हमेशा मंज़ूर करें” चुनें तो उसे स्थायी अनुमति मिलेगी। यहाँ से अनुमति वापस ले सकते हैं।
@@ -12694,6 +12816,9 @@ Not saved: {}
 
 Not sent to {} at {}: {}
 {} को {} पर नहीं भेजा गया: {}
+
+Not sent. {}
+भेजा नहीं गया। {}
 
 Not sent: {}
 भेजा नहीं गया: {}
@@ -19264,6 +19389,12 @@ The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 {} को संदेश नहीं भेजा गया ({}): आपने जो लिखा था वह उसके ड्राफ़्ट में वापस है।
 
+The message to {} wasn’t sent ({}).
+{} को संदेश नहीं भेजा गया ({})।
+
+What you wrote now goes to {}.
+आपने जो लिखा है वह अब {} को जाएगा।
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 संदेश {} को नहीं दिया गया ({}): आपने जो लिखा था वह उसके ड्राफ़्ट में वापस है।
 
@@ -20034,6 +20165,9 @@ This host’s Olo Agent Armada is older: only files are shown. To update it, cho
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 इस होस्ट का Olo Agent Armada पुराना है: संदेश के साथ फ़ाइलें भेजने के लिए इसे {} से अपडेट करें।
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+इस होस्ट का Olo Agent Armada पुराना है: इसे जवाब के रूप में भेजने के लिए उसे {} से अपडेट करें। इसे संदेश के रूप में भेजने के लिए जवाब बंद करें।
 
 This host’s Olo Agent Armada is older: update it to see its files.
 इस होस्ट का Olo Agent Armada पुराना है: इसकी फ़ाइलें देखने के लिए इसे अपडेट करें।
@@ -23437,8 +23571,17 @@ its clock up to {} MHz
 its disk has {}
 इसकी डिस्क पर {} है
 
+its folder of the daemon’s
+डेमन में इसका फ़ोल्डर
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+गतिविधि में इसका इतिहास, इसके संदेशों और जवाबों सहित, जब तक प्रोजेक्ट में उन्हें रखने की अवधि पूरी होने पर वे मिटा न दिए जाएँ
+
 its host answered something else
 इसके होस्ट ने कुछ और उत्तर दिया
+
+its jobs’ logs (jobs)
+इसके जॉब के लॉग (jobs)
 
 its key couldn’t be read
 उसकी कुंजी पढ़ी नहीं जा सकी
@@ -23446,8 +23589,17 @@ its key couldn’t be read
 its ports: {}
 इसके पोर्ट: {}
 
+its record: its settings and what was shared with it
+इसका रिकॉर्ड: इसकी सेटिंग और जो कुछ इसके साथ शेयर किया गया था
+
 its record isn’t there
 इसका रिकॉर्ड वहाँ नहीं है
+
+its rules, as its harness is given them (rules)
+इसके नियम, जैसे वे इसके प्रोग्राम को दिए जाते हैं (rules)
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+इसकी स्क्रीन की स्थिति: उनके ब्राउज़र की प्रोफ़ाइलें, लॉगिन सहित (xdg-state)
 
 its session has ended.
 इसका सत्र समाप्त हो गया है।
@@ -23455,11 +23607,17 @@ its session has ended.
 its shells have all ended
 इसके सभी शेल बंद हो गए हैं
 
+its temporary folder
+इसका अस्थायी फ़ोल्डर
+
 its turn
 अपनी बारी
 
 its updates are failing
 इसके अपडेट विफल हो रहे हैं
+
+its working folder, {}, and all in it
+इसका कार्य फ़ोल्डर, {}, और उसमें मौजूद सब कुछ
 
 it’s a link, and its name comes from the launcher it leads to
 यह एक लिंक है, और इसका नाम उस लॉन्चर से आता है जिस तक यह ले जाता है
@@ -24119,6 +24277,9 @@ the desktop stays with its display
 the fans {}{}
 पंखे {}{}
 
+the files put for it to read (files)
+इसके पढ़ने के लिए रखी गई फ़ाइलें (files)
+
 the host answered something else than the item
 होस्ट ने आइटम के बजाय कुछ और जवाब दिया
 
@@ -24215,6 +24376,9 @@ the package {}
 the phone didn't take it: {}
 फ़ोन ने स्वीकार नहीं किया: {}
 
+the pictures of pins drawn for it (pins)
+इसके लिए बनाई गई पिन की तस्वीरें (pins)
+
 the power profiles daemon, through {}
 {} के ज़रिए पावर प्रोफ़ाइल सेवा
 
@@ -24262,6 +24426,15 @@ the unfinished backup
 
 the window server
 विंडो सर्वर
+
+the ~/.ssh of its own an older build gave it (ssh)
+इसका अपना ~/.ssh, जो इसे किसी पुराने संस्करण ने दिया था (ssh)
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+इसका अपना ~/.ssh, जो इसे किसी पुराने संस्करण ने दिया था, 1 निजी कुंजी के साथ (ssh)
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+इसका अपना ~/.ssh, जो इसे किसी पुराने संस्करण ने दिया था, {} निजी कुंजियों के साथ (ssh)
 
 the {} didn't get going: {}
 {} शुरू नहीं हुआ: {}
@@ -24471,6 +24644,9 @@ what came isn’t what was sent (its SHA-256 differs)
 
 what holds it back
 क्या रोक रहा है
+
+what {} keeps of its own in the account’s home (its conversations among it)
+{} जो कुछ खाते के होम में खुद रखता है (इसकी बातचीत सहित)
 
 when it yields
 जब वह स्वयं छोड़े
@@ -25762,6 +25938,12 @@ Passwords में {} से इसे Passwords लॉक होने तक 
 
 {} is no longer in this project: nothing can be sent to it.
 {} अब इस प्रोजेक्ट में नहीं है: उसे कुछ नहीं भेजा जा सकता।
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+यह पहले वाले {} को जवाब है, जिसने प्रोजेक्ट छोड़ दिया है। इसे नए वाले को भेजने के लिए जवाब बंद करें।
+
+{} has left the project. To send this to {} instead, close the reply.
+{} ने प्रोजेक्ट छोड़ दिया है। इसके बजाय इसे {} को भेजने के लिए जवाब बंद करें।
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {} का कोटा खत्म हो गया है, और Token Manager में इसकी जगह काम करने वाला उसी तरह का कोई दूसरा खाता नहीं है: एक जोड़ें (“{}”)।
@@ -27216,6 +27398,9 @@ other: इस विंडो में “{}” और {n} अन्य प्�
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 “{}” शायद बंद हो गया: Olo Rex Client इसे पुष्ट नहीं कर सका।
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+“{}” शायद अब भी {} के फ़ोल्डर में है। वहाँ चिपकाई गई सभी फ़ाइलें हटाने के लिए {} खोलें और {} चुनें।
 
 “{}” needs you
 “{}” को आपकी ज़रूरत है
@@ -37822,6 +38007,9 @@ It couldn't be disconnected.
 
 {} · Recorder
 {} · स्क्रीन रिकॉर्डर
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+{} शायद अब भी {} के फ़ोल्डर में हैं। वहाँ चिपकाई गई सभी फ़ाइलें हटाने के लिए {} खोलें और {} चुनें।
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {} शायद अब भी {} के फ़ोल्डर में हैं: एजेंट ▸ चिपकाई गई फ़ाइलें हटाएँ… उन्हें हटाता है।

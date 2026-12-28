@@ -1033,6 +1033,15 @@ fn control_edges(p: &Parts, ppp: f32, out: &mut Vec<Finding>) {
             })
     };
     let column = |a: &Control, b: &Control| scroll_of(&a.shown()) == scroll_of(&b.shown()) && !between(a, b);
+    // (A link that ends where a control of the row beside it does is set
+    // from the right: it starts where its words make it. Armada's “Show in
+    // Activity” under an agent's row, its right edge the last button's,
+    // began 4 points off the lock in the middle of that row.)
+    let words_only = |c: &Control| p.texts.iter().any(|t| c.rect.contains(t.rect.center()) && (t.left - c.rect.min.x).abs() <= 1.0 && c.rect.max.x - t.rect.max.x <= NEAR_EDGE);
+    let set_right = |link: &Control, row: &Rect| {
+        let right = link.shown().max.x;
+        words_only(link) && shown.iter().map(|c| c.shown()).any(|r| r.min.y < row.max.y && r.max.y > row.min.y && (r.max.x - right).abs() <= right_room)
+    };
     for a in &shown {
         for b in shown.iter().filter(|b| column(a, b)) {
             let (ra, rb) = (a.shown(), b.shown());
@@ -1049,7 +1058,7 @@ fn control_edges(p: &Parts, ppp: f32, out: &mut Vec<Finding>) {
             }
             let dl = (ra.min.x - rb.min.x).abs();
             let dr = (ra.max.x - rb.max.x).abs();
-            if dl > SAME && dl <= NEAR_EDGE && dr > right_room {
+            if dl > SAME && dl <= NEAR_EDGE && dr > right_room && !set_right(a, &rb) && !set_right(b, &ra) {
                 push(
                     out,
                     finding(

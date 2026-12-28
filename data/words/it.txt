@@ -133,8 +133,14 @@ Impossibile leggere /etc/hosts: {}
 1 extent
 1 extent
 
+1 ended job it asked for: its record and its log
+1 job terminato che aveva richiesto: la sua scheda e il suo log
+
 1 failed
 1 non riuscita
+
+1 file on its pins: it goes (the pins stay)
+1 file sui suoi pin: viene eliminato (i pin restano)
 
 1 hour
 1 ora
@@ -142,11 +148,17 @@ Impossibile leggere /etc/hosts: {}
 1 hour before
 1 ora prima
 
+1 message it was never given, shown in Activity as not delivered
+1 messaggio che non ha mai ricevuto, indicato in Attività come non consegnato
+
 1 minute
 1 minuto
 
 1 needs you
 1 ha bisogno di te
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+1 dei suoi pin non si aggiorna più da solo: la sua fonte viene eliminata (il pin resta com’è)
 
 1 request running
 1 richiesta in corso
@@ -4538,6 +4550,9 @@ Impossibile incollare l’immagine
 Couldn’t Read Project
 Impossibile leggere il progetto
 
+Couldn’t Read the Messages
+Impossibile leggere i messaggi
+
 Couldn’t Sign In to {}@{}
 Impossibile accedere a {}@{}
 
@@ -5632,6 +5647,9 @@ Non annullare
 
 Don’t Make It
 Non crearla
+
+Don’t Reply to {}
+Non rispondere a {}
 
 Don’t Save
 Non salvare
@@ -6764,6 +6782,9 @@ Olo riconosce queste estensioni come appartenenti a questo tipo di file e le apr
 Files your agents send, pins they make, and what they need from you appear here.
 Qui compaiono i file che i tuoi agenti inviano, i pin che creano e ciò di cui hanno bisogno da te.
 
+Files: {}
+File: {}
+
 File…
 File…
 
@@ -7804,6 +7825,9 @@ Nascondi dettagli
 
 Hide List
 Nascondi elenco
+
+Hide Messages
+Nascondi messaggi
 
 Hide Others
 Nascondi le altre
@@ -8864,6 +8888,12 @@ Mail uscirà appena il messaggio in invio sarà partito.
 Main display only
 Solo lo schermo principale
 
+Message Menu
+Menu del messaggio
+
+Message to {}
+Messaggio a {}
+
 Menu key
 Tasto Menu
 
@@ -8881,6 +8911,9 @@ Fotocamera successiva
 
 Next New Comment
 Commento nuovo successivo
+
+Next New Reply
+Nuova risposta successiva
 
 Next Pin That Asks
 Pin successivo che chiede
@@ -9017,6 +9050,9 @@ Chiave pubblica
 Reading fields…
 Lettura dei campi…
 
+Reading the messages…
+Lettura dei messaggi…
+
 Recorded Conversation · {}
 Conversazione registrata · {}
 
@@ -9055,6 +9091,12 @@ Risposta trattenuta
 
 Reply withheld by the provider
 Risposta trattenuta dal fornitore
+
+Replying to
+Risposta a
+
+Replying to {}: {}
+Risposta a {}: {}
 
 Reported Conversation · {}
 Conversazione segnalata · {}
@@ -9145,8 +9187,17 @@ Mostra commenti
 Show Fewer
 Mostra meno
 
+Show Messages
+Mostra messaggi
+
 Show Pins
 Mostra pin
+
+Show in Activity
+Mostra in Attività
+
+Show in {}
+Mostra in {}
 
 Show the pin
 Mostra il pin
@@ -9154,6 +9205,10 @@ Mostra il pin
 Show {n} More
 one: Mostra {n} altro
 other: Mostra altri {n}
+
+Show {n} More Lines
+one: Mostra {n} altra riga
+other: Mostra altre {n} righe
 
 Start Recording
 Avvia registrazione
@@ -9166,6 +9221,9 @@ Premuto da solo:
 
 That camera isn’t connected.
 Quella fotocamera non è collegata.
+
+That message is archived, or the host no longer has it.
+Quel messaggio è archiviato, oppure l’host non lo ha più.
 
 The Hyper key (✦) includes Shift
 Il tasto Hyper (✦) include Maiusc
@@ -9336,8 +9394,17 @@ impossibile registrare
 couldn’t read its attachment “{}”: {}
 impossibile leggere il suo allegato «{}»: {}
 
+last words in its terminal
+ultime parole nel suo terminale
+
+new
+nuovo
+
 no windows open
 nessuna finestra aperta
+
+reply to {}
+risposta a {}
 
 sections
 sezioni
@@ -9416,6 +9483,10 @@ other: {n} download interrotti
 one: {n} corrispondenza
 other: {n} corrispondenze
 
+{n} messages in this thread
+one: {n} messaggio in questa conversazione
+other: {n} messaggi in questa conversazione
+
 {n} new
 one: {n} nuovo
 other: {n} nuovi
@@ -9423,6 +9494,14 @@ other: {n} nuovi
 {n} new comments
 one: {n} commento nuovo
 other: {n} commenti nuovi
+
+{n} new replies
+one: {n} nuova risposta
+other: {n} nuove risposte
+
+{n} new replies out of sight
+one: {n} nuova risposta fuori vista
+other: {n} nuove risposte fuori vista
 
 {n} pins changed since you last looked
 one: {n} pin modificato dall’ultima volta che hai guardato
@@ -10208,6 +10287,43 @@ other: {n} disposizioni
 one: {n} disposizione. La ricerca trova anche quelle rare.
 other: {n} disposizioni. La ricerca trova anche quelle rare.
 
+{} ended jobs it asked for: their records and their logs
+{} job terminati che aveva richiesto: le loro schede e i loro log
+
+{} files on its pins: they go (the pins stay)
+{} file sui suoi pin: vengono eliminati (i pin restano)
+
+{} is in the middle of a step
+{} è a metà di un passo
+
+{} messages it was never given, shown in Activity as not delivered
+{} messaggi che non ha mai ricevuto, indicati in Attività come non consegnati
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+{} dei suoi pin non si aggiornano più da soli: le loro fonti vengono eliminate (i pin restano come sono)
+
+{} replied
+{} ha risposto
+
+{} replied to {}: {}
+{} ha risposto a {}: {}
+
+{} sent a message
+{} ha inviato un messaggio
+
+{} sent {n} replies
+one: {} ha inviato {n} risposta
+other: {} ha inviato {n} risposte
+
+{} to {}
+{} a {}
+
+{} wrote to {}: {}
+{} ha scritto a {}: {}
+
+{} → you: message
+{} → tu: messaggio
+
 {} is kept for Olo Rescue. Choose other keys.
 {} è riservato a Olo Rescue. Scegli altri tasti.
 
@@ -10255,6 +10371,9 @@ Olo è impostato su Inglese (USA).
 
 Keep English (US)
 Mantieni Inglese (USA)
+
+{}’s replies show here.
+Le risposte di {} compaiono qui.
 
 “Release keyboard capture” always needs keys. It still has {}.
 “Rilascia la tastiera” ha sempre bisogno di tasti. Resta {}.
@@ -12179,8 +12298,11 @@ Nessun agente
 No agents in this project.
 Nessun agente in questo progetto.
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-Nessuna risposta per il messaggio a {} ({}): potrebbe non essere stato inviato, e ciò che hai scritto è di nuovo nella sua bozza.
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+L’host non ha confermato il messaggio a {} ({}): potrebbe non essere stato inviato, e ciò che hai scritto è di nuovo nella sua bozza.
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+L’host non ha confermato il messaggio a {} ({}): potrebbe non essere stato inviato.
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 Le app devono chiedere il permesso per accedere agli elementi. Scegli Approva sempre per consentire gli accessi successivi. Potrai revocare qui il permesso.
@@ -12694,6 +12816,9 @@ Salvataggio non riuscito: {}
 
 Not sent to {} at {}: {}
 Non inviato a {} alle {}: {}
+
+Not sent. {}
+Invio non riuscito. {}
 
 Not sent: {}
 Invio non riuscito: {}
@@ -19264,6 +19389,12 @@ Il menu, le app in esecuzione, l’area di notifica e l’orologio.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 Il messaggio per {} non è stato inviato ({}): ciò che hai scritto è di nuovo nella sua bozza.
 
+The message to {} wasn’t sent ({}).
+Il messaggio per {} non è stato inviato ({}).
+
+What you wrote now goes to {}.
+Ciò che hai scritto ora va a {}.
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 Il messaggio non è stato consegnato a {} ({}): ciò che hai scritto è di nuovo nella sua bozza.
 
@@ -20034,6 +20165,9 @@ L’Olo Agent Armada di questo host è più vecchio: sono mostrati solo i file. 
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 L’Olo Agent Armada di questo host è più vecchio: per inviare file con un messaggio, aggiornalo con {}.
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+L’Olo Agent Armada di questo host è più vecchio: per inviare questo come risposta, aggiornalo con {}. Per inviarlo come messaggio, chiudi la risposta.
 
 This host’s Olo Agent Armada is older: update it to see its files.
 L’Olo Agent Armada di questo host è più vecchio: aggiornalo per vederne i file.
@@ -23437,8 +23571,17 @@ frequenza fino a {} MHz
 its disk has {}
 sul disco ci sono {}
 
+its folder of the daemon’s
+la sua cartella nel daemon
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+la sua cronologia in Attività, con messaggi e risposte, finché non vengono eliminati al termine del periodo di conservazione del progetto
+
 its host answered something else
 il suo host ha risposto altro
+
+its jobs’ logs (jobs)
+i log dei suoi job (jobs)
 
 its key couldn’t be read
 impossibile leggere la sua chiave
@@ -23446,8 +23589,17 @@ impossibile leggere la sua chiave
 its ports: {}
 porte: {}
 
+its record: its settings and what was shared with it
+la sua scheda: le sue impostazioni e ciò che è stato condiviso con esso
+
 its record isn’t there
 la sua registrazione non c’è
+
+its rules, as its harness is given them (rules)
+le sue regole, come le riceve il suo programma (rules)
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+lo stato dei suoi schermi: i profili dei loro browser, accessi compresi (xdg-state)
 
 its session has ended.
 la sua sessione è terminata.
@@ -23455,11 +23607,17 @@ la sua sessione è terminata.
 its shells have all ended
 tutte le shell sono terminate
 
+its temporary folder
+la sua cartella temporanea
+
 its turn
 il suo turno
 
 its updates are failing
 i suoi aggiornamenti non riescono
+
+its working folder, {}, and all in it
+la sua cartella di lavoro, {}, con tutto ciò che contiene
 
 it’s a link, and its name comes from the launcher it leads to
 è un collegamento, e il suo nome viene dall’avviatore a cui porta
@@ -24119,6 +24277,9 @@ la scrivania resta sul proprio schermo
 the fans {}{}
 le ventole {}{}
 
+the files put for it to read (files)
+i file messi a sua disposizione da leggere (files)
+
 the host answered something else than the item
 l’host ha risposto qualcos’altro invece dell’elemento
 
@@ -24215,6 +24376,9 @@ il pacchetto {}
 the phone didn't take it: {}
 il telefono ha rifiutato la richiesta: {}
 
+the pictures of pins drawn for it (pins)
+le immagini dei pin disegnate per esso (pins)
+
 the power profiles daemon, through {}
 il servizio per i profili energetici, tramite {}
 
@@ -24262,6 +24426,15 @@ il backup incompleto
 
 the window server
 il server delle finestre
+
+the ~/.ssh of its own an older build gave it (ssh)
+il suo ~/.ssh, creato da una versione precedente (ssh)
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+il suo ~/.ssh, creato da una versione precedente, con 1 chiave privata (ssh)
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+il suo ~/.ssh, creato da una versione precedente, con {} chiavi private (ssh)
 
 the {} didn't get going: {}
 impossibile avviare {}: {}
@@ -24471,6 +24644,9 @@ ciò che è arrivato non è ciò che è stato inviato (SHA-256 diverso)
 
 what holds it back
 cosa ne limita le prestazioni
+
+what {} keeps of its own in the account’s home (its conversations among it)
+ciò che {} conserva per conto proprio nella home dell’account (comprese le sue conversazioni)
 
 when it yields
 quando cede
@@ -25766,6 +25942,12 @@ Installazione di {} ({}, {}%). Al termine Olo userà la nuova versione. Le fines
 
 {} is no longer in this project: nothing can be sent to it.
 {} non fa più parte di questo progetto: non gli si può inviare nulla.
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+Questa risposta è per un {} precedente, che ha lasciato il progetto. Per inviarla al nuovo, chiudi la risposta.
+
+{} has left the project. To send this to {} instead, close the reply.
+{} ha lasciato il progetto. Per inviare questo messaggio a {}, chiudi la risposta.
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {} ha esaurito la quota e il Token Manager non ha un altro account dello stesso tipo che lo sostituisca: aggiungine uno («{}»).
@@ -27220,6 +27402,9 @@ Indirizzo di invito “{}” non valido. Usa nome@example.org e separa più indi
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 “{}” potrebbe essersi chiuso: Olo Rex Client non è riuscito a confermarlo.
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+“{}” potrebbe essere ancora nella cartella di {}. Per rimuovere tutti i file incollati lì, apri {} e scegli {}.
 
 “{}” needs you
 “{}” ha bisogno di te
@@ -37826,6 +38011,9 @@ Impossibile disconnettere.
 
 {} · Recorder
 {} · Registratore schermo
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+{} potrebbero essere ancora nella cartella di {}. Per rimuovere tutti i file incollati lì, apri {} e scegli {}.
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {} potrebbero essere ancora nella cartella di {}: Agente ▸ Rimuovi file incollati… li rimuove.

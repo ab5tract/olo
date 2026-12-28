@@ -276,6 +276,7 @@ impl FilterRig {
                 place: None,
                 about: None,
                 files: Vec::new(),
+                reply_to: None,
             },
         );
         assert!(reply.ok, "human_send failed: {:?}", reply.error);
@@ -304,6 +305,7 @@ impl FilterRig {
                 place: None,
                 about: None,
                 files: Vec::new(),
+                reply_to: None,
             },
         );
         assert!(reply.ok, "peer_send failed: {:?}", reply.error);

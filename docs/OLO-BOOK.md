@@ -710,7 +710,8 @@ doing, and its content isn't drawn again to move.
   ink (a web link underlined), opens a web address on a worker, tells you of a place
   (`LinkTextEvent::Go { target, keyboard }`: `keyboard` says it was opened from there, so
   put the keyboard where the link goes), and gives
-  each link a stop of Tab and a `Link` node for agents. Keep one for
+  each link a stop of Tab and a `Link` node for agents. `Words::code`
+  names stretches drawn in the fixed-width face. Keep one for
   each place and set its words each time you draw.
 - Typing goes to the view with the keyboard through `TextInput`; you
   will almost never implement it: use `text_field` (a line or a few)
@@ -967,7 +968,7 @@ lets the user accept the checked substitute.
 | `BColorControl` | `ColorControl::new(id, rgb).on_change(..).build(cx)` | |
 | | `MonthGrid::new(name, year, month, today).chosen(a, b).marked(days).on_pick(..).on_turn(..)` | a month to pick a day from; it keeps nothing, you show what it says |
 | | `ArrowButton::back("Previous Week")`, `ArrowButton::on("Next Week")` | a pair, flush, to step through what a window shows |
-| | `Split::new(height, min)`, `split_divider(&split, y, name, on_change)` | a pane under the rest (what is selected, read whole), sized by its divider and kept by the app, giving way first where the window is short; `SidePane` is the same beside |
+| | `Split::new(height, min)`, `split_divider(&split, y, name, on_change)` | a pane under the rest (what is selected, read whole), sized by its divider and kept by the app, giving way first where the window is short; `split_grip` is the divider alone, for the gap over a pane with a heading of its own; `SidePane` is the same beside |
 | | `Sidebar`, `SidePane`, `Split`, `ToolBar`, `Banner`, `KeyHint`, `Graph`, `Timeline`, `Spectrum`, `CellGrid`, `ThumbnailPicker`, `find_bar` | what BeOS didn't have |
 
 **If an app needs a widget or behaviour another could use, it goes in

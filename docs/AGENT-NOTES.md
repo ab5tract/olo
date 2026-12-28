@@ -10274,15 +10274,20 @@ that is app_server's parent and the program named in
   pool. Saturating the `blocking` pool in the same process stalls every
   D-Bus client trying to connect until a worker frees up.
 
-## Jato 0.23.3 cache inputs (2026-12-27)
+## Jato 0.23.3 cache inputs, test environment, and executable export (2026-12-28)
 
-On this build, changes to the inherited environment, including
-`JATO_LOG` and `TMPDIR`, could change both whole-Cargo and per-unit
-cache keys. Passing `--message-format` or `--manifest-path` disabled the
-shared view for that invocation.
+`jato dev` ignores inherited shell variables in cache keys by default
+(including `CODEX_TOOL_CALL_ID`, `SHLVL`, `JATO_LOG`, and `JATO_RECIPES`
+on managed compiler launches), reuses compiled build scripts, script
+outputs, and native C/NASM compilations across runs, keeps rustc
+incremental state across edits and package switches in one checkout, and
+writes one line per cache miss to stderr. Declare build-affecting shell
+variables with `JATO_KEY_ENV=VAR1,VAR2`, pass runtime test settings with
+`--test-env KEY=VALUE`, and run `JATO_CACHE_TESTS=0 jato dev test -p PKG`
+for live uncached dev test runs with normal output capture.
 
-Later builds can ignore inherited variables when reusing test results.
-Use `--test-env` if the installed Jato supports it, or follow the
-[cache guidance](HACKING.md#keeping-dev-builds-warm). For a live run
-with this older Jato, `JATO_CACHE_TESTS=0 jato dev test -p PKG` kept
-normal output capture.
+Passing `--message-format` or `--manifest-path` bypasses the shared view.
+For launchers that need built binaries to survive subsequent dev
+commands, use `jato dev build --export-executables DIR -p PKG` (without
+`--message-format`) or `tools/dev/dev-build`, or follow the
+[cache guidance](HACKING.md#keeping-dev-builds-warm).
