@@ -127,6 +127,9 @@ impl HostRuntime {
         pending.retain(|item| item.until > now);
         let needs = |id: &str| plan.scope != Close::Session && plan.tabs.iter().any(|tab| tab.id == id);
         for link in links {
+            if plan.scope != Close::Session && !needs(&link.child.id) && !needs(&link.parent.id) {
+                continue;
+            }
             // Match the per-window history bound. Expiry needs no timer.
             if pending.len() >= 100 {
                 pending.pop_front();

@@ -235,6 +235,21 @@ pub(super) fn rename_target(window: WinId, host: &str, session: &str, target: wo
     .local(window);
 }
 
+#[cfg(test)]
+pub(crate) fn transfer_fixture(test: &str) -> Option<Arc<RexHub>> {
+    if !super::client_tests::isolated(test, true) {
+        return None;
+    }
+    let root = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap()).join("transfer-profile");
+    crate::HostedRex::prepare(&root).unwrap();
+    let hub = RexHub::test_offline(|_| {});
+    assert!(HUB.set(hub.clone()).is_ok());
+    let app =
+        RexApp { keymap: KeymapEngine::new(&[], &[], &[]), keymap_version: None, ssh_agent: Default::default(), attention: Attention::offline(), renaming: None, broadcast_windows: HashSet::new() };
+    assert!(APP.set(Mutex::new(app)).is_ok());
+    Some(hub)
+}
+
 pub(crate) struct MovingNotes {
     held: Vec<Target>,
     control: olo_rex_client::ControlClient,

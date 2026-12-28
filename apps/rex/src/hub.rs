@@ -16044,7 +16044,11 @@ mod tests {
                     let writer = writer.clone();
                     tokio::spawn(async move {
                         let Ok(payload) = receive.await else { return };
-                        let answer = serde_json::to_vec(&json!({"type":"response","id":id,"seq":0,"payload":payload})).unwrap();
+                        let envelope = match payload.get("$test_rpc_error") {
+                            Some(error) => json!({"type":"response","id":id,"seq":0,"error":error}),
+                            None => json!({"type":"response","id":id,"seq":0,"payload":payload}),
+                        };
+                        let answer = serde_json::to_vec(&envelope).unwrap();
                         let mut out = writer.lock().await;
                         if answer.len() < 126 {
                             out.write_all(&[0x81, answer.len() as u8]).await.unwrap();

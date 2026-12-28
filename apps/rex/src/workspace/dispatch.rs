@@ -241,12 +241,20 @@ impl Request {
             self.allowed(ctrl)?;
             self.begin()?;
             let until = Instant::now() + Duration::from_secs(u64::from(UNDO_SECONDS));
-            let result = self.close(ctrl, plan).await;
-            if result.is_ok()
+            let mut confirmed = 0;
+            let result = self.close(hub, host, ctrl, plan, &mut confirmed).await;
+            if (result.is_ok() || confirmed > 0)
                 && !links.is_empty()
                 && let Some(h) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get_mut(host)
             {
-                h.remember_close(ctrl, links, plan, until);
+                if result.is_ok() {
+                    h.remember_close(ctrl, links, plan, until);
+                } else {
+                    // Undo restores only the siblings that actually closed.
+                    let mut partial = plan.clone();
+                    partial.tabs.truncate(confirmed);
+                    h.remember_close(ctrl, links, &partial, until);
+                }
             }
             if plan.scope == workspace::Close::Session && result.is_ok() {
                 return result;
@@ -258,6 +266,14 @@ impl Request {
         }
         if matches!(self.edit, Edit::Refresh) {
             refresh(hub, host, ctrl, ep, sid).await?;
+            // A newer view can win the race with this reply. Report success
+            // only while the same client still has the requested session.
+            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            let h =
+                state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl) && !c.is_closed())).ok_or("The host or its connection changed. Choose the host again.")?;
+            if !h.sessions.contains_key(sid) {
+                return Err("The session closed.".into());
+            }
             return Ok(json!({"session_id":sid}));
         }
         // A pinned window can be showing a different tab from the session.
@@ -345,7 +361,7 @@ impl Request {
         Ok(())
     }
 
-    async fn close(&self, ctrl: &ControlClient, plan: &workspace::Closing) -> Reply {
+    async fn close(&self, hub: &RexHubInner, host: &str, ctrl: &ControlClient, plan: &workspace::Closing, confirmed: &mut usize) -> Reply {
         use workspace::Close;
         let sid = &self.pin.session;
         let hold = if ctrl.supports("client.undo_close") { UNDO_SECONDS } else { 0 };
@@ -354,11 +370,36 @@ impl Request {
         }
         let tabs = matches!(plan.scope, Close::Tab | Close::OtherTabs);
         let count = if tabs { plan.tabs.len() } else { plan.panes.len() };
+        let stopped = |done: usize| {
+            let recovery = if hold > 0 && done > 0 { " Use Undo Close to restore the last one." } else { "" };
+            format!("Rex confirmed {done} of {count} closes. Check what is still open before trying again.{recovery}")
+        };
         let mut last = Value::Null;
+        let mut revision = self.pin.revision;
         for i in 0..count {
-            self.allowed(ctrl)?;
+            if i != 0 {
+                // A sibling can gain a new program while the previous
+                // close is pending. Never extend the original approval.
+                let next = ctrl.session_view(sid).await.map_err(|_| stopped(i))?.payload;
+                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let local = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).and_then(|h| h.sessions.get(sid));
+                if next.session_id != *sid || next.revision < revision || local.is_none_or(|v| v.revision > next.revision) || !plan.current_after(&next, i) {
+                    return Err(stopped(i));
+                }
+                revision = next.revision;
+            }
+            if let Err(error) = self.allowed(ctrl) {
+                return Err(if i == 0 { error } else { stopped(i) });
+            }
             let answer = if tabs { ctrl.session_close_window_with_undo(sid, Some(&plan.tabs[i].id), hold).await } else { ctrl.block_close_with_undo(sid, &plan.panes[i], hold).await };
-            last = answer.map_err(|e| format!("Closed {i} of {count}. {e}"))?.payload;
+            last = answer.map_err(|e| if count > 1 { stopped(i) } else { format!("Closed {i} of {count}. {e}") })?.payload;
+            if count > 1 {
+                revision = last["revision"].as_u64().filter(|n| *n > revision).ok_or_else(|| stopped(i))?;
+                if !tabs && last["block_id"].as_str() != Some(plan.panes[i].as_str()) {
+                    return Err(stopped(i));
+                }
+            }
+            *confirmed += 1;
         }
         Ok(last)
     }
@@ -476,6 +517,9 @@ pub(super) async fn balance_split(ctrl: &ControlClient, sid: &str, anchor: &str,
 
 async fn refresh(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint, sid: &str) -> Result<(), String> {
     let view = ctrl.session_view(sid).await.map_err(|e| format!("Could not refresh the session. {e}"))?;
+    if view.payload.session_id != sid {
+        return Err("The session changed. Select the tab again.".into());
+    }
     hub.ingest_session(host, ctrl, ep, view.payload, view.seq, &[]).await;
     Ok(())
 }
@@ -549,8 +593,8 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
     let (mut tabs, old, links) = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
-        if !h.sessions.contains_key(to) {
-            return Err("The destination session closed.".into());
+        if h.sessions.get(from).is_none_or(|s| s.revision > source.revision) || h.sessions.get(to).is_none_or(|s| s.revision > attached.payload.view.revision) {
+            return Err("The sessions changed. Check both sessions before moving the tab.".into());
         }
         let tree = state.tab_tree(host, from);
         let tabs = workspace::Tab::tree(host, &source, &selected.window_id, tree);
@@ -574,57 +618,68 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
     };
     let held = crate::ui::workspace_actions::hold_notes(ctrl, |key| old.contains_key(key));
     let total = tabs.len();
-    let (mut source_rev, mut dest_rev) = (source.revision, attached.payload.view.revision);
-    let mut failure = None;
-    for (step, (tab, before)) in workspace::Tab::moves(&tabs, &selected.window_id).enumerate() {
-        if step != 0 {
-            let current = match ctrl.session_view(from).await {
-                Ok(result) => result.payload,
-                Err(error) => {
-                    failure = Some(error.to_string());
-                    break;
-                }
-            };
-            if current.revision < source_rev || pin.check(&current).is_err() || !tab.present(&current) {
-                failure = Some("The tab group changed.".to_owned());
-                break;
-            }
-        }
-        if let Err(error) = request.allowed(ctrl) {
-            failure = Some(error);
+    let mut verified = HashSet::new();
+    let mut revisions = (source.revision, attached.payload.view.revision);
+    let mut reason = "The tab group changed.";
+    for (tab, before) in workspace::Tab::moves(&tabs, &selected.window_id) {
+        if request.allowed(ctrl).is_err() {
+            reason = "The request ended or the host permissions changed.";
             break;
         }
-        match ctrl.session_transfer_window(from, &tab.id, to, before, Some(tab.id == selected.window_id)).await {
-            Ok(result) => {
-                source_rev = source_rev.max(result.payload.revision);
-                dest_rev = dest_rev.max(result.payload.to_revision);
-            }
-            Err(error) => {
-                failure = Some(error.to_string());
-                break;
+        let result = ctrl.session_transfer_window(from, &tab.id, to, before, Some(tab.id == selected.window_id)).await;
+        // Even an incomplete reply can follow a committed move. Read
+        // both sides before sending another request, never retry this
+        // one, and let newer ordered events supersede these views.
+        let (left, right) = tokio::join!(ctrl.session_view(from), ctrl.session_view(to));
+        for (answer, id, previous) in [(left, from.as_str(), revisions.0), (right, to, revisions.1)] {
+            if let Ok(view) = answer
+                && view.payload.session_id == id
+                && view.payload.revision > previous
+            {
+                hub.ingest_session(host, ctrl, ep, view.payload, view.seq, &[]).await;
             }
         }
+        let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (src, dst) = transfer_views(&state, host, ctrl, from, to)?;
+        if matches!(&result, Err(olo_rex_client::RexError::Api(_))) {
+            reason = "The server refused the move.";
+            break;
+        }
+        if src.revision <= revisions.0 || dst.revision <= revisions.1 || result.as_ref().is_ok_and(|r| src.revision < r.payload.revision || dst.revision < r.payload.to_revision) {
+            reason = "Rex could not verify the latest move.";
+            break;
+        }
+        revisions = (src.revision, dst.revision);
+        if !tab.absent(src) || !tab.present(dst) {
+            break;
+        }
+        verified.insert(tab.id.clone());
+        if verified.len() == total {
+            break;
+        }
+        if result.is_err() {
+            reason = "The server did not confirm the request.";
+            break;
+        }
+        if pin.check(src).is_err()
+            || !tabs.iter().all(|t| if verified.contains(&t.id) { t.absent(src) && t.present(dst) } else { t.present(src) && t.absent(dst) })
+            || workspace::Tab::tree(host, src, &selected.window_id, state.tab_tree(host, from)).iter().any(|t| !tabs.contains(t))
+        {
+            break;
+        }
     }
-    // Events can reach either session before the action's reply. Use
-    // both numbered views to decide which IDs really changed address.
-    let (left, right) = tokio::join!(ctrl.session_view(from), ctrl.session_view(to));
-    let left = left.map_err(|e| format!("Could not verify the source after moving the tab. {e}"))?;
-    let right = right.map_err(|e| format!("Could not verify the destination after moving the tab. {e}"))?;
-    if left.payload.revision < source_rev || right.payload.revision < dest_rev {
-        return Err("The server has not confirmed both sides of the transfer.".into());
-    }
-    hub.ingest_session(host, ctrl, ep, left.payload, left.seq, &[]).await;
-    hub.ingest_session(host, ctrl, ep, right.payload, right.seq, &[]).await;
-    let moved = {
+    let (moved, revisions, selected_at_destination) = {
         let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-        let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
-        let source = h.sessions.get(from).ok_or("The source session closed.")?;
-        let dest = h.sessions.get(to).ok_or("The destination session closed.")?;
-        tabs.retain(|tab| tab.absent(source) && tab.present(dest));
+        let (source, dest) = transfer_views(&state, host, ctrl, from, to)?;
+        // A different client can move an unsent member independently.
+        // Its new address must not inherit our reminders or broadcasts.
+        tabs.retain(|tab| verified.contains(&tab.id) && tab.absent(source) && tab.present(dest));
         let moved = workspace::Transfer { host: host.into(), from: from.clone(), to: to.into(), tabs };
-        if !moved.confirmed(source, dest) {
-            return Err(failure.unwrap_or_else(|| "The tab was not found in the destination.".into()));
+        if moved.tabs.is_empty() {
+            return Err(format!("{reason} Check both sessions before trying again."));
         }
+        let revisions = (source.revision, dest.revision);
+        let selected_at_destination = dest.active_window_id.as_ref() == Some(&selected.window_id);
         for (key, before) in old {
             if !moved.tabs.iter().any(|t| t.blocks.contains(&key.block_id)) {
                 continue;
@@ -640,14 +695,27 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
         }
         crate::subagents::transferred(&mut state.subagents, &moved);
         state.move_links(ctrl, &moved, links);
-        moved
+        (moved, revisions, selected_at_destination)
     };
     let count = moved.tabs.len();
     crate::ui::workspace_actions::transferred(moved, held);
     if count != total {
-        return Err(format!("Moved {count} of {total} tabs. {}", failure.unwrap_or_else(|| "The other tabs changed.".into())));
+        return Err(format!("Confirmed {count} of {total} tabs at the destination. {reason} Check both sessions before trying again."));
     }
-    Ok(json!({ "session_id": to, "window_id": selected.window_id, "revision": source_rev, "to_revision": dest_rev }))
+    if !selected_at_destination {
+        return Err("The tabs moved, but the selection changed. Choose the tab in the destination session.".into());
+    }
+    Ok(json!({ "session_id": to, "window_id": selected.window_id, "revision": revisions.0, "to_revision": revisions.1 }))
+}
+
+fn transfer_views<'a>(state: &'a HubState, host: &str, ctrl: &ControlClient, from: &str, to: &str) -> Result<(&'a SessionView, &'a SessionView), String> {
+    let Some(h) = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))) else {
+        return Err("The host reconnected. Check both sessions before moving more tabs.".into());
+    };
+    match (h.sessions.get(from), h.sessions.get(to)) {
+        (Some(src), Some(dst)) => Ok((src, dst)),
+        _ => Err("A session closed during the move. Check the remaining tabs before trying again.".into()),
+    }
 }
 
 impl RexHub {
@@ -931,6 +999,14 @@ impl Request {
         Ok(json!({"window_id":tab, "block_id":pane}))
     }
 }
+
+#[cfg(test)]
+#[path = "close_checks.rs"]
+mod close_checks;
+
+#[cfg(test)]
+#[path = "transfer_checks.rs"]
+mod transfer_checks;
 
 #[cfg(test)]
 mod move_tests {
@@ -1422,6 +1498,66 @@ mod move_tests {
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
+
+    #[test]
+    fn refresh_keeps_the_newer_view_and_reports_a_lost_or_different_target() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["current", "newer", "disconnected", "replaced", "closed", "wrong session"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let (other, _other_wire) = hub.test_requests_at(Some(31)).await;
+                let view = |id: &str, revision: u64, tab: &str| -> SessionView {
+                    serde_json::from_value(json!({"session_id":id, "label":tab, "revision":revision,
+                        "active_window_id":tab, "windows":[{"window_id":tab, "layers":[]}]}))
+                    .unwrap()
+                };
+                let original = view("s", 1, "original");
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), original.clone()), ("other".into(), view("other", 1, "keep"))]));
+                host.session_summaries = ["s", "other"].map(|id| SessionSummary { session_id: id.into(), label: id.into() }).into();
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let answer = hub.workspace_edit("lab", &original, Edit::Refresh, None);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                let respond = async {
+                    let (call, reply) = tokio::time::timeout(Duration::from_secs(3), wire.recv()).await.unwrap().unwrap();
+                    assert_eq!(call["method"], "session.view");
+                    assert_eq!(call["payload"]["session_id"], "s");
+                    let mut state = hub.state.lock().unwrap();
+                    let h = state.hosts.get_mut("lab").unwrap();
+                    match case {
+                        "newer" => {
+                            h.sessions.insert("s".into(), view("s", 3, "latest"));
+                        }
+                        "disconnected" => h.control = None,
+                        "replaced" => h.control = Some(other),
+                        "closed" => {
+                            h.sessions.remove("s");
+                            h.session_summaries.retain(|row| row.session_id != "s");
+                        }
+                        _ => {}
+                    }
+                    let id = if case == "wrong session" { "other" } else { "s" };
+                    reply.send(json!(view(id, 2, "answer"))).unwrap();
+                };
+                tokio::join!(job.run(&hub.inner, "lab", &ctrl, &endpoint), respond);
+                let result = answer.await;
+                assert_eq!(result.is_ok(), matches!(case, "current" | "newer"), "{case} returned {result:?}");
+                let state = hub.state.lock().unwrap();
+                let sessions = &state.hosts["lab"].sessions;
+                assert_eq!(sessions["other"].active_window_id.as_deref(), Some("keep"));
+                let expected = match case {
+                    "current" => Some("answer"),
+                    "newer" => Some("latest"),
+                    "closed" => None,
+                    _ => Some("original"),
+                };
+                assert_eq!(sessions.get("s").and_then(|s| s.active_window_id.as_deref()), expected);
+            });
+        }
+    }
 
     #[test]
     fn reconnect_rejects_the_old_picker_and_requests_only_the_explicit_tab_on_the_new_connection() {

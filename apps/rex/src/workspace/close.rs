@@ -102,6 +102,25 @@ impl Closing {
         Ok(plan)
     }
 
+    /// Compare the remaining scope with the original selection minus
+    /// exactly the operations the server has already confirmed.
+    pub(crate) fn current_after(&self, view: &SessionView, closed: usize) -> bool {
+        let mut pending = self.clone();
+        match self.scope {
+            Close::OtherTabs => {
+                let removed: HashSet<_> = pending.tabs.drain(..closed).flat_map(|t| t.blocks).collect();
+                pending.panes.retain(|id| !removed.contains(id));
+            }
+            Close::OtherPanes | Close::Layer => {
+                for pane in pending.panes.drain(..closed) {
+                    pending.tabs[0].blocks.remove(&pane);
+                }
+            }
+            _ => return false,
+        }
+        pending.current(view)
+    }
+
     pub fn current(&self, view: &SessionView) -> bool {
         if let Some(id) = &self.layer {
             return Self::floating(view, id, false).is_ok_and(|layer| layer == *self);
