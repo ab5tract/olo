@@ -43,14 +43,18 @@ fn variant(name: &str) -> String {
 fn main() {
     println!("cargo:rerun-if-changed=src/elements.txt");
     println!("cargo:rerun-if-changed=src/library.txt");
-    let elements = include_str!("src/elements.txt").split_once("# elements\n").expect("control section").1;
+    // Table edits rerun this generator. Only the language library
+    // needs to embed the tables in its binary.
+    let elements = fs::read_to_string("src/elements.txt").expect("read src/elements.txt");
+    let elements = elements.split_once("# elements\n").expect("control section").1;
+    let library = fs::read_to_string("src/library.txt").expect("read src/library.txt");
     let mut out = String::from("dispatch!(Control, Element, element, elements;\n");
     for (i, row) in elements.lines().filter(|l| !l.is_empty()).enumerate() {
         let name = row.split_once('(').expect("control signature").0;
         writeln!(out, "    {} = {i} => {name:?},", variant(name)).unwrap();
     }
     out.push_str(");\ndispatch!(CheckOperation, Entry, entry, entries;\n");
-    for (i, row) in include_str!("src/library.txt").lines().filter(|l| !l.is_empty() && !l.starts_with("# ")).enumerate() {
+    for (i, row) in library.lines().filter(|l| !l.is_empty() && !l.starts_with("# ")).enumerate() {
         if let Some(check) = row.strip_prefix("check ") {
             let name = check.split_once('(').expect("check signature").0;
             writeln!(out, "    {} = {i} => {name:?},", variant(name)).unwrap();
