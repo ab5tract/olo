@@ -184,6 +184,7 @@ fn a_source_change_or_silent_supervisor_never_counts_as_a_successful_check() {
 pub(super) struct Supervisor {
     dir: PathBuf,
     pub(super) waiting: tokio::sync::Notify,
+    pub(super) hidden: tokio::sync::watch::Sender<bool>,
     calls: std::sync::Mutex<Vec<&'static str>>,
     fail: std::sync::atomic::AtomicBool,
 }
@@ -191,7 +192,7 @@ pub(super) struct Supervisor {
 impl Supervisor {
     fn attach(desk: &client_tests::Desk, dir: &Path) -> Arc<Self> {
         assert!(std::env::var_os("OLO_SESSION_PID").is_none());
-        let supervisor = Arc::new(Self { dir: dir.into(), waiting: Default::default(), calls: Default::default(), fail: Default::default() });
+        let supervisor = Arc::new(Self { dir: dir.into(), waiting: Default::default(), hidden: tokio::sync::watch::channel(false).0, calls: Default::default(), fail: Default::default() });
         let desktop = Desktop::Private(supervisor.clone());
         olo_kit::lint::drawn(&desk.window, move |cx| cx.update_main_view(|view: &mut RexWindow, _| view.window_requests.review.desktop = desktop).unwrap());
         supervisor
@@ -279,8 +280,8 @@ fn local_update_commands_check_and_request_review_without_installing() {
 }
 
 #[test]
-fn idle_update_command_rechecks_the_offer_after_the_last_terminal_closes() {
-    let Some(desk) = client_tests::Desk::open("ui::updates::desktop_tests::idle_update_command_rechecks_the_offer_after_the_last_terminal_closes") else { return };
+fn idle_update_command_rechecks_the_offer_when_the_last_window_hides() {
+    let Some(desk) = client_tests::Desk::open("ui::updates::desktop_tests::idle_update_command_rechecks_the_offer_when_the_last_window_hides") else { return };
     let home = crate::test_dir::new("update-idle-");
     let dir = home.path();
     let from = source(dir, Source::official());
@@ -288,13 +289,14 @@ fn idle_update_command_rechecks_the_offer_after_the_last_terminal_closes() {
     let key = BlockKey { host_key: "local".into(), session_id: "test".into(), block_id: "shell".into() };
     const ID: &str = "client.update.accept_when_idle";
     for step in ["cancel", "replace", "ready"] {
+        supervisor.hidden.send_replace(false);
         publish(dir, OFFER, release(&from));
         {
             let mut state = desk.hub.state.lock().unwrap();
             let block = crate::hub::BlockRuntime::new(80, 24, &state.active_theme());
             state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
         }
-        assert!(busy());
+        assert!(!busy());
         desk.hub.rt.block_on(async {
             let review = outcome(command(&desk, ID));
             tokio::pin!(review);
@@ -316,9 +318,23 @@ fn idle_update_command_rechecks_the_offer_after_the_last_terminal_closes() {
                 changed["release"]["checksum"] = "b".repeat(64).into();
                 publish(dir, OFFER, changed);
             }
-            desk.hub.state.lock().unwrap().blocks.remove(&key);
-            desk.window.messenger().send(WinMsg::Redraw);
+            if step == "ready" {
+                let block = desk.hub.state.lock().unwrap().blocks[&key].clone();
+                block.lock().unwrap().upload_progress = Some(crate::hub::Transfer { said: "Sending".into(), done: 1, total: 2, key: key.clone(), id: uuid::Uuid::new_v4() });
+                assert!(busy());
+                supervisor.hidden.send_replace(true);
+                tokio::select! {
+                    biased;
+                    result = &mut review => panic!("Review interrupted the transfer: {result:?}"),
+                    _ = tokio::task::yield_now() => {}
+                }
+                block.lock().unwrap().upload_progress = None;
+                desk.window.messenger().send(WinMsg::Redraw);
+            } else {
+                supervisor.hidden.send_replace(true);
+            }
             let result = review.await;
+            assert!(desk.hub.state.lock().unwrap().blocks.remove(&key).is_some());
             if step == "replace" {
                 assert_eq!(result.unwrap_err(), "Rex or the update changed. Review the update again.");
             } else {

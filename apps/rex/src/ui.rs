@@ -5737,7 +5737,7 @@ impl RexWindow {
         // resized twice. The second design review.)
         let line = match self.feedback_line(cx) {
             _ if waiting && self.problem.is_none() => {
-                StringView::new("Waiting for Rex programs to finish before reviewing the update.").size(style::SMALL_SIZE).height(STATUS_ROW_H).cut(true).into_any_element()
+                StringView::new("Hide the Rex windows to review the update after transfers finish.").size(style::SMALL_SIZE).height(STATUS_ROW_H).cut(true).into_any_element()
             }
             Some(line) => line,
             None if show_status => {
