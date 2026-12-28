@@ -152,6 +152,19 @@ Give a control an ID and keep it when the layout changes. For the
 in `catalogs/en.json` and `"preset.options.0": "Sprache"` in
 `catalogs/de.json`. Translate each option at its original index.
 
+For a button with a changing label, use a case for each possible caption.
+For example, give `Button(if done { "Done" } else { "Next" }, id: "advance")`
+the keys `advance.label.case.0` and `advance.label.case.1`. Put “Done” first
+in English, then “Next”. Keep this order in every language. The kit checks
+each English caption against its source. A changed caption keeps its new
+wording.
+
+`Text` uses `content.case.0` and so on. A helper may choose between fixed
+captions with `if`, `match` and early returns. For `Choices`, a list mapped
+to fixed captions can use `options.case.0` and so on in the helper’s source
+order. Give the control a literal ID. All results must be literals, up to
+64 per control. A field or a name read from a record stays as entered.
+
 Quiz leaves the English prompts and Spanish answers as written. Only
 its captions use the catalog. The `progress.content` entry uses
 `{n} of {m} remembered` in English and `{n} von {m} gewusst` in German.
@@ -523,21 +536,36 @@ edits. Tab skips a disabled grid.
 
 ## Built-in desktop views
 
-Four installed examples have a matching Rust component. Change these
+These installed examples have a matching Rust component. Change these
 examples with layers. Copying a component into another app or renaming
 a package cannot grant access. Safe, private and preview windows show
 an explanation in place of a native view.
 
-| Example | Shipped controls | Layer target in version 2 |
+| Example | Shipped controls | Layer target |
 | --- | --- | --- |
 | Tracker | `FolderView` reports view changes. | `initial-navigator` sets Navigator visibility when a window opens. |
 | DiskUsage | `VolumePicker` and `UsageMap` share one scan. Show one at a time. | `initial-collector` sets the Collector’s initial visibility. |
 | Activity | `ActivityBrowser` reports the selected section. | `page-order` lists the sections to put first. |
 | Screenshot | Keep `CapturePreview`, `CaptureDestination` and `CaptureActions` together. | `delay-preset` adds a button for a delay of 0 to 60 seconds. |
+| Rex | `TerminalLayout` binds the navigator, panes, status, menus, keys, commands and settings to one workspace. | `workspace-navigator` sets the list order and preview sizes. |
 
 DeskCalc (`calculator`) uses a `Keypad`. Keep the base intact to preserve its
 window settings and shortcuts. In version 2, extend `result-commands` to
-add a context menu command. Run `otalk guide` for all five layer examples.
+add a context menu command. Run `otalk guide` for layer examples.
+
+In Rex, leave the terminal mounted when a tool opens. Keep the same
+`TerminalLayout` id and change the panels around it. Place the tab strip,
+breadcrumbs, Find bar and pane grid in `WorkspaceArea`. The grid can
+offer pane actions and a taskbar for minimized panes. Use an empty
+`actions` list when the grid should have no header buttons. Keep the
+Find bar in the layout even when the user has no search open.
+
+Use a `CommandPage` under the workspace's `CommandBrowser` for a group
+of related commands. A page can contain other pages. Rex keeps the
+query, selection and scroll position by page id. Give each page a
+unique id and keep the tree within 64 pages and six levels.
+In a `PreferenceBook`, use `category` to group related pages and
+`keywords` to make a control easy to find by another name.
 
 Give each view its own place in a noninteractive container. Leave the
 file menus and consent dialogs with their native owners. For a standalone

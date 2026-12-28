@@ -49,6 +49,14 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
+pub(super) fn watch(dir: &Path, changed: impl Fn() + Send + Sync + 'static) -> Option<olo_kit::watch::Watch> {
+    olo_kit::watch::watch([dir.join(FILE)], move |_| changed())
+}
+
+pub(super) fn unchanged(dir: &Path, expected: &Stored) -> bool {
+    read(&dir.join(FILE)).is_ok_and(|bytes| bytes == expected.original)
+}
+
 pub(super) fn load(dir: &Path) -> Result<Stored, String> {
     let original = read(&dir.join(FILE))?;
     let layer = match &original {

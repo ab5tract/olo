@@ -7,6 +7,8 @@ use olo_kit::{Cx, words::of_text};
 use otalk::{Kind, SETTINGS, Setting};
 use std::sync::Mutex;
 
+mod navigation;
+use navigation::{History, Index};
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +140,8 @@ impl Scope {
 struct Panel {
     layout: Arc<Layout>,
     section: Option<usize>,
+    index: Index,
+    history: History,
     search: Child<TextField>,
     field: Child<TextField>,
     list: ListModel,
@@ -149,6 +153,12 @@ struct Panel {
     problem: Option<String>,
 }
 
+fn choice_label(token: &str) -> olo_kit::SharedString {
+    of_text(&token.replace('_', " "))
+}
+
+const CHANNELS: [(&str, &str); 4] = [("tabs", "Tabs"), ("dock_badge", "Deskbar"), ("notifications", "Notifications"), ("sound", "Sound")];
+
 fn summary(s: &Setting, value: &Value) -> String {
     if !otalk::supported(s.id) {
         return olo_kit::words::tr("Unavailable").to_owned();
@@ -156,8 +166,9 @@ fn summary(s: &Setting, value: &Value) -> String {
     match value {
         Value::Bool(b) => olo_kit::words::tr(if *b { "On" } else { "Off" }).to_owned(),
         Value::String(s) if s.is_empty() => olo_kit::words::tr("Default").to_owned(),
-        Value::String(s) => s.replace('_', " "),
-        Value::Object(_) => ["tabs", "notifications", "dock_badge", "sound"].iter().filter(|&&name| value[name] == true).map(|name| name.replace('_', " ")).collect::<Vec<_>>().join(", "),
+        Value::String(token) if matches!(s.kind, Kind::Choice(..)) => choice_label(token).to_string(),
+        Value::String(text) => text.clone(),
+        Value::Object(_) => CHANNELS.into_iter().filter(|(key, _)| value[*key] == true).map(|(_, label)| olo_kit::words::tr(label)).collect::<Vec<_>>().join(", "),
         _ => value.to_string(),
     }
 }
@@ -173,11 +184,11 @@ fn theme_edit(path: PathBuf) -> Edit {
 
 impl Panel {
     fn new(layout: Arc<Layout>, focus: Option<usize>, cx: &mut Cx<Self>) -> Self {
-        let search = widgets::text_field(cx, |f| f.name("Find a setting").hint("Find a setting…"));
+        let search = widgets::text_field(cx, |f| f.name("Find a setting").hint("Find a setting…").max_len(256));
         let field = widgets::text_field(cx, |f| f.name("Value").max_len(8192));
         cx.subscribe(&search, |v: &mut Self, e: &TextFieldEvent, cx: &mut Cx<Self>| match e {
             TextFieldEvent::Changed => v.filter(None, cx),
-            TextFieldEvent::Entered => v.list.focus(cx),
+            TextFieldEvent::Entered if !v.rows.is_empty() => v.list.focus(cx),
             _ => {}
         });
         cx.subscribe(&field, |v: &mut Self, e: &TextFieldEvent, cx: &mut Cx<Self>| match e {
@@ -190,7 +201,21 @@ impl Panel {
             _ => {}
         });
         let section = layout.initial;
-        let mut panel = Self { layout, section, search, field, list: ListModel::new(false), rows: Vec::new(), selected: None, scope: Scope::Setting, importing: false, draft: None, problem: None };
+        let mut panel = Self {
+            index: Index::new(&layout),
+            layout,
+            section,
+            history: History::default(),
+            search,
+            field,
+            list: ListModel::new(false),
+            rows: Vec::new(),
+            selected: None,
+            scope: Scope::Setting,
+            importing: false,
+            draft: None,
+            problem: None,
+        };
         panel.filter(focus, cx);
         if focus.is_some() {
             panel.list.focus(cx);
@@ -206,18 +231,18 @@ impl Panel {
         {
             self.section = Some(self.layout.entries[index].section);
         }
-        self.rows = self.layout.matches(self.section, self.search.read(cx).text());
+        self.rows = self.index.matches(&self.layout, self.section, self.search.read(cx).text());
         let mut row = focus.and_then(|index| self.rows.iter().position(|&i| i == index));
         if let Some(index) = focus
             && row.is_none()
-            && self.draft.is_some()
         {
-            // A renamed setting can stop matching a search during a live edit.
+            // A rename can remove the destination from an old search.
+            // Keep the requested setting, including its current draft.
             self.search.update(cx, |field, cx| field.set_text(String::new(), cx));
-            self.rows = self.layout.matches(self.section, "");
+            self.rows = self.index.matches(&self.layout, self.section, "");
             row = self.rows.iter().position(|&i| i == index);
         }
-        self.list.cancel_pending_open();
+        self.list.let_go();
         self.list.state_mut().selected.clear();
         if !self.rows.is_empty() {
             self.list.select_row(row.unwrap_or(0));
@@ -320,7 +345,7 @@ impl Panel {
             Editor::Switch => row.child(CheckBox::new(label, value == true).on_toggle(cx.listener(move |v: &mut Self, on: &bool, cx| v.send(id, json!({"value":on}), cx)))),
             Editor::Choice => {
                 let options = s.choices();
-                let labels = options.iter().map(|s| s.replace('_', " ").into()).collect();
+                let labels = options.iter().map(|s| choice_label(s)).collect();
                 let selected = options.iter().position(|o| value == *o).unwrap_or(0);
                 row.child(MenuField::new(id, labels, selected).name(label).on_change(cx.listener(move |v: &mut Self, index: &usize, cx| {
                     if let Some(choice) = options.get(*index) {
@@ -347,11 +372,11 @@ impl Panel {
             }
             Editor::Channels => {
                 let mut row = row.flex_wrap();
-                for (key, title) in [("tabs", "Tabs"), ("dock_badge", "Deskbar"), ("notifications", "Notifications"), ("sound", "Sound")] {
+                for (key, title) in CHANNELS {
                     row = row.child(CheckBox::new(title, value[key] == true).id(format!("{id}-{key}")).on_toggle(cx.listener(move |v: &mut Self, on: &bool, cx| v.send(id, json!({(key):on}), cx))));
                 }
                 let sounds = otalk::SOUNDS;
-                let labels = sounds.iter().map(|s| (*s).into()).collect();
+                let labels = sounds.iter().map(|s| choice_label(s)).collect();
                 let selected = sounds.iter().position(|sound| value["sound_name"] == *sound).unwrap_or(0);
                 row.child(MenuField::new(format!("{id}.sound"), labels, selected).name("Alert sound").on_change(cx.listener(move |v: &mut Self, index: &usize, cx| {
                     if let Some(sound) = sounds.get(*index) {
@@ -382,6 +407,7 @@ impl View for Panel {
                 self.section = self.section.and_then(|old| layout.source.sections.iter().position(|s| s.id == self.layout.source.sections[old].id));
                 self.selected = focused;
                 self.scope = Scope::Setting;
+                self.index = Index::new(&layout);
                 self.layout = layout;
                 cx.set_window_title(of_text(&self.layout.source.title));
                 self.filter(focused, cx);
@@ -420,9 +446,7 @@ impl View for Panel {
             }
             Event::Select(id) => {
                 let Some(index) = self.layout.position(id) else { return };
-                self.search.update(cx, |f, cx| f.set_text(String::new(), cx));
-                self.filter(Some(index), cx);
-                self.list.focus(cx);
+                self.visit(self.section, Some(index), cx);
             }
             Event::Finished(id, result) if self.selected.is_some_and(|i| self.layout.entries[i].setting.id == id) => {
                 match result {
@@ -440,12 +464,19 @@ impl View for Panel {
         match command {
             "close" => cx.request_close(),
             "find" => self.search.focus(cx),
+            "back" => self.step(true, cx),
+            "forward" => self.step(false, cx),
             _ => return false,
         }
         true
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        if self.index.stale() {
+            self.index = Index::new(&self.layout);
+            cx.set_window_title(of_text(&self.layout.source.title));
+            self.filter(self.selected, cx);
+        }
         let compact = f32::from(cx.viewport_size().height) < 320.;
         let pad = if compact { m::TIGHT } else { m::WINDOW_INSET };
         let width = (f32::from(cx.viewport_size().width) - 2. * pad - widgets::SCROLL_BAR - m::TIGHT).max(1.);
@@ -454,27 +485,30 @@ impl View for Panel {
             self.list.keep_in_sight(row);
         }
         let values = model.clone();
-        let list = ColumnListView::new(
-            cx,
-            "rex-preferences",
-            &self.list,
-            vec![Column::new("Setting", width * 0.6).no_sort(), Column::new("Value", width * 0.4).no_sort()],
-            self.rows.len(),
-            move |v: &Self, cell, g| {
-                if let Some(&i) = v.rows.get(cell.row) {
-                    let setting = v.layout.entries[i].setting;
-                    if cell.column == 0 {
-                        cell.text(g, of_text(&v.layout.item(i).label));
-                    } else {
-                        cell.text(g, summary(setting, &values.read(setting.id).unwrap()));
-                    }
+        let columns = if self.section.is_none() && !self.search.read(cx).text().is_empty() && width >= 480. {
+            vec![Column::new("Setting", width * 0.5).no_sort(), Column::new("Value", width * 0.3).no_sort(), Column::new("Section", width * 0.2).no_sort()]
+        } else {
+            vec![Column::new("Setting", width * 0.6).no_sort(), Column::new("Value", width * 0.4).no_sort()]
+        };
+        let list = ColumnListView::new(cx, "rex-preferences", &self.list, columns, self.rows.len(), move |v: &Self, cell, g| {
+            if let Some(&i) = v.rows.get(cell.row) {
+                let setting = v.layout.entries[i].setting;
+                match cell.column {
+                    0 => cell.text(g, of_text(&v.layout.item(i).label)),
+                    1 => cell.text(g, summary(setting, &values.read(setting.id).unwrap())),
+                    _ => cell.text(g, of_text(&v.layout.section(i).title)),
                 }
-            },
-        )
+            }
+        })
         .empty_text("No matching settings.")
         .on_select(cx.listener(|v: &mut Self, _, cx| v.select(cx)))
         .on_open(cx.listener(|v: &mut Self, _, cx| {
             if let Some(index) = v.selected {
+                if !v.search.read(cx).text().is_empty() {
+                    // Opening a result shows its page without changing a value.
+                    v.visit(Some(v.layout.entries[index].section), Some(index), cx);
+                    return;
+                }
                 let s = v.layout.entries[index].setting;
                 if otalk::supported(s.id) {
                     match v.layout.item(index).editor {
@@ -486,20 +520,26 @@ impl View for Panel {
             }
         }));
         let list = if compact { list.no_header() } else { list };
-        let mut sections = vec!["All".into()];
-        sections.extend(self.layout.source.sections.iter().map(|s| of_text(&s.title)));
-        let section = MenuField::new("preferences-section", sections, self.section.map_or(0, |i| i + 1)).name("Section").on_change(cx.listener(|v: &mut Self, index: &usize, cx| {
-            v.section = index.checked_sub(1);
-            v.filter(None, cx);
-        }));
-        let search = div().flex().flex_shrink_0().items_center().gap(px(m::TIGHT)).child(section).child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.search)));
-        let mut panel = div().size_full().flex().flex_col().p(px(pad)).gap(px(if compact { m::TIGHT } else { m::STACK })).child(search).child(div().flex_1().min_h_0().child(list));
+        let mut panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(pad))
+            .gap(px(if compact { m::TIGHT } else { m::STACK }))
+            .capture_key_down(cx.listener(Self::navigation_key))
+            .child(self.toolbar(cx))
+            .child(div().flex_1().min_h_0().child(list));
         if let Some(index) = self.selected {
             let s = self.layout.entries[index].setting;
             let group = of_text(&self.layout.section(index).title);
             let value = model.read(s.id).unwrap();
             if !compact {
-                panel = panel.child(StringView::new(format!("{} / {}", group, of_text(&self.layout.item(index).label))).bold(true).cut(true));
+                let item = self.layout.item(index);
+                let path = if self.layout.section(index).category.is_empty() { group.to_string() } else { format!("{} / {}", of_text(&self.layout.section(index).category), group) };
+                panel = panel.child(StringView::new(format!("{} / {}", path, of_text(&item.label))).bold(true).cut(true));
+                if !item.detail.is_empty() {
+                    panel = panel.child(StringView::new(of_text(&item.detail)).dim(true).cut(true));
+                }
             }
             panel = panel.child(self.editor(index, &value, cx));
             if let Some(problem) = &self.problem {
@@ -517,6 +557,21 @@ impl View for Panel {
                         && v.layout.entries[i].setting.id == s.id
                     {
                         v.submit(s.id, Ok(v.scope.edit(&v.layout, i, reset)), cx);
+                    }
+                })));
+            }
+            if self.layout.item(index).editor == Editor::Palette {
+                let request = if s.id == "client.setting.themes.light.palette" { "theme-editor:light" } else { "theme-editor:dark" };
+                buttons = buttons.child(Button::new("Edit Colors…").enabled(self.draft.is_none() && workspace().is_some()).on_click(cx.listener(move |v: &mut Self, _, cx| {
+                    if v.draft.is_none()
+                        && v.selected == Some(index)
+                        && let Some(window) = workspace()
+                    {
+                        window.update(move |_, cx| {
+                            cx.activate_window();
+                            cx.emit(request.to_owned());
+                        });
+                        cx.request_close();
                     }
                 })));
             }

@@ -85,6 +85,7 @@ struct Catalog {
     mode: SidebarMode,
     headers: bool,
     idle: bool,
+    activity_window: bool,
     follow: Option<bool>,
     text_size: f32,
     back: bool,
@@ -112,6 +113,7 @@ impl Catalog {
             Some(BlockKey { host_key: host.clone(), session_id: s.session_id.clone(), block_id: selected_block(s)?.to_owned() })
         });
         let mut catalog = Self {
+            activity_window: workspace.can_open_activity(),
             session: session.is_some(),
             active,
             pane: focused.is_some(),
@@ -184,10 +186,12 @@ impl Catalog {
             "activity.follow_live" => Command::enabled(self.follow.is_some()).checked(self.follow == Some(true)),
             "app.view_sessions" => always.checked(self.mode == SidebarMode::Sessions),
             "app.view_activity" => always.checked(self.mode == SidebarMode::Activity),
+            "activity.window" => Command::enabled(self.activity_window),
             "terminal.font_increase" => Command::enabled(self.text_size < TEXT_SIZES.1),
             "terminal.font_decrease" => Command::enabled(self.text_size > TEXT_SIZES.0),
             "terminal.font_reset" => Command::enabled(self.text_size != TEXT_SIZE),
             "terminal.copy" => Command::enabled(self.selected).named("Copy"),
+            "pane.link.copy" => pane.named("Copy Pane Link"),
             "terminal.paste" => pane.named("Paste"),
             "olo.passwords.fill" => pane.named("Paste Password…"),
             "terminal.select_all" | "terminal.select_output" | "terminal.find" => pane,
@@ -332,6 +336,16 @@ mod tests {
     fn action(menu: &Menu, index: usize) -> &olo_kit::menu::Action {
         let MenuItem::Action(action) = &menu.items[index] else { panic!("missing command at {index}") };
         action
+    }
+
+    #[test]
+    fn opening_a_window_is_independent_of_selecting_the_activity_sidebar() {
+        let mut catalog = Catalog { mode: SidebarMode::Activity, ..Default::default() };
+        assert!(catalog.command("app.view_activity").unwrap().checked);
+        assert!(!catalog.command("activity.window").unwrap().enabled);
+        catalog.activity_window = true;
+        let separate = catalog.command("activity.window").unwrap();
+        assert!(separate.enabled && !separate.checked);
     }
 
     #[test]

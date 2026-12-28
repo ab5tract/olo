@@ -24,6 +24,7 @@ fn route_and_forward_fields_are_distinct_and_cancel_with_the_caller() {
         ("ComboBox", "Open forwards"),
         ("ComboBox", "Session:"),
         ("ComboBox", "Listen on:"),
+        ("ComboBox", "Close:"),
     ] {
         let name = words::label_name(words::tr(label));
         let count = fields.iter().filter(|n| n.role == role && n.name.as_deref() == Some(name) && n.enabled).count();

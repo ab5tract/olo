@@ -74,11 +74,27 @@ pub(crate) enum Edit {
     Float,
     NewFloat,
     Minimize { all: bool },
+    Restore { tab: String, layers: Vec<String> },
     Split(String),
     Arrange(Box<super::Arrangement>),
     Undo,
     Close(super::Closing),
     Transfer { to: String },
+}
+
+/// A taskbar menu may outlive a reconnect or a change to a tab.
+/// Never add a later arrival to a pending Show All.
+pub(crate) fn restorable(window: &WindowView, ids: &[String]) -> bool {
+    let mut wanted: std::collections::HashSet<&String> = ids.iter().collect();
+    if ids.is_empty() || wanted.len() != ids.len() {
+        return false;
+    }
+    for layer in &window.layers {
+        if layer.layer_kind() == LayerKind::Floating && layer.layer_state() == olo_rex_client::LayerState::Minimized {
+            wanted.remove(&layer.layer_id);
+        }
+    }
+    wanted.is_empty()
 }
 
 /// Minimize from front to back. Without a tiled surface, leave the

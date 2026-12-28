@@ -39,7 +39,7 @@ pub const SETTINGS: &[Setting] = &[
     setting!("interface.undo_close.confirm", "Confirm before closing", "Interface", Workspace, Choice("automatic", &["never", "automatic", "always"])),
     setting!("interface.tabs.color", "Tab colors", "Interface", Layout, Choice("active_tabs", &["always", "active_panes", "active_tabs", "never"])),
     setting!("interface.tabs.shell_icon_theme", "Shell icons", "Interface", Layout, Choice("default", &["default", "theme", "theme_accent"])),
-    setting!("interface.tabs.count", "Pane icons per tab", "Interface", Layout, Number(3., 1., 12., 1.)),
+    setting!("interface.tabs.count", "Pane icons per tab", "Interface", Layout, Number(3., 0., 12., 1.)),
     setting!("interface.panes.density", "Pane spacing", "Interface", Layout, Choice("comfortable", &["comfortable", "compact"])),
     setting!("interface.panes.headers", "Pane headers", "Interface", Layout, Choice("always_show", &["always_show", "on_hover", "hidden"])),
     setting!("interface.window.sidebar_text_size", "Sidebar text size", "Interface", Layout, Number(12., 8., 32., 1.)),

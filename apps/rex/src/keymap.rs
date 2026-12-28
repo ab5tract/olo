@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 pub use bridge::bridge_catalog;
 pub use catalog::{CommandSpec, Permission, Scope, action_catalog, action_spec, register_actions_for};
 pub use command::{Command, decode_action};
-pub use editor::{CommandBrowser, set_command_browser};
+pub use editor::{CommandBrowser, CommandPage, set_command_browser};
 pub(crate) use editor::{open_shortcuts, toggle_palette};
 pub use keys::{KeyChord, cmd_held, command_held, configure_terminal, parse_send_key, released_key, terminal_key, to_forwarded_key, to_rex_key_event};
 pub use overrides::{load_shortcuts, overrides};
@@ -107,12 +107,19 @@ struct Binding {
     repeats: bool,
     source: Option<String>,
     desktop: bool,
+    workspace_generation: Option<u64>,
 }
 
 type Available<'a> = dyn FnMut(&str, Option<&Value>) -> bool + 'a;
 type Eligible<'a> = dyn FnMut(&Binding) -> bool + 'a;
 
 impl Binding {
+    // A keyboard change reaches the kit before the replacement Rex map.
+    // A stale default must not take the new profile's keys in between.
+    fn current(&self) -> bool {
+        self.workspace_generation.is_none_or(|generation| generation == crate::alternate::keyboard_generation())
+    }
+
     fn available(&self, block_type: Option<&str>, available: &mut Available<'_>) -> bool {
         if self.block_type.as_deref().is_some_and(|scope| block_type != Some(scope)) {
             return false;
@@ -290,6 +297,7 @@ impl KeymapEngine {
             repeats,
             source: binding.source.clone(),
             desktop: false,
+            workspace_generation: None,
         });
         self.configured = true;
         Ok(())
@@ -414,7 +422,7 @@ impl KeymapEngine {
         let chord = KeyChord::from_keystroke(key, cmd, physical);
         for (_, mode) in self.layers() {
             for binding in &mode.bindings {
-                if binding.target != KeyTarget::Client || !matches!(binding.keys.as_slice(), [key] if key.matches(&chord)) {
+                if binding.target != KeyTarget::Client || !binding.current() || !matches!(binding.keys.as_slice(), [key] if key.matches(&chord)) {
                     continue;
                 }
                 match binding.action.as_str() {
@@ -428,6 +436,24 @@ impl KeymapEngine {
             }
         }
         None
+    }
+
+    /// The Find field accepts a dedicated command chord for navigating
+    /// matches. Leave text, modes, prefixes and unrelated actions alone.
+    pub(crate) fn find_step(&self, event: &KeyDownEvent, cmd: bool, physical: Option<u32>) -> Option<bool> {
+        if !cmd || event.keystroke.composing || self.active_mode_name().is_some() || self.pending() {
+            return None;
+        }
+        let pressed = KeyChord::from_keystroke(&event.keystroke, cmd, physical);
+        let first = self.modes.get("")?.bindings.iter().find(|b| !b.desktop && b.keys[0].matches(&pressed) && b.current())?;
+        if first.keys.len() != 1 || first.target != KeyTarget::Client {
+            return None;
+        }
+        match action_spec(&first.action)?.id {
+            "client.find.previous" => Some(true),
+            "client.find.next" => Some(false),
+            _ => None,
+        }
     }
 
     /// A search field gives configured picker commands priority. Keep
@@ -478,7 +504,7 @@ impl KeymapEngine {
                 return if self.pending() || self.exclusive() { KeyMatch::Blocked } else { KeyMatch::Passthrough };
             };
             return match &self.held[index].repeat {
-                Some(binding) if eligible(binding) => binding.execute(),
+                Some(binding) if binding.current() && eligible(binding) => binding.execute(),
                 _ => KeyMatch::Blocked,
             };
         }
@@ -545,6 +571,7 @@ impl KeymapEngine {
             for binding in &mode.bindings {
                 if binding.desktop
                     || !starts_with(&binding.keys, keys)
+                    || !binding.current()
                     || removed.contains(&binding.keys.as_slice())
                     || binding.enter_mode.as_deref().is_some_and(|name| !self.has_mode(name))
                     || !eligible(binding)

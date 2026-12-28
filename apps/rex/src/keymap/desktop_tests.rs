@@ -107,7 +107,7 @@ fn an_otalk_sequence_keeps_its_mode_and_typed_tab_argument() {
     go.mode = "studio".into();
     let enter = WorkspaceKey { args: r#"{"name":"studio","once":true}"#.into(), ..declared("client.mode.enter", "ctrl+b", "") };
     let rows = WorkspaceKeys::parse(vec![enter, go]).unwrap();
-    let request = Request::with_workspace(&KeyboardProfile::default(), 7, Some(&rows));
+    let request = Request::with_workspace(&KeyboardProfile::default(), olo_kit_base::keys::generation(), Some(&rows));
     let bindings = resolved(&request, "");
     let mut engine = KeymapEngine::new(&bindings, &[], &[]);
     engine.use_desktop(&request.resolved(&bindings));

@@ -5,12 +5,15 @@ use super::*;
 use crate::settings::otalk::SettingsModel;
 use olo_rex_client::SessionView;
 
+mod taskbar;
+pub(super) use taskbar::{Corner, Dock, GridBounds, TabTarget};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneControl {
     TabStrip { new_tab: bool, child_tabs: bool, icons: bool, orientation: String },
     Breadcrumbs,
     FindBar,
-    PaneGrid { actions: Vec<String>, empty: String },
+    PaneGrid { actions: Vec<String>, empty: String, corner: String, taskbar: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +28,7 @@ enum Row {
 enum Orientation {
     Preference,
     Above,
+    Below,
     Left,
     Right,
 }
@@ -37,6 +41,15 @@ struct Tabs {
     orientation: Orientation,
 }
 
+impl Tabs {
+    fn icon_limit(self, requested: usize) -> usize {
+        match self.orientation {
+            Orientation::Left | Orientation::Right => requested.min(3),
+            _ => requested.min(5),
+        }
+    }
+}
+
 impl Default for Tabs {
     fn default() -> Self {
         Self { new_tab: true, child_tabs: true, icons: true, orientation: Orientation::Preference }
@@ -45,29 +58,35 @@ impl Default for Tabs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderAction {
+    Zoom,
+    Float,
+    Minimize,
     Right,
     Down,
     Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PaneButtons([Option<HeaderAction>; 3]);
+pub(super) struct PaneButtons([Option<HeaderAction>; 6]);
 
 impl Default for PaneButtons {
     fn default() -> Self {
-        Self([Some(HeaderAction::Right), Some(HeaderAction::Down), Some(HeaderAction::Close)])
+        Self([Some(HeaderAction::Right), Some(HeaderAction::Down), Some(HeaderAction::Close), None, None, None])
     }
 }
 
 impl PaneButtons {
     fn parse(actions: &[String]) -> Result<Self, String> {
-        let mut buttons = [None; 3];
+        let mut buttons = [None; 6];
         for (i, name) in actions.iter().enumerate() {
             let action = match name.as_str() {
+                "pane.zoom" => HeaderAction::Zoom,
+                "pane.float" => HeaderAction::Float,
+                "pane.minimize_floating" => HeaderAction::Minimize,
                 "pane.split.right" => HeaderAction::Right,
                 "pane.split.down" => HeaderAction::Down,
                 "pane.close" => HeaderAction::Close,
-                _ => return Err("PaneGrid accepts pane.split.right, pane.split.down and pane.close.".into()),
+                _ => return Err("PaneGrid accepts pane.zoom, pane.float, pane.minimize_floating, pane.split.right, pane.split.down and pane.close.".into()),
             };
             if buttons.contains(&Some(action)) {
                 return Err("Use each PaneGrid action once.".into());
@@ -79,14 +98,43 @@ impl PaneButtons {
 
     fn visible(self, width: f32) -> impl Iterator<Item = HeaderAction> {
         self.0.into_iter().flatten().filter(move |a| match a {
+            HeaderAction::Zoom | HeaderAction::Float | HeaderAction::Minimize => width >= 260.,
             HeaderAction::Right | HeaderAction::Down => width >= 230.,
             HeaderAction::Close => width >= split_fit::WITH_CLOSE,
         })
     }
 
-    pub(super) fn append(self, mut bar: Element, bk: &BlockKey, width: f32, focused: bool, window: WinId) -> Element {
+    pub(super) fn append(self, mut bar: Element, bk: &BlockKey, width: f32, focused: bool, window: WinId, current: Option<&Rc<TabTarget>>) -> Element {
+        let mut spare = width - 260.;
         for action in self.visible(width) {
             let (title, glyph, key) = match action {
+                HeaderAction::Zoom | HeaderAction::Float | HeaderAction::Minimize => {
+                    let Some(current) = current.filter(|c| focused && c.matches(bk)) else { continue };
+                    let label = match action {
+                        HeaderAction::Zoom if !current.zoomed => "Zoom",
+                        HeaderAction::Float if !current.floating => "Float",
+                        HeaderAction::Minimize if current.floating && current.can_minimize => {
+                            let tab = current.clone();
+                            bar = bar.child(GlyphButton::new("Minimize Floating Pane", Glyph::Minimize).id(format!("rex-minimize-{}", bk.block_id)).on_click(move |_, _| {
+                                tab.apply(crate::workspace::Edit::Minimize { all: false });
+                            }));
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let text = olo_kit::words::tr(label);
+                    let cost = f32::from(style::text_width(text.to_string(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil() + 2. * m::TIGHT;
+                    if cost > spare {
+                        continue;
+                    }
+                    spare -= cost;
+                    let tab = current.clone();
+                    let id = format!("rex-{label}-{}", bk.block_id);
+                    bar = bar.child(widgets::LinkButton::new(label).id(id).beside(style::PLAIN_SIZE).on_click(move |_, _| {
+                        tab.apply(if action == HeaderAction::Zoom { crate::workspace::Edit::Zoom } else { crate::workspace::Edit::Float });
+                    }));
+                    continue;
+                }
                 HeaderAction::Right => ("Split Right", Glyph::SplitRight, "split-right"),
                 HeaderAction::Down => ("Split Down", Glyph::SplitDown, "split-down"),
                 HeaderAction::Close => ("Close Pane", Glyph::Close, "close-pane"),
@@ -97,6 +145,7 @@ impl PaneButtons {
                     let direction = if action == HeaderAction::Right { "right" } else { "down" };
                     the_hub().split_pane(&target.host_key, &target.session_id, &target.block_id, direction, None);
                 }
+                HeaderAction::Zoom | HeaderAction::Float | HeaderAction::Minimize => unreachable!(),
                 HeaderAction::Close => workspace_actions::close_target(window, &target.host_key, &target.session_id, None, Some(&target.block_id)),
             });
             bar = bar.child(button);
@@ -112,6 +161,19 @@ enum Empty {
     None,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CursorOptions {
+    hundredths: Option<u16>,
+    rounded: bool,
+    glide: bool,
+}
+
+impl CursorOptions {
+    fn look(self, motion: Option<Duration>) -> terminal_pane::CursorLook {
+        terminal_pane::CursorLook { thickness: self.hundredths.map(|n| f32::from(n) / 100.0), rounded: self.rounded, glide: motion.filter(|_| self.glide) }
+    }
+}
+
 /// Parsed once per recipe change. The terminal can repaint without
 /// reparsing action names or consulting the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,12 +181,21 @@ pub struct WorkspaceArea {
     rows: [Option<Row>; 4],
     tabs: Option<Tabs>,
     buttons: PaneButtons,
+    cursor: CursorOptions,
+    dock: Option<Dock>,
     empty: Empty,
 }
 
 impl Default for WorkspaceArea {
     fn default() -> Self {
-        Self { rows: [Some(Row::Tabs), Some(Row::Breadcrumbs), Some(Row::Find), Some(Row::Panes)], tabs: Some(Tabs::default()), buttons: PaneButtons::default(), empty: Empty::NewTab }
+        Self {
+            rows: [Some(Row::Tabs), Some(Row::Breadcrumbs), Some(Row::Find), Some(Row::Panes)],
+            tabs: Some(Tabs::default()),
+            buttons: PaneButtons::default(),
+            cursor: CursorOptions::default(),
+            dock: None,
+            empty: Empty::NewTab,
+        }
     }
 }
 
@@ -137,16 +208,18 @@ impl WorkspaceArea {
                     let orientation = match orientation.as_str() {
                         "" | "preference" => Orientation::Preference,
                         "above" => Orientation::Above,
+                        "below" => Orientation::Below,
                         "left" => Orientation::Left,
                         "right" => Orientation::Right,
-                        _ => return Err("Use preference, above, left or right for the tab strip.".into()),
+                        _ => return Err("Use preference, above, below, left or right for the tab strip.".into()),
                     };
                     area.tabs = Some(Tabs { new_tab, child_tabs, icons, orientation });
                     Row::Tabs
                 }
                 PaneControl::Breadcrumbs => Row::Breadcrumbs,
                 PaneControl::FindBar => Row::Find,
-                PaneControl::PaneGrid { actions, empty } => {
+                PaneControl::PaneGrid { actions, empty, corner, taskbar } => {
+                    area.dock = Dock::parse(&corner, &taskbar)?;
                     area.buttons = PaneButtons::parse(&actions)?;
                     area.empty = match empty.as_str() {
                         "" | "client.tab.new" => Empty::NewTab,
@@ -168,6 +241,15 @@ impl WorkspaceArea {
         Ok(area)
     }
 
+    /// Omitted attributes keep the native caret measurements.
+    pub fn with_cursor(mut self, thickness: Option<f64>, rounded: bool, glide: bool) -> Result<Self, String> {
+        if thickness.is_some_and(|v| !(0.5..=3.0).contains(&v)) {
+            return Err("Choose a cursor thickness from 0.5 to 3 pixels.".into());
+        }
+        self.cursor = CursorOptions { hundredths: thickness.map(|v| (v * 100.0).round() as u16), rounded, glide };
+        Ok(self)
+    }
+
     pub(super) fn has_tabs(self) -> bool {
         self.tabs.is_some()
     }
@@ -175,6 +257,11 @@ impl WorkspaceArea {
     fn orientation(self, native: ToolbarLayout, settings: Option<&SettingsModel>) -> Orientation {
         let Some(tabs) = self.tabs else { return Orientation::Above };
         if let Some(model) = settings {
+            // A former right-hand rail can still be the preferred side when
+            // the user switches back to a horizontal strip.
+            if tabs.orientation == Orientation::Below && model.text("client.setting.interface.toolbar.layout") == "above" {
+                return Orientation::Below;
+            }
             if tabs.orientation != Orientation::Preference && crate::settings::otalk::SETTINGS.iter().find(|s| s.id == "client.setting.interface.toolbar.layout").is_some_and(|s| model.at_default(s)) {
                 return tabs.orientation;
             }
@@ -189,6 +276,10 @@ impl WorkspaceArea {
         self.orientation(ToolbarLayout::Above, Some(settings)) == Orientation::Right
     }
 
+    pub(super) fn bottom_tabs(self, settings: &SettingsModel) -> bool {
+        self.orientation(ToolbarLayout::Above, Some(settings)) == Orientation::Below
+    }
+
     pub(super) fn empty_action(self) -> Option<(&'static str, &'static str)> {
         match self.empty {
             Empty::NewTab => Some(("New Terminal", "window.new")),
@@ -197,10 +288,14 @@ impl WorkspaceArea {
         }
     }
 
-    pub(super) fn install_buttons(self, child: Option<&Child<PanesView>>, cx: &mut olo_kit::Cx<RexWindow>) {
-        let buttons = cx.window_state::<PaneButtons>();
-        if *buttons != self.buttons {
-            *buttons = self.buttons;
+    fn install(self, preferences: Option<&SettingsModel>, child: Option<&Child<PanesView>>, cx: &mut olo_kit::Cx<RexWindow>) {
+        let cursor = self.cursor.look(preferences.and_then(SettingsModel::animation_time));
+        let dock = cx.window_state::<Option<Dock>>();
+        let moved = *dock != self.dock;
+        *dock = self.dock;
+        if moved || *cx.window_state::<PaneButtons>() != self.buttons || *cx.window_state::<terminal_pane::CursorLook>() != cursor {
+            *cx.window_state::<PaneButtons>() = self.buttons;
+            *cx.window_state::<terminal_pane::CursorLook>() = cursor;
             if let Some(child) = child {
                 child.update(cx, |_, cx| cx.invalidate());
             }
@@ -244,12 +339,14 @@ impl PaneFrame {
         let mut column = if rail.is_none() { column.relative() } else { column };
         for row in self.rows.into_iter().flatten() {
             column = column.children(match row {
+                Row::Tabs if self.position == Orientation::Below => None,
                 Row::Tabs => self.strip.take(),
                 Row::Breadcrumbs => self.crumbs.take(),
                 Row::Find => find.take(),
                 Row::Panes => panes.take(),
             });
         }
+        column = column.children(self.strip);
         let center = match rail {
             None => column,
             Some(strip) => {
@@ -274,7 +371,7 @@ impl RexWindow {
         cx: &mut olo_kit::Cx<Self>,
     ) -> PaneFrame {
         let area = self.presentation.panes;
-        area.install_buttons(self.panes_view.as_ref(), cx);
+        area.install(preferences, self.panes_view.as_ref(), cx);
         let position = area.orientation(settings.toolbar_layout, preferences);
         let side = matches!(position, Orientation::Left | Orientation::Right);
         let hide = preferences.map_or("always_show", |m| m.text("client.setting.interface.toolbar.auto_hide_toolbar"));
@@ -284,7 +381,7 @@ impl RexWindow {
         let mut frame = PaneFrame { rows: area.rows, position, strip: None, overlay: None, crumbs: None };
         let Some((host, session)) = session else { return frame };
         let tabs = area.strip(self.presentation.pinned.is_some(), hide, hover, reveal);
-        let strip = tabs.and_then(|options| self.session_strip(options, host, session, active_theme, preferences, cx));
+        let strip = tabs.and_then(|options| self.session_strip(Tabs { orientation: position, ..options }, host, session, active_theme, preferences, cx));
         if show_path {
             let rail = if side && !temporary && strip.is_some() { SIDE_WIDTH } else { 0. };
             frame.crumbs = self.child_crumbs(host, session, (width - rail).max(200.), cx);
@@ -318,7 +415,13 @@ impl RexWindow {
     fn session_strip(&self, tabs: Tabs, hk: &str, sess: &SessionView, active_theme: &TerminalTheme, preferences: Option<&SettingsModel>, cx: &olo_kit::Cx<Self>) -> Option<TabStrip> {
         let hub = the_hub().clone();
         let mut strip_tabs = Vec::new();
-        let tab_icons = preferences.filter(|_| tabs.icons).map(|model| preferences::appearance::TabIcons::new(model, active_theme));
+        let icons = preferences.filter(|_| tabs.icons).map(|model| {
+            let mut icons = preferences::appearance::TabIcons::new(model, active_theme);
+            icons.limit = tabs.icon_limit(icons.limit);
+            icons
+        });
+        let draw_icons = tabs.icons && icons.is_none_or(|icons| icons.limit > 0);
+        let tab_icons = icons.filter(|_| draw_icons);
         let mut extra_icons = Vec::new();
         let mut top_ids: Vec<String> = Vec::new();
         // Selecting a parent returns to the last child shown under it.
@@ -394,7 +497,7 @@ impl RexWindow {
                 let label = names.get(w_idx).cloned().unwrap_or_default();
                 // A waiting or error badge needs the space normally used by the loop.
                 let icon_help = if matches!(tab_act, AgentActivity::Blocked | AgentActivity::Error) { crate::agent::Help { keep_going: false, ..tab_help.clone() } } else { tab_help.clone() };
-                let icon_fn: Option<widgets::strip::PaintFn> = if !tabs.icons {
+                let icon_fn: Option<widgets::strip::PaintFn> = if !draw_icons {
                     None
                 } else if let Some(icons) = tab_icons {
                     Some(icons.icon(is_active_root, first.0, first.1, tab_act, icon_help))
@@ -538,7 +641,7 @@ impl RexWindow {
                     })
                     .unwrap_or((0, None, false));
                 let said = if finding { "Searching…".into() } else { find_said(&query, total, sel, None) };
-                (None, Some(find_bar(cx, ff, said, total > 0, cx.msg_with(|back: &bool| WinMsg::FindStep(*back)), cx.msg_with(|_: &()| WinMsg::FindClose))))
+                (None, Some(find_bar(cx, ff, said, !finding && total > 0, cx.msg_with(|back: &bool| WinMsg::FindStep(*back)), cx.msg_with(|_: &()| WinMsg::FindClose))))
             }
         } else {
             (None, None)
@@ -555,8 +658,24 @@ mod tests {
         PaneControl::TabStrip { new_tab: true, child_tabs: true, icons: true, orientation: orientation.into() }
     }
 
+    #[test]
+    fn the_workspace_validates_cursor_width_and_respects_reduced_motion() {
+        let panes = WorkspaceArea::default();
+        assert_eq!(panes.cursor.look(Some(Duration::from_millis(100))), terminal_pane::CursorLook::default());
+        for bad in [f64::NAN, f64::INFINITY, 0.49, 3.01] {
+            assert!(panes.with_cursor(Some(bad), true, true).is_err());
+        }
+        for width in [0.5, 1.5, 3.0] {
+            let cursor = panes.with_cursor(Some(width), true, true).unwrap().cursor;
+            let configured = cursor.look(Some(Duration::from_millis(100)));
+            assert_eq!(configured.thickness, Some(width as f32));
+            assert!(configured.rounded && configured.glide.is_some());
+            assert_eq!(cursor.look(None).glide, None);
+        }
+    }
+
     fn grid(names: &[&str], empty: &str) -> PaneControl {
-        PaneControl::PaneGrid { actions: names.iter().map(|s| s.to_string()).collect(), empty: empty.into() }
+        PaneControl::PaneGrid { actions: names.iter().map(|s| s.to_string()).collect(), empty: empty.into(), corner: String::new(), taskbar: Vec::new() }
     }
 
     fn area(strip: Option<PaneControl>) -> WorkspaceArea {
@@ -579,6 +698,28 @@ mod tests {
         assert_eq!(native.strip(false, "hidden", false, false), None);
         assert!(native.strip(false, "hidden", false, true).is_some());
         assert!(native.strip(false, "on_hover", true, false).is_some());
+    }
+
+    #[test]
+    fn a_saved_side_wins_over_bottom_tabs_and_limits_the_icons() {
+        let mut settings = SettingsModel::from_native(&Settings::default());
+        let below = area(Some(tabs("below")));
+        assert!(below.bottom_tabs(&settings));
+        let count = "client.setting.interface.tabs.count";
+        for request in [0, 2, 12] {
+            settings.apply(count, &json!({"value":request})).unwrap();
+            let saved = settings.number(count) as usize;
+            assert_eq!(saved, request);
+            for (hint, maximum) in [("left", 3), ("right", 3), ("above", 5), ("below", 5)] {
+                assert_eq!(area(Some(tabs(hint))).tabs.unwrap().icon_limit(saved), saved.min(maximum));
+            }
+        }
+        settings.apply("client.setting.interface.toolbar.layout", &json!({"value":"left"})).unwrap();
+        assert!(!below.bottom_tabs(&settings));
+        settings.apply("client.setting.interface.toolbar.layout", &json!({"value":"right"})).unwrap();
+        assert!(below.right_tabs(&settings));
+        settings.apply("client.setting.interface.toolbar.layout", &json!({"value":"above"})).unwrap();
+        assert!(below.bottom_tabs(&settings));
     }
 
     #[test]

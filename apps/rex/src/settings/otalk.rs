@@ -4,6 +4,7 @@
 
 mod catalog;
 mod contract;
+mod library;
 mod profile;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub use catalog::SETTINGS;
 pub(crate) use contract::SOUNDS;
 pub use contract::{Channels, Kind, spec};
+pub use library::ThemeEdit;
 pub(crate) use profile::initialized;
 pub use profile::{current, initialize, update};
 pub use themes::resolve_theme;
@@ -219,6 +221,8 @@ struct Choices {
     values: BTreeMap<String, Value>,
     #[serde(default)]
     palettes: BTreeMap<String, olo_rex_vt::TerminalTheme>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    custom_themes: BTreeMap<String, library::SavedTheme>,
     #[serde(default)]
     last_right: bool,
 }
@@ -233,7 +237,7 @@ pub struct SettingsModel {
 
 impl SettingsModel {
     pub fn from_native(native: &Settings) -> Self {
-        let mut choices = Choices { values: SETTINGS.iter().map(|s| (s.id.into(), s.default_value())).collect(), palettes: BTreeMap::new(), last_right: false };
+        let mut choices = Choices { values: SETTINGS.iter().map(|s| (s.id.into(), s.default_value())).collect(), palettes: BTreeMap::new(), custom_themes: BTreeMap::new(), last_right: false };
         let v = &mut choices.values;
         let scheme = match native.scheme_choice {
             SchemeChoice::Auto => "auto",
@@ -540,14 +544,15 @@ impl SettingsModel {
             "dark_themes" => dark,
             _ => false,
         };
+        let (spacing, spacing_unit) = contract::character_spacing(self.text("client.setting.terminal.advanced_fonts.character_spacing")).unwrap_or_default();
         Typography {
             family: self.optional("client.setting.terminal.typography.font"),
             line_height: self.number("client.setting.terminal.typography.line_height"),
-            spacing: self.text("client.setting.terminal.advanced_fonts.character_spacing").parse().unwrap_or(0.),
+            spacing,
             padding: (self.number("client.setting.interface.pane_padding.horizontal"), self.number("client.setting.interface.pane_padding.vertical")),
             contrast: if self.flag("client.setting.terminal.colors.contrast") { olo_rex_term::settings::MINIMUM_CONTRAST } else { 1. },
             bold_bright,
-            pane: self.pane_style(),
+            pane: self.pane_style(spacing_unit),
         }
     }
 
@@ -572,7 +577,7 @@ impl SettingsModel {
         Some((effect, duration))
     }
 
-    fn pane_style(&self) -> olo_rex_term::settings::PaneStyle {
+    fn pane_style(&self, spacing_unit: olo_rex_term::settings::SpacingUnit) -> olo_rex_term::settings::PaneStyle {
         use olo_rex_term::settings::{PaddingFill, PaneStyle, SelectionColor};
         let emphasis = self.text("client.setting.terminal.advanced_fonts.bold_italic");
         let selection = |id| match self.text(id) {
@@ -589,6 +594,7 @@ impl SettingsModel {
         };
         let fallbacks = self.text("client.setting.terminal.advanced_fonts.fallback_fonts").split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
         PaneStyle {
+            spacing_unit,
             face: self.optional("client.setting.terminal.typography.style").filter(|s| !s.eq_ignore_ascii_case("regular")),
             bold: matches!(emphasis, "both" | "bold_only"),
             italic: matches!(emphasis, "both" | "italic_only"),

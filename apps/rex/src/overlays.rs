@@ -24,7 +24,12 @@ pub struct ActiveOverlay {
     query: String,
     pub field: Child<TextField>,
     pub size: Option<olo_kit::Size<olo_kit::Pixels>>,
+    // The prompt's order is fixed. Cache only the matching row positions
+    // and keep selections by server ID, including rows hidden by a filter.
+    filtered: Vec<usize>,
     selected_idx: Option<usize>,
+    first: usize,
+    wheel_pixels: f32,
     checked_ids: HashSet<String>,
 }
 
@@ -57,23 +62,38 @@ impl ActiveOverlay {
         let checked_ids = items.iter().filter(|it| it.selected).map(|it| it.id.clone()).collect();
         // Undo history and a pending paste belong to this prompt alone.
         let field = olo_kit::widgets::text_field(cx, |f| f.name(spec.title.clone()).hint(spec.placeholder.clone().unwrap_or_default()).keeps_enter().with_text(query.clone()));
-        let mut picker = Self { call, target, req, query, field, size: None, selected_idx: None, checked_ids };
-        picker.selected_idx = picker.suggested(true);
+        let mut picker = Self { call, target, req, query, field, size: None, filtered: Vec::new(), selected_idx: None, first: 0, wheel_pixels: 0., checked_ids };
+        picker.rebuild(true);
         Some(picker)
     }
 
+    fn rebuild(&mut self, initial: bool) {
+        self.first = 0;
+        self.wheel_pixels = 0.;
+        if self.req.prompt.kind != "pick" {
+            return;
+        }
+        self.filtered.clear();
+        for (index, item) in self.req.prompt.items.iter().flatten().enumerate() {
+            let labels = [Some(item.title.as_str()), item.subtitle.as_deref(), item.detail.as_deref()];
+            if self.query.is_empty() || labels.into_iter().flatten().any(|label| fuzzy_score(label, &self.query).is_some()) {
+                self.filtered.push(index);
+            }
+        }
+        self.selected_idx = self.suggested(initial);
+    }
+
     fn matches(&self) -> impl Iterator<Item = &olo_rex_client::PromptItem> {
-        self.req
-            .prompt
-            .items
-            .iter()
-            .flatten()
-            .filter(|it| self.query.is_empty() || [Some(it.title.as_str()), it.subtitle.as_deref(), it.detail.as_deref()].into_iter().flatten().any(|field| fuzzy_score(field, &self.query).is_some()))
+        let items = self.req.prompt.items.as_deref().unwrap_or_default();
+        self.filtered.iter().map(move |&index| &items[index])
     }
 
     // A filter can suggest rows without choosing one. When text is an
     // answer, only a unique title or an explicit selection identifies a row.
     fn suggested(&self, initial: bool) -> Option<usize> {
+        if self.filtered.is_empty() {
+            return None;
+        }
         let free = self.req.prompt.allow_other && !self.query.is_empty();
         if initial && let Some(i) = self.matches().position(|it| it.selected && (!free || it.title == self.query)) {
             return Some(i);
@@ -93,20 +113,64 @@ impl ActiveOverlay {
     pub fn filter(&mut self, text: String) {
         if text != self.query {
             self.query = text;
-            self.selected_idx = self.suggested(false);
+            self.rebuild(false);
         }
     }
 
     pub fn step(&mut self, forward: bool) {
-        let next = match (self.selected_idx, forward) {
-            (Some(i), true) => i + 1,
-            (Some(i), false) => i.saturating_sub(1),
-            (None, true) => 0,
-            (None, false) => self.matches().count().saturating_sub(1),
+        self.advance(forward, 1);
+    }
+
+    fn advance(&mut self, forward: bool, amount: usize) {
+        let Some(last) = self.filtered.len().checked_sub(1) else { return };
+        let index = match (self.selected_idx, forward) {
+            (Some(i), true) => i.saturating_add(amount),
+            (Some(i), false) => i.saturating_sub(amount),
+            (None, true) => self.first,
+            (None, false) if self.first != 0 => self.first,
+            (None, false) => last,
         };
-        if self.matches().nth(next).is_some() {
-            self.selected_idx = Some(next);
+        self.selected_idx = Some(index.min(last));
+        self.wheel_pixels = 0.;
+    }
+
+    fn layout(&self, height: f32) -> Layout {
+        Layout::new(self.size.map_or(height, |s| f32::from(s.height)), self.req.action.is_some())
+    }
+
+    fn start(&self, rows: usize) -> usize {
+        let first = self.first.min(self.filtered.len().saturating_sub(rows));
+        self.selected_idx.map_or(first, |index| first.min(index).max(index.saturating_sub(rows - 1)))
+    }
+
+    pub fn page(&mut self, forward: bool, height: f32) {
+        let rows = self.layout(height).rows;
+        let top = self.start(rows);
+        self.advance(forward, rows);
+        self.first = if forward { top.saturating_add(rows) } else { top.saturating_sub(rows) };
+    }
+
+    pub fn wheel(&mut self, event: &olo_kit::ScrollWheelEvent, height: f32) -> bool {
+        let rows = self.layout(height).rows;
+        if self.filtered.len() <= rows {
+            return false;
         }
+        let stride = ROW + GAP;
+        self.wheel_pixels -= f32::from(event.delta.pixel_delta(px(stride)).y);
+        let delta = (self.wheel_pixels / stride) as isize;
+        self.wheel_pixels %= stride;
+        let first = self.start(rows);
+        let next = first.saturating_add_signed(delta).min(self.filtered.len() - rows);
+        if next == first {
+            return false;
+        }
+        self.first = next;
+        // Browsing must never choose an item. Return cannot submit a row
+        // that moved out of view. Checked items survive scrolling.
+        if self.selected_idx.is_some_and(|i| !(next..next + rows).contains(&i)) {
+            self.selected_idx = None;
+        }
+        true
     }
 
     pub fn toggle(&mut self, id: Option<&str>) {
@@ -288,17 +352,34 @@ pub fn render_active_overlay(
     let prompt = &overlay.req.prompt;
     let confirm = prompt.confirm.as_deref().unwrap_or("Confirm").to_owned();
     let size = overlay.size.unwrap_or_else(|| cx.viewport_size());
-    let layout = Layout::new(f32::from(size.height), overlay.req.action.is_some());
+    let layout = overlay.layout(f32::from(size.height));
     let width = (f32::from(size.width) - 2.0 * m::WINDOW_INSET).min(CARD) - 2.0 * layout.inset;
     let confirm_width = (width - olo_kit::widgets::button_width("Cancel", false) - m::SPACING).max(m::BUTTON_MIN_WIDTH);
     let mut body = div().flex().flex_col().gap(px(layout.gap)).w_full();
     if let Some(action) = &overlay.req.action {
         body = body.child(StringView::new(action.clone()).height(layout.label).size(style::SMALL_SIZE).cut(true));
     }
-    body = body.child(StringView::new(prompt.title.clone()).height(layout.label).bold(true).cut(true)).child(TextControl::new(cx, &overlay.field));
+    let title = StringView::new(prompt.title.clone()).height(layout.label).bold(true).cut(true);
+    if prompt.kind == "pick" && prompt.multiple {
+        body = body.child(
+            div()
+                .w_full()
+                .flex()
+                .gap(px(m::SPACING))
+                .child(div().flex_1().min_w_0().child(title))
+                .child(StringView::new(olo_kit::tr!("{} selected", overlay.checked_ids.len())).height(layout.label).dim(true)),
+        );
+    } else {
+        body = body.child(title);
+    }
+    body = body.child(TextControl::new(cx, &overlay.field));
     if prompt.kind == "pick" {
         let mut list = div().flex().flex_col().gap(px(GAP)).w_full();
-        let start = overlay.selected_idx.unwrap_or_default().saturating_sub(layout.rows - 1);
+        let start = overlay.start(layout.rows);
+        if overlay.filtered.is_empty() {
+            let message = if overlay.query.is_empty() { "No choices available." } else { "No matching choices." };
+            list = list.child(StringView::new(message).height(ROW).dim(true).cut(true));
+        }
         for (rank, it) in overlay.matches().enumerate().skip(start).take(layout.rows) {
             let selected = Some(rank) == overlay.selected_idx;
             let checked = prompt.multiple.then(|| overlay.checked_ids.contains(&it.id));

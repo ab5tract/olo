@@ -28,6 +28,8 @@ pub(super) struct Presentation {
 #[derive(Clone, Copy)]
 pub enum TerminalSheet {
     Appearance,
+    Palette,
+    Permissions,
     Shortcuts,
     Agents,
     Migration,
@@ -39,6 +41,8 @@ impl TerminalSheet {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "appearance" => Self::Appearance,
+            "palette" => Self::Palette,
+            "permissions" => Self::Permissions,
             "shortcuts" => Self::Shortcuts,
             "agents" => Self::Agents,
             "migration" => Self::Migration,
@@ -51,6 +55,8 @@ impl TerminalSheet {
         match self {
             Self::Host(_, title) => title,
             Self::Appearance => "Appearance…",
+            Self::Palette => "Command Palette…",
+            Self::Permissions => "Host Permissions…",
             Self::Shortcuts => "Shortcuts…",
             Self::Agents => "Set Up Coding Agents…",
             Self::Migration => "Import Settings…",
@@ -60,6 +66,7 @@ impl TerminalSheet {
 }
 
 pub struct TerminalLayout {
+    pub resume: String,
     pub navigator: Option<navigation_rail::Navigator>,
     pub panes: WorkspaceArea,
     pub status: Option<status_parts::StatusParts>,
@@ -111,6 +118,7 @@ impl TerminalSurface {
     pub fn configure(&self, navigation: &str, setup: &str, layout: TerminalLayout, cx: &mut WindowCx) {
         self.0.update(cx, |p, cx| {
             if crate::alternate::profile().is_some() {
+                p.presentation.guide.remember(&layout.resume);
                 let current = p.presentation.guide.accepts(p);
                 p.presentation.guide.frame(setup, current, cx);
             }
@@ -121,9 +129,12 @@ impl TerminalSurface {
                     let _ = sender.send(());
                 });
             }
-            let TerminalLayout { navigator, panes, status, menus } = layout;
+            let TerminalLayout { navigator, panes, status, menus, .. } = layout;
             let navigation = if navigation == "focus" || navigator.is_none() { "focus" } else { navigator.as_ref().and_then(|n| n.mode()).unwrap_or(navigation) };
             if p.presentation.navigator != navigator || p.presentation.panes != panes || p.presentation.status_parts != status || p.presentation.menus.as_ref() != menus.as_slice() {
+                if p.presentation.navigator != navigator {
+                    activity_window::configure(p.id, navigator.as_ref());
+                }
                 p.presentation.navigator = navigator;
                 p.presentation.panes = panes;
                 p.presentation.status_parts = status;
@@ -133,16 +144,34 @@ impl TerminalSurface {
             if p.presentation.pinned.is_some() || p.presentation.last_navigation == Some(navigation) {
                 return;
             }
-            match navigation {
+            // A click can change the sidebar between a worker request and
+            // its reply. Let the next draw report that choice first.
+            if p.presentation.last_navigation.is_some_and(|mode| mode != p.navigation_mode()) {
+                return;
+            }
+            let applied = match navigation {
                 "focus" => {
                     p.side_pane.set_collapsed(true);
                     p.side_pane.show_rest();
                     p.focus.focus(cx);
                     cx.invalidate();
+                    "focus"
                 }
-                "sessions" => p.local_action("app.view_sessions", cx),
-                "activity" => p.local_action("app.view_activity", cx),
-                _ => {}
+                "sessions" => {
+                    p.local_action("app.view_sessions", cx);
+                    "sessions"
+                }
+                "activity" => {
+                    p.local_action("app.view_activity", cx);
+                    "activity"
+                }
+                _ => return,
+            };
+            // Report the opening state once. After that, a VM reply can
+            // trail a second sidebar toggle. Sending each reply back as
+            // fresh input would keep the two views alternating.
+            if p.presentation.last_navigation.is_some() {
+                p.presentation.last_navigation = Some(applied);
             }
         })
     }
@@ -152,6 +181,8 @@ impl TerminalSurface {
             let result = match sheet {
                 TerminalSheet::Host(id, _) => return p.open_host_tool(id, cx),
                 TerminalSheet::Appearance => preferences::open(Some("client.setting.interface.appearance.style")),
+                TerminalSheet::Palette => return p.execute_action("client.palette.toggle", None, cx),
+                TerminalSheet::Permissions => return p.execute_action("client.permissions", None, cx),
                 TerminalSheet::Shortcuts => return p.execute_action("client.shortcuts.edit", None, cx),
                 TerminalSheet::Agents => migration::agents(),
                 TerminalSheet::Migration => migration::open(),
@@ -193,15 +224,19 @@ impl TerminalSurface {
 }
 
 impl RexWindow {
-    pub(super) fn report_navigation(&mut self, cx: &mut olo_kit::Cx<Self>) {
-        self.report_host_tools(cx);
-        let mode = if self.side_pane.collapsed() {
+    fn navigation_mode(&self) -> &'static str {
+        if self.side_pane.collapsed() {
             "focus"
         } else if the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).settings.sidebar_mode == SidebarMode::Sessions {
             "sessions"
         } else {
             "activity"
-        };
+        }
+    }
+
+    pub(super) fn report_navigation(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        self.report_host_tools(cx);
+        let mode = self.navigation_mode();
         if self.presentation.last_navigation.replace(mode) != Some(mode) {
             cx.emit(mode.to_owned());
         }
@@ -229,7 +264,7 @@ impl RexWindow {
     // A transient strip floats over the terminal. Moving the pointer
     // across the edge never sends a resize to a remote process.
     pub(super) fn transient_strip(&self, strip: Element, side: bool, hover: bool, shown: bool, cx: &olo_kit::Cx<Self>) -> Element {
-        let mut region = div().absolute().top(px(0.)).hover_key("rex-transient-tabs").on_hover(cx.listener(move |v: &mut Self, inside: &bool, cx| {
+        let mut region = div().absolute().hover_key("rex-transient-tabs").on_hover(cx.listener(move |v: &mut Self, inside: &bool, cx| {
             if v.presentation.toolbar_hover != *inside {
                 v.presentation.toolbar_hover = *inside;
                 if hover || shown {
@@ -237,6 +272,8 @@ impl RexWindow {
                 }
             }
         }));
+        let below = !side && self.presentation.panes.bottom_tabs(&crate::settings::otalk::current());
+        region = if below { region.bottom(px(0.)) } else { region.top(px(0.)) };
         if side {
             region = region.h_full().w(px(if shown { widgets::STRIP_SIDE_WIDTH } else { m::TIGHT }));
             region = if self.presentation.panes.right_tabs(&crate::settings::otalk::current()) { region.right(px(0.)) } else { region.left(px(0.)) };
@@ -244,5 +281,88 @@ impl RexWindow {
             region = region.left(px(0.)).w_full().h(px(if shown { widgets::STRIP_HEIGHT } else { m::TIGHT }));
         }
         if shown { region.occlude().child(strip) } else { region }
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    use navigation_rail::{NavigationItem, NavigationList, Navigator};
+    use olo_kit::lint::drawn;
+
+    struct Host {
+        surface: TerminalSurface,
+        requests: Vec<String>,
+    }
+
+    impl View for Host {
+        type Message = ();
+
+        fn body(&mut self, _: &mut olo_kit::Cx<Self>) -> Element {
+            self.surface.element()
+        }
+    }
+
+    fn layout(mode: &str) -> TerminalLayout {
+        let sessions = NavigationItem::new("Sessions", "sessions", "", NavigationList::HostTree, None).unwrap();
+        let activity = NavigationItem::new("Activity", "activity", "", NavigationList::ActivityList, None).unwrap();
+        TerminalLayout { resume: String::new(), navigator: Some(Navigator::new(mode, vec![sessions, activity]).unwrap()), panes: WorkspaceArea::default(), status: None, menus: vec![] }
+    }
+
+    #[test]
+    fn delayed_sidebar_replies_do_not_restart_the_navigation_cycle() {
+        let Some(desk) = client_tests::Desk::open("ui::embedded::navigation_tests::delayed_sidebar_replies_do_not_restart_the_navigation_cycle") else { return };
+        desk.hub.state.lock().unwrap().settings.sidebar_mode = SidebarMode::Sessions;
+        let host = olo_kit::open_window(WindowOptions::new("Sidebar", 900., 600.), |cx| {
+            let surface = TerminalSurface::new(cx, None, None);
+            surface.subscribe(cx, |host: &mut Host, event, _| {
+                if matches!(event.as_str(), "sessions" | "activity" | "focus") {
+                    host.requests.push(event.clone());
+                }
+            });
+            Host { surface, requests: Vec::new() }
+        });
+        let drain = || drawn(&host, |cx| cx.update_main_view(|view: &mut Host, _| std::mem::take(&mut view.requests)).unwrap());
+        host.update(|app, cx| {
+            app.surface.configure("sessions", "", layout("sessions"), cx);
+            app.surface.0.update(cx, |v, cx| v.report_navigation(cx));
+        });
+        assert_eq!(drain(), ["sessions"]);
+
+        // Two user changes can reach the worker before the first reply.
+        host.update(|app, cx| {
+            app.surface.0.update(cx, |v, cx| {
+                v.side_pane.set_collapsed(true);
+                v.report_navigation(cx);
+                v.side_pane.set_collapsed(false);
+                v.report_navigation(cx);
+            });
+        });
+        let pending = drain();
+        assert_eq!(pending, ["focus", "sessions"]);
+        for mode in pending {
+            host.update(move |app, cx| {
+                app.surface.configure(&mode, "", layout(&mode), cx);
+                app.surface.0.update(cx, |v, cx| {
+                    assert_eq!(v.side_pane.collapsed(), mode == "focus");
+                    v.report_navigation(cx);
+                });
+            });
+        }
+        assert_eq!(drain(), Vec::<String>::new());
+
+        // A third choice reached the window before the worker's older
+        // reply and has yet to be reported. Keep that choice intact.
+        host.update(|app, cx| {
+            app.surface.0.update(cx, |v, cx| v.local_action("app.view_activity", cx));
+            app.surface.configure("focus", "", layout("focus"), cx);
+            app.surface.0.update(cx, |v, cx| {
+                assert_eq!(v.navigation_mode(), "activity");
+                v.report_navigation(cx);
+                v.report_navigation(cx);
+            });
+        });
+        assert_eq!(drain(), ["activity"]);
+        host.close();
     }
 }

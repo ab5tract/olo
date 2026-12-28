@@ -634,6 +634,11 @@ pub(crate) struct CommandTarget {
 }
 
 impl CommandTarget {
+    pub(crate) fn palette_location(&self) -> Option<(&str, Option<&str>, Option<&str>)> {
+        let from = &self.owner.selection;
+        from.pinned.is_none().then_some((from.host.as_str(), from.session.as_deref(), from.tab.as_deref()))
+    }
+
     pub(crate) fn connection(&self) -> Option<&olo_rex_client::ControlClient> {
         self.source.as_ref().map(|s| &s.control)
     }
@@ -649,7 +654,7 @@ impl CommandTarget {
         Ok(Self { owner, source, config })
     }
 
-    fn check(&self, view: &RexWindow, action: &str) -> Result<(), String> {
+    fn check(&self, view: &RexWindow, action: &str) -> Result<keymap::KeyTarget, String> {
         let before = &self.owner.selection;
         let changed = "The workspace changed. Choose the command again.";
         if self.owner.id != view.id || view.active_host != before.host || view.active_session != before.session {
@@ -686,18 +691,25 @@ impl CommandTarget {
         {
             return Err("The Rex configuration changed. Choose the command again.".into());
         }
-        Ok(())
+        Ok(target)
     }
 
     pub(crate) fn run(&self, action: String, args: Option<Value>) {
         let target = self.clone();
         self.owner.handle.update(move |view, cx| {
-            if let Err(reason) = target.check(view, &action) {
-                ProviderRun::refused(reason).local(view.id);
-                return;
-            }
+            let kind = match target.check(view, &action) {
+                Ok(kind) => kind,
+                Err(reason) => {
+                    ProviderRun::refused(reason).local(view.id);
+                    return;
+                }
+            };
             cx.activate_window();
-            view.execute_action(&action, args, cx);
+            if matches!(kind, keymap::KeyTarget::Server | keymap::KeyTarget::Block) {
+                view.server_action(action, args, kind == keymap::KeyTarget::Block, "palette").local(view.id);
+            } else {
+                view.execute_action(&action, args, cx);
+            }
         });
     }
 }

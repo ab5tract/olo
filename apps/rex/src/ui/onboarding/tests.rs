@@ -6,6 +6,20 @@ fn step(generation: u64, page: Page) -> Step {
 }
 
 #[test]
+fn a_dismissed_setup_never_redirects_a_server_step_or_an_unknown_page() {
+    let mut guide = Guide::default();
+    assert_eq!(guide.entry(), "welcome");
+    guide.remember("migrate");
+    assert_eq!(guide.entry(), "migrate");
+    assert_eq!(guide.mirror.show("welcome"), Some("welcome"));
+    assert_eq!(guide.mirror.frame("welcome"), (false, None));
+    for invalid in ["", "open", "permissions", "client.agents.setup", "setup:devices"] {
+        guide.remember(invalid);
+        assert_eq!(guide.entry(), "welcome");
+    }
+}
+
+#[test]
 fn an_empty_step_means_welcome_only_on_a_fresh_visit() {
     let fresh = Step::read(&json!({"generation":0})).unwrap();
     assert_eq!(fresh, step(0, "welcome"));

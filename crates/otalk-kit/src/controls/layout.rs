@@ -7,7 +7,7 @@ mod groups;
 use super::*;
 use olo_kit::{
     Bounds, FontWeight, Pixels,
-    widgets::{button_width_of, check_box_width},
+    widgets::{button_width, button_width_of, check_box_width},
 };
 
 #[derive(Default, Clone, Copy)]
@@ -155,6 +155,7 @@ pub(super) struct Flow<'a> {
     pub(super) month_space: Option<f32>,
     pub(super) pane_end: bool,
     pub(super) meter: bool,
+    meter_row_gap: Option<f32>,
     pub(super) keypad: bool,
     pub(super) math_keypad: bool,
     pub(super) line_height: Option<f32>,
@@ -185,6 +186,23 @@ impl Flow<'_> {
     pub(super) fn unstyled(self) -> Self {
         // A title and caption in a plain Column still share the row's pitch.
         Self { width: self.width, viewport: self.viewport, line_height: self.line_height, item_font: self.item_font, action_row: self.action_row, ..Default::default() }
+    }
+
+    pub(super) fn stack(self, parent: &Node) -> Self {
+        let mut flow = self.unstyled();
+        if parent.kind == "Row" && !parent.flag("wrap") {
+            // A column with two controls sets both row centers for a
+            // neighboring meter. Use its actual gap, including zero.
+            flow.meter_row_gap = children(parent).find_map(|column| {
+                if column.kind != "Column" || column.number("pad").is_some() || column.flag("wrap") {
+                    return None;
+                }
+                let mut rows = children(column);
+                let standard = |c: &Node| matches!(c.kind.as_str(), "Field" | "Button" | "Choices" | "Stepper") && control_height(c).is_none();
+                (standard(rows.next()?) && standard(rows.next()?) && rows.next().is_none()).then(|| column.number("gap").unwrap_or_default())
+            });
+        }
+        flow
     }
 
     fn inside(self, width: f32) -> Self {
@@ -222,7 +240,9 @@ pub(super) fn fits_subject(n: &Node, width: f32, icon: f32, size: f32) -> bool {
 fn natural(n: &Node) -> f32 {
     n.number("width").unwrap_or_else(|| match n.kind.as_str() {
         "CommandMenu" => button_width_of(n.string("label").to_owned(), false) + m::CONTROL_PAD,
-        "TerminalTool" => button_width_of(olo_rex::TerminalSheet::named(n.string("sheet")).map_or("Unavailable", |s| s.title()).to_owned(), false),
+        "ThemeTool" => button_width(olo_rex::preferences::ThemeEdit::label(n.string("operation")).unwrap_or("Unavailable"), false),
+        "ColorPicker" => 160.,
+        "TerminalTool" => button_width(olo_rex::TerminalSheet::named(n.string("sheet")).map_or("Unavailable", |s| s.title()), false),
         "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
         "Check" | "Switch" => check_box_width(n.string("label")),
         "Stepper" => stepper::width(n),
@@ -1074,7 +1094,14 @@ impl Controls {
                     line = line.flex_col().gap(px(olo_kit::widgets::STATUS_GAP)).child(heading).child(draw(value, false, status));
                 }
                 // Keep the slider focused when its icon appears or disappears.
-                let meter = div().id("meter").flex().flex_col().min_w_0().gap(px(olo_kit::widgets::STATUS_GAP)).child(line).child(draw(bar, false, cell));
+                let mut track = draw(bar, false, cell);
+                let mut gap = olo_kit::widgets::STATUS_GAP;
+                if let Some(spacing) = flow.meter_row_gap.filter(|_| needed <= room) {
+                    gap = spacing;
+                    line = line.min_h(px(m::CONTROL_HEIGHT));
+                    track = div().flex().flex_col().justify_center().min_h(px(m::CONTROL_HEIGHT)).child(track);
+                }
+                let meter = div().id("meter").flex().flex_col().min_w_0().gap(px(gap)).child(line).child(track);
                 root = root.flex_shrink_0();
                 if alongside {
                     root = root.items_center().child(stretch(meter, 1.));
@@ -1558,5 +1585,22 @@ impl Controls {
             _ => unreachable!(),
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn native_tool_width_uses_the_caption_on_the_button() {
+        crate::catalog::test_language::in_language("de", || {
+            let _lint = olo_kit::lint::Lint::new();
+            for (kind, prop, action, caption) in [("TerminalTool", "sheet", "host-agent", "SSH-Agent …"), ("ThemeTool", "operation", "load", "Thema laden")] {
+                let mut node = Node { kind: kind.into(), ..Node::default() };
+                node.props.insert(prop.into(), action.into());
+                assert_eq!(natural(&node), button_width_of(caption.to_owned(), false));
+            }
+        });
     }
 }

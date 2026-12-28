@@ -26,6 +26,8 @@ use otalk_package::Registry;
 use otalk_runtime::{Node, View};
 use serde_json::Value;
 
+mod cases;
+
 type Words = HashMap<String, String>;
 
 // Each list starts at zero. The app catalog and the desktop can use different languages.
@@ -44,6 +46,7 @@ pub(crate) struct Catalog {
 }
 
 enum Binding {
+    Cases { property: String, names: HashMap<String, String> },
     Caption { property: String, message: Message },
     Headings(BTreeMap<usize, (String, String)>),
     Labels { property: String, labels: BTreeMap<usize, (String, String)> },
@@ -72,6 +75,20 @@ fn translate_parts(children: &mut [Node], property: &str, translated: &str) {
 impl Binding {
     fn apply(&self, node: &mut Node, number_words: &[String]) {
         match self {
+            Self::Cases { property, names } => {
+                let translate = |value: &mut Value| {
+                    if let Value::String(text) = value
+                        && let Some(target) = names.get(text)
+                    {
+                        text.clone_from(target);
+                    }
+                };
+                match node.props.get_mut(property) {
+                    Some(Value::Array(items)) => items.iter_mut().for_each(translate),
+                    Some(value) => translate(value),
+                    None => {}
+                }
+            }
             Self::Caption { property, message } => {
                 if let Some(Value::String(s)) = node.props.get_mut(property)
                     && let Some(localized) = message.render(s, number_words)
@@ -491,6 +508,12 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
         .enumerate()
         .filter_map(|(i, arg)| {
             let property = arg.name.as_deref().or_else(|| definition.args.get(i).map(|p| p.name.as_ref()))?;
+            if matches!(parts.as_slice(), [Part::Plain(_)])
+                && matches!((definition.name.as_ref(), property), ("Text", "content") | ("Button", "label") | ("Choices", "options"))
+                && let Some(binding) = cases::bind(&arg.value, &format!("{prefix}.{property}"), offset, program, english, language, layers)
+            {
+                return Some(binding);
+            }
             let matrix = definition.name.as_ref() == "ToggleMatrix";
             let axis = matrix && matches!(property, "rows" | "columns" | "short_rows" | "short_columns");
             if (axis || matches!((definition.name.as_ref(), property), ("DataTable", "headings") | ("Choices", "options")))
@@ -511,7 +534,8 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
             let caption = match property {
                 "mark" if definition.name.as_ref() == "DatePicker" => &arg.value,
                 "empty" | "locked" | "problem" if matrix => matrix_message(&arg.value)?,
-                "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "action" | "cancel_label" | "detail" | "empty" | "unit" => &arg.value,
+                "action" if definition.name.as_ref() == "Confirmation" => &arg.value,
+                "label" | "short" | "title" | "content" | "hint" | "name" | "tip" | "question" | "cancel_label" | "detail" | "empty" | "unit" => &arg.value,
                 _ => return None,
             };
             let key = format!("{prefix}.{property}");
@@ -523,7 +547,7 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
 
 #[cfg(test)]
 #[path = "../../../tools/dev/test_language.rs"]
-mod test_language;
+pub(crate) mod test_language;
 
 #[cfg(test)]
 mod tests {
@@ -628,6 +652,104 @@ mod tests {
         let mut vm = Runtime::new(Arc::new(package.effective(&[])?.compile(&[])?))?;
         vm.open()?;
         Ok((vm, Catalog::read(&package.files, "de")))
+    }
+
+    #[test]
+    fn german_rex_uses_page_captions_without_renaming_commands_or_themes() -> Result<()> {
+        let (mut vm, mut words) = german_demo("rex")?;
+        vm.advance(0)?;
+        let mut view = vm.render(1080., 700.)?;
+        words.translate(&mut view, vm.program());
+        let page = view.walk().find(|n| n.key == "active-sessions").unwrap();
+        assert_eq!(page.props["title"], "Sitzungen auf diesem Host");
+        assert_eq!(page.props["groups"], json!(["sessions"]));
+        assert_eq!(page.props["hint"], "Sitzung suchen …");
+        assert!(view.walk().any(|n| n.kind == "CommandItem" && n.props.get("command") == Some(&json!("session.switch"))));
+        let colors = view.walk().find(|n| n.key == "theme-colors").unwrap();
+        assert_eq!(colors.label(), "Themenfarben");
+        vm.invoke(colors.callbacks["press"], &[])?;
+        let mut active = vm.render(1080., 700.)?;
+        words.translate(&mut active, vm.program());
+        let load = active.walk().find(|n| n.key == "load-theme").unwrap();
+        assert_eq!(load.props["operation"], "load");
+        assert_eq!(load.props["name"], "Thema laden");
+        assert_eq!(active.walk().find(|n| n.key == "close-colors").unwrap().label(), "Fertig");
+        Ok(())
+    }
+
+    #[test]
+    fn only_fixed_outcomes_can_use_a_catalog_case() {
+        let mut vm = runtime(
+            r#"record DocumentCaption { title: Text }
+            fn mixed(title: Text) -> Text {
+                if title.is_empty { return "Empty" }
+                title
+            }
+            app Captions {
+                state row = DocumentCaption(title: "Save")
+                state visible = true
+                view {
+                    Text(row.title, id: "file")
+                    Text(mixed(row.title), id: "mixed")
+                    Text(if visible { "Save" } else { row.title }, id: "part")
+                    Choices([row].map(r => r.title), 0, id: "items", change: i => visible = i == 0)
+                    Button(if visible { "Save" } else { "Show" }, id: "flip", press: () => visible = !visible)
+                }
+            }"#,
+        );
+        let mut words = catalog(
+            "de",
+            json!({"file.content.case.0":"Save", "mixed.content.case.0":"Save", "part.content.case.0":"Save",
+                   "items.options.case.0":"Save", "flip.label.case.0":"Save", "flip.label.case.1":"Older"}),
+            json!({"file.content.case.0":"Sichern", "mixed.content.case.0":"Sichern", "part.content.case.0":"Sichern",
+                   "items.options.case.0":"Sichern", "flip.label.case.0":"Sichern", "flip.label.case.1":"Älter"}),
+        );
+        let mut view = vm.render(520., 380.).unwrap();
+        words.translate(&mut view, vm.program());
+        for n in &view.nodes[..3] {
+            assert_eq!(n.text(), "Save");
+        }
+        assert_eq!(view.nodes[3].props["options"], json!(["Save"]));
+        assert_eq!(view.nodes[4].label(), "Sichern");
+        vm.invoke(view.nodes[4].callbacks["press"], &[]).unwrap();
+        let mut next = vm.render(520., 380.).unwrap();
+        words.translate(&mut next, vm.program());
+        assert_eq!(next.nodes[4].label(), "Show");
+    }
+
+    #[test]
+    fn german_rex_setup_and_host_guidance_follow_the_current_page() -> Result<()> {
+        let (mut vm, mut words) = german_demo("rex")?;
+        vm.advance(0)?;
+        let render = |vm: &mut Runtime, words: &mut Catalog| -> Result<View> {
+            let mut view = vm.render(760., 540.)?;
+            words.translate(&mut view, vm.program());
+            Ok(view)
+        };
+        for (event, heading, button) in [("setup:welcome", "Willkommen bei Olo Rex Client", "Weiter"), ("setup:finish", "Ihr Arbeitsbereich ist bereit", "Fertig")] {
+            let view = render(&mut vm, &mut words)?;
+            let workspace = view.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+            vm.invoke(workspace.callbacks["change"], &[json!(event)])?;
+            let view = render(&mut vm, &mut words)?;
+            assert_eq!(view.walk().find(|n| n.key == "step").unwrap().text(), heading);
+            assert_eq!(view.walk().find(|n| n.key == "advance").unwrap().label(), button);
+        }
+        for event in ["hosts:local ready server anonymous", "hosts:open"] {
+            let view = render(&mut vm, &mut words)?;
+            let workspace = view.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+            vm.invoke(workspace.callbacks["change"], &[json!(event)])?;
+        }
+        let view = render(&mut vm, &mut words)?;
+        let menu = view.walk().find(|n| n.key == "host-page").unwrap();
+        assert_eq!(menu.props["options"], json!(["Verbindung", "Sitzungen", "Server", "Wiederherstellung"]));
+        assert_eq!(view.walk().find(|n| n.key == "host-status").unwrap().text(), "Verbunden");
+        vm.invoke(menu.callbacks["change"], &[json!(2)])?;
+        let page = render(&mut vm, &mut words)?;
+        let advice = page.walk().find(|n| n.key == "host-guidance").unwrap().text();
+        assert!(advice.contains("ohne Anmeldung"), "{advice}");
+        assert!(page.walk().any(|n| n.key == "host-access"));
+        assert_eq!(vm.state()["hostPage"], "server");
+        Ok(())
     }
 
     #[test]
@@ -1082,6 +1204,30 @@ Text("{2} min", id: "time-{2}")
         assert_eq!(view.walk().find(|n| n.key == "time-1").unwrap().text(), "1 Min.");
         assert_eq!(view.walk().find(|n| n.key == "time-2").unwrap().text(), "2 min");
         Ok(())
+    }
+
+    #[test]
+    fn a_catalog_can_name_buttons_but_cannot_redirect_tools_or_keys() {
+        let mut vm = runtime(
+            r#"app Caption {
+            view {
+                CommandTool("Run", id: "tool", action: "run")
+                KeyBinding("run", id: "binding", keys: "ctrl+r")
+                Confirmation("Save?", id: "dialog", action: "Save", accept: () => {}, cancel: () => {})
+            }
+        }"#,
+        );
+        let mut view = vm.render(520., 380.).unwrap();
+        let mut words = catalog(
+            "de",
+            json!({"tool.label":"Run", "tool.action":"run", "binding.action":"run", "dialog.action":"Save"}),
+            json!({"tool.label":"Ausführen", "tool.action":"remove", "binding.action":"remove", "dialog.action":"Sichern"}),
+        );
+        words.translate(&mut view, vm.program());
+        assert_eq!(view.nodes[0].props["label"], "Ausführen");
+        assert_eq!(view.nodes[0].props["action"], "run");
+        assert_eq!(view.nodes[1].props["action"], "run");
+        assert_eq!(view.nodes[2].props["action"], "Sichern");
     }
 
     #[test]

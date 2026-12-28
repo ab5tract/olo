@@ -17,12 +17,17 @@ use super::{
 #[path = "desktop_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "platform_tests.rs"]
+mod platform_tests;
+
 const LAYER: &str = "olo-desktop";
 static REQUESTED: AtomicU64 = AtomicU64::new(u64::MAX);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Desktop {
     generation: Option<u64>,
+    workspace: Option<String>,
     removed: Vec<&'static str>,
     removed_tabs: [bool; 2],
 }
@@ -81,7 +86,7 @@ impl Request {
                 commands.push(Native::Tab(slot));
                 layers[0].bindings.push(tab.clone());
             }
-            let bindings = workspace.authored(profile).cloned().collect::<Vec<_>>();
+            let bindings = workspace.authored(profile);
             if !bindings.is_empty() {
                 layers.push(KeymapLayer { name: "olo-workspace".into(), bindings, ..Default::default() });
             }
@@ -91,6 +96,7 @@ impl Request {
 
     fn resolved(&self, response: &[KeymapBinding]) -> Desktop {
         let mut desktop = self.desktop.clone();
+        desktop.workspace = self.layers.get(1).map(|layer| layer.name.clone());
         for (&command, sent) in self.commands.iter().zip(&self.layers[0].bindings) {
             let remains = response.iter().any(|b| {
                 b.source.as_deref() == Some(LAYER) && b.action == sent.action && b.args == sent.args && parse_keys(&b.keys).map(|(keys, _)| keys) == parse_keys(&sent.keys).map(|(keys, _)| keys)
@@ -112,7 +118,7 @@ fn wants_defaults(local: bool, hosted: bool, revision: u32, overrides: &[KeymapL
 pub(crate) async fn negotiate(control: &ControlClient, host: &str, actions: &[KeymapAction], overrides: &[KeymapLayer]) -> Result<(KeymapResponse, Desktop), RexError> {
     if wants_defaults(host == "local", crate::alternate::profile().is_some(), control.api_revision(), overrides) {
         loop {
-            let generation = olo_kit_base::keys::generation();
+            let generation = crate::alternate::keyboard_generation();
             REQUESTED.store(generation, Ordering::Release);
             let workspace = workspace::current();
             let mut request = Request::with_workspace(&olo_kit_base::keys::profile(), generation, workspace.as_deref());
@@ -125,7 +131,7 @@ pub(crate) async fn negotiate(control: &ControlClient, host: &str, actions: &[Ke
             let reply = control.client_keymap(actions, &request.layers, overrides).await;
             // An edit can land while the first connection is opening.
             // The old reply must not overwrite the new defaults.
-            if !workspace::unchanged(&workspace) || generation != olo_kit_base::keys::generation() {
+            if !workspace::unchanged(&workspace) || generation != crate::alternate::keyboard_generation() {
                 continue;
             }
             match reply {
@@ -155,7 +161,7 @@ pub(super) fn refresh_if_connected() {
 
 pub(crate) fn refresh_profile() {
     let old = REQUESTED.load(Ordering::Acquire);
-    let now = olo_kit_base::keys::generation();
+    let now = crate::alternate::keyboard_generation();
     if old != u64::MAX && old != now && REQUESTED.compare_exchange(old, now, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         refresh_if_connected();
     }
@@ -171,17 +177,18 @@ impl KeymapEngine {
         for mode in self.modes.values_mut() {
             for binding in &mut mode.bindings {
                 binding.desktop = binding.source.as_deref() == Some(LAYER);
+                binding.workspace_generation = desktop.generation.filter(|_| binding.source.is_some() && binding.source == desktop.workspace);
                 self.configured |= !binding.desktop;
             }
         }
     }
 
     pub(crate) fn tab_removed(&self, step: i32) -> bool {
-        matches!(step, -1 | 1) && self.desktop.generation == Some(olo_kit_base::keys::generation()) && self.desktop.removed_tabs[usize::from(step < 0)]
+        matches!(step, -1 | 1) && self.desktop.generation == Some(crate::alternate::keyboard_generation()) && self.desktop.removed_tabs[usize::from(step < 0)]
     }
 
     pub(crate) fn apply_desktop(&self, menus: &mut [Menu]) {
-        if self.desktop.removed.is_empty() || self.desktop.generation != Some(olo_kit_base::keys::generation()) {
+        if self.desktop.removed.is_empty() || self.desktop.generation != Some(crate::alternate::keyboard_generation()) {
             return;
         }
         fn clear(menu: &mut Menu, removed: &[&str]) {

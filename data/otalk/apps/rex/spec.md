@@ -7,14 +7,15 @@ Work in local and remote terminals. Each window keeps its own view of the worksp
 
 ## Controls
 - Tabs and Status work independently. Changing them leaves the terminal and its programs in place. {rex.chrome}
-- Choose Get Started to review appearance, agent setup, imports and device pairing. Each page is optional. Next never authorizes a change. {rex.setup}
+- Close saves your place in Get Started. Done finishes the guide. Next never opens a tool or grants access. {rex.setup}
 
-- Choose Sessions to browse hosts and their tabs. Activity lists agents, their progress and requests. Focus leaves the running session in place. {rex.navigator}
-- Each tab groups its panes. The tab strip follows the toolbar preference. Pane headers offer split and close commands. {rex.panes}
+- Sessions lists hosts and tabs. Activity shows [program icons](activityPaneMap) beside pane names. On the map, a line under a pane means it’s minimized. {rex.navigator}
+- The cursor has [square](cursorRounded) corners and [moves immediately](cursorGlide). A bar or underline is [2](cursorThickness) pixels thick. {rex.panes}
 - The status line shows where the terminal is running, its folder and size, and the host services that are available. {rex.status}
 - Host Tools shows actions for the selected connection. Switching pages never authorizes an action. {rex.hosts}
 
 - Menus follow the current selection. Changing tabs updates the live tab list. {rex.menus}
 - The app supplies defaults. Your keyboard profile, Rex bindings and saved shortcuts can override them. {rex.keys}
 - Choose a group to find commands, see shortcuts, or edit a binding. {rex.commands}
-- Search settings by section. Revert undoes changes made since opening Preferences. Defaults restores the selected settings. {rex.preferences}
+- Search by page, label or setting ID. Revert undoes edits since opening Preferences. Defaults resets the chosen scope. {rex.preferences}
+- In Theme Colors you can try a palette, swap colors and undo edits. Save and Delete ask for confirmation. {rex.colors}

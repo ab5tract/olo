@@ -32,6 +32,12 @@ pub use author::preview_controls;
 use bridge::{Message, Snapshot, Window};
 use olo_kit::{Proxy, WindowHandle, WindowOptions, instance};
 pub use olo_rex::automation as terminal_automation;
+
+/// The launcher and the running terminal must agree on which links
+/// belong to a workspace and which belong to Tracker.
+pub fn accepts_terminal_link(raw: &str) -> Result<bool, String> {
+    olo_rex::HostedRex::accepts_link(raw)
+}
 pub use opening::opening_size;
 use otalk_sandbox::{PendingWindow, Runtime};
 use serde_json::Value;

@@ -75,28 +75,89 @@ struct Choice {
     address: String,
     original: Option<String>,
     instance: u64,
+    connection: u64,
+    waiting: bool,
+    preferred: Option<(String, String)>,
 }
 
 const GONE: &str = "The host or its connection changed. Choose the host again.";
 
 impl Choice {
-    fn current(&self) -> bool {
-        let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
-        let original = state.settings.saved_hosts.iter().find(|h| h.id == self.key).map(|h| &h.endpoint);
-        self.original.as_ref() == original && state.hosts.get(&self.key).is_some_and(|h| h.label == self.label && h.host_instance_id == self.instance && h.endpoint_raw == self.address)
+    fn capture(state: &HubState, key: &str, operation: Operation) -> Option<Self> {
+        let host = state.hosts.get(key)?;
+        let mut saved = state.settings.saved_hosts.iter().filter(|h| h.id == key);
+        let original = saved.next().map(|h| h.endpoint.clone());
+        if saved.next().is_some() || !operation.eligible(host.is_local, &host.conn_state, original.is_some()) {
+            return None;
+        }
+        let waiting = host.awaiting_connection();
+        let preferred = if operation == Operation::Connect && !waiting { crate::hub::routes::preferred(state, key) } else { None };
+        let address = preferred.as_ref().map_or(&host.endpoint_raw, |(endpoint, _)| endpoint);
+        if !host.is_local && crate::hub::routes::validate(address).is_err() {
+            return None;
+        }
+        Some(Self { key: key.to_owned(), label: host.label.clone(), address: address.clone(), original, instance: host.host_instance_id, connection: host.screens_conn_id, waiting, preferred })
+    }
+
+    fn check(&self, state: &HubState, operation: Operation) -> Result<(), String> {
+        let now = Self::capture(state, &self.key, operation).ok_or(GONE)?;
+        if self.instance != now.instance || self.label != now.label || self.original != now.original || self.address != now.address {
+            return Err(GONE.into());
+        }
+        if matches!(operation, Operation::Connect | Operation::Disconnect) && (self.connection != now.connection || self.waiting != now.waiting || self.preferred != now.preferred) {
+            return Err(GONE.into());
+        }
+        Ok(())
+    }
+
+    fn current(&self, operation: Operation) -> bool {
+        self.check(&the_hub().state.lock().unwrap_or_else(|e| e.into_inner()), operation).is_ok()
     }
 }
 
-fn pick(rows: &[Choice], name: &str) -> Result<Choice, String> {
-    if let Some(by_key) = rows.iter().find(|h| h.key == name) {
-        return Ok(by_key.clone());
+// Resolve against the whole inventory. An unavailable ID or a second
+// matching name cannot disappear merely because the picker filtered it out.
+fn pick<'a>(state: &'a HubState, name: &'a str) -> Result<&'a str, String> {
+    if name.trim().is_empty() {
+        return Err("Choose an available host by name or ID.".into());
     }
-    let mut matching = rows.iter().filter(|h| h.label.eq_ignore_ascii_case(name));
-    let answer = matching.next().ok_or("Choose an available host by name or ID.")?;
+    if name == "local" || state.hosts.contains_key(name) || state.settings.saved_hosts.iter().any(|h| h.id == name) {
+        return Ok(name);
+    }
+    let mut matching = state.hosts.iter().filter(|(_, h)| h.label.eq_ignore_ascii_case(name));
+    let (key, _) = matching.next().ok_or("Choose an available host by name or ID.")?;
     if matching.next().is_some() {
         return Err("More than one host has this name. Use its ID.".into());
     }
-    Ok(answer.clone())
+    Ok(key)
+}
+
+enum Selection {
+    Exact(Choice),
+    Picker(Vec<Choice>),
+}
+
+fn selection(state: &HubState, operation: Operation, host: Option<&Value>, active: &str) -> Result<Selection, String> {
+    let requested = match host {
+        Some(name) => Some(pick(state, name.as_str().ok_or("Choose an available host by name or ID.")?)?),
+        None if matches!(operation, Operation::Forward | Operation::StopForward | Operation::Restart) => Some(active),
+        None => None,
+    };
+    let mut rows = Vec::new();
+    for key in &state.host_order {
+        if requested.is_some_and(|id| key != id) {
+            continue;
+        }
+        let Some(choice) = Choice::capture(state, key, operation) else { continue };
+        if requested.is_some() {
+            return Ok(Selection::Exact(choice));
+        }
+        rows.push(choice);
+    }
+    if rows.is_empty() {
+        return Err("There’s no available host for this action.".into());
+    }
+    Ok(Selection::Picker(rows))
 }
 
 fn unchanged_process(before: &olo_rex_client::ServerStatus, after: &olo_rex_client::ServerStatus) -> bool {
@@ -173,7 +234,7 @@ async fn select(win: WinId, choice: Choice, permit: Permit) -> Answer {
     };
     let (tx, rx) = oneshot::channel();
     window.update(move |v, cx| {
-        if !choice.current() || v.active_screen.is_some() {
+        if !choice.current(Operation::Switch) || v.role != WinRole::Workspace || v.presentation.pinned.is_some() || v.active_screen.is_some() {
             let _ = tx.send(Err(GONE.into()));
             return;
         }
@@ -200,7 +261,7 @@ fn forget(hosts: &mut Vec<olo_protocol::RexHost>, id: &str, endpoint: &str, perm
 async fn remove(choice: Choice, permit: Permit) -> Answer {
     let question = olo_kit::tr!("Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.", choice.label, choice.address);
     confirm(&permit, "Remove Host", &question, "Remove Host").await?;
-    if !choice.current() {
+    if !choice.current(Operation::Remove) {
         return Err(GONE.into());
     }
     let mut notices = changes();
@@ -281,7 +342,7 @@ async fn restart(choice: Choice, permit: Permit) -> Answer {
     let warning = if shared { "Restarting the shared server needs administrator access and ends everyone’s programs." } else { "Restarting the server ends every program in its open sessions." };
     let question = olo_kit::tr!("Restart Rex on {}? Open sessions on this server · {}\n{}", choice.address, status.session_count, olo_kit::words::tr(warning));
     confirm(&permit, "Restart Rex Server", &question, "Restart").await?;
-    if !choice.current() {
+    if !choice.current(Operation::Restart) {
         return Err(GONE.into());
     }
     let current = control.server_status().await.map_err(|e| e.to_string())?.payload;
@@ -324,60 +385,46 @@ impl RexWindow {
             return Some(ProviderRun::refused("Choose the Rex workspace first."));
         }
         let hub = the_hub();
-        let rows: Vec<_> = {
+        let selection = {
             let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-            state
-                .host_order
-                .iter()
-                .filter_map(|key| {
-                    let host = state.hosts.get(key)?;
-                    let original = state.settings.saved_hosts.iter().find(|h| h.id == *key).map(|h| h.endpoint.clone());
-                    if !operation.eligible(host.is_local, &host.conn_state, original.is_some()) {
-                        return None;
-                    }
-                    if !host.is_local && crate::hub::routes::validate(&host.endpoint_raw).is_err() {
-                        return None;
-                    }
-                    Some(Choice { key: key.clone(), original, label: host.label.clone(), address: host.endpoint_raw.clone(), instance: host.host_instance_id })
-                })
-                .collect()
+            selection(&state, operation, args.and_then(|a| a.get("host")), &self.active_host)
         };
-        if rows.is_empty() {
-            return Some(ProviderRun::refused("There’s no available host for this action."));
-        }
         let win = self.id;
-        let selection = args.and_then(|a| a["host"].as_str()).or_else(|| matches!(operation, Operation::Forward | Operation::StopForward | Operation::Restart).then_some(self.active_host.as_str()));
         let (tx, rx) = oneshot::channel();
-        if let Some(name) = selection {
-            match pick(&rows, name) {
-                Ok(choice) => {
-                    let _ = tx.send(choice);
-                }
-                Err(why) => return Some(ProviderRun::refused(why)),
+        match selection {
+            Err(why) => return Some(ProviderRun::refused(why)),
+            Ok(Selection::Exact(choice)) => {
+                let _ = tx.send(choice);
             }
-        } else {
-            let index = rows.iter().position(|r| r.key == self.active_host).unwrap_or(0);
-            let window = olo_kit::open_window(WindowOptions::new("Choose a Host", 400., 180.).dialog(), move |_| Picker { choices: rows, index, operation, done: Some(tx) });
-            if let Err(why) = permit.prompt(&window) {
-                return Some(ProviderRun::refused(why));
+            Ok(Selection::Picker(rows)) => {
+                let index = rows.iter().position(|r| r.key == self.active_host).unwrap_or(0);
+                let window = olo_kit::open_window(WindowOptions::new("Choose a Host", 400., 180.).dialog(), move |_| Picker { choices: rows, index, operation, done: Some(tx) });
+                if let Err(why) = permit.prompt(&window) {
+                    return Some(ProviderRun::refused(why));
+                }
             }
         }
         Some(ProviderRun::pending(async move {
             let choice = rx.await.map_err(|_| "Host selection cancelled.")?;
             permit.waiting()?;
-            if !choice.current() {
+            if !choice.current(operation) {
                 return Err(GONE.into());
             }
             match operation {
                 Operation::Switch => select(win, choice, permit).await,
                 Operation::Disconnect => {
-                    permit.begin()?;
-                    hub.disconnect_host_and_wait(&choice.key).await;
+                    hub.disconnect_host_checked(&choice.key, |state| {
+                        choice.check(state, operation)?;
+                        permit.begin()
+                    })
+                    .await?;
                     Ok(json!({"disconnected":choice.key}))
                 }
                 Operation::Connect => {
-                    permit.begin()?;
-                    hub.connect_host(&choice.key);
+                    hub.connect_host_checked(&choice.key, |state| {
+                        choice.check(state, operation)?;
+                        permit.begin()
+                    })?;
                     connected(&choice.key, choice.instance, None).await
                 }
                 Operation::Remove => remove(choice, permit).await,
@@ -392,8 +439,12 @@ impl RexWindow {
 mod tests {
     use super::*;
 
-    fn row(key: &str, label: &str) -> Choice {
-        Choice { key: key.into(), label: label.into(), address: "ssh://user@box".into(), original: Some("ssh://user@box".into()), instance: 1 }
+    fn add_host(state: &mut HubState, key: &str, label: &str, status: HostConnState) {
+        let mut host = crate::hub::HostRuntime::test_connected(key, Default::default());
+        host.label = label.into();
+        host.conn_state = status;
+        state.hosts.insert(key.into(), host);
+        state.host_order.push(key.into());
     }
 
     #[test]
@@ -413,10 +464,63 @@ mod tests {
 
     #[test]
     fn a_saved_id_wins_over_a_label_and_duplicate_names_require_an_id() {
-        let rows = [row("one", "Dev"), row("two", "dev"), row("three", "one")];
-        assert_eq!(pick(&rows, "one").unwrap().key, "one");
-        assert!(pick(&rows, "Dev").is_err());
-        assert!(pick(&rows, "absent").is_err());
+        let mut state = HubState::test_empty();
+        add_host(&mut state, "one", "Dev", HostConnState::Connected);
+        add_host(&mut state, "two", "dev", HostConnState::Disconnected);
+        add_host(&mut state, "three", "one", HostConnState::Disconnected);
+        add_host(&mut state, "four", "two", HostConnState::Connected);
+        assert_eq!(pick(&state, "one").unwrap(), "one");
+        assert!(pick(&state, "Dev").is_err());
+        assert!(pick(&state, "absent").is_err());
+        assert!(selection(&state, Operation::Connect, Some(&json!("one")), "local").is_err());
+        assert!(selection(&state, Operation::Disconnect, Some(&json!("two")), "local").is_err());
+        for operation in [Operation::Connect, Operation::Disconnect] {
+            assert!(selection(&state, operation, Some(&json!("dEv")), "local").is_err());
+            assert!(selection(&state, operation, Some(&Value::Null), "local").is_err());
+        }
+        let Ok(Selection::Exact(selected)) = selection(&state, Operation::Connect, Some(&json!("three")), "local") else { panic!("Expected the named host") };
+        assert_eq!(selected.key, "three");
+        let Ok(Selection::Picker(rows)) = selection(&state, Operation::Connect, None, "local") else { panic!("Expected a picker") };
+        assert_eq!(rows.into_iter().map(|r| r.key).collect::<Vec<_>>(), ["two", "three"]);
+    }
+
+    #[test]
+    fn stale_active_ids_are_never_labels_for_server_actions() {
+        let mut state = HubState::test_empty();
+        add_host(&mut state, "other", "retired", HostConnState::Connected);
+        for operation in [Operation::Restart, Operation::Forward, Operation::StopForward] {
+            assert!(selection(&state, operation, None, "retired").is_err());
+        }
+        let Ok(Selection::Exact(selected)) = selection(&state, Operation::Disconnect, Some(&json!("RETIRED")), "local") else { panic!("Expected a unique name") };
+        assert_eq!(selected.key, "other");
+    }
+
+    #[test]
+    fn replacing_a_saved_host_after_selection_cannot_start_or_stop_the_replacement() {
+        let hub = RexHub::test_offline(|_| {});
+        let start = {
+            let mut state = hub.state.lock().unwrap();
+            add_host(&mut state, "work", "Office", HostConnState::Disconnected);
+            Choice::capture(&state, "work", Operation::Connect).unwrap()
+        };
+        let stop = {
+            let mut state = hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("work").unwrap();
+            host.host_instance_id += 1;
+            assert!(start.check(&state, Operation::Connect).is_err());
+            state.hosts.get_mut("work").unwrap().conn_state = HostConnState::Connected;
+            let choice = Choice::capture(&state, "work", Operation::Disconnect).unwrap();
+            state.hosts.get_mut("work").unwrap().screens_conn_id += 1;
+            choice
+        };
+        assert!(hub.rt.block_on(hub.disconnect_host_checked("work", |state| stop.check(state, Operation::Disconnect))).is_err());
+        {
+            let mut state = hub.state.lock().unwrap();
+            assert_eq!(state.hosts["work"].conn_state, HostConnState::Connected);
+            state.hosts.get_mut("work").unwrap().conn_state = HostConnState::Disconnected;
+        }
+        assert!(hub.connect_host_checked("work", |state| start.check(state, Operation::Connect)).is_err());
+        assert!(!hub.state.lock().unwrap().hosts["work"].awaiting_connection());
     }
 
     #[test]

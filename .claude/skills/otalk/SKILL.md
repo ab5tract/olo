@@ -140,6 +140,25 @@ layout, keep its structure and the IDs of controls the person uses.
   control still contains the draft after widening the window. A passing
   behavior check alone cannot tell you if a label is clipped.
 
+## Change a Rex workspace
+
+Read the installed app's sources and layer targets first. Keep one
+`TerminalLayout` mounted with its original id while opening tools or
+changing the order of panels. In the bundled Rex app, edit
+`workspace-navigator` for the two lists, `workspace-panes` for the tab
+strip and pane controls, and `workspace-menus` for menu order. Use
+`CommandPage` for groups of commands. Give each page a stable id so
+Back can restore the selected row and search. Refer to commands by
+their existing IDs. A label can change when the language changes.
+
+Keep setting IDs and editor types together when regrouping
+`PreferenceItem` entries. Add search terms and a short explanation to
+the item that needs them. Use `ColorPicker` in any app for RGB editing.
+Rex's `ThemeTool` needs the installed terminal profile. Leave saving,
+deleting, pairing and connecting to their existing native confirmations.
+Use the app's checks and a preview. Never use a live terminal as a test
+fixture. A layer cannot grant a new app access to the running sessions.
+
 ## Build or change a game
 
 Run `"$otalk" guide games` for a complete small game, sprite artwork,

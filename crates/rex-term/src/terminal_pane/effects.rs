@@ -3,9 +3,118 @@
 
 use super::{Bounds, Hsla, Metrics, Painter, Rgb, hsla, point, px, size};
 use crate::settings::CursorEffect;
-use std::{cell::Cell, time::Duration};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 type Position = (u16, u16);
+
+/// Only the next painted selection can receive this copy feedback. The
+/// renderer keeps a frame number and a deadline, never the copied text.
+#[derive(Default)]
+pub(super) struct CopyPulse(Cell<Option<CopyStart>>);
+
+#[derive(Clone, Copy)]
+struct CopyStart {
+    owner: u64,
+    revision: Option<u64>,
+    since: Instant,
+    duration: Duration,
+}
+
+impl CopyPulse {
+    pub(super) fn start(&self, owner: u64, since: Instant, duration: Duration) {
+        self.0.set((owner != 0 && !duration.is_zero()).then_some(CopyStart { owner, revision: None, since, duration }));
+    }
+
+    fn progress(&self, now: Instant, owner: u64, revision: u64, active: bool) -> Option<f32> {
+        let mut pulse = self.0.get()?;
+        let elapsed = now.saturating_duration_since(pulse.since);
+        if !active || owner != pulse.owner || elapsed >= pulse.duration || pulse.revision.is_some_and(|old| old != revision) {
+            self.0.set(None);
+            return None;
+        }
+        if pulse.revision.is_none() {
+            pulse.revision = Some(revision);
+            self.0.set(Some(pulse));
+        }
+        Some(elapsed.as_secs_f32() / pulse.duration.as_secs_f32())
+    }
+
+    pub(super) fn paint(&self, g: &mut Painter, frame: &crate::frame::Frame, active: bool, origin: (f32, f32), m: &Metrics, tint: Hsla) {
+        if self.0.get().is_none() {
+            return;
+        }
+        let Some(t) = self.progress(Instant::now(), frame.owner, frame.revision, active) else { return };
+        let (cw, ch) = m.cell;
+        let rows = frame.order.iter().enumerate().filter_map(|(r, id)| Some((r, frame.rows.get(id)?.row.selection?)));
+        let count = rows.clone().count();
+        if count == 0 {
+            self.0.set(None);
+            return;
+        }
+        let strength = if count > 12 { 0.16 } else { 0.26 };
+        let color = tint.opacity(strength * (5. * t).min(1.) * (5. * (1. - t)).min(1.));
+        for (r, (first, last)) in rows {
+            let width = f32::from(last.saturating_sub(first)) + 1.;
+            let extent = (width * 0.2).clamp(1., 8.);
+            let center = t * (width + 2. * extent) - extent;
+            for (from, to, a, b) in [(center - extent, center, 0., 1.), (center, center + extent, 1., 0.)] {
+                let (x1, x2) = (from.max(0.), to.min(width));
+                if x2 <= x1 {
+                    continue;
+                }
+                let stop = |x: f32, pos| olo_kit::linear_color_stop(color.opacity(a + (b - a) * (x - from) / extent), pos);
+                let fill = olo_kit::linear_gradient(100., stop(x1, 0.), stop(x2, 1.));
+                let p = point(px(origin.0 + (f32::from(first) + x1) * cw), px(origin.1 + r as f32 * ch));
+                g.paint_quad(olo_kit::fill(Bounds::new(p, size(px((x2 - x1) * cw), px(ch))), fill));
+            }
+        }
+        g.paint_again_within(0.);
+    }
+}
+
+/// A glide follows short moves within one row. Resizing, switching panes,
+/// wrapping to a new line or hiding the cursor takes effect immediately.
+#[derive(Default)]
+pub(super) struct Glide(Cell<Option<Slide>>);
+
+#[derive(Clone, Copy)]
+struct Slide {
+    owner: u64,
+    at: Position,
+    cell: (f32, f32),
+    since: Duration,
+    offset: f32,
+}
+
+impl Glide {
+    pub(super) fn offset(&self, now: Duration, owner: u64, at: Option<Position>, cell: (f32, f32), duration: Option<Duration>) -> Option<f32> {
+        let Some((at, duration)) = at.zip(duration).filter(|(_, d)| !d.is_zero()) else {
+            self.0.set(None);
+            return None;
+        };
+        let previous = self.0.get().filter(|s| s.owner == owner && s.cell == cell && s.at.1 == at.1 && s.at.0.abs_diff(at.0) <= 3);
+        let slide = match previous {
+            Some(old) if old.at == at => old,
+            _ => {
+                let offset = previous.map_or(0., |s| (f32::from(s.at.0) - f32::from(at.0)) * cell.0);
+                Slide { owner, at, cell, since: now, offset }
+            }
+        };
+        self.0.set(Some(slide));
+        if slide.offset == 0. {
+            return None;
+        }
+        let elapsed = now.saturating_sub(slide.since);
+        if elapsed >= duration {
+            return None;
+        }
+        let remaining = 1. - elapsed.as_secs_f32() / duration.as_secs_f32();
+        Some(slide.offset * remaining * remaining)
+    }
+}
 
 /// The last visible caret in one window. Unfocused panes never replace it.
 #[derive(Default)]
@@ -112,6 +221,42 @@ impl Step {
 mod tests {
     use super::*;
     use CursorEffect::*;
+
+    #[test]
+    fn a_copy_pulse_stops_on_timeout_blur_or_a_different_selection() {
+        let pulse = CopyPulse::default();
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        pulse.start(1, t, ms(100));
+        assert_eq!(pulse.progress(t + ms(50), 1, 7, true), Some(0.5));
+        assert_eq!(pulse.progress(t + ms(100), 1, 7, true), None);
+        for (owner, revision, active) in [(1, 7, false), (2, 7, true), (1, 8, true)] {
+            pulse.start(1, t, ms(100));
+            assert_eq!(pulse.progress(t, 1, 7, true), Some(0.));
+            assert_eq!(pulse.progress(t + ms(5), owner, revision, active), None);
+            assert_eq!(pulse.progress(t + ms(10), 1, 7, true), None);
+        }
+        pulse.start(1, t, Duration::ZERO);
+        assert_eq!(pulse.progress(t, 1, 7, true), None);
+    }
+
+    #[test]
+    fn glide_has_a_deadline_and_never_crosses_a_wrap_blur_or_new_grid() {
+        let glide = Glide::default();
+        let step = |ms, owner, at, width| glide.offset(Duration::from_millis(ms), owner, at, (width, 16.), Some(Duration::from_millis(100)));
+        assert_eq!(step(0, 1, Some((3, 0)), 8.), None);
+        assert_eq!(step(1, 1, Some((4, 0)), 8.), Some(-8.));
+        assert_eq!(step(51, 1, Some((4, 0)), 8.), Some(-2.));
+        assert_eq!(step(101, 1, Some((4, 0)), 8.), None);
+        assert_eq!(step(110, 1, Some((8, 0)), 8.), None);
+        assert_eq!(step(120, 1, Some((7, 1)), 8.), None);
+        assert_eq!(step(130, 1, Some((6, 1)), 9.), None);
+        assert_eq!(step(140, 2, Some((5, 1)), 9.), None);
+        assert_eq!(step(150, 2, Some((4, 1)), 9.), Some(9.));
+        assert_eq!(step(160, 2, None, 9.), None);
+        assert_eq!(step(170, 2, Some((3, 1)), 9.), None);
+        assert_eq!(glide.offset(Duration::ZERO, 2, Some((2, 1)), (9., 16.), None), None);
+    }
 
     #[test]
     fn motion_runs_only_after_a_move_and_stops_on_blur_or_replacement() {

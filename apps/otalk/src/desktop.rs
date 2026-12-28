@@ -37,7 +37,7 @@ fn foundation(id: &str, base: &otalk_package::Package) -> Result<Foundation> {
 pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
     let link = flags.iter().copied().find(|s| s.starts_with("rex://"));
     if let Some(url) = link {
-        anyhow::ensure!(id == "rex" && flags.len() == 1 && (url == "rex://settings/server" || url.starts_with("rex://session?")), "Choose a Rex session link or open the path in Tracker.");
+        anyhow::ensure!(id == "rex" && flags.len() == 1 && otalk_kit::accepts_terminal_link(url).map_err(anyhow::Error::msg)?, "Choose a Rex link or open the file path in Tracker.");
     }
     let quick = id == "rex" && flags.contains(&"--quick-terminal");
     let terminal = id == "rex" && !flags.contains(&"--private") && !flags.contains(&"--safe");

@@ -2,6 +2,8 @@
 //! tool name. Resolve the current workspace and recheck its permissions
 //! here, before entering a native chooser or a command provider.
 
+mod inspection;
+
 use super::{HostConnState, HubState, RexWindow, WinRole, app_hub, keymap, preferences, routes, sign_in};
 use olo_kit::Cx;
 use olo_rex_client::{RexEndpoint, provision::SHARED_SOCKET};
@@ -35,8 +37,10 @@ impl Reported {
 enum Action {
     Command(&'static str),
     Routes,
+    Temporary(olo_rex_client::tunnel::approved::Lifetime),
     Agent,
     SignIn,
+    Inspect(inspection::Topic),
     Server { update: bool },
 }
 
@@ -50,10 +54,15 @@ const TOOLS: &[(&str, &str, Action)] = &[
     ("host-sessions", "Switch Sessions…", Action::Command("session.switch")),
     ("host-routes", "Routes and Forwards…", Action::Routes),
     ("host-forward", "Forward a Port…", Action::Command("client.host.forward_port")),
+    ("host-after", "15 Minutes…", Action::Temporary(routes::FIFTEEN_MINUTES)),
+    ("host-idle", "10 Minutes Idle…", Action::Temporary(routes::TEN_IDLE)),
     ("host-stop-forward", "Stop Forwarding a Port…", Action::Command("client.host.close_port_forward")),
     ("host-agent", "SSH Agent…", Action::Agent),
     ("host-pair", "Pair a Device…", Action::Command("client.pair_device")),
     ("host-sign-in", "Sign In…", Action::SignIn),
+    ("host-details", "Running Server…", Action::Inspect(inspection::Topic::Build)),
+    ("host-access", "Device Access…", Action::Inspect(inspection::Topic::Access)),
+    ("host-tailnet", "Tailscale Status…", Action::Inspect(inspection::Topic::Tailnet)),
     ("host-server", "Manage Rex Server…", Action::Server { update: false }),
     ("host-update", "Check Server Update…", Action::Server { update: true }),
     ("host-diagnostics", "Diagnostics…", Action::Command("client.diagnostics")),
@@ -93,6 +102,9 @@ impl Facts {
             flags.push("saved");
         }
         if let Some(control) = control {
+            if control.supports("server.status") {
+                inspection::report(&mut flags, host, control);
+            }
             if !host.session_summaries.is_empty() {
                 flags.push("session");
                 if control.supports("session.new_block") && control.supports("session.own_block") && control.supports("data.connect") {
@@ -159,11 +171,13 @@ impl Facts {
             "host-new-session" => has("ready") && !has("pinned"),
             "host-sessions" => has("ready") && has("session") && !has("pinned"),
             "host-routes" | "host-diagnostics" => has("local") || has("remote"),
-            "host-forward" => has("forward"),
+            "host-forward" | "host-after" | "host-idle" => has("ready") && has("forward"),
             "host-stop-forward" => has("listening"),
             "host-agent" => has("ssh"),
             "host-pair" => has("pair"),
             "host-sign-in" => has("signin"),
+            "host-details" | "host-access" => has("ready") && has("server"),
+            "host-tailnet" => has("ready") && has("server") && has("tailnet"),
             "host-server" | "host-update" => has("manage"),
             "host-restart" => has("ready") && has("restart"),
             _ => false,
@@ -234,6 +248,8 @@ impl RexWindow {
                 }
             }
             Action::Routes => routes::open(&self.active_host),
+            Action::Temporary(limit) => routes::open_with(&self.active_host, Some(limit)),
+            Action::Inspect(topic) => inspection::open(&self.active_host, topic),
             Action::Server { update } => routes::server::open(&self.active_host, update),
             Action::Agent => {
                 if let Err(why) = preferences::open(Some("client.setting.remote_hosts.ssh.agent")) {
@@ -292,7 +308,10 @@ mod tests {
         let mut state = hub.state.lock().unwrap();
         state.hosts.insert("private".into(), host);
         let facts = Facts::from_state(&state, "private", false);
-        assert_eq!(facts.event(), "hosts:remote ready ssh manage restart");
+        assert_eq!(facts.event(), "hosts:remote ready server ssh manage restart");
+        assert!(facts.admits("host-details"));
+        assert!(facts.admits("host-access"));
+        assert!(!facts.admits("host-tailnet"));
         assert!(facts.admits("host-restart"));
         assert!(!facts.admits("host-stop-forward"));
         let host = state.hosts.get_mut("private").unwrap();
@@ -302,7 +321,11 @@ mod tests {
         assert!(offline.admits("host-connect"));
         assert!(!offline.admits("host-restart"));
         assert!(!offline.admits("host-forward"));
+        assert!(!offline.admits("host-after"));
+        assert!(!offline.admits("host-idle"));
         assert!(!offline.admits("host-pair"));
+        assert!(!offline.admits("host-details"));
+        assert!(!offline.admits("host-access"));
     }
 
     #[test]
@@ -327,6 +350,8 @@ mod tests {
         let after = Facts::from_state(&state, "local", false);
         assert!(!after.admits("host-pair"));
         assert!(after.admits("host-diagnostics"));
+        assert!(after.admits("host-access"));
+        assert!(after.0.contains(&"limited"));
         assert!(!after.event().contains("private"));
     }
 

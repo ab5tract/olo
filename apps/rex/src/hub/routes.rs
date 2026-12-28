@@ -163,7 +163,7 @@ impl RexHub {
     }
 }
 
-pub(super) fn preferred(state: &HubState, key: &str) -> Option<(String, String)> {
+pub(crate) fn preferred(state: &HubState, key: &str) -> Option<(String, String)> {
     crate::alternate::profile()?;
     let saved = state.settings.saved_hosts.iter().find(|host| host.id == key)?;
     let choice = state.settings.route_choices.get(key)?;

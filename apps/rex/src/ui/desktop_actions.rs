@@ -16,10 +16,14 @@ impl RexWindow {
             return None;
         }
         match provider {
+            "pane.link.copy" => Some(match files::activation::copy_pane_link(self) {
+                Ok(()) => ProviderRun::done(Value::Null),
+                Err(message) => ProviderRun::refused(message),
+            }),
             "client.toolbar.reveal" => Some(self.reveal_toolbar(cx)),
             "app.pair_device" | "client.pair_device" => Some(pairing::open()),
             "client.onboarding" | "client.agents.setup" => {
-                let step = if provider == "client.agents.setup" { "integrations" } else { "welcome" };
+                let step = if provider == "client.agents.setup" { "integrations" } else { self.presentation.guide.entry() };
                 if self.presentation.waiting.as_ref().is_some_and(|(_, sender)| !sender.is_closed()) {
                     return Some(ProviderRun::refused("Finish opening the previous page first."));
                 }

@@ -61,6 +61,20 @@ fn finite(value: &Value) -> Result<f64, String> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "Enter a finite number.".to_owned())
 }
 
+pub(super) fn character_spacing(value: &str) -> Result<(f32, olo_rex_term::settings::SpacingUnit), String> {
+    use olo_rex_term::settings::SpacingUnit;
+    let value = value.trim();
+    let (number, unit, allowed) = if let Some(num) = value.strip_suffix('%') {
+        (num, SpacingUnit::Percent, -50.0..=100.0)
+    } else if let Some(num) = value.strip_suffix("px") {
+        (num, SpacingUnit::Pixels, -2.0..=24.0)
+    } else {
+        (value, SpacingUnit::Points, -2.0..=24.0)
+    };
+    let number = number.trim_end().parse::<f32>().ok().filter(|n| allowed.contains(n)).ok_or("Use -2 to 24 points or pixels, or -50% to 100%.")?;
+    Ok((number, unit))
+}
+
 impl Setting {
     /// Keep the wire schema complete and offer only the options this client can use.
     pub fn choices(&self) -> &'static [&'static str] {
@@ -128,8 +142,8 @@ impl Setting {
                 if value.len() > max_len || value.chars().any(char::is_control) {
                     return Err("The setting contains a control character or is too long.".into());
                 }
-                if self.id.ends_with(".character_spacing") && !value.parse::<f32>().is_ok_and(|n| (-2.0..=24.0).contains(&n)) {
-                    return Err("Enter character spacing in points, from -2 to 24.".into());
+                if self.id.ends_with(".character_spacing") {
+                    character_spacing(value)?;
                 }
                 if self.id.ends_with(".custom_path") && !value.is_empty() && !std::path::Path::new(value).is_absolute() {
                     return Err("Choose an absolute path for the SSH agent socket.".into());

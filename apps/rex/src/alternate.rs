@@ -1,7 +1,10 @@
 //! The OTalk client has its own profile and runs in its own process.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 static PROFILE: OnceLock<PathBuf> = OnceLock::new();
 
@@ -45,7 +48,25 @@ pub(crate) fn refresh_launcher(launcher: settings::otalk::Launcher) {
 
 /// Only the app launcher can prepare the terminal host. The VM never
 /// receives a server handle or a path to the native settings file.
-pub struct HostedRex(Settings);
+pub struct HostedRex(Settings, Vec<String>);
+
+// The startup snapshot and the existing settings subscription are the
+// only writers. Odd revisions mean app_server adds Shift to Command.
+static TERMINAL_KEYS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn keyboard_generation() -> u64 {
+    olo_kit_base::keys::generation().wrapping_add(TERMINAL_KEYS.load(Ordering::Acquire))
+}
+
+pub(crate) fn apply_terminal_keys(ids: &[String]) -> bool {
+    let id = olo_kit_base::keys::app_id();
+    let terminal = !id.is_empty() && ids.iter().any(|app| app == id);
+    if terminal == HostedRex::terminal_keys() {
+        return false;
+    }
+    TERMINAL_KEYS.fetch_add(1, Ordering::AcqRel);
+    true
+}
 
 /// A request made by a workspace on its window looper.
 pub struct NewWorkspace {
@@ -79,6 +100,11 @@ pub(crate) async fn open_workspace_if(state: crate::SavedWorkspaceState, current
 }
 
 impl HostedRex {
+    /// The user can put this OTalk app in Keyboard's list of terminals.
+    pub fn terminal_keys() -> bool {
+        TERMINAL_KEYS.load(Ordering::Acquire) & 1 != 0
+    }
+
     pub fn show_window() -> bool {
         settings::otalk::current().launcher().show_window
     }
@@ -88,7 +114,9 @@ impl HostedRex {
         PROFILE.set(dir.to_owned()).map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, "Rex already has a profile."))?;
         crate::keymap::load_shortcuts(dir);
         let mut settings = Settings::load();
+        let mut terminal_apps = Vec::new();
         if let Some(desktop) = olo_kit_base::settings::current() {
+            terminal_apps = desktop.keyboard.terminal_apps;
             shared::apply(&desktop.rex, &mut settings);
             if settings.carried_look_to_preferences {
                 shared::take_look(&desktop.rex.look, &mut settings);
@@ -97,7 +125,7 @@ impl HostedRex {
         settings::otalk::initialize(dir, &settings)?;
         ui::load_quick_terminal(dir)?;
         settings::otalk::current().apply_to(&mut settings);
-        Ok(Self(settings))
+        Ok(Self(settings, terminal_apps))
     }
 
     pub fn start(self, saved: &mut Vec<String>) {
@@ -121,8 +149,16 @@ impl HostedRex {
         });
         crate::restore_connections(state.as_ref());
         olo_screen_pane::screens::clear_controlled_by_me();
+        // The kit sets the real application ID between prepare and start.
+        apply_terminal_keys(&self.1);
         ui::init_app(self.0, None, vec![]);
-        olo_kit_base::settings::watch(|s| ui::follow_desktop_settings(&s.rex));
+        olo_kit_base::settings::watch(|s| {
+            if apply_terminal_keys(&s.keyboard.terminal_apps) {
+                crate::keymap::refresh_profile();
+                olo_kit::refresh_all_windows();
+            }
+            ui::follow_desktop_settings(&s.rex);
+        });
     }
 
     pub fn handoff(mut windows: Vec<String>) -> Vec<String> {

@@ -57,8 +57,22 @@ impl KeyChord {
 
     pub(super) fn from_keystroke(ks: &Keystroke, cmd: bool, physical: Option<u32>) -> Self {
         let (key, shift) = keys::named(ks);
-        // A dedicated Command key sends a synthetic Shift to terminals.
-        Self { ctrl: ks.modifiers.control && !cmd, alt: ks.modifiers.alt, shift: shift && !cmd, meta: cmd || ks.modifiers.platform, key: logical_name(&key).to_owned(), physical }
+        Self { ctrl: ks.modifiers.control && !cmd, alt: ks.modifiers.alt, shift: shift && keep_shift(cmd), meta: cmd || ks.modifiers.platform, key: logical_name(&key).to_owned(), physical }
+    }
+
+    // Express a local binding on the same physical keys as the desktop.
+    // A user can reserve a prefix by a different name on another layout.
+    pub(super) fn position(&self, command: olo_protocol::CommandKey, letters: &olo_protocol::letters::Letters) -> Option<olo_protocol::Chord> {
+        use olo_protocol::{Chord, CommandKey};
+        let (alt, cmd) = match command {
+            CommandKey::Command => (self.alt, self.meta),
+            CommandKey::Alt => (self.meta, self.alt),
+            CommandKey::Control if self.meta => return None,
+            CommandKey::Control => (self.alt, false),
+        };
+        let key = self.physical.or_else(|| position_code(&self.key))?;
+        let chord = Chord { key, ctrl: self.ctrl, shift: self.shift, alt, cmd };
+        if self.physical.is_some() { Some(chord) } else { letters.press(chord) }
     }
 
     pub(super) fn matches(&self, input: &Self) -> bool {
@@ -281,6 +295,12 @@ fn wire_event(chord: &KeyChord, text: String, composing: bool, action: &str) -> 
     };
     let consumed_mods = if chord.shift && !text.is_empty() { "shift".into() } else { String::new() };
     RexKeyEvent { key, mods, consumed_mods, text, unshifted_codepoint, composing, action: action.to_owned() }
+}
+
+// The standalone terminal receives a synthetic Shift with Command.
+// The OTalk host gets one too if Keyboard lists it as a terminal.
+pub(super) fn keep_shift(cmd: bool) -> bool {
+    !cmd || crate::alternate::profile().is_some() && !crate::HostedRex::terminal_keys()
 }
 
 /// Olo sends a dedicated Command key to a terminal as right Control.

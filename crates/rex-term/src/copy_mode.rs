@@ -180,7 +180,7 @@ impl CopyMode {
             }
             return CopyModeAction::Continue;
         }
-        let Some(command) = key_command(key, text.and_then(|s| s.chars().next()), mods) else { return CopyModeAction::Continue };
+        let Some(command) = key_command(key, text, mods) else { return CopyModeAction::Continue };
         self.apply(term, command)
     }
 
@@ -399,7 +399,7 @@ impl CharFindKind {
     }
 }
 
-fn key_command(key: &str, ch: Option<char>, mods: Modifiers) -> Option<CopyCommand> {
+fn key_command(key: &str, text: Option<&str>, mods: Modifiers) -> Option<CopyCommand> {
     use CopyCommand::*;
     use CopyMotion::*;
     let motion = |to| Move { to, count: None, select: false };
@@ -439,7 +439,13 @@ fn key_command(key: &str, ch: Option<char>, mods: Modifiers) -> Option<CopyComma
     if let Some(to) = movement {
         return Some(Move { to, count: None, select: mods.shift });
     }
-    Some(match ch? {
+    // A committed word beginning with “y” must never yank the selection.
+    let mut chars = text?.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(match ch {
         digit @ '0'..='9' => Count(digit as u8 - b'0'),
         'h' => motion(Left),
         'l' => motion(Right),

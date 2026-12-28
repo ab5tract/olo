@@ -2,6 +2,9 @@
 //! A live layer can arrange a component and receive its documented events.
 //! Menu commands, file paths, process handles and pictures stay here.
 
+pub(crate) use themes::Target as ThemeTarget;
+mod themes;
+
 use super::*;
 use crate::{Foundation, HubEvent};
 use olo_kit::{Child, DropAccept, DropOffer, Dropped, Menu, Pixels, Point, View as _, WindowCx};

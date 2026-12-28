@@ -4,7 +4,7 @@
 
 use super::{Node, Props};
 use olo_rex::{
-    CommandBrowser, MenuEntry, MenuRole, PaneControl, StatusParts, TerminalLayout, WorkspaceArea, WorkspaceKey, WorkspaceMenu,
+    CommandBrowser, CommandPage, MenuEntry, MenuRole, PaneControl, StatusParts, TerminalLayout, WorkspaceArea, WorkspaceKey, WorkspaceMenu,
     navigation_rail::{NavigationAction, NavigationItem, NavigationList, Navigator},
     preferences::{Book, Editor, Item, Section},
 };
@@ -46,13 +46,16 @@ fn navigator(n: &Node) -> Result<Navigator, String> {
     let mut items = Vec::new();
     for entry in children(n, &["NavigationItem"])? {
         children(entry, &["HostTree", "ActivityList", "NavigationAction"])?;
-        let list = match (optional(entry, "HostTree")?, optional(entry, "ActivityList")?) {
-            (Some(_), None) => NavigationList::HostTree,
-            (None, Some(_)) => NavigationList::ActivityList,
+        let (list, options) = match (optional(entry, "HostTree")?, optional(entry, "ActivityList")?) {
+            (Some(tree), None) => (NavigationList::HostTree, tree),
+            (None, Some(activity)) => (NavigationList::ActivityList, activity),
             _ => return Err("Give each navigation item one list.".into()),
         };
         let action = optional(entry, "NavigationAction")?.map(|a| NavigationAction::new(a.string("label"), a.string("command")).ok_or("Check the navigation action.")).transpose()?;
-        items.push(NavigationItem::new(entry.string("label"), entry.string("key"), entry.string("icon"), list, action).ok_or("Check the label and action for each list.")?);
+        let item = NavigationItem::new(entry.string("label"), entry.string("key"), entry.string("icon"), list, action).ok_or("Check the label and action for each list.")?;
+        let rows = options.props.get("preview_rows").map_or(Some(0), |v| v.as_i64());
+        let item = rows.and_then(|count| item.with_preview_rows(count)).ok_or("Choose 0 to 6 panes for the preview.")?;
+        items.push(item.with_minimap(options.flag("minimap")));
     }
     let mode = match n.string("mode") {
         "" => "restore",
@@ -79,6 +82,8 @@ fn area(n: &Node) -> Result<WorkspaceArea, String> {
             "Breadcrumbs" => PaneControl::Breadcrumbs,
             "FindBar" => PaneControl::FindBar,
             "PaneGrid" => PaneControl::PaneGrid {
+                corner: text(c, "corner"),
+                taskbar: c.props.get("taskbar").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect(),
                 actions: c.props.get("actions").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect(),
                 empty: match c.string("empty") {
                     "" => "none",
@@ -89,7 +94,9 @@ fn area(n: &Node) -> Result<WorkspaceArea, String> {
             _ => unreachable!(),
         });
     }
-    WorkspaceArea::new(parts)
+    let grid = one(n, "PaneGrid")?;
+    let thickness = grid.props.get("cursor_thickness").map(|v| v.as_f64().ok_or("Use a number for cursor thickness.")).transpose()?;
+    WorkspaceArea::new(parts)?.with_cursor(thickness, grid.flag("cursor_rounded"), grid.flag("cursor_glide"))
 }
 
 fn status(n: &Node) -> Result<StatusParts, String> {
@@ -110,25 +117,57 @@ fn menu(n: &Node) -> Result<WorkspaceMenu, String> {
     Ok(WorkspaceMenu { title: text(n, "title"), role, items })
 }
 
-fn browser(n: &Node) -> Result<CommandBrowser, String> {
-    let mut commands = CommandBrowser {
-        title: text(n, "title"),
-        palette: text(n, "palette"),
-        hint: text(n, "hint"),
-        command: text(n, "command"),
-        shortcut: text(n, "shortcut"),
-        source: text(n, "source"),
-        arguments: text(n, "arguments"),
-        empty: text(n, "empty"),
+// The browser receives owned strings, so the kit cannot tell its
+// captions from the IDs, filters and search aliases beside them.
+fn caption(n: &Node, prop: &str) -> String {
+    olo_kit::words::of_text(n.string(prop)).to_string()
+}
+
+fn command_page(n: &Node, depth: usize) -> Result<CommandPage, String> {
+    if depth > 6 {
+        return Err("Use at most six levels of command pages.".into());
+    }
+    let list = |key: &str| n.props.get(key).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
+    let mut page = CommandPage {
+        id: text(n, "id"),
+        title: caption(n, "title"),
+        groups: list("groups"),
+        keywords: list("keywords"),
+        hint: caption(n, "hint"),
+        empty: caption(n, "empty"),
+        query: text(n, "query"),
         ..Default::default()
     };
-    for c in children(n, &["CommandCategory", "CommandTool"])? {
-        if c.kind == "CommandCategory" {
-            commands.categories.push((text(c, "label"), text(c, "filter")));
+    for child in children(n, &["CommandPage", "CommandItem"])? {
+        if child.kind == "CommandPage" {
+            page.children.push(command_page(child, depth + 1)?);
         } else {
-            commands.tools.push((text(c, "label"), text(c, "action")));
+            page.commands.push((text(child, "label"), text(child, "command")));
         }
     }
+    Ok(page)
+}
+
+fn browser(n: &Node) -> Result<CommandBrowser, String> {
+    let mut commands = CommandBrowser {
+        title: caption(n, "title"),
+        palette: caption(n, "palette"),
+        hint: caption(n, "hint"),
+        command: caption(n, "command"),
+        shortcut: caption(n, "shortcut"),
+        source: caption(n, "source"),
+        arguments: caption(n, "arguments"),
+        empty: caption(n, "empty"),
+        ..Default::default()
+    };
+    for c in children(n, &["CommandCategory", "CommandTool", "CommandPage"])? {
+        match c.kind.as_str() {
+            "CommandPage" => commands.pages.push(command_page(c, 1)?),
+            "CommandCategory" => commands.categories.push((caption(c, "label"), text(c, "filter"))),
+            _ => commands.tools.push((text(c, "label"), text(c, "action"))),
+        }
+    }
+    commands.validate_pages()?;
     Ok(commands)
 }
 
@@ -137,9 +176,15 @@ fn preferences(n: &Node) -> Result<Book, String> {
     for section in children(n, &["PreferenceSection"])? {
         let mut items = vec![];
         for item in children(section, &["PreferenceItem"])? {
-            items.push(Item { id: text(item, "setting"), label: text(item, "label"), editor: Editor::try_from(item.string("editor"))? });
+            items.push(Item {
+                id: text(item, "setting"),
+                label: text(item, "label"),
+                editor: Editor::try_from(item.string("editor"))?,
+                keywords: text(item, "keywords"),
+                detail: text(item, "detail"),
+            });
         }
-        sections.push(Section { id: text(section, "id"), title: text(section, "title"), items });
+        sections.push(Section { id: text(section, "id"), title: text(section, "title"), category: text(section, "category"), items });
     }
     let book = Book { title: text(n, "title"), search: text(n, "search"), sections };
     book.validate()?;
@@ -150,6 +195,7 @@ impl Description {
     pub(super) fn read(n: &Node) -> Result<Self, String> {
         children(n, &["Navigator", "WorkspaceArea", "StatusLine", "AppMenu", "KeyBindings", "CommandBrowser", "PreferenceBook"])?;
         let layout = TerminalLayout {
+            resume: text(n, "resume"),
             navigator: optional(n, "Navigator")?.map(navigator).transpose()?,
             panes: area(one(n, "WorkspaceArea")?)?,
             status: optional(n, "StatusLine")?.map(status).transpose()?,
@@ -157,7 +203,7 @@ impl Description {
         };
         let keys = children(one(n, "KeyBindings")?, &["KeyBinding"])?
             .iter()
-            .map(|c| WorkspaceKey { action: text(c, "action"), keys: text(c, "keys"), mode: text(c, "mode"), args: text(c, "args"), profile: text(c, "profile") })
+            .map(|c| WorkspaceKey { action: text(c, "action"), keys: text(c, "keys"), mode: text(c, "mode"), args: text(c, "args"), profile: text(c, "profile"), platform: text(c, "platform") })
             .collect();
         Ok(Self { layout, keys, commands: optional(n, "CommandBrowser")?.map(browser).transpose()?.unwrap_or_default(), preferences: preferences(one(n, "PreferenceBook")?)? })
     }
@@ -189,12 +235,199 @@ mod tests {
     #[test]
     fn shipped_workspace_declares_every_preference_and_command_surface() {
         let description = Description::read(&evaluated()).unwrap();
-        assert_eq!(description.preferences.sections.len(), 11);
-        assert_eq!(description.preferences.sections.iter().map(|s| s.items.len()).sum::<usize>(), 88);
+        let sections = &description.preferences.sections;
+        assert_eq!(sections.iter().map(|s| s.items.len()).sum::<usize>(), 88);
+        let fonts = sections.iter().find(|s| s.id == "prefs-terminal").unwrap();
+        assert_eq!(fonts.category, "Terminal");
+        let size = fonts.items.iter().find(|item| item.id == "client.setting.terminal.typography.size").unwrap();
+        assert!(size.keywords.contains("zoom"));
+        let remote = sections.iter().find(|s| s.id == "prefs-remote").unwrap();
+        assert!(remote.items.iter().any(|item| !item.detail.is_empty()));
         assert_eq!(description.layout.menus.len(), 8);
-        assert_eq!(description.keys.len(), 35);
+        assert_eq!(description.keys.iter().filter(|k| k.platform.is_empty()).count(), 35);
+        let extras = description.keys.iter().filter(|k| k.platform == "mac").collect::<Vec<_>>();
+        assert_eq!(extras.len(), 41);
+        assert!(extras.iter().any(|k| k.action == "client.find.previous" && k.keys == "shift+cmd+g" && k.profile == "rex.find-previous"));
+        assert!(extras.iter().any(|k| k.action == "pane.copy_mode.enter" && k.keys == "shift+cmd+c" && k.profile == "rex.copy-mode"));
+        assert!(!extras.iter().any(|k| k.action == "pane.go_to_directory" && k.keys == "shift+cmd+g"));
         assert_eq!(description.commands.categories.len(), 9);
+        let root = &description.commands.pages;
+        let workspace = root.iter().find(|p| p.id == "workspaces").unwrap();
+        assert_eq!(workspace.children.len(), 2);
+        assert!(workspace.children.iter().any(|p| p.groups.iter().any(|g| g == "Session")));
+        let host = root.iter().find(|p| p.id == "connections").unwrap();
+        let forwards = host.children.iter().find(|p| p.id == "forwards").unwrap();
+        assert_eq!(forwards.commands[0].1, "client.host.forward_port");
+        assert_eq!(forwards.commands[1].1, "client.host.close_port_forward");
         assert!(description.layout.navigator.is_some() && description.layout.status.is_some());
+    }
+
+    #[test]
+    fn moving_the_minimized_panes_only_accepts_a_known_corner() {
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
+        let mut vm = otalk_runtime::Runtime::new(std::sync::Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        for (event, expected) in [("", "bottom_right"), ("floats:top_left", "top_left"), ("floats:unknown", "top_left"), ("floats:bottom_left", "bottom_left")] {
+            if !event.is_empty() {
+                let change = vm.last_view().walk().find(|n| n.kind == "TerminalLayout").unwrap().callbacks["change"];
+                vm.invoke(change, &[event.into()]).unwrap();
+            }
+            let tree = vm.render(720., 560.).unwrap();
+            assert_eq!(tree.walk().find(|n| n.kind == "PaneGrid").unwrap().string("corner"), expected);
+        }
+    }
+
+    #[test]
+    fn setup_reopens_the_saved_page_and_never_launches_a_sheet_from_a_step_event() {
+        use otalk_runtime::Runtime;
+
+        fn render(vm: &mut Runtime, step: &str, sheets: &[&str]) -> String {
+            let tree = vm.render(1080., 700.).unwrap();
+            let layout = tree.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+            assert_eq!(layout.string("setup"), step);
+            let tools = tree
+                .walk()
+                .filter(|n| n.kind == "TerminalTool")
+                .map(|n| {
+                    let sheet = n.string("sheet");
+                    assert!(olo_rex::TerminalSheet::named(sheet).is_some());
+                    assert!(n.callbacks.is_empty());
+                    sheet
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(tools, sheets);
+            Description::read(layout).unwrap().layout.resume
+        }
+
+        fn change(vm: &mut Runtime, step: &str) {
+            let id = vm.last_view().walk().find(|n| n.kind == "TerminalLayout").unwrap().callbacks["change"];
+            vm.invoke(id, &[format!("setup:{step}").into()]).unwrap();
+        }
+
+        fn press(vm: &mut Runtime, key: &str) {
+            let id = vm.last_view().walk().find(|n| n.key == key).unwrap().callbacks["press"];
+            vm.invoke(id, &[]).unwrap();
+        }
+
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = std::sync::Arc::new(package.effective(&[]).unwrap().compile(&[]).unwrap());
+        let mut vm = Runtime::new(program.clone()).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        let first = render(&mut vm, "", &[]);
+        assert_eq!(first, "welcome");
+        change(&mut vm, &first);
+        render(&mut vm, "welcome", &["palette"]);
+        press(&mut vm, "advance");
+        render(&mut vm, "styling", &["appearance"]);
+        press(&mut vm, "advance");
+        render(&mut vm, "integrations", &["agents", "permissions"]);
+        press(&mut vm, "cancel-setup");
+        assert_eq!(render(&mut vm, "", &[]), "integrations");
+
+        let snapshot = vm.window_state();
+        let mut restored = Runtime::new(program).unwrap();
+        restored.restore_window(&snapshot).unwrap();
+        let next = render(&mut restored, "", &[]);
+        assert_eq!(next, "integrations");
+        change(&mut restored, &next);
+        render(&mut restored, "integrations", &["agents", "permissions"]);
+        press(&mut restored, "advance");
+        render(&mut restored, "migrate", &["migration"]);
+        press(&mut restored, "advance");
+        render(&mut restored, "devices", &["devices"]);
+        press(&mut restored, "advance");
+        render(&mut restored, "finish", &["shortcuts"]);
+        press(&mut restored, "review-import");
+        assert_eq!(render(&mut restored, "migrate", &["migration"]), "migrate");
+        change(&mut restored, "welcome");
+        assert_eq!(render(&mut restored, "welcome", &["palette"]), "welcome");
+        change(&mut restored, "finish");
+        render(&mut restored, "finish", &["shortcuts"]);
+        press(&mut restored, "advance");
+        assert_eq!(render(&mut restored, "", &[]), "welcome");
+    }
+
+    #[test]
+    fn cursor_settings_follow_the_otalk_view_and_validate_live_edits() {
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
+        let mut vm = otalk_runtime::Runtime::new(std::sync::Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        vm.setting("cursorThickness", 1.5.into()).unwrap();
+        vm.setting("cursorRounded", true.into()).unwrap();
+        vm.setting("cursorGlide", true.into()).unwrap();
+        let tree = vm.render(1080., 700.).unwrap();
+        let layout = tree.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+        let mut panes = one(layout, "WorkspaceArea").unwrap().clone();
+        let base = Description::read(&evaluated()).unwrap().layout.panes;
+        assert_eq!(area(&panes).unwrap(), base.with_cursor(Some(1.5), true, true).unwrap());
+        assert_ne!(area(&panes).unwrap(), base);
+        let grid = panes.children.iter_mut().find(|n| n.kind == "PaneGrid").unwrap();
+        grid.props.insert("cursor_thickness".into(), 3.5.into());
+        assert!(area(&panes).is_err());
+    }
+
+    #[test]
+    fn a_layer_can_size_each_list_preview_or_leave_it_out() {
+        let mut tree = evaluated();
+        let read = |tree: &Node| Description::read(tree).unwrap().layout.navigator.unwrap();
+        assert_eq!(read(&tree).preview_rows(NavigationList::ActivityList), 4);
+        let navigator = tree.children.iter_mut().find(|n| n.kind == "Navigator").unwrap();
+        navigator.children.reverse();
+        for entry in &mut navigator.children {
+            for child in &mut entry.children {
+                if child.kind == "ActivityList" {
+                    child.props.remove("preview_rows");
+                }
+            }
+        }
+        assert_eq!(read(&tree).preview_rows(NavigationList::ActivityList), 0);
+        assert_eq!(read(&tree).preview_rows(NavigationList::HostTree), 4);
+        let navigator = tree.children.iter_mut().find(|n| n.kind == "Navigator").unwrap();
+        let list = navigator.children.iter_mut().flat_map(|e| &mut e.children).find(|c| c.kind == "HostTree").unwrap();
+        list.props.insert("preview_rows".into(), (-1).into());
+        assert!(Description::read(&tree).is_err());
+    }
+
+    #[test]
+    fn the_activity_map_can_be_enabled_in_otalk_and_defaults_to_icons() {
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
+        let mut vm = otalk_runtime::Runtime::new(std::sync::Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        for enabled in [false, true, false] {
+            vm.setting("activityPaneMap", enabled.into()).unwrap();
+            let tree = vm.render(900., 600.).unwrap();
+            let rail = tree.walk().find(|n| n.kind == "Navigator").unwrap();
+            assert_eq!(navigator(rail).unwrap().activity_minimap(), enabled);
+        }
+    }
+
+    #[test]
+    fn german_command_captions_leave_filters_aliases_and_actions_intact() {
+        crate::catalog::test_language::in_language("de", || {
+            let tree = evaluated();
+            let source = one(&tree, "CommandBrowser").unwrap();
+            let commands = browser(source).unwrap();
+            assert_eq!(commands.title, "Befehle und Tastenkürzel für Olo Rex Client");
+            assert_eq!(commands.palette, "Befehlspalette für Olo Rex Client");
+            assert_eq!(commands.command, "Befehl");
+            assert_eq!(commands.shortcut, "Tastenkürzel");
+            assert_eq!(commands.source, "Quelle");
+            assert!(commands.categories.iter().any(|(label, filter)| label == "Alle Befehle" && filter == "all"));
+            assert!(commands.tools.iter().any(|(_, action)| action == "shortcut.copy_lua"));
+            let workspace = commands.pages.iter().find(|p| p.id == "workspaces").unwrap();
+            assert!(workspace.keywords.iter().any(|s| s == "switch"));
+            assert!(workspace.commands.iter().any(|(_, id)| id == "session.switch"));
+            let sessions = workspace.children.iter().find(|p| p.id == "cmd-sessions").unwrap();
+            assert_eq!(sessions.title, "Sitzungen und Tabs");
+            assert_eq!(sessions.groups, ["Session", "Tab", "Window"]);
+        });
     }
 
     #[test]

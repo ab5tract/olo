@@ -7,9 +7,11 @@ fn hostPages(flags: List<Text>) -> List<Text> for line rex.hosts {
     if flags.contains("remote") || flags.contains("forward") || flags.contains("listening") {
         pages.add("ports")
     }
+    if flags.contains("ready") && flags.contains("forward") { pages.add("temporary") }
     if flags.contains("saved") || flags.contains("ssh") || flags.contains("login") || flags.contains("pair") || flags.contains("signin") {
         pages.add("account")
     }
+    if flags.contains("ready") && flags.contains("server") { pages.add("server") }
     if flags.contains("manage") || flags.contains("package") { pages.add("updates") }
     pages.add("recovery")
     pages
@@ -19,7 +21,9 @@ fn hostPageTitle(page: Text) -> Text for line rex.hosts {
     match page {
         "sessions" => "Sessions"
         "ports" => "Forwarding"
+        "temporary" => "Temporary Forwards"
         "account" => "Account"
+        "server" => "Server"
         "updates" => "Updates"
         "recovery" => "Recovery"
         _ => "Connection"
@@ -43,6 +47,9 @@ fn hostGuidance(page: Text, flags: List<Text>) -> Text for line rex.hosts {
         if flags.contains("session") { return "Switch sessions without stopping the programs in the current one." }
         return "Choose a host to start a shell in a new session."
     }
+    if page == "temporary" {
+        return "A fixed time ends active connections. An idle timer waits until the last connection closes. Review the time and both addresses before opening the forward."
+    }
     if page == "ports" {
         if flags.contains("listening") { return "Stopping a forward closes every connection using it." }
         if flags.contains("forward") { return "Choose which computer listens and where it sends each connection." }
@@ -55,6 +62,15 @@ fn hostGuidance(page: Text, flags: List<Text>) -> Text for line rex.hosts {
         if flags.contains("ssh") { return "Choose the agent Olo Rex Client uses for SSH connections." }
         if flags.contains("login") { return "Save a different login account as a separate host." }
         return "Removing a saved host disconnects it and removes its permissions."
+    }
+    if page == "server" {
+        if flags.contains("anonymous") { return "A listener accepts connections without signing in. Review Device Access before sharing this server." }
+        if flags.contains("changes") { return "Some policy changes need a restart. Check open sessions in Running Server first." }
+        if flags.contains("limited") { return "Device policy restricts remote access. Check Device Access for the affected services." }
+        if flags.contains("network-login") { return "The server needs its own Tailscale sign-in. Check Tailscale Status before choosing a route." }
+        if flags.contains("older-api") { return "This connection uses an earlier API. Running Server shows the versions each side supports." }
+        if flags.contains("tailnet") { return "Check whether this server accepts connections over Tailscale or can reach other hosts." }
+        return "Check the running build, open sessions and device permissions."
     }
     if page == "updates" {
         if flags.contains("package") { return "Choose Check Server Update in Routes and Forwards to check the installed package." }
@@ -92,6 +108,10 @@ fn hostOperations(page: Text, flags: List<Text>) -> List<Text> for line rex.host
         if flags.contains("session") { tools.add("host-sessions") }
         tools.add("host-new-session")
     }
+    if page == "temporary" && flags.contains("ready") && flags.contains("forward") {
+        tools.add("host-after")
+        tools.add("host-idle")
+    }
     if page == "ports" {
         tools.add("host-routes")
         if flags.contains("forward") { tools.add("host-forward") }
@@ -103,6 +123,11 @@ fn hostOperations(page: Text, flags: List<Text>) -> List<Text> for line rex.host
         if flags.contains("ssh") { tools.add("host-agent") }
         if flags.contains("login") { tools.add("host-add") }
         if flags.contains("saved") { tools.add("host-remove") }
+    }
+    if page == "server" && flags.contains("ready") && flags.contains("server") {
+        tools.add("host-details")
+        tools.add("host-access")
+        if flags.contains("tailnet") { tools.add("host-tailnet") }
     }
     if page == "updates" {
         if flags.contains("manage") {

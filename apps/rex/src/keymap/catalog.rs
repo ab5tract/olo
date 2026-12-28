@@ -377,6 +377,7 @@ fn definitions() -> Vec<CommandSpec> {
         command("pane.rename", "Rename Pane…", "Pane", Pane),
         command("pane.paste", "Paste", "Edit", Terminal).aliases(&["terminal.paste"]).keywords(&["clipboard"]),
         command("pane.copy", "Copy", "Edit", Terminal).aliases(&["terminal.copy"]).keywords(&["clipboard", "yank"]),
+        command("pane.link.copy", "Copy Pane Link", "Edit", Pane).alternate().keywords(&["handoff", "session", "clipboard"]),
         command("pane.select_all", "Select All", "Edit", Terminal).aliases(&["terminal.select_all"]).keywords(&["selection"]),
         command("pane.copy_mode.enter", "Enter Copy Mode", "Pane", Terminal),
         command("pane.copy_mode.exit", "Leave Copy Mode", "Pane", CopyMode),

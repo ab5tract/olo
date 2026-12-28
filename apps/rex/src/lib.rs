@@ -119,7 +119,7 @@ fn parse_args(args: &[String]) -> CliArgs {
 }
 
 pub use alternate::{HostedRex, NewWorkspace, ShowWorkspace};
-pub use keymap::{CommandBrowser, WorkspaceKey, command_report, set_command_browser, set_workspace_keys};
+pub use keymap::{CommandBrowser, CommandPage, WorkspaceKey, command_report, set_command_browser, set_workspace_keys};
 pub use ui::automation;
 pub use ui::menu_provider::{MenuEntry, MenuRole, WorkspaceMenu};
 pub use ui::navigation_rail;

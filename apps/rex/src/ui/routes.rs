@@ -7,25 +7,46 @@ pub(crate) mod server;
 mod tests;
 
 use super::{app_hub, automation::Permit, m, the_hub};
-use crate::hub::listeners::{ForwardId, Pin, Row};
+use crate::hub::listeners::{ForwardId, Pin, Row, closing, expirations};
 use crate::server::local;
 use olo_kit::{
     Child, Cx, Element, ParentElement as _, Styled as _, View, WindowOptions, div, px,
     widgets::{self, Button, MenuField, StringView, TextControl, TextField},
 };
-use olo_rex_client::tunnel::approved::Request;
+use olo_rex_client::tunnel::approved::{Lifetime, Request};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
+pub(super) const FIFTEEN_MINUTES: Lifetime = Lifetime::After(15 * 60);
+pub(super) const TEN_IDLE: Lifetime = Lifetime::Idle(10 * 60);
+
+const LIMITS: &[(&str, Option<Lifetime>)] = &[
+    ("When stopped or the session ends", None),
+    ("After 15 minutes", Some(FIFTEEN_MINUTES)),
+    ("After 1 hour", Some(Lifetime::After(60 * 60))),
+    ("After 10 minutes without connections", Some(TEN_IDLE)),
+];
+
 pub(crate) fn open(host_key: &str) {
+    open_with(host_key, None);
+}
+
+pub(super) fn open_with(host_key: &str, limit: Option<Lifetime>) {
     if crate::alternate::profile().is_none() {
         return;
     }
     let Some(hub) = app_hub() else { return };
     let Some(pin) = hub.listener_host(host_key) else { return };
-    olo_kit::open_window(WindowOptions::new("Routes and Forwards", 552., 480.).dialog(), move |cx| Panel::new(pin, cx));
+    if !LIMITS.iter().any(|(_, known)| *known == limit) {
+        return;
+    }
+    olo_kit::open_window(WindowOptions::new("Routes and Forwards", 552., 480.).dialog(), move |cx| {
+        let mut panel = Panel::new(pin, cx);
+        panel.limit = limit;
+        panel
+    });
 }
 
 struct Requested {
@@ -60,7 +81,7 @@ pub(super) async fn request(key: &str, stop: bool, permit: Permit) -> Result<ser
 #[derive(Clone)]
 enum Action {
     Route(String),
-    Start(String, Request),
+    Start(Box<Pin>, String, Request),
     Stop(ForwardId),
     Update(Box<local::Plan>),
 }
@@ -68,6 +89,7 @@ enum Action {
 enum Event {
     Confirmed(Action),
     Declined,
+    Expired,
     Checked(Result<Box<local::Plan>, String>),
     Progress(String),
     Done(Result<String, String>),
@@ -80,6 +102,8 @@ struct Panel {
     route_index: usize,
     session_index: usize,
     reverse: bool,
+    limit: Option<Lifetime>,
+    expires: tokio::task::AbortHandle,
     bind: Child<TextField>,
     target: Child<TextField>,
     active: Vec<Row>,
@@ -96,6 +120,13 @@ impl Panel {
         let bind = widgets::text_field(cx, |f| f.name("Listener").hint("0 for a free port").max_len(107));
         let target = widgets::text_field(cx, |f| f.name("Destination").hint("Port or Unix socket path").max_len(107));
         bind.update(cx, |f, cx| f.set_text("0", cx));
+        let mut events = expirations();
+        let to = cx.messenger();
+        let expires = the_hub().spawn(async move {
+            while events.changed().await.is_ok() {
+                to.send(Event::Expired);
+            }
+        });
         let mut panel = Self {
             host,
             routes: vec![],
@@ -103,6 +134,8 @@ impl Panel {
             route_index: 0,
             session_index: 0,
             reverse: false,
+            limit: None,
+            expires,
             bind,
             target,
             active: Vec::new(),
@@ -134,8 +167,31 @@ impl Panel {
         if let Some(preferred) = self.routes.first() {
             self.route.update(cx, |f, cx| f.set_text(preferred.clone(), cx));
         }
-        self.active = hub.listener_rows(&self.host.key);
-        self.selected = self.selected.min(self.active.len().saturating_sub(1));
+        self.refresh_rows();
+        cx.invalidate();
+    }
+
+    fn refresh_rows(&mut self) -> bool {
+        let prior = self.active.get(self.selected).map(|row| &row.id);
+        let current = the_hub().listener_rows(&self.host.key);
+        let found = prior.and_then(|id| current.iter().position(|row| &row.id == id));
+        let removed = prior.is_some() && found.is_none();
+        self.active = current;
+        self.selected = found.unwrap_or(0);
+        removed
+    }
+
+    fn expired(&mut self, cx: &mut Cx<Self>) {
+        if self.refresh_rows() {
+            self.notice = olo_kit::words::tr("The selected forward has closed.").to_string();
+            if self.active.is_empty() && self.requested.as_ref().is_some_and(|r| r.stop) {
+                if let Some(request) = self.requested.take() {
+                    let _ = request.reply.send(Err(self.notice.clone()));
+                }
+                cx.request_close();
+                return;
+            }
+        }
         cx.invalidate();
     }
 
@@ -173,7 +229,11 @@ impl Panel {
 
     fn start(&mut self, cx: &mut Cx<Self>) {
         let Some((sid, label)) = self.host.sessions.get(self.session_index) else { return };
-        let req = match Request::read(self.reverse, self.bind.read(cx).text(), self.target.read(cx).text()) {
+        let request = Request::read(self.reverse, self.bind.read(cx).text(), self.target.read(cx).text());
+        let req = match request.and_then(|r| match self.limit {
+            Some(limit) => r.with_lifetime(limit),
+            None => Ok(r),
+        }) {
             Ok(request) => request,
             Err(why) => {
                 self.notice = olo_kit::words::of(why).to_string();
@@ -189,7 +249,8 @@ impl Panel {
         } else {
             olo_kit::tr!("Programs on this computer will be able to reach {} on {} through {} in session “{}”.", target, self.host.endpoint, bind, session)
         };
-        self.confirm("Open Forward", &question, "Open Forward", Action::Start(sid.clone(), req), cx);
+        let question = format!("{question}\n\n{}", closing(req.lifetime()));
+        self.confirm("Open Forward", &question, "Open Forward", Action::Start(Box::new(self.host.clone()), sid.clone(), req), cx);
     }
 
     fn check(&mut self, cx: &mut Cx<Self>) {
@@ -217,6 +278,7 @@ impl View for Panel {
 
     fn message(&mut self, event: Event, cx: &mut Cx<Self>) {
         match event {
+            Event::Expired if !self.busy => return self.expired(cx),
             Event::Declined if self.requested.is_some() => cx.request_close(),
             Event::Confirmed(action) if !self.busy => {
                 let permit = self.requested.as_ref().map(|r| r.permit.clone()).unwrap_or_default();
@@ -241,7 +303,7 @@ impl View for Panel {
                             })
                             .await
                         }
-                        Action::Start(sid, request) => worker.start_listener(host, sid, request, move || permit.begin()).await.map(|_| "The forward is open.".to_owned()),
+                        Action::Start(pin, sid, request) => worker.start_listener(*pin, sid, request, move || permit.begin()).await.map(|_| "The forward is open.".to_owned()),
                         Action::Stop(id) => worker.stop_listener(&id, move || permit.begin()).await.map(|_| "The forward has stopped.".to_owned()),
                     };
                     to.send(Event::Done(result));
@@ -272,6 +334,7 @@ impl View for Panel {
     }
 
     fn window_closing(&mut self, _: &mut Cx<Self>) {
+        self.expires.abort();
         self.cancel.store(true, Ordering::Release);
     }
 
@@ -343,6 +406,14 @@ impl View for Panel {
                     cx.invalidate();
                 }),
             );
+            let choices = LIMITS.iter().map(|(label, _)| (*label).into()).collect();
+            let position = LIMITS.iter().position(|(_, value)| *value == self.limit).unwrap_or(0);
+            let lifetime = MenuField::new("listener-limit", choices, position).label("Close:").enabled(!self.busy).on_change(cx.listener(|v: &mut Self, index: &usize, cx| {
+                if let Some((_, selected)) = LIMITS.get(*index) {
+                    v.limit = *selected;
+                    cx.invalidate();
+                }
+            }));
             let field = |label, input| div().flex_1().min_w_0().flex().flex_col().gap(px(m::TIGHT)).child(StringView::new(label)).child(input);
             page = page.child(
                 section()
@@ -350,6 +421,7 @@ impl View for Panel {
                     .child(row().child(direction).child(div().flex_1().min_w_0().child(sessions)))
                     .child(row().child(field("Listener", TextControl::new(cx, &self.bind))).child(field("Destination", TextControl::new(cx, &self.target))))
                     .child(StringView::new("Use a loopback port or an absolute Unix socket path. A listener port of 0 picks a free port.").dim(true).wrap(true))
+                    .child(row().child(lifetime))
                     .child(row().justify_end().child(Button::new("Open Forward…").enabled(!self.host.sessions.is_empty() && !self.busy).on_click(cx.listener(|v: &mut Self, _, cx| v.start(cx))))),
             );
         }

@@ -22,6 +22,10 @@ impl RexHub {
         self.workspace_submit(host, view, Submission::Now(edit), remote)
     }
 
+    pub(crate) fn workspace_from_surface(&self, host: &str, control: &ControlClient, view: &SessionView, edit: Edit) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        self.submit_on(host, view, Submission::Now(edit), None, Some(control), Permit::current())
+    }
+
     pub(crate) fn workspace_submit(&self, host: &str, view: &SessionView, submission: Submission, remote: Option<&client::Call>) -> impl Future<Output = Reply> + Send + 'static + use<> {
         self.submit_on(host, view, submission, remote, None, Permit::current())
     }
@@ -222,7 +226,19 @@ impl Request {
             refresh(hub, host, ctrl, ep, sid).await?;
             return Ok(json!({"session_id":sid}));
         }
-        let window = self.pin.check(&view)?;
+        // A pinned window can be showing a different tab from the session.
+        let latest;
+        let window = if let Edit::Restore { tab, layers } = &self.edit {
+            latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+            let window = latest.windows.iter().find(|w| &w.window_id == tab).ok_or("The tab closed.")?;
+            if latest.session_id != sid || latest.revision < self.pin.revision || !workspace::restorable(window, layers) {
+                return Err("The minimized panes changed. Choose the panes again.".into());
+            }
+            self.allowed(ctrl)?;
+            window
+        } else {
+            self.pin.check(&view)?
+        };
         if let Edit::Transfer { to } = &self.edit {
             self.begin()?;
             return transfer(hub, host, ctrl, ep, self, to).await;
@@ -320,6 +336,13 @@ impl Request {
                     last = ctrl.session_resize_pane(sid, split, *ratio).await.map_err(|e| format!("Adjusted {i} of {} dividers. {e}", edits.len()))?.payload;
                 }
                 return Ok(last);
+            }
+            Edit::Restore { layers, .. } => {
+                for (i, id) in layers.iter().enumerate() {
+                    self.allowed(ctrl)?;
+                    ctrl.session_set_layer_state(sid, id, "normal", i + 1 == layers.len()).await.map_err(|e| format!("Restored {i} of {} panes. {e}", layers.len()))?;
+                }
+                return Ok(json!({"restored":layers.len()}));
             }
             Edit::Minimize { all } => {
                 let ids = workspace::minimize(window, focused()?, *all);

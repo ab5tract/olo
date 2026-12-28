@@ -76,6 +76,7 @@ impl Metrics {
         let raw_row = (ascent + descent).max(size);
         let row = raw_row * line_height;
         let snap = |v: f32| (v * scale).ceil().max(1.0) / scale;
+        let char_spacing = style.spacing_unit.points(char_spacing, advance, scale);
         let cell = (snap((advance + char_spacing).max(4.0)), snap(row));
         let baseline = (((cell.1 - raw_row) / 2.0 + ascent) * scale).round() / scale;
         Self {
@@ -178,6 +179,26 @@ impl SmoothScroll {
     }
 }
 
+/// Cursor options do not change the text metrics or the PTY grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CursorLook {
+    pub thickness: Option<f32>,
+    pub rounded: bool,
+    pub glide: Option<std::time::Duration>,
+}
+
+impl CursorLook {
+    fn stroke(self, line_px: f32, native: f32) -> (f32, f32) {
+        let Some(width) = self.thickness.filter(|w| (0.5..=3.0).contains(w)) else { return (native, 1.) };
+        // Keep a half-pixel stroke on one device pixel at half coverage.
+        (width.max(1.) * line_px, width.min(1.))
+    }
+
+    fn radius(self, width: f32, height: f32) -> Pixels {
+        px(if self.rounded { width.min(height) * 0.35 } else { 0. })
+    }
+}
+
 /// Per-pane visual caches kept between frames on the UI thread (not shared across threads).
 #[derive(Default)]
 pub struct PaneVisualState {
@@ -188,7 +209,11 @@ pub struct PaneVisualState {
     pub drag_anchor: StdCell<Option<(u16, u16)>>,
     selection_drag: StdCell<Option<drag::SelectionDrag>>,
     smooth: RefCell<SmoothScroll>,
+    find_open: StdCell<bool>,
     blink: StdCell<Option<(std::time::Duration, (u16, u16))>>,
+    pub cursor_look: StdCell<CursorLook>,
+    glide: effects::Glide,
+    copy_pulse: effects::CopyPulse,
     motion: effects::Track,
     focus_trail: Option<std::rc::Rc<FocusTrail>>,
     /// Where the pointer last was over the pane (for when the key that
@@ -226,6 +251,23 @@ impl PaneVisualState {
         let interval = u128::from(interval.clamp(100, 2000));
         let elapsed = now.saturating_sub(since).as_millis();
         Some(((elapsed / interval).is_multiple_of(2), (interval - elapsed % interval) as f64 / 1000.0))
+    }
+
+    pub fn confirm_copy(&self, duration: std::time::Duration) {
+        self.copy_pulse.start(self.frame_stamp.get().0, std::time::Instant::now(), duration);
+    }
+
+    /// Find keeps the highlighted line on the cell grid. Do not carry a
+    /// partial wheel step or a pixel offset across either transition.
+    pub fn set_find_open(&self, open: bool) {
+        if self.find_open.replace(open) != open {
+            self.wheel_rest.set(0.);
+            *self.smooth.borrow_mut() = SmoothScroll::default();
+        }
+    }
+
+    pub fn smooth_enabled(&self, preference: bool) -> bool {
+        preference && !self.find_open.get()
     }
 
     /// Drop any cached non-link hover result (e.g. after a host path lookup finishes).
@@ -425,7 +467,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     let (slide, max_scroll, seen_scroll, moving) = {
         let mut sm = visual.smooth.borrow_mut();
         let (at, max) = sm.sync(display_from_bottom, history, rows as f32 * ch, ch);
-        let (shown, moving) = if m.style.smooth_scroll {
+        let (shown, moving) = if visual.smooth_enabled(m.style.smooth_scroll) {
             sm.elastic.offset(at)
         } else {
             sm.pos = display_from_bottom as f32 * ch;
@@ -525,6 +567,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                         g.paint_quad(quad);
                     }
                 }
+                visual.copy_pulse.paint(g, frame, focused && window_active && !caret.password_input, origin, m, hsla(selection_fg.unwrap_or(default_fg)));
                 // Kitty graphics BelowText (above cell backgrounds, under glyphs).
                 paint_kitty_layer(g, frame, ImageLayer::BelowText, origin, (cw, ch), m.scale);
 
@@ -631,7 +674,8 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         }
 
         // 8. Cursor (Copy Mode cursor takes precedence when active; else live terminal cursor).
-        let animate = m.style.blink_ms.is_some() || m.style.cursor_effect.is_some();
+        let look = visual.cursor_look.get();
+        let animate = m.style.blink_ms.is_some() || m.style.cursor_effect.is_some() || look.glide.is_some();
         let position = if animate && focused && window_active && caret.visible && copy_mode.is_none() && preedit_advance == 0.0 {
             caret.viewport_pos.filter(|&(col, row)| {
                 let at = point(px(origin.0 + f32::from(col) * cw), px(origin.1 + f32::from(row) * ch));
@@ -667,13 +711,21 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         if let Some(step) = visual.motion.step(now, frame.owner, at, m.style.cursor_effect, arrival) {
             step.paint(g, origin, m, cursor_color, &ansi16);
         }
+        let mut caret_origin = origin;
+        if let Some(offset) = visual.glide.offset(now, frame.owner, at, (cw, ch), look.glide) {
+            let device_offset = (offset * m.scale).round();
+            if device_offset != 0.0 {
+                caret_origin.0 += device_offset / m.scale;
+                g.paint_again_within(0.);
+            }
+        }
         if let Some(cm) = copy_mode {
             let x = origin.0 + cm.col as f32 * cw;
             let y = origin.1 + cm.row as f32 * ch;
             let cm_color = style::c([255, 196, 46, 220]);
             g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(cw), px(ch))), cm_color));
         } else {
-            paint_cursor(g, &caret, origin, (cw, ch), preedit_advance, cursor_color, line_px, focused && window_active);
+            paint_cursor(g, &caret, caret_origin, (cw, ch), preedit_advance, cursor_color, line_px, focused && window_active, look);
         }
     };
     g.with_content_mask(Some(ContentMask { bounds: rect }), |g| g.with_element_opacity(content_opacity, contents));
@@ -683,7 +735,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, ch): (f32, f32), preedit_advance: f32, cursor_color: Hsla, line_px: f32, focused: bool) {
+fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, ch): (f32, f32), preedit_advance: f32, cursor_color: Hsla, line_px: f32, focused: bool, look: CursorLook) {
     if !cursor.visible {
         return;
     }
@@ -699,7 +751,11 @@ fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, c
     // a shell waiting at its prompt looked hung.)
     if !focused {
         let t = line_px.max(0.5);
-        g.paint_quad(olo_kit::outline(Bounds::new(point(px(x + t / 2.0), px(y + t / 2.0)), size(px(w - t), px(ch - t))), cursor_color, olo_kit::BorderStyle::Solid).border_widths(px(2.0 * t)));
+        g.paint_quad(
+            olo_kit::outline(Bounds::new(point(px(x + t / 2.0), px(y + t / 2.0)), size(px(w - t), px(ch - t))), cursor_color, olo_kit::BorderStyle::Solid)
+                .border_widths(px(2.0 * t))
+                .corner_radii(look.radius(w, ch)),
+        );
         return;
     }
 
@@ -710,25 +766,27 @@ fn paint_cursor(g: &mut Painter, cursor: &CursorInfo, origin: (f32, f32), (cw, c
         let t = line_px.max(0.5);
         g.paint_quad(
             olo_kit::outline(Bounds::new(point(px(x + t * 0.5), px(y + t * 0.5)), size(px(w - t), px(ch - t))), cursor_color.opacity(0.65), olo_kit::BorderStyle::Solid)
-                .border_widths(px((2.0 * t).max(1.0))),
+                .border_widths(px((2.0 * t).max(1.0)))
+                .corner_radii(look.radius(w, ch)),
         );
         return;
     }
 
     match shape {
         VtCursorStyle::Bar => {
-            let bw = (2.0 * line_px).max(1.5);
-            g.paint_quad(olo_kit::fill(Bounds::new(r.origin, size(px(bw), px(ch))), cursor_color));
+            let (bw, coverage) = look.stroke(line_px, (2.0 * line_px).max(1.5));
+            g.paint_quad(olo_kit::fill(Bounds::new(r.origin, size(px(bw), px(ch))), cursor_color.opacity(coverage)).corner_radii(look.radius(bw, ch)));
         }
         VtCursorStyle::Underline => {
-            let uh = (2.5 * line_px).max(2.0);
-            g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y + ch - uh)), size(px(w), px(uh))), cursor_color));
+            let (uh, coverage) = look.stroke(line_px, (2.5 * line_px).max(2.0));
+            let underline = Bounds::new(point(px(x), px(y + ch - uh)), size(px(w), px(uh)));
+            g.paint_quad(olo_kit::fill(underline, cursor_color.opacity(coverage)).corner_radii(look.radius(w, uh)));
         }
         VtCursorStyle::Block | VtCursorStyle::BlockHollow => {
             // Translucent cursor tint when password input lock icon isn't hiding it,
             // crisp solid block otherwise.
             let fill = if cursor.password_input { style::c([235, 168, 52, 210]) } else { cursor_color.opacity(0.82) };
-            g.paint_quad(olo_kit::fill(r, fill));
+            g.paint_quad(olo_kit::fill(r, fill).corner_radii(look.radius(w, ch)));
         }
     }
 }
@@ -1404,6 +1462,22 @@ mod appearance_tests {
     }
 
     #[test]
+    fn cursor_strokes_follow_device_pixels_and_default_to_the_existing_shape() {
+        let native = CursorLook::default();
+        assert_eq!(native.radius(8., 17.), px(0.));
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let line = 1. / scale;
+            assert_eq!(native.stroke(line, 2.), (2., 1.));
+            for width in [0.5, 1., 1.5, 2., 2.5, 3.] {
+                let look = CursorLook { thickness: Some(width), rounded: true, ..native };
+                let (drawn, alpha) = look.stroke(line, 2.);
+                assert!((drawn * alpha * scale - width).abs() < 0.001);
+                assert!(look.radius(drawn, 17.) <= px(drawn * 0.5));
+            }
+        }
+    }
+
+    #[test]
     fn blink_stops_at_blur_and_restarts_visible_at_focus_or_after_motion() {
         let visual = PaneVisualState::default();
         let style = PaneStyle::default();
@@ -1501,6 +1575,22 @@ mod image_tests {
 #[cfg(test)]
 mod wheel_tests {
     use super::*;
+
+    #[test]
+    fn find_discards_partial_motion_once_and_scrolls_in_whole_lines() {
+        let v = PaneVisualState::default();
+        v.smooth.borrow_mut().pos = 7.;
+        assert_eq!(v.wheel_lines(8., 16.), 0);
+        v.set_find_open(true);
+        assert!(!v.smooth_enabled(true));
+        assert_eq!(v.scroll_pos_bits(), 0.0f32.to_bits());
+        assert_eq!(v.wheel_lines(8., 16.), 0);
+        v.set_find_open(true);
+        assert_eq!(v.wheel_lines(8., 16.), 1);
+        v.set_find_open(false);
+        assert!(v.smooth_enabled(true));
+        assert!(!v.smooth_enabled(false));
+    }
 
     /// A notch is a line whichever way it turns, what is left of one kept
     /// only for the same way.

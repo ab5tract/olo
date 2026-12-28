@@ -10,6 +10,14 @@ use serde::Serialize;
 use serde_json::json;
 
 pub use super::book::{Book, Editor, Item, Section, install};
+pub use crate::settings::otalk::ThemeEdit;
+
+/// Apply an edit after the workspace has confirmed the request locally.
+/// The regular settings queue serializes writes from all visible windows.
+pub fn submit_theme(edit: ThemeEdit, done: impl FnOnce(Result<serde_json::Value, String>) + Send + 'static) -> Result<(), String> {
+    super::enqueue(Box::new(move |model| edit.apply(model)), Box::new(done))
+}
+
 pub use crate::settings::otalk::Channels;
 
 #[cfg(test)]

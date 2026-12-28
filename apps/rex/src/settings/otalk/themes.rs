@@ -8,12 +8,12 @@ use olo_rex_vt::{TerminalTheme, color::MAX_THEME_BYTES, parse_ghostty_theme, par
 use olo_theme::{Palette, ThemeMode, looks};
 use serde_json::json;
 
-use super::{Effect, Settings, SettingsModel, current, profile};
+use super::{Effect, SchemeChoice, Settings, SettingsModel, current, profile};
 
-const LIGHT: &str = "client.setting.themes.light.palette";
-const DARK: &str = "client.setting.themes.dark.palette";
-const EXT_LIGHT: &str = "client.setting.themes.light.extended_palette";
-const EXT_DARK: &str = "client.setting.themes.dark.extended_palette";
+pub(super) const LIGHT: &str = "client.setting.themes.light.palette";
+pub(super) const DARK: &str = "client.setting.themes.dark.palette";
+pub(super) const EXT_LIGHT: &str = "client.setting.themes.light.extended_palette";
+pub(super) const EXT_DARK: &str = "client.setting.themes.dark.extended_palette";
 
 pub fn resolve_theme(native: &mut Settings, look: &Palette) -> TerminalTheme {
     if crate::alternate::profile().is_none() {
@@ -34,11 +34,16 @@ impl SettingsModel {
     }
 
     pub fn preview(&self, native: &Settings, look: &Palette) -> TerminalTheme {
-        let dark = self.effective_dark(look.mode);
+        self.preview_for(native, look, self.effective_dark(look.mode))
+    }
+
+    /// The editor can load the other appearance without changing this window.
+    pub(super) fn preview_for(&self, native: &Settings, look: &Palette, dark: bool) -> TerminalTheme {
         let (key, ext) = if dark { (DARK, EXT_DARK) } else { (LIGHT, EXT_LIGHT) };
         let mut colors = self.choices.palettes.get(key).cloned().unwrap_or_else(|| {
             let mut settings = native.clone();
             self.apply_to(&mut settings);
+            settings.scheme_choice = if dark { SchemeChoice::Dark } else { SchemeChoice::Light };
             themes::resolve_theme(&settings, look)
         });
         if !self.flag("client.setting.terminal.colors.palette") {
@@ -80,6 +85,13 @@ impl SettingsModel {
     pub(super) fn set_palette(&mut self, id: &str, value: &str) -> Result<Effect, String> {
         let value = value.trim();
         let mode = if id == DARK { ThemeMode::Dark } else { ThemeMode::Light };
+        if let Some(colors) = self.custom_by_name(value) {
+            if colors.is_light() != (id == LIGHT) {
+                return Err("Choose a theme for the selected appearance.".into());
+            }
+            self.select_custom(colors);
+            return Ok(Effect::Palette);
+        }
         if value.contains('=') {
             let mut colors = self.choices.palettes.get(id).cloned().unwrap_or_else(|| {
                 let original = looks::terminal(self.text(id)).unwrap_or_else(|| looks::resolve(looks::DEFAULT).terminal(mode));

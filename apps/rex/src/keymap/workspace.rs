@@ -11,6 +11,8 @@ use olo_rex_client::KeymapBinding;
 
 use super::{decode_action, desktop::key_name, parse_keys};
 
+mod extra;
+
 /// One evaluated KeyBinding from the workspace. A sequence joins its
 /// chords with >. Nonempty args must hold a JSON object.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
@@ -21,6 +23,9 @@ pub struct WorkspaceKey {
     pub mode: String,
     pub args: String,
     pub profile: String,
+    /// A spare command key on this platform. The optional profile ID
+    /// links it to a customizable menu entry.
+    pub platform: String,
 }
 
 pub(super) struct WorkspaceKeys {
@@ -28,6 +33,7 @@ pub(super) struct WorkspaceKeys {
     pub menus: HashSet<&'static str>,
     tabs: [Option<Tab>; 2],
     bindings: Vec<(usize, KeymapBinding)>,
+    extras: Vec<extra::Extra>,
 }
 
 struct Tab {
@@ -80,15 +86,21 @@ impl WorkspaceKeys {
         })
     }
 
-    pub(super) fn authored(&self, profile: &KeyboardProfile) -> impl Iterator<Item = &KeymapBinding> {
-        self.bindings.iter().filter_map(move |(index, binding)| {
-            let id = &self.rows[*index].profile;
-            (id.is_empty() || !profile.shortcuts.contains_key(id)).then_some(binding)
-        })
+    pub(super) fn authored(&self, profile: &KeyboardProfile) -> Vec<KeymapBinding> {
+        let mut bindings = self
+            .bindings
+            .iter()
+            .filter_map(|(index, binding)| {
+                let id = &self.rows[*index].profile;
+                (id.is_empty() || !profile.shortcuts.contains_key(id)).then_some(binding.clone())
+            })
+            .collect();
+        extra::append(&self.extras, profile, &mut bindings);
+        bindings
     }
 
     pub(super) fn parse(rows: Vec<WorkspaceKey>) -> Result<Self, String> {
-        let mut result = Self { rows, menus: HashSet::new(), tabs: [None, None], bindings: Vec::new() };
+        let mut result = Self { rows, menus: HashSet::new(), tabs: [None, None], bindings: Vec::new(), extras: Vec::new() };
         let mut profiles = HashSet::new();
         let mac = KeyboardProfile::builtin(Platform::Mac);
         for (i, row) in result.rows.iter().enumerate() {
@@ -99,6 +111,10 @@ impl WorkspaceKeys {
             }
             let command = decode_action(&row.action, args.clone())?;
             let binding = KeymapBinding { keys: wire, action: row.action.clone(), args, mode: (!row.mode.is_empty()).then(|| row.mode.clone()), ..Default::default() };
+            if !row.platform.is_empty() {
+                result.extras.push(extra::Extra::parse(row, &keys[0], binding)?);
+                continue;
+            }
             if row.profile.is_empty() {
                 result.bindings.push((i, binding));
                 continue;

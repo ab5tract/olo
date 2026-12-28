@@ -29,6 +29,16 @@ fn local_paths(paths: &[PathBuf], quote: impl Fn(&str) -> String) -> Result<Stri
     Ok(text)
 }
 
+async fn check_local(paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths {
+        let meta = tokio::fs::metadata(path).await.map_err(message)?;
+        if !meta.is_file() && !meta.is_dir() {
+            return Err("Choose a file or folder.".into());
+        }
+    }
+    Ok(())
+}
+
 impl Pane {
     pub(crate) async fn insert_files(&self, paths: Vec<PathBuf>) -> Result<(), String> {
         if !(1..=MAX_ITEMS).contains(&paths.len()) {
@@ -38,14 +48,15 @@ impl Pane {
             return self.drop_files(paths, None).await;
         }
         if self.local {
-            return self.insert(local_paths(&paths, |path| self.quote(path))?, false).await;
+            let text = local_paths(&paths, |path| self.quote(path))?;
+            check_local(&paths).await?;
+            return self.insert(text, false).await;
         }
         self.shell_method("upload_begin")?;
         self.transfer(self.upload(paths)).await
     }
 
     async fn upload(&self, paths: Vec<PathBuf>) -> Result<(), String> {
-        self.input_program().await?;
         let total = paths.len();
         if total > 1 && self.ctrl.api_revision() < 11 {
             return Err("This server can insert only one file at a time.".into());
@@ -66,6 +77,8 @@ impl Pane {
             // One ordered batch is one commit. The server pastes only
             // when every slot is complete.
             if idx == 0 {
+                self.input_program().await?;
+                self.check()?;
                 self.permit.begin()?;
             }
             self.progress(said.clone(), 0, stamp.size);
@@ -121,6 +134,22 @@ mod tests {
         for path in ["relative", "/a\nb", "/a\u{202e}b"] {
             assert!(local_paths(&[path.into()], shell_quote).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn local_insertion_checks_the_whole_selection_including_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        std::fs::write(&file, b"one").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let paths = [dir.path().to_owned(), link];
+        check_local(&paths).await.unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert!(check_local(&paths).await.is_err());
+        let socket = dir.path().join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(check_local(&[socket]).await.is_err());
     }
 
     #[tokio::test]

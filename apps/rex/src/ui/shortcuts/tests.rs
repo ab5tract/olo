@@ -105,3 +105,58 @@ fn copy_shortcuts_reach_the_cursor_but_leave_literal_queries_alone() {
     key("v->v");
     assert!(block.lock().unwrap().copy_mode.is_none());
 }
+
+#[test]
+fn hosted_command_shift_searches_backwards_then_enters_copy_mode() {
+    let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::hosted_command_shift_searches_backwards_then_enters_copy_mode") else { return };
+    let profile = crate::test_dir::new("rex-shift-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    olo_kit_base::keys::set(&olo_protocol::KeyboardProfile::builtin(olo_protocol::Platform::Mac));
+    let (control, _replies) = desk.hub.rt.block_on(desk.hub.test_requests());
+    let target = crate::hub::files::install_test_pane(&desk.hub, control);
+    let block = {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.host_order = vec!["local".into(), target.host_key.clone()];
+        let host = state.hosts.get_mut(&target.host_key).unwrap();
+        host.session_summaries.push(olo_rex_client::SessionSummary { session_id: target.session_id.clone(), label: "Keys".into() });
+        state.blocks[&target].clone()
+    };
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession(target.host_key, target.session_id), cx)).unwrap();
+    });
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| v.local_action("terminal.find", cx)).unwrap();
+    });
+    assert!(drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.find_field.as_ref().unwrap().is_focused(cx)).unwrap()));
+    let first = {
+        let mut b = block.lock().unwrap();
+        b.terminal.vt_write(b"needle one\r\nneedle two\r\nneedle three");
+        b.search.set_needle(Some("needle")).unwrap();
+        b.search.run().unwrap();
+        assert_eq!(b.search.total_matches(), 3);
+        assert!(b.search.select_next().unwrap());
+        let first = b.search.selected_index().unwrap();
+        assert!(b.search.select_next().unwrap());
+        assert_ne!(b.search.selected_index(), Some(first));
+        first
+    };
+    let binding = |keys: &str, action: &str| KeymapBinding { keys: vec![keys.into()], action: action.into(), ..Default::default() };
+    app().keymap.rebuild(&[binding("shift+cmd+g", "client.find.previous"), binding("shift+cmd+c", "pane.copy_mode.enter")], &[], &[]);
+    let command = |keys: &'static str| {
+        drawn(&desk.window, move |cx| cx.headless_command_key(keys)).recv_timeout(Duration::from_secs(5)).unwrap();
+        drawn(&desk.window, |_| ());
+    };
+    command("ctrl-shift-g");
+    assert_eq!(block.lock().unwrap().search.selected_index(), Some(first));
+    drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::FindClose, cx)).unwrap());
+    command("ctrl-c");
+    assert!(block.lock().unwrap().copy_mode.is_none());
+    command("ctrl-shift-c");
+    assert!(block.lock().unwrap().copy_mode.is_some());
+    drawn(&desk.window, |cx| cx.headless_key("l->l")).recv_timeout(Duration::from_secs(5)).unwrap();
+    drawn(&desk.window, |_| ());
+    assert!(block.lock().unwrap().copy_mode.is_some());
+    drawn(&desk.window, |cx| cx.headless_key("escape")).recv_timeout(Duration::from_secs(5)).unwrap();
+    drawn(&desk.window, |_| ());
+    assert!(block.lock().unwrap().copy_mode.is_none());
+}

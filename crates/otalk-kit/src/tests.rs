@@ -2650,3 +2650,31 @@ fn app_focus_callbacks_never_pass_a_deferred_change() {
     assert_eq!(read(&w, "Arrow"), "Released");
     w.close();
 }
+
+#[test]
+fn hosted_rex_menus_do_not_synthesize_shift_for_command() {
+    let home = tempfile::tempdir().unwrap();
+    if !lint::own_program_in_own_state("bridge::tests::hosted_rex_menus_do_not_synthesize_shift_for_command", |child| {
+        child.env_clear().env("HOME", home.path()).env("XDG_RUNTIME_DIR", home.path()).env("OLO_HEADLESS", "1").env("OLO_POOL_PORT", "0");
+        if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
+            child.env("LD_LIBRARY_PATH", path);
+        }
+    }) {
+        return;
+    }
+    let _lint = Lint::new();
+    olo_kit::keys::use_command_profile("olo.rex");
+    let mut desktop = Desktop::new("olo.otalk.keys", "Keys", || counter(1));
+    desktop.options.foundation = Foundation::Rex;
+    let mut hub = Hub::new(Arc::new(desktop.options), Proxy::new(|_| {}));
+    hub.open(None);
+    let window = &hub.windows[&1];
+    wait(window);
+    let owners = on(window, |_, cx| {
+        // The pane publishes the current menu as a key arrives.
+        menu::menus_beginning(cx, vec![Menu::new("Edit").item("Copy", "terminal.copy").item("Find Again", "terminal.find_next")]);
+        ["ctrl-c", "ctrl-shift-c", "ctrl-g", "ctrl-shift-g"].map(|keys| menu::shortcut_command(cx, &olo_kit::Keystroke::parse(keys).unwrap()))
+    });
+    assert_eq!(owners, [Some("terminal.copy".into()), None, Some("terminal.find_next".into()), None]);
+    window.close();
+}

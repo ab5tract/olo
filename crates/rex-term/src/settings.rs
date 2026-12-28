@@ -56,10 +56,31 @@ pub enum CursorEffect {
     Frozen,
 }
 
+/// Percentages follow the selected font's measured advance. A device pixel
+/// stays one pixel when the window moves to a screen with another scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpacingUnit {
+    #[default]
+    Points,
+    Pixels,
+    Percent,
+}
+
+impl SpacingUnit {
+    pub fn points(self, spacing: f32, advance: f32, scale: f32) -> f32 {
+        match self {
+            Self::Points => spacing,
+            Self::Pixels => spacing / scale,
+            Self::Percent => advance * spacing / 100.,
+        }
+    }
+}
+
 /// Optional choices for the terminal renderer. The defaults preserve the native panes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneStyle {
     pub face: Option<String>,
+    pub spacing_unit: SpacingUnit,
     pub bold: bool,
     pub italic: bool,
     pub synthesize: bool,
@@ -87,6 +108,7 @@ impl Default for PaneStyle {
     fn default() -> Self {
         Self {
             face: None,
+            spacing_unit: SpacingUnit::Points,
             bold: true,
             italic: true,
             synthesize: false,
@@ -126,7 +148,7 @@ pub trait TermChoices {
     fn line_height(&self) -> f32 {
         1.0
     }
-    /// Extra points between cells.
+    /// Extra spacing between cells in the pane style's spacing unit.
     fn char_spacing(&self) -> f32 {
         0.0
     }

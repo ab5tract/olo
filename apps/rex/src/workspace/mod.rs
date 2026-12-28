@@ -13,7 +13,7 @@ pub(crate) use close::{Close, Closing};
 mod operations;
 mod transfer;
 pub(crate) use layout::{after_split, balance, move_target, resize, tab_index};
-pub(crate) use operations::{Edit, Label, Pin, Submission, minimize};
+pub(crate) use operations::{Edit, Label, Pin, Submission, minimize, restorable};
 pub(crate) use transfer::{Tab, Transfer};
 
 /// The header follows the focused pane in a floating split. A missing

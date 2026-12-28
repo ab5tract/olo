@@ -1,5 +1,5 @@
-//! Trusted desktop activation. Only this exact settings URL and Olo's
-//! query-only session form are reserved. Tracker owns rex://HOST/PATH.
+//! Desktop activation reserves known destinations and a query-only
+//! session form. Tracker owns other rex://HOST/PATH links.
 use super::*;
 use std::{
     collections::VecDeque,
@@ -17,7 +17,10 @@ const CHANGED: &str = "The linked Rex session, tab or pane is no longer availabl
 
 #[derive(Debug, PartialEq, Eq)]
 enum Activation {
-    Settings,
+    Server,
+    Preferences(Option<&'static str>),
+    Pairing,
+    Diagnostics,
     Session(SessionLink),
     Folders(Vec<PathBuf>),
 }
@@ -35,8 +38,16 @@ fn identifier(value: &str) -> bool {
 }
 
 fn parse(raw: &str) -> Result<Option<Activation>, String> {
-    if raw == "rex://settings/server" {
-        return Ok(Some(Activation::Settings));
+    match raw {
+        "rex://settings/server" => return Ok(Some(Activation::Server)),
+        "rex://settings" => return Ok(Some(Activation::Preferences(None))),
+        "rex://pairing" => return Ok(Some(Activation::Pairing)),
+        "rex://diagnostics" => return Ok(Some(Activation::Diagnostics)),
+        _ => {}
+    }
+    if let Some(path) = raw.strip_prefix("rex://settings/") {
+        let setting = crate::settings::otalk::SETTINGS.iter().find(|s| s.id.strip_prefix("client.setting.") == Some(path));
+        return Ok(setting.map(|s| Activation::Preferences(Some(s.id))));
     }
     let Some(query) = raw.strip_prefix("rex://session?") else { return Ok(None) };
     if raw.len() > LIMIT || query.split('&').any(str::is_empty) {
@@ -75,6 +86,12 @@ fn folders(paths: Vec<PathBuf>) -> Result<Activation, String> {
 }
 
 impl crate::HostedRex {
+    /// Match the same set of destinations on cold launch and when
+    /// forwarding a request to another workspace in this profile.
+    pub fn accepts_link(raw: &str) -> Result<bool, String> {
+        parse(raw).map(|target| target.is_some())
+    }
+
     /// Queue an activation from the trusted launcher. False leaves the URI
     /// with its existing handler. Only an accepted link calls done.
     pub fn activate_link(raw: &str, done: impl FnOnce(Result<(), String>) + Send + 'static) -> Result<bool, String> {
@@ -95,6 +112,47 @@ impl crate::HostedRex {
             }),
         )
     }
+}
+
+impl SessionLink {
+    fn encode(&self) -> Result<String, String> {
+        let fields = [("instance_id", Some(self.instance.as_str())), ("session_id", Some(self.session.as_str())), ("window_id", self.window.as_deref()), ("block_id", self.block.as_deref())];
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in fields {
+            if let Some(value) = value {
+                if !identifier(value) {
+                    return Err(BAD_LINK.into());
+                }
+                query.append_pair(key, value);
+            }
+        }
+        Ok(format!("rex://session?{}", query.finish()))
+    }
+}
+
+fn pane_link(state: &HubState, key: &BlockKey) -> Result<String, String> {
+    let host = state.hosts.get(&key.host_key).ok_or(CHANGED)?;
+    let control = host.control.as_ref().ok_or(CHANGED)?;
+    let instance = control.capabilities().instance_id().or_else(|| host.server_status.as_ref().map(|s| s.instance_id.clone())).ok_or(CHANGED)?;
+    let view = host.sessions.get(&key.session_id).ok_or(CHANGED)?;
+    let (tab, _, _) = view.find_block(&key.block_id).ok_or(CHANGED)?;
+    let link = SessionLink { instance, session: key.session_id.clone(), window: Some(tab.window_id.clone()), block: Some(key.block_id.clone()) };
+    // A second connection to the same server makes the return route ambiguous.
+    let destination = locate(state, &link)?.ok_or(CHANGED)?;
+    if destination.host != key.host_key || !destination.control.same_connection(control) {
+        return Err(CHANGED.into());
+    }
+    link.encode()
+}
+
+pub(in crate::ui) fn copy_pane_link(view: &RexWindow) -> Result<(), String> {
+    let key = view.current_destination().and_then(|target| target.block()).ok_or(CHANGED)?;
+    let link = {
+        let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+        pane_link(&state, &key)?
+    };
+    copy_to_clipboard(view.id, link);
+    Ok(())
 }
 
 type Done = Box<dyn FnOnce(Result<(), String>) + Send>;
@@ -262,14 +320,14 @@ async fn wait_for(activation: &Activation) -> Result<Ready, String> {
             let hub = the_hub();
             let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             match activation {
-                Activation::Settings => state.hosts.contains_key("local").then_some(None),
+                Activation::Server | Activation::Preferences(_) | Activation::Pairing | Activation::Diagnostics => state.hosts.contains_key("local").then_some(None),
                 Activation::Folders(_) => local_ready(&state)?.then_some(None),
                 Activation::Session(link) => locate(&state, link)?.map(Some),
             }
         };
         if let Some(owner) = ready.and_then(workspace) {
             let active = wins().map.get(&owner.id).is_some_and(|w| w.selection.active && !w.selection.host.is_empty());
-            if active || matches!(activation, Activation::Settings) {
+            if active || matches!(activation, Activation::Server | Activation::Preferences(_)) {
                 return Ok(owner);
             }
             if raised != Some(owner.id) {
@@ -283,7 +341,15 @@ async fn wait_for(activation: &Activation) -> Result<Ready, String> {
 
 async fn dispatch(owner: Ready, target: Activation) -> Result<(), String> {
     match target {
-        Activation::Settings => {
+        Activation::Preferences(id) => preferences::open(id),
+        Activation::Diagnostics | Activation::Pairing => {
+            use automation::{ActionRef, Intent, Selection};
+            let id = if matches!(target, Activation::Diagnostics) { "client.diagnostics" } else { "client.pair_device" };
+            let action = Selection::One(ActionRef::Text(id.into()));
+            automation::perform_in(owner.id, Intent::RunRexActionIntent { action }).await?;
+            Ok(())
+        }
+        Activation::Server => {
             if the_hub().listener_host("local").is_none() {
                 return Err("The local Rex server is unavailable.".into());
             }
@@ -366,11 +432,24 @@ mod tests {
 
     #[test]
     fn only_explicit_activation_forms_belong_to_the_terminal_client() {
-        assert_eq!(parse("rex://settings/server").unwrap(), Some(Activation::Settings));
+        assert_eq!(parse("rex://settings/server").unwrap(), Some(Activation::Server));
+        assert_eq!(parse("rex://settings").unwrap(), Some(Activation::Preferences(None)));
+        assert_eq!(parse("rex://diagnostics").unwrap(), Some(Activation::Diagnostics));
+        assert_eq!(parse("rex://pairing").unwrap(), Some(Activation::Pairing));
+        for setting in crate::settings::otalk::SETTINGS {
+            let url = format!("rex://settings/{}", setting.id.strip_prefix("client.setting.").unwrap());
+            assert!(crate::HostedRex::accepts_link(&url).unwrap());
+            assert_eq!(parse(&url).unwrap(), Some(Activation::Preferences(Some(setting.id))));
+        }
         let session = parse("rex://session?instance_id=server-1&session_id=session%3AA&block_id=block:B&window_id=window:W").unwrap();
         assert_eq!(session, Some(Activation::Session(link())));
         for other in [
             "rex://settings/server/log",
+            "rex://settings/terminal.typography.size?value=20",
+            "rex://settings/client.close",
+            "rex://settings/../diagnostics",
+            "rex://pairing?invite=yes",
+            "rex://diagnostics/anything",
             "rex://session",
             "rex://session/folder%20name",
             "rex://id%3Ahost/var/log?file",
@@ -444,12 +523,18 @@ mod tests {
             host
         };
         state.hosts.insert("host-1".into(), make("host-1"));
+        let key = BlockKey { host_key: "host-1".into(), session_id: "session:A".into(), block_id: "block:B".into() };
+        let raw = pane_link(&state, &key).unwrap();
+        assert_eq!(parse(&raw).unwrap(), Some(Activation::Session(link())));
+        assert!(!raw.contains("host-1"));
+        assert!(SessionLink { session: "a/b".into(), ..link() }.encode().is_err());
         assert_eq!(locate(&state, &link()).unwrap().unwrap().host, "host-1");
         assert!(locate(&state, &SessionLink { instance: "stale".into(), ..link() }).is_err());
         assert!(locate(&state, &SessionLink { window: Some("window:other".into()), ..link() }).is_err());
         assert!(locate(&state, &SessionLink { block: Some("block:gone".into()), ..link() }).is_err());
         assert_eq!(tab_for(&SessionLink { window: None, ..link() }, &session()).unwrap(), "window:W");
         state.hosts.insert("host-2".into(), make("host-2"));
+        assert!(pane_link(&state, &key).is_err());
         assert!(locate(&state, &link()).is_err());
     }
 }

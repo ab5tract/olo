@@ -166,6 +166,25 @@ fn a_close_never_includes_panes_added_while_waiting_for_confirmation() {
 }
 
 #[test]
+fn restore_only_the_minimized_floats_selected_from_this_tab() {
+    let mut w = window();
+    let one = vec!["closed".into()];
+    let both = vec!["tools".into(), "closed".into()];
+    assert!(restorable(&w, &one));
+    assert!(!restorable(&w, &both));
+    assert!(!restorable(&w, &[]));
+    assert!(!restorable(&w, &["closed".into(), "closed".into()]));
+    w.layers[1].state = Some("minimized".into());
+    assert!(restorable(&w, &both));
+    assert!(restorable(&w, &one));
+    w.layers[0].state = Some("minimized".into());
+    assert!(!restorable(&w, &["grid".into()]));
+    w.layers[1].layer_id = "other".into();
+    assert!(!restorable(&w, &both));
+    assert!(restorable(&w, &one));
+}
+
+#[test]
 fn restoring_a_split_float_reveals_its_children_and_keeps_the_tile_zoom() {
     let mut w = window();
     w.tiled_zoomed_block_id = Some("b".into());

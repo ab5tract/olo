@@ -2,6 +2,7 @@
 //! for the visible range. Olo handles pointer feedback and scrolling.
 
 mod art;
+mod colors;
 mod components;
 mod date_picker;
 mod form;
@@ -315,6 +316,7 @@ impl Controls {
             | Control::KeyBindings
             | Control::KeyBinding
             | Control::CommandBrowser
+            | Control::CommandPage
             | Control::CommandCategory
             | Control::CommandTool
             | Control::PreferenceBook
@@ -328,6 +330,8 @@ impl Controls {
             | Control::CapturePreview
             | Control::CaptureDestination
             | Control::CaptureActions => self.platform.element(n),
+            Control::ThemeTool => self.platform.theme_tool(n, cx),
+            Control::ColorPicker => colors::rgb(n, flow.width, cx),
             Control::TerminalTool => self.platform.terminal_tool(n, cx),
             Control::Readout => keypad::readout(n, &self.inputs, cx),
             Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs, flow.math_keypad),
@@ -362,8 +366,9 @@ impl Controls {
             Control::Row | Control::Column | Control::Rich => {
                 let horizontal = kind == "Row";
                 let share = kind != "Rich" && !scrolls(n);
+                let child_flow = flow.stack(n);
                 let children = n.children.iter().filter(|c| c.kind != "Title").map(|child| {
-                    let item = self.element(child, horizontal, selected, gestures, flow.unstyled(), cx);
+                    let item = self.element(child, horizontal, selected, gestures, child_flow, cx);
                     // Virtual rows are positioned absolutely, so their list
                     // and any section around it have no intrinsic width.
                     if share && layout::fill_stack(child, horizontal) { item.flex_grow() } else { item }

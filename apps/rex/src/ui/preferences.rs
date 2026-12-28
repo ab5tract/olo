@@ -124,6 +124,9 @@ fn pick_theme(mode: olo_theme::ThemeMode, cx: &mut olo_kit::Cx<RexWindow>) -> Pr
     for color in olo_theme::looks::terminals(olo_theme::looks::DEFAULT, mode) {
         menu = menu.item(color.name, color.id);
     }
+    for name in current.custom_names(mode == olo_theme::ThemeMode::Dark) {
+        menu = menu.item(name.to_owned(), name.to_owned());
+    }
     let (send, receive) = tokio::sync::oneshot::channel();
     let send = std::rc::Rc::new(std::cell::RefCell::new(Some(send)));
     let close = send.clone();

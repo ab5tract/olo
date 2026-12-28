@@ -4,7 +4,7 @@
 use super::{BlockKey, ControlClient, ForwardState, HubNotice, RexEndpoint, RexHub, RexHubInner};
 use olo_rex_client::{
     RexError,
-    tunnel::approved::{self, Handle, Request},
+    tunnel::approved::{self, Handle, Lifetime, Request},
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -16,6 +16,22 @@ pub(super) struct Owned {
 }
 
 pub(super) type Registry = HashMap<BlockKey, Owned>;
+
+static EXPIRED: std::sync::LazyLock<tokio::sync::watch::Sender<()>> = std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub(crate) fn expirations() -> tokio::sync::watch::Receiver<()> {
+    EXPIRED.subscribe()
+}
+
+pub(crate) fn closing(limit: Option<Lifetime>) -> String {
+    match limit {
+        None => olo_kit::words::tr("This forward ends when you stop it or its session closes.").into(),
+        Some(Lifetime::After(seconds)) if seconds % 60 == 0 => olo_kit::tr!("This forward closes after {} minutes, even with active connections.", seconds / 60).into(),
+        Some(Lifetime::Idle(seconds)) if seconds % 60 == 0 => olo_kit::tr!("This forward closes after {} minutes without connections.", seconds / 60).into(),
+        Some(Lifetime::After(seconds)) => olo_kit::tr!("This forward closes after {} seconds, even with active connections.", seconds).into(),
+        Some(Lifetime::Idle(seconds)) => olo_kit::tr!("This forward closes after {} seconds without connections.", seconds).into(),
+    }
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Saved {
@@ -36,7 +52,7 @@ pub(super) fn forget(key: &str) {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.key != key);
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ForwardId {
     Port(String),
     Listener(BlockKey),
@@ -61,7 +77,7 @@ pub(crate) struct Pin {
 
 impl Pin {
     fn matches(&self, host: &super::HostRuntime) -> bool {
-        host.host_instance_id == self.instance && self.control.as_ref().zip(host.control.as_ref()).is_some_and(|(a, b)| a.same_connection(b))
+        host.host_instance_id == self.instance && self.control.as_ref().zip(host.control.as_ref()).is_some_and(|(a, b)| !a.is_closed() && a.same_connection(b))
     }
 }
 
@@ -120,6 +136,17 @@ impl RexHub {
         let held = self.inner.listeners.lock().unwrap_or_else(|e| e.into_inner());
         for (id, owned) in held.iter().filter(|(id, _)| id.host_key == key) {
             let req = owned.handle.request();
+            let mut detail = owned.error.clone().unwrap_or_else(|| {
+                if control.as_ref().is_some_and(|c| owned.handle.connected(c)) {
+                    olo_kit::tr!("{} · {} connections", olo_kit::words::tr("You"), owned.handle.active()).into()
+                } else {
+                    olo_kit::words::tr("Waiting for the host.").to_string()
+                }
+            });
+            if req.lifetime().is_some() {
+                detail.push(' ');
+                detail.push_str(&closing(req.lifetime()));
+            }
             rows.push(Row {
                 id: ForwardId::Listener(id.clone()),
                 name: if req.reverse() {
@@ -127,13 +154,7 @@ impl RexHub {
                 } else {
                     olo_kit::tr!("Local {} → {}", req.bind().label(), req.target().label()).into()
                 },
-                detail: owned.error.clone().unwrap_or_else(|| {
-                    if control.as_ref().is_some_and(|c| owned.handle.connected(c)) {
-                        olo_kit::tr!("{} · {} connections", olo_kit::words::tr("You"), owned.handle.active()).into()
-                    } else {
-                        olo_kit::words::tr("Waiting for the host.").to_string()
-                    }
-                }),
+                detail,
             });
         }
         rows.sort_by(|a, b| a.name.cmp(&b.name));
@@ -155,14 +176,22 @@ impl RexHub {
             begin()?;
             return self.inner.create_forward(&pin.key, &control, endpoint, &session, "127.0.0.1".to_owned(), target, port, crate::forwards::Made::Person, false).await.map(|_| ());
         }
-        let handle = approved::open_if(request, control, endpoint, session.clone(), super::routes::agent(None), begin).await.map_err(|e| e.to_string())?;
+        // Creator discovery can outlast the connection that was confirmed.
+        let admitted = || {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.hosts.get(&pin.key).is_some_and(|host| pin.matches(host) && host.session_summaries.iter().any(|s| s.session_id == session)) {
+                return Err("This connection or session changed. Check the host and try again.".into());
+            }
+            begin()
+        };
+        let handle = approved::open_if(request, control, endpoint, session.clone(), super::routes::agent(None), admitted).await.map_err(|e| e.to_string())?;
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !state.hosts.get(&pin.key).is_some_and(|h| pin.matches(h)) {
                 return Err("The host disconnected while opening the forward.".into());
             }
             let key = BlockKey { host_key: pin.key, session_id: session, block_id: handle.block().into() };
-            self.inner.listeners.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Owned { handle, instance: pin.instance, host_id, error: None });
+            self.inner.track_listener(key, Owned { handle, instance: pin.instance, host_id, error: None });
         }
         (self.notify)(HubNotice::StateChanged);
         Ok(())
@@ -201,6 +230,39 @@ impl RexHub {
 }
 
 impl RexHubInner {
+    fn track_listener(self: &Arc<Self>, key: BlockKey, owned: Owned) {
+        // Waiting must not hold a Handle. Its last owner closes the listener.
+        let done = owned.handle.request().lifetime().map(|_| owned.handle.stopped());
+        self.listeners.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), owned);
+        let Some(done) = done else { return };
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            done.await;
+            let Some(inner) = weak.upgrade() else { return };
+            let confirmed = {
+                let mut held = inner.listeners.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(confirmed) = held.get(&key).and_then(|owned| owned.handle.expiry_confirmed()) else {
+                    // A manual stop or server event may already have removed it.
+                    let _ = EXPIRED.send(());
+                    return;
+                };
+                held.remove(&key);
+                confirmed
+            };
+            let _ = EXPIRED.send(());
+            if !confirmed {
+                (inner.notify)(HubNotice::Attention {
+                    activity: None,
+                    target: crate::attention::Target::Host(key.host_key),
+                    title: olo_kit::words::tr("Forward expired").into(),
+                    body: olo_kit::words::tr("Local traffic stopped. Check the host because Rex couldn’t confirm that the listener closed.").into(),
+                    kind: olo_kit::notify::NoteKind::Important,
+                });
+            }
+            (inner.notify)(HubNotice::StateChanged);
+        });
+    }
+
     pub(super) fn lost_listener(&self, host: &str, control: &ControlClient, seq: u64, event: &olo_rex_client::ControlEvent) {
         use olo_rex_client::ControlEvent;
         let (session, block) = match event {
@@ -260,7 +322,7 @@ impl RexHubInner {
                 }
                 let failure = match outcome {
                     Ok(handle) => {
-                        inner.listeners.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Owned { handle, instance, host_id: Some(previous.host_id), error: None });
+                        inner.track_listener(id.clone(), Owned { handle, instance, host_id: Some(previous.host_id), error: None });
                         None
                     }
                     Err(why) => Some(why),

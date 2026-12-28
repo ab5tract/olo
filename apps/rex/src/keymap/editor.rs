@@ -17,6 +17,17 @@ use serde_json::Value;
 use super::{KeymapEngine, action_catalog, action_spec, decode_action, overrides, parse_keys};
 use crate::ui::{self, automation::CommandTarget};
 
+mod arguments;
+mod conflicts;
+mod lua;
+mod recorder;
+#[cfg(test)]
+#[path = "editor/tests.rs"]
+mod shortcut_tests;
+
+mod pages;
+pub use pages::CommandPage;
+
 #[cfg(test)]
 #[path = "editor_tests.rs"]
 mod tests;
@@ -33,12 +44,14 @@ pub struct CommandBrowser {
     pub source: String,
     pub arguments: String,
     pub empty: String,
+    pub pages: Vec<CommandPage>,
     pub categories: Vec<(String, String)>,
     pub tools: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tool {
+    Edit,
     Reload,
     Reset,
     Remove,
@@ -49,6 +62,7 @@ enum Tool {
 impl Tool {
     fn named(id: &str) -> Option<Self> {
         Some(match id {
+            "edit" => Self::Edit,
             "reload" => Self::Reload,
             "reset" => Self::Reset,
             "remove" => Self::Remove,
@@ -60,6 +74,7 @@ impl Tool {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Edit => "Edit Shortcut…",
             Self::Reload => "Reload",
             Self::Reset => "Reset",
             Self::Remove => "Remove",
@@ -104,7 +119,8 @@ impl CommandBrowser {
             labels.insert(label.clone())
         });
         let mut tools = HashSet::new();
-        self.tools.retain(|(label, id)| valid(label) && Tool::named(id).is_some_and(|tool| tools.insert(tool)));
+        let mut shortcuts = HashSet::new();
+        self.tools.retain(|(label, id)| valid(label) && (Tool::named(id).is_some_and(|tool| tools.insert(tool)) || recorder::Tool::parse(id).is_some_and(|tool| shortcuts.insert(tool))));
         self
     }
 
@@ -156,7 +172,10 @@ impl Browser {
     }
 
     fn tools(self, layout: &CommandBrowser) -> impl Iterator<Item = (Tool, &str)> {
-        layout.buttons().filter(move |(tool, _)| self == Self::Shortcuts || *tool == Tool::Run)
+        layout.buttons().filter(move |(tool, _)| match self {
+            Self::Shortcuts => *tool != Tool::Edit,
+            Self::Palette(_) => matches!(tool, Tool::Run | Tool::Edit),
+        })
     }
 
     fn runnable(self, row: &Row) -> bool {
@@ -190,7 +209,7 @@ pub fn set_command_browser(browser: CommandBrowser) {
     if editors.current.as_deref() == Some(&browser) {
         return;
     }
-    let browser = browser.clean();
+    let browser = if browser.validate_pages().is_ok() { browser.clean() } else { CommandBrowser::default() };
     if editors.current.as_deref() == Some(&browser) {
         return;
     }
@@ -217,6 +236,10 @@ pub(crate) fn toggle_palette(id: ui::WinId) -> Result<(), String> {
     open(id, kind)
 }
 
+fn window_options(kind: Browser, browser: &CommandBrowser) -> WindowOptions {
+    WindowOptions::new(kind.title(browser).to_owned(), 632., 472.).min_size(490., 340.).floating()
+}
+
 fn open(id: ui::WinId, kind: Browser) -> Result<(), String> {
     let dir = crate::alternate::profile().ok_or("Shortcuts require a hosted workspace.")?;
     let owner = CommandTarget::capture(id)?;
@@ -225,7 +248,7 @@ fn open(id: ui::WinId, kind: Browser) -> Result<(), String> {
     if kind != Browser::Shortcuts && !browser.offers(Tool::Run) {
         return Err("This workspace has no Run button.".into());
     }
-    let options = WindowOptions::new(kind.title(&browser).to_owned(), 632., 472.).min_size(490., 340.).floating();
+    let options = window_options(kind, &browser);
     let window = olo_kit::open_window(options, move |cx| Editor::new(owner, dir, kind, browser, cx));
     editors.windows.push((kind, window));
     Ok(())
@@ -358,12 +381,8 @@ fn arguments(engine: &KeymapEngine, action: &str, text: &str) -> Result<Option<V
         }
     } else {
         let spec = engine.server_actions().find(|a| a.name == action).ok_or("That server command is no longer available.")?;
-        if let Some(keys) = spec.args.as_ref().and_then(|v| v["required"].as_array()) {
-            for key in keys.iter().filter_map(Value::as_str) {
-                if args.as_ref().is_none_or(|v| v.get(key).is_none()) {
-                    return Err(format!("{action} requires {key}."));
-                }
-            }
+        if let Some(schema) = &spec.args {
+            arguments::check(schema, args.as_ref().unwrap_or(&serde_json::json!({})), action)?;
         }
     }
     Ok(args)
@@ -379,6 +398,7 @@ enum Edit {
 struct Proposal {
     layer: KeymapLayer,
     conflict: Option<String>,
+    owners: Vec<conflicts::Owner>,
 }
 
 fn propose(engine: &KeymapEngine, mut layer: KeymapLayer, old: &Row, edit: Edit, input: &str, args: &str) -> Result<Proposal, String> {
@@ -388,7 +408,7 @@ fn propose(engine: &KeymapEngine, mut layer: KeymapLayer, old: &Row, edit: Edit,
     if edit == Edit::Reset {
         layer.bindings.retain(|b| b.action != old.action);
         layer.removals.retain(|r| r.action.as_deref() != Some(&old.action));
-        return Ok(Proposal { layer, conflict: None });
+        return Ok(Proposal { layer, conflict: None, owners: Vec::new() });
     }
     if !old.sequence.is_empty() {
         let count = layer.bindings.len();
@@ -396,11 +416,11 @@ fn propose(engine: &KeymapEngine, mut layer: KeymapLayer, old: &Row, edit: Edit,
         let parsed = parse_keys(&[keys.to_owned()]).map(|(keys, _)| keys);
         layer.bindings.retain(|b| b.action != old.action || b.args != old.args || b.mode.as_deref() != mode || parsed.is_none() || parse_keys(&b.keys).map(|(keys, _)| keys) != parsed);
         if layer.bindings.len() == count {
-            let keys = keys.split('>').map(str::to_owned).collect();
-            layer.removals.push(KeymapRemoval { keys, mode: mode.map(str::to_owned), action: Some(old.action.clone()) });
+            let keys = keys.split('>').map(str::to_owned).collect::<Vec<_>>();
+            conflicts::remove(&mut layer, &old.action, &keys, mode);
         }
     }
-    let mut conflict = None;
+    let mut owners = Vec::new();
     if edit == Edit::Save {
         let args = arguments(engine, &old.action, args)?;
         let (mode, wire) = split(input.trim());
@@ -410,26 +430,19 @@ fn propose(engine: &KeymapEngine, mut layer: KeymapLayer, old: &Row, edit: Edit,
             return Err(format!("Unknown shortcut mode “{mode}”."));
         }
         let (keys, wire) = parse_keys(&[wire.to_owned()]).ok_or("Enter a shortcut such as ctrl+b>s.")?;
-        if let Some(data) = engine.modes.get(mode.unwrap_or_default()) {
-            for other in &data.bindings {
-                if other.action == old.action && other.args == old.args && sequence(mode, &other.wire) == old.sequence {
-                    continue;
-                }
-                if other.keys.starts_with(&keys) || keys.starts_with(&other.keys) {
-                    conflict = Some(other.action.clone());
-                    break;
-                }
-            }
-        }
+        owners = conflicts::move_key(engine, &mut layer, old, mode, &keys);
         layer.bindings.push(KeymapBinding { keys: wire, mode: mode.map(str::to_owned), action: old.action.clone(), args, ..Default::default() });
     }
-    Ok(Proposal { layer, conflict })
+    Ok(Proposal { layer, conflict: conflicts::warning(&owners), owners })
 }
 
 enum Msg {
     Layout(Arc<CommandBrowser>),
     Filter,
     Saved(Result<overrides::Stored, String>, Result<(), String>),
+    ShortcutFile,
+    ShortcutFileRead(u64, bool),
+    Copied(u64, &'static str),
 }
 
 struct Editor {
@@ -437,6 +450,7 @@ struct Editor {
     kind: Browser,
     browser: Arc<CommandBrowser>,
     category: usize,
+    history: pages::History,
     dir: &'static Path,
     stored: overrides::Stored,
     list: ListModel,
@@ -448,7 +462,8 @@ struct Editor {
     shortcut: Child<TextField>,
     args: Child<TextField>,
     status: String,
-    pending: Option<(String, String, String)>,
+    pending: Option<conflicts::Approval>,
+    recorder: recorder::State,
     busy: bool,
 }
 
@@ -476,11 +491,14 @@ impl Editor {
             args: text_field(cx, |f| f.name(browser.arguments.clone()).hint("Optional JSON object")),
             browser,
             category: 0,
+            history: pages::History::default(),
             status: String::new(),
             pending: None,
+            recorder: recorder::State::new(dir, kind, cx),
             busy: false,
         };
         this.refresh(cx);
+        this.inspect_file(cx);
         this
     }
 
@@ -506,6 +524,10 @@ impl Editor {
     }
 
     fn filter(&mut self, keep: Option<&Row>, live: bool, cx: &mut Cx<Self>) {
+        if self.paged() {
+            self.display(live, live, cx);
+            return;
+        }
         self.revision += 1;
         self.query = self.filter.read(cx).text().trim().to_lowercase();
         self.visible = self.browser.visible(self.category, &self.rows, &self.stored.layer, &self.query);
@@ -527,15 +549,31 @@ impl Editor {
     }
 
     fn selected(&self) -> Option<&Row> {
-        self.rows.get(*self.visible.get(self.list.selected_row()?)?)
+        self.row(self.list.selected_row()?)
     }
 
     fn choose(&mut self, cx: &mut Cx<Self>) {
         self.pending = None;
+        self.recorder.select();
+        if self.paged() {
+            self.status = if self.selected_page().is_some() {
+                "Return opens the selection. Escape goes back."
+            } else if self.enabled(Tool::Edit) {
+                "Return runs the command. Shift+Return edits its shortcut."
+            } else if self.selected().is_some() {
+                "Return runs the command."
+            } else {
+                ""
+            }
+            .into();
+        }
         let row = self.selected();
         let shortcut = row.map(|r| r.sequence.clone()).unwrap_or_default();
         let args = row.and_then(|r| r.args.as_ref()).map(Value::to_string).unwrap_or_default();
         let hint = row.map(|r| argument_hint(&ui::app().keymap, &r.action)).unwrap_or_default();
+        if self.kind == Browser::Shortcuts {
+            self.recorder.summary = row.map(|r| recorder::detail(r, &ui::app().keymap, &self.stored.layer)).unwrap_or_default();
+        }
         self.shortcut.update(cx, |f, cx| f.set_text(shortcut, cx));
         self.args.update(cx, |f, cx| {
             f.set_hint(hint, cx);
@@ -547,7 +585,7 @@ impl Editor {
 
     fn update_fields(&mut self, cx: &mut Cx<Self>) {
         let shortcut = self.enabled(Tool::Save);
-        let args = shortcut || self.enabled(Tool::Run);
+        let args = shortcut || (self.selected_page().is_none() && self.enabled(Tool::Run));
         self.shortcut.update(cx, |f, cx| f.set_enabled(shortcut, cx));
         self.args.update(cx, |f, cx| f.set_enabled(args, cx));
     }
@@ -556,7 +594,7 @@ impl Editor {
         if self.busy || !self.kind.tools(&self.browser).any(|(action, _)| action == tool) {
             return false;
         }
-        if tool == Tool::Reload {
+        if tool == Tool::Reload || (tool == Tool::Run && self.selected_page().is_some()) {
             return true;
         }
         let Some(row) = self.selected().filter(|r| !r.forwarded) else { return false };
@@ -564,8 +602,10 @@ impl Editor {
             return self.kind.runnable(row);
         }
         self.stored.error.is_none()
+            && !self.recorder.changed
             && match tool {
-                Tool::Remove => !row.sequence.is_empty(),
+                Tool::Edit => self.browser.offers(Tool::Save),
+                Tool::Remove => !self.recorder.adding && !row.sequence.is_empty(),
                 Tool::Reset => self.stored.layer.bindings.iter().any(|b| b.action == row.action) || self.stored.layer.removals.iter().any(|b| b.action.as_ref() == Some(&row.action)),
                 Tool::Save => true,
                 _ => false,
@@ -577,7 +617,13 @@ impl Editor {
         if !self.enabled(tool) || !EDITORS.lock().unwrap_or_else(|e| e.into_inner()).accepts(&self.browser) {
             return;
         }
+        if self.query != self.filter.read(cx).text().trim().to_lowercase() {
+            return;
+        }
+        self.recorder.cancel();
         match tool {
+            Tool::Edit => self.edit_selected(cx),
+            Tool::Run if self.selected_page().is_some() => self.change_page(true, cx),
             Tool::Reload => self.write(None, cx),
             Tool::Reset => self.edit(Edit::Reset, cx),
             Tool::Remove => self.edit(Edit::Remove, cx),
@@ -612,12 +658,21 @@ impl Editor {
         if self.busy || self.query != self.filter.read(cx).text().trim().to_lowercase() {
             return;
         }
-        let Some(row) = self.selected() else { return };
+        let Some(mut row) = self.selected().cloned() else { return };
         let input = self.shortcut.read(cx).text().to_owned();
+        if edit == Edit::Save && self.recorder.adding {
+            if conflicts::same_path(&row.sequence, &input) {
+                self.status = "Choose a different shortcut to keep both.".into();
+                cx.invalidate();
+                return;
+            }
+            row.sequence.clear();
+        }
         let args = self.args.read(cx).text().to_owned();
-        let proposal = propose(&ui::app().keymap, self.stored.layer.clone(), row, edit, &input, &args);
+        let proposal = propose(&ui::app().keymap, self.stored.layer.clone(), &row, edit, &input, &args);
         let proposal = match proposal {
             Err(reason) => {
+                self.pending = None;
                 self.status = reason;
                 cx.invalidate();
                 return;
@@ -625,10 +680,10 @@ impl Editor {
             Ok(proposal) => proposal,
         };
         if let Some(other) = proposal.conflict {
-            let key = (input, args, other.clone());
-            if self.pending.as_ref() != Some(&key) {
-                self.pending = Some(key);
-                self.status = format!("Save again to give this shortcut priority over {other}.");
+            let approval = conflicts::Approval { row, input, args, owners: proposal.owners, adding: self.recorder.adding };
+            if self.pending.as_ref() != Some(&approval) {
+                self.status = conflicts::message(&approval.owners, &other);
+                self.pending = Some(approval);
                 cx.invalidate();
                 return;
             }
@@ -664,9 +719,17 @@ impl View for Editor {
     fn message(&mut self, msg: Msg, cx: &mut Cx<Self>) {
         match msg {
             Msg::Layout(browser) => {
+                if self.paged() {
+                    if browser.pages.is_empty() {
+                        cx.request_close();
+                        return;
+                    }
+                    self.bookmark(cx);
+                }
                 let keep = self.selected().cloned();
                 self.category = browser.follow(&self.browser, self.category);
                 self.pending = None;
+                self.recorder.cancel();
                 if self.kind != Browser::Shortcuts && (!browser.offers(Tool::Run) || browser.categories.is_empty()) {
                     cx.request_close();
                     return;
@@ -679,6 +742,14 @@ impl View for Editor {
                 self.filter(keep.as_ref(), true, cx);
             }
             Msg::Filter => self.filter(None, false, cx),
+            Msg::ShortcutFile => self.inspect_file(cx),
+            Msg::ShortcutFileRead(version, changed) => self.file_read(version, changed, cx),
+            Msg::Copied(revision, message) => {
+                if self.revision == revision && !self.busy && !self.recorder.changed {
+                    self.status = message.into();
+                    cx.invalidate();
+                }
+            }
             Msg::Saved(saved, refreshed) => {
                 self.busy = false;
                 match saved {
@@ -688,14 +759,22 @@ impl View for Editor {
                     }
                     Ok(stored) => {
                         self.stored = stored;
+                        self.recorder.changed = false;
                         self.refresh(cx);
                         if let Err(reason) = refreshed {
                             self.status = reason;
                         }
                     }
                 }
+                self.inspect_file(cx);
                 cx.invalidate();
             }
+        }
+    }
+
+    fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
+        if !active {
+            self.stop_recording(cx);
         }
     }
 
@@ -708,7 +787,14 @@ impl View for Editor {
         let revision = self.revision;
         let browser = &self.browser;
         let mut header = div().w_full().flex().items_center().gap(px(m::SPACING)).child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.filter)));
-        if browser.categories.len() > 1 {
+        let page = self.history.page(browser);
+        if page.is_some() {
+            header = header.child(Button::new("Back").id("rex-commands-back").on_click(cx.listener(move |v: &mut Self, _, cx| {
+                if revision == v.revision {
+                    v.change_page(false, cx);
+                }
+            })));
+        } else if !self.paged() && browser.categories.len() > 1 {
             let labels = browser.categories.iter().map(|(name, _)| name.clone().into()).collect();
             let menu = MenuField::new("rex-command-category", labels, self.category).name("Category").enabled(!self.busy);
             let room = menu.natural_width().min(width * 0.44);
@@ -724,13 +810,22 @@ impl View for Editor {
             "rex-commands",
             &self.list,
             vec![
-                Column::new(browser.command.clone(), width * 0.48).no_sort(),
+                Column::new(page.map_or(&browser.command, |p| &p.title).clone(), width * 0.48).no_sort(),
                 Column::new(browser.shortcut.clone(), width * 0.28).no_sort(),
                 Column::new(browser.source.clone(), (width * 0.24 - 24.).max(70.)).no_sort(),
             ],
-            self.visible.len(),
+            self.total(),
             |v: &Self, cell, g| {
-                let Some(row) = v.visible.get(cell.row).and_then(|i| v.rows.get(*i)) else { return };
+                if let Some(page) = v.link(cell.row) {
+                    match cell.column {
+                        0 => cell.text(g, page.title.clone()),
+                        1 if page.current => cell.text(g, olo_kit::words::tr("Current")),
+                        2 => cell.text(g, olo_kit::words::tr(page.source)),
+                        _ => {}
+                    }
+                    return;
+                }
+                let Some(row) = v.row(cell.row) else { return };
                 cell.text(
                     g,
                     match cell.column {
@@ -741,7 +836,7 @@ impl View for Editor {
                 );
             },
         )
-        .empty_text(browser.empty.clone())
+        .empty_text(page.map(|p| &p.empty).filter(|e| !e.is_empty()).unwrap_or(&browser.empty).clone())
         .on_select(cx.listener(move |v: &mut Self, _, cx| {
             if revision == v.revision {
                 v.choose(cx);
@@ -752,7 +847,8 @@ impl View for Editor {
                 v.activate(Tool::Run, cx);
             }
         }));
-        let id = self.selected().map(|r| r.action.clone()).unwrap_or_default();
+        let link = self.selected_page();
+        let id = link.map(|p| p.title.clone()).or_else(|| self.selected().map(|r| r.action.clone())).unwrap_or_default();
         let selected = self.list.selected_row();
         let label = |text: &String| {
             let text = olo_kit::words::of(text.clone());
@@ -763,7 +859,12 @@ impl View for Editor {
         if self.kind == Browser::Shortcuts {
             fields = fields.child(label(&browser.shortcut)).child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.shortcut)));
         }
-        fields = fields.child(label(&browser.arguments)).child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.args)));
+        if let Some(link) = link {
+            let hint = if link.hint.is_empty() { &browser.hint } else { link.hint };
+            fields = fields.child(StringView::new(hint.clone()).cut(true).dim(true));
+        } else {
+            fields = fields.child(label(&browser.arguments)).child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.args)));
+        }
         let mut toolbar = div().flex().items_center().gap(px(m::SPACING));
         let button_width = (width / self.kind.tools(browser).count().max(1) as f32 - m::SPACING).max(0.);
         let mut right = false;
@@ -772,13 +873,18 @@ impl View for Editor {
                 toolbar = toolbar.child(div().flex_1());
                 right = true;
             }
-            toolbar = toolbar.child(Button::new(tool.caption(label)).id(format!("rex-command-{}", tool.name())).enabled(self.enabled(tool)).min_width(0.).max_width(button_width).on_click(
-                cx.listener(move |v: &mut Self, _, cx| {
-                    if revision == v.revision && selected == v.list.selected_row() {
-                        v.activate(tool, cx);
-                    }
-                }),
-            ));
+            let (caption, id) = match link.filter(|_| tool == Tool::Run).map(|link| link.source) {
+                Some("Key Mode") => ("Enter".into(), "rex-command-enter-mode".into()),
+                Some("Session") => ("Open".into(), "rex-command-select-session".into()),
+                Some("Tab") => ("Open".into(), "rex-command-select-tab".into()),
+                Some(_) => ("Open".into(), "rex-command-open-page".into()),
+                None => (tool.caption(label), format!("rex-command-{}", tool.name())),
+            };
+            toolbar = toolbar.child(Button::new(caption).id(id).enabled(self.enabled(tool)).min_width(0.).max_width(button_width).on_click(cx.listener(move |v: &mut Self, _, cx| {
+                if revision == v.revision && selected == v.list.selected_row() {
+                    v.activate(tool, cx);
+                }
+            })));
         }
         div()
             .size_full()
@@ -787,7 +893,13 @@ impl View for Editor {
             .p(px(m::WINDOW_INSET))
             .gap(px(m::SPACING))
             .capture_key_down(cx.listener(|v: &mut Self, e: &KeyDownEvent, cx| {
+                if v.capture_shortcut(e, cx) {
+                    return;
+                }
                 if e.keystroke.composing || [&v.filter, &v.shortcut, &v.args].iter().any(|field| field.read(cx).is_composing()) {
+                    return;
+                }
+                if v.page_keys(e, cx) {
                     return;
                 }
                 if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
@@ -811,10 +923,10 @@ impl View for Editor {
                 };
                 let Some(forward) = step else { return };
                 cx.stop_propagation();
-                if v.visible.is_empty() {
+                if v.total() == 0 {
                     return;
                 }
-                let index = v.list.selected_row().map_or(0, |row| if forward { (row + 1).min(v.visible.len() - 1) } else { row.saturating_sub(1) });
+                let index = v.list.selected_row().map_or(0, |row| if forward { (row + 1).min(v.total() - 1) } else { row.saturating_sub(1) });
                 v.list.select_row(index);
                 v.list.reveal(cx, index);
                 v.choose(cx);
@@ -822,6 +934,7 @@ impl View for Editor {
             .child(header)
             .child(div().min_h_0().flex_1().child(list))
             .child(StringView::new(id).bold(true).cut(true))
+            .children(self.shortcut_tools(width, cx))
             .child(fields)
             .child(StringView::new(self.status.clone()).cut(true).dim(true))
             .children((!browser.tools.is_empty()).then_some(toolbar))

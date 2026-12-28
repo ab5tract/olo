@@ -131,6 +131,23 @@ fn defaults_and_revert_touch_only_the_requested_section() {
 }
 
 #[test]
+fn spacing_uses_the_measured_cell_or_device_scale_without_changing_old_settings() {
+    let mut native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    let id = "client.setting.terminal.advanced_fonts.character_spacing";
+    for (value, advance, scale, points) in [("2", 8., 2., 2.), ("2px", 8., 2., 1.), ("25%", 8., 1.5, 2.), ("25%", 16., 1.5, 4.), ("-10%", 10., 1., -1.)] {
+        model.apply(id, &json!({"value":value})).unwrap();
+        model.apply_to(&mut native);
+        assert_eq!(native.pane_style().spacing_unit.points(native.char_spacing(), advance, scale), points);
+    }
+    let before = model.choices.clone();
+    for bad in ["", "3%%", "px", "NaN%", "infpx", "12em", "25px", "-51%", "101%"] {
+        assert!(model.apply(id, &json!({"value":bad})).is_err());
+    }
+    assert_eq!(model.choices, before);
+}
+
+#[test]
 fn keyboard_and_layout_options_commit_together_or_stay_unchanged() {
     let mut native = Settings::default();
     let mut model = SettingsModel::from_native(&native);

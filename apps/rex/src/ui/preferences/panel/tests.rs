@@ -7,8 +7,8 @@ const SIZE: &str = "client.setting.terminal.typography.size";
 const FILL: &str = "client.setting.interface.tab_behavior.fill";
 
 fn fixture() -> Book {
-    let mut sizing = Section { id: "sizing".into(), title: "Sizing".into(), items: Vec::new() };
-    let mut other = Section { id: "other".into(), title: "Other".into(), items: Vec::new() };
+    let mut sizing = Section { id: "sizing".into(), title: "Sizing".into(), category: "Typography".into(), items: Vec::new() };
+    let mut other = Section { id: "other".into(), title: "Other".into(), category: "General".into(), items: Vec::new() };
     for s in SETTINGS.iter().rev() {
         let editor = match s.kind {
             Kind::Switch(_) => Editor::Switch,
@@ -19,7 +19,7 @@ fn fixture() -> Book {
             Kind::Status(_) => Editor::Channels,
         };
         let section = if [SPACING, SIZE].contains(&s.id) { &mut sizing } else { &mut other };
-        section.items.push(Item { id: s.id.into(), label: s.title.into(), editor });
+        section.items.push(Item { id: s.id.into(), label: s.title.into(), editor, keywords: String::new(), detail: String::new() });
     }
     Book { title: "Fixture".into(), search: "all".into(), sections: vec![other, sizing] }
 }
@@ -92,7 +92,7 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
 #[test]
 fn defaults_and_revert_use_the_whole_group_even_with_one_search_result() {
     let layout = Layout::new(fixture()).unwrap();
-    let selected = layout.matches(None, SPACING)[0];
+    let selected = Index::new(&layout).matches(&layout, None, SPACING)[0];
     let font = "client.setting.terminal.typography.font";
     let mut model = SettingsModel::from_native(&Settings::default());
     model.apply(SIZE, &json!({"value":16})).unwrap();
@@ -141,8 +141,9 @@ fn importing_a_theme_reveals_the_matching_palette_and_preserves_the_other() {
 fn searching_by_public_id_selects_the_corresponding_setting_first() {
     let layout = Layout::new(fixture()).unwrap();
     assert_eq!(layout.entries.len(), 88);
+    let mut search = Index::new(&layout);
     for item in SETTINGS {
-        let found = layout.matches(None, item.id);
+        let found = search.matches(&layout, None, item.id);
         assert_eq!(found.len(), 1, "{}", item.id);
         assert_eq!(layout.item(found[0]).id, item.id);
     }
@@ -156,6 +157,12 @@ fn the_book_rejects_unbound_rows_and_incompatible_editors() {
     for editor in ["text", "slider", "switch", "channels", "choice", "palette"] {
         assert!(Editor::try_from(editor).is_ok());
     }
+    let mut bad_metadata = original.clone();
+    bad_metadata.sections[0].items[0].keywords = "a".repeat(513);
+    assert!(bad_metadata.validate().is_err());
+    bad_metadata.sections[0].items[0].keywords.clear();
+    bad_metadata.sections[0].items[0].detail = "two\nlines".into();
+    assert!(bad_metadata.validate().is_err());
     let mut missing = original.clone();
     missing.sections[0].items.pop();
     assert!(missing.validate().is_err());
@@ -214,4 +221,128 @@ fn the_workspace_book_controls_scope_names_and_the_live_selection() {
     book.sections.clear();
     assert!(install(Ok(book)).is_err());
     assert!(open(None).is_err());
+}
+
+#[test]
+fn search_ranks_labels_before_context_and_uses_the_current_book() {
+    let mut book = fixture();
+    let other = &mut book.sections[0];
+    other.items[0].keywords = "garnet".into();
+    other.items[1].detail = "A garnet with a polished surface.".into();
+    other.items[2].label = "Garnet color".into();
+    other.items[3].label = "Garnet".into();
+    other.items[4].label = "Deep garnet".into();
+    let sizing = &mut book.sections[1];
+    sizing.category = "Jewelry".into();
+    sizing.items[0].keywords = "garnet".into();
+    let layout = Layout::new(book).unwrap();
+    let mut search = Index::new(&layout);
+    let target = layout.position(SPACING).unwrap();
+    assert_eq!(search.matches(&layout, None, " GARNET "), [3, 2, 4, 0, 1, target]);
+    assert_eq!(search.matches(&layout, Some(0), "garnet"), [3, 2, 4, 0, 1]);
+    assert_eq!(search.matches(&layout, Some(1), "garnet"), [target]);
+    assert_eq!(search.matches(&layout, None, "jewelry-garnet"), [target]);
+    assert_eq!(search.matches(&layout, None, "polished garnet"), [1]);
+    assert_eq!(search.matches(&layout, None, "garnet"), [3, 2, 4, 0, 1, target]);
+    assert!(search.matches(&layout, Some(0), &SIZE.to_ascii_uppercase()).is_empty());
+    assert_eq!(search.matches(&layout, None, &SIZE.to_ascii_uppercase()), [layout.position(SIZE).unwrap()]);
+}
+
+#[test]
+fn a_direct_reveal_scrolls_to_the_last_setting_and_back_restores_the_search() {
+    let test = "ui::preferences::panel::tests::a_direct_reveal_scrolls_to_the_last_setting_and_back_restores_the_search";
+    if !crate::ui::client_tests::isolated(test, false) {
+        return;
+    }
+    let _lint = lint::Lint::new();
+    let profile = crate::test_dir::new("rex-preferences-history-");
+    let _app = crate::HostedRex::prepare(profile.path()).unwrap();
+    let mut book = fixture();
+    book.sections[0].items.iter_mut().find(|item| item.id == FILL).unwrap().keywords = "tiled".into();
+    book.sections[1].category = "Needlework".into();
+    install(Ok(book.clone())).unwrap();
+    open(None).unwrap();
+    let window = PANEL.lock().unwrap().window.clone().unwrap();
+    let key = |key: &'static str| {
+        lint::drawn(&window, move |cx| cx.headless_key(key)).recv_timeout(Duration::from_secs(5)).unwrap();
+        lint::drawn(&window, |_| ());
+    };
+    let click = |name: &'static str| {
+        let at = lint::drawn(&window, move |cx| cx.agent_nodes().into_iter().find(|n| n.enabled && n.name.as_ref().is_some_and(|s| s.as_ref() == words::tr(name))).unwrap().bounds.center());
+        for down in [true, false] {
+            lint::drawn(&window, move |cx| cx.headless_button(at, olo_kit::MouseButton::Left, down)).recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    };
+    let selected = |id: &'static str, query: &'static str, list_focus: bool| {
+        lint::drawn(&window, move |cx| {
+            cx.update_main_view(|v: &mut Panel, cx| {
+                assert_eq!(v.layout.item(v.selected.unwrap()).id, id);
+                assert_eq!(v.search.read(cx).text(), query);
+                assert_eq!(v.list.is_focused(cx), list_focus);
+                let row = v.list.row_bounds(v.list.selected_row().unwrap());
+                let view = v.list.rows_bounds();
+                assert!(row.top() >= view.top() && row.bottom() <= view.bottom(), "{row:?} outside {view:?}");
+            })
+            .unwrap();
+        });
+    };
+    let search = |q: &'static str| {
+        lint::drawn(&window, move |cx| {
+            cx.update_main_view(|v: &mut Panel, cx| {
+                v.search.focus(cx);
+                v.search.update(cx, |f, cx| f.replace_all(q, cx));
+            })
+            .unwrap();
+        });
+    };
+    search("tiled");
+    selected(FILL, "tiled", false);
+    open(Some(SIZE)).unwrap();
+    selected(SIZE, "", true);
+    key("alt-left");
+    selected(FILL, "tiled", false);
+    click("Forward");
+    selected(SIZE, "", true);
+    click("Back");
+    selected(FILL, "tiled", false);
+    for is_held in [false, true] {
+        lint::drawn(&window, move |cx| cx.headless_key_event(olo_kit::KeyDownEvent { keystroke: olo_kit::Keystroke::parse("enter").unwrap(), is_held })).recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    lint::drawn(&window, |cx| cx.headless_key_event(olo_kit::KeyUpEvent { keystroke: olo_kit::Keystroke::parse("enter").unwrap() })).recv_timeout(Duration::from_secs(5)).unwrap();
+    selected(FILL, "tiled", true);
+    key("enter");
+    selected(FILL, "", true);
+    assert!(lint::drawn(&window, |cx| agent::tree(cx).nodes).iter().any(|n| n.name.as_deref() == Some(words::tr("Forward")) && !n.enabled));
+    assert_eq!(otalk::current().value(FILL), false);
+    book.sections[0].items.reverse();
+    book.sections.reverse();
+    install(Ok(book)).unwrap();
+    click("Back");
+    selected(FILL, "tiled", false);
+    search("needlework");
+    selected(SPACING, "needlework", false);
+    key("down");
+    selected(SIZE, "needlework", false);
+    key("escape");
+    selected(SIZE, "", false);
+    window.close();
+}
+
+#[test]
+fn german_setting_values_leave_text_paths_and_action_arguments_alone() {
+    let test = "ui::preferences::panel::tests::german_setting_values_leave_text_paths_and_action_arguments_alone";
+    if !crate::ui::client_tests::isolated(test, false) {
+        return;
+    }
+    words::set("de");
+    let find = |id: &str| SETTINGS.iter().find(|s| s.id == id).unwrap();
+    let visibility = find("client.setting.interface.toolbar.auto_hide_toolbar");
+    assert_eq!(summary(visibility, &json!("on_hover")), "Beim Zeigen mit der Maus");
+    assert_eq!(visibility.choices()[1], "on_hover");
+    assert_eq!(choice_label("dark"), "Dunkel");
+    let channels = find("client.setting.notifications.activity.status_blocked");
+    assert_eq!(summary(channels, &json!({"tabs": true, "sound": true, "notifications": false})), "Tabs, Ton");
+    let path = find("client.setting.terminal.new_sessions.default_folder");
+    assert_eq!(summary(path, &json!("Save")), "Save");
+    assert_eq!(summary(path, &json!("project_notes")), "project_notes");
 }

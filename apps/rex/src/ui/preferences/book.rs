@@ -21,6 +21,8 @@ pub struct Book {
 pub struct Section {
     pub id: String,
     pub title: String,
+    /// Heading over related pages. An empty heading keeps the menu flat.
+    pub category: String,
     pub items: Vec<Item>,
 }
 
@@ -30,6 +32,8 @@ pub struct Item {
     pub id: String,
     pub label: String,
     pub editor: Editor,
+    pub keywords: String,
+    pub detail: String,
 }
 
 /// PreferenceItem editor names. A palette editor can open the file picker
@@ -93,6 +97,10 @@ fn caption(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= 512 && !text.chars().any(char::is_control)
 }
 
+fn optional(text: &str) -> bool {
+    text.is_empty() || caption(text)
+}
+
 impl Book {
     fn bind(&self) -> Result<Vec<Entry>, String> {
         if !caption(&self.title) || self.sections.is_empty() || self.sections.len() > otalk::SETTINGS.len() {
@@ -102,13 +110,13 @@ impl Book {
         let mut sections = HashSet::new();
         let mut entries = Vec::with_capacity(pending.len());
         for (section, group) in self.sections.iter().enumerate() {
-            if !caption(&group.id) || group.id == "all" || !sections.insert(group.id.as_str()) || !caption(&group.title) || group.items.is_empty() {
+            if !caption(&group.id) || group.id == "all" || !sections.insert(group.id.as_str()) || !caption(&group.title) || !optional(&group.category) || group.items.is_empty() {
                 return Err("Each preference section needs a unique ID, a title and at least one setting.".into());
             }
             for (item, row) in group.items.iter().enumerate() {
                 let setting = pending.remove(row.id.as_str()).ok_or("Unknown or repeated preference ID.")?;
-                if !caption(&row.label) || !row.editor.accepts(setting) {
-                    return Err(format!("Check the label and editor for {}.", setting.id));
+                if !caption(&row.label) || !optional(&row.keywords) || !optional(&row.detail) || !row.editor.accepts(setting) {
+                    return Err(format!("Check the text and editor for {}.", setting.id));
                 }
                 entries.push(Entry { setting, section, item });
             }
@@ -151,30 +159,5 @@ impl Layout {
     pub fn group(&self, index: usize) -> &[Entry] {
         let first = index - self.entries[index].item;
         &self.entries[first..first + self.section(index).items.len()]
-    }
-
-    pub fn matches(&self, section: Option<usize>, query: &str) -> Vec<usize> {
-        let query = query.trim().to_lowercase();
-        let in_scope = |index: usize| section.is_none_or(|group| self.entries[index].section == group);
-        // The ID ending in .shader also matches the switch ending in .shaders.
-        if query.starts_with("client.setting.")
-            && let Some(index) = self.position(&query)
-        {
-            return in_scope(index).then_some(index).into_iter().collect();
-        }
-        (0..self.entries.len())
-            .filter(|&index| {
-                if !in_scope(index) {
-                    return false;
-                }
-                if query.is_empty() {
-                    return true;
-                }
-                let title = olo_kit::words::of_text(&self.item(index).label);
-                let section = olo_kit::words::of_text(&self.section(index).title);
-                let label = format!("{title} {section} {}", self.entries[index].setting.id).to_lowercase();
-                query.split_whitespace().all(|word| label.contains(word))
-            })
-            .collect()
     }
 }

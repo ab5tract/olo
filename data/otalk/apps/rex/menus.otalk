@@ -12,6 +12,7 @@ view workspaceMenus() for line rex.menus {
     }
     AppMenu("Edit", id: "edit") {
         CommandItem("Copy", command: "terminal.copy")
+        CommandItem("Copy Pane Link", command: "pane.link.copy")
         CommandItem("Paste", command: "terminal.paste")
         CommandItem("Paste Password…", command: "olo.passwords.fill")
         Line()
@@ -39,6 +40,7 @@ view workspaceMenus() for line rex.menus {
         Line()
         CommandItem("Sessions", command: "app.view_sessions")
         CommandItem("Activity", command: "app.view_activity")
+        CommandItem("Activity Window", command: "activity.window")
         Line()
         CommandItem("Bigger Text", command: "terminal.font_increase")
         CommandItem("Smaller Text", command: "terminal.font_decrease")

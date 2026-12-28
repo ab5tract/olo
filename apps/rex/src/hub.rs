@@ -5895,25 +5895,33 @@ impl RexHub {
     }
 
     pub fn connect_host(&self, host_key: &str) {
+        let _ = self.connect_host_checked(host_key, |_| Ok(()));
+    }
+
+    /// A chooser can outlive its host. Check the selection under the lock
+    /// that starts the attempt, and carry that same route into its task.
+    pub(crate) fn connect_host_checked(&self, host_key: &str, check: impl FnOnce(&HubState) -> Result<(), String>) -> Result<(), String> {
         let key = host_key.to_owned();
-        LET_GO.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| k != host_key);
-        let retry = {
+        let (retry, preferred) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(host) = st.hosts.get_mut(host_key) else { return };
+            check(&st)?;
+            LET_GO.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| k != host_key);
+            let Some(host) = st.hosts.get_mut(host_key) else { return Ok(()) };
             if let Some(retry) = &host.retry {
                 if matches!(host.conn_state, HostConnState::Reconnecting { .. }) {
                     retry.notify_one();
                 }
-                return;
+                return Ok(());
             }
             let retry = Arc::new(tokio::sync::Notify::new());
             host.retry = Some(retry.clone());
-            retry
+            (retry, routes::preferred(&st, host_key))
         };
         let inner = self.inner.clone();
         self.rt.spawn(async move {
-            inner.run_host_connection(key, retry).await;
+            inner.run_host_connection(key, retry, preferred).await;
         });
+        Ok(())
     }
 
     /// The desktop's settings for Rex, as first read or as changed
@@ -6377,12 +6385,17 @@ impl RexHub {
     /// Connect brings them back. Not this computer's own server, which
     /// Rex is nothing without.
     fn detach_host(&self, host_key: &str) -> Option<(olo_rex_client::SshTarget, Arc<olo_rex_client::SshSessionPool>)> {
-        if host_key == "local" {
-            return None;
-        }
+        self.detach_checked(host_key, |_| Ok(())).ok().flatten()
+    }
+
+    fn detach_checked(&self, host_key: &str, check: impl FnOnce(&HubState) -> Result<(), String>) -> Result<Option<(olo_rex_client::SshTarget, Arc<olo_rex_client::SshSessionPool>)>, String> {
         let (endpoint, shared_still_connected, inst_id, prev_conn_id, state_seq, is_ssh) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let host = st.hosts.get_mut(host_key)?;
+            check(&st)?;
+            if host_key == "local" {
+                return Ok(None);
+            }
+            let Some(host) = st.hosts.get_mut(host_key) else { return Ok(None) };
             let inst_id = host.host_instance_id;
             let prev_conn_id = host.screens_conn_id;
             let is_ssh = matches!(host.endpoint, Some(RexEndpoint::Ssh { .. })) || crate::screens_sock::is_ssh_endpoint(&host.endpoint_raw);
@@ -6423,6 +6436,10 @@ impl RexHub {
             }
             st.retain_blocks(|k| k.host_key != host_key);
             st.bump_topology();
+            let mut let_go = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
+            if !let_go.iter().any(|k| k == host_key) {
+                let_go.push(host_key.to_owned());
+            }
             (endpoint, shared_still_connected, inst_id, prev_conn_id, state_seq, is_ssh)
         };
         self.inner.invalidate_agents_follower(host_key, false);
@@ -6430,24 +6447,18 @@ impl RexHub {
             let _in_runtime = self.rt.enter();
             self.inner.cancel_agent_watcher(host_key, Some(inst_id), endpoint.as_ref());
         }
-        {
-            let mut let_go = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
-            if !let_go.iter().any(|k| k == host_key) {
-                let_go.push(host_key.to_owned());
-            }
-        }
         if is_ssh {
             self.inner.screens_service.host_state_changed(host_key, inst_id, (prev_conn_id != 0).then_some(prev_conn_id), state_seq, olo_screen_pane::rex_sock::RexHostConn::Disconnected, None, None);
         }
         self.inner.write_palette_index();
         (self.notify)(HubNotice::StateChanged);
         if shared_still_connected {
-            return None;
+            return Ok(None);
         }
-        match endpoint {
+        Ok(match endpoint {
             Some(RexEndpoint::Ssh { target, pool, .. }) => Some((target, pool)),
             _ => None,
-        }
+        })
     }
 
     pub fn disconnect_host(&self, host_key: &str) {
@@ -6460,9 +6471,14 @@ impl RexHub {
     /// finish closing before returning (so a caller that immediately opens a
     /// fresh SSH command on the same pool doesn't race with `pool.close`).
     pub async fn disconnect_host_and_wait(&self, host_key: &str) {
-        if let Some((target, pool)) = self.detach_host(host_key) {
+        let _ = self.disconnect_host_checked(host_key, |_| Ok(())).await;
+    }
+
+    pub(crate) async fn disconnect_host_checked(&self, host_key: &str, check: impl FnOnce(&HubState) -> Result<(), String>) -> Result<(), String> {
+        if let Some((target, pool)) = self.detach_checked(host_key, check)? {
             pool.close(&target).await;
         }
+        Ok(())
     }
 
     fn remove_host_as(&self, host_key: &str, tell_server: bool, tell_desktop: bool) {
@@ -11536,8 +11552,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         }
     }
 
-    async fn run_host_connection(self: Arc<Self>, host_key: String, retry: Arc<tokio::sync::Notify>) {
-        let preferred = routes::preferred(&self.state.lock().unwrap_or_else(|e| e.into_inner()), &host_key);
+    async fn run_host_connection(self: Arc<Self>, host_key: String, retry: Arc<tokio::sync::Notify>, preferred: Option<(String, String)>) {
         let expected_host = preferred.as_ref().map(|(_, id)| id.as_str());
         let mut attempt = 0u32;
         let mut last_seq = 0;

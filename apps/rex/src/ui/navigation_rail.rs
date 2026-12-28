@@ -65,6 +65,8 @@ pub struct NavigationItem {
     icon: Option<widgets::Mark>,
     list: NavigationList,
     action: Option<NavigationAction>,
+    preview_rows: u8,
+    minimap: bool,
 }
 
 impl NavigationItem {
@@ -83,7 +85,21 @@ impl NavigationItem {
             "backup" => Some(widgets::Mark::Backup),
             _ => return None,
         };
-        Some(Self { label: caption(label)?, icon, list, action })
+        Some(Self { label: caption(label)?, icon, list, action, preview_rows: 0, minimap: false })
+    }
+
+    pub fn with_minimap(mut self, enabled: bool) -> Self {
+        self.minimap = enabled && self.list == NavigationList::ActivityList;
+        self
+    }
+
+    /// Zero leaves the list's usual tips in place.
+    pub fn with_preview_rows(mut self, count: i64) -> Option<Self> {
+        if !(0..=6).contains(&count) {
+            return None;
+        }
+        self.preview_rows = count as u8;
+        Some(self)
     }
 
     fn segment(&self, waiting: usize) -> widgets::Segment {
@@ -124,6 +140,18 @@ impl Navigator {
         self.mode.map(NavigationList::key)
     }
 
+    pub fn activity_minimap(&self) -> bool {
+        self.items[self.index(SidebarMode::Activity)].minimap
+    }
+
+    pub(super) fn activity_title(&self) -> SharedString {
+        self.items[self.index(SidebarMode::Activity)].label.clone()
+    }
+
+    pub fn preview_rows(&self, list: NavigationList) -> usize {
+        self.items[self.index(list.mode())].preview_rows.into()
+    }
+
     fn index(&self, mode: SidebarMode) -> usize {
         usize::from(self.items[0].list.mode() != mode)
     }
@@ -153,6 +181,11 @@ pub(super) struct Rail<'a> {
 }
 
 impl<'a> Rail<'a> {
+    pub(super) fn independent(navigator: &'a Navigator, width: f32, priority: bool, cx: &olo_kit::Cx<RexWindow>) -> Self {
+        let item = &navigator.items[navigator.index(SidebarMode::Activity)];
+        Self { width, header: activity_window::header(width, priority, cx), item }
+    }
+
     pub(super) fn new(model: Option<&'a Navigator>, mode: SidebarMode, width: f32, waiting: usize, cx: &olo_kit::Cx<RexWindow>) -> Self {
         let authored = model.is_some();
         let navigator = match model {
@@ -275,6 +308,7 @@ mod tests {
     fn the_selected_list_survives_reordering_and_focus() {
         let model = reversed("activity");
         assert_eq!(model.mode(), Some("activity"));
+        assert_eq!(model.activity_title().as_str(), "Agents");
         assert_eq!(model.index(SidebarMode::Activity), 0);
         assert_eq!(model.index(SidebarMode::Sessions), 1);
         assert_eq!(reversed("sessions").mode(), Some("sessions"));
@@ -284,6 +318,17 @@ mod tests {
         let native = Navigator::native();
         assert_eq!(native.index(SidebarMode::Sessions), 0);
         assert_eq!(native.index(SidebarMode::Activity), 1);
+    }
+
+    #[test]
+    fn previews_follow_the_list_through_reordering_and_focus() {
+        let mut model = reversed("focus");
+        model.items[0] = model.items[0].clone().with_preview_rows(6).unwrap();
+        assert_eq!(model.preview_rows(NavigationList::ActivityList), 6);
+        assert_eq!(model.preview_rows(NavigationList::HostTree), 0);
+        assert_eq!(Navigator::native().preview_rows(NavigationList::ActivityList), 0);
+        assert!(model.items[0].clone().with_preview_rows(7).is_none());
+        assert!(model.items[1].clone().with_preview_rows(-1).is_none());
     }
 
     #[test]

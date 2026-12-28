@@ -95,11 +95,17 @@ impl RexWindow {
         }));
         let heading = div().flex().flex_row().items_center().child(latch).child(div().flex_1().min_w_0().child(heading));
         let mut rows = div().flex().flex_col().w_full().flex_shrink_0().child(heading);
+        let limit = self.presentation.navigator.as_ref().map_or(0, |n| n.preview_rows(navigation_rail::NavigationList::HostTree));
         for tab in tabs {
             let (hk, sid) = (host.to_owned(), session.to_owned());
             let id = tab.id;
             let label = tab.title;
             let chosen = tab.selected;
+            let tip = (limit > 0).then(|| {
+                let key = format!("rex-tab-preview-{}", style::key((&hk, &sid, &id)));
+                let origin = activity_preview::Origin::Tab { host: hk.clone(), session: sid.clone(), tab: id.clone() };
+                (key, origin, label.clone())
+            });
             let name = label.clone();
             let row = widgets::control(format!("rex-group-tab-{}", style::key(&(host, session, &id))), 0., height, move |g, b, _| {
                 let p = theme::palette();
@@ -120,7 +126,15 @@ impl RexWindow {
                     v.show_window(hk.clone(), sid.clone(), id.clone(), cx);
                 }
             }));
-            rows = rows.child(div().w_full().h(px(height)).pl(px(m::CONTROL_HEIGHT + m::WINDOW_INSET + ROW_ICON)).child(row));
+            // A child of the session starts under its caption. Keep the
+            // disclosure and icon gutters outside the tab's click target.
+            let gutter = div().w(px(m::CONTROL_HEIGHT + m::WINDOW_INSET + ROW_ICON)).flex_shrink_0();
+            let row = div().flex().flex_row().w_full().h(px(height)).child(gutter).child(div().flex_1().min_w_0().child(row));
+            let row = match tip {
+                Some((key, origin, label)) => activity_preview::attach(cx, row, key, self.id, origin, limit, Some(label)),
+                None => row,
+            };
+            rows = rows.child(row);
         }
         rows
     }

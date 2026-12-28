@@ -3,6 +3,8 @@ use super::*;
 use olo_kit::lint::{Lint, drawn};
 use olo_rex_client::ControlClient;
 
+mod prompts;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 /// The child uses only its own settings, runtime directory and headless display.
@@ -11,6 +13,12 @@ pub(super) fn isolated(test: &str, demo: bool) -> bool {
     let home = crate::test_dir::new("rex-ui-");
     if olo_kit::lint::own_program_with(test, |cmd| {
         cmd.env_clear().env("OLO_HEADLESS", "1");
+        // The test program may live in a temporary build directory with
+        // no catalogs beside it. Use the same words as the checkout.
+        let data = std::path::Path::new("../../data");
+        if data.join("words/en.txt").is_file() {
+            cmd.env("OLO_DATA", data.canonicalize().unwrap());
+        }
         if demo {
             cmd.env("OLO_REX_DEMO", "1");
         }
@@ -151,6 +159,126 @@ impl Drop for Desk {
     fn drop(&mut self) {
         self.window.close();
     }
+}
+
+fn select_copy_test_pane(desk: &Desk) -> Arc<Mutex<crate::hub::BlockRuntime>> {
+    let target = crate::hub::files::install_test_pane(&desk.hub, desk.ctrl.clone());
+    let block = {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.host_order = vec!["local".into(), target.host_key.clone()];
+        let host = state.hosts.get_mut(&target.host_key).unwrap();
+        host.session_summaries.push(olo_rex_client::SessionSummary { session_id: target.session_id.clone(), label: "Studio".into() });
+        state.blocks[&target].clone()
+    };
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession(target.host_key, target.session_id), cx)).unwrap();
+    });
+    block
+}
+
+#[test]
+fn committed_words_are_literal_in_copy_mode() {
+    let Some(desk) = Desk::open("committed_words_are_literal_in_copy_mode") else { return };
+    let profile = crate::test_dir::new("rex-committed-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let block = select_copy_test_pane(&desk);
+    desk.run("pane.copy_mode.enter");
+    block.lock().unwrap().terminal.vt_write(&b"one two\r\n".repeat(320));
+    let insert = |text: &'static str| drawn(&desk.window, move |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert(text.into())));
+    desk.key("/->/");
+    for text in ["j", "enter", "backspace", "escape"] {
+        insert(text);
+    }
+    assert_eq!(block.lock().unwrap().copy_mode.as_ref().unwrap().status_text(), "/jenterbackspaceescape");
+    desk.key("escape");
+    let before = block.lock().unwrap().copy_mode.clone().unwrap();
+    for text in ["yes", "left", "word"] {
+        insert(text);
+        assert_eq!(block.lock().unwrap().copy_mode.as_ref(), Some(&before));
+    }
+    assert!(drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.copy_history.is_none()).unwrap()));
+    insert("/");
+    assert_eq!(block.lock().unwrap().copy_mode.as_ref().unwrap().status_text(), "/");
+}
+
+#[test]
+fn return_commits_the_copy_query_before_a_configured_exit() {
+    let Some(desk) = Desk::open("return_commits_the_copy_query_before_a_configured_exit") else { return };
+    let profile = crate::test_dir::new("rex-search-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let block = select_copy_test_pane(&desk);
+    let command = |name: &'static str, args: Value| {
+        let run = drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command(name, Some(args), cx)).unwrap());
+        desk.hub.rt.block_on(async { tokio::time::timeout(WAIT, run.finish()).await.unwrap().unwrap_or_else(|e| panic!("{name}: {}", e.message)) });
+    };
+    let exit = olo_rex_client::KeymapBinding { keys: vec!["enter".into()], action: "pane.copy_mode.exit".into(), ..Default::default() };
+    app().keymap.rebuild(&[exit], &[], &[]);
+    desk.run("pane.copy_mode.enter");
+    {
+        let mut b = block.lock().unwrap();
+        b.terminal.vt_write(b"jadeoslo\r\n");
+        b.terminal.vt_write(&b"sample\r\n".repeat(320));
+        b.terminal.vt_write(b"jadepune\r\n  box-box peach\r\na_a_a_a_a\r\nf(o)z\r\n\r\nzulu\r\nlima\r\nready");
+        assert!(b.terminal.scrollbar().history_rows() > 0);
+    }
+    command("pane.copy_mode.move", json!({"to":"history_bottom"}));
+    command("pane.copy_mode.search", json!({"direction":"backward"}));
+    for key in ["j->j", "a->a", "d->d", "e->e"] {
+        desk.key(key);
+    }
+    assert_eq!(block.lock().unwrap().copy_mode.as_ref().unwrap().status_text(), "?jade");
+    desk.key("enter");
+    let deadline = Instant::now() + WAIT;
+    while drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.copy_history.is_some()).unwrap()) {
+        assert!(Instant::now() < deadline, "The history search did not finish.");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let check_hit = |expected: &str| {
+        let b = block.lock().unwrap();
+        let cursor = b.copy_mode.as_ref().expect("Return must leave the copy cursor active.");
+        assert_eq!(cursor.search_prompt, None);
+        assert_eq!(cursor.last_search, Some((false, "jade".into())));
+        assert_eq!(cursor.col, 0);
+        assert_eq!(b.terminal.viewport_row_text(cursor.row).trim_end(), expected);
+    };
+    check_hit("jadepune");
+    command("pane.copy_mode.search_again", json!({"direction":"same"}));
+    check_hit("jadeoslo");
+    command("pane.copy_mode.search_again", json!({"direction":"opposite"}));
+    check_hit("jadepune");
+    desk.key("enter");
+    assert!(block.lock().unwrap().copy_mode.is_none());
+}
+
+#[test]
+fn reopening_find_searches_the_retained_query_without_an_edit() {
+    let Some(desk) = Desk::open("reopening_find_searches_the_retained_query_without_an_edit") else { return };
+    let key = crate::hub::files::install_test_pane(&desk.hub, desk.ctrl.clone());
+    let block = {
+        let mut st = desk.hub.state.lock().unwrap();
+        st.hosts.get_mut(&key.host_key).unwrap().session_summaries.push(olo_rex_client::SessionSummary { session_id: key.session_id.clone(), label: "Fixture".into() });
+        st.blocks[&key].clone()
+    };
+    block.lock().unwrap().terminal.vt_write(b"one needle and another needle");
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            v.active_host = key.host_key;
+            v.active_session = Some(key.session_id);
+            v.local_action("terminal.find", cx);
+            v.find_field.as_ref().unwrap().update(cx, |f, cx| f.set_text("needle", cx));
+            v.run_find_query(cx);
+            v.message(WinMsg::FindClose, cx);
+            assert!(!v.find_open);
+            assert_eq!(v.find_field.as_ref().unwrap().read(cx).text(), "needle");
+            assert!(!block.lock().unwrap().finding);
+            v.local_action("terminal.find", cx);
+            let b = block.lock().unwrap();
+            assert!(b.finding || b.search.total_matches() == 2);
+            drop(b);
+            v.message(WinMsg::FindClose, cx);
+        })
+        .unwrap()
+    });
 }
 
 #[test]
@@ -343,6 +471,24 @@ fn an_answer_on_another_client_and_an_old_connection_cannot_answer_a_new_prompt(
     desk.grant(false);
     desk.key("enter");
     assert_eq!(desk.reply("third")["error"]["code"], "refused");
+}
+
+#[test]
+fn a_remote_client_cannot_drive_desktop_updates_or_choose_a_server_channel() {
+    let Some(mut desk) = Desk::open("a_remote_client_cannot_drive_desktop_updates_or_choose_a_server_channel") else { return };
+    desk.grant(true);
+    for action in ["client.update.status", "client.update.check", "client.update.accept", "client.update.accept_when_idle", "client.update.install"] {
+        desk.perform(action, action);
+        assert_eq!(desk.reply(action)["error"]["code"], "refused", "{action}");
+    }
+    for (id, argument) in [("client.update.set_channel", json!({"channel":"snapshot"})), ("client.update.set_automation", json!({"level":"install"}))] {
+        for revision in [19, 31, 64, 69, 75] {
+            assert!(keymap::register_actions_for(revision).iter().all(|action| action.name != id));
+        }
+        assert!(keymap::decode_action(id, Some(argument.clone())).is_err());
+        desk.request(id, id, argument, 0);
+        assert_eq!(desk.reply(id)["error"]["code"], "not_supported");
+    }
 }
 
 #[test]

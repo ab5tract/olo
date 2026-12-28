@@ -4,6 +4,36 @@
 use olo_rex_vt::GhosttyTerminal;
 use olo_rex_vt::input::{KeyMods, MouseAction, MouseButton, MouseEncoder, MouseGeometry};
 
+/// OSC 22 changes the pointer appearance only. The program still needs to
+/// request mouse reporting before a button press can reach it.
+pub fn pointer_style(terminal: &GhosttyTerminal) -> olo_kit::CursorStyle {
+    use olo_kit::CursorStyle::*;
+    use olo_rex_vt::ffi::*;
+    match terminal.mouse_shape() {
+        GHOSTTY_MOUSE_SHAPE_TEXT => IBeam,
+        GHOSTTY_MOUSE_SHAPE_VERTICAL_TEXT => IBeamCursorForVerticalLayout,
+        GHOSTTY_MOUSE_SHAPE_CONTEXT_MENU => ContextualMenu,
+        GHOSTTY_MOUSE_SHAPE_POINTER => PointingHand,
+        GHOSTTY_MOUSE_SHAPE_CELL | GHOSTTY_MOUSE_SHAPE_CROSSHAIR | GHOSTTY_MOUSE_SHAPE_ZOOM_IN | GHOSTTY_MOUSE_SHAPE_ZOOM_OUT => Crosshair,
+        GHOSTTY_MOUSE_SHAPE_ALIAS => DragLink,
+        GHOSTTY_MOUSE_SHAPE_COPY => DragCopy,
+        GHOSTTY_MOUSE_SHAPE_NO_DROP | GHOSTTY_MOUSE_SHAPE_NOT_ALLOWED => OperationNotAllowed,
+        GHOSTTY_MOUSE_SHAPE_MOVE | GHOSTTY_MOUSE_SHAPE_GRAB | GHOSTTY_MOUSE_SHAPE_ALL_SCROLL => OpenHand,
+        GHOSTTY_MOUSE_SHAPE_GRABBING => ClosedHand,
+        GHOSTTY_MOUSE_SHAPE_COL_RESIZE => ResizeColumn,
+        GHOSTTY_MOUSE_SHAPE_ROW_RESIZE => ResizeRow,
+        GHOSTTY_MOUSE_SHAPE_N_RESIZE => ResizeUp,
+        GHOSTTY_MOUSE_SHAPE_E_RESIZE => ResizeRight,
+        GHOSTTY_MOUSE_SHAPE_S_RESIZE => ResizeDown,
+        GHOSTTY_MOUSE_SHAPE_W_RESIZE => ResizeLeft,
+        GHOSTTY_MOUSE_SHAPE_EW_RESIZE => ResizeLeftRight,
+        GHOSTTY_MOUSE_SHAPE_NS_RESIZE => ResizeUpDown,
+        GHOSTTY_MOUSE_SHAPE_NW_RESIZE | GHOSTTY_MOUSE_SHAPE_SE_RESIZE | GHOSTTY_MOUSE_SHAPE_NWSE_RESIZE => ResizeUpLeftDownRight,
+        GHOSTTY_MOUSE_SHAPE_NE_RESIZE | GHOSTTY_MOUSE_SHAPE_SW_RESIZE | GHOSTTY_MOUSE_SHAPE_NESW_RESIZE => ResizeUpRightDownLeft,
+        _ => Arrow,
+    }
+}
+
 /// The size, in its own units, of a cell as the mouse encoder is told it.
 const MOUSE_CELL: (u32, u32) = (10, 20);
 
@@ -143,6 +173,18 @@ pub fn report_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_pointer_shape_does_not_enable_mouse_reports() {
+        use olo_kit::CursorStyle;
+        let mut term = GhosttyTerminal::new(80, 24).unwrap();
+        assert_eq!(pointer_style(&term), CursorStyle::IBeam);
+        for (shape, expected) in [("pointer", CursorStyle::PointingHand), ("ew-resize", CursorStyle::ResizeLeftRight), ("grab", CursorStyle::OpenHand), ("text", CursorStyle::IBeam)] {
+            term.vt_write(format!("\x1b]22;{shape}\x1b\\").as_bytes());
+            assert_eq!(pointer_style(&term), expected);
+            assert!(!term.mouse_tracking());
+        }
+    }
 
     #[test]
     fn mouse_points_keep_the_pixel_inside_a_cell_on_a_different_display() {

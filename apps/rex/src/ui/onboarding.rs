@@ -204,6 +204,7 @@ impl Visit {
 
 #[derive(Default)]
 pub(super) struct Guide {
+    resume: Option<Page>,
     visit: Option<Visit>,
     mirror: Mirror,
 }
@@ -254,6 +255,16 @@ pub(crate) fn changed(key: BlockKey, ctrl: &ControlClient, payload: Option<&Valu
 }
 
 impl Guide {
+    // Only an explicit Get Started request resumes a local page.
+    // Server events and the frame acknowledgement keep their exact step.
+    pub(super) fn remember(&mut self, page: &str) {
+        self.resume = known(page).filter(|s| !s.is_empty());
+    }
+
+    pub(super) fn entry(&self) -> Page {
+        self.resume.unwrap_or("welcome")
+    }
+
     pub(super) fn accepts(&self, window: &RexWindow) -> bool {
         self.visit.as_ref().is_none_or(|visit| {
             let key = &visit.target.key;

@@ -73,6 +73,8 @@ impl SettingsModel {
             }
             model.choices.palettes.insert(id, theme);
         }
+        model.choices.custom_themes = saved.choices.custom_themes;
+        model.check_library().map_err(invalid)?;
         model.choices.last_right = saved.choices.last_right;
         model.begin_edit();
         model.hosted = model.opened.clone();

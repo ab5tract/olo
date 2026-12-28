@@ -1152,6 +1152,10 @@ impl Window {
         }
     }
 
+    pub(crate) fn component_owner(&self) -> Option<std::sync::Weak<()>> {
+        self.picture.as_ref().map(|p| Arc::downgrade(&p.owner))
+    }
+
     pub(crate) fn component_node(&self, key: &str) -> Option<&otalk_runtime::Node> {
         self.component_view()?.walk().find(|n| n.key == key && !n.flag("away") && !n.flag("disabled"))
     }
@@ -1412,12 +1416,10 @@ impl Window {
     }
 
     fn menu_row(&mut self, cx: &mut Cx<Self>) -> Element {
-        let bar = if self.options.foundation == Foundation::Rex {
-            let menus = self.menus(cx);
-            MenuBar::said(cx, menus, |w: &mut Window, cx| w.menus(cx), menu::on_command, true)
-        } else {
-            MenuBar::of(self, cx, |w, cx| w.menus(cx))
-        };
+        // Only the host's own ID can put its menus in terminal mode.
+        let raw = self.options.foundation == Foundation::Rex && olo_rex::HostedRex::terminal_keys();
+        let menus = self.menus(cx);
+        let bar = MenuBar::said(cx, menus, |w: &mut Window, cx| w.menus(cx), menu::on_command, raw);
         olo_kit::menu::offer_context(self, cx, |w, _| w.authoring_menus());
         let waiting = self.revision.as_ref().and_then(|r| r.waiting);
         if (!self.progress && waiting.is_none()) || self.gestures.carrying() || self.access.shown() {

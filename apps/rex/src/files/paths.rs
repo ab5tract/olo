@@ -1,7 +1,8 @@
 use super::*;
 use olo_rex_client::DirEntry;
-use std::io::Read as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+#[path = "history.rs"]
+mod history;
+use history::Edit;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PathAction {
@@ -15,61 +16,16 @@ pub(crate) struct Directory {
     pub(crate) home: String,
     pub(crate) entries: Vec<DirEntry>,
     pub(crate) truncated: bool,
-    pub(crate) recent: Vec<String>,
-}
-
-const MAX_RECENTS: usize = 16;
-const MAX_HISTORY: usize = 128;
-const MAX_PATH: usize = 4096;
-type History = Vec<(String, String, String)>;
-
-fn recent_paths(host: &str, account: &str, path: Option<&str>) -> Vec<String> {
-    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let Some(profile) = crate::alternate::profile() else { return vec![] };
-    if !crate::settings::otalk::current().recent_paths() || account.is_empty() {
-        return vec![];
-    }
-    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let file = profile.join("recent-directories.json");
-    let mut history = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&file) {
-        Ok(f) if f.metadata().is_ok_and(|m| m.is_file() && m.len() <= 1 << 20) => match serde_json::from_reader::<_, History>(f.take(1 << 20)) {
-            Ok(rows) => rows,
-            Err(_) => return vec![],
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        _ => return vec![],
-    };
-    if let Some(path) = path.filter(|s| s.len() <= MAX_PATH && s.starts_with('/') && clean(s)) {
-        history.retain(|(h, a, p)| h != host || a != account || p != path);
-        history.insert(0, (host.into(), account.into(), path.into()));
-        history.truncate(MAX_HISTORY);
-        if let Ok(bytes) = serde_json::to_vec(&history)
-            && bytes.len() <= 1 << 20
-        {
-            let _ = olo_kit::store::write_private(&file, &bytes);
-        }
-    }
-    history.into_iter().filter(|(h, a, p)| h == host && a == account && clean(p) && p.starts_with('/')).take(MAX_RECENTS).map(|(_, _, p)| p).collect()
+    pub(crate) recent: Vec<(String, bool)>,
 }
 
 impl Pane {
-    async fn recent(&self, path: Option<String>) -> Vec<String> {
-        if !crate::settings::otalk::current().recent_paths() {
-            return vec![];
-        }
-        let account = self.ctrl.capabilities().account().unwrap_or_default();
-        let host = self.key.host_key.clone();
-        let account = if self.info.host_id.is_empty() { account } else { format!("{}:{}", self.info.host_id, account) };
-        tokio::task::spawn_blocking(move || recent_paths(&host, &account, path.as_deref())).await.unwrap_or_default()
-    }
-
-    pub(crate) async fn directory(&self, path: String, prefix: String, action: PathAction) -> Result<Directory, String> {
+    async fn listing(&self, path: &str, prefix: &str, files: bool) -> Result<olo_rex_client::DirListing, String> {
         self.shell_method("list_dir")?;
-        if (!path.is_empty() && !clean(&path)) || (!prefix.is_empty() && !leaf(&prefix) && prefix != ".") {
+        if (!path.is_empty() && !clean(path)) || (!prefix.is_empty() && !leaf(prefix) && prefix != ".") {
             return Err("Enter a folder and a name prefix.".into());
         }
-        let files = action != PathAction::Change;
-        let mut listing = self.ctrl.terminal_list_dir(&self.key.session_id, &self.key.block_id, &path, Some(&prefix), files).await.map_err(message)?.payload;
+        let mut listing = self.ctrl.terminal_list_dir(&self.key.session_id, &self.key.block_id, path, Some(prefix), files).await.map_err(message)?.payload;
         self.check()?;
         match listing.status.as_str() {
             "ok" if listing.path.starts_with('/') && clean(&listing.path) => {}
@@ -83,24 +39,50 @@ impl Pane {
         }
         let prefix = prefix.to_lowercase();
         listing.entries.retain(|e| leaf(&e.name) && (!e.file || files) && (prefix.is_empty() || e.name.to_lowercase().starts_with(&prefix)));
+        Ok(listing)
+    }
+
+    pub(crate) async fn directory(&self, path: String, prefix: String, action: PathAction) -> Result<Directory, String> {
+        let mut listing = self.listing(&path, &prefix, action != PathAction::Change).await?;
         listing.entries.sort_by(|a, b| (a.file, &a.name).cmp(&(b.file, &b.name)));
         if !listing.home.starts_with('/') || !clean(&listing.home) {
             listing.home.clear();
         }
-        Ok(Directory { path: listing.path, home: listing.home, entries: listing.entries, truncated: listing.truncated, recent: self.recent(None).await })
+        let recent = self.recent(Edit::List).await.unwrap_or_default();
+        self.check()?;
+        Ok(Directory { path: listing.path, home: listing.home, entries: listing.entries, truncated: listing.truncated, recent })
     }
 
-    pub(crate) async fn use_path(&self, action: PathAction, path: String, folder: String) -> Result<(), String> {
+    pub(crate) async fn use_path(&self, action: PathAction, path: String, file: bool) -> Result<(), String> {
         self.check()?;
-        if !path.starts_with('/') || !clean(&path) {
+        if !path.starts_with('/') || !clean(&path) || path.split('/').any(|part| matches!(part, "." | "..")) {
             return Err("Choose an absolute path on this host.".into());
+        }
+        // A listed file can disappear or become a folder before the
+        // picker closes. Recheck it before insertion or Quick Look.
+        if file || action != PathAction::Preview {
+            if file {
+                let (parent, name) = path.rsplit_once('/').ok_or(CHANGED)?;
+                if action == PathAction::Change || !leaf(name) {
+                    return Err("Choose a folder.".into());
+                }
+                let parent = if parent.is_empty() { "/" } else { parent };
+                let entries = self.listing(parent, name, true).await?;
+                if entries.path.trim_end_matches('/') != parent.trim_end_matches('/') || !entries.entries.iter().any(|e| e.file && e.name == name) {
+                    return Err("The file is no longer in that folder.".into());
+                }
+            } else {
+                self.listing(&path, "", false).await?;
+            }
         }
         match action {
             PathAction::Change => self.insert(path.clone(), true).await?,
             PathAction::Insert => self.insert(format!("{} ", self.quote(&path)), false).await?,
             PathAction::Preview => self.preview(path.clone()).await?,
         }
-        self.recent(Some(if action == PathAction::Change { path } else { folder })).await;
+        if action != PathAction::Preview && self.check().is_ok() {
+            let _ = self.recent(Edit::Remember(path, file)).await;
+        }
         Ok(())
     }
 
@@ -204,6 +186,40 @@ fn folder_command(shell: &str, path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_replaced_or_denied_selection_never_reaches_the_terminal() {
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (control, mut peer) = hub.test_requests().await;
+            let key = super::super::install_test_pane(&hub, control);
+            let pane = hub.file_pane(&key).unwrap();
+            let missing = "The file is no longer in that folder.";
+            for (action, file, response, expected) in [
+                (PathAction::Insert, false, json!({"status":"denied","path":"/old"}), "You don’t have permission to read that folder."),
+                (PathAction::Insert, false, json!({"status":"missing","path":"/old"}), "The folder no longer exists."),
+                (PathAction::Insert, true, json!({"status":"ok","path":"/","entries":[{"name":"old"},{"name":"Old","file":true}]}), missing),
+                (PathAction::Preview, true, json!({"status":"ok","path":"/","entries":[]}), missing),
+                (PathAction::Preview, true, json!({"status":"ok","path":"/","entries":[{"name":"old","file":false}]}), missing),
+            ] {
+                let choice = pane.use_path(action, "/old".into(), file);
+                let server = async {
+                    let (request, reply) = peer.recv().await.unwrap();
+                    assert_eq!(request["method"], "com.superlogical.terminal.list_dir");
+                    assert_eq!(request["payload"]["block_id"], "B");
+                    assert_eq!(request["payload"]["args"]["files"], file);
+                    if file {
+                        assert_eq!(request["payload"]["args"]["path"], "/");
+                        assert_eq!(request["payload"]["args"]["prefix"], "old");
+                    }
+                    reply.send(response).unwrap();
+                };
+                let (result, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(choice, server) }).await.unwrap();
+                assert_eq!(result.unwrap_err(), expected);
+                assert!(peer.try_recv().is_err());
+            }
+        });
+    }
 
     #[test]
     fn switching_programs_without_replacing_the_pane_invalidates_insertion() {

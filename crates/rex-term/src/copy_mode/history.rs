@@ -117,7 +117,7 @@ impl CopyMode {
         if self.pending.is_some() {
             return None;
         }
-        self.history_command(term, key_command(key, text.and_then(|s| s.chars().next()), mods)?)
+        self.history_command(term, key_command(key, text, mods)?)
     }
 
     pub fn history_command(&self, term: &GhosttyTerminal, command: CopyCommand) -> Option<Plan> {

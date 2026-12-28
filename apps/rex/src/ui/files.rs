@@ -124,6 +124,16 @@ impl RexWindow {
     }
 }
 
+fn file_selection(result: PanelResult, send: oneshot::Sender<Vec<PathBuf>>) {
+    let paths = match result {
+        PanelResult::Chosen(path) => vec![path],
+        PanelResult::Several(paths) if !paths.is_empty() => paths,
+        // Dropping the sender keeps a cancelled panel out of the transfer queue.
+        PanelResult::Several(_) | PanelResult::Cancelled => return,
+    };
+    let _ = send.send(paths);
+}
+
 fn choose_files(pane: Pane, photo: bool) -> ProviderRun {
     let Some(home) = crate::hub::local_home() else { return ProviderRun::failed("Rex couldn’t find your home folder.") };
     let (tx, rx) = oneshot::channel();
@@ -131,23 +141,13 @@ fn choose_files(pane: Pane, photo: bool) -> ProviderRun {
     if photo {
         panel = panel.types(&["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif", "tiff"]);
     }
-    let window = file_panel::show(if photo { "Insert Photo" } else { "Insert File" }, panel, move |answer| {
-        let paths = match answer.result {
-            PanelResult::Chosen(path) => vec![path],
-            PanelResult::Several(paths) => paths,
-            PanelResult::Cancelled => Vec::new(),
-        };
-        let _ = tx.send(paths);
-    });
+    let window = file_panel::show(if photo { "Insert Photo" } else { "Insert File" }, panel, move |answer| file_selection(answer.result, tx));
     let prompt = match Prompt::new(&pane.permit, window, rx) {
         Ok(answer) => answer,
         Err(e) => return ProviderRun::refused(e),
     };
     ProviderRun::pending(async move {
         let paths = prompt.answer().await?;
-        if paths.is_empty() {
-            return Err("File selection cancelled.".into());
-        }
         pane.check()?;
         pane.insert_files(paths).await?;
         Ok(Value::Null)
@@ -172,8 +172,8 @@ fn choose_path(pane: Pane, action: PathAction) -> ProviderRun {
         Err(e) => return ProviderRun::refused(e),
     };
     ProviderRun::pending(async move {
-        let (path, folder) = prompt.answer().await?;
-        pane.use_path(action, path, folder).await?;
+        let (path, file) = prompt.answer().await?;
+        pane.use_path(action, path, file).await?;
         Ok(Value::Null)
     })
 }
@@ -182,6 +182,7 @@ enum Choice {
     Changed,
     Enter,
     Loaded(u64, Result<Directory, String>),
+    Forgotten(u64, Result<Vec<(String, bool)>, String>),
     Refine(u64),
 }
 
@@ -193,10 +194,22 @@ struct Row {
     recent: bool,
 }
 
+fn recent_rows(dir: &Directory, action: PathAction, prefix: &str, hidden: bool) -> Vec<Row> {
+    dir.recent
+        .iter()
+        .filter(|(path, file)| {
+            (!*file || action != PathAction::Change)
+                && (hidden || prefix.starts_with('.') || !path.split('/').any(|part| part.starts_with('.')))
+                && (prefix.is_empty() || path.rsplit('/').next().is_some_and(|name| name.to_lowercase().starts_with(prefix)))
+        })
+        .map(|(path, file)| Row { name: path.clone(), path: path.clone(), file: *file, link: false, recent: true })
+        .collect()
+}
+
 struct PathPicker {
     pane: Pane,
     action: PathAction,
-    answer: Option<oneshot::Sender<(String, String)>>,
+    answer: Option<oneshot::Sender<(String, bool)>>,
     list: ListModel,
     field: Child<TextField>,
     path: String,
@@ -205,13 +218,15 @@ struct PathPicker {
     hidden: bool,
     directory: Option<Directory>,
     visible: Vec<Row>,
+    forgetting: bool,
+    history_error: Option<String>,
     empty: String,
     serial: u64,
     load: Option<tokio::task::AbortHandle>,
 }
 
 impl PathPicker {
-    fn new(pane: Pane, action: PathAction, reply: oneshot::Sender<(String, String)>, cx: &mut Cx<Self>) -> Self {
+    fn new(pane: Pane, action: PathAction, reply: oneshot::Sender<(String, bool)>, cx: &mut Cx<Self>) -> Self {
         let field = text_field(cx, |f| f.name("Name prefix").hint("Filter by name…").max_len(255));
         cx.subscribe(&field, |_: &mut Self, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => cx.send(Choice::Changed),
@@ -231,6 +246,8 @@ impl PathPicker {
             hidden: false,
             directory: None,
             visible: vec![],
+            forgetting: false,
+            history_error: None,
             empty: String::new(),
             serial: 0,
             load: None,
@@ -247,6 +264,7 @@ impl PathPicker {
         self.fetched_prefix.clone_from(&self.prefix);
         let (pane, path, prefix, action, serial) = (self.pane.clone(), self.path.clone(), self.prefix.clone(), self.action, self.serial);
         self.directory = None;
+        self.history_error = None;
         self.visible.clear();
         self.empty = "Reading the folder…".into();
         self.list = ListModel::new(false);
@@ -273,11 +291,21 @@ impl PathPicker {
             .filter(|entry| (prefix.is_empty() || entry.name.to_lowercase().starts_with(&prefix)) && (self.hidden || !entry.name.starts_with('.') || self.prefix.starts_with('.')))
             .map(|e| Row { path: format!("{}/{}", d.path.trim_end_matches('/'), e.name), name: e.name.clone(), file: e.file, link: e.symlink, recent: false })
             .collect();
-        if self.prefix.is_empty() {
-            for path in d.recent.iter().filter(|p| **p != d.path) {
-                self.visible.push(Row { name: path.clone(), path: path.clone(), file: false, link: false, recent: true });
-            }
+        self.visible.extend(recent_rows(d, self.action, &prefix, self.hidden));
+    }
+
+    fn forget(&mut self, cx: &mut Cx<Self>) {
+        let Some(row) = self.list.selected_row().and_then(|i| self.visible.get(i)).filter(|r| r.recent) else { return };
+        if self.forgetting || !crate::settings::otalk::current().recent_paths() {
+            return;
         }
+        self.forgetting = true;
+        self.history_error = None;
+        let (pane, path, serial, to) = (self.pane.clone(), row.path.clone(), self.serial, cx.messenger());
+        the_hub().rt.spawn(async move {
+            to.send(Choice::Forgotten(serial, pane.forget_recent(path).await));
+        });
+        cx.invalidate();
     }
 
     fn visit(&mut self, path: String, cx: &mut Cx<Self>) {
@@ -290,6 +318,9 @@ impl PathPicker {
     fn choose(&mut self, index: Option<usize>, enter: bool, cx: &mut Cx<Self>) {
         let Some(dir) = &self.directory else { return };
         let row = index.and_then(|i| self.visible.get(i));
+        if index.is_some() && row.is_none() || row.is_some_and(|r| r.recent && !crate::settings::otalk::current().recent_paths()) {
+            return;
+        }
         if let Some(folder) = row.filter(|r| !r.file && (enter || self.action == PathAction::Preview)) {
             self.visit(folder.path.clone(), cx);
             return;
@@ -298,7 +329,7 @@ impl PathPicker {
             return;
         }
         if let Some(reply) = self.answer.take() {
-            let _ = reply.send((row.map_or_else(|| dir.path.clone(), |r| r.path.clone()), dir.path.clone()));
+            let _ = reply.send((row.map_or_else(|| dir.path.clone(), |r| r.path.clone()), row.is_some_and(|r| r.file)));
         }
         cx.request_close();
     }
@@ -331,7 +362,21 @@ impl View for PathPicker {
             }
             Choice::Enter => {
                 if !self.visible.is_empty() {
-                    self.choose(Some(self.list.selected_row().unwrap_or(0)), true, cx);
+                    self.choose(Some(self.list.selected_row().unwrap_or(0)), self.action != PathAction::Insert, cx);
+                }
+            }
+            Choice::Forgotten(n, result) => {
+                self.forgetting = false;
+                match result {
+                    Ok(recent) => {
+                        if let Some(dir) = &mut self.directory {
+                            dir.recent = recent;
+                            self.filter();
+                        } else if n != self.serial && self.load.is_some() {
+                            self.load(cx);
+                        }
+                    }
+                    Err(error) => self.history_error = Some(error),
                 }
             }
             Choice::Refine(n) if n == self.serial => self.load(cx),
@@ -374,7 +419,8 @@ impl View for PathPicker {
                     cell.text(
                         g,
                         match (row.recent, row.file, row.link) {
-                            (true, _, _) => "Recent",
+                            (true, true, _) => "Recent file",
+                            (true, false, _) => "Recent folder",
                             (_, true, false) => "File",
                             (_, false, false) => "Folder",
                             (_, true, true) => "File link",
@@ -403,6 +449,20 @@ impl View for PathPicker {
             .flex_col()
             .p(px(m::WINDOW_INSET))
             .gap(px(m::SPACING))
+            .capture_key_down(cx.listener(|v: &mut Self, e: &KeyDownEvent, cx| {
+                let k = &e.keystroke;
+                if k.composing || !v.list.is_focused(cx) || v.list.selected_row().is_none() {
+                    return;
+                }
+                let mods = k.modifiers;
+                if k.key == "backspace" && (mods.control || mods.platform) && mods.number_of_modifiers() == 1 {
+                    cx.stop_propagation();
+                    v.forget(cx);
+                } else if k.key == "enter" && !mods.modified() && v.action == PathAction::Insert {
+                    cx.stop_propagation();
+                    v.choose(v.list.selected_row(), false, cx);
+                }
+            }))
             .on_window_key_down(cx.listener(|v: &mut Self, e: &KeyDownEvent, cx| {
                 if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() && !v.field.read(cx).is_composing() {
                     cx.stop_propagation();
@@ -431,6 +491,9 @@ impl View for PathPicker {
                 }),
             )))
             .child(div().min_h_0().flex_1().child(rows));
+        if let Some(error) = &self.history_error {
+            body = body.child(StringView::new(error.clone()).cut(true));
+        }
         if self.action == PathAction::Change {
             body = body.child(StringView::new("Review the cd command in the terminal, then press Return.").wrap(true).dim(true));
         }
@@ -443,6 +506,7 @@ impl View for PathPicker {
                 .items_center()
                 .justify_end()
                 .gap(px(m::SPACING))
+                .children(selected.filter(|r| r.recent).map(|_| Button::new("Forget").enabled(!self.forgetting).on_click(cx.listener(|v: &mut Self, _, cx| v.forget(cx)))))
                 .child(Button::new("Cancel").on_click(cx.listener(|_: &mut Self, _, cx| cx.request_close())))
                 .child(Button::new(label).enabled(can_choose).default(true).on_click(cx.listener(|v: &mut Self, _, cx| v.choose(v.list.selected_row(), false, cx)))),
         )
@@ -907,6 +971,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_file_or_photo_panel_does_not_submit_an_empty_batch() {
+        for result in [PanelResult::Cancelled, PanelResult::Several(vec![])] {
+            let (send, receive) = oneshot::channel();
+            let prompt = Prompt { receive, permit: Permit::default(), dismiss: None };
+            file_selection(result, send);
+            assert_eq!(prompt.answer().await.unwrap_err(), "The dialog closed.");
+        }
+        let files = vec![PathBuf::from("later"), PathBuf::from("earlier")];
+        let (send, receive) = oneshot::channel();
+        file_selection(PanelResult::Several(files.clone()), send);
+        assert_eq!(receive.await.unwrap(), files);
+    }
+
+    #[tokio::test]
     async fn a_late_picker_answer_cannot_start_a_file_operation() {
         for expired in [false, true] {
             let deadline = if expired { Instant::now() } else { Instant::now() + Duration::from_secs(30) };
@@ -919,6 +997,25 @@ mod tests {
             }
             assert!(prompt.answer().await.is_err());
         }
+    }
+
+    #[test]
+    fn the_path_picker_keeps_recent_files_out_of_directory_changes() {
+        let dir = Directory {
+            path: "/".into(),
+            home: String::new(),
+            entries: Vec::new(),
+            truncated: false,
+            recent: vec![("/work".into(), false), ("/work/File".into(), true), ("/.draft/note".into(), true)],
+        };
+        let folders = recent_rows(&dir, PathAction::Change, "", true);
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].path, "/work");
+        let picks = recent_rows(&dir, PathAction::Insert, "fi", false);
+        assert!(picks[0].file && picks[0].recent);
+        assert_eq!(picks[0].path, "/work/File");
+        assert_eq!(recent_rows(&dir, PathAction::Insert, "", false).len(), 2);
+        assert_eq!(recent_rows(&dir, PathAction::Insert, "", true).len(), 3);
     }
 
     #[test]
