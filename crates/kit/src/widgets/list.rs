@@ -1663,7 +1663,10 @@ impl<V: View> IntoElement for ColumnListView<V> {
                     let (ink, under) = if bare { (p.panel_text, p.panel_background) } else { (p.list_item_text, p.list_background) };
                     let dim = style::c(olo_theme::mix(ink, under, 0.5));
                     let font = style::ui_font(FontWeight::NORMAL);
-                    style::label_fit(g, b.center().x, b.center().y, style::Align::Center, text.clone(), style::PLAIN_SIZE, font, dim, b.size.width - px(2.0 * m::SPACING));
+                    let at = style::label_fit(g, b.center().x, b.center().y, style::Align::Center, text.clone(), style::PLAIN_SIZE, font, dim, b.size.width - px(2.0 * m::SPACING));
+                    if !text.is_empty() {
+                        g.agent(agent::Node::label(text.clone(), at));
+                    }
                 }
             }
         })
