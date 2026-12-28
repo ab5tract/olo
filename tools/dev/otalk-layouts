@@ -2,6 +2,7 @@
 """Exercise the otalk layouts in live windows on a private Olo desktop."""
 
 import argparse
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,8 @@ import time
 helper = Path(__file__).with_name("otalk")
 otalk = runpy.run_path(str(helper if helper.is_file() else Path.cwd() / "tools/dev/otalk"))
 DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
-         "pantry", "fieldbook", "sam")
-GERMAN = ("hours", "billing", "pantry", "fieldbook", "roster", "quiz", "mixer")
+         "pantry", "fieldbook", "sam", "clatter", "upkeep")
+GERMAN = ("hours", "billing", "pantry", "fieldbook", "roster", "quiz", "mixer", "clatter", "upkeep", "calculator", "screenshot")
 APPS = ("hours", "billing", "notebook", "planner", "availability", "starter", "roster", *DEMOS)
 THEMES = ("light", "dark", "night")
 SCALES = (1, 1.25, 1.5, 1.75, 2)
@@ -33,6 +34,17 @@ PROVIDERS = {"planner": "Check proofs", "availability": "Free from "}
 DRAFT = "Ferry landing at Pier 3"
 REPLACEMENT = "Ferry timetable"
 ADD = ("Add one", "+1", "Add 1")
+LONG_SUM = "11+12+13+14+15+16+17+18+19+20+21+22+23+24+25+26"
+# The same 251 UTF-8 bytes fit with .png but exceed the limit with .webp.
+PNG_LIMIT = "Hafen" + "ä" * 123
+SHOT_NAMES = {
+    "screenshot-path": ("draft/board", "PNG image", "Use a name without a leading dot or a slash."),
+    "screenshot-empty": ("", "PNG image", "Enter a name for the screenshot."),
+    "screenshot-limit": (PNG_LIMIT, "PNG image", None),
+    "screenshot-long": (PNG_LIMIT, "WebP image", "Shorten the name. The limit is 255 bytes including the extension."),
+    "screenshot-restored": (PNG_LIMIT, "PNG image", None),
+}
+DUPLICATE_JOB = "  SMOKE   alarms "
 FIELD_NOTE = "Nine birds feeding along the far shore under the willow"
 LONG_SPECIES = "Northern rough-winged swallow or violet-green swallow"
 OUTINGS = ("Cedar Landing, 2028-02-29", "Union Bay, 2026-12-23", "Carkeek Park, 2026-12-19")
@@ -166,6 +178,9 @@ def save(path, data):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
+SHORT_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
 def captions(app, language):
     # Translate only names and captions that the package binds. Billing's
     # “Project” and “Draft total” have no catalog entries.
@@ -181,14 +196,24 @@ def captions(app, language):
     english = json.loads((folder / "en.json").read_text())
     translated = json.loads((folder / f"{language}.json").read_text())
     labels = {caption: translated[key] for key, caption in english.items() if key in translated and (
-        key.endswith((".name", ".label", ".content", ".content.other", ".cancel_label", ".action", ".question", ".detail")) or ".options." in key)}
+        key.endswith((".name", ".label", ".content", ".content.other", ".cancel_label", ".action", ".question", ".detail")) or ".options." in key
+        or app == "clatter" and key.startswith(("pattern.rows.", "pattern.columns.")))}
     if app == "quiz" and language == "de":
         labels["All six remembered"] = "Alle sechs gewusst"
-    if app in ("pantry", "fieldbook"):
-        # The kit names the two step buttons after translating the field.
+    native = {
+        "pantry": ("Decrease {}", "Increase {}"),
+        "fieldbook": ("Decrease {}", "Increase {}", "Calendar for {}"),
+        "upkeep": ("Decrease {}", "Increase {}", "Calendar for {}", *SHORT_MONTHS, "{0} {1} {2}"),
+        "calculator": ("Undo", "Redo", "Copy", "Paste"),
+        "screenshot": ("Record…", "New Screenshot", "Save", "Copy to Clipboard"),
+    }
+    if app in native:
         words = (otalk["ROOT"] / "data/words" / f"{language}.txt").read_text().splitlines()
-        for label in ("Decrease {}", "Increase {}"):
+        for label in native[app]:
             labels[label] = words[words.index(label) + 1]
+    if app == "screenshot":
+        # The native folder picker supplies its own name. The app labels the row.
+        labels.pop("Save in", None)
     return labels
 
 
@@ -311,6 +336,12 @@ def collapsed_collection_errors(nodes):
         if node["width"] <= 0 or node["height"] <= 0:
             name = node.get("name") or node["role"]
             yield f"“{name}” has no room for rows ({node['width']:g} × {node['height']:g})."
+
+
+def process_rows(nodes, content):
+    # ColumnListView separates a process name and its PID with two spaces.
+    return {n["name"].split("  ", 1)[0]: n for n in nodes
+            if n["role"] == "Row" and n.get("name") and visible(n, content)}
 
 
 def selected_entry_errors(nodes, content, text):
@@ -574,12 +605,76 @@ def night_operators(path, window, nodes, scale):
                 yield f"Night contrast for {key['name']} is {ratio:.2f} to 1. It needs at least 4.5 to 1."
 
 
-def keypad_errors(nodes, content, state):
+def calculator_display_errors(nodes, content, text, state, opening):
+    entry = control(nodes, "TextInput", text("Expression"))
+    if not visible(entry, content) or not entry.get("focused"):
+        yield "DeskCalc needs a visible expression with keyboard focus."
+        return
+    if opening:
+        return
+    expected, lines = {
+        "calculator": ("42", ["6×7 ="]),
+        "calculator-error": ("7/0", ["7/0", "Can’t divide by zero"]),
+        "calculator-recovered": ("7", ["7/1 ="]),
+        "calculator-scientific": ("0.5", ["sin(30) ="]),
+        "calculator-compact": ("512", ["2^3^2 ="]),
+        "calculator-compact-result": ("296", [LONG_SUM + " ="]),
+        "calculator-compact-recall": (LONG_SUM, []),
+        "calculator-recall": (LONG_SUM, []),
+        "calculator-cleared": ("", []),
+        "calculator-oldest": ("2+10", []),
+    }[state]
+    if (entry.get("value") or "") != expected:
+        yield f"DeskCalc should show “{expected}” in the expression."
+    captions = [n for n in nodes if n["role"] == "Label" and visible(n, content)]
+    if [n.get("name") for n in captions] != lines:
+        yield f"DeskCalc should show {lines} on its display."
+    elif captions:
+        if captions[0]["y"] + captions[0]["height"] > entry["y"]:
+            yield "The previous expression overlaps the entry."
+        if any(abs(c["x"] + c["width"] - entry["x"] - entry["width"]) > 2 for c in captions):
+            yield "DeskCalc display lines should align on the right."
+
+
+def screenshot_errors(nodes, content, text, state, opening=False):
+    def named(role, label):
+        return next((n for n in nodes if n["role"] == role and n.get("name") == text(label)), None)
+
+    problem = SHOT_NAMES[state][2] if state in SHOT_NAMES else None
+    for name, enabled in (("Copy to Clipboard", not opening), ("Save", not opening and not problem)):
+        button = named("Button", name)
+        if not visible(button, content) or button["enabled"] != enabled or bool(button.get("clickable")) != enabled:
+            yield f"Expected {name} to be visible and {'enabled' if enabled else 'disabled'}."
+    if [n.get("name") for n in nodes if n["role"] == "Error"] != ([text(problem)] if problem else []):
+        yield "Screenshot should explain the current filename problem once and clear it after correction."
+    if state not in SHOT_NAMES:
+        return
+
+    filename, image_type, _ = SHOT_NAMES[state]
+    entry = named("TextInput", "Name")
+    menu = named("ComboBox", "Save as")
+    for item, expected in ((entry, filename), (menu, text(image_type))):
+        if not item or not item["enabled"] or not item.get("clickable") or (item.get("value") or "") != expected:
+            yield "The filename or selected image type changed."
+    # A short tile can fit only two rows of the scrolling form.
+    if content["height"] < 300:
+        if not any(n["role"] == "ScrollBar" and visible(n, content) and n["enabled"] for n in nodes):
+            yield "The short Screenshot form needs a usable scrollbar."
+        return
+    if not visible(entry, content) or not visible(menu, content):
+        yield "The name and format should fit in the scrolled form."
+    elif problem:
+        error = named("Error", problem)
+        if not visible(error, content) or error["y"] < entry["y"] + entry["height"] or error["y"] + error["height"] > menu["y"]:
+            yield "The filename warning should fit between Name and Save as."
+
+
+def keypad_errors(nodes, content, state, text):
     if any(n["role"] == "MenuBar" for n in nodes):
         yield "DeskCalc should keep its commands in the context menu."
     keys = sorted((n for n in nodes if n["role"] == "Button"), key=lambda n: (n["y"], n["x"]))
-    if state == "calculator-compact":
-        if keys or any(n.get("name") == "Keypad" for n in nodes):
+    if state.startswith("calculator-compact"):
+        if keys or any(n.get("name") == text("Keypad") for n in nodes):
             yield "No Keypad should leave only the display."
         return
     names = list("789()456×÷123+−0.⌫=C")
@@ -599,6 +694,43 @@ def keypad_errors(nodes, content, state):
         if ((column and key["x"] <= keys[i - 1]["x"] + keys[i - 1]["width"]) or
                 (row and key["y"] <= keys[i - 5]["y"] + keys[i - 5]["height"])):
             yield f"DeskCalc key {key['name']} touches another key."
+
+
+def clatter_cell(text, voice, step):
+    return f"{text(voice)}, {text(f'Step {step}')}"
+
+
+def clatter_played(data):
+    # An old cue can finish after Escape. A newly opened stream can
+    # also be flushed on arrival. Count only new cues that played out.
+    opened = re.findall(rb"stream (\d+): [^\n]*48000 Hz", data)
+    return any(b"stream " + number + b": drained" in data for number in opened)
+
+
+def clatter_errors(nodes, area, text, opening):
+    voices = ("Thud", "Knock", "Rattle", "Honk")
+    steps = [text(f"Step {i}") for i in range(1, 9)]
+    hits = ("16", "38" if opening else "8", "12457", "5" if opening else "58")
+    shown = [n for n in nodes if visible(n, area)]
+    title = next((n.get("name") or "" for n in shown if n["role"] == "Table"), "")
+    if not title.startswith(text("Pattern") + ", ") or re.findall(r"\d+", title) != ["4", "8"]:
+        yield "Clatter should announce its pattern with four voices and eight steps."
+    columns = [n for n in shown if n["role"] == "ColumnHeader"]
+    if [n.get("name") for n in columns] != steps or any(map(pressed, columns)):
+        yield "Stopped Clatter should show eight steps with no active column."
+    if [n.get("name") for n in shown if n["role"] == "RowHeader"] != list(map(text, voices)):
+        yield "Clatter should name each voice in order."
+    cells = [n for n in shown if n["role"] == "CheckBox"]
+    if len(cells) != 32:
+        yield "Clatter should show 32 pads."
+    for voice, row in zip(voices, hits):
+        for i in range(1, 9):
+            name = clatter_cell(text, voice, i)
+            pad = control(cells, "CheckBox", name)
+            if not pad or pad.get("checked") != (str(i) in row):
+                yield f"Check the state of “{name}”."
+            elif not opening and bool(pad.get("focused")) != (voice == "Honk" and i == 8):
+                yield f"Unexpected keyboard focus at “{name}”."
 
 
 def roster_cell(text, row, column):
@@ -716,6 +848,97 @@ def roster_errors(state, nodes, area, text):
                 yield f"Unexpected keyboard focus at “{name}”."
 
 
+def picker_date(value, iso, text):
+    # A new DatePicker uses the regional date order and the desktop's month names.
+    try:
+        day = date.fromisoformat(iso)
+    except (ValueError, TypeError):
+        return False
+    month = text(SHORT_MONTHS[day.month - 1])
+    return value in (iso, f"{month} {day.day}, {day.year}", text("{0} {1} {2}").format(day.day, month, day.year))
+
+
+def upkeep_errors(state, nodes, area, text):
+    def find(role, label, value=None):
+        # A property's caption and reading are separate labels with the same name.
+        return next((n for n in nodes if n["role"] == role and n.get("name") == text(label)
+                     and (value is None or n.get("value") == value) and visible(n, area)), {})
+
+    def button(label, enabled=True):
+        item = find("Button", label)
+        if not item or item["enabled"] != enabled or bool(item.get("clickable")) != enabled:
+            yield f"Upkeep needs a visible, {'enabled' if enabled else 'disabled'} {label} button."
+
+    compact = area["width"] < 720 and area["height"] - 26 < 340
+    if state == "upkeep":
+        yield from button("New Job")
+        if not pressed(find("ListItem", "Furnace filter")):
+            yield "Start with the overdue furnace filter selected."
+        if area["width"] >= 720 and area["height"] >= 500:
+            rows = [find("ListItem", label) for label in ("Furnace filter", "Smoke alarms", "Dryer vent")]
+            dates = [r.get("value") or "" for r in rows]
+            if (not all(r.get("clickable") for r in rows) or not rows[0]["y"] < rows[1]["y"] < rows[2]["y"]
+                    or not all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) for day in dates)
+                    or not dates[0] < dates[1] < dates[2] or any(map(pressed, rows[1:]))):
+                yield "Show the three sample jobs in due-date order."
+            if not find("Label", "Due", dates[0]) or not picker_date(find("TextInput", "Done on").get("value"), dates[1], text):
+                yield "The furnace filter is overdue and Smoke alarms is due today."
+            yield from button("History")
+            yield from button("Mark Done")
+        return
+    if state == "upkeep-confirm":
+        if not find("Label", "Discard your changes?") or find("TextInput", "Job"):
+            yield "Confirm before discarding the edited job."
+        yield from button("Keep Editing")
+        yield from button("Discard")
+        if not compact:
+            yield from button("New Job", False)
+            row = find("ListItem", "Guest towels")
+            if not pressed(row) or row.get("enabled") or row.get("clickable"):
+                yield "The original job should stay selected and unavailable during confirmation."
+        return
+
+    editing = state in ("upkeep-duplicate", "upkeep-invalid", "upkeep-valid", "upkeep-edit")
+    if editing:
+        duplicate = state in ("upkeep-duplicate", "upkeep-edit")
+        invalid = state == "upkeep-invalid"
+        name = {"upkeep-duplicate": DUPLICATE_JOB.strip(), "upkeep-edit": "Dryer vent"}.get(state, "Guest towels")
+        if find("TextInput", "Job").get("value") != name:
+            yield f"Keep “{name}” in the job editor."
+        errors = [n.get("name") for n in nodes if n["role"] == "Error" and visible(n, area)]
+        if len(errors) != int(invalid or duplicate) or (duplicate and errors != [text("A job already has this name.")]):
+            yield "Explain the invalid date or duplicate job once, then clear the warning."
+        first = "2023-02-29" if invalid else "2024-02-29"
+        value = find("TextInput", "First due").get("value")
+        if state == "upkeep-edit" and not picker_date(value, first, text):
+            yield "Reopen First due on the saved leap day."
+        elif not duplicate and value != first:
+            yield "Keep the first due date through validation and editing."
+        yield from stepper_errors(nodes, area, text, "Interval", 1, 120)
+        yield from button(text("Calendar for {}").format(text("First due")))
+        yield from button("Save Job", not invalid and not duplicate)
+        yield from button("Cancel")
+        return
+
+    recorded = state == "upkeep-recorded"
+    job = "Garden lights" if recorded else "Guest towels"
+    if not find("Label", "Job", job):
+        yield f"Show details for {job}."
+    yield from button("Edit")
+    yield from button("History", recorded)
+    yield from button("Mark Done", not recorded)
+    yield from button("Undo")
+    if compact:
+        yield from button("Back")
+        if find("Button", "New Job"):
+            yield "The compact detail should replace the jobs pane."
+    else:
+        if not pressed(find("ListItem", job)) or not find("Label", "Due", "2024-02-29"):
+            yield f"Select {job} and show its leap-day due date."
+        if recorded and not find("Label", "Last done", "2024-01-31"):
+            yield "Record the January service date."
+
+
 def check_controls(app, nodes, content, text, *, opening=False):
     # Scrollable lists can legitimately have rows below the viewport. Check
     # the controls and labels the current task needs, each by its own role.
@@ -748,7 +971,11 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield f"Cannot reach the {name} editor."
         elif not opening and (editor.get("value") != ("Ferry" if app == "notebook-search" else DRAFT) or not editor.get("focused")):
             yield f"The {name} editor lost the draft or keyboard focus."
-    if app == "roster" or app.startswith("roster-"):
+    if app == "clatter":
+        yield from require("Button", "Play", "Rhythm")
+        yield from value(text("Tempo"), text("Medium"), "ComboBox")
+        yield from clatter_errors(nodes, content, text, opening)
+    elif app == "roster" or app.startswith("roster-"):
         yield from roster_errors(app, nodes, content, text)
     elif app == "hours":
         tracks = [n for n in nodes if n["role"] == "Graph" and visible(n, content)]
@@ -906,6 +1133,11 @@ def check_controls(app, nodes, content, text, *, opening=False):
             yield from value(text("Site"), "Cedar Landing", "TextInput")
             yield from value(text("Date"), "2027-02-29" if bad else "2028-02-29", "TextInput")
             yield from enabled("Start Outing", not bad)
+            calendar = text("Calendar for {}").format(text("Date"))
+            yield from require("Button", calendar)
+            errors = [n for n in nodes if n["role"] == "Error" and visible(n, content)]
+            if len(errors) != int(bad):
+                yield "Fieldbook should explain an impossible date once and clear the error after correction."
         elif app == "fieldbook-empty":
             yield from value(text("Site"), "Cedar Landing")
             yield from value(text("Birds"), text("{n} birds").format(n=0))
@@ -1063,54 +1295,42 @@ def check_controls(app, nodes, content, text, *, opening=False):
         for role, name in (("Group", "Olo dunes"), ("Image", "Sam"), ("Image", "Flying toaster"), ("Image", "O ring")):
             if not shown(role, name):
                 yield f"Cannot see {name} on the starting course."
+    elif app == "upkeep" or app.startswith("upkeep-"):
+        yield from upkeep_errors(app, nodes, content, text)
     elif app.startswith("calculator"):
-        yield from keypad_errors(nodes, content, app)
-        yield from require("TextInput", "Expression")
-        entry = control(nodes, "TextInput", "Expression") or {}
-        if not entry.get("focused"):
-            yield "DeskCalc lost keyboard focus in the expression."
-        if not opening:
-            expected, lines = {
-                "calculator": ("42", ["6×7 ="]),
-                "calculator-error": ("7/0", ["7/0", "Can’t divide by zero"]),
-                "calculator-recovered": ("7", ["7/1 ="]),
-                "calculator-scientific": ("0.5", ["sin(30) ="]),
-                "calculator-compact": ("512", ["2^3^2 ="]),
-            }[app]
-            yield from value("Expression", expected, "TextInput")
-            captions = [n for n in nodes if n["role"] == "Label" and visible(n, content)]
-            if [n.get("name") for n in captions] != lines:
-                yield f"DeskCalc should show {lines} on its display."
-            elif entry:
-                if captions[0]["y"] + captions[0]["height"] > entry["y"]:
-                    yield "The previous expression overlaps the entry."
-                if any(abs(c["x"] + c["width"] - entry["x"] - entry["width"]) > 2 for c in captions):
-                    yield "DeskCalc display lines should align on the right."
+        yield from keypad_errors(nodes, content, app, text)
+        yield from calculator_display_errors(nodes, content, text, app, opening)
     elif app == "activity":
         yield from labels("Example data")
         if not (shown("ListItem", "Overview") or shown("ComboBox", "Section", "Overview") or shown("Button", "Overview")):
             yield "Activity needs the page selector."
         if not shown("Heading", "CPU"):
             yield "The Overview should show CPU usage."
-    elif app == "screenshot":
+    elif app == "activity-range":
+        yield from labels("Example data")
+        rows = process_rows(nodes, content)
+        if not shown("ColumnHeader", "% CPU", "ascending"):
+            yield "Sort the example processes by ascending CPU usage."
+        if len(rows) != 8 or list(rows)[-1] != "Map Studio" or not all(map(pressed, rows.values())):
+            yield "Shift+Home should select every row from Map Studio back to the first process."
+    elif app == "screenshot" or app in SHOT_NAMES:
         yield from form_gap_errors(nodes, content)
         yield from require("Button", "Record…", "New Screenshot")
-        for name in ("Copy to Clipboard", "Save"):
-            button = next((n for n in nodes if n["role"] == "Button" and n.get("name") == name), None)
-            if not visible(button, content) or button["enabled"] == opening:
-                yield f"Expected {name} to be visible and {'disabled' if opening else 'enabled'}."
-        if not shown("Image", "Last screenshot"):
+        yield from screenshot_errors(nodes, content, text, app, opening)
+        if not shown("Image", text("Last screenshot")):
             yield "The capture preview should be visible."
+        if app in SHOT_NAMES:
+            return
         yield from require("CheckBox", "Capture active window")
         # The form scrolls independently of the preview and buttons in short tiles.
         if content["height"] >= (420 if content["width"] >= 720 else 740):
             yield from require("CheckBox", "Include mouse pointer")
-            if not shown("CheckBox", "Include window border"):
+            if not shown("CheckBox", text("Include window border")):
                 yield "The border setting is missing."
             yield from require("TextInput", "Name", "Delay")
             yield from require("ComboBox", "Save as", "Save in")
-            yield from value("Save as", "PNG image", "ComboBox")
-            yield from value("Delay", "0", "TextInput")
+            yield from value(text("Save as"), text("PNG image"), "ComboBox")
+            yield from value(text("Delay"), "0", "TextInput")
 
 
 class Layouts(otalk["Session"]):
@@ -1320,6 +1540,54 @@ class Layouts(otalk["Session"]):
         self.activate("Cancel")
         self.reading("Progress", pantry_progress(self.text, 1, 18))
 
+    def upkeep(self, capture, mode):
+        def field(name, value):
+            self.activate(name, "TextInput")
+            self.kit("key", 29, 30)  # Ctrl+A
+            self.ipc("insert_text", text=value)
+            # The public tree trims the ends but keeps spaces inside the name.
+            self.reading(name, value.strip(), "TextInput")
+            if name == "Job":
+                # The field echoes keystrokes before validation can move the
+                # controls below it. Wait for the application's reply.
+                duplicate = value in (DUPLICATE_JOB, "Dryer vent")
+                warning = self.text("A job already has this name.")
+                self.wait_for("the job name check", lambda w, nodes:
+                              any(n["role"] == "Error" and n.get("name") == warning and visible(n, w["content"]) for n in nodes) == duplicate
+                              and bool(control(nodes, "Button", self.text("Save Job"))) != duplicate)
+
+        wide = ["840x560"]
+        both = ["330x320", *wide]
+        self.settled(wide[0], mode, self.scale)
+        self.activate("New Job")
+        field("Job", DUPLICATE_JOB)
+        capture("upkeep-duplicate", wide)
+        field("Job", "Guest towels")
+        field("First due", "2023-02-29")
+        capture("upkeep-invalid", wide)
+        field("First due", "2024-02-29")
+        capture("upkeep-valid", both)
+        self.activate("Save Job")
+        self.reading("Job", "Guest towels")
+        capture("upkeep-created", both)
+
+        self.activate("Edit")
+        field("Job", "Dryer vent")
+        capture("upkeep-edit", wide)
+        self.activate("Cancel")
+        self.wait_for("Discard or Keep Editing", lambda w, n: control(n, "Button", self.text("Keep Editing")))
+        capture("upkeep-confirm", ["330x207", *wide])
+        self.activate("Keep Editing")
+        self.reading("Job", "Dryer vent", "TextInput")
+        field("Job", "Garden lights")
+        self.activate("Save Job")
+        self.reading("Job", "Garden lights")
+        field("Done on", "2024-01-31")
+        self.reading("Next due", "2024-02-29")
+        self.activate("Mark Done")
+        self.reading("Last done", "2024-01-31")
+        capture("upkeep-recorded", both)
+
     def fieldbook(self, capture, mode):
         self.activate("Totals", "Segment")
         self.reading("Birds by species", "34", "List")
@@ -1441,10 +1709,10 @@ class Layouts(otalk["Session"]):
         field("Site", "Cedar Landing")
         field("Date", "2027-02-29")
         changed("Start Outing", False)
-        capture("fieldbook-bad-date", ["840x560"])
+        capture("fieldbook-bad-date", sizes)
         field("Date", "2028-02-29")
         changed("Start Outing", True)
-        capture("fieldbook-new-site", ["840x560"])
+        capture("fieldbook-new-site", sizes)
         self.activate("Start Outing")
         self.reading("Site", "Cedar Landing")
         capture("fieldbook-empty", ["840x560"])
@@ -1518,17 +1786,17 @@ class Layouts(otalk["Session"]):
         if path.exists():
             raise RuntimeError("Cancel should leave the screenshot folder empty.")
         window, nodes = self.settled("840x560", mode, self.scale)
-        click(control(nodes, "Button", "New Screenshot"), window)
+        click(control(nodes, "Button", self.text("New Screenshot")), window)
         self.screenshot_question(True)
 
         def ready(tree, name):
-            return ((control(tree, "TextInput", "Name") or {}).get("value") == name
-                    and control(tree, "Button", "Copy to Clipboard") and control(tree, "Button", "Save"))
+            return ((control(tree, "TextInput", self.text("Name")) or {}).get("value") == name
+                    and control(tree, "Button", self.text("Copy to Clipboard")) and control(tree, "Button", self.text("Save")))
 
         window, nodes = self.wait_for("the first unsaved preview", lambda w, n: ready(n, "screenshot1"), seconds=20)
         if path.exists():
             raise RuntimeError("Taking a screenshot saved it before Save.")
-        click(control(nodes, "Button", "Copy to Clipboard"), window)
+        click(control(nodes, "Button", self.text("Copy to Clipboard")), window)
         window, nodes = self.wait_for("Copy to Clipboard", lambda w, n:
             ready(n, "screenshot1") and any(item.get("name") == "Copied to the clipboard" for item in n))
         if path.exists():
@@ -1543,11 +1811,55 @@ class Layouts(otalk["Session"]):
             size = f"{image.width} × {image.height} pixels"
             image.verify()
         window, nodes = self.record("screenshot", "preview", mode, self.scale, True)
-        click(control(nodes, "Button", "New Screenshot"), window)
+        click(control(nodes, "Button", self.text("New Screenshot")), window)
         self.wait_for("the next unsaved preview", lambda w, n:
             ready(n, "screenshot2") and any(item.get("name") == size for item in n), seconds=20)
         if path.with_name("screenshot2.png").exists():
             raise RuntimeError("New Screenshot should wait for Save.")
+
+    def screenshot_names(self, mode, capture, small):
+        def choose(label, key):
+            self.activate("Save as", "ComboBox")
+
+            def popup(selected):
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    for tree in self.menu(tree=True):
+                        if any(n["role"] == "MenuItem" and n.get("name") == self.text(label) and n["enabled"]
+                               and (not selected or n.get("selected")) for n in tree["nodes"]):
+                            return
+                    time.sleep(.05)
+                raise TimeoutError(f"Cannot choose {label} in the image format menu.")
+
+            popup(False)
+            self.kit("key", key)
+            popup(True)
+            self.kit("key", 57)  # Space chooses the highlighted format.
+
+        def ready(tree, name, image_type, invalid):
+            field = control(tree, "TextInput", self.text("Name"))
+            menu = control(tree, "ComboBox", self.text("Save as"))
+            # Copy is unavailable while the host is still applying an edit.
+            return (field and (field.get("value") or "") == name and menu and menu.get("value") == self.text(image_type)
+                    and control(tree, "Button", self.text("Copy to Clipboard"))
+                    and any(n["role"] == "Error" for n in tree) == invalid)
+
+        sizes = ["840x560", "360x560"]
+        if small:
+            sizes.extend(("330x207", "408x204"))
+        for state, (name, image_type, problem) in SHOT_NAMES.items():
+            self.settled("840x560", mode, self.scale)
+            if state in ("screenshot-long", "screenshot-restored"):
+                choose(image_type, 17 if state == "screenshot-long" else 25)  # W or P
+            else:
+                self.activate("Name", "TextInput")
+                self.kit("key", 29, 30)
+                if name:
+                    self.ipc("insert_text", text=name)
+                else:
+                    self.kit("key", 14)
+            self.wait_for(state, lambda w, n: ready(n, name, image_type, bool(problem)))
+            capture(state, sizes if state in ("screenshot-long", "screenshot-restored") else ["840x560"])
 
     def diskusage(self, click, mode):
         window, nodes = self.settled("840x560", mode, self.scale)
@@ -1628,11 +1940,11 @@ class Layouts(otalk["Session"]):
             control(n, "Button", "Scan") and control(n, "Button", "Scan a Folder…"))
         capture_cases("diskusage-picker", ["840x560"])
 
-    def calculator(self, mode):
+    def calculator(self, mode, full_history):
         def read(value, height=254):
             return self.wait_for(f"DeskCalc to show “{value}” at {height} points", lambda w, n:
                 w["content"]["height"] == height and w["content"]["width"] == 266 and
-                (control(n, "TextInput", "Expression") or {}).get("value", "") == value)
+                (entry := control(n, "TextInput", self.text("Expression"))) and (entry.get("value") or "") == value)
 
         def press(label, value, height=254):
             window, nodes = self.wait_for(label, lambda w, n: control(n, "Button", label))
@@ -1646,7 +1958,8 @@ class Layouts(otalk["Session"]):
             self.record(state, "answer", mode, self.scale, True)
 
         def choose(name, keypad, angle):
-            window, _ = self.wait_for("DeskCalc", lambda w, n: control(n, "TextInput", "Expression"))
+            window, _ = self.wait_for("DeskCalc", lambda w, n: control(n, "TextInput", self.text("Expression")))
+            label = self.text(name)
             c = window["content"]
             x, y = c["x"] + 9, c["y"] + 9
             self.kit("click", x, y, "right")
@@ -1657,7 +1970,7 @@ class Layouts(otalk["Session"]):
                     for tree in self.menu(tree=True):
                         items = [i for i in tree["nodes"] if i["role"] == "MenuItem"]
                         if tree["title"] == "DeskCalc" and any(
-                                i.get("name") == name and i["enabled"] and (not selected or i.get("selected"))
+                                i.get("name") == label and i["enabled"] and (not selected or i.get("selected"))
                                 for i in items) and self.menu(window_picture=tree["surface"]).get("ready"):
                             return tree, items
                     time.sleep(.05)
@@ -1666,7 +1979,8 @@ class Layouts(otalk["Session"]):
             tree, items = popup()
             names = ["Undo", "Redo", "Copy", "Paste", "Basic Keypad", "Scientific Keypad",
                      "No Keypad", "Radians", "Degrees"]
-            if ([i["name"] for i in items] != names or [i["name"] for i in items if i.get("checked")] != [keypad, angle]
+            if ([i["name"] for i in items] != list(map(self.text, names)) or
+                    [i["name"] for i in items if i.get("checked")] != [self.text(keypad), self.text(angle)]
                     or not items[0]["enabled"] or not items[2]["enabled"]):
                 raise RuntimeError(f"Unexpected DeskCalc menu before choosing {name}. {items}")
             if name == "Scientific Keypad":
@@ -1687,7 +2001,7 @@ class Layouts(otalk["Session"]):
             # Angle changes leave the expression and window size untouched.
             def applied(w, _nodes):
                 items = self.menu(menus_in=w["surface"]).get("entries", [])
-                return any(i["label"] == name and i.get("checked") for i in items)
+                return any(i["label"] == label and i.get("checked") for i in items)
 
             self.wait_for(f"{name} to take effect", applied)
 
@@ -1738,13 +2052,83 @@ class Layouts(otalk["Session"]):
         self.kit("key", 28)
         read("512", 84)
         record("calculator-compact")
-        for key, expression in ((103, "2^3^2"), (103, "sin(30)"), (108, "2^3^2")):
-            self.kit("key", key)  # Up and Down
+        self.ipc("insert_text", text=LONG_SUM + "=")
+        read("296", 84)
+        record("calculator-compact-result")
+        # Recall and evaluate an older expression. Its new history entry
+        # replaces the previous one, leaving the long sum in second place.
+        for key, expression in ((103, LONG_SUM), (103, "2^3^2"), (103, "sin(30)"), (28, "0.5"),
+                                (103, "sin(30)"), (103, LONG_SUM)):
+            self.kit("key", key)
             read(expression, 84)
+        record("calculator-compact-recall")
         choose("Radians", "No Keypad", "Degrees")
         choose("Basic Keypad", "No Keypad", "Radians")
-        read("2^3^2")
-        press("C", "")
+        read(LONG_SUM)
+        record("calculator-recall")
+        for key, expression in ((103, "2^3^2"), (103, "7/1"), (108, "2^3^2"), (108, LONG_SUM),
+                                (108, "sin(30)"), (108, "")):
+            self.kit("key", key)
+            read(expression)
+        record("calculator-cleared")
+        if full_history:
+            # Reach the retention limit once per installation.
+            for i in range(1, 52):
+                self.ipc("insert_text", text=f"{i}+10=")
+                read(str(i + 10))
+            for i in range(51, 0, -1):
+                self.kit("key", 103)
+                read(f"{max(i, 2)}+10")
+            record("calculator-oldest")
+            self.kit("key", 108)
+            read("3+10")
+            press("C", "")
+
+    def clatter(self, capture, layouts, mode):
+        log = self.scratch / "desks" / self.name / "olo-fakesound.log"
+        knock = clatter_cell(self.text, "Knock", 3)
+        honk = clatter_cell(self.text, "Honk", 8)
+
+        def cursor(name, checked):
+            self.wait_for(name, lambda w, n: (pad := control(n, "CheckBox", name)) and pad.get("focused")
+                          and pad.get("checked") == checked and visible(pad, w["content"]))
+
+        steps = {self.text(f"Step {i}") for i in range(1, 9)}
+
+        def playing(window, tree):
+            return [n.get("name") for n in tree if n["role"] == "ColumnHeader" and pressed(n) and visible(n, window["content"])]
+
+        self.activate(knock, "CheckBox")
+        cursor(knock, False)
+        self.kit("key", 29, 107)  # Ctrl+End
+        cursor(honk, False)
+        self.kit("key", 57)  # Space
+        cursor(honk, True)
+        self.wait_for("the new pad to finish", lambda w, n: clatter_played(log.read_bytes()))
+        start = log.stat().st_size
+        self.kit("key", 28)  # Enter starts the pattern without moving the cursor.
+        stop = self.text("Stop")
+
+        def advancing(w, n):
+            active = playing(w, n)
+            return (len(active) == 1 and active[0] in steps and visible(control(n, "Button", stop), w["content"])
+                    and (control(n, "CheckBox", honk) or {}).get("focused"))
+
+        window, first = self.wait_for(stop, advancing)
+        previous = playing(window, first)
+        window, second = self.wait_for("the next step on the private speaker", lambda w, n:
+            advancing(w, n) and playing(w, n) != previous and clatter_played(log.read_bytes()[start:]))
+        save(self.out / "playing.json", [first, second])
+        self.frame_picture("playing", window, mode, self.scale)
+        self.kit("key", 1)  # Escape
+        self.wait_for("Clatter to stop", lambda w, n: control(n, "Button", self.text("Play")) and not playing(w, n))
+        cursor(honk, True)
+        stopped = log.stat().st_size
+        capture("clatter", layouts)
+        heard = log.read_bytes()
+        shutil.copyfile(log, self.out / log.name)
+        if b"clipped" in heard or clatter_played(heard[stopped:]):
+            raise RuntimeError("Clatter clipped a sample or sent another step after Escape.")
 
     def roster(self, capture, layouts, mode):
         def focus(name):
@@ -1904,8 +2288,22 @@ class Layouts(otalk["Session"]):
         elif app == "activity":
             click(control(nodes, "ListItem", "Processes"))
             current, tree = self.wait_for("the process list", lambda w, n:
-                any("Map Studio" in item.get("name","") for item in n))
+                any(item.get("name") == "Example data" and visible(item, w["content"]) for item in n)
+                and "Map Studio" in process_rows(n, w["content"]))
             self.record("activity-processes", "processes", mode, self.scale, True)
+            click(process_rows(tree, current["content"])["Map Studio"], current)
+            self.wait_for("Map Studio", lambda w, n: pressed(process_rows(n, w["content"]).get("Map Studio")))
+            self.kit("key", 42, 108)  # Shift+Down
+
+            def selected(w, n):
+                return [name for name, row in process_rows(n, w["content"]).items() if pressed(row)]
+
+            current, tree = self.wait_for("the first two processes", lambda w, n: selected(w, n) == ["Map Studio", "Sound Desk"])
+            click(control(tree, "ColumnHeader", "% CPU"), current)
+            self.wait_for("the sorted processes", lambda w, n: selected(w, n) == ["Sound Desk", "Map Studio"])
+            self.kit("key", 42, 102)  # Shift+Home
+            self.wait_for("the extended range", lambda w, n: len(selected(w, n)) > 2)
+            current, tree = self.record("activity-range", "processes", mode, self.scale, True)
             click(control(tree, "ListItem", "Overview"), current)
             self.wait_for("Overview", lambda w, n: control(n, "Button", "CPU"))
         elif app == "diskusage":
@@ -1952,13 +2350,20 @@ class Layouts(otalk["Session"]):
         name = f"{mode}-{scale:g}-{layout}"
         if app in ("diskusage-inside", "diskusage-picker"):
             name = app.removeprefix("diskusage-") + "-" + name
-        if app.startswith(("calculator-", "fieldbook-", "pantry-", "roster-", "tracker-")):
+        if app.startswith(("calculator-", "fieldbook-", "pantry-", "roster-", "screenshot-", "tracker-", "upkeep-")):
             name = app.split("-", 1)[1] + "-" + name
+        if app == "activity-range":
+            name = "range-" + name
         if app == "notebook-search":
             name = "search-" + name
         if app == "quiz-complete":
             name = "complete-" + name
         window, nodes = self.settled(layout, mode, scale)
+        if app in SHOT_NAMES and layout == "360x560" and any(n["role"] == "ScrollBar" for n in nodes):
+            form = next((n for n in nodes if n["role"] == "Group" and n.get("name") == self.text("Screenshot settings")), None)
+            self.kit("move", *disk_point(window, form))
+            self.kit("wheel", 30)
+            window, nodes = self.settled(layout, mode, scale)
         review = self.review
         save(self.out / f"{name}.review.json", review)
         save(self.out / f"{name}.json", nodes)
@@ -2018,7 +2423,17 @@ class Layouts(otalk["Session"]):
         if self.scale != scales[0]:
             self.kit("scale", scales[0])
             self.scale = scales[0]
-        started = self.kit("run", "otalk", "--profile", self.profile, command, target)
+        sound = []
+        if app == "clatter":
+            speaker = self.scratch / "speaker.sock"
+            self.kit("run", "olo-fakesound", speaker)
+            deadline = time.monotonic() + 8
+            while not speaker.is_socket() and time.monotonic() < deadline:
+                time.sleep(.02)
+            if not speaker.is_socket():
+                raise RuntimeError("The private test speaker did not start.")
+            sound = [f"PULSE_SERVER=unix:{speaker}"]
+        started = self.kit("run", *sound, "otalk", "--profile", self.profile, command, target)
         self.pid = int(started.split()[-1])
 
         # The initial progress panel also has the app menu.
@@ -2034,10 +2449,11 @@ class Layouts(otalk["Session"]):
             if app in DEMOS:
                 role, name = {"mixer": ("CheckBox", "Mute"), "departures": ("Button", "Last"),
                               "quiz": ("Button", "Reveal"), "convert": ("Button", "Swap"),
+                              "clatter": ("Button", "Play"),
                               "pantry": ("Button", "View Recipe"), "fieldbook": ("TextInput", "Species"),
                               "sam": ("Button", "Start"), "activity": ("ListItem", "Processes"), "calculator": ("Button", "="),
                               "diskusage": ("Button", "Scan a Folder…"), "tracker": ("ListItem", "Island"),
-                              "screenshot": ("Button", "New Screenshot")}[app]
+                              "screenshot": ("Button", "New Screenshot"), "upkeep": ("Button", "New Job")}[app]
                 return control(nodes, role, self.text(name))
             return control(nodes, "Button", *ADD)
 
@@ -2073,6 +2489,9 @@ class Layouts(otalk["Session"]):
                         if state == "roster-date" and layout == "330x207":
                             self.roster_popup(mode)
 
+        if app == "clatter":
+            self.clatter(capture_cases, layouts, modes[0])
+            return
         if app == "roster":
             self.roster(capture_cases, layouts, modes[-1])
             return
@@ -2090,7 +2509,7 @@ class Layouts(otalk["Session"]):
                     if scale != self.scale:
                         self.kit("scale", scale)
                         self.scale = scale
-                    self.calculator(mode)
+                    self.calculator(mode, full_history=mode == modes[0] and scale == scales[0])
             return
         capture_cases(app, layouts)
         if app == "quiz":
@@ -2102,6 +2521,10 @@ class Layouts(otalk["Session"]):
             capture_cases("quiz-complete", ["840x560", "330x207", "408x204"] if self.small else ["840x560"])
             self.activate("Restart")
             self.reading("Progress", quiz_progress(self.text, 0))
+        if app == "screenshot":
+            self.screenshot_names(modes[-1], capture_cases, args.small or requested in ("330x207", "408x204"))
+        if app == "upkeep":
+            self.upkeep(capture_cases, modes[-1])
         if app == "fieldbook":
             self.save_sighting(modes[-1], capture_cases)
             self.fieldbook_changes(capture_cases)

@@ -21,6 +21,99 @@ def script(name, **env):
 
 
 class PilotTest(unittest.TestCase):
+    def test_upkeep_reads_the_visible_property_value_beside_its_caption(self):
+        driver = script("otalk-layouts")
+        area = dict(width=840, height=560)
+        for language in ("en", "de"):
+            words = driver["captions"]("upkeep", language)
+
+            def text(label):
+                return words.get(label, label)
+
+            def node(role, label, y=20, **props):
+                x = 132 if role == "Label" and "value" in props else 12
+                return dict(role=role, name=text(label), x=x, y=y, width=100, height=22, enabled=True, clickable=True, **props)
+
+            def errors(state, *nodes):
+                return list(driver["check_controls"](state, nodes, area, text))
+
+            opening = [node("Button", name) for name in ("New Job", "History", "Mark Done")]
+            opening += [node("ListItem", "Furnace filter", selected=True, value="2026-12-24"),
+                        node("ListItem", "Smoke alarms", y=56, value="2026-12-27"),
+                        node("ListItem", "Dryer vent", y=92, value="2027-02-15"),
+                        node("TextInput", "Done on", value="2026-12-27"), node("Label", "Due")]
+            due = node("Label", "Due", value="2026-12-24")
+            self.assertFalse(errors("upkeep", *opening, due))
+            self.assertTrue(errors("upkeep", *opening))
+            self.assertTrue(errors("upkeep", *opening, dict(due, value="2026-12-27")))
+            self.assertTrue(errors("upkeep", *opening, dict(due, offscreen=True)))
+
+            saved = [node("Button", name) for name in ("Edit", "History", "Undo")]
+            saved += [dict(node("Button", "Mark Done"), enabled=False, clickable=False),
+                      node("ListItem", "Garden lights", selected=True), node("Label", "Job", value="Garden lights"),
+                      node("Label", "Due"), dict(due, value="2024-02-29"), node("Label", "Last done")]
+            last = node("Label", "Last done", value="2024-01-31")
+            self.assertFalse(errors("upkeep-recorded", *saved, last))
+            self.assertTrue(errors("upkeep-recorded", *saved, dict(last, value="2024-02-01")))
+
+    def test_upkeep_keeps_the_job_and_first_due_date_through_validation(self):
+        driver = script("otalk-layouts")
+        area = dict(width=840, height=560)
+        for lang in ("en", "de"):
+            words = driver["captions"]("upkeep", lang)
+
+            def text(key):
+                return words.get(key, key)
+
+            base = dict(role="Button", enabled=True, clickable=True, x=12, y=20, width=72, height=24)
+            field = dict(base, role="TextInput", name=text("Job"), value="Guest towels")
+            date = dict(field, name=text("First due"), value="2024-02-29")
+            save = dict(base, name=text("Save Job"))
+            controls = [dict(field, name=text("Interval"), value="1", x=100),
+                        dict(base, name=text("Decrease {}").format(text("Interval")), enabled=False, clickable=False),
+                        dict(base, name=text("Increase {}").format(text("Interval")), x=192),
+                        dict(base, name=text("Calendar for {}").format(text("First due"))), dict(base, name=text("Cancel"))]
+
+            def errors(state, *extra):
+                return list(driver["check_controls"]("upkeep-" + state, [*controls, *extra], area, text))
+
+            disabled = dict(save, clickable=False, enabled=False)
+            invalid = dict(date, value="2023-02-29")
+            warning = dict(base, role="Error", name=text("A job already has this name."))
+            duplicate = dict(field, value="Dryer vent")
+            draft = dict(field, value="SMOKE   alarms")
+            self.assertFalse(errors("duplicate", draft, date, disabled, warning))
+            self.assertTrue(errors("duplicate", dict(draft, value="SMOKE alarms"), date, disabled, warning))
+            self.assertTrue(errors("duplicate", draft, date, save, warning))
+            self.assertFalse(errors("valid", field, date, save))
+            self.assertTrue(errors("valid", field, invalid, save))
+            self.assertTrue(errors("valid", field, date, disabled))
+            self.assertFalse(errors("invalid", field, invalid, disabled, dict(warning, name="Invalid date")))
+            self.assertTrue(errors("invalid", field, invalid, disabled))
+            self.assertFalse(errors("edit", duplicate, date, disabled, warning))
+            for shown in (("Feb 29, 2024", "29 Feb 2024") if lang == "en" else ("Feb. 29, 2024", "29. Feb. 2024")):
+                self.assertFalse(errors("edit", duplicate, dict(date, value=shown), disabled, warning))
+                self.assertTrue(errors("edit", duplicate, dict(date, value=shown.replace("29", "28")), disabled, warning))
+                self.assertTrue(errors("invalid", field, dict(date, value=shown), disabled, warning))
+            self.assertTrue(errors("edit", duplicate, date, save, warning))
+            self.assertTrue(errors("edit", duplicate, date, disabled, dict(warning, name="Another error")))
+
+    def test_upkeep_hides_the_job_editor_while_confirming_in_a_tile(self):
+        driver = script("otalk-layouts")
+        button = dict(role="Button", x=18, y=60, width=80, height=24, enabled=True, clickable=True)
+        keep = dict(button, name="Weiter bearbeiten")
+        discard = dict(button, x=135, name="Verwerfen")
+        question = dict(button, role="Label", y=15, name="Änderungen verwerfen?")
+        words = driver["captions"]("upkeep", "de")
+
+        def errors(*nodes):
+            return list(driver["check_controls"]("upkeep-confirm", nodes, dict(width=330, height=207), lambda s: words.get(s, s)))
+
+        self.assertFalse(errors(keep, discard, question))
+        self.assertTrue(errors(discard, question))
+        self.assertTrue(errors(dict(keep, offscreen=True), discard, question))
+        self.assertTrue(errors(keep, discard, question, dict(button, role="TextInput", name="Aufgabe")))
+
     def test_game_review_checks_both_windows_after_shutdown(self):
         shutdown = script("otalk-game")["check_shutdown"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -74,6 +167,81 @@ class PilotTest(unittest.TestCase):
         reviews = [current, parent, unrelated]
         self.assertEqual([ok for _, ok in others(reviews, current, 2)], [True, False, False, False])
         self.assertFalse(any(ok for _, ok in others(reviews, current, None)))
+
+    def test_deskcalc_exposes_the_complete_recalled_expression_and_an_empty_line(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=266, height=84)
+        total = "+".join(map(str, range(11, 27)))
+        for language, name in (("en", "Expression"), ("de", "Ausdruck")):
+            captions = layouts["captions"]("calculator", language)
+
+            def errors(state, *nodes):
+                return list(layouts["calculator_display_errors"](nodes, area, lambda s: captions.get(s, s),
+                                                               "calculator-" + state, False))
+
+            line = dict(role="TextInput", name=name, x=24, y=38, width=218, height=28,
+                        enabled=True, clickable=True, focused=True)
+            result = dict(line, value="296")
+            label = dict(role="Label", name=total + " =", x=26, y=20, width=216, height=16)
+            self.assertFalse(errors("compact-result", result, label))
+            self.assertTrue(errors("compact-result", result, dict(label, name="…25+26 =")))
+            self.assertTrue(errors("compact-result", result, dict(label, y=24)))
+            recalled = dict(line, value=total)
+            self.assertFalse(errors("compact-recall", recalled))
+            self.assertTrue(errors("compact-recall", recalled, label))
+            self.assertTrue(errors("recall", dict(recalled, value="…25+26")))
+            self.assertFalse(errors("cleared", line))
+            self.assertTrue(errors("cleared", recalled))
+            self.assertTrue(errors("cleared", dict(line, focused=False)))
+            self.assertTrue(errors("cleared"))
+            self.assertFalse(errors("oldest", dict(line, value="2+10")))
+            self.assertTrue(errors("oldest", dict(line, value="1+10")))
+
+    def test_screenshot_save_tracks_the_name_and_extension_in_both_languages(self):
+        layouts = script("otalk-layouts")
+        area = dict(width=840, height=560)
+        name = layouts["PNG_LIMIT"]
+        self.assertEqual(len((name + ".png").encode()), 255)
+        self.assertEqual(len((name + ".webp").encode()), 256)
+        for language, save, copy, fmt, png, webp, long, missing in (
+                ("en", "Save", "Copy to Clipboard", "Save as", "PNG image", "WebP image",
+                 "Shorten the name. The limit is 255 bytes including the extension.", "Enter a name for the screenshot."),
+                ("de", "Sichern", "In die Zwischenablage kopieren", "Speichern als", "PNG-Bild", "WebP-Bild",
+                 "Kürzen Sie den Namen. Er darf mit der Dateiendung höchstens 255 Byte lang sein.",
+                 "Geben Sie einen Namen für das Bildschirmfoto ein.")):
+            captions = layouts["captions"]("screenshot", language)
+
+            def errors(state, *nodes, size=area):
+                return list(layouts["screenshot_errors"](nodes, size, lambda s: captions.get(s, s), "screenshot-" + state))
+
+            field = dict(role="TextInput", name="Name", x=20, y=30, width=205, height=24, enabled=True, clickable=True)
+            entry = dict(field, value=name)
+            warning = dict(role="Error", name=long, x=20, y=60, width=210, height=58)
+            menu = dict(field, role="ComboBox", name=fmt, y=124, value=webp)
+            original = dict(menu, value=png)
+            clipboard = dict(field, role="Button", name=copy, y=160, width=180)
+            active = dict(clipboard, name=save, x=215, width=84)
+            disabled = dict(active, enabled=False, clickable=False)
+            self.assertFalse(errors("empty", field, original, dict(warning, name=missing), clipboard, disabled))
+            self.assertTrue(errors("empty", field, original, clipboard, disabled))
+            self.assertFalse(errors("limit", entry, original, clipboard, active))
+            self.assertFalse(errors("restored", entry, original, clipboard, active))
+            self.assertTrue(errors("restored", entry, original, clipboard, disabled))
+            self.assertTrue(errors("restored", entry, original, warning, clipboard, active))
+            self.assertFalse(errors("long", entry, menu, warning, clipboard, disabled))
+            self.assertTrue(errors("long", entry, menu, warning, clipboard, active))
+            self.assertTrue(errors("long", entry, menu, warning, dict(clipboard, enabled=False), disabled))
+            self.assertTrue(errors("long", entry, original, warning, clipboard, disabled))
+            self.assertTrue(errors("long", entry, menu, dict(warning, y=70), clipboard, disabled))
+            self.assertTrue(errors("long", entry, menu, dict(warning, name=missing), clipboard, disabled))
+            self.assertTrue(errors("long", entry, menu, warning, warning, clipboard, disabled))
+            tight = dict(width=330, height=207)
+            clipped = [dict(n, offscreen=True) for n in (entry, menu, warning)]
+            scroll = dict(role="ScrollBar", x=300, y=88, width=14, height=23, enabled=True)
+            self.assertFalse(errors("long", *clipped, scroll, clipboard, disabled, size=tight))
+            self.assertTrue(errors("long", *clipped, clipboard, disabled, size=tight))
+            self.assertTrue(errors("long", *clipped, scroll, clipboard, active, size=tight))
+            self.assertTrue(errors("long", *clipped, scroll, clipboard, disabled))
 
     def test_the_quiz_track_reaches_under_the_status(self):
         check = script("otalk-layouts")["track_errors"]
@@ -235,6 +403,28 @@ class PilotTest(unittest.TestCase):
                          ["Reveal", "Remembered"] * 5 + ["Restart"])
         self.assertEqual([c.args[1] for c in driver.reading.call_args_list],
                          [f"{i} of 6 remembered" for i in (2, 3, 4, 5, 6, 0)])
+
+    def test_sorting_activity_by_cpu_keeps_the_process_that_started_the_range(self):
+        check = script("otalk-layouts")["check_controls"]
+        box = dict(x=20, width=420, height=20, enabled=True, clickable=True)
+        sample = dict(box, y=12, role="Label", name="Example data")
+        cpu = dict(box, y=40, role="ColumnHeader", name="% CPU", value="ascending")
+        names = ("Timer", "Calendar", "Sketch", "Postbox", "Photo Album", "Atlas", "Sound Desk", "Map Studio")
+        rows = [dict(box, role="Row", name=name + "  101  example", selected=True, y=70 + 20*i)
+                for i, name in enumerate(names)]
+
+        def errors():
+            return list(check("activity-range", [sample, cpu, *rows], dict(width=900, height=620), str))
+
+        self.assertFalse(errors())
+        rows[-1]["selected"] = False
+        self.assertTrue(errors())
+        rows[-1]["selected"] = True
+        cpu["value"] = "descending"
+        self.assertTrue(errors())
+        cpu["value"] = "ascending"
+        rows[4]["offscreen"] = True
+        self.assertTrue(errors())
 
     def test_tracker_forward_must_reach_a_visible_disabled_arrow(self):
         check = script("otalk-layouts")["check_controls"]
@@ -412,14 +602,20 @@ class PilotTest(unittest.TestCase):
         area = dict(width=840, height=560)
         site = dict(x=540, y=90, width=200, height=24, role="TextInput", name="Ort", value="Cedar Landing")
         date = dict(site, y=126, name="Datum", value="2027-02-29")
-        start = dict(x=600, y=166, width=140, height=24, role="Button", name="Exkursion starten", enabled=False)
+        calendar = dict(x=748, y=126, width=24, height=24, role="Button", name="Kalender für Datum", enabled=True, clickable=True)
+        problem = dict(x=540, y=158, width=220, height=20, role="Error", name="Gib ein gültiges Datum ein.")
+        start = dict(x=600, y=188, width=140, height=24, role="Button", name="Exkursion starten", enabled=False)
 
-        def errors(state, field, action):
-            return list(layouts["check_controls"](state, [site, field, action], area, lambda name: captions.get(name, name)))
+        def errors(state, field, action, *extra):
+            nodes = [site, field, action, *extra]
+            return list(layouts["check_controls"](state, nodes, area, lambda name: captions.get(name, name)))
 
-        self.assertFalse(errors("fieldbook-bad-date", date, start))
-        self.assertTrue(errors("fieldbook-bad-date", date, dict(start, enabled=True)))
-        self.assertFalse(errors("fieldbook-new-site", dict(date, value="2028-02-29"), dict(start, enabled=True)))
+        bad = "fieldbook-bad-date"
+        self.assertFalse(errors(bad, date, start, calendar, problem))
+        self.assertTrue(errors(bad, date, dict(start, enabled=True), calendar, problem))
+        self.assertTrue(errors(bad, date, start, problem))
+        self.assertTrue(errors(bad, date, start, calendar, problem, problem))
+        self.assertFalse(errors("fieldbook-new-site", dict(date, value="2028-02-29"), dict(start, enabled=True), calendar))
 
     def test_narrow_pantry_review_requires_the_extra_quantity_and_a_way_back(self):
         layouts = script("otalk-layouts")
@@ -437,6 +633,45 @@ class PilotTest(unittest.TestCase):
         self.assertTrue(errors(nodes[1:]))
         self.assertTrue(errors([*nodes[:-1], dict(nodes[-1], value="1 1/2 cups")]))
         self.assertTrue(errors([*nodes[:-2], dict(nodes[-2], checked=True), nodes[-1]]))
+
+    def test_clatter_tracks_the_pad_cursor_separately_from_the_playing_step(self):
+        driver = script("otalk-layouts")
+        area = dict(width=330, height=207)
+        item = dict(x=10, y=72, width=20, height=20, enabled=True, clickable=True)
+        for language in ("en", "de"):
+            labels = driver["captions"]("clatter", language)
+
+            def text(key):
+                return labels.get(key, key)
+
+            nodes = [dict(item, role="Table", name=text("Pattern") + ", 4 rows, 8 columns"),
+                     dict(item, role="Button", name=text("Play")), dict(item, role="Button", name=text("Rhythm")),
+                     dict(item, role="ComboBox", name="Tempo", value=text("Medium"))]
+            for step in range(1, 9):
+                nodes.append(dict(item, role="ColumnHeader", name=text(f"Step {step}"), selected=False))
+            for voice, hits in (("Thud", [1, 6]), ("Knock", [8]), ("Rattle", [1, 2, 4, 5, 7]), ("Honk", [5, 8])):
+                nodes.append(dict(item, role="RowHeader", name=text(voice)))
+                for step in range(1, 9):
+                    label = text(voice) + ", " + text(f"Step {step}")
+                    nodes.append(dict(item, role="CheckBox", name=label, checked=step in hits))
+            nodes[-1]["focused"] = True
+            if language == "de":
+                self.assertEqual(nodes[-1]["name"], "Hupe, Schritt 8")
+
+            def errors():
+                return list(driver["check_controls"]("clatter", nodes, area, text))
+
+            self.assertFalse(errors())
+            for node, key in ((nodes[4], "selected"), (nodes[-1], "focused"), (nodes[-1], "checked"), (nodes[-2], "clickable")):
+                node[key] = not node[key]
+                self.assertTrue(errors(), key)
+                node[key] = not node[key]
+
+    def test_clatter_counts_only_new_streams_that_played_out(self):
+        played = script("otalk-layouts")["clatter_played"]
+        stream = b"fakesound: stream 12: S16Le 48000 Hz\n"
+        self.assertFalse(played(stream + b"fakesound: stream 11: drained\nfakesound: stream 12: flushed\n"))
+        self.assertTrue(played(stream + b"fakesound: stream 12: drained\n"))
 
     def test_roster_calendar_keeps_the_date_and_its_translated_mark(self):
         driver = script("otalk-layouts")
@@ -719,7 +954,7 @@ class PilotTest(unittest.TestCase):
         export = pilot["export_icons"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            catalog = root / "apps/otalk/src/art.rs"
+            catalog = root / pilot["ICON_NAMES"]
             catalog.parent.mkdir(parents=True)
             source = root / "data/icons/svg"
             source.mkdir(parents=True)
@@ -846,8 +1081,8 @@ else:
                     self.assertEqual(files.getmember("otalk/bin/" + name).mode, 0o755)
                 self.assertIn("skills/otalk/SKILL.md", digest)
                 names = set(pilot["icon_names"]())
-                self.assertTrue({"calculator", "otalk-effects", "otalk-fieldbook", "otalk-pantry",
-                                 "otalk-train", "music", "todo-done"} <= names)
+                self.assertTrue({"calculator", "otalk-clatter", "otalk-effects", "otalk-fieldbook", "otalk-pantry",
+                                 "otalk-train", "otalk-upkeep", "music", "todo-done"} <= names)
                 data = DEV.parents[1] / "data"
                 art = {data / "icons/svg" / f"{name}.svg" for name in names}
                 for theme in ("amiga", "aqua", "beos", "flat", "platinum"):
@@ -862,7 +1097,7 @@ else:
                 for demo in pilot["DEMOS"]:
                     for path in ("manifest.json", "app.otalk", "checks.otalk", "spec.md", "catalogs/en.json", "catalogs/de.json"):
                         self.assertIn(f"share/olo/otalk/apps/{demo}/{path}", digest)
-                for module in ("pantry/recipes.otalk", "fieldbook/survey.otalk"):
+                for module in ("pantry/recipes.otalk", "fieldbook/survey.otalk", "upkeep/jobs.otalk"):
                     self.assertIn(f"share/olo/otalk/apps/{module}", digest)
                 for path in ("packages.json", "formats.json", "client.json", "language.md"):
                     self.assertIn("share/olo/otalk/" + path, digest)
