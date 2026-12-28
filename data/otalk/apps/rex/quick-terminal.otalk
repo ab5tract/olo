@@ -13,6 +13,8 @@ record QuickEdit { before: QuickLayout, after: QuickLayout }
 
 state quickOpen = false
 state quickLoaded = false
+state quickBlocked = false
+state quickShortcut: Text? = none
 state quickPage = 0
 state quickSaved = QuickLayout()
 state quickBase = QuickLayout()
@@ -113,8 +115,13 @@ view quickSettings() for line rex.quick {
     Panel(density: .compact) {
         Toolbar(density: .compact) {
             if !window.narrow { Text("Quick Terminal", emphasis: true, id: "quick-heading") }
-            Choices(["Position", "Size", "Appearance", "When inactive"], quickPage, name: "Quick Terminal settings",
-                presentation: .menu, id: "quick-page", change: i => quickPage = i)
+            if quickShortcut == none {
+                Choices(["Position", "Size", "Appearance", "When inactive"], quickPage, name: "Quick Terminal settings",
+                    presentation: .menu, id: "quick-page", change: i => quickPage = i)
+            } else {
+                Choices(["Position", "Size", "Appearance", "When inactive", "Shortcut"], quickPage, name: "Quick Terminal settings",
+                    presentation: .menu, id: "quick-page", change: i => quickPage = i)
+            }
         }
         if stale {
             Text("Quick Terminal settings changed in another window. Revert to see the saved choices.", lines: 3, id: "quick-conflict")
@@ -125,6 +132,17 @@ view quickSettings() for line rex.quick {
             if quickPage == 3 {
                 Check(quickDraft.hide, label: "Hide when inactive", id: "quick-blur", change: on => quickDraft.hide = on)
                 Text("Hiding Quick Terminal leaves its programs running.", lines: 2, id: "quick-keep")
+            }
+            if quickPage == 4 {
+                if let keys = quickShortcut {
+                    Toolbar(density: .compact) {
+                        TerminalTool("quick-shortcut", name: "Keyboard Shortcuts…", id: "quick-key-edit")
+                        if quickBlocked { Text("Shortcut unavailable", id: "quick-blocked") }
+                        else if keys.is_empty { Text("Not assigned", id: "quick-unbound") }
+                        else { Text(keys, id: "quick-key") }
+                    }
+                    Text("Select “Show or Hide Quick Terminal” and press Return.", lines: 3, id: "quick-key-help")
+                }
             }
         }
         ActionBar(density: .compact) {

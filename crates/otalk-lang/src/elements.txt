@@ -107,7 +107,7 @@ VolumePicker(action: Text, change: (Text) -> Nothing) | Choose a volume or folde
 UsageMap(action: Text, collector: Bool, change: (Text) -> Nothing) | Inspect a folder with an interactive ring chart, list and collector in DiskUsage.
 FolderView(mode: Text, navigator: Bool, change: (Text) -> Nothing) | Browse a folder with Tracker's native commands. Choose list, icons, mini or columns.
 ActivityBrowser(section: Text, sections: List<Text>, change: (Text) -> Nothing) | Show a named Activity page with a sidebar for the available sections.
-TerminalTool(sheet: Text, data: Text) | requires sheet | Open a native terminal sheet from a user click. Use palette, appearance, agents, permissions, migration, devices or shortcuts. Only quick-apply accepts data, a Quick Terminal layout edit.
+TerminalTool(sheet: Text, data: Text) | requires sheet | Open a native terminal sheet from a user click. Use palette, appearance, agents, permissions, migration, devices or shortcuts. Open the desktop Keyboard panel with quick-shortcut. Only quick-apply accepts data, a Quick Terminal layout edit.
 CapturePreview(window: Bool, border: Bool, pointer: Bool, delay: Int, filename: Text, format: Int, change: (Text) -> Nothing) | The current capture with its dimensions and status. Only native capture controls can take or save a picture.
 CaptureDestination() | The native save folder menu for the current capture.
 CaptureActions() | Trusted controls for copying, recording, taking and saving screenshots.
@@ -143,3 +143,6 @@ PreferenceSection(title: Text, category: Text) { } | requires title | Give a set
 PreferenceItem(setting: Text, label: Text, editor: Text, keywords: Text, detail: Text) | requires setting label editor | Choose an editor for a stored setting. Search also looks in the keywords and help text. The provider checks and applies edits.
 ColorPicker(color: Color, change: (Color) -> Nothing, plane: Bool) | requires color | Use RGB ramps and number fields, or set plane to true to choose hue and saturation on a wheel. Both keep the input alpha.
 ThemeTool(operation: Text, data: Text, change: (Text) -> Nothing) | requires operation data change | Request a terminal palette from the installed Rex app. The workspace confirms changes to saved colors.
+ReportBook() { } | Define one to four protected report pages in a terminal workspace.
+ReportPage(title: Text) { } | requires title | Put a group of report values on a tab. The first available tab opens first.
+ReportValue(label: Text, source: Text) | requires label source | Label a native report value. The app never receives its contents.

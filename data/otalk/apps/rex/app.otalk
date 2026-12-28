@@ -66,6 +66,17 @@ app Rex {
         if event == "pane:setup" { setupPane = true; return }
         if event == "pane:" { setupPane = false; return }
         if event.starts_with("quick:") { receiveQuick(event.drop(6)); return }
+        if event.starts_with("quick-key:") || event == "quick-key-unavailable" {
+            quickBlocked = event == "quick-key-unavailable"
+            quickShortcut = if quickBlocked { "" } else { event.drop(10) }
+            return
+        }
+        if event == "quick-key-off" {
+            quickBlocked = false
+            quickShortcut = none
+            if quickPage == 4 { quickPage = 0 }
+            return
+        }
         if event == "quick-open" { showQuick(); return }
         if event.starts_with("theme-editor:") || (event.starts_with("setup:") && event != "setup:") { quickOpen = false }
         if event == "theme-editor:light" { openColors("light"); return }
@@ -162,6 +173,7 @@ app Rex {
                 workspaceKeys()
                 workspaceCommands()
                 workspacePreferences()
+                workspaceReports()
             }
         }
     }

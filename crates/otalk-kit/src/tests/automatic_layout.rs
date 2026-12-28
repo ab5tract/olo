@@ -2288,6 +2288,11 @@ const COMPONENTS: &str = r#"app Components {
                     NavigationItem("Activity", key: "activity", icon: "pulse") { ActivityList(preview_rows: 4, minimap: true) }
                 }
                 PaneContent("setup") { Panel() { Text("Setup") } }
+                ReportBook() {
+                    ReportPage("Versions") {
+                        ReportValue("Selected API", source: "api")
+                    }
+                }
                 WorkspaceArea() {
                     TabStrip(new_tab: true, child_tabs: true, icons: true, orientation: "preference")
                     Breadcrumbs()

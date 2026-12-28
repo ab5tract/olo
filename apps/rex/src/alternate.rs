@@ -8,6 +8,14 @@ use std::sync::{
 
 static PROFILE: OnceLock<PathBuf> = OnceLock::new();
 
+// The desktop shortcut always launches the default profile. A separate
+// --profile can show its own panel but must not promise this shortcut.
+static DESKTOP_PROFILE: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn desktop_profile() -> bool {
+    DESKTOP_PROFILE.get() == Some(&true) && olo_xdg::experimental::otalk_enabled()
+}
+
 pub(crate) fn profile() -> Option<&'static Path> {
     PROFILE.get().map(PathBuf::as_path)
 }
@@ -112,6 +120,8 @@ impl HostedRex {
     pub fn prepare(dir: &Path) -> io::Result<Self> {
         std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir)?;
         PROFILE.set(dir.to_owned()).map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, "Rex already has a profile."))?;
+        let desktop = olo_xdg::data_dir().join("otalk").canonicalize().is_ok_and(|root| root.join("rex/terminal") == dir);
+        let _ = DESKTOP_PROFILE.set(desktop);
         crate::keymap::load_shortcuts(dir);
         let mut settings = Settings::load();
         let mut terminal_apps = Vec::new();

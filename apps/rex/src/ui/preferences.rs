@@ -10,6 +10,7 @@ mod book;
 pub mod bridge;
 pub(super) mod gestures;
 mod panel;
+mod report;
 pub(crate) use bridge::open;
 
 pub(super) type Edit = Box<dyn FnOnce(&mut SettingsModel) -> Result<(Effect, Value), String> + Send>;
@@ -108,12 +109,12 @@ fn setting(id: &str, args: Value) -> ProviderRun {
 
 pub(super) fn diagnostics(host: &str) -> ProviderRun {
     let Some(hub) = app_hub() else { return ProviderRun::refused("Open a workspace to view diagnostics.") };
-    let text = {
+    let snapshot = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(host) = state.hosts.get(host) else { return ProviderRun::refused("The selected host is no longer available.") };
-        windows::diagnostics(host, otalk::current().developer_mode())
+        report::Snapshot::new(host, otalk::current().developer_mode())
     };
-    widgets::alert::open_protected_alert("Olo Rex Client Diagnostics", "info", &text, &["OK"], |_| {});
+    snapshot.open();
     ProviderRun::done(Value::Null)
 }
 

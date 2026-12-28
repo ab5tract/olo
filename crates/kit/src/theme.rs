@@ -302,6 +302,7 @@ fn set_keys(keyboard: &olo_protocol::KeyboardSettings) {
 /// The settings as they are now: the windows draw again if the look
 /// changed.
 fn look(settings: Settings) {
+    let keys = olo_kit_base::keys::generation();
     let apps_changed = olo_xdg::experimental::set_otalk_enabled(settings.otalk_enabled());
     set_keys(&settings.keyboard);
     // (How long a tip waits: the desktop's, for every program at once.)
@@ -320,7 +321,7 @@ fn look(settings: Settings) {
     let (colours, icons) = (set_palette(Arc::new(a.palette())), olo_xdg::themes::set(a.icons()));
     // (Another language: every window says its words again.)
     let words = std::env::var_os("OLO_LANGUAGE").is_none_or(|v| v.is_empty()) && olo_kit_base::words::set(&settings.language);
-    if colours || icons || words || clock || apps_changed {
+    if colours || icons || words || clock || apps_changed || keys != olo_kit_base::keys::generation() {
         olo_interface::refresh_all_windows();
     }
 }

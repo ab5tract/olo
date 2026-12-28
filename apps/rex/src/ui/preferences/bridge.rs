@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::json;
 
 pub use super::book::{Book, Editor, Item, Section, install};
+pub use super::report::{ReportBook, ReportPage};
 pub use crate::settings::otalk::ThemeEdit;
 
 /// Apply an edit after the workspace has confirmed the request locally.

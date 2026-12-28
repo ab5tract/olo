@@ -570,6 +570,22 @@ mod tests {
     }
 
     #[test]
+    fn german_report_captions_keep_the_native_field_sources() {
+        let package = otalk_package::Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let program = package.effective(&[]).unwrap().compile(&[]).unwrap();
+        let mut vm = Runtime::new(Arc::new(program)).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        let mut view = vm.render(346., 220.).unwrap();
+        Catalog::read(&package.files, "de").translate(&mut view, vm.program());
+        let pages = view.walk().filter(|n| n.kind == "ReportPage").collect::<Vec<_>>();
+        assert_eq!(pages.iter().map(|n| n.props["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Versionen", "API", "Arbeitsbereich", "Routen"]);
+        assert_eq!(pages[1].children[0].props["label"], "Ausgewählte API");
+        assert_eq!(pages[1].children[0].props["source"], "api");
+        assert_eq!(pages[2].children[3].props["source"], "warnings");
+    }
+
+    #[test]
     fn a_window_refreshes_date_and_shift_captions_only_when_its_language_changes() {
         test_language::in_language("en", || {
             let mut vm = runtime(

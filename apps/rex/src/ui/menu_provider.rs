@@ -174,6 +174,7 @@ impl Catalog {
         let tab = Command::enabled(!self.tabs.is_empty());
         Some(match id {
             "client.palette.toggle" | "client.onboarding" | "app.new_window" | "session.new" | "window.new" | "agent.jump_next_blocked" => always,
+            "client.quick_terminal.toggle" => always.named("Show or Hide Quick Terminal"),
             "session.rename" => Command::enabled(self.session),
             "window.rename" => tab,
             "window.close" => tab.named("Close Tab"),
@@ -244,6 +245,13 @@ impl Catalog {
         };
         let caption = words::of_text(label);
         let item = match id {
+            "client.quick_terminal.toggle" => {
+                let item = menu.item(caption, id.to_owned());
+                match super::quick_terminal::layout::shortcut().filter(|keys| !keys.is_empty()) {
+                    Some(keys) => item.keys(keys),
+                    None => item,
+                }
+            }
             "back" => menu.item(caption, "back").key("["),
             "forward" => menu.item(caption, "forward").key("]"),
             // Only the live file picker can issue a route tied to the current selection.
@@ -347,6 +355,18 @@ mod tests {
     fn action(menu: &Menu, index: usize) -> &olo_kit::menu::Action {
         let MenuItem::Action(action) = &menu.items[index] else { panic!("missing command at {index}") };
         action
+    }
+
+    #[test]
+    fn quick_terminal_is_a_local_command_with_a_fixed_label_and_no_menu_accelerator() {
+        let name = "client.quick_terminal.toggle";
+        let spec = WorkspaceMenu { title: "Window".into(), role: MenuRole::Standard, items: vec![item("About", name), item("Show or Hide Quick Terminal", name)] };
+        let menus = build(&[spec], &Catalog::default(), &FileMenu::default(), |m| m);
+        assert_eq!(menus.len(), 1);
+        assert_eq!(menus[0].items.len(), 1);
+        let row = action(&menus[0], 0);
+        assert_eq!(row.command, name);
+        assert!(row.enabled && row.shortcut.is_none());
     }
 
     #[test]

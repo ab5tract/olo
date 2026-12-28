@@ -71,3 +71,15 @@ fn pinned_percentage_follows_the_chosen_display_and_presets_leave_percentage_mod
         assert_eq!(settings.dimensions((1280., 800.)), expected);
     }
 }
+
+#[test]
+fn the_quick_terminal_editor_distinguishes_an_inactive_chord_from_no_assignment() {
+    let mut profile = olo_protocol::KeyboardProfile::default();
+    let id = olo_protocol::shortcuts::QUICK_TERMINAL;
+    assert_eq!(key_event(&profile, ""), "quick-key:");
+    profile.shortcuts.insert(id.into(), vec!["Ctrl+F12".into()]);
+    assert_eq!(key_event(&profile, ""), "quick-key-unavailable");
+    assert_eq!(key_event(&profile, "⌃F12"), "quick-key:⌃F12");
+    profile.shortcuts.insert(id.into(), vec![]);
+    assert_eq!(key_event(&profile, ""), "quick-key:");
+}

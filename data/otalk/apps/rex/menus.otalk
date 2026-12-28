@@ -4,6 +4,7 @@ view workspaceMenus() for line rex.menus {
         CommandItem("Get Started…", command: "client.onboarding")
         Line()
         CommandItem("New Window", command: "app.new_window")
+        CommandItem("Show or Hide Quick Terminal", command: "client.quick_terminal.toggle")
         CommandItem("New Session", command: "session.new")
         CommandItem("Rename Session…", command: "session.rename")
         Line()

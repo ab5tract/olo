@@ -61,6 +61,7 @@ impl HostVisits {
 pub enum TerminalSheet {
     Appearance,
     QuickApply,
+    QuickShortcut,
     Palette,
     Permissions,
     Shortcuts,
@@ -75,6 +76,7 @@ impl TerminalSheet {
         Some(match name {
             "appearance" => Self::Appearance,
             "quick-apply" => Self::QuickApply,
+            "quick-shortcut" => Self::QuickShortcut,
             "palette" => Self::Palette,
             "permissions" => Self::Permissions,
             "shortcuts" => Self::Shortcuts,
@@ -90,6 +92,7 @@ impl TerminalSheet {
             Self::Host(_, title) => title,
             Self::Appearance => "Appearance…",
             Self::QuickApply => "Apply",
+            Self::QuickShortcut => "Keyboard Shortcuts…",
             Self::Palette => "Command Palette…",
             Self::Permissions => "Host Permissions…",
             Self::Shortcuts => "Shortcuts…",
@@ -241,6 +244,16 @@ impl TerminalSurface {
         self.0.update(cx, |p, cx| {
             let result = match sheet {
                 TerminalSheet::Host(id, _) => return p.open_host_tool(id, cx),
+                TerminalSheet::QuickShortcut => {
+                    if data.is_empty() && crate::alternate::desktop_profile() {
+                        windows::blocking(|| {
+                            windows::preferences("keyboard", Some("Shortcuts".into()))?;
+                            Ok(Value::Null)
+                        })
+                        .local(p.id);
+                    }
+                    return;
+                }
                 TerminalSheet::QuickApply => quick_terminal::layout::submit(p.id, data),
                 TerminalSheet::Appearance => preferences::open(Some("client.setting.interface.appearance.style")),
                 TerminalSheet::Palette => return p.execute_action("client.palette.toggle", None, cx),

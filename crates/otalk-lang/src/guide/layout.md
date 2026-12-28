@@ -573,6 +573,14 @@ unique id and keep the tree within 64 pages and six levels.
 In a `PreferenceBook`, use `category` to group related pages and
 `keywords` to make a control easy to find by another name.
 
+An optional ReportBook inside TerminalLayout arranges the protected
+Diagnostics window. Each ReportPage has a title and one or more
+ReportValue labels. Use each source once. Rex supplies client, server,
+state, api, client_min, client_max, server_max and routes. Developer mode
+adds sessions, tabs, panes and warnings. Pages with no available fields
+stay hidden. Reports accept no callbacks. Values stay in the native
+window, outside OTalk state and previews.
+
 Give each view its own place in a noninteractive container. Leave the
 file menus and consent dialogs with their native owners. For a standalone
 app, see `otalk guide tasks` for supported requests. For a game, use

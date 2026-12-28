@@ -53,7 +53,7 @@ macro_rules! standalone {
 
 standalone!(
     "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity",
-    "rex" => ["menus.otalk", "navigation.otalk", "panes.otalk", "status.otalk", "preferences.otalk", "commands.otalk", "keys.otalk", "hosts.otalk", "themes.otalk", "quick-terminal.otalk"],
+    "rex" => ["menus.otalk", "navigation.otalk", "panes.otalk", "status.otalk", "preferences.otalk", "commands.otalk", "keys.otalk", "hosts.otalk", "themes.otalk", "quick-terminal.otalk", "diagnostics.otalk"],
     "calculator", "screenshot",
     "pantry" => ["recipes.otalk"],
     "fieldbook" => ["survey.otalk"],

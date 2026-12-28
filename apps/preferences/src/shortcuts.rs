@@ -51,6 +51,7 @@ pub struct State {
     /// The name being typed for the profile's Save As.
     pub saving: Option<Child<TextField>>,
     list: ListModel,
+    features: u64,
     rows: Rc<Vec<Row>>,
     /// The search field above the list.
     search: Child<SearchField>,
@@ -126,15 +127,7 @@ impl State {
             Ok(commands) => {
                 // (The same rows with other keys leave the list where it is.)
                 let moved = commands.len() != self.commands.rows.len() || self.commands.editor.is_some();
-                let mut all = Vec::new();
-                if !commands.is_empty() {
-                    all.push(Row::Group("Commands"));
-                    for (i, row) in commands.iter().enumerate() {
-                        all.push(Row::Command(i, row.name.clone(), row.keys.iter().filter_map(|key| key.parse().ok()).collect()));
-                    }
-                }
-                all.extend(rows());
-                self.rows = Rc::new(all);
+                self.rows = with_commands(&commands);
                 self.commands.rows = commands;
                 self.commands.editor = None;
                 self.commands.error = None;
@@ -183,6 +176,7 @@ impl State {
             note: None,
             saving: None,
             list: ListModel::new(false),
+            features: olo_xdg::experimental::generation(),
             rows: Rc::new(rows()),
             search,
             searched: String::new(),
@@ -200,6 +194,18 @@ enum Row {
     /// Olo Rescue's keys, which can't be changed.
     Fixed(&'static Fixed),
     Command(usize, String, Vec<Keys>),
+}
+
+fn with_commands(commands: &[CommandShortcut]) -> Rc<Vec<Row>> {
+    let mut all = Vec::new();
+    if !commands.is_empty() {
+        all.push(Row::Group("Commands"));
+        for (i, row) in commands.iter().enumerate() {
+            all.push(Row::Command(i, row.name.clone(), row.keys.iter().filter_map(|key| key.parse().ok()).collect()));
+        }
+    }
+    all.extend(rows());
+    Rc::new(all)
 }
 
 fn rows() -> Vec<Row> {
@@ -360,6 +366,17 @@ fn refused(why: Refusal, profile: &KeyboardProfile) -> String {
 
 /// `changes`: how many times app_server may have changed the commands.
 pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
+    let features = olo_xdg::experimental::generation();
+    if st.features != features {
+        st.features = features;
+        if st.recording == Some(shortcuts::QUICK_TERMINAL) {
+            st.leave_tab(server);
+            server.take_recorded();
+        }
+        st.rows = with_commands(&st.commands.rows);
+        st.list.state_mut().selected.clear();
+        (st.shown_for, st.shadowed_for, st.last, st.note) = (None, None, None, None);
+    }
     if st.commands.editor.is_none() && !st.commands.busy && !(st.commands.loaded && st.commands.seen == changes) && keyboard::live() {
         st.commands.seen = changes;
         st.commands.ask(ui.cx);
@@ -1067,6 +1084,29 @@ mod tests {
         assert_eq!((profile.shortcuts[RELEASE].as_slice(), profile.shortcuts["toggle-deskbar"].len()), (&["Ctrl+Cmd+D".to_owned()][..], 0));
         let second = lint::drawn(&window, |cx| cx.agent_nodes().into_iter().find(|n| n.name.as_ref().is_some_and(|name| name.as_ref() == "Add a Second Key")).unwrap().enabled);
         assert!(!second, "its keys would do nothing");
+
+        // Keep this same Keyboard panel open across both changes.
+        // Disabling OTalk while recording cannot apply the waiting key.
+        const QUICK: &str = "otalk-rex-quick-terminal";
+        let enabled = |on| {
+            olo_xdg::experimental::set_otalk_enabled(on);
+            window.messenger().send(crate::PanelMsg::Redraw);
+            lint::until_drawn(&window, "Quick Terminal visibility", move |v, _| {
+                let st = &keyboard::state_of(v).unwrap().shortcuts;
+                st.rows.iter().any(|r| matches!(r, Row::Shortcut(e) if e.id == QUICK)) == on && st.recording.is_none()
+            });
+        };
+        enabled(false);
+        enabled(true);
+        open("Show or Hide Quick Terminal");
+        state(|st| st.recording == Some(QUICK));
+        enabled(false);
+        assert!(sent.try_recv().is_err(), "hiding a pending shortcut edited the profile");
+        enabled(true);
+        record("Show or Hide Quick Terminal", "Ctrl+F12");
+        let profile = sent.recv_timeout(lint::HANG_GUARD).unwrap().unwrap().keyboard.profile;
+        assert_eq!(profile.shortcuts[QUICK], ["Ctrl+F12"]);
+        enabled(false);
     }
 
     #[test]

@@ -323,6 +323,9 @@ impl Controls {
             | Control::CommandPage
             | Control::CommandCategory
             | Control::CommandTool
+            | Control::ReportBook
+            | Control::ReportPage
+            | Control::ReportValue
             | Control::PreferenceBook
             | Control::PreferenceSection
             | Control::PreferenceItem => return div().hidden(),

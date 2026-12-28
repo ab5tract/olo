@@ -178,12 +178,17 @@ fn copy_reply(rx: oneshot::Receiver<bool>, result: Value) -> ProviderRun {
     })
 }
 
+pub(super) fn server_number(host: &crate::hub::HostRuntime) -> Option<&str> {
+    let version = host.server_version.as_ref().filter(|_| host.conn_state == HostConnState::Connected);
+    version.map(|v| v.version.as_str()).filter(|v| v.len() <= 64 && v.bytes().any(|b| b.is_ascii_digit()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b)))
+}
+
 // Hostnames, paths, server messages and terminal text stay off the clipboard.
 pub(super) fn diagnostics(host: &crate::hub::HostRuntime, debug: bool) -> String {
     let mut text = format!("Olo Rex Client {}", env!("CARGO_PKG_VERSION"));
     let connected = host.conn_state == HostConnState::Connected;
     let version = host.server_version.as_ref().filter(|_| connected);
-    let number = version.map(|v| v.version.as_str()).filter(|v| v.len() <= 64 && v.bytes().any(|b| b.is_ascii_digit()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b)));
+    let number = server_number(host);
     text.push_str(&format!("\nRex server {}", number.unwrap_or(if connected { "unknown" } else { "disconnected" })));
     if let Some(version) = version {
         text.push_str(&format!("\nServer API maximum {}", version.api_revision));

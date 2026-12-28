@@ -112,8 +112,25 @@ impl Preferences {
     }
 }
 
+fn working_label(profile: &olo_protocol::KeyboardProfile) -> String {
+    use olo_protocol::shortcuts::{QUICK_TERMINAL, working_keys};
+    olo_protocol::Keys::labels_in(&working_keys(QUICK_TERMINAL, profile), profile)
+}
+
+pub(in crate::ui) fn shortcut() -> Option<String> {
+    crate::alternate::desktop_profile().then(|| working_label(&olo_kit_base::keys::profile()))
+}
+
+// A command or the keyboard layout can prevent a saved key from working.
+// Keep its assignment and leave it off the menu until the conflict clears.
+fn key_event(profile: &olo_protocol::KeyboardProfile, label: &str) -> String {
+    if label.is_empty() && profile.shortcuts.get(olo_protocol::shortcuts::QUICK_TERMINAL).is_some_and(|keys| !keys.is_empty()) { "quick-key-unavailable".into() } else { format!("quick-key:{label}") }
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Watch {
+    key_generation: Option<u64>,
+    shortcut: Option<String>,
     reported: Option<Layout>,
     placed: Option<(Edge, f32, f32)>,
 }
@@ -130,6 +147,17 @@ impl Watch {
         drop(settings);
         if self.reported.replace(layout) != Some(layout) {
             cx.emit(format!("quick:{}", serde_json::to_string(&layout).expect("fixed Quick Terminal layout")));
+        }
+        let generation = olo_kit_base::keys::generation();
+        if self.key_generation.replace(generation) != Some(generation) {
+            let event = crate::alternate::desktop_profile().then(|| {
+                let profile = olo_kit_base::keys::profile();
+                key_event(&profile, &working_label(&profile))
+            });
+            if self.shortcut != event {
+                self.shortcut.clone_from(&event);
+                cx.emit(event.unwrap_or_else(|| "quick-key-off".to_owned()));
+            }
         }
         if let Some((width, height)) = points {
             let placement = (layout.edge, width, height);

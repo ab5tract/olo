@@ -6,7 +6,7 @@ use super::{Node, Props};
 use olo_rex::{
     CommandBrowser, CommandPage, MenuEntry, MenuRole, PaneControl, StatusParts, TerminalLayout, WorkspaceArea, WorkspaceKey, WorkspaceMenu,
     navigation_rail::{NavigationAction, NavigationItem, NavigationList, Navigator},
-    preferences::{Book, Editor, Item, Section},
+    preferences::{Book, Editor, Item, ReportBook, ReportPage, Section},
 };
 
 pub(super) struct Description {
@@ -14,6 +14,7 @@ pub(super) struct Description {
     keys: Vec<WorkspaceKey>,
     commands: CommandBrowser,
     preferences: Book,
+    report: Option<ReportBook>,
 }
 
 fn children<'a>(node: &'a Node, allowed: &[&str]) -> Result<&'a [Node], String> {
@@ -171,6 +172,19 @@ fn browser(n: &Node) -> Result<CommandBrowser, String> {
     Ok(commands)
 }
 
+fn report(n: &Node) -> Result<ReportBook, String> {
+    let mut pages = Vec::new();
+    for page in children(n, &["ReportPage"])? {
+        let mut fields = Vec::new();
+        for field in children(page, &["ReportValue"])? {
+            children(field, &[])?;
+            fields.push((text(field, "source"), text(field, "label")));
+        }
+        pages.push(ReportPage { title: text(page, "title"), fields });
+    }
+    ReportBook::new(pages)
+}
+
 fn preferences(n: &Node) -> Result<Book, String> {
     let mut sections = vec![];
     for section in children(n, &["PreferenceSection"])? {
@@ -203,7 +217,8 @@ fn pane_child(n: &Node) -> bool {
             n.children.is_empty()
                 && n.callbacks.is_empty()
                 && n.string("data").is_empty()
-                && olo_rex::TerminalSheet::named(n.string("sheet")).is_some_and(|sheet| !matches!(sheet, olo_rex::TerminalSheet::QuickApply | olo_rex::TerminalSheet::Host(..)))
+                && olo_rex::TerminalSheet::named(n.string("sheet"))
+                    .is_some_and(|sheet| !matches!(sheet, olo_rex::TerminalSheet::QuickApply | olo_rex::TerminalSheet::QuickShortcut | olo_rex::TerminalSheet::Host(..)))
         }
         "Text" | "Line" | "Bar" | "Space" => n.children.is_empty() && n.callbacks.is_empty(),
         "Panel" | "Row" | "Column" | "Section" | "Toolbar" | "ActionBar" => n.callbacks.is_empty() && n.children.iter().all(pane_child),
@@ -213,7 +228,7 @@ fn pane_child(n: &Node) -> bool {
 
 impl Description {
     pub(super) fn read(n: &Node) -> Result<Self, String> {
-        children(n, &["Navigator", "WorkspaceArea", "StatusLine", "AppMenu", "KeyBindings", "CommandBrowser", "PreferenceBook", "PaneContent"])?;
+        children(n, &["Navigator", "WorkspaceArea", "StatusLine", "AppMenu", "KeyBindings", "CommandBrowser", "PreferenceBook", "ReportBook", "PaneContent"])?;
         if let Some(content) = optional(n, "PaneContent")? {
             children(content, &["Panel"])?;
             if content.string("slot") != "setup" || !pane_child(one(content, "Panel")?) {
@@ -231,13 +246,15 @@ impl Description {
             .iter()
             .map(|c| WorkspaceKey { action: text(c, "action"), keys: text(c, "keys"), mode: text(c, "mode"), args: text(c, "args"), profile: text(c, "profile"), platform: text(c, "platform") })
             .collect();
-        Ok(Self { layout, keys, commands: optional(n, "CommandBrowser")?.map(browser).transpose()?.unwrap_or_default(), preferences: preferences(one(n, "PreferenceBook")?)? })
+        let report = optional(n, "ReportBook")?.map(report).transpose()?;
+        Ok(Self { layout, keys, report, commands: optional(n, "CommandBrowser")?.map(browser).transpose()?.unwrap_or_default(), preferences: preferences(one(n, "PreferenceBook")?)? })
     }
 
     pub(super) fn install(self) -> Result<TerminalLayout, String> {
         olo_rex::set_workspace_keys(self.keys)?;
         olo_rex::preferences::install(Ok(self.preferences))?;
         olo_rex::set_command_browser(self.commands);
+        ReportBook::install(self.report);
         Ok(self.layout)
     }
 }
@@ -286,6 +303,51 @@ mod tests {
         assert_eq!(forwards.commands[0].1, "client.host.forward_port");
         assert_eq!(forwards.commands[1].1, "client.host.close_port_forward");
         assert!(description.layout.navigator.is_some() && description.layout.status.is_some());
+    }
+
+    #[test]
+    fn quick_terminal_keys_appear_only_for_the_desktop_profile_and_leave_a_pending_layout_alone() {
+        use otalk_runtime::Runtime;
+        use serde_json::json;
+        fn get(vm: &mut Runtime, id: &str) -> Node {
+            vm.render(346., 220.).unwrap().walk().find(|n| n.key == id).unwrap().clone()
+        }
+        fn send(vm: &mut Runtime, id: &str, value: serde_json::Value) {
+            let callback = get(vm, id).callbacks["change"];
+            vm.invoke(callback, &[value]).unwrap();
+        }
+        let package = Package::open(std::path::Path::new("../../data/otalk/apps/rex")).unwrap();
+        let mut vm = Runtime::new(std::sync::Arc::new(package.effective(&[]).unwrap().compile(&[]).unwrap())).unwrap();
+        vm.open().unwrap();
+        vm.advance(0).unwrap();
+        let saved = json!({"display":"Active","edge":"Top","sizing":"Medium","width":70,"height":50,"colors":"Inherit","controls":"Always","hide":false});
+        send(&mut vm, "workspace", format!("quick:{saved}").into());
+        send(&mut vm, "workspace", "quick-open".into());
+        send(&mut vm, "quick-edge", 1.into());
+        let pending = get(&mut vm, "quick-apply").string("data").to_owned();
+        assert_eq!(get(&mut vm, "quick-page").props["options"].as_array().unwrap().len(), 4);
+        send(&mut vm, "workspace", "quick-key:".into());
+        assert_eq!(get(&mut vm, "quick-page").props["options"][4], "Shortcut");
+        send(&mut vm, "quick-page", 4.into());
+        assert_eq!(get(&mut vm, "quick-unbound").string("content"), "Not assigned");
+        let open = get(&mut vm, "quick-key-edit");
+        assert_eq!(open.string("sheet"), "quick-shortcut");
+        assert!(open.callbacks.is_empty() && open.string("data").is_empty());
+        send(&mut vm, "workspace", "quick-key-unavailable".into());
+        let preview = vm.render(346., 220.).unwrap();
+        assert!(preview.walk().any(|n| n.key == "quick-blocked") && !preview.walk().any(|n| n.key == "quick-unbound"));
+        send(&mut vm, "workspace", "quick-key:⌃F12".into());
+        assert_eq!(get(&mut vm, "quick-key").string("content"), "⌃F12");
+        for (width, height) in [(1280., 800.), (346., 220.)] {
+            let tree = vm.render(width, height).unwrap();
+            assert_eq!(tree.walk().filter(|c| c.kind == "TerminalLayout").count(), 1);
+            assert_eq!(tree.walk().filter(|n| n.string("command") == "client.quick_terminal.toggle").count(), 1);
+        }
+        send(&mut vm, "workspace", "quick-key-off".into());
+        assert_eq!(get(&mut vm, "quick-page").props["options"].as_array().unwrap().len(), 4);
+        assert!(!vm.last_view().walk().any(|n| n.key == "quick-key-edit"));
+        assert_eq!(get(&mut vm, "quick-apply").string("data"), pending);
+        assert_eq!(vm.state()["quickSaved"], saved);
     }
 
     #[test]
@@ -573,6 +635,24 @@ mod tests {
             assert_eq!(sessions.title, "Sitzungen und Tabs");
             assert_eq!(sessions.groups, ["Session", "Tab", "Window"]);
         });
+    }
+
+    #[test]
+    fn a_report_can_choose_order_and_labels_but_cannot_request_an_identity_or_callback() {
+        let mut tree = evaluated();
+        assert!(Description::read(&tree).unwrap().report.is_some());
+        let book = tree.children.iter_mut().find(|n| n.kind == "ReportBook").unwrap();
+        assert_eq!(book.children.len(), 4);
+        book.children.reverse();
+        assert!(report(book).is_ok());
+        let field = &mut book.children[0].children[0];
+        let saved = field.props.insert("source".into(), "endpoint".into()).unwrap();
+        assert!(report(book).is_err());
+        book.children[0].children[0].props.insert("source".into(), saved);
+        book.children[0].children[0].callbacks.insert("press".into(), 1);
+        assert!(report(book).is_err());
+        tree.children.retain(|n| n.kind != "ReportBook");
+        assert!(Description::read(&tree).unwrap().report.is_none());
     }
 
     #[test]
