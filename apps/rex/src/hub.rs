@@ -7186,8 +7186,26 @@ impl RexHub {
         let sid = session_id.to_owned();
         let bid = target_block_id.to_owned();
         let dir = direction.to_owned();
+        let source = if crate::alternate::profile().is_some() && cwd.is_none() {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(host) = state.hosts.get(host_key) else { return };
+            let Some((tab, _, _)) = host.sessions.get(session_id).and_then(|v| v.find_block(target_block_id)) else { return };
+            let Some(control) = &host.control else { return };
+            Some((control.clone(), tab.window_id.clone()))
+        } else {
+            None
+        };
         let opts = self.local_shell_opts(host_key, cwd);
         self.with_control(host_key, move |ctrl, ep, inner| async move {
+            let opts = if let Some((control, tab)) = source {
+                if !control.same_connection(&ctrl) {
+                    return;
+                }
+                let Ok((_, opts)) = inner.split_options(&hk, &ctrl, &sid, &tab, &bid, opts).await else { return };
+                opts
+            } else {
+                opts
+            };
             if let Ok(reply) = ctrl.session_new_split(&sid, Some(&bid), &dir, opts).await {
                 if let Err(e) = workspace_dispatch::balance_split(&ctrl, &sid, &bid, &reply.payload, || Ok(())).await {
                     tracing::warn!(%e, "Could not balance the split");

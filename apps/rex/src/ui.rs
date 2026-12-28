@@ -2497,6 +2497,7 @@ impl RexWindow {
     /// restore) for all navigation commands, notifications, and pane jumps
     /// (Astra #10 / Neon #4).
     fn exit_screen_for_navigation(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        self.went.stop_following();
         self.pending_restored_screen = None;
         self.close_screen(cx);
     }
@@ -3520,6 +3521,7 @@ impl RexWindow {
     /// with the top-level tab it is under.
     fn note_shown(&mut self, shown: Option<&(String, olo_rex_client::SessionView)>) {
         if let Some(screen) = &self.active_screen {
+            self.went.stop_following();
             self.went.shows(Place::Screen(screen.id.clone()), None);
             return;
         }
@@ -3528,6 +3530,9 @@ impl RexWindow {
         let top = {
             let hub = the_hub().clone();
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.went.fallback(&st, hk, sess) {
+                return;
+            }
             let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
             st.tab_tree(hk, &sess.session_id).root_ancestor(hk, &sess.session_id, window, &live)
         };
@@ -3577,6 +3582,7 @@ impl RexWindow {
     /// place of whatever it shows: a row of Activity chosen, a crumb,
     /// Back and Forward.
     fn show_window(&mut self, hk: String, sid: String, wid: String, cx: &mut olo_kit::Cx<Self>) {
+        self.went.stop_following();
         crate::activity_watch::close_viewer();
         self.pending_restored_screen = None;
         self.close_screen(cx);
@@ -3605,6 +3611,7 @@ impl RexWindow {
     }
 
     fn jump_to(&mut self, target: JumpTarget, cx: &mut olo_kit::Cx<Self>) {
+        self.went.stop_following();
         match target {
             JumpTarget::Host(hk) => {
                 self.active_session = crate::alternate::profile().and_then(|_| {
@@ -7401,6 +7408,7 @@ impl View for RexWindow {
                 }
             }
             WinMsg::TabChanged => {
+                self.went.stop_following();
                 self.pending_restored_screen = None;
                 self.close_screen(cx);
                 self.dismiss_overlay(cx);
@@ -7424,6 +7432,7 @@ impl View for RexWindow {
                 }
             }
             WinMsg::SelectSession(hk, sid) => {
+                self.went.stop_following();
                 self.pending_restored_screen = None;
                 self.close_screen(cx);
                 self.dismiss_overlay(cx);

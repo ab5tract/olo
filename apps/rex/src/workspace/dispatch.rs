@@ -121,6 +121,25 @@ impl RexHub {
     }
 }
 
+impl RexHubInner {
+    /// A pane can change folders without sending another prompt. Read
+    /// the live process on its own host, then verify the original tab.
+    pub(super) async fn split_options(&self, host: &str, ctrl: &ControlClient, sid: &str, tab: &str, anchor: &str, options: Option<Value>) -> Result<(SessionView, Option<Value>), String> {
+        let dirs = resolve_new_window_cwd_candidates(None, Vec::new(), CREATE_WINDOW_CWD_TIMEOUT, || async {
+            let Ok(status) = ctrl.terminal_process(sid, anchor).await else { return Vec::new() };
+            cwds_from_process(Some(&status.payload))
+        })
+        .await;
+        let latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let local = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).and_then(|h| h.sessions.get(sid));
+        if latest.session_id != sid || latest.find_block(anchor).is_none_or(|(w, _, _)| w.window_id != tab) || local.is_none_or(|v| v.revision > latest.revision) {
+            return Err("The pane moved or closed.".into());
+        }
+        Ok((latest, shell_opts_with_cwd(options, dirs.first().map(String::as_str))))
+    }
+}
+
 impl Request {
     pub(super) async fn run(self, hub: &Arc<RexHubInner>, host: &str, control: &ControlClient, ep: &RexEndpoint) {
         if self.reply.is_closed() {
@@ -340,8 +359,17 @@ impl Request {
             self.begin()?;
             ctrl.session_move_window(sid, window, before.as_deref()).await.map(|r| r.payload).map_err(|e| e.to_string())
         } else {
+            let split_options = if matches!(self.edit, Edit::Split(_)) {
+                let anchor = self.pin.block.as_deref().ok_or("No visible pane is selected.")?;
+                let (latest, options) = hub.split_options(host, ctrl, sid, &window.window_id, anchor, self.options.clone()).await?;
+                self.pin.check(&latest)?;
+                self.allowed(ctrl)?;
+                options
+            } else {
+                None
+            };
             self.begin()?;
-            self.apply(ctrl, window).await
+            self.apply(ctrl, window, split_options).await
         };
         // A batch may have succeeded only in part. Always reconcile
         // from a numbered view, including after a refusal.
@@ -502,7 +530,7 @@ impl Request {
         Ok(last)
     }
 
-    async fn apply(&self, ctrl: &ControlClient, window: &olo_rex_client::WindowView) -> Reply {
+    async fn apply(&self, ctrl: &ControlClient, window: &olo_rex_client::WindowView, split_options: Option<Value>) -> Reply {
         let sid = self.pin.session.as_str();
         let focused = || self.pin.block.as_deref().ok_or("No visible pane is selected.");
         let bounds = [0.16, 0.16, 0.68, 0.68];
@@ -513,7 +541,7 @@ impl Request {
             Edit::Reorder { .. } => unreachable!(),
             Edit::Split(direction) => {
                 let anchor = focused()?;
-                let reply = ctrl.session_new_split(sid, Some(anchor), direction, self.options.clone()).await.map_err(|e| e.to_string())?;
+                let reply = ctrl.session_new_split(sid, Some(anchor), direction, split_options).await.map_err(|e| e.to_string())?;
                 balance_split(ctrl, sid, anchor, &reply.payload, || self.allowed(ctrl)).await?;
                 return Ok(reply.payload);
             }
@@ -1065,6 +1093,23 @@ impl Request {
 }
 
 #[cfg(test)]
+impl RexHub {
+    pub(crate) fn test_workspace_request(&self, control: &ControlClient) -> impl Future<Output = ()> + use<> {
+        let (send, mut queue) = tokio::sync::mpsc::unbounded_channel();
+        let inner = self.inner.clone();
+        let ctrl = control.clone();
+        let mut state = self.state.lock().unwrap();
+        let host = state.hosts.get_mut("local").unwrap();
+        host.control = Some(ctrl.clone());
+        host.window_tx = Some(send);
+        async move {
+            let Some(HostWindowOp::Workspace(request)) = queue.recv().await else { panic!() };
+            request.run(&inner, "local", &ctrl, &RexEndpoint::Unix(PathBuf::new())).await;
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "close_checks.rs"]
 mod close_checks;
 
@@ -1124,6 +1169,82 @@ mod move_tests {
     fn tab(id: &str, blocks: &[&str]) -> Value {
         let blocks: Vec<_> = blocks.iter().map(|id| json!({"block_id":id})).collect();
         json!({"window_id":id, "layers":[{"layer_id":id, "kind":"tiled", "blocks":blocks}]})
+    }
+
+    #[test]
+    fn a_split_uses_the_current_folder_of_its_own_pane_after_a_rename() {
+        let Some(hub) = crate::ui::workspace_actions::transfer_fixture("hub::workspace_dispatch::move_tests::a_split_uses_the_current_folder_of_its_own_pane_after_a_rename") else { return };
+        for case in ["command", "header", "changed-focus"] {
+            hub.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(4), split_after_rename(&hub, case)).await.unwrap_or_else(|_| panic!("Split timed out in {case}"));
+            });
+        }
+    }
+
+    async fn split_after_rename(hub: &Arc<RexHub>, case: &str) {
+        let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+        let mut tab = tab("original", &["a", "b"]);
+        tab["focused_block_id"] = json!("a");
+        for block in tab["layers"][0]["blocks"].as_array_mut().unwrap() {
+            block["creator_name"] = json!("fixture");
+        }
+        tab["layers"][0]["layout"] = json!({"split":{"split_id":"s1","direction":"horizontal","ratio":0.5,"before":{"block_id":"a"},"after":{"block_id":"b"}}});
+        let mut latest = json!({"session_id":"s","revision":4,"active_window_id":"original","windows":[tab]});
+        let view: SessionView = serde_json::from_value(latest.clone()).unwrap();
+        let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+        let ep = RexEndpoint::Unix(PathBuf::new());
+        let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+        host.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Test".into() });
+        host.control = Some(ctrl.clone());
+        host.endpoint = Some(ep.clone());
+        host.window_tx = Some(tx);
+        hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+        let anchor = if case == "header" { "b" } else { "a" };
+        let server = async {
+            let (call, reply) = wire.recv().await.unwrap();
+            assert_eq!(call["method"], "com.superlogical.terminal.process");
+            assert_eq!(call["payload"]["block_id"], anchor);
+            reply.send(json!({"foreground":{"pid":20,"name":"work","cwd":"/host/renamed folder"},"child":{"pid":19,"name":"shell","cwd":"/host/login"}})).unwrap();
+            let (call, reply) = wire.recv().await.unwrap();
+            assert_eq!(call["method"], "session.view");
+            if case == "changed-focus" {
+                latest["revision"] = json!(5);
+                latest["windows"][0]["focused_block_id"] = json!("b");
+                reply.send(latest).unwrap();
+                return;
+            }
+            reply.send(latest.clone()).unwrap();
+            let (call, reply) = wire.recv().await.unwrap();
+            assert_eq!(call["method"], "session.new_split");
+            assert_eq!(call["payload"]["anchor_id"], anchor);
+            assert_eq!(call["payload"]["layout"]["block"]["options"]["cwd"], "/host/renamed folder");
+            reply.send(json!({"revision":5,"block_ids":["c"]})).unwrap();
+            let (call, reply) = wire.recv().await.unwrap();
+            assert_eq!(call["method"], "session.view");
+            latest["revision"] = json!(5);
+            latest["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({"block_id":"c","creator_name":"fixture"}));
+            latest["windows"][0]["layers"][0]["layout"]["split"][if anchor == "a" { "before" } else { "after" }] =
+                json!({"split":{"split_id":"s2","direction":"vertical","ratio":0.5,"before":{"block_id":anchor},"after":{"block_id":"c"}}});
+            reply.send(latest).unwrap();
+        };
+        if case == "header" {
+            hub.split_pane("lab", "s", "b", "down", None);
+            server.await;
+            while hub.state.lock().unwrap().hosts["lab"].sessions["s"].revision < 5 {
+                tokio::task::yield_now().await;
+            }
+        } else {
+            let response = hub.workspace_edit("lab", &view, Edit::Split("down".into()), None);
+            let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+            tokio::join!(job.run(&hub.inner, "lab", &ctrl, &ep), server);
+            let answer = response.await;
+            if case == "changed-focus" {
+                assert!(answer.unwrap_err().contains("selected tab or pane changed"));
+            } else {
+                assert_eq!(answer.unwrap()["block_ids"][0], "c");
+            }
+        }
+        assert!(wire.try_recv().is_err());
     }
 
     #[test]

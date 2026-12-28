@@ -205,18 +205,31 @@ impl RexWindow {
             }
             "client.tab.move_to_previous_session" | "client.tab.move_to_next_session" => {
                 let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
-                let to = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&host).and_then(|h| {
-                    let i = h.session_summaries.iter().position(|s| s.session_id == view.session_id)?;
-                    let to = if provider == "client.tab.move_to_next_session" { i + 1 } else { i.checked_sub(1)? };
-                    h.session_summaries.get(to).map(|s| s.session_id.clone())
-                });
-                let Some(to) = to else { return Some(ProviderRun::refused("There is no adjacent session.")) };
+                let target = {
+                    let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.hosts.get(&host).and_then(|h| {
+                        let i = h.session_summaries.iter().position(|s| s.session_id == view.session_id)?;
+                        let to = if provider == "client.tab.move_to_next_session" { i + 1 } else { i.checked_sub(1)? };
+                        Some((h.session_summaries.get(to)?.session_id.clone(), crate::hub::client::Source::capture(&state, &host)?))
+                    })
+                };
+                let Some((to, source)) = target else { return Some(ProviderRun::refused("There is no adjacent session.")) };
+                let Some(active) = view.active_window() else { return Some(ProviderRun::refused("Choose a tab.")) };
+                let ticket = self.went.follow(source, &view.session_id, &active.window_id);
                 let answer = hub.workspace_edit(&host, &view, Edit::Transfer { to: to.clone() }, remote);
-                let window = cx.messenger();
+                let window = cx.view_handle();
                 return Some(ProviderRun::pending(async move {
-                    let value = answer.await?;
-                    window.send(WinMsg::SelectSession(host, to));
-                    Ok(value)
+                    let result = answer.await;
+                    let moved = result.is_ok();
+                    window.update(move |view, cx| {
+                        let following = view.went.finish(&ticket, &the_hub().state.lock().unwrap_or_else(|e| e.into_inner()));
+                        if moved && following {
+                            view.message(WinMsg::SelectSession(host, to), cx);
+                        } else {
+                            cx.invalidate();
+                        }
+                    });
+                    result
                 }));
             }
             _ => return None,
