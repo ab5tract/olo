@@ -57,11 +57,12 @@ fn select(picker: &WindowHandle<PathPicker>, row: usize, expected: Vec<String>) 
 
 async fn choose_first(file: &'static str, show_saved: bool) {
     let picker = loaded().await;
-    let mut expected = vec![format!("{file}  {}", olo_kit::words::tr("File"))];
+    let mut expected = Vec::new();
     if show_saved {
         expected.push(format!("/site/Saved plan  {}", olo_kit::words::tr("Recent file")));
     }
-    select(&picker, 0, expected);
+    expected.push(format!("{file}  {}", olo_kit::words::tr("File")));
+    select(&picker, usize::from(show_saved), expected);
     drawn(&picker, |cx| cx.headless_key("enter")).recv_timeout(WAIT).unwrap();
 }
 
@@ -180,8 +181,55 @@ fn open_saved(name: &str) -> Option<(Desk, WindowHandle<PathPicker>, ProviderRun
         .await
         .unwrap()
     });
-    select(&picker, 1, vec![format!("Sample  {}", olo_kit::words::tr("File")), format!("/site/Saved plan  {}", olo_kit::words::tr("Recent folder"))]);
+    select(&picker, 0, saved_first());
     Some((desk, picker, run))
+}
+
+fn saved_first() -> Vec<String> {
+    vec![format!("/site/Saved plan  {}", olo_kit::words::tr("Recent folder")), format!("Sample  {}", olo_kit::words::tr("File"))]
+}
+
+#[test]
+fn hiding_leading_recent_rows_keeps_the_selected_file() {
+    let Some((desk, picker, _run)) = open_saved("hiding_leading_recent_rows_keeps_the_selected_file") else { return };
+    select(&picker, 1, saved_first());
+    let setting =
+        drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, cx| view.run_command("client.setting.terminal.path_browser.recent_paths", Some(json!({"value":false})), cx)).unwrap());
+    desk.hub.rt.block_on(async { tokio::time::timeout(WAIT, setting.finish()).await.unwrap().unwrap_or_else(|e| panic!("{}", e.message)) });
+    let kept = drawn(&picker, |cx| {
+        cx.update_main_view(|v: &mut PathPicker, _| {
+            let i = v.list.selected_row()?;
+            Some((i, v.list.state().cursor(), v.visible.get(i)?.name.clone()))
+        })
+        .unwrap()
+    });
+    assert_eq!(kept, Some((0, Some(0), "Sample".into())));
+}
+
+#[test]
+fn insert_path_return_waits_for_a_choice_when_two_names_match() {
+    let Some((_desk, picker, _run)) = open_saved("insert_path_return_waits_for_a_choice_when_two_names_match") else { return };
+    drawn(&picker, |cx| {
+        let field = cx.agent_nodes().iter().position(|n| n.role == "TextInput").unwrap();
+        assert!(cx.focus_agent_node(field));
+    });
+    drawn(&picker, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("Sa".into())));
+    let end = Instant::now() + WAIT;
+    while !drawn(&picker, |cx| cx.update_main_view(|v: &mut PathPicker, _| v.prefix == "Sa").unwrap()) {
+        assert!(Instant::now() < end, "the prefix was not applied");
+        std::thread::yield_now();
+    }
+    let waiting = drawn(&picker, |cx| {
+        assert!(cx.agent_nodes().iter().any(|n| n.role == "Button" && !n.enabled && n.name.as_ref().is_some_and(|s| s.as_str() == olo_kit::words::tr("Insert"))));
+        cx.update_main_view(|v: &mut PathPicker, cx| {
+            assert_eq!(v.visible.len(), 2);
+            assert_eq!(v.list.selected_row(), None);
+            v.message(Choice::Enter, cx);
+            v.answer.is_some()
+        })
+        .unwrap()
+    });
+    assert!(waiting, "Return accepted a path while Insert was disabled");
 }
 
 #[test]

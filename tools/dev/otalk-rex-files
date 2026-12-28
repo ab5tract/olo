@@ -71,6 +71,72 @@ def answer_link(session, owner, worker, check, wait_for, allow, seen, command):
             session.ipc("close", id=identity[0])
 
 
+def unlisted_paths(session, intent, picker, check, wait_for, rpc):
+    """Insert a file with recent paths enabled on a server that omitted its account."""
+    import time
+
+    profile = session.profile / "rex/terminal"
+    prefs = profile / "preferences.json"
+    history = profile / "recent-directories.json"
+    key = "client.setting.terminal.path_browser.recent_paths"
+    note = PROJECT / "Jo's log.txt"
+    private = PROJECT / "Jo private.txt"
+    quoted = "'" + str(note).replace("'", "'\\''") + "'"
+    check(prefs.resolve(strict=True) == prefs and not prefs.stat().st_mode & 0o077
+          and history.resolve() == history and not os.path.lexists(history) and note.is_file()
+          and not private.exists(), "Expected a fresh private profile and sample folder.")
+
+    def choices():
+        return json.loads(prefs.read_bytes())["choices"]["values"]
+
+    def remember(value):
+        result = intent("RunRexActionIntent", action=dict(id=key, args=dict(value=value)))
+        check(result["result"] == "actions" and result["results"] == [value] and choices()[key] is value,
+              "The client did not apply the recent paths preference.")
+
+    def hidden(window):
+        session.find("Jo's log.txt  File", window, role="Row")
+        check(not session.locate(lambda n: "  Recent " in (n.get("name") or "")
+                                 or private.name in (n.get("name") or ""), window, role="Row"),
+              "The server supplied no account but the picker exposed a saved path.")
+
+    def choose(window):
+        hidden(window)
+        session.click("Jo's log.txt  File", window, "Row")
+
+    def search(window):
+        session.find("Site plans  Folder", window, role="Row")
+        hidden(window)
+        session.fill("Name prefix", window, "Jo")
+        wait_for("prefix results", lambda: not session.locate("Site plans  Folder", window, role="Row"))
+        hidden(window)
+        session.snapshot("unlisted-prefix", window)
+        choose(window)
+
+    identity = rpc("server.whoami")
+    status = rpc("server.status")
+    check(isinstance(identity.get("principal"), dict) and "account" not in identity,
+          "The private server did not omit its account.")
+    before = choices()
+    check(before[key] is False, "Expected recent paths to start disabled.")
+    try:
+        remember(True)
+        picker("pane.insert_path", "Insert Path", "Insert", choose, text=quoted)
+        check(not os.path.lexists(history), "Rex created history without an account.")
+        scope = dict(host="local", machine=status.get("host_id") or "", account="fixture")
+        saved = json.dumps([dict(scope=scope, path=str(private), file=True, used=int(time.time()))]).encode()
+        with os.fdopen(os.open(history, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(saved)
+        picker("pane.insert_path", "Insert Path", "Insert", search, text=quoted)
+        check(history.read_bytes() == saved, "The picker changed another account’s saved path.")
+    finally:
+        remember(False)
+    check(choices() == before and history.read_bytes() == saved and "account" not in rpc("server.whoami")
+          and rpc("server.status")["instance_id"] == status["instance_id"], "The private peer or settings changed.")
+    return dict(api_revision=status["api_revision"], account="omitted", inserted=2, input_cleared=True,
+                history_created=False, saved_path_hidden=True, search_hidden=True, history_unchanged=True)
+
+
 def exercise_choices(session, title, target, intent, sample, block, prompt, terminal, workspace_ready,
                      *, check, wait_for, save_report, rpc):
     root = WORK / "desk"
@@ -114,7 +180,7 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
               and reply["results"] == [block] and reply["status"] == status and reply["reason"] == reason,
               f"Unexpected outcome of the second file command. Received {reply!r}.")
 
-    def picker(action, window, button="Cancel", select=None, *, text="", failure=None):
+    def picker(action, window, button="Cancel", select=None, *, text="", failure=None, prefix="JO"):
         pending = worker.submit(intent, "RunRexActionIntent", action=["pane.copy_id", action])
 
         def opened():
@@ -127,10 +193,17 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
         try:
             if select:
                 select(window)
-            session.find(button, window, role="Button", enabled=True)
+            if button is not None:
+                session.find(button, window, role="Button", enabled=True)
             check(not pending.done() and session.front(window)["surface"] == panel["surface"],
                   "The file command finished or the picker changed before confirmation.")
-            session.click(button, window)
+            if button is None:
+                current, field = session.find("Name prefix", window, role="TextInput", focused=True)
+                check(window == "Insert Path" and current["surface"] == panel["surface"] and (field.get("value") or "") == prefix,
+                      "The completion lost focus or the typed prefix changed.")
+                session.kit("key", 28)
+            else:
+                session.click(button, window)
             session.gone(window)
         except Exception:
             cancel = session.locate("Cancel", window, role="Button", enabled=True)
@@ -145,6 +218,14 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
         else:
             check(reply["result"] == "actions" and reply["results"] == [block, None], f"Unexpected result for {action}.")
         check_input(text)
+
+    if session.args.client_case == ["files-unlisted"]:
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            report = unlisted_paths(session, intent, picker, check, wait_for, rpc)
+        check(session.ipc("get_settings")["settings"]["rex"] == grants, "Insert Path changed the desktop grants.")
+        save_report("files-unlisted", report)
+        print("Checked Insert Path before and after adding another account’s saved path.", flush=True)
+        return
 
     # Paste the ID into the client's own Find field, away from the shell.
     reply = intent("RunRexActionIntent", action=["pane.copy_id", "client.find.open"])
@@ -336,6 +417,57 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
         file_row = f"{note}  Recent file"
         folder_row = f"{folder}  Recent folder"
 
+        def several(window):
+            session.find("Show me.txt  File", window, role="Row")
+            session.fill("Name prefix", window, "S")
+            session.find("Site plans  Folder", window, role="Row")
+            session.find("Show me.txt  File", window, role="Row")
+            session.find("Insert", window, role="Button", enabled=False)
+            pane, _ = session.find("Name prefix", window, role="TextInput", focused=True, value="S")
+            session.snapshot("files-two-matches", window)
+            check(not session.locate(lambda n: n.get("selected"), window, role="Row"),
+                  "The ambiguous prefix selected a path.")
+            session.kit("key", 28)
+            current = session.locate("Name prefix", window, role="TextInput", focused=True, value="S")
+            if not current:
+                session.snapshot("files-unexpected-insert", title)
+            check(current and current[0]["surface"] == pane["surface"] and terminal() == prompt,
+                  "Return chose a path while Insert was disabled.")
+            session.fill("Name prefix", window, "SI")
+            session.find(lambda n: n.get("selected") and n.get("name") == "Site plans  Folder", window, role="Row")
+            session.find("Insert", window, role="Button", enabled=True)
+            session.snapshot("files-folder-prefix", window)
+
+        def current_folder(window):
+            session.find(str(sample), window, role="Label")
+            session.find("Site plans  Folder", window, role="Row")
+            session.find("Insert", window, role="Button", enabled=True)
+            check(not session.locate(lambda n: n.get("selected"), window, role="Row"), "A blank prefix selected a path.")
+
+        picker("pane.insert_path", "Insert Path", None, several, text=quote(folder), prefix="SI")
+        picker("pane.insert_path", "Insert Path", None, current_folder, text=quote(sample), prefix="")
+        record("pane.insert_path", "Return waited for a choice with two matches and inserted the selected or current folder.")
+
+        def completion(window, picture="files-prefix"):
+            session.fill("Name prefix", window, "JO")
+            session.find("Jo's log.txt  File", window, role="Row")
+            session.find("Insert", window, role="Button", enabled=True)
+            session.snapshot(picture, window)
+            current, nodes = session.inspect()
+            check(current["title"] == window and current["focused"], "Lost the Insert Path window.")
+            [query] = [n for n in nodes if n.get("name") == "Name prefix" and n.get("focused")]
+            [hidden] = [n for n in nodes if n.get("name") == "Show hidden" and n["role"] == "CheckBox"]
+            [choice] = [n for n in nodes if n["role"] == "Row" and not n.get("offscreen")]
+            center = lambda n: n["y"] + n["height"] / 2
+            check(abs(center(query) - center(hidden)) * session.args.scale <= .51
+                  and query["y"] + query["height"] < choice["y"] and choice.get("selected")
+                  and choice.get("name") == "Jo's log.txt  File", "The prefix and its result are misaligned.")
+
+        picker("pane.insert_path", "Insert Path", None, lambda w: completion(w, "files-prefix-return"), text=quote(note))
+        picker("pane.insert_path", "Insert Path", "Insert", completion, text=quote(note))
+        check(not history.exists(), "An untracked completion created a history file.")
+        record("pane.insert_path", "Return and Insert both quoted the single match without running it.")
+
         def saved():
             check(history.resolve(strict=True) == history and not history.stat().st_mode & 0o077,
                   "Recent paths were not saved privately.")
@@ -350,6 +482,14 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
                   "A hidden recent path appeared.")
 
         def remove_recent(window):
+            session.find(file_row, window, role="Row")
+            session.find(folder_row, window, role="Row")
+            current, nodes = session.inspect()
+            rows = sorted((n for n in nodes if n["role"] == "Row" and not n.get("offscreen")), key=lambda n: n["y"])
+            session.snapshot("files-recent", window)
+            check(current["title"] == window and [row["name"] for row in rows[:2]] == [file_row, folder_row]
+                  and any(n["name"] == "Jo's log.txt  File" for n in rows[2:]),
+                  "Insert Path should show recent choices first, most recent at the top.")
             session.click(file_row, window, "Row")
             _, forget = session.find("Forget", window, role="Button", enabled=True)
             hint = forget.get("value")

@@ -345,13 +345,13 @@ impl PathPicker {
         self.list = ListModel::new(self.action == PathAction::Preview && crate::alternate::profile().is_some());
         self.empty = olo_kit::words::tr("No matching files or folders.").to_owned();
         let prefix = self.prefix.to_lowercase();
-        self.visible = d
+        let entries = d
             .entries
             .iter()
             .filter(|entry| (prefix.is_empty() || entry.name.to_lowercase().starts_with(&prefix)) && (self.hidden || !entry.name.starts_with('.') || self.prefix.starts_with('.')))
-            .map(|e| Row { path: format!("{}/{}", d.path.trim_end_matches('/'), e.name), name: e.name.clone(), file: e.file, link: e.symlink, recent: false })
-            .collect();
-        self.visible.extend(recent_rows(d, self.action, &prefix, self.hidden));
+            .map(|e| Row { path: format!("{}/{}", d.path.trim_end_matches('/'), e.name), name: e.name.clone(), file: e.file, link: e.symlink, recent: false });
+        let recent = recent_rows(d, self.action, &prefix, self.hidden);
+        self.visible = if self.action == PathAction::Insert { recent.into_iter().chain(entries).collect() } else { entries.chain(recent).collect() };
         // Show which file Return will insert and let the button insert it too.
         // Keep the current directory as the default before the user types.
         if self.action == PathAction::Insert && !prefix.is_empty() && !d.truncated && self.visible.len() == 1 && !self.visible[0].recent {
@@ -410,7 +410,7 @@ impl PathPicker {
             self.visit(folder.path.clone(), cx);
             return;
         }
-        if self.action == PathAction::Preview && row.is_none() {
+        if row.is_none() && (self.action == PathAction::Preview || !self.prefix.is_empty()) {
             return;
         }
         if let Some(reply) = self.answer.take() {
@@ -451,8 +451,10 @@ impl View for PathPicker {
                 }
             }
             Choice::Enter if self.links.is_none() => {
-                if !self.visible.is_empty() {
-                    self.choose(Some(self.list.selected_row().unwrap_or(0)), self.action != PathAction::Insert, cx);
+                if self.action == PathAction::Insert {
+                    self.choose(self.list.selected_row(), false, cx);
+                } else if !self.visible.is_empty() {
+                    self.choose(Some(self.list.selected_row().unwrap_or(0)), true, cx);
                 }
             }
             Choice::Forgotten(n, result) => {
@@ -497,7 +499,7 @@ impl View for PathPicker {
         if !self.active(cx) {
             return div().into_element();
         }
-        self.hide_recents();
+        self.hide_recents(cx);
         let width = f32::from(cx.viewport_size().width) - 2. * m::WINDOW_INSET;
         if let Some(page) = &self.links {
             return self.link_page(page, width, cx);

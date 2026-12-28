@@ -50,7 +50,7 @@ pub(in crate::ui) fn changed() {
     open.lock().unwrap_or_else(|e| e.into_inner()).retain(|window| {
         let Some(window) = window.upgrade() else { return false };
         window.update(|picker, cx| {
-            if picker.active(cx) && picker.hide_recents() {
+            if picker.active(cx) && picker.hide_recents(cx) {
                 cx.invalidate();
             }
         });
@@ -68,17 +68,27 @@ impl PathPicker {
         true
     }
 
-    pub(super) fn hide_recents(&mut self) -> bool {
+    pub(super) fn hide_recents(&mut self, cx: &mut Cx<Self>) -> bool {
         let Some(d) = self.directory.as_mut() else { return false };
         if d.recent.is_empty() || crate::settings::otalk::current().recent_paths() {
             return false;
         }
         d.recent.clear();
         self.history_error = None;
-        // Visits always follow the ordinary rows. Keep the field, scroll
-        // position and selection of any ordinary file or folder.
+        // Insert Path lists recent visits first. Keep the same ordinary
+        // rows selected and in view after those visits disappear.
+        let leading = self.visible.iter().take_while(|row| row.recent).count();
         self.visible.retain(|row| !row.recent);
-        self.list.state_mut().remap_rows(|i| (i < self.visible.len()).then_some(i));
+        self.list.cancel_row_press();
+        self.list.state_mut().remap_rows(|i| i.checked_sub(leading).filter(|&row| row < self.visible.len()));
+        if leading > 0 {
+            let scroll = self.list.scroll();
+            let at = scroll.offset();
+            if at.y < px(0.0) {
+                let removed = self.list.row_bounds(0).size.height * leading as f32;
+                scroll.set_offset_once_laid_out(cx, point(at.x, at.y + removed));
+            }
+        }
         true
     }
 }
