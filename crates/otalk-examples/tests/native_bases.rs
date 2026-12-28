@@ -169,12 +169,14 @@ fn an_incompatible_layer_keeps_the_running_version_and_a_local_edit_stays_local(
         assert_eq!(edited.layers, [old_layer.clone()]);
         edited.toggle("personal", false)?;
         edited.base.files.get_mut("spec.md").unwrap().push(b'\n');
-        let local = edited.base.files["spec.md"].clone();
+        let next = demo(id)?;
+        let mut expected = next.files["spec.md"].clone();
+        expected.push(b'\n');
         registry.activate(&edited, "edit", proof)?;
-        registry.activate(&registry.propose(demo(id)?)?, "update", proof)?;
+        registry.activate(&registry.propose(next)?, "update", proof)?;
         let updated = registry.edit(id)?;
         assert_eq!(updated.base.manifest.version, 2);
-        assert_eq!(updated.base.files["spec.md"], local);
+        assert_eq!(updated.base.files["spec.md"], expected, "{id} should keep both the incoming rules and the local blank line");
         assert!(!matches_demo_base(id, &updated.base)?);
         assert_eq!(updated.layers, [old_layer]);
         assert!(updated.disabled.contains("personal"));
