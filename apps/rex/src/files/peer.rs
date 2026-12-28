@@ -7,6 +7,9 @@ use tokio::time::{sleep, timeout};
 #[path = "../../../../crates/rex/tests/scratch/mod.rs"]
 mod scratch;
 
+#[path = "relay_test.rs"]
+mod relay;
+
 #[test]
 fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Result {
     let Some(binary) = std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from) else {
@@ -35,6 +38,9 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
             assert!(log.contains(&format!("Checked the folder transfer boundary at API {revision}.")));
             println!("Checked the folder transfer boundary at API {revision}.");
         }
+        if log.contains("Checked interrupted data streams and a fresh drop") {
+            println!("Checked interrupted data streams and a fresh drop between private Rex browsers");
+        }
         if log.contains("Verified browser drag bytes") {
             println!("Verified browser drag bytes with the private server");
         }
@@ -45,7 +51,7 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
     assert!(root.file_name().unwrap().to_string_lossy().starts_with("rex-files-"));
     assert_eq!(olo_xdg::cache_dir(), root.join("olo"));
     let hub = RexHub::test_offline(|_| {});
-    hub.rt.block_on(async { timeout(Duration::from_secs(20), Box::pin(transfers(&hub, &root, binary))).await })??;
+    hub.rt.block_on(async { timeout(Duration::from_secs(35), Box::pin(transfers(&hub, &root, binary))).await })??;
     println!("Checked the private file transfers");
     Ok(())
 }
@@ -177,6 +183,35 @@ async fn browser_copy(hub: &RexHub, terminal: &Pane, folder: &str, root: &Path) 
     let bytes = vec![0x5a; 131_073];
     let name = "May notes.txt";
     fs::write(source.join(name), &bytes)?;
+    let (pane, at, stream) = Box::pin(browser(hub, terminal, &source, name)).await?;
+    let drag = pane.begin_drag(at).await?;
+    let (send, receive) = oneshot::channel();
+    assert!(send.send(Ok(drag)).is_ok());
+
+    let (accepted, mut claims) = tokio::sync::mpsc::unbounded_channel();
+    let promised = pane.promise_drag(move |to| accepted.send(to).unwrap()).ok_or("Missing file promise")?.offer;
+    let offer = promise::Offer::read(&serde_json::to_vec(&promised)?).unwrap();
+    assert!(offer.items.is_empty() && offer.socket.starts_with(root));
+    let destination = root.join("Dropped");
+    fs::create_dir(&destination)?;
+    let dir = destination.clone();
+    tokio::task::spawn_blocking(move || promise::claim(&offer, &dir)).await?.map_err(|e| format!("Tracker claim failed: {e:?}"))?;
+    let folder = claims.recv().await.ok_or("No destination arrived")?;
+    assert_eq!(folder.path, destination);
+    assert!(destination.read_dir()?.next().is_none());
+    pane.keep_drag(receive, folder, Instant::now() + Duration::from_secs(600)).await?;
+    assert_eq!(fs::read(destination.join(name))?, bytes);
+    assert_eq!(fs::read(source.join(name))?, bytes);
+    assert!(pane.job_id().is_none() && pane.block.lock().unwrap().upload_progress.is_none());
+    println!("Verified browser drag bytes");
+    if pane.ctrl.supports("com.superlogical.fs.drop") {
+        Box::pin(relay::exercise(hub, root, &pane, at, &source.join(name), &bytes)).await?;
+    }
+    stream.close_clean().await;
+    Ok(())
+}
+
+async fn browser(hub: &RexHub, terminal: &Pane, source: &Path, name: &str) -> scratch::Result<(Pane, (u16, u16), TerminalDataStream<olo_rex_client::RexStream>)> {
     let ctrl = &terminal.ctrl;
     let sid = &terminal.key.session_id;
     let layout = json!({"block":{"flavor":"com.superlogical.fs.browser","options":{"working_dir":source}}});
@@ -229,29 +264,8 @@ async fn browser_copy(hub: &RexHub, terminal: &Pane, folder: &str, root: &Path) 
         }
     })
     .await
-    .map_err(|_| "The browser did not show May notes.txt")??;
-    let drag = pane.begin_drag(at).await?;
-    let (send, receive) = oneshot::channel();
-    assert!(send.send(Ok(drag)).is_ok());
-
-    let (accepted, mut claims) = tokio::sync::mpsc::unbounded_channel();
-    let promised = pane.promise_drag(move |to| accepted.send(to).unwrap()).ok_or("Missing file promise")?.offer;
-    let offer = promise::Offer::read(&serde_json::to_vec(&promised)?).unwrap();
-    assert!(offer.items.is_empty() && offer.socket.starts_with(root));
-    let destination = root.join("Dropped");
-    fs::create_dir(&destination)?;
-    let dir = destination.clone();
-    tokio::task::spawn_blocking(move || promise::claim(&offer, &dir)).await?.map_err(|e| format!("Tracker claim failed: {e:?}"))?;
-    let folder = claims.recv().await.ok_or("No destination arrived")?;
-    assert_eq!(folder.path, destination);
-    assert!(destination.read_dir()?.next().is_none());
-    pane.keep_drag(receive, folder, Instant::now() + Duration::from_secs(600)).await?;
-    assert_eq!(fs::read(destination.join(name))?, bytes);
-    assert_eq!(fs::read(source.join(name))?, bytes);
-    assert!(pane.job_id().is_none() && pane.block.lock().unwrap().upload_progress.is_none());
-    stream.close_clean().await;
-    println!("Verified browser drag bytes");
-    Ok(())
+    .map_err(|_| format!("The browser did not show {name}"))??;
+    Ok((pane, at, stream))
 }
 
 async fn folder_round_trip(pane: &Pane, folder: &str, root: &Path) -> scratch::Result {

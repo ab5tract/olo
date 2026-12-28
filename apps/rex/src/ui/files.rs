@@ -759,12 +759,9 @@ impl RexWindow {
                 let Some(source) = source else { return };
                 let feedback = Feedback::start(self.id);
                 the_hub().rt.spawn(async move {
-                    let result = match source.items.await {
-                        Ok(Ok(items)) => pane.drop_from(source.pane, items, cell).await,
-                        Ok(Err(e)) => Err(e),
-                        Err(_) => Err("The source pane is no longer available.".into()),
-                    };
-                    if let Err(e) = result {
+                    if let Err(e) = pane.receive_drag(source.pane, source.items, source.confirmed, source.until, cell).await
+                        && e != "Transfer cancelled."
+                    {
                         feedback.problem("Couldn’t drop the files.", e);
                     }
                 });

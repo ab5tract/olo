@@ -175,6 +175,32 @@ impl Pane {
         items(&response).map(DragItems)
     }
 
+    pub(crate) async fn receive_drag(
+        &self,
+        source: Pane,
+        items: oneshot::Receiver<Result<DragItems, String>>,
+        confirmed: oneshot::Receiver<()>,
+        until: Instant,
+        at: Cell,
+    ) -> Result<(), String> {
+        const EXPIRED: &str = "This drag has expired. Drag the files again.";
+        // Receiving a type and token does not establish that the
+        // compositor finished the copy. The offer can still be cancelled.
+        let incoming = async {
+            confirmed.await.map_err(|_| "Transfer cancelled.")?;
+            items.await.map_err(|_| "The source pane is no longer available.")?
+        };
+        let drag = tokio::select! {
+            _ = source.ctrl.disconnected() => return Err(CHANGED.into()),
+            _ = self.ctrl.disconnected() => return Err(CHANGED.into()),
+            result = tokio::time::timeout_at(until.into(), incoming) => result.map_err(|_| EXPIRED)??,
+        };
+        if Instant::now() >= until {
+            return Err(EXPIRED.into());
+        }
+        self.drop_from(source, drag, at).await
+    }
+
     pub(crate) async fn drop_from(&self, source: Pane, drag: DragItems, at: Cell) -> Result<(), String> {
         if !source.can_drag() || !self.can_drop() || self.key == source.key {
             return Err("Choose another pane that accepts these files.".into());

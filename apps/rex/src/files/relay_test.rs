@@ -1,0 +1,85 @@
+//! Two private Rex homes with separate mounts. Only the application
+//! can reach both. Interrupt one data stream, leaving control connected.
+use super::*;
+use tokio::io::{self, AsyncReadExt};
+use tokio::net::{UnixListener, UnixStream};
+
+pub(super) async fn exercise(hub: &RexHub, root: &Path, source: &Pane, from: (u16, u16), original: &Path, data: &[u8]) -> scratch::Result {
+    let server = scratch::Scratch::start().await?.ok_or("Missing second private server")?;
+    assert_eq!(server.dir.parent(), Some(root));
+    assert!(!original.starts_with(&server.dir));
+    let (ctrl, _events) = server.connect().await?;
+    assert_eq!(ctrl.api_revision(), source.ctrl.api_revision());
+    let (sid, _, bid) = server.session(&ctrl, "Receiver").await?;
+    ctrl.session_bootstrap("all", Some(&sid), None, &[]).await?;
+    ctrl.block_creator_list().await?;
+    let status = ctrl.server_status().await?.payload;
+    assert_ne!(status.instance_id, source.server);
+    let key = BlockKey { host_key: "receiver".into(), session_id: sid.clone(), block_id: bid };
+    let view = ctrl.session_view(&sid).await?.payload;
+    let mut host = HostRuntime::test_connected("receiver", HashMap::from([(sid.clone(), view)]));
+    host.control = Some(ctrl.clone());
+    host.server_status = Some(status);
+    host.endpoint = Some(RexEndpoint::Unix(server.sock.clone()));
+    {
+        let mut state = hub.state.lock().unwrap();
+        let block = BlockRuntime::new(80, 24, &state.active_theme());
+        state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        state.hosts.insert(key.host_key.clone(), host);
+    }
+    let shell = hub.file_pane(&key)?;
+    let home = server.dir.join("home/Receiving");
+    let subfolder = home.join("Inbox");
+    fs::create_dir_all(&subfolder)?;
+    let (target, to, stream) = Box::pin(browser(hub, &shell, &home, "Inbox")).await?;
+    assert!(!target.local && target.can_drop() && !target.ctrl.same_connection(&source.ctrl));
+    // The browser accepts the drop in its open folder, even over a
+    // subfolder row. Tracker handles a drop on that row differently.
+    let result = home.join(original.file_name().unwrap());
+    for cut_source in [true, false] {
+        let drag = source.begin_drag(from).await?;
+        let (mut left, mut right) = (source.clone(), target.clone());
+        let path = root.join(if cut_source { "source.sock" } else { "receiver.sock" });
+        let listener = UnixListener::bind(&path)?;
+        let endpoint = if cut_source { &mut left.endpoint } else { &mut right.endpoint };
+        let RexEndpoint::Unix(peer) = std::mem::replace(endpoint, RexEndpoint::Unix(path)) else { panic!("unexpected network connection") };
+        assert!(peer.starts_with(root) && peer.file_name().unwrap() == "rex.sock");
+        let turn = Box::pin(right.drop_from(left, drag, to));
+        let cut = Box::pin(cut_stream(listener, peer, cut_source));
+        let (sent, cut) = timeout(Duration::from_secs(5), async { tokio::join!(turn, cut) }).await?;
+        assert!(sent.is_err(), "reported a successful incomplete drop");
+        cut?;
+        assert!(source.check().is_ok() && target.check().is_ok());
+        assert!(source.job_id().is_none() && target.job_id().is_none());
+        assert!(source.block.lock().unwrap().upload_progress.is_none());
+        assert!(target.block.lock().unwrap().upload_progress.is_none());
+        assert!(uploaded(&home, "May notes.txt")?.is_none() && fs::read(original)? == data);
+        println!("Interrupted the {} data stream", if cut_source { "source" } else { "destination" });
+    }
+
+    let drag = source.begin_drag(from).await?;
+    Box::pin(target.drop_from(source.clone(), drag, to)).await?;
+    assert_eq!(fs::read(&result)?, data);
+    assert_eq!(fs::read(original)?, data);
+    assert_eq!(home.read_dir()?.count(), 2, "the drop left extra files beside Inbox");
+    assert!(subfolder.read_dir()?.next().is_none());
+    assert!(source.job_id().is_none() && target.job_id().is_none());
+    stream.close_clean().await;
+    ctrl.session_destroy(&sid).await?;
+    println!("Checked interrupted data streams and a fresh drop");
+    Ok(())
+}
+
+async fn cut_stream(listener: UnixListener, peer: PathBuf, cut_source: bool) -> io::Result<()> {
+    let (mut app, _) = listener.accept().await?;
+    let mut host = UnixStream::connect(peer).await?;
+    let (mut read, mut write) = if cut_source { (host.split(), app.split()) } else { (app.split(), host.split()) };
+    // Forward the handshake and more than one whole 64 KiB chunk,
+    // then drop the connection inside the 131,073-byte file.
+    let mut limited = (&mut read.0).take(96 * 1024);
+    tokio::select! {
+        bytes = io::copy(&mut limited, &mut write.1) => assert_eq!(bytes?, 96 * 1024),
+        closed = io::copy(&mut write.0, &mut read.1) => panic!("the peer stopped before the cut: {closed:?}"),
+    }
+    Ok(())
+}

@@ -275,3 +275,61 @@ fn a_cross_host_drop_keeps_source_paths_private_and_stops_from_either_pane() {
         tokio::time::timeout(Duration::from_secs(5), Box::pin(work)).await.unwrap();
     });
 }
+
+#[test]
+fn an_internal_drag_needs_the_compositor_copy_and_the_same_live_panes() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let work = async {
+            for case in ["cancelled", "expired", "target changed", "accepted"] {
+                let (source, mut left) = browser(&hub, "source").await;
+                let (target, mut right) = browser(&hub, "target").await;
+                let offer = async {
+                    let (_, reply) = left.recv().await.unwrap();
+                    reply.send(json!({"items":[{"kind":"file","name":"note.txt","size":2,"data":"T0s="}]})).unwrap();
+                };
+                let (drag, _) = tokio::join!(source.begin_drag((1, 1)), offer);
+                let (put, items) = oneshot::channel();
+                assert!(put.send(drag).is_ok());
+                let (copy, confirmed) = oneshot::channel();
+                let until = if case == "expired" { Instant::now() } else { Instant::now() + Duration::from_secs(15) };
+                let handoff = target.receive_drag(source.clone(), items, confirmed, until, (2, 4));
+                let peer = async {
+                    match case {
+                        "cancelled" => drop(copy),
+                        "expired" => { let _ = copy.send(()); }
+                        "target changed" => {
+                            let (other, _later) = hub.test_requests_at(Some(75)).await;
+                            hub.state.lock().unwrap().hosts.get_mut("target").unwrap().control = Some(other);
+                            let _ = copy.send(());
+                        }
+                        _ => {
+                            assert!(right.try_recv().is_err());
+                            copy.send(()).unwrap();
+                        }
+                    }
+                    let (call, answer) = right.recv().await.unwrap();
+                    assert_eq!(case, "accepted", "an unconfirmed handoff sent {}", call["method"]);
+                    assert_eq!(call["method"], "com.superlogical.fs.drop");
+                    assert_eq!(call["payload"]["args"]["at"], json!({"x":2,"y":4}));
+                    answer.send(json!({})).unwrap();
+                    std::future::pending::<()>().await;
+                };
+                let result = tokio::select! {
+                    biased;
+                    result = handoff => result,
+                    () = peer => unreachable!(),
+                };
+                match case {
+                    "cancelled" => assert_eq!(result.unwrap_err(), "Transfer cancelled."),
+                    "expired" => assert_eq!(result.unwrap_err(), "This drag has expired. Drag the files again."),
+                    "target changed" => assert_eq!(result.unwrap_err(), CHANGED),
+                    _ => result.unwrap(),
+                }
+                assert!(left.try_recv().is_err() && right.try_recv().is_err());
+                assert!(source.job_id().is_none() && target.job_id().is_none());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), Box::pin(work)).await.unwrap();
+    });
+}
